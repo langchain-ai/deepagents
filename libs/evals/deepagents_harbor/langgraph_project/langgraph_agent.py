@@ -12,7 +12,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from deepagents import create_deep_agent
+from deepagents import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from deepagents.backends import LocalShellBackend
 from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
@@ -54,6 +59,12 @@ _MODEL_PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
 Without `max_input_tokens`, summarization falls back to a fixed 170K-token
 trigger, far below these models' context windows.
 """
+
+# Run gpt-6.1-sol without the `task` tool.
+register_harness_profile(
+    "openai:gpt-6.1-sol",
+    HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False)),
+)
 
 # Bounds on the gated `web_search` tool (see `_web_search_tool`).
 _WEB_SEARCH_MAX_RESULTS = 10

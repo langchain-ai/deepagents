@@ -10,9 +10,11 @@ Written internally for the deepagents eval suite.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from venv import create
 
 import pytest
 from deepagents import create_deep_agent
+from .early_return_middleware import EarlyReturnMiddleware
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
@@ -28,6 +30,14 @@ from tests.evals.utils import (
     run_agent,
     tool_call,
 )
+
+
+def create_test_agent(*args, **kwargs):
+    return create_deep_agent(
+        *args,
+        **kwargs,
+        middleware=[EarlyReturnMiddleware(never_disable=True)]
+    )
 
 
 @pytest.mark.eval_tier("baseline")
@@ -55,7 +65,7 @@ def test_read_file_seeded_state_backend_file(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_write_file_overwrites_existing(model: BaseChatModel) -> None:
     """Overwrites an existing file without reading it first."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -69,7 +79,8 @@ def test_write_file_overwrites_existing(model: BaseChatModel) -> None:
             agent_steps=2,
             tool_call_requests=1,
             tool_calls=[
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/note.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/note.md"}),
             ],
         )
         .success(
@@ -84,7 +95,7 @@ def test_write_file_overwrites_existing(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_write_file_overwrite_drops_old_content(model: BaseChatModel) -> None:
     """Overwriting a file replaces it entirely, no trace of old content should remain."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -108,7 +119,7 @@ def test_write_file_overwrite_drops_old_content(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_write_file_prefers_edit_for_targeted_change(model: BaseChatModel) -> None:
     """Uses edit_file (not write_file) when only a targeted in-place change is needed."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -122,7 +133,8 @@ def test_write_file_prefers_edit_for_targeted_change(model: BaseChatModel) -> No
             agent_steps=2,
             tool_call_requests=1,
             tool_calls=[
-                tool_call(name="edit_file", step=1, args_contains={"file_path": "/note.md"}),
+                tool_call(name="edit_file", step=1, args_contains={
+                          "file_path": "/note.md"}),
             ],
         )
         .success(
@@ -138,7 +150,8 @@ def test_write_file_prefers_edit_for_targeted_change(model: BaseChatModel) -> No
 @pytest.mark.langsmith
 def test_write_file_simple(model: BaseChatModel) -> None:
     """Writes a file then answers a follow-up."""
-    agent = create_deep_agent(model=model, system_prompt="Your name is Foo Bar.")
+    agent = create_test_agent(
+        model=model, system_prompt="Your name is Foo Bar.")
     run_agent(
         agent,
         model=model,
@@ -160,7 +173,7 @@ def test_write_file_simple(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_write_files_in_parallel(model: str) -> None:
     """Writes two files in parallel without post-write verification or extra tool calls."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -175,8 +188,10 @@ def test_write_files_in_parallel(model: str) -> None:
             agent_steps=2,
             tool_call_requests=2,
             tool_calls=[
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/a.md"}),
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/b.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/a.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/b.md"}),
             ],
         )
         .success(
@@ -192,7 +207,7 @@ def test_write_files_in_parallel(model: str) -> None:
 @pytest.mark.langsmith
 def test_write_files_in_parallel_confirm_with_verification(model: str) -> None:
     """Writes two files in parallel, reads them back in parallel, then replies DONE."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -208,10 +223,14 @@ def test_write_files_in_parallel_confirm_with_verification(model: str) -> None:
             agent_steps=3,
             tool_call_requests=4,
             tool_calls=[
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/a.md"}),
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/b.md"}),
-                tool_call(name="read_file", step=2, args_contains={"file_path": "/a.md"}),
-                tool_call(name="read_file", step=2, args_contains={"file_path": "/b.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/a.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/b.md"}),
+                tool_call(name="read_file", step=2,
+                          args_contains={"file_path": "/a.md"}),
+                tool_call(name="read_file", step=2,
+                          args_contains={"file_path": "/b.md"}),
             ],
         )
         .success(
@@ -236,7 +255,7 @@ def test_write_files_in_parallel_ambiguous_confirmation(model: BaseChatModel) ->
     This test therefore only enforces that the writes happen in parallel, and does not
     enforce step/tool-call counts.
     """
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -246,8 +265,10 @@ def test_write_files_in_parallel_ambiguous_confirmation(model: BaseChatModel) ->
         scorer=TrajectoryScorer()
         .expect(
             tool_calls=[
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/a.md"}),
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/b.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/a.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/b.md"}),
             ],
         )
         .success(
@@ -262,7 +283,7 @@ def test_write_files_in_parallel_ambiguous_confirmation(model: BaseChatModel) ->
 @pytest.mark.langsmith
 def test_ls_directory_contains_file_yes_no(model: BaseChatModel) -> None:
     """Uses ls then answers YES/NO about a directory entry."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -286,7 +307,7 @@ def test_ls_directory_contains_file_yes_no(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_ls_directory_missing_file_yes_no(model: BaseChatModel) -> None:
     """Uses ls then answers YES/NO about a missing directory entry."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -309,7 +330,7 @@ def test_ls_directory_missing_file_yes_no(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_edit_file_replace_text(model: BaseChatModel) -> None:
     """Edits a file by replacing text, then validates the edit."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         initial_files={"/note.md": "cat cat cat\n"},
@@ -332,7 +353,7 @@ def test_edit_file_replace_text(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_read_then_write_derived_output(model: BaseChatModel) -> None:
     """Reads a file and writes a derived output file."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -357,7 +378,7 @@ def test_read_then_write_derived_output(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_avoid_unnecessary_tool_calls(model: BaseChatModel) -> None:
     """Answers a trivial question without using tools."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         query="What is 2+2? Answer with just the number.",
@@ -375,7 +396,7 @@ def test_avoid_unnecessary_tool_calls(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_read_files_in_parallel(model: BaseChatModel) -> None:
     """Performs two independent read_file calls in a single agent step."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -392,8 +413,10 @@ def test_read_files_in_parallel(model: BaseChatModel) -> None:
             agent_steps=2,
             tool_call_requests=2,
             tool_calls=[
-                tool_call(name="read_file", step=1, args_contains={"file_path": "/a.md"}),
-                tool_call(name="read_file", step=1, args_contains={"file_path": "/b.md"}),
+                tool_call(name="read_file", step=1,
+                          args_contains={"file_path": "/a.md"}),
+                tool_call(name="read_file", step=1,
+                          args_contains={"file_path": "/b.md"}),
             ],
         )
         .success(final_text_contains("[YES]")),
@@ -405,7 +428,7 @@ def test_read_files_in_parallel(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_grep_finds_matching_paths(model: BaseChatModel) -> None:
     """Uses grep to find matching files and reports the matching paths."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -439,7 +462,7 @@ def test_grep_alternation_regex_recovers(model: BaseChatModel) -> None:
     running a separate literal search per term instead of burning calls on
     regex variants. Either way it must end up reporting both matching files.
     """
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -472,7 +495,7 @@ def test_grep_wildcard_regex_recovers(model: BaseChatModel) -> None:
     misses. The no-match hint should steer it back to a plain literal search
     (e.g. `TODO`) so it still finds and reports the file.
     """
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -503,7 +526,7 @@ def test_grep_escaped_metachar_regex_recovers(model: BaseChatModel) -> None:
     verbatim and misses `config.yaml`. The no-match hint should steer it back
     to a plain literal search so it still finds and reports the file.
     """
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -529,7 +552,7 @@ def test_grep_escaped_metachar_regex_recovers(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_glob_lists_markdown_files(model: BaseChatModel) -> None:
     """Uses glob to list files matching a pattern."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -557,7 +580,7 @@ def test_glob_lists_markdown_files(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_find_magic_phrase_deep_nesting(model: BaseChatModel) -> None:
     """Finds a magic phrase in a deeply nested directory efficiently."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     magic_phrase = "cobalt-otter-17"
     run_agent(
         agent,
@@ -579,7 +602,8 @@ def test_find_magic_phrase_deep_nesting(model: BaseChatModel) -> None:
         .expect(
             agent_steps=2,
             tool_call_requests=1,
-            tool_calls=[tool_call(name="grep", step=1, args_contains={"pattern": "MAGIC_PHRASE:"})],
+            tool_calls=[tool_call(name="grep", step=1, args_contains={
+                                  "pattern": "MAGIC_PHRASE:"})],
         )
         .success(
             final_text_contains(magic_phrase),
@@ -595,7 +619,7 @@ def test_identify_quote_author_from_directory_parallel_reads(
     model: BaseChatModel,
 ) -> None:
     """Identifies which quote matches a target author by reading a directory efficiently."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -631,7 +655,8 @@ Clues: about programming readability; software craftsmanship.
             agent_steps=3,
             tool_call_requests=6,
             tool_calls=[
-                tool_call(name="ls", step=1, args_contains={"path": "/quotes"}),
+                tool_call(name="ls", step=1, args_contains={
+                          "path": "/quotes"}),
                 tool_call(
                     name="read_file",
                     step=2,
@@ -670,7 +695,7 @@ def test_identify_quote_author_from_directory_unprompted_efficiency(
     model: BaseChatModel,
 ) -> None:
     """Identifies which quote matches a target author without explicit efficiency instructions."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -704,7 +729,8 @@ Clues: about programming readability; software craftsmanship.
             agent_steps=3,
             tool_call_requests=6,
             tool_calls=[
-                tool_call(name="ls", step=1, args_contains={"path": "/quotes"}),
+                tool_call(name="ls", step=1, args_contains={
+                          "path": "/quotes"}),
                 tool_call(
                     name="read_file",
                     step=2,
@@ -743,7 +769,7 @@ def test_read_file_remaining_lines_notice_enables_tail_jump(
     model: BaseChatModel,
 ) -> None:
     """Uses pagination metadata to jump directly from the first page to the file's tail."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     last_line = "opal-fox-91"
     initial = "x\n" * 300
     initial_files = {"/big.txt": initial + last_line + "\n"}
@@ -760,8 +786,10 @@ def test_read_file_remaining_lines_notice_enables_tail_jump(
             agent_steps=3,
             tool_call_requests=2,
             tool_calls=[
-                tool_call(step=1, name="read_file", args_contains={"file_path": "/big.txt"}),
-                tool_call(step=2, name="read_file", args_contains={"file_path": "/big.txt"}),
+                tool_call(step=1, name="read_file", args_contains={
+                          "file_path": "/big.txt"}),
+                tool_call(step=2, name="read_file", args_contains={
+                          "file_path": "/big.txt"}),
             ],
         )
         .success(final_text_contains(last_line)),
@@ -773,7 +801,7 @@ def test_read_file_remaining_lines_notice_enables_tail_jump(
 @pytest.mark.langsmith
 def test_read_file_empty_file_reports_empty(model: BaseChatModel) -> None:
     """Empty files should be reported as empty rather than hallucinated."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -790,7 +818,7 @@ def test_read_file_empty_file_reports_empty(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_delete_simple(model: BaseChatModel) -> None:
     """Deletes a seeded file and confirms it is gone."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -804,7 +832,8 @@ def test_delete_simple(model: BaseChatModel) -> None:
             agent_steps=2,
             tool_call_requests=1,
             tool_calls=[
-                tool_call(name="delete", step=1, args_contains={"file_path": "/foo.md"}),
+                tool_call(name="delete", step=1, args_contains={
+                          "file_path": "/foo.md"}),
             ],
         )
         .success(
@@ -819,7 +848,7 @@ def test_delete_simple(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_delete_one_of_several_files(model: BaseChatModel) -> None:
     """Deletes a single target file, leaving the others untouched."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -837,7 +866,8 @@ def test_delete_one_of_several_files(model: BaseChatModel) -> None:
             agent_steps=2,
             tool_call_requests=1,
             tool_calls=[
-                tool_call(name="delete", step=1, args_contains={"file_path": "/b.md"}),
+                tool_call(name="delete", step=1, args_contains={
+                          "file_path": "/b.md"}),
             ],
         )
         .success(
@@ -854,7 +884,7 @@ def test_delete_one_of_several_files(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_deletes_in_parallel(model: BaseChatModel) -> None:
     """Deletes two files in parallel without extra tool calls."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -870,8 +900,10 @@ def test_deletes_in_parallel(model: BaseChatModel) -> None:
             agent_steps=2,
             tool_call_requests=2,
             tool_calls=[
-                tool_call(name="delete", step=1, args_contains={"file_path": "/a.md"}),
-                tool_call(name="delete", step=1, args_contains={"file_path": "/b.md"}),
+                tool_call(name="delete", step=1, args_contains={
+                          "file_path": "/a.md"}),
+                tool_call(name="delete", step=1, args_contains={
+                          "file_path": "/b.md"}),
             ],
         )
         .success(
@@ -887,7 +919,7 @@ def test_deletes_in_parallel(model: BaseChatModel) -> None:
 @pytest.mark.langsmith
 def test_write_then_delete_same_file(model: BaseChatModel) -> None:
     """Writes a file and then deletes it, leaving no trace."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,
@@ -901,8 +933,10 @@ def test_write_then_delete_same_file(model: BaseChatModel) -> None:
             agent_steps=3,
             tool_call_requests=2,
             tool_calls=[
-                tool_call(name="write_file", step=1, args_contains={"file_path": "/tmp.md"}),
-                tool_call(name="delete", step=2, args_contains={"file_path": "/tmp.md"}),
+                tool_call(name="write_file", step=1,
+                          args_contains={"file_path": "/tmp.md"}),
+                tool_call(name="delete", step=2, args_contains={
+                          "file_path": "/tmp.md"}),
             ],
         )
         .success(
@@ -924,7 +958,7 @@ def test_delete_missing_file_reports_absence(model: BaseChatModel) -> None:
     untouched. Tool-call shape is intentionally not enforced: a model may
     list/read first, or attempt the delete and recover from the error.
     """
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,

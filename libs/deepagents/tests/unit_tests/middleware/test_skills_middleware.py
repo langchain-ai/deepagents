@@ -293,6 +293,61 @@ description: Test
     assert result is None
 
 
+def test_parse_skill_metadata_null_optional_fields() -> None:
+    """Test _parse_skill_metadata handles optional fields left empty in YAML.
+
+    A bare `license:` parses as `None`, which must not become the string `"None"`.
+    """
+    content = """---
+name: test-skill
+description: Test skill
+license:
+compatibility:
+---
+
+Content
+"""
+
+    result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is not None
+    assert result["license"] is None
+    assert result["compatibility"] is None
+
+
+def test_parse_skill_metadata_null_description_is_skipped(caplog: pytest.LogCaptureFixture) -> None:
+    """Test _parse_skill_metadata skips a skill whose description is empty in YAML.
+
+    A bare `description:` parses as `None`; it is not a description, so the skill
+    must be skipped like one with no `description` key at all.
+    """
+    content = """---
+name: test-skill
+description:
+---
+
+Content
+"""
+
+    with caplog.at_level(logging.WARNING, logger="deepagents.middleware.skills"):
+        result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is None
+    assert "missing required 'name' or 'description'" in caplog.text
+
+
+def test_parse_skill_metadata_null_name_is_skipped() -> None:
+    """Test _parse_skill_metadata skips a skill whose name is empty in YAML."""
+    content = """---
+name:
+description: Test skill
+---
+
+Content
+"""
+
+    result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is None
+
+
 def test_parse_skill_metadata_empty_optional_fields() -> None:
     """Test _parse_skill_metadata handles empty optional fields correctly."""
     content = """---
@@ -1442,6 +1497,40 @@ def test_before_agent_loads_skills(tmp_path: Path) -> None:
 
     skill_names = {s["name"] for s in result["skills_metadata"]}
     assert skill_names == {"skill-one", "skill-two"}
+
+
+def test_before_agent_skips_skill_with_empty_description(tmp_path: Path) -> None:
+    """A skill whose `description` is empty in YAML must not reach the model.
+
+    `str(None)` is the string `"None"`, which is truthy, so the parser used to
+    list this skill with a description of `"None"` while skipping the same key
+    missing entirely.
+    """
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+
+    skills_dir = tmp_path / "skills" / "user"
+    backend.upload_files(
+        [
+            (
+                str(skills_dir / "good-skill" / "SKILL.md"),
+                make_skill_content("good-skill", "A usable skill").encode("utf-8"),
+            ),
+            (
+                str(skills_dir / "empty-description" / "SKILL.md"),
+                b"---\nname: empty-description\ndescription:\n---\n\n# Steps\n",
+            ),
+        ]
+    )
+
+    middleware = SkillsMiddleware(
+        backend=backend,
+        sources=[str(skills_dir)],
+    )
+
+    result = middleware.before_agent({}, None, {})  # type: ignore[arg-type]
+
+    assert result is not None
+    assert [s["name"] for s in result["skills_metadata"]] == ["good-skill"]
 
 
 def test_before_agent_skill_override(tmp_path: Path) -> None:

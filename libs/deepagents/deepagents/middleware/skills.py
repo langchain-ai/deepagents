@@ -459,6 +459,18 @@ def _parse_allowed_tools(raw_tools: object, skill_path: str) -> list[str]:
     return []
 
 
+def _frontmatter_text(raw: object) -> str:
+    """Coerce a frontmatter value to a stripped string, treating YAML null as empty.
+
+    `yaml.safe_load` maps a bare `description:` with no value to `None`, which
+    `str()` would turn into the literal text `"None"`. Callers read the empty
+    string as "not set".
+    """
+    if raw is None:
+        return ""
+    return str(raw).strip()
+
+
 def _parse_skill_metadata(
     content: str,
     skill_path: str,
@@ -501,14 +513,14 @@ def _parse_skill_metadata(
         logger.warning("Skipping %s: frontmatter is not a mapping", skill_path)
         return None
 
-    name = str(frontmatter_data.get("name", "")).strip()
-    description = str(frontmatter_data.get("description", "")).strip()
+    name = _frontmatter_text(frontmatter_data.get("name"))
+    description = _frontmatter_text(frontmatter_data.get("description"))
     if not name or not description:
         logger.warning("Skipping %s: missing required 'name' or 'description'", skill_path)
         return None
 
     # Validate name format per spec (warn but continue loading for backwards compatibility)
-    is_valid, error = _validate_skill_name(str(name), directory_name)
+    is_valid, error = _validate_skill_name(name, directory_name)
     if not is_valid:
         logger.warning(
             "Skill '%s' in %s does not follow Agent Skills specification: %s. Consider renaming for spec compliance.",
@@ -534,7 +546,7 @@ def _parse_skill_metadata(
 
     allowed_tools = _parse_allowed_tools(frontmatter_data.get("allowed-tools"), skill_path)
 
-    compatibility_str = str(frontmatter_data.get("compatibility", "")).strip() or None
+    compatibility_str = _frontmatter_text(frontmatter_data.get("compatibility")) or None
     if compatibility_str and len(compatibility_str) > MAX_SKILL_COMPATIBILITY_LENGTH:
         logger.warning(
             "Skill compatibility in %s is %d characters, over the Agent Skills "
@@ -549,11 +561,11 @@ def _parse_skill_metadata(
         compatibility_str = compatibility_str[:MAX_SKILL_COMPATIBILITY_LENGTH]
 
     return SkillMetadata(
-        name=str(name),
+        name=name,
         description=description_str,
         path=skill_path,
         metadata=_validate_metadata(frontmatter_data.get("metadata", {}), skill_path),
-        license=str(frontmatter_data.get("license", "")).strip() or None,
+        license=_frontmatter_text(frontmatter_data.get("license")) or None,
         compatibility=compatibility_str,
         allowed_tools=allowed_tools,
     )

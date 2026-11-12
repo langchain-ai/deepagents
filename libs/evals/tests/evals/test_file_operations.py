@@ -9,12 +9,12 @@ Written internally for the deepagents eval suite.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
-from venv import create
 
 import pytest
 from deepagents import create_deep_agent
-from .early_return_middleware import EarlyReturnMiddleware
+from middlewares.early_return_middleware import EarlyReturnMiddleware
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
@@ -32,12 +32,52 @@ from tests.evals.utils import (
 )
 
 
+def make_agent_factory(*middlewares):
+    """Build a factory for creating agents with a chosen middleware stack.
+
+    This keeps tests generic: the same test can run against the default harness
+    or any other middleware combination by swapping a single factory in a
+    pytest parametrization.
+    """
+
+    def _factory(*args, **kwargs):
+        """
+        If the test also adds middleware, they are added to the list
+        (rather than replacing middlewares)
+        """
+        extra_middleware = list(kwargs.pop("middleware", []))
+        merged_middleware = [*middlewares, *extra_middleware]
+        return create_deep_agent(*args, **kwargs, middleware=merged_middleware or None)
+
+    return _factory
+
+
+AGENT_FACTORIES = {
+    "default": make_agent_factory(),
+    "early-return": make_agent_factory(EarlyReturnMiddleware(never_disable=True)),
+}
+
+
+@pytest.fixture
+def agent_factory():
+    """Use the active factory selection for this pytest run."""
+    return resolve_agent_factory(os.environ.get("DEEPAGENTS_AGENT_FACTORY", "default"))
+
+
+def resolve_agent_factory(factory_name: str | None = None):
+    """Return the selected factory implementation."""
+    name = factory_name or os.environ.get(
+        "DEEPAGENTS_AGENT_FACTORY") or "default"
+    try:
+        return AGENT_FACTORIES[name]
+    except KeyError as exc:
+        raise ValueError(f"Unknown agent factory: {name!r}") from exc
+
+
 def create_test_agent(*args, **kwargs):
-    return create_deep_agent(
-        *args,
-        **kwargs,
-        middleware=[EarlyReturnMiddleware(never_disable=True)]
-    )
+    """Create an agent from the active factory selection."""
+    factory_name = kwargs.pop("_factory", None)
+    return resolve_agent_factory(factory_name)(*args, **kwargs)
 
 
 @pytest.mark.eval_tier("baseline")
@@ -45,7 +85,7 @@ def create_test_agent(*args, **kwargs):
 @pytest.mark.langsmith
 def test_read_file_seeded_state_backend_file(model: BaseChatModel) -> None:
     """Reads a seeded file and answers a question."""
-    agent = create_deep_agent(model=model)
+    agent = create_test_agent(model=model)
     run_agent(
         agent,
         model=model,

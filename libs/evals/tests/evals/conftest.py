@@ -47,6 +47,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "repl(*allowed): declare optional REPL backends allowed for a test/module; used with --repl quickjs",
     )
 
+    factory_name = config.getoption("--agent-factory")
+    if factory_name:
+        os.environ["DEEPAGENTS_AGENT_FACTORY"] = factory_name
+
     tracing_enabled = any(
         os.environ.get(var, "").lower() == "true"
         for var in (
@@ -80,6 +84,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store",
         default=None,
         help="Model to run evals against (required). E.g. --model claude-sonnet-4-6.",
+    )
+    parser.addoption(
+        "--agent-factory",
+        action="store",
+        choices=("default", "early-return"),
+        default="default",
+        help="Run the suite against a specific agent factory variant. E.g. --agent-factory early-return.",
     )
     parser.addoption(
         "--eval-category",
@@ -162,7 +173,8 @@ def _filter_by_marker(
     if not values and not excluded:
         return
 
-    known = {m.args[0] for item in items if (m := item.get_closest_marker(marker_name)) and m.args}
+    known = {m.args[0] for item in items if (
+        m := item.get_closest_marker(marker_name)) and m.args}
     unknown = set(values) - known
     unknown_excluded = set(excluded) - known
     if unknown or unknown_excluded:
@@ -170,7 +182,8 @@ def _filter_by_marker(
         if unknown:
             parts.append(f"Unknown {option} values: {sorted(unknown)}")
         if unknown_excluded:
-            parts.append(f"Unknown {exclude_option} values: {sorted(unknown_excluded)}")
+            parts.append(
+                f"Unknown {exclude_option} values: {sorted(unknown_excluded)}")
         msg = f"{'; '.join(parts)}. Known values in collected tests: {sorted(known)}"
         pytest.exit(msg, returncode=1)
 
@@ -197,7 +210,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         marker_name="eval_category",
         exclude_option="--eval-category-exclude",
     )
-    _filter_by_marker(config, items, option="--eval-tier", marker_name="eval_tier")
+    _filter_by_marker(config, items, option="--eval-tier",
+                      marker_name="eval_tier")
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -223,7 +237,8 @@ def repl_name(request: pytest.FixtureRequest) -> ReplName | None:
     if selected is None:
         return None
     if marker is None or not marker.args:
-        pytest.skip("--repl was provided but this test is not marked with @pytest.mark.repl(...)")
+        pytest.skip(
+            "--repl was provided but this test is not marked with @pytest.mark.repl(...)")
     allowed = tuple(str(arg) for arg in marker.args)
     if selected not in allowed:
         pytest.skip(
@@ -245,7 +260,8 @@ def langsmith_experiment_metadata(request: pytest.FixtureRequest) -> dict[str, A
 def model(model_name: str, request: pytest.FixtureRequest) -> BaseChatModel:
     kwargs: dict[str, Any] = {}
     provider = request.config.getoption("--openrouter-provider")
-    allow_fallbacks = bool(request.config.getoption("--openrouter-allow-fallbacks"))
+    allow_fallbacks = bool(request.config.getoption(
+        "--openrouter-allow-fallbacks"))
     if provider:
         if not model_name.startswith("openrouter:"):
             msg = "--openrouter-provider requires an openrouter: model prefix"

@@ -251,6 +251,7 @@ def repl_name(request: pytest.FixtureRequest) -> ReplName | None:
 def langsmith_experiment_metadata(request: pytest.FixtureRequest) -> dict[str, Any]:
     return {
         "model": request.config.getoption("--model"),
+        "agent_factory": request.config.getoption("--agent-factory"),
         "date": datetime.now(tz=UTC).strftime("%Y-%m-%d"),
         "deepagents_version": deepagents_version,
     }

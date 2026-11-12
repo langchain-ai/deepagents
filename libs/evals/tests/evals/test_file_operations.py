@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from deepagents import create_deep_agent
-from middlewares.early_return_middleware import EarlyReturnMiddleware
+from .middlewares.early_return_middleware import EarlyReturnMiddleware
 
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel

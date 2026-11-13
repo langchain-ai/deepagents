@@ -32,6 +32,7 @@ from deepagents.profiles.harness import (
     _anthropic_sonnet_4_6,
     _nvidia_nemotron_3_ultra,
     _openai_codex,
+    _openai_gpt_6_1_sol,
 )
 from deepagents.profiles.harness.harness_profiles import _HARNESS_PROFILES
 from deepagents.profiles.provider import _nvidia, _openai, _openrouter
@@ -157,6 +158,7 @@ def _ensure_builtin_profiles_loaded() -> None:
         plugins = _discover_profile_plugins()
         _invoke_profile_plugins(_PROVIDER_PROFILE_GROUP, plugins[_PROVIDER_PROFILE_GROUP])
         _invoke_profile_plugins(_HARNESS_PROFILE_GROUP, plugins[_HARNESS_PROFILE_GROUP])
+        _openai_gpt_6_1_sol.register()
         bootstrap_harness_keys = frozenset(_HARNESS_PROFILES)
     except Exception:
         logger.exception("Built-in profile bootstrap failed; restoring pre-bootstrap registry state.")

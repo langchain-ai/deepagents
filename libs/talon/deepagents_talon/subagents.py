@@ -11,6 +11,7 @@ import yaml
 from deepagents.backends import StateBackend
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
+from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
@@ -312,7 +313,12 @@ def _compile_fresh(
             model=effective_model,
             tools=spec.get("tools", []),
             system_prompt=_SUBAGENT_CONTRACT + "\n\n" + spec.get("system_prompt", ""),
-            middleware=[*fresh_middleware, *middleware, *hook_middleware],
+            middleware=[
+                *fresh_middleware,
+                *middleware,
+                *hook_middleware,
+                UnsupportedContentMiddleware(),
+            ],
             state_schema=FilesystemState,
             checkpointer=InMemorySaver() if hooks else False,
         )

@@ -62,6 +62,7 @@ from deepagents_code.mcp_tools import (
     is_user_mcp_config_path,
     load_mcp_config,
     load_mcp_config_lenient,
+    load_mcp_tools_from_config,
     load_merged_mcp_configs_lenient,
     resolve_and_load_mcp_tools,
     resolve_mcp_server_sources,
@@ -2525,14 +2526,20 @@ class TestHealthChecks:
         assert manager is not None
         await manager.cleanup()
 
-    async def test_expanded_value_is_redacted_from_connection_build_error(
+    @pytest.mark.parametrize(
+        "literal", [False, True], ids=["env-reference", "literal-client-config"]
+    )
+    async def test_secret_value_is_redacted_from_connection_build_error(
         self,
+        literal: bool,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Resolved values never reach the connection-build error path either.
+        """Secret values never reach the connection-build error path either.
 
-        Covers the `_prepare_transport` setup catch after `${...}` refs expand.
+        Covers the `_prepare_transport` setup catch, both after `${...}` refs
+        expand and for a runtime config (an ACP client's) that carries the
+        token literally.
         """
         secret = "build-token-must-not-leak"
         monkeypatch.setenv("MCP_TOKEN", secret)
@@ -2541,14 +2548,16 @@ class TestHealthChecks:
             side_effect=RuntimeError(f"token store failure for {secret}")
         )
         caplog.set_level(logging.DEBUG, logger="deepagents_code.mcp_tools")
+        token = secret if literal else "${MCP_TOKEN}"
+        load = load_mcp_tools_from_config if literal else _load_tools_from_config
 
         with patch("deepagents_code.mcp_auth.FileTokenStorage", return_value=storage):
-            tools, manager, infos = await _load_tools_from_config(
+            tools, manager, infos = await load(
                 {
                     "mcpServers": {
                         "remote": {
                             "transport": "http",
-                            "url": "https://mcp.example.com/mcp?token=${MCP_TOKEN}",
+                            "url": f"https://mcp.example.com/mcp?token={token}",
                         }
                     }
                 }
@@ -4949,6 +4958,38 @@ class TestDiscoveryDeadline:
             slow_clients = [c for c in clients if c.transport.server.name == "slow"]
             assert slow_clients
             assert not any(client.is_connected() for client in slow_clients)
+        finally:
+            if manager is not None:
+                await manager.cleanup()
+
+    async def test_client_server_timeout_names_only_the_global_setting(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """An ACP client's server has no config file to set `startupTimeout` in."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        mcp_servers.register("slow", "tool")
+
+        async def hang(_client: StatefulProxyClient) -> list[Tool]:
+            await asyncio.Event().wait()
+            return []
+
+        config = {"mcpServers": {"slow": {"command": "node"}}}
+        with (
+            patch.object(StatefulProxyClient, "list_tools", hang),
+            patch.object(module, "_server_startup_timeouts", lambda _i: {"slow": 0.05}),
+        ):
+            _, manager, infos = await asyncio.wait_for(
+                load_mcp_tools_from_config(config), timeout=5
+            )
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+        try:
+            error = infos[0].error or ""
+            assert "within 0.05s" in error
+            assert "`[mcp].startup_timeout`" in error
+            assert "startupTimeout" not in error
         finally:
             if manager is not None:
                 await manager.cleanup()

@@ -8,8 +8,9 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
@@ -1740,6 +1741,67 @@ async def get_recent_thread_ids(agent_name: str | None = None) -> list[str]:
         )
         async with conn.execute(query, (agent_name, agent_name)) as cursor:
             return [row[0] for row in await cursor.fetchall()]
+
+
+class AcpSessionRow(NamedTuple):
+    """A thread whose latest root checkpoint an ACP server wrote."""
+
+    thread_id: str
+    cwd: str
+    title: str | None
+    updated_at: str | None
+
+
+_UUID_EPOCH = datetime(1582, 10, 15, tzinfo=UTC)
+"""Where a UUID's timestamp counts from."""
+
+_ACP_SESSIONS_QUERY = """
+    SELECT latest.thread_id, latest.checkpoint_id,
+           json_extract(c.metadata, '$.cwd'), json_extract(c.metadata, '$.acp_title')
+    FROM (SELECT thread_id, MAX(checkpoint_id) AS checkpoint_id FROM checkpoints
+          WHERE checkpoint_ns = '' GROUP BY thread_id) AS latest
+    JOIN checkpoints AS c
+      ON c.thread_id = latest.thread_id AND c.checkpoint_ns = ''
+     AND c.checkpoint_id = latest.checkpoint_id
+    WHERE json_type(c.metadata, '$.acp_session') = 'true'
+      AND json_type(c.metadata, '$.cwd') = 'text'
+      AND (?1 IS NULL OR json_extract(c.metadata, '$.cwd') = ?1)
+    ORDER BY latest.checkpoint_id DESC
+"""
+"""Reads the metadata keys `deepagents_acp` writes, from each thread's latest
+root checkpoint only, so no state blob is decoded."""
+
+
+async def list_acp_sessions(cwd: str | None = None) -> list[AcpSessionRow]:
+    """List the threads an ACP server can load, newest first, optionally for one cwd.
+
+    Returns:
+        One row per thread whose latest root checkpoint is an ACP session's.
+    """
+    async with _connect() as conn:
+        if not await _table_exists(conn, "checkpoints"):
+            return []
+        async with conn.execute(_ACP_SESSIONS_QUERY, (cwd,)) as cursor:
+            rows = await cursor.fetchall()
+    return [
+        AcpSessionRow(thread_id, session_cwd, title, _checkpoint_time(checkpoint_id))
+        for thread_id, checkpoint_id, session_cwd, title in rows
+    ]
+
+
+def _checkpoint_time(checkpoint_id: str) -> str | None:
+    """Return when a checkpoint was written, read from its UUIDv6 id.
+
+    The time itself sits inside the checkpoint's state blob, which listing
+    must not decode.
+    """
+    try:
+        parsed = uuid.UUID(checkpoint_id)
+    except ValueError:
+        return None
+    if parsed.version != 6:  # noqa: PLR2004  # the UUID version LangGraph checkpoint ids use
+        return None
+    return (_UUID_EPOCH + timedelta(microseconds=parsed.time // 10)).isoformat()
 
 
 async def get_thread_updated_at(thread_id: str) -> str | None:

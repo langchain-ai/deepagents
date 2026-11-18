@@ -21,7 +21,6 @@ if TYPE_CHECKING:
     from deepagents import FsToolName
     from deepagents_acp.server import AgentSessionContext
     from langchain_core.runnables import RunnableConfig
-    from langgraph.pregel import Pregel
     from prompt_toolkit.key_binding.key_processor import KeyPressEvent
     from rich.console import Console
 
@@ -3680,7 +3679,6 @@ async def _run_acp_cli_async(
     assistant_id: str,
     *,
     run_acp_agent: Callable[[Any], Any],
-    agent_server_cls: type[Any],
     model_name: str | None = None,
     model_params: dict[str, Any] | None = None,
     summarization_model: str | None = None,
@@ -3700,7 +3698,6 @@ async def _run_acp_cli_async(
     Args:
         assistant_id: Agent identifier to initialize.
         run_acp_agent: ACP server runner function.
-        agent_server_cls: ACP server class constructor.
         model_name: Optional model name to use.
         model_params: Extra kwargs from `--model-params` to pass to the model.
         summarization_model: Model spec used only for context-compaction summaries.
@@ -3723,7 +3720,25 @@ async def _run_acp_cli_async(
     Returns:
         Exit code for ACP mode.
     """
+    from acp.schema import Implementation
+
+    from deepagents_code.acp import AcpLaunch, ClientMcp, DcodeAgentServer, SessionBuild
+    from deepagents_code.acp_host import (
+        accepted_mcp_tools,
+        built_in_tool_names,
+        effort_model_params,
+        mcp_tool_displays,
+        picker_models,
+        redact_mcp_transport_logs,
+        session_modes,
+        shares_launch_project,
+    )
     from deepagents_code.agent import create_cli_agent, load_async_subagents
+    from deepagents_code.approval_mode import (
+        ApprovalMode,
+        coerce_approval_mode,
+        has_yolo_acknowledgement,
+    )
     from deepagents_code.config import (
         create_model,
         credentials,
@@ -3733,7 +3748,9 @@ async def _run_acp_cli_async(
     from deepagents_code.model_config import (
         ModelConfigError,
         ModelNotAllowedError,
+        ProviderAuthState,
         get_available_models,
+        get_provider_auth_status,
         save_recent_model,
         touch_recent_model,
     )
@@ -3741,18 +3758,56 @@ async def _run_acp_cli_async(
     from deepagents_code.project_utils import ProjectContext
     from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
 
-    try:
-        model_result = create_model(
+    model_result: Any = None
+    resolved_spec: str | None = None
+
+    def adopt_launch_model() -> list[dict[str, str]]:
+        """Create the launch model; raises `ModelConfigError` until one resolves.
+
+        Returns:
+            The model picker entries, launch model first.
+        """
+        nonlocal model_result, resolved_spec
+        result = create_model(
             model_name,
             extra_kwargs=model_params,
             profile_overrides=profile_override,
             cli_max_retries=cli_max_retries,
         )
+        result.apply_to_runtime_state()
+        spec = f"{result.provider}:{result.model_name}"
+        # Persist the resolved model so [models].recent is always populated.
+        # Best-effort: `spec` came out of `create_model`, so it already passed
+        # the policy gate; a refusal here means the config changed mid-session.
+        with contextlib.suppress(ModelNotAllowedError):
+            save_recent_model(spec)
+        touch_recent_model(spec)
+        model_result, resolved_spec = result, spec
+        return model_catalog()
+
+    def model_catalog() -> list[dict[str, str]]:
+        """Return the model picker entries, launch model first once it resolves.
+
+        Providers known to lack credentials are left out; ones dcode can't
+        check (custom or ambient auth) stay.
+        """
+        return picker_models(
+            get_available_models(),
+            first=resolved_spec,
+            usable=lambda provider: (
+                get_provider_auth_status(provider).state
+                is not ProviderAuthState.MISSING
+            ),
+        )
+
+    # ACP clients must get an `initialize` answer even before sign-in, so a
+    # missing model or key is reported by `session/new`, not by exiting here.
+    try:
+        models = adopt_launch_model()
     except ModelConfigError as exc:
-        sys.stderr.write(f"Error: {exc}\n")
-        sys.stderr.flush()
-        return 1
-    model_result.apply_to_runtime_state()
+        logger.info("ACP server starting without a usable model: %s", exc)
+        # Keep the catalog so a loaded session can still restore its own model.
+        models = model_catalog()
 
     try:
         project_context = ProjectContext.from_user_cwd(Path.cwd())
@@ -3765,34 +3820,13 @@ async def _run_acp_cli_async(
         else None
     )
 
-    # Persist the resolved model so [models].recent is always populated.
-    resolved_spec = f"{model_result.provider}:{model_result.model_name}"
-    # Best-effort persistence. `resolved_spec` came out of `create_model`, so
-    # it already passed the policy gate; a refusal here means the config changed
-    # mid-session, which must not take down a session that is already running.
-    with contextlib.suppress(ModelNotAllowedError):
-        save_recent_model(resolved_spec)
-    touch_recent_model(resolved_spec)
-    models = [
-        {"value": spec, "name": spec}
-        for spec in dict.fromkeys(
-            [
-                resolved_spec,
-                *(
-                    f"{provider}:{model}"
-                    for provider, available in get_available_models().items()
-                    for model in available
-                ),
-            ]
-        )
-    ]
-
     tools: list[Any] = [fetch_url, get_current_thread_id]
     if credentials.has_tavily:
         tools.append(web_search)
 
     mcp_session_manager = None
     mcp_server_info = None
+    mcp_tools: list[Any] = []
     try:
         from deepagents_code.mcp_tools import resolve_and_load_mcp_tools
 
@@ -3811,7 +3845,6 @@ async def _run_acp_cli_async(
                 else ()
             ),
         )
-        tools.extend(mcp_tools)
     except FileNotFoundError as exc:
         msg = f"Error: MCP config file not found: {exc}\n"
         sys.stderr.write(msg)
@@ -3824,6 +3857,7 @@ async def _run_acp_cli_async(
         return 1
 
     async_subagents = load_async_subagents() or None
+    redact_mcp_transport_logs()
     exit_code = 0
     try:
         from deepagents_code.sessions import get_checkpointer
@@ -3832,18 +3866,49 @@ async def _run_acp_cli_async(
             await checkpointer.setup()
             from langgraph.store.memory import InMemoryStore
 
-            store = InMemoryStore() if auto else None
+            store = InMemoryStore()
+
+            launch = AcpLaunch(
+                model_name=model_name,
+                model_params=model_params,
+                profile_override=profile_override,
+                adopt_launch_model=adopt_launch_model,
+                launch_model=lambda: resolved_spec,
+                assistant_id=assistant_id,
+                no_mcp=no_mcp,
+            )
 
             def build_agent(
-                context: AgentSessionContext,
-            ) -> Pregel[Any, Any, Any, Any]:
+                context: AgentSessionContext, client: ClientMcp
+            ) -> SessionBuild:
+                mode = coerce_approval_mode(context.mode)
+                same_project = shares_launch_project(project_dir, context.cwd)
+                project_mcp = mcp_tools if same_project else []
+                session_mcp = [*project_mcp, *client.tools]
+                # Do not list the built-ins without MCP tools to check against
+                # them: the first listing compiles a throwaway agent.
+                registered_mcp = (
+                    accepted_mcp_tools(
+                        tools, session_mcp, reserved=built_in_tool_names(assistant_id)
+                    )
+                    if session_mcp
+                    else []
+                )
                 selected_model = context.model or resolved_spec
+                params = effort_model_params(
+                    selected_model,
+                    model_params,
+                    context.option("effort"),
+                    profile_override=profile_override,
+                )
                 session_model = (
                     model_result
                     if selected_model == resolved_spec
+                    and model_result is not None
+                    and params is model_params
                     else create_model(
                         selected_model,
-                        extra_kwargs=model_params,
+                        extra_kwargs=params,
                         profile_overrides=profile_override,
                         cli_max_retries=cli_max_retries,
                     )
@@ -3856,45 +3921,69 @@ async def _run_acp_cli_async(
                 agent_graph, _backend = create_cli_agent(
                     model=session_model.model,
                     assistant_id=assistant_id,
-                    tools=tools,
-                    mcp_server_info=mcp_server_info,
+                    tools=[*tools, *registered_mcp],
+                    mcp_tools=registered_mcp,
+                    mcp_server_info=[
+                        *((mcp_server_info or []) if same_project else []),
+                        *client.infos,
+                    ],
                     checkpointer=checkpointer,
                     async_subagents=async_subagents,
                     fs_tools=allow_fs_tools,
                     recursion_limit=recursion_limit,
-                    auto_approve=yolo,
-                    auto_mode_enabled=auto,
+                    auto_approve=mode is ApprovalMode.YOLO,
+                    auto_mode_enabled=mode is ApprovalMode.AUTO,
                     auto_classifier_model=classifier_model,
                     memory_auto_save=is_memory_auto_save_enabled(),
-                    store=store,
+                    store=store if mode is ApprovalMode.AUTO else None,
                     cwd=context.cwd,
                     project_context=ProjectContext.from_user_cwd(Path(context.cwd)),
                     model_retries=session_model.model_retries,
                     cli_max_retries=session_model.cli_max_retries,
                     summarization_model=summarization_model,
                 )
-                return agent_graph
+                return SessionBuild(
+                    graph=agent_graph,
+                    context_limit=session_model.context_limit,
+                    model_params=params,
+                    tool_displays=mcp_tool_displays(registered_mcp),
+                )
 
-            if auto:
-                from deepagents_code.acp import AgentServerACP
-
-                server_cls = AgentServerACP
-                server_kwargs = {"store": cast("Any", store)}
-            else:
-                server_cls = agent_server_cls
-                server_kwargs = {}
+            launch_mode = (
+                ApprovalMode.YOLO
+                if yolo
+                else ApprovalMode.AUTO
+                if auto
+                else ApprovalMode.MANUAL
+            )
             leases: dict[str, ThreadLease] = {}
-            server = _owned_acp_server_class(server_cls, leases)(
+            server = _owned_acp_server_class(DcodeAgentServer, leases)(
                 build_agent,
+                launch=launch,
+                store=store,
+                modes=session_modes(
+                    launch_mode.value, yolo_allowed=has_yolo_acknowledgement()
+                ),
                 models=models,
                 load_sessions=True,
-                **server_kwargs,
+                checkpointer=checkpointer,
+                agent_info=Implementation(
+                    name="deepagents-code",
+                    title="Deep Agents Code",
+                    version=__version__,
+                ),
             )
             try:
                 await run_acp_agent(server)
             finally:
-                for lease in leases.values():
-                    lease.release()
+                try:
+                    # Clients often exit without `session/close`; stop each
+                    # session's background work before the checkpointer closes.
+                    await server.aclose()
+                finally:
+                    for lease in leases.values():
+                        lease.release()
+                    await server.close_client_connections()
     except KeyboardInterrupt:
         pass
     except Exception as exc:
@@ -5864,8 +5953,8 @@ def cli_main() -> None:
                 sys.exit(2)
             assistant_id = _resolve_agent_arg(args)
             try:
+                import deepagents_acp.server  # noqa: F401  # fail fast on an incompatible install
                 from acp import run_agent as run_acp_agent
-                from deepagents_acp.server import AgentServerACP
             except ImportError as exc:
                 from deepagents_code.update_check import upgrade_command
 
@@ -5894,7 +5983,6 @@ def cli_main() -> None:
                 _run_acp_cli_async(
                     assistant_id=assistant_id,
                     run_acp_agent=run_acp_agent,
-                    agent_server_cls=AgentServerACP,
                     model_name=getattr(args, "model", None),
                     model_params=model_params,
                     summarization_model=resolved_summarization_model,

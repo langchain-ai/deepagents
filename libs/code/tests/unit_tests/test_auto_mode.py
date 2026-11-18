@@ -80,7 +80,7 @@ from deepagents_code.auto_mode import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from langchain.agents.middleware.human_in_the_loop import InterruptOnConfig
     from langchain.agents.middleware.types import AgentMiddleware, AgentState
@@ -6311,6 +6311,71 @@ async def test_manual_fallback_event_survives_an_earlier_threshold_notice(
         await middleware.aafter_model(state, cast("Runtime[Any]", runtime))
 
     assert [event.get("mode") for event in events] == [None, "manual"]
+
+
+async def _review_batch(
+    tmp_path: Path,
+    ai_message: AIMessage,
+    plan_for: Callable[[str, AIMessage], dict[str, Any]],
+    decisions: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Route one planned Auto batch with a stubbed reviewer."""
+    runtime, _store, key = _auto_runtime("thread-1", [])
+    state = {"messages": [ai_message], "_auto_decision_plan": plan_for(key, ai_message)}
+    with patch(
+        "deepagents_code.auto_mode.interrupt",
+        return_value={"decisions": decisions},
+    ) as review:
+        update = await _middleware(tmp_path).aafter_model(
+            cast("AgentState[Any]", state), cast("Runtime[Any]", runtime)
+        )
+    assert update is not None
+    return review.call_args.args[0], update
+
+
+def _second_call_human_plan(key: str, ai_message: AIMessage) -> dict[str, Any]:
+    """Build a plan that allows the first call and escalates the second."""
+    plan = _all_human_plan(key, ai_message)
+    plan["decisions"][0]["disposition"] = "classifier_allow"
+    return plan
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_auto_review_request_names_the_escalated_duplicate(
+    tmp_path: Path, decision: str
+) -> None:
+    """Of two identical calls, the request carries the id of the one escalated."""
+    calls = [
+        {"name": "delete", "args": {"file_path": "old.py"}, "id": call_id}
+        for call_id in ("call-1", "call-2")
+    ]
+    ai_message = AIMessage(content="", tool_calls=cast("Any", calls))
+
+    payload, update = await _review_batch(
+        tmp_path, ai_message, _second_call_human_plan, [{"type": decision}]
+    )
+
+    assert [r["tool_call_id"] for r in payload["action_requests"]] == ["call-2"]
+    revised, *answers = update["messages"]
+    assert [call["id"] for call in revised.tool_calls] == ["call-1", "call-2"]
+    expected_answers = ["call-2"] if decision == "reject" else []
+    assert [message.tool_call_id for message in answers] == expected_answers
+
+
+async def test_auto_review_requests_name_each_call_in_order(tmp_path: Path) -> None:
+    ai_message = _mixed_fallback_batch("order")
+
+    payload, _update = await _review_batch(
+        tmp_path,
+        ai_message,
+        _all_human_plan,
+        [{"type": "approve"}, {"type": "approve"}],
+    )
+
+    requests = payload["action_requests"]
+    assert [(r["tool_call_id"], r["name"], r["args"]) for r in requests] == [
+        (call["id"], call["name"], call["args"]) for call in ai_message.tool_calls
+    ]
 
 
 async def test_auto_events_are_scoped_per_thread(tmp_path: Path) -> None:

@@ -30,7 +30,6 @@ from typing import (
 from uuid import UUID, uuid5
 
 from langchain.agents.middleware.human_in_the_loop import (
-    ActionRequest,
     HITLRequest,
     ReviewConfig,
 )
@@ -49,6 +48,7 @@ from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 from typing_extensions import TypedDict
 
+from deepagents_code._hitl_action_request import ToolCallActionRequest
 from deepagents_code.approval_mode import ApprovalMode, coerce_approval_mode
 from deepagents_code.hooks.interrupt import (
     build_hook_interrupt_payload,
@@ -1322,10 +1322,11 @@ def _ask_permission_via_hitl(
     response = interrupt(
         HITLRequest(
             action_requests=[
-                ActionRequest(
+                ToolCallActionRequest(
                     name=call.name,
                     args=dict(call.args),
                     description=description,
+                    tool_call_id=call.id,
                 )
             ],
             review_configs=[

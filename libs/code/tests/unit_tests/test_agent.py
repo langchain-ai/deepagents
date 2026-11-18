@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import Mock, patch
 
 import pytest
+from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langgraph.errors import GraphInterrupt
@@ -941,6 +942,87 @@ async def test_async_hitl_mismatched_key_fails_closed_without_store_read() -> No
 
     assert store.aget_calls == 0
     assert store.get_calls == 0
+
+
+def _write_call(call_id: str, path: str = "result.txt") -> dict[str, Any]:
+    return {
+        "name": "write_file",
+        "args": {"file_path": path, "content": "done"},
+        "id": call_id,
+        "type": "tool_call",
+    }
+
+
+async def _route_with_decisions(
+    middleware: HumanInTheLoopMiddleware[Any, Any, Any],
+    calls: list[dict[str, Any]],
+    decisions: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Run approval routing with a stubbed reviewer; return payload and update."""
+    store = _LoopBoundAsyncStore({"mode": "manual"})
+    state = {"messages": [AIMessage(content="", tool_calls=cast("Any", calls))]}
+    with patch(
+        "langchain.agents.middleware.human_in_the_loop.interrupt",
+        return_value={"decisions": decisions},
+    ) as review:
+        update = await middleware.aafter_model(
+            cast("Any", state), cast("Any", _async_hitl_runtime(store))
+        )
+    return review.call_args.args[0], update
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_async_hitl_action_request_names_the_gated_duplicate(
+    decision: str,
+) -> None:
+    """Of two identical calls, the request carries the id of the one gated."""
+
+    def gate_second(request: ToolCallRequest) -> bool:
+        return request.tool_call["id"] == "call-2"
+
+    config: InterruptOnConfig = {
+        "allowed_decisions": ["approve", "reject"],
+        "when": gate_second,
+    }
+    middleware = AsyncApprovalHITLMiddleware({"write_file": config})
+
+    payload, update = await _route_with_decisions(
+        middleware,
+        [_write_call("call-1"), _write_call("call-2")],
+        [{"type": decision}],
+    )
+
+    assert [r["tool_call_id"] for r in payload["action_requests"]] == ["call-2"]
+    assert update is not None
+    revised, *answers = update["messages"]
+    assert [call["id"] for call in revised.tool_calls] == ["call-1", "call-2"]
+    expected_answers = ["call-2"] if decision == "reject" else []
+    assert [message.tool_call_id for message in answers] == expected_answers
+
+
+async def test_async_hitl_action_requests_match_stock_plus_tool_call_id() -> None:
+    """Each request names its call, in order, and is otherwise the stock request."""
+    config: InterruptOnConfig = {"allowed_decisions": ["approve", "reject"]}
+    calls = [
+        _write_call("call-a", "a.txt"),
+        {"name": "read_file", "args": {"file_path": "a.txt"}, "id": "call-b"},
+        _write_call("call-c", "c.txt"),
+    ]
+    decisions = [{"type": "approve"}, {"type": "approve"}]
+
+    payload, _ = await _route_with_decisions(
+        AsyncApprovalHITLMiddleware({"write_file": config}), calls, decisions
+    )
+    stock, _ = await _route_with_decisions(
+        HumanInTheLoopMiddleware({"write_file": config}), calls, decisions
+    )
+
+    requests = payload["action_requests"]
+    assert [r["tool_call_id"] for r in requests] == ["call-a", "call-c"]
+    assert [
+        {k: v for k, v in r.items() if k != "tool_call_id"} for r in requests
+    ] == stock["action_requests"]
+    assert payload["review_configs"] == stock["review_configs"]
 
 
 def test_mismatched_live_key_cannot_fall_back_to_legacy_yolo() -> None:

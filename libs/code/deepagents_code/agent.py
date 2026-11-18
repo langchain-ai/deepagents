@@ -28,6 +28,10 @@ if TYPE_CHECKING:
     from deepagents.backends.sandbox import SandboxBackendProtocol
     from deepagents.middleware.async_subagents import AsyncSubAgent
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
+    from langchain.agents.middleware.human_in_the_loop import (
+        ActionRequest,
+        ReviewConfig,
+    )
     from langchain.agents.middleware.types import AgentState
     from langchain.messages import ToolCall
     from langchain_core.language_models import BaseChatModel
@@ -75,6 +79,7 @@ from deepagents_code._glm_5p2_profile import (
     _ensure_glm_5p2_profile_registered,
     _GlmTerminalStallRecovery,
 )
+from deepagents_code._hitl_action_request import with_tool_call_id
 from deepagents_code._invocation import invoked_name
 from deepagents_code._paths import (
     PATHS,
@@ -2219,6 +2224,18 @@ class AsyncApprovalHITLMiddleware(HumanInTheLoopMiddleware[Any, Any, Any]):
             interrupt_on: Stock per-tool approval configurations.
         """
         super().__init__(dict(interrupt_on))
+
+    def _create_action_and_config(
+        self,
+        tool_call: ToolCall,
+        config: InterruptOnConfig,
+        state: AgentState[Any],
+        runtime: Runtime[Any],
+    ) -> tuple[ActionRequest, ReviewConfig]:
+        action, review = super()._create_action_and_config(
+            tool_call, config, state, runtime
+        )
+        return with_tool_call_id(action, tool_call), review
 
     async def aafter_model(
         self,

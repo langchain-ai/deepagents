@@ -1302,6 +1302,12 @@ def test_ask_permission_via_hitl_approve(monkeypatch: pytest.MonkeyPatch) -> Non
 
     def _fake_interrupt(payload: object) -> dict[str, object]:
         assert isinstance(payload, dict)
+        # ACP clients pair the approval with the rendered tool call by this id.
+        requests = payload.get("action_requests")
+        assert isinstance(requests, list)
+        request = requests[0]
+        assert isinstance(request, dict)
+        assert request.get("tool_call_id") == "c1"
         return {"decisions": [{"type": "approve"}]}
 
     monkeypatch.setattr(

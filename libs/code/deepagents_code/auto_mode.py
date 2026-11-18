@@ -68,6 +68,7 @@ from deepagents_code._ask_user_types import (
     decode_multi_select_answer,
 )
 from deepagents_code._cli_context import INHERIT_CLASSIFIER_MODEL
+from deepagents_code._hitl_action_request import with_tool_call_id
 from deepagents_code.approval_mode import (
     ApprovalMode,
     approval_mode_key,
@@ -4035,7 +4036,7 @@ class AutoModeHITLMiddleware(HumanInTheLoopMiddleware[AutoModeState, Any, Any]):
                 "Auto human fallback: this action needs your review.\n\n"
                 f"{action.get('description', '')}"
             )
-        return action, review
+        return with_tool_call_id(action, tool_call), review
 
     def _human_review(
         self,

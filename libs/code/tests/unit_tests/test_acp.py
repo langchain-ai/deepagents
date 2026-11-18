@@ -26,9 +26,9 @@ async def test_auto_graph_adds_trusted_prompt_context() -> None:
 
     graph = Graph()
     store = InMemoryStore()
-    from deepagents_code.acp import _AutoGraph, _prompt
+    from deepagents_code.acp import _AutoGraph, _prompt, _PromptTurn
 
-    token = _prompt.set("Update parser.py")
+    token = _prompt.set(_PromptTurn(text="Update parser.py", turn_id="turn-1"))
     try:
         chunks = [
             chunk
@@ -55,3 +55,32 @@ async def test_auto_graph_adds_trusted_prompt_context() -> None:
     metadata = message.additional_kwargs["deepagents_code_user_prompt"]
     assert metadata["literal_user_text"] == "Update parser.py"
     assert metadata["turn_id"] == context.turn_id
+
+
+async def test_resumes_within_a_prompt_keep_its_turn_id() -> None:
+    from langgraph.types import Command
+
+    from deepagents_code.acp import _AutoGraph, _prompt, _PromptTurn
+
+    contexts: list[CLIContextSchema] = []
+
+    class Graph:
+        checkpointer = object()
+
+        async def astream(self, _value: object, **kwargs: Any) -> AsyncIterator[object]:
+            contexts.append(kwargs["context"])
+            return
+            yield
+
+    auto = _AutoGraph(cast("Pregel[Any, Any, Any, Any]", Graph()), InMemoryStore())
+    config: Any = {"configurable": {"thread_id": "session-1"}}
+    prompt = {"messages": [{"role": "user", "content": "Ask me"}]}
+    token = _prompt.set(_PromptTurn(text="Ask me", turn_id="turn-1"))
+    try:
+        for value in (prompt, Command(resume={"answers": ["yes"]})):
+            async for _ in auto.astream(value, config=config):
+                pass
+    finally:
+        _prompt.reset(token)
+
+    assert [context.turn_id for context in contexts] == ["turn-1", "turn-1"]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from deepagents_code._paths import (
     get_built_in_skills_dir,
@@ -43,6 +43,7 @@ def discover_skills_and_roots(
     plugin_skill_sources: tuple[tuple[Path, str], ...] = (),
     plugin_skill_roots: tuple[Path, ...] = (),
     path_base: Path | None = None,
+    project_root: Path | Literal["launch"] | None = "launch",
 ) -> tuple[list[ExtendedSkillMetadata], list[Path]]:
     """Discover skills and build pre-resolved containment roots.
 
@@ -53,6 +54,9 @@ def discover_skills_and_roots(
         plugin_skill_roots: Plugin-owned roots allowed for content loading.
         path_base: User working directory for resolving relative skill roots.
             Defaults to the process working directory.
+        project_root: Project whose skill directories to include; `None`
+            means the working directory is in no project. Defaults to the
+            project of the process working directory.
 
     Returns:
         Tuple of `(skill metadata list, pre-resolved containment roots)`.
@@ -60,17 +64,18 @@ def discover_skills_and_roots(
     from deepagents_code.config import credentials
     from deepagents_code.skills.load import list_skills
 
+    if project_root == "launch":
+        project_root = credentials.project_root
+
     skills = list_skills(
         built_in_skills_dir=get_built_in_skills_dir(),
         plugin_skill_sources=plugin_skill_sources,
         user_skills_dir=get_user_skills_dir(assistant_id),
-        project_skills_dir=get_project_skills_dir(credentials.project_root),
+        project_skills_dir=get_project_skills_dir(project_root),
         user_agent_skills_dir=get_user_agent_skills_dir(),
-        project_agent_skills_dir=get_project_agent_skills_dir(credentials.project_root),
+        project_agent_skills_dir=get_project_agent_skills_dir(project_root),
         user_claude_skills_dir=get_user_claude_skills_dir(),
-        project_claude_skills_dir=get_project_claude_skills_dir(
-            credentials.project_root
-        ),
+        project_claude_skills_dir=get_project_claude_skills_dir(project_root),
     )
     roots = [
         path.resolve()
@@ -78,11 +83,11 @@ def discover_skills_and_roots(
             get_built_in_skills_dir(),
             *plugin_skill_roots,
             get_user_skills_dir(assistant_id),
-            get_project_skills_dir(credentials.project_root),
+            get_project_skills_dir(project_root),
             get_user_agent_skills_dir(),
-            get_project_agent_skills_dir(credentials.project_root),
+            get_project_agent_skills_dir(project_root),
             get_user_claude_skills_dir(),
-            get_project_claude_skills_dir(credentials.project_root),
+            get_project_claude_skills_dir(project_root),
         )
         if path is not None
     ]

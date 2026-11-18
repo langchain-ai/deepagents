@@ -1888,17 +1888,27 @@ def _server_startup_timeouts(
     }
 
 
-def _startup_timeout_message(server_name: str, seconds: float) -> str:
+def _startup_timeout_message(
+    server_name: str, seconds: float, *, per_server: bool = True
+) -> str:
     """Explain a discovery deadline and how to raise it.
 
+    Args:
+        server_name: Server that missed its deadline.
+        seconds: The deadline it missed.
+        per_server: Whether the server's config is one the user can edit to set
+            its own `startupTimeout`.
+
     Returns:
-        A user-facing error naming both settings that control the deadline.
+        A user-facing error naming the settings that control the deadline.
     """
+    override = (
+        "`startupTimeout` for this server in its MCP config, or " if per_server else ""
+    )
     return (
         f"MCP server {server_name!r} did not finish connecting and listing its "
-        f"tools within {seconds:g}s. Raise `startupTimeout` for this server in "
-        "its MCP config, or `[mcp].startup_timeout` in config.toml "
-        "(DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT)."
+        f"tools within {seconds:g}s. Raise {override}`[mcp].startup_timeout` in "
+        "config.toml (DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT)."
     )
 
 
@@ -2093,6 +2103,7 @@ async def _mount_backends(
     *,
     redact: Mapping[str, bool],
     timeouts: Mapping[str, float] | None = None,
+    per_server_timeouts: bool = True,
     progress: LaunchStatus | None = None,
 ) -> tuple[
     FastMCPClient[Any],
@@ -2118,6 +2129,8 @@ async def _mount_backends(
             that interpolates `${VAR}` references.
         timeouts: Per-server discovery deadline in seconds. Servers missing
             from the mapping have no deadline.
+        per_server_timeouts: Whether a timeout error may point the user at a
+            server's own `startupTimeout`.
         progress: Optional receiver notified as each server settles.
 
     Returns:
@@ -2210,7 +2223,9 @@ async def _mount_backends(
                 )
                 failures[server_name] = (
                     "error",
-                    _startup_timeout_message(server_name, limit),
+                    _startup_timeout_message(
+                        server_name, limit, per_server=per_server_timeouts
+                    ),
                 )
                 _abandon_attempt(attempt, owned)
                 return
@@ -2352,6 +2367,7 @@ async def _load_tools_from_config(
     stateless: bool = False,
     session_manager: MCPSessionManager | None = None,
     progress: LaunchStatus | None = None,
+    runtime_config: bool = False,
 ) -> tuple[list[BaseTool], MCPSessionManager | None, list[MCPServerInfo]]:
     """Build MCP connections from a validated config and load tools.
 
@@ -2374,6 +2390,10 @@ async def _load_tools_from_config(
         stateless: When `True`, tools avoid returning an owned session manager.
         session_manager: Optional externally owned runtime session manager.
         progress: Optional receiver notified as each server's discovery settles.
+        runtime_config: The servers arrived at runtime, as from an ACP client,
+            rather than from a file the user edits. Their failures carry no
+            detail, since the config holds literal tokens, and timeout errors
+            don't point at a per-server setting the user can't reach.
 
     Returns:
         Tuple of `(tools_list, session_manager, server_infos)`.
@@ -2396,7 +2416,10 @@ async def _load_tools_from_config(
     # Whether each server's config interpolates `${VAR}`. Captured from the
     # *raw* config: once refs are expanded, an error message could echo a
     # resolved secret, so those servers' failures are reported without detail.
-    redacts = {name: _config_uses_env_interpolation(cfg) for name, cfg in server_items}
+    redacts = {
+        name: runtime_config or _config_uses_env_interpolation(cfg)
+        for name, cfg in server_items
+    }
     # The resolver reads config files, which `blockbuster` rejects on the loop.
     timeouts = await asyncio.to_thread(_server_startup_timeouts, server_items)
 
@@ -2420,7 +2443,7 @@ async def _load_tools_from_config(
         # `server_config` to the expanded copy. Once `${...}` refs are expanded,
         # a downstream setup error may echo the resolved (secret-bearing) value,
         # so those messages are redacted; plain configs keep full detail.
-        redact_failure_details = _config_uses_env_interpolation(server_config)
+        redact_failure_details = redacts[server_name]
         # Config env-var resolution is the only step that raises `TypeError`
         # (non-string field). Keep it in its own `try` so an unexpected
         # `TypeError` from the connectivity checks below — whose contract is
@@ -2540,6 +2563,7 @@ async def _load_tools_from_config(
         },
         redact=redacts,
         timeouts=timeouts,
+        per_server_timeouts=not runtime_config,
         progress=progress,
     )
     runtime_manager.adopt(client, stack)
@@ -2738,6 +2762,29 @@ async def get_mcp_tools(
     """  # noqa: DOC502 - surfaced via `load_mcp_config`
     config = load_mcp_config(config_path)
     return await _load_tools_from_config(config)
+
+
+async def load_mcp_tools_from_config(
+    config: dict[str, Any], *, cwd: str | None = None
+) -> tuple[list[BaseTool], MCPSessionManager | None, list[MCPServerInfo]]:
+    """Validate an in-memory MCP config and load its tools.
+
+    For servers that arrive at runtime rather than from a config file, such as
+    the ones an ACP client supplies with each session.
+
+    Args:
+        config: MCP config with an `mcpServers` mapping.
+        cwd: Working directory for stdio servers that don't set their own.
+
+    Returns:
+        Tuple of `(tools_list, runtime_session_manager, server_infos)`.
+    """
+    _validate_mcp_config_top_level(config)
+    _validate_mcp_config_servers(config)
+    server_cwds = dict.fromkeys(config["mcpServers"], cwd) if cwd else None
+    return await _load_tools_from_config(
+        config, server_cwds=server_cwds, runtime_config=True
+    )
 
 
 _UNTRUSTED_PROJECT_SERVER_ERROR = (

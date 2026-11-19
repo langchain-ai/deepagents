@@ -15,8 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import Command, interrupt
 
-from langchain_quickjs import CodeInterpreterMiddleware
-from langchain_quickjs import _format as format_module
+from langchain_quickjs import CodeInterpreterMiddleware, _format as format_module
 from tests._common import FakeChatModel
 
 if TYPE_CHECKING:
@@ -66,10 +65,7 @@ def _run(code: str, tmp_path: Path) -> ToolMessage:
         middleware=[middleware],
         backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=True),
     )
-    try:
-        result = agent.invoke({"messages": [HumanMessage(content="go")]})
-    finally:
-        middleware._registry.close()
+    result = agent.invoke({"messages": [HumanMessage(content="go")]})
     return _eval_message(result)
 
 
@@ -185,15 +181,12 @@ async def test_image_survives_interrupt_and_resume(tmp_path: Path) -> None:
         checkpointer=InMemorySaver(),
     )
     config = RunnableConfig(configurable={"thread_id": "image-resume"})
-    try:
-        await agent.ainvoke({"messages": [HumanMessage(content="go")]}, config)
-        snapshot = await agent.aget_state(config)
-        assert len(snapshot.interrupts) == 1
-        result = await agent.ainvoke(
-            Command(resume={snapshot.interrupts[0].id: "approved"}), config
-        )
-    finally:
-        middleware._registry.close()
+    await agent.ainvoke({"messages": [HumanMessage(content="go")]}, config)
+    snapshot = await agent.aget_state(config)
+    assert len(snapshot.interrupts) == 1
+    result = await agent.ainvoke(
+        Command(resume={snapshot.interrupts[0].id: "approved"}), config
+    )
 
     message = _eval_message(result)
     assert _image(message)["base64"] == _PNG_B64

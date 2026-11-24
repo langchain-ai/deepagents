@@ -22,6 +22,7 @@ from tests.unit_tests.middleware.skill_tools_support import (
     read,
     skills_backend,
     stub_anthropic,
+    stub_openai,
     tool_messages,
     write_skill,
 )
@@ -119,6 +120,29 @@ def test_general_purpose_subagent_searches_the_tools_it_inherits(tmp_path: Path,
     assert "defer_loading" not in json.dumps(stub.bodies)
 
 
+def test_general_purpose_subagent_binds_a_found_tool_where_tools_cannot_go_inline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    model, stub = stub_anthropic(
+        monkeypatch,
+        [
+            [call("task", "t1", description="refund order 42", subagent_type="general-purpose")],
+            [call("tool_search", "s1", query="refund")],
+            "refunded",
+            "done",
+        ],
+        model=_NO_INLINE_TOOLS_MODEL,
+    )
+
+    invoke(_agent(tmp_path, model), {"messages": [HumanMessage("delegate the refund")]}, mode)
+
+    parent, first, found, resumed = (_tool_names(body) for body in stub.bodies)
+    assert "tool_search" in first
+    assert not {"refund_order", "get_compensation"} & set(first)
+    assert sorted(found) == sorted([*first, "refund_order"])
+    assert resumed == parent
+    assert "defer_loading" not in json.dumps(stub.bodies)
+    assert "tool_addition" not in json.dumps(stub.bodies)
+
+
 def test_isolated_subagent_neither_takes_nor_returns_loaded_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     model, stub = stub_anthropic(
         monkeypatch,
@@ -175,6 +199,22 @@ def test_skill_naming_a_searchable_tool_discloses_it_inline(tmp_path: Path, monk
     assert _inline_tools(disclosed) == [(_tool_result_index(disclosed, "r1") + 1, ["refund_order"])]
     assert _inline_tools(later) == _inline_tools(disclosed)
     assert _tool_names(disclosed) == _tool_names(before) == _tool_names(later)
+    assert "defer_loading" not in json.dumps(stub.bodies)
+    assert tool_messages(result, "refund_order")[0].content == "refunded 42"
+
+
+def test_openai_skill_naming_a_searchable_tool_discloses_it_inline(tmp_path: Path, mode: str) -> None:
+    path = write_skill(tmp_path, "billing", "refund_order")
+    model, stub = stub_openai([[read("r1", path)], [call("refund_order", "c1", order_id="42")], "done"])
+
+    result = invoke(_agent(tmp_path, model, skills=[SKILLS_SOURCE]), {"messages": [HumanMessage("use the billing skill")]}, mode)
+
+    before, disclosed, _ = stub.bodies
+    read_result = next(i for i, item in enumerate(disclosed["input"]) if item.get("type") == "function_call_output" and item["call_id"] == "r1")
+    additions = [(i, [t["name"] for t in item["tools"]]) for i, item in enumerate(disclosed["input"]) if item.get("type") == "additional_tools"]
+    assert "refund_order" not in json.dumps(before)
+    assert additions == [(read_result + 1, ["refund_order"])]
+    assert disclosed["tools"] == before["tools"]
     assert "defer_loading" not in json.dumps(stub.bodies)
     assert tool_messages(result, "refund_order")[0].content == "refunded 42"
 

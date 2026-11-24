@@ -198,6 +198,23 @@ def test_skill_naming_a_searchable_tool_binds_it_where_tools_cannot_go_inline(tm
     assert tool_messages(result, "refund_order")[0].content == "refunded 42"
 
 
+def test_a_skill_read_and_a_search_in_one_turn_both_disclose_after_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    path = write_skill(tmp_path, "billing", "refund_order")
+    model, stub = stub_anthropic(
+        monkeypatch,
+        [[read("r1", path), call("tool_search", "s1", query="pay")], [call("get_compensation", "c1", employee_id="7")], "done"],
+    )
+
+    result = invoke(_agent(tmp_path, model, skills=[SKILLS_SOURCE]), {"messages": [HumanMessage("go")]}, mode)
+
+    _, disclosed, later = stub.bodies
+    system_turns = _inline_tools(disclosed)
+    assert system_turns[0][0] == _tool_result_index(disclosed, "s1") + 1
+    assert sorted(name for _, names in system_turns for name in names) == ["get_compensation", "refund_order"]
+    assert later["messages"][: len(disclosed["messages"])] == disclosed["messages"]
+    assert tool_messages(result, "get_compensation")[0].content == "pay for 7"
+
+
 def test_fork_searches_and_keeps_a_skill_disclosure_where_its_parent_has_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     path = write_skill(tmp_path, "billing", "refund_order")
     model, stub = stub_anthropic(

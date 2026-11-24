@@ -89,6 +89,11 @@ def _inline_tools(body: dict[str, Any]) -> list[tuple[int, list[str]]]:
     ]
 
 
+def _shown_tools(body: dict[str, Any]) -> set[str]:
+    """Return every tool a request defines, in `tools` or inline."""
+    return {*_tool_names(body), *(name for _, names in _inline_tools(body) for name in names)}
+
+
 def _tool_result_index(body: dict[str, Any], call_id: str) -> int:
     """Return the index of the user turn carrying the result for `call_id`."""
     return next(
@@ -255,25 +260,29 @@ def test_a_skill_read_and_a_search_in_one_turn_both_disclose_after_it(tmp_path: 
     assert tool_messages(result, "get_compensation")[0].content == "pay for 7"
 
 
-def test_fork_searches_and_keeps_a_skill_disclosure_where_its_parent_has_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+@pytest.mark.parametrize("model_kwargs", [{}, {"model": _NO_INLINE_TOOLS_MODEL}], ids=["inline", "bound"])
+def test_fork_keeps_the_tools_its_parent_found_where_the_parent_has_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, model_kwargs: dict[str, str]
+) -> None:
     path = write_skill(tmp_path, "billing", "refund_order")
     model, stub = stub_anthropic(
         monkeypatch,
         [
             [read("r1", path)],
+            [call("tool_search", "s1", query="pay")],
             [call("get_weather", "w1", city="Paris")],
             [call("task", "t1", description="finish up", subagent_type="worker")],
             "fork done",
             "done",
         ],
+        **model_kwargs,
     )
     worker = {"name": "worker", "description": "Continues with context.", "mode": "fork"}
 
     invoke(_agent(tmp_path, model, skills=[SKILLS_SOURCE], subagents=[worker]), {"messages": [HumanMessage("go")]}, mode)
 
-    parent, fork = stub.bodies[2:4]
-    assert _inline_tools(parent) == [(_tool_result_index(parent, "r1") + 1, ["refund_order"])]
-    assert "tool_search" in _tool_names(fork)
+    parent, fork = stub.bodies[3:5]
+    assert {"refund_order", "get_compensation"} <= _shown_tools(parent)
     assert fork["tools"] == parent["tools"]
     assert fork["system"] == parent["system"]
     # The fork's task joins the parent's last turn, so every turn before it is shared.

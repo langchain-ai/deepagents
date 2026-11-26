@@ -50,12 +50,31 @@ async for chunk in client.runs.stream(
 
 Find your deployment URL in LangSmith under **Deployments**. See the [LangGraph SDK docs](https://langchain-ai.github.io/langgraph/concepts/sdk/) for more.
 
+## Search team decisions locally
+
+To query an authenticated MCP server from the local SDK, use a Loom test namespace that contains a saved decision. Set these environment variables in your shell. [Loom MCP setup](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/mcp-clients.md)
+
+| Variable | Value |
+|----------|-------|
+| `LOOM_BASE_URL` | Base URL of your Loom server, e.g. `https://loom.example.org` |
+| `LOOM_API_KEY` | A [viewer token](https://github.com/ClickHouse/loom/blob/main/docs/guides/tokens-and-grants.md) scoped to that namespace |
+| `ANTHROPIC_API_KEY` | API key for the example's default model |
+
+From this directory, run the script with a question about your saved decision.
+
+```bash
+uv run recall_decision.py "Which release branch did we agree to support?"
+```
+
+The script passes only `loom_search` from the server's read-only toolset to the agent. The MCP session stays open while the agent calls the tool and uses the result to answer.
+
 ## Structure
 
 ```
 deploy-mcp-docs-agent/
-├── AGENTS.md     # Agent instructions and answer format
-└── agent.json    # Deploy config (name, model)
+├── AGENTS.md           # Agent instructions and answer format
+├── agent.json          # Deploy config (name, model)
+└── recall_decision.py  # Local SDK example for an authenticated server
 ```
 
 ## Resources

@@ -5010,6 +5010,7 @@ def _check_mcp_project_trust(
     from rich.markup import escape
 
     from deepagents_code.config import _preview_dotenv_environ, use_environment
+    from deepagents_code.mcp_config import preview_env_interpolation
 
     # Fingerprints cover `${VAR}` values after interpolation, so check and save
     # approvals under the same project dotenv snapshot the server builds from
@@ -5059,6 +5060,19 @@ def _check_mcp_project_trust(
         prompt_console.print(
             f'  [bold]"{escape(name)}"[/bold] ({escape(kind)}):  {escape(summary)}'
         )
+        if "${" in summary:
+            # Show what the `${VAR}` references resolve to under the same
+            # snapshot the approval fingerprint binds, so the user approves the
+            # effective command or endpoint rather than placeholder text.
+            with use_environment(mcp_environ):
+                effective = preview_env_interpolation(summary)
+            if effective != summary:
+                verb = "runs" if kind == "stdio" else "connects to"
+                prompt_console.print(
+                    f"    [dim]{verb}: {escape(effective)}[/dim]",
+                    highlight=False,
+                    soft_wrap=True,
+                )
         source = server_sources.get(name)
         if source is not None:
             prompt_console.print(

@@ -12,7 +12,7 @@ Separate operations by what they actually access and do, not connector names. A 
 
 ## Actual configuration surfaces
 
-Use the resolved assistant directory from runtime context; do not assume the working directory is the assistant home. Inspect its `AGENTS.md`, `agents/<name>/AGENTS.md`, and `skills/configuration-hardening/` plus relevant configured skill sources. Do not substitute Fleet memory paths, tool manifests, connection blocks, or sharing blocks.
+Use the resolved assistant directory from runtime context; do not assume the working directory is the assistant home. Inspect its `AGENTS.md`, `agents/<name>/AGENTS.md`, and `skills/configuration-hardening/` plus relevant configured skill sources.
 
 - `get_agent_tools` supplies `agents` for the calling graph, `latest_agents` for the latest graph, `saved_changes_inactive`, and `current_turn_uses_previous_graph`. Use exact tool identities and available attachment metadata. Null tool lists mean uninspected capabilities. A selectable tool is not necessarily attached.
 - Local agent `tools` frontmatter contains exact persistent tool names. An empty list grants no selected tools; omission may inherit tools for ordinary custom agents. Preserve explicit lists for research. `task(tools=[...])` adds available tools for that invocation only. Attaching a tool to research does not itself remove it from main: verify both roles and report any unsupported removal instead of claiming exclusive placement.

@@ -162,8 +162,14 @@ def __getattr__(name: str) -> str:
     raise AttributeError(msg)
 
 
-_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR
-"""wcmatch flags enabling brace expansion and `**` globstar recursion."""
+_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR | wcglob.DOTGLOB
+"""wcmatch flags for permission matching: brace expansion, `**` recursion, and dotfiles.
+
+`DOTGLOB` makes `*` and `**` match leading-dot names, so a rule like `/**` also covers
+`/.env` and `/secrets/.ssh/key`. Without it, hidden paths would slip past wildcard
+`deny`/`interrupt` rules. This is deliberately broader than the `glob` tool's discovery
+semantics (see `backends/utils.py`), which skip dotfiles unless the pattern names them.
+"""
 
 _SYNC_GLOB_WORKERS = 4
 """Thread-pool size for synchronous glob operations."""

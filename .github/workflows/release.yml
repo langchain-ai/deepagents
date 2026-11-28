@@ -83,6 +83,13 @@ on:
           "Tolerate a ripgrep install failure in pre-release checks
           (danger!) - the rg-gated artifact tests will skip. Passed automatically
           when the merged release PR carries the ci:skip-ripgrep label"
+      full-unit-tests:
+        required: false
+        type: boolean
+        default: false
+        description:
+          "Run the full unit-test suite in pre-release checks even when CI on
+          the release PR already passed on identical code"
 
 env:
   UV_NO_SYNC: "true"
@@ -671,6 +678,9 @@ jobs:
     environment: release
     permissions:
       contents: read
+      # Read the release PR's CI results; see "Reuse release PR test results".
+      checks: read
+      pull-requests: read
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -714,6 +724,62 @@ jobs:
         with:
           name: dist
           path: ${{ env.WORKING_DIR }}/dist/
+
+      # Helper scripts come from the workflow's own revision, not the release
+      # SHA, which may predate them (same pattern as the release-notes script).
+      - name: Check out release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: _workflow
+          sparse-checkout: |
+            .github/scripts/release/install_ripgrep.sh
+            .github/scripts/release/release_pr_test_evidence.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Skips the unit-test suite when CI on the release PR already ran it on
+      # exactly this code: the release commit matches a PR commit whose CI
+      # tests passed (curated changelog aside), main had not moved since, and
+      # the wheel ships the tested source files byte for byte. CI tests the
+      # source tree and this job tests the wheel, so the last check is what
+      # makes them the same code. Any missing or ambiguous evidence prints
+      # reuse=false and the full suite runs as before; the script never fails
+      # the job. See the script's docstring for the exact conditions.
+      #
+      # Not with `dangerous-skip-ripgrep-check`: that comes from the release
+      # PR's `ci:skip-ripgrep` label, under which CI passes with the rg-gated
+      # tests skipped. Reusing that result would publish with no real-binary
+      # grep coverage and no "Published without ripgrep coverage" record, so
+      # those releases run the full suite and their own ripgrep install.
+      - name: Reuse release PR test results
+        id: reuse
+        if: ${{ !inputs.full-unit-tests && !inputs.dangerous-skip-ripgrep-check }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ needs.build.outputs.release-sha }}
+          PKG_NAME: ${{ needs.build.outputs.pkg-name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: |
+          set -euo pipefail
+          result=$(python3 _workflow/.github/scripts/release/release_pr_test_evidence.py)
+          printf '%s\n' "$result" >> "$GITHUB_OUTPUT"
+          reason=$(sed -n 's/^reason=//p' <<< "$result")
+          commit=$(sed -n 's/^commit=//p' <<< "$result")
+          if grep -qx 'reuse=true' <<< "$result"; then
+            echo "::notice title=Unit tests reused from release PR CI::$reason"
+            {
+              echo "### Unit tests reused from release PR CI"
+              echo ""
+              echo "$reason. CI's results for this package on Python $PYTHON_VERSION: https://github.com/${REPO}/commit/${commit}/checks"
+              echo ""
+              echo "The wheel ships the tested source files byte for byte, so the unit-test suite was not repeated. Re-dispatch with \`full-unit-tests=true\` to run it anyway."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Running the full unit-test suite: $reason"
+          fi
 
       - name: Verify package pins SDK at or ahead of workspace version
         if: |
@@ -788,7 +854,7 @@ jobs:
         working-directory: ${{ env.WORKING_DIR }}
 
       - name: Install sandbox provider extras
-        if: needs.build.outputs.package == 'deepagents-code'
+        if: needs.build.outputs.package == 'deepagents-code' && steps.reuse.outputs.reuse != 'true'
         run: uv sync --group test --extra all-sandboxes
         working-directory: ${{ env.WORKING_DIR }}
 
@@ -805,18 +871,6 @@ jobs:
           # `uv pip`; unset it so the install targets the existing `.venv`.
           env -u UV_PYTHON VIRTUAL_ENV=.venv uv pip install "${INSTALL_ARGS[@]}"
 
-      # The installer comes from the workflow's own revision, not the release
-      # SHA, which may predate it (same pattern as the release-notes script).
-      - name: Check out ripgrep installer
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: _workflow
-          sparse-checkout: |
-            .github/scripts/release/install_ripgrep.sh
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
       # The install itself has no timeout: release artifacts must be validated
       # with the real ripgrep path exercised. `DEEPAGENTS_RIPGREP_EXPECTED=1`
       # makes the rg-gated tests fail rather than skip if `rg` goes missing
@@ -832,6 +886,7 @@ jobs:
       # the binary landed (or was already on the image) -- and this is the run
       # where losing the symlink containment check matters most.
       - name: Install ripgrep
+        if: steps.reuse.outputs.reuse != 'true'
         env:
           SKIP_RIPGREP_CHECK: ${{ inputs.dangerous-skip-ripgrep-check }}
         run: |
@@ -866,6 +921,7 @@ jobs:
           exit 0
 
       - name: Run unit tests
+        if: steps.reuse.outputs.reuse != 'true'
         run: make test COV_ARGS= PYTEST_EXTRA="-v"
         working-directory: ${{ env.WORKING_DIR }}
 

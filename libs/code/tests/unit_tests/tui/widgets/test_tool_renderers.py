@@ -57,7 +57,9 @@ def test_write_widget_redacts_credential_file_content(file_path: str) -> None:
         WriteFileApprovalWidget(
             {
                 "file_path": file_path,
-                "content": "SECRET_KEY=supersecret",
+                "content": (
+                    "SECRET_KEY=supersecret\n# OLD_KEY=supersecret\n#supersecret"
+                ),
                 "file_extension": "text",
             }
         ).compose()
@@ -168,9 +170,13 @@ def test_edit_widget_redacts_credential_file_diff() -> None:
         EditFileApprovalWidget(
             {
                 "file_path": "config/.env.local",
-                "diff_lines": ["+API_TOKEN=leaked"],
-                "old_string": "",
-                "new_string": "API_TOKEN=leaked",
+                "diff_lines": [
+                    "-# OLD_TOKEN=leaked",
+                    "+API_TOKEN=leaked",
+                    "+#leaked",
+                ],
+                "old_string": "# OLD_TOKEN=leaked",
+                "new_string": "API_TOKEN=leaked\n#leaked",
             }
         ).compose()
     )
@@ -227,7 +233,9 @@ def test_delete_widget_redacts_credential_file(tmp_path: Path) -> None:
     path, so this pins that the sensitivity check still fires on that path.
     """
     target = tmp_path / ".env"
-    target.write_text("API_KEY=supersecret\n", encoding="utf-8")
+    target.write_text(
+        "API_KEY=supersecret\n# OLD_KEY=supersecret\n#supersecret\n", encoding="utf-8"
+    )
 
     widget_class, data = get_renderer("delete").get_approval_widget(
         {"file_path": str(target)}

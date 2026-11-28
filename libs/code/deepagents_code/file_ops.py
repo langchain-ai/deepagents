@@ -561,15 +561,17 @@ def redact_dotenv_line(line: str) -> str:
     Values are masked, except boolean-like flags and URLs. A URL is shown only
     as its `scheme://host[:port]` (see `_dotenv_url_destination`) so the user
     can see where a setting sends traffic without exposing credentials embedded
-    in it. Blank and comment lines pass through; anything else (a multi-line
-    value's continuation, malformed input) is masked whole.
+    in it. Blank lines pass through; comment bodies and other unrecognized
+    content are masked.
 
     Returns:
         The display form of the line.
     """
     stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
+    if not stripped:
         return line
+    if stripped.startswith("#"):
+        return line[: len(line) - len(line.lstrip())] + "# " + _DOTENV_MASK
     match = _DOTENV_ASSIGNMENT_RE.match(line)
     if match is None:
         return _DOTENV_MASK

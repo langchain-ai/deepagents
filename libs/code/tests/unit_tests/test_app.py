@@ -13202,6 +13202,10 @@ class TestShellCommandInterrupt:
 
         import deepagents_code.config as config_mod
 
+        # A running app has bootstrapped long before a user command. Without
+        # this, a test that happens to run first in its worker bootstraps here,
+        # which bridges the prefixed key over `LANGSMITH_API_KEY`.
+        monkeypatch.setattr(config_mod._bootstrap_state, "done", True)
         launch = dict.fromkeys(config_mod._USER_LANGSMITH_ENV_VARS)
         carrier = json.dumps({"launch": launch, "user": dict(launch)})
         monkeypatch.setenv("LANGSMITH_API_KEY", "dcode-only-key")

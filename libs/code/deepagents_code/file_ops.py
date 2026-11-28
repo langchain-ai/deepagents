@@ -525,6 +525,8 @@ def _dotenv_url_destination(value: str) -> str | None:
     secret (basic-auth passwords, webhook tokens, `?key=` parameters). A `/…`
     suffix marks that something after the host was hidden.
     """
+    if any(char.isspace() or not char.isprintable() for char in value):
+        return None
     try:
         parts = urlsplit(value)
         port = parts.port

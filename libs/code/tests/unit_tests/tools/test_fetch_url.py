@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import threading
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -420,6 +421,113 @@ def test_fetch_pins_connection_for_non_ascii_hostname(
 
     assert dialed
     assert set(dialed) == {"8.8.8.8"}
+
+
+def _recording_connector() -> tuple[Callable[..., socket.socket], list[str]]:
+    """Return a `create_connection` stand-in that records hosts and never dials."""
+    dialed: list[str] = []
+
+    def _impl(address: tuple[str, int], *_args: Any, **_kwargs: Any) -> socket.socket:
+        dialed.append(address[0])
+        msg = "recording stub: no network"
+        raise OSError(msg)
+
+    return _impl, dialed
+
+
+def test_pinned_dns_refuses_other_hosts_on_fetch_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host other than the pinned one is refused, not resolved normally."""
+    from urllib3.util import connection as urllib3_connection
+
+    connector, dialed = _recording_connector()
+    monkeypatch.setattr(urllib3_connection, "create_connection", connector)
+
+    with (
+        tools._pinned_dns("example.com", ["93.184.216.34"]),
+        pytest.raises(tools._UnpinnedHostError, match="only the validated host"),
+    ):
+        urllib3_connection.create_connection(("internal.example.com", 80))
+
+    assert dialed == []
+
+
+def test_pinned_dns_dials_allowed_ip_for_pinned_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pinned host is rewritten to its validated IP."""
+    from urllib3.util import connection as urllib3_connection
+
+    connector, dialed = _recording_connector()
+    monkeypatch.setattr(urllib3_connection, "create_connection", connector)
+
+    with (
+        tools._pinned_dns("example.com", ["93.184.216.34"]),
+        pytest.raises(OSError, match="recording stub"),
+    ):
+        urllib3_connection.create_connection(("example.com", 80))
+
+    assert dialed == ["93.184.216.34"]
+
+
+def test_pinned_dns_passes_through_other_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unrelated threads are unaffected while the process-global patch is live."""
+    from urllib3.util import connection as urllib3_connection
+
+    connector, dialed = _recording_connector()
+    monkeypatch.setattr(urllib3_connection, "create_connection", connector)
+    errors: list[BaseException] = []
+
+    def _other_thread() -> None:
+        try:
+            urllib3_connection.create_connection(("unrelated.example.org", 443))
+        except BaseException as exc:  # noqa: BLE001  # captured for assertion
+            errors.append(exc)
+
+    with tools._pinned_dns("example.com", ["93.184.216.34"]):
+        worker = threading.Thread(target=_other_thread)
+        worker.start()
+        worker.join()
+
+    assert dialed == ["unrelated.example.org"]
+    assert len(errors) == 1
+    assert not isinstance(errors[0], tools._UnpinnedHostError)
+
+
+@pytest.mark.parametrize(
+    ("url", "ip"),
+    [
+        ("http://example.com/", "93.184.216.34"),
+        ("http://EXAMPLE.com/", "93.184.216.34"),
+        ("http://example.com./", "93.184.216.34"),
+        ("https://example.com:8443/path?q=1", "93.184.216.34"),
+        ("http://[2606:4700:4700::1111]/", "2606:4700:4700::1111"),
+        ("http://faß.example.com/", "93.184.216.34"),
+    ],
+)
+def test_fetch_dials_pinned_ip_for_valid_url_shapes(
+    monkeypatch: pytest.MonkeyPatch, url: str, ip: str
+) -> None:
+    """Failing closed must not refuse legitimate URLs urllib3 normalizes."""
+    from urllib3.util import connection as urllib3_connection
+
+    def _resolver(_host: str, port: int | None, *_a: Any, **_k: Any) -> list[Any]:
+        family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+    connector, dialed = _recording_connector()
+    monkeypatch.setattr(socket, "getaddrinfo", _resolver)
+    monkeypatch.setattr(urllib3_connection, "create_connection", connector)
+
+    with pytest.raises(requests.exceptions.ConnectionError) as exc_info:
+        tools._fetch_with_redirects(url, timeout=1)
+
+    assert "only the validated host" not in str(exc_info.value)
+    assert dialed
+    assert set(dialed) == {ip}
 
 
 def test_fetch_url_blocks_imds(monkeypatch: pytest.MonkeyPatch) -> None:

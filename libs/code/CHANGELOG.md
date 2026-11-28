@@ -19,6 +19,11 @@
 * **code:** show keys and URL hosts when approving `.env` writes ([#8059](https://github.com/langchain-ai/deepagents/issues/8059)) ([ab6de72](https://github.com/langchain-ai/deepagents/commit/ab6de72142c003822a2714f407273ca54fe2d06d))
 * **code:** stop project `.env` from redirecting provider and LangSmith endpoints ([#8058](https://github.com/langchain-ai/deepagents/issues/8058)) ([0f444e1](https://github.com/langchain-ai/deepagents/commit/0f444e1ee28ed31d9af767ec2341df05811e63d5))
 
+### Dependencies
+
+- `deepagents`: `==0.7.42` → `==0.7.43`
+- `langgraph-runtime-inmem`: `>=0.38.6,<1.0.0` → `>=0.39.0,<1.0.0`
+
 ## [0.2.15](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.14...deepagents-code==0.2.15) (2026-11-26)
 
 ### Bug Fixes

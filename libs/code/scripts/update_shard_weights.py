@@ -22,7 +22,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-_DURATION = re.compile(r"^([0-9.]+)s (?:setup|call|teardown)\s+(\S+)$")
+# The node ID runs to the end of the line: parametrize IDs can contain spaces.
+_DURATION = re.compile(r"^([0-9.]+)s (?:setup|call|teardown)\s+(\S+::.+)$")
 _PREFIX = "tests/unit_tests/"
 _ROOT = Path(__file__).resolve().parents[1]
 _OUTPUT = _ROOT / "tests" / "unit_tests" / "shard_weights.json"

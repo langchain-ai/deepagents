@@ -94,3 +94,29 @@ def test_recorded_weights_cover_the_current_test_files() -> None:
     assert files, "no test files discovered"
     missing = files - set(weights)
     assert len(missing) <= len(files) // 4, sorted(missing)[:10]
+
+
+def test_duration_parser_keeps_parametrize_ids_with_spaces() -> None:
+    """Spaces in a parametrize ID must not drop the test's duration."""
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "update_shard_weights.py"
+    spec = importlib.util.spec_from_file_location("update_shard_weights", script)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    lines = [
+        "1.50s call     tests/unit_tests/test_x.py::test_a[import time; sleep(5)]",
+        "0.25s setup    tests/unit_tests/test_x.py::test_a[import time; sleep(5)]",
+        "0.10s call     tests/unit_tests/test_x.py::test_b",
+        "(12 durations < 0.005s hidden.  Use -vv to show these durations.)",
+    ]
+    tests = module.parse_durations(lines)
+    assert tests == {
+        "tests/unit_tests/test_x.py::test_a[import time; sleep(5)]": 1.75,
+        "tests/unit_tests/test_x.py::test_b": 0.10,
+    }
+    assert module.file_weights(tests) == {"test_x.py": 1.85}

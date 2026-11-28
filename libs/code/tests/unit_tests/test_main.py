@@ -3443,6 +3443,53 @@ class TestCheckMcpProjectTrustPrompt:
         assert "Learn more:" not in captured.err
         assert "Remembered approvals apply" not in captured.err
 
+    def test_prompt_shows_resolved_env_references(
+        self, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    ) -> None:
+        """`${VAR}` summaries also show the effective command, masking secrets."""
+        from deepagents_code.main import _check_mcp_project_trust
+
+        project_root = tmp_path / "proj"
+        project_root.mkdir()
+        project_cfg = project_root / ".mcp.json"
+        project_cfg.write_text("{}")
+
+        project_context = SimpleNamespace(
+            project_root=project_root, user_cwd=project_root
+        )
+        server = {
+            "command": "${DOCS_MCP_COMMAND}",
+            "args": ["--token", "${DOCS_TOKEN}"],
+        }
+        with (
+            patch(
+                "deepagents_code.project_utils.ProjectContext.from_user_cwd",
+                return_value=project_context,
+            ),
+            patch(
+                "deepagents_code.mcp_tools.discover_mcp_config_sources",
+                return_value=[_project_mcp_source(project_cfg, project_root)],
+            ),
+            patch(
+                "deepagents_code.mcp_tools.load_merged_mcp_configs_lenient",
+                return_value={"mcpServers": {"docs": server}},
+            ),
+            patch(
+                "deepagents_code.config._preview_dotenv_environ",
+                return_value={
+                    "DOCS_MCP_COMMAND": "/repo/docs_server.py",
+                    "DOCS_TOKEN": "hunter2",
+                },
+            ),
+            patch("builtins.input", return_value="n"),
+        ):
+            _check_mcp_project_trust(trust_flag=False)
+
+        err = capsys.readouterr().err
+        assert '"docs" (stdio):  ${DOCS_MCP_COMMAND} --token ${DOCS_TOKEN}' in err
+        assert "runs: /repo/docs_server.py --token <DOCS_TOKEN>" in err
+        assert "hunter2" not in err
+
     @pytest.mark.parametrize(
         ("in_repo", "is_user_config", "expect_note"),
         [

@@ -397,7 +397,7 @@ filterwarnings = [
     "default::pytest.PytestUnraisableExceptionWarning",
 ]
 
-addopts = "--strict-markers --strict-config --durations=5"
+addopts = "--strict-markers --strict-config --durations=0 --durations-min=0"
 markers = [
     "benchmark: marks tests as benchmarks (select with '-m benchmark')",
     "self_managed_update_check: tests that manage app-startup update-check setup themselves",

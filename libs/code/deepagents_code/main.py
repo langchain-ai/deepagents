@@ -5004,8 +5004,19 @@ def _check_mcp_project_trust(
     # never the repo — the same boundary the loader enforces). Scoped approvals
     # load only while the project root and server fingerprint match; disabled
     # names never load. The prompt asks only about unresolved servers.
+    from types import MappingProxyType
+
     from rich.console import Console as _Console
     from rich.markup import escape
+
+    from deepagents_code.config import _preview_dotenv_environ, use_environment
+
+    # Fingerprints cover `${VAR}` values after interpolation, so check and save
+    # approvals under the same project dotenv snapshot the server builds from
+    # the same workspace path before activating MCP servers.
+    mcp_environ = MappingProxyType(
+        _preview_dotenv_environ(start_path=project_context.user_cwd)
+    )
 
     prompt_console = _Console(stderr=True)
     prompt_servers: list[ProjectServerSummary] = []
@@ -5014,11 +5025,13 @@ def _check_mcp_project_trust(
         # Disabled first: reject precedence (a name in both lists is disabled).
         if name in trust_lists.disabled:
             continue
-        if trust_lists.is_enabled(
-            name,
-            project_root=project_root,
-            server=server_configs.get(name, {}),
-        ):
+        with use_environment(mcp_environ):
+            enabled = trust_lists.is_enabled(
+                name,
+                project_root=project_root,
+                server=server_configs.get(name, {}),
+            )
+        if enabled:
             continue
         prompt_servers.append(summary_row)
 
@@ -5135,11 +5148,12 @@ def _check_mcp_project_trust(
         )
         return False
 
-    saved = debug_prompt or add_enabled_project_mcp_servers(
-        names,
-        project_root=project_root,
-        server_configs=server_configs,
-    )
+    with use_environment(mcp_environ):
+        saved = debug_prompt or add_enabled_project_mcp_servers(
+            names,
+            project_root=project_root,
+            server_configs=server_configs,
+        )
     remembered_count = len(names) if saved else 0
     if not saved:
         prompt_console.print(

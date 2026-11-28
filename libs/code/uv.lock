@@ -422,7 +422,7 @@ name = "build"
 version = "1.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "(os_name == 'nt' and platform_machine != 'x86_64') or (os_name == 'nt' and sys_platform != 'darwin')" },
+    { name = "colorama", marker = "os_name == 'nt'" },
     { name = "packaging" },
     { name = "pyproject-hooks" },
 ]
@@ -849,7 +849,7 @@ wheels = [
 
 [[package]]
 name = "deepagents"
-version = "0.7.42"
+version = "0.7.43"
 source = { editable = "../deepagents" }
 dependencies = [
     { name = "langchain" },

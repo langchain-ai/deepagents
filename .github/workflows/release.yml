@@ -745,9 +745,15 @@ jobs:
       # makes them the same code. Any missing or ambiguous evidence prints
       # reuse=false and the full suite runs as before; the script never fails
       # the job. See the script's docstring for the exact conditions.
+      #
+      # Not with `dangerous-skip-ripgrep-check`: that comes from the release
+      # PR's `ci:skip-ripgrep` label, under which CI passes with the rg-gated
+      # tests skipped. Reusing that result would publish with no real-binary
+      # grep coverage and no "Published without ripgrep coverage" record, so
+      # those releases run the full suite and their own ripgrep install.
       - name: Reuse release PR test results
         id: reuse
-        if: ${{ !inputs.full-unit-tests }}
+        if: ${{ !inputs.full-unit-tests && !inputs.dangerous-skip-ripgrep-check }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

@@ -175,7 +175,8 @@ def test_pre_release_checks_gate_only_test_steps_on_reuse() -> None:
     steps = {step.get("name"): step for step in job["steps"]}
     reuse = steps["Reuse release PR test results"]
     assert reuse["id"] == "reuse"
-    assert reuse["if"] == "${{ !inputs.full-unit-tests }}"
+    # The ripgrep bypass means CI may have skipped the rg-gated tests.
+    assert reuse["if"] == "${{ !inputs.full-unit-tests && !inputs.dangerous-skip-ripgrep-check }}"
     assert "_workflow/.github/scripts/release/release_pr_test_evidence.py" in reuse["run"]
 
     scripts = steps["Check out release scripts"]["with"]

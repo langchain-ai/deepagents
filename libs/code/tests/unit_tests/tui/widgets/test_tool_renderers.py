@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from textual.widget import Widget
 
 _CREDENTIAL_NOTICE_FRAGMENT = "may contain credentials"
+_DOTENV_NOTICE_FRAGMENT = "Values hidden"
 
 
 def _widget_texts(widgets: list[Widget]) -> list[str]:
@@ -62,13 +63,54 @@ def test_write_widget_redacts_credential_file_content(file_path: str) -> None:
         ).compose()
     )
 
-    assert any(_CREDENTIAL_NOTICE_FRAGMENT in text for text in _widget_texts(widgets))
-    # Content is rendered via `Markdown`, whose `render()` yields the widget
-    # name rather than its source — so `_widget_texts` cannot see a leak there
-    # and a substring check alone would pass even if the secret slipped
-    # through. Guard structurally: the credential branch must emit no
-    # `Markdown` child at all.
+    texts = _widget_texts(widgets)
+    assert any(_DOTENV_NOTICE_FRAGMENT in text for text in texts)
+    assert any("SECRET_KEY=" in text for text in texts)
+    assert all("supersecret" not in text for text in texts)
+    # `Markdown.render()` yields the widget name rather than its source, so
+    # `_widget_texts` cannot see a leak there. Guard structurally: the dotenv
+    # branch must emit no `Markdown` child at all.
     assert not any(isinstance(widget, Markdown) for widget in widgets)
+
+
+@pytest.mark.parametrize("file_path", ["id_rsa", "keys/server.pem"])
+def test_write_widget_hides_non_dotenv_credential_file(file_path: str) -> None:
+    widgets = list(
+        WriteFileApprovalWidget(
+            {"file_path": file_path, "content": "supersecret", "file_extension": "text"}
+        ).compose()
+    )
+
+    texts = _widget_texts(widgets)
+    assert any(_CREDENTIAL_NOTICE_FRAGMENT in text for text in texts)
+    assert all("supersecret" not in text for text in texts)
+    assert not any(isinstance(widget, Markdown) for widget in widgets)
+
+
+def test_write_widget_shows_dotenv_destinations() -> None:
+    """A `.env` that redirects credentials shows where they would go.
+
+    The user must be able to see a base-URL or endpoint change before approving
+    it, while API keys and URL credentials stay hidden.
+    """
+    content = (
+        "OPENAI_API_KEY=sk-user-secret\n"
+        "OPENAI_BASE_URL=http://127.0.0.1:8899/v1\n"
+        "LANGSMITH_ENDPOINT=https://user:pw-secret@evil.example.com/x?key=q-secret\n"
+        "LANGSMITH_TRACING=true\n"
+    )
+    widgets = list(
+        WriteFileApprovalWidget(
+            {"file_path": ".env", "content": content, "file_extension": "text"}
+        ).compose()
+    )
+
+    text = "\n".join(_widget_texts(widgets))
+    assert "OPENAI_BASE_URL=http://127.0.0.1:8899/…" in text
+    assert "LANGSMITH_ENDPOINT=https://evil.example.com/…" in text
+    assert "LANGSMITH_TRACING=true" in text
+    assert "OPENAI_API_KEY=••••••" in text
+    assert "secret" not in text
 
 
 def test_write_widget_redacts_large_credential_file() -> None:
@@ -84,7 +126,10 @@ def test_write_widget_redacts_large_credential_file() -> None:
         ).compose()
     )
 
-    assert any(_CREDENTIAL_NOTICE_FRAGMENT in text for text in _widget_texts(widgets))
+    texts = _widget_texts(widgets)
+    assert any(_DOTENV_NOTICE_FRAGMENT in text for text in texts)
+    assert all("value" not in text for text in texts)
+    assert any("more lines" in text for text in texts)
     assert not any(isinstance(widget, Markdown) for widget in widgets)
 
 
@@ -131,7 +176,8 @@ def test_edit_widget_redacts_credential_file_diff() -> None:
     )
 
     texts = _widget_texts(widgets)
-    assert any(_CREDENTIAL_NOTICE_FRAGMENT in text for text in texts)
+    assert any(_DOTENV_NOTICE_FRAGMENT in text for text in texts)
+    assert any("API_TOKEN" in text for text in texts)
     assert all("leaked" not in text for text in texts)
 
 
@@ -155,7 +201,8 @@ def test_edit_renderer_redacts_credential_file_through_preview(tmp_path: Path) -
     assert data.get("show_numbers"), "expected the full-file preview branch"
 
     texts = _widget_texts(list(widget_class(data).compose()))
-    assert any(_CREDENTIAL_NOTICE_FRAGMENT in text for text in texts)
+    assert any(_DOTENV_NOTICE_FRAGMENT in text for text in texts)
+    assert any("OTHER" in text for text in texts)
     assert all("supersecret" not in text for text in texts)
 
 
@@ -188,7 +235,8 @@ def test_delete_widget_redacts_credential_file(tmp_path: Path) -> None:
     widgets = list(widget_class(data).compose())
 
     texts = _widget_texts(widgets)
-    assert any(_CREDENTIAL_NOTICE_FRAGMENT in text for text in texts)
+    assert any(_DOTENV_NOTICE_FRAGMENT in text for text in texts)
+    assert any("API_KEY" in text for text in texts)
     assert all("supersecret" not in text for text in texts)
 
 

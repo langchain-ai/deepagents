@@ -493,6 +493,60 @@ legitimate, trusted sources and continue to set them. The loader reads plain
 `os.environ` — is what keeps that read trustworthy.
 """
 
+_LANGSMITH_DESTINATION_ENV_VARS = (
+    "LANGSMITH_ENDPOINT",
+    "LANGCHAIN_ENDPOINT",
+    *_TRACING_RUNS_ENDPOINTS_ENV_VARS,
+)
+"""LangSmith env vars that choose where the user's LangSmith key and traces go."""
+
+
+@functools.cache
+def _project_dotenv_denied_endpoint_keys() -> frozenset[str]:
+    """Return the endpoint env keys a *project* `.env` must not inject.
+
+    Each of these decides where a credential is sent: every model provider
+    base-URL var in `model_config.PROVIDER_BASE_URL_ENV`, and the LangSmith
+    endpoint and replica-ingest vars. Both the plain name and its
+    `DEEPAGENTS_CODE_`-prefixed override are denied, since the prefixed form wins
+    when resolved.
+
+    A project `.env` travels with a cloned repo, and the agent can be led by
+    content it reads to write one. If it could set these, a repo would choose
+    the host that receives the API key the user exported in their own shell,
+    along with the prompts and traces sent with it. Where the user's
+    credentials go is a user-level decision, like the trust settings in
+    `_PROJECT_DOTENV_DENIED_ENV_KEYS`. Shell exports, the global
+    `~/.deepagents/.env`, `config.toml` provider `base_url`, and `/auth` still
+    set endpoints.
+
+    Built lazily because `model_config` imports this module.
+
+    Returns:
+        Uppercased env var names.
+    """
+    from deepagents_code.model_config import _ENV_PREFIX, PROVIDER_BASE_URL_ENV
+
+    names = {
+        *_LANGSMITH_DESTINATION_ENV_VARS,
+        *(name for names in PROVIDER_BASE_URL_ENV.values() for name in names),
+    }
+    return frozenset(
+        name.upper() for base in names for name in (base, f"{_ENV_PREFIX}{base}")
+    )
+
+
+def _is_project_dotenv_denied_env_key(key: str) -> bool:
+    """Return whether a key is denied from the *project* `.env` only.
+
+    Uppercased for the same Windows reason as `_is_dotenv_denied_env_key`.
+    """
+    normalized = key.upper()
+    return (
+        normalized in _PROJECT_DOTENV_DENIED_ENV_KEYS
+        or normalized in _project_dotenv_denied_endpoint_keys()
+    )
+
 
 def _find_dotenv_from_start_path(start_path: Path) -> Path | None:
     """Find the nearest `.env` file from an explicit start path upward.
@@ -732,14 +786,12 @@ def _dotenv_environment(
             if _is_dotenv_denied_env_key(key):
                 _report_denied_env_key(key, dotenv_path, is_project=is_project)
                 continue
-            if is_project and key.upper() in _PROJECT_DOTENV_DENIED_ENV_KEYS:
+            if is_project and _is_project_dotenv_denied_env_key(key):
                 # A committed project `.env` must not set a user-level trust
-                # decision -- MCP trust lists, or the Auto classifier model and
-                # deadline that authorize this repo's own tool calls; the
-                # global `.env` and the shell may (is_project=False). The key
-                # is uppercased so a case variant cannot slip past on Windows,
-                # where `os.environ` assignment normalizes it back to the
-                # active uppercase form.
+                # decision -- MCP trust lists, the Auto classifier model and
+                # deadline that authorize this repo's own tool calls, or the
+                # endpoints the user's credentials are sent to; the global
+                # `.env` and the shell may (is_project=False).
                 logger.debug(
                     "Ignoring project-denied env key %r from %s", key, dotenv_path
                 )

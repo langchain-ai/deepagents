@@ -291,6 +291,14 @@ def _resolve_validated_ips(hostname: str, url: str) -> list[str]:
     return validated_ips
 
 
+class _UnpinnedHostError(OSError):
+    """Raised when a fetch tries to dial a host other than the pinned one.
+
+    An `OSError` so urllib3 wraps it as a connection failure and `requests`
+    surfaces it as `ConnectionError`, which `fetch_url` already reports.
+    """
+
+
 @contextlib.contextmanager
 def _pinned_dns(hostname: str, allowed_ips: list[str]) -> Iterator[None]:
     """Force outgoing urllib3 connections for `hostname` to use `allowed_ips`.
@@ -301,10 +309,16 @@ def _pinned_dns(hostname: str, allowed_ips: list[str]) -> Iterator[None]:
     rebinding TOCTOU). The patch is process-global, so the module lock
     serializes concurrent fetches.
 
+    The pin fails closed for the thread that entered the context: any other
+    host it dials is refused rather than resolved normally, so a mismatch
+    between the validated and dialed hostname can never bypass the guard.
+    urllib3 connects synchronously on the calling thread, so connections
+    made by unrelated threads while the patch is installed pass through
+    unchanged.
+
     Args:
         hostname: The exact hostname (already encoded by the caller via
-            `_encode_hostname`)
-            whose resolution must be pinned.
+            `_encode_hostname`) whose resolution must be pinned.
         allowed_ips: The IPs `_validate_url` confirmed are safe to connect
             to. Tried in order; the first that accepts the connection wins.
     """
@@ -312,12 +326,19 @@ def _pinned_dns(hostname: str, allowed_ips: list[str]) -> Iterator[None]:
 
     with _dns_pin_lock:
         original = urllib3_connection.create_connection
+        pinned_thread = threading.get_ident()
 
         def patched(
             address: tuple[str, int], *args: Any, **kwargs: Any
         ) -> socket.socket:
             host, port = address[0], address[1]
             if host != hostname:
+                if threading.get_ident() == pinned_thread:
+                    msg = (
+                        f"Refusing to connect to {host!r}: only the validated "
+                        f"host {hostname!r} may be dialed during this fetch"
+                    )
+                    raise _UnpinnedHostError(msg)
                 return original(address, *args, **kwargs)
             last_exc: OSError | None = None
             for ip in allowed_ips:

@@ -18,9 +18,9 @@
 #   dispatched run whose head is still the release commit would report the
 #   same release twice.
 #
-#   The release-commit run finishes within a minute or two: its
-#   `guard-pending-release` sees its own PR still `auto:release-pending` and
-#   defers to the post-publish refresh instead of waiting out the publish. So
+#   The release-commit run finishes within a minute or two: release commits
+#   skip release-please maintenance entirely (the post-publish refresh does
+#   it) instead of waiting out the publish. So
 #   the dispatched release.yml run is normally still in progress when this
 #   workflow starts. Hence the poll in "Waiting" below.
 #

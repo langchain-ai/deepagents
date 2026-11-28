@@ -2,6 +2,23 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.16](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.15...deepagents-code==0.2.16) (2026-11-28)
+
+
+### Features
+
+* **code:** show resolved `${VAR}` values in the MCP approval prompt ([#8062](https://github.com/langchain-ai/deepagents/issues/8062)) ([134e82f](https://github.com/langchain-ai/deepagents/commit/134e82f7a318e1c9b29ce6fbef569aee1694cd44))
+
+
+### Bug Fixes
+
+* **code:** bind MCP approvals to interpolated launch values ([#8057](https://github.com/langchain-ai/deepagents/issues/8057)) ([a0cb459](https://github.com/langchain-ai/deepagents/commit/a0cb4590db16a69ff7d7c590d8424862c7a69951))
+* **code:** close parser-confusion SSRF bypass in `fetch_url` ([#8056](https://github.com/langchain-ai/deepagents/issues/8056)) ([e1ea265](https://github.com/langchain-ai/deepagents/commit/e1ea265f6cdf6fca0c5323b89fb2eed40aa00416))
+* **code:** encode `fetch_url` hostnames the same way `requests` does ([#8055](https://github.com/langchain-ai/deepagents/issues/8055)) ([4f6776f](https://github.com/langchain-ai/deepagents/commit/4f6776f9f8e4bd87379fcfcd1280a19a0f0cc461))
+* **code:** refuse unpinned hosts during `fetch_url` connections ([#8063](https://github.com/langchain-ai/deepagents/issues/8063)) ([e0a1213](https://github.com/langchain-ai/deepagents/commit/e0a1213896fe5757e83cb49f34dbdd57b3b748a8))
+* **code:** show keys and URL hosts when approving `.env` writes ([#8059](https://github.com/langchain-ai/deepagents/issues/8059)) ([ab6de72](https://github.com/langchain-ai/deepagents/commit/ab6de72142c003822a2714f407273ca54fe2d06d))
+* **code:** stop project `.env` from redirecting provider and LangSmith endpoints ([#8058](https://github.com/langchain-ai/deepagents/issues/8058)) ([0f444e1](https://github.com/langchain-ai/deepagents/commit/0f444e1ee28ed31d9af767ec2341df05811e63d5))
+
 ## [0.2.15](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.14...deepagents-code==0.2.15) (2026-11-26)
 
 ### Bug Fixes

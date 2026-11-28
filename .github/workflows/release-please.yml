@@ -335,10 +335,19 @@ jobs:
           fi
 
           # See the script header for the label-search lag it works around.
-          # Release commits never reach this step (see the job's `if:`), so
-          # its own-PR lookup (INCLUDE_SHA) is not needed here.
+          # This step runs seconds after the push, so a release PR merged just
+          # before it may not be in the label search yet. Release commits
+          # merged to main in the last hour are therefore read from git
+          # history (full clone) and checked directly. Older ones are long
+          # indexed; a stuck one is still found by the label search.
           list_pending_json() {
-            bash .github/scripts/release/list_pending_releases.sh
+            local recent
+            if ! recent=$(git log --since='1 hour ago' --format='%H %s' HEAD); then
+              echo "::warning::Could not read recent history from the clone." >&2
+              return 1
+            fi
+            INCLUDE_SHAS=$(awk '$2 ~ /^release\(/ {print $1}' <<< "$recent") \
+              bash .github/scripts/release/list_pending_releases.sh
           }
 
           # Exits non-zero on anything that is not the expected array of PRs, so

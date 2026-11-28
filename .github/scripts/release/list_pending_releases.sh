@@ -7,7 +7,13 @@
 # Used by the `guard` step of release-please.yml's `release-please` job.
 #
 # Environment:
-#   REPO  owner/name (required)
+#   REPO          owner/name (required)
+#   INCLUDE_SHAS  optional space-separated commit SHAs, normally the release
+#                 commits merged to main in the last hour. The merged PR for
+#                 each is checked directly, whatever the label search returns:
+#                 the search index can take seconds to show a fresh merge, and
+#                 a release PR merged just before this run is exactly the
+#                 half-updated state (version bumped, no tag yet) to catch.
 #
 # Both label names are read during migration; the publisher clears both after
 # tagging.
@@ -30,6 +36,16 @@ candidates=$(printf '%s\n%s\n' "$current" "$legacy" | jq -sce '
   then error("expected two arrays of PRs")
   else add end
 ')
+
+for sha in ${INCLUDE_SHAS:-}; do
+  # `/commits/{sha}/pulls` reads the commit's PR association directly, not
+  # through the search index. Filter to the merged PR so an unrelated open PR
+  # sharing the SHA cannot stand in for it. A commit with no merged PR (a
+  # direct push) adds nothing.
+  pulls=$(gh api -H "Accept: application/vnd.github+json" "/repos/${REPO}/commits/${sha}/pulls")
+  own=$(jq -c '[.[] | select(.merged_at != null) | {number, title}][0:1]' <<< "$pulls")
+  candidates=$(jq -c --argjson own "$own" '. + $own' <<< "$candidates")
+done
 
 # The label search can also lag a label *removal* by seconds. The refresh
 # release.yml dispatches starts right after `mark-release` flips the label, so

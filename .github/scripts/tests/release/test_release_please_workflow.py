@@ -401,3 +401,58 @@ def test_unmatched_release_commit_fails_loudly() -> None:
     assert guard, "missing the unmatched-release-commit guard"
     assert "::error::" in guard.group(1)
     assert "exit 1" in guard.group(1)
+
+
+def _run_pending_script(tmp_path: Path, *, listed: list[int], labels: dict[int, list[str]],
+                        pulls: dict[str, list[dict]], include: str) -> list[int]:
+    """Run list_pending_releases.sh against a fake `gh`."""
+    import subprocess
+
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"listed": listed, "labels": {str(k): v for k, v in labels.items()},
+                                 "pulls": pulls}))
+    fake = tmp_path / "gh"
+    fake.write_text(f"""#!/usr/bin/env python3
+import json, sys
+state = json.load(open({str(state)!r}))
+args = sys.argv[1:]
+if args[:2] == ["pr", "list"]:
+    label = args[args.index("--label") + 1]
+    numbers = state["listed"] if label == "auto:release-pending" else []
+    print(json.dumps([{{"number": n, "title": f"release(pkg): {{n}}"}} for n in numbers]))
+elif args[:2] == ["pr", "view"]:
+    print("\\n".join(state["labels"].get(args[2], [])))
+elif args[0] == "api":
+    sha = args[-1].split("/commits/")[1].split("/")[0]
+    print(json.dumps(state["pulls"].get(sha, [])))
+else:
+    sys.exit(f"unexpected gh {{args}}")
+""")
+    fake.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(PENDING_SCRIPT)], capture_output=True, text=True, check=True,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+             "REPO": "o/r", "INCLUDE_SHAS": include},
+    )
+    return [pr["number"] for pr in json.loads(result.stdout)]
+
+
+def test_pending_check_finds_a_merge_the_label_search_has_not_indexed(tmp_path: Path) -> None:
+    """A release PR merged seconds ago is pending even if the search misses it."""
+    pulls = {
+        "aaa": [{"number": 7, "title": "release(pkg): 7", "merged_at": "now"}],
+        "bbb": [{"number": 8, "title": "release(pkg): 8", "merged_at": None}],
+    }
+    labels = {7: ["auto:release-pending"], 8: ["auto:release-pending"], 9: ["auto:release-tagged"]}
+    # PR 7 is missing from the search; PR 9 is a stale hit already tagged; the
+    # commit for PR 8 has no merged PR (an open PR sharing the SHA).
+    assert _run_pending_script(tmp_path, listed=[9], labels=labels, pulls=pulls,
+                               include="aaa bbb") == [7]
+
+
+def test_guard_checks_recent_release_commits_from_history() -> None:
+    body = _guard_step()["run"]
+    fn = body[body.index("list_pending_json() {") :]
+    assert "git log --since='1 hour ago'" in fn
+    assert "INCLUDE_SHAS=" in fn
+    assert "/^release\\(/" in fn

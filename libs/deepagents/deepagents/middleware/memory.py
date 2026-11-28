@@ -178,7 +178,9 @@ MEMORY_SYSTEM_PROMPT = """<agent_memory>
 _COMMENT_OR_CODE_RE = re.compile(
     # Fenced block at any indentation (so blocks nested in list items count),
     # closed by a line with the same fence character and at least as many.
-    r"^[ \t]*(?P<bt>`{3,}).*?(?:^[ \t]*(?P=bt)`*[ \t]*$|\Z)"
+    # A backtick fence's info string can't contain backticks (CommonMark), so
+    # a line like "```py``` is inline" is a code span, not an opening fence.
+    r"^[ \t]*(?P<bt>`{3,})[^`\n]*$.*?(?:^[ \t]*(?P=bt)`*[ \t]*$|\Z)"
     r"|^[ \t]*(?P<tl>~{3,}).*?(?:^[ \t]*(?P=tl)~*[ \t]*$|\Z)"
     # Inline code span: a backtick run closed by a run of the same length,
     # not crossing a blank line.

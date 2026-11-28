@@ -1252,3 +1252,12 @@ def test_comment_opener_in_code_does_not_swallow_later_instructions(tmp_path: Pa
     assert "Always run `pnpm test` before committing." in injected
     assert "Never push directly to `main`." in injected
     assert "onboarding-name" not in injected
+
+
+def test_triple_backtick_inline_span_at_line_start_is_not_a_fence(tmp_path: Path) -> None:
+    """A line-leading inline span with backticks after it must not open a fence and keep later comments."""
+    injected = _inject_memory(tmp_path, "```py``` is the syntax\n<!-- authoring note -->\nmore\n")
+
+    assert "```py``` is the syntax" in injected
+    assert "more" in injected
+    assert "authoring note" not in injected

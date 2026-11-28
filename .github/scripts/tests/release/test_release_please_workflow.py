@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -93,8 +94,8 @@ def test_trigger_releases_can_comment_on_release_pr() -> None:
     }
 
 
-def test_release_dispatch_precedes_release_please_maintenance() -> None:
-    """Publish dispatch stays first; maintenance waits after successful dispatch."""
+def test_release_dispatch_and_maintenance_are_independent() -> None:
+    """Publish dispatch and maintenance start in parallel off the push."""
     workflow = _load_workflow()
     jobs = workflow["jobs"]
 
@@ -109,203 +110,80 @@ def test_release_dispatch_precedes_release_please_maintenance() -> None:
         "Check if release PRs were merged"
     )
 
-    guard = jobs["guard-pending-release"]
-    assert _needs(guard) == {
-        "detect-release-commit",
-        "trigger-releases",
-    }
+    # The separate guard job is gone: its check runs inside release-please.
+    assert "guard-pending-release" not in jobs
 
-    # `!cancelled()` is required: `trigger-releases` is legitimately skipped on
-    # normal pushes, so the implicit success() gate on `needs` cannot be used.
-    # Because it also disables that gate, every upstream result is checked by
-    # hand — see test_guard_condition_fails_closed for the resulting truth table.
-    guard_if = _condition(guard)
-    assert "!cancelled()" in guard_if
-    # Malformed detector output must fail closed (no loose != 'true').
-    assert "release-commit != 'true'" not in guard_if
-
+    # Maintenance does not wait for the detector's runner start-up.
     release_please = jobs["release-please"]
-    assert "guard-pending-release" in _needs(release_please)
-    # Must stay off this job: `trigger-releases` is skipped on ordinary pushes.
-    # The guard already sequences dispatch-before-maintenance; listing the
-    # skipped job here would reintroduce the #5161 skip poison that left main
-    # green while never refreshing release PRs.
-    assert "trigger-releases" not in _needs(release_please)
-    # `!cancelled()` is required for the same reason as on the guard: an
-    # upstream-skipped `trigger-releases` would otherwise trip the implicit
-    # success() gate on this job even after a successful `skip=false` guard.
-    # Maintenance may (and should) run after release commits, so this must not
-    # re-test `release-commit`.
-    release_please_if = _condition(release_please)
-    assert "!cancelled()" in release_please_if
-    # Soft-reject only the detector's release-commit *output* gate — job ids may
-    # contain the words "release-commit" (e.g. detect-release-commit).
-    assert "outputs.release-commit" not in release_please_if
-    assert "needs.guard-pending-release.outputs.skip == 'false'" in release_please_if
+    assert _needs(release_please) == set()
 
-    update_lockfiles = jobs["update-lockfiles"]
-    assert "release-please" in _needs(update_lockfiles)
-    # The `needs` context only carries declared dependencies, so every
-    # ancestor whose result the `if:` hand-checks must be listed — an
-    # undeclared reference compares an empty string against 'success' and
-    # the job skips even when release-please opened PRs.
-    assert {
-        "detect-release-commit",
-        "guard-pending-release",
-    } <= _needs(update_lockfiles)
-    # Same skip poison as on `release-please`: this job's needs chain also ends
-    # at a legitimately-skipped `trigger-releases`, so a bare outputs-only `if:`
-    # keeps the implicit success() gate and the job silently skips even when
-    # release-please produced PRs. It must override the gate and hand-check
-    # every dependency in the chain instead.
-    update_lockfiles_if = _condition(update_lockfiles)
-    assert "!cancelled()" in update_lockfiles_if
-    assert "needs.release-please.result == 'success'" in update_lockfiles_if
-    assert "needs.release-please.outputs.prs != '[]'" in update_lockfiles_if
-    # `release-please` succeeding already implies the guard saw the dispatch
-    # succeed on release commits, so re-checking the skipped job is unnecessary
-    # — and a `'skipped'` comparison would wrongly block this job on them.
-    assert "trigger-releases" not in update_lockfiles_if
-
-    # The notes-check dispatch sits behind the same chain (and `always()` alone
-    # would tolerate red ancestors), so it must pin the same hand-checked
-    # dependency results — except `update-lockfiles` itself, which is a
-    # sequencing-only need whose own failure must not block the check.
-    # Same declared-needs requirement as update-lockfiles: the hand-checked
-    # ancestors must be listed, while `update-lockfiles` itself stays a
-    # sequencing-only need whose result the `if:` does not check.
-    assert {
-        "detect-release-commit",
-        "guard-pending-release",
+    for name in ("label-release-prs", "update-lockfiles"):
+        assert _needs(jobs[name]) == {"release-please"}, name
+    assert _needs(jobs["dispatch-release-notes-check"]) == {
+        "release-please",
         "update-lockfiles",
-    } <= _needs(jobs["dispatch-release-notes-check"])
+    }
     dispatch_if = _condition(jobs["dispatch-release-notes-check"])
     assert "always()" in dispatch_if
-    assert "!cancelled()" in dispatch_if
-    assert "needs.release-please.result == 'success'" in dispatch_if
+    # Sequencing-only: a failed lockfile refresh must not block the check.
     assert "update-lockfiles" not in dispatch_if
 
 
-def test_release_please_condition_fails_closed() -> None:
-    """Pin maintenance's boolean structure after the #5161 skip-gate fix."""
+def test_release_please_skips_release_commits_before_queueing() -> None:
+    """A release commit must not take the concurrency group's pending slot.
+
+    The job-level `if:` is evaluated before the job joins its concurrency
+    group, so a release commit skipped here never displaces a pending push.
+    """
     release_please_if = _condition(_load_workflow()["jobs"]["release-please"])
 
-    def runs(
-        skip: str,
-        *,
-        detect: str = "success",
-        guard: str = "success",
-        cancelled: bool = False,
-    ) -> bool:
-        return _evaluate(
-            release_please_if,
-            {
-                "needs.detect-release-commit.result": detect,
-                "needs.guard-pending-release.result": guard,
-                "needs.guard-pending-release.outputs.skip": skip,
-            },
-            cancelled=cancelled,
+    def runs(event: str, message: str | None) -> bool:
+        expr = release_please_if.replace("github.event_name", repr(event))
+        expr = expr.replace(
+            "!startsWith(github.event.head_commit.message, 'release(')",
+            repr(not (message or "").startswith("release(")),
         )
+        expr = expr.replace("||", " or ")
+        assert "github." not in expr, expr
+        return bool(eval(expr))  # noqa: S307 - workflow-derived, no external input
 
-    # Guard cleared the path — the normal push and post-dispatch release path.
-    assert runs("false")
-    # Guard deferred (in-flight / stuck publish / operator recovery).
-    assert not runs("true")
-    # Unset/empty skip (crash, hard timeout) must not look like all-clear.
-    assert not runs("")
-    # Direct deps: any red/skipped guardian job fails closed.
-    assert not runs("false", detect="failure")
-    assert not runs("false", guard="failure")
-    assert not runs("false", guard="skipped")
-    assert not runs("false", cancelled=True)
+    assert runs("push", "fix(sdk): something")
+    assert runs("push", "hotfix(repo): repair history")
+    assert not runs("push", "release(deepagents): 1.2.3 (#1)")
+    # Dispatched refreshes have no head commit and always run.
+    assert runs("workflow_dispatch", None)
 
 
-def test_update_lockfiles_condition_fails_closed() -> None:
-    """Pin lockfile regeneration's boolean structure after the #5161 skip-gate fix.
-
-    `update-lockfiles` needs `release-please`, which transitively needs a
-    legitimately-skipped `trigger-releases` on ordinary pushes — the same
-    implicit-success() poison #5169 fixed for `release-please`. Without
-    `!cancelled()` and hand-checked dependency results, this job silently
-    skipped on a green workflow and release PR lockfiles went stale.
-    """
-    update_lockfiles_if = _condition(
-        _load_workflow()["jobs"]["update-lockfiles"]
+def _downstream_runs(condition: str, prs: str, *, release_please: str = "success",
+                     cancelled: bool = False) -> bool:
+    return _evaluate(
+        condition,
+        {
+            "needs.release-please.result": release_please,
+            "needs.release-please.outputs.prs": prs,
+        },
+        cancelled=cancelled,
     )
 
-    def runs(
-        prs: str,
-        *,
-        detect: str = "success",
-        guard: str = "success",
-        release_please: str = "success",
-        cancelled: bool = False,
-    ) -> bool:
-        return _evaluate(
-            update_lockfiles_if,
-            {
-                "needs.detect-release-commit.result": detect,
-                "needs.guard-pending-release.result": guard,
-                "needs.release-please.result": release_please,
-                "needs.release-please.outputs.prs": prs,
-            },
-            cancelled=cancelled,
-        )
 
-    # release-please opened/updated release PRs — the normal refresh path.
-    assert runs(
-        '[{"headBranchName": "release-please--branches--main--components--deepagents"}]'
-    )
-    # No PRs produced (empty output or the empty-array literal) — nothing to do.
-    assert not runs("[]")
-    # Unset/empty prs (release-please crashed before writing outputs) must not
-    # look like work to do.
-    assert not runs("")
-    # Direct deps: any red guardian job fails closed.
-    assert not runs("[1]", detect="failure")
-    assert not runs("[1]", guard="failure")
-    assert not runs("[1]", guard="skipped")
-    assert not runs("[1]", release_please="failure")
-    assert not runs("[1]", release_please="skipped")
-    assert not runs("[1]", cancelled=True)
+@pytest.mark.parametrize("job", ["update-lockfiles", "label-release-prs", "dispatch-release-notes-check"])
+def test_downstream_conditions_fail_closed(job: str) -> None:
+    """Follow-up jobs run only after a successful release-please with PRs.
 
-
-def test_label_release_prs_condition_fails_closed() -> None:
-    """Labeling runs beside `update-lockfiles` with the same skip-gate handling.
-
-    It needs `release-please`, so it inherits the same implicit-success()
-    poison from the legitimately-skipped `trigger-releases` (#5161/#5169).
+    A deferred release-please (guard skip=true) succeeds without writing
+    `prs`, so these must skip on an empty or unset value.
     """
-    label_if = _condition(_load_workflow()["jobs"]["label-release-prs"])
+    condition = _condition(_load_workflow()["jobs"][job])
+    assert "!cancelled()" in condition
 
-    def runs(
-        prs: str,
-        *,
-        detect: str = "success",
-        guard: str = "success",
-        release_please: str = "success",
-        cancelled: bool = False,
-    ) -> bool:
-        return _evaluate(
-            label_if,
-            {
-                "needs.detect-release-commit.result": detect,
-                "needs.guard-pending-release.result": guard,
-                "needs.release-please.result": release_please,
-                "needs.release-please.outputs.prs": prs,
-            },
-            cancelled=cancelled,
-        )
-
-    assert runs('[{"number": 1, "title": "release(deepagents): 1.0.0"}]')
-    assert not runs("[]")
-    assert not runs("")
-    assert not runs("[1]", detect="failure")
-    assert not runs("[1]", guard="failure")
-    assert not runs("[1]", guard="skipped")
-    assert not runs("[1]", release_please="failure")
-    assert not runs("[1]", release_please="skipped")
-    assert not runs("[1]", cancelled=True)
+    assert _downstream_runs(
+        condition, '[{"number": 1, "headBranchName": "release-please--branches--main--components--deepagents"}]'
+    )
+    assert not _downstream_runs(condition, "[]")
+    assert not _downstream_runs(condition, "")
+    assert not _downstream_runs(condition, "[1]", release_please="failure")
+    assert not _downstream_runs(condition, "[1]", release_please="skipped")
+    assert not _downstream_runs(condition, "[1]", cancelled=True)
 
 
 def test_label_release_prs_is_off_the_lockfile_path() -> None:
@@ -318,98 +196,38 @@ def test_label_release_prs_is_off_the_lockfile_path() -> None:
     )
 
 
-def test_dispatch_release_notes_check_condition_fails_closed() -> None:
-    """Pin the notes-check dispatch gate: `always()` plus hand-checked deps.
-
-    `update-lockfiles` is a sequencing-only need whose own failure must not
-    block the dispatch (its comment says so), but every other ancestor in the
-    chain must be checked by hand — bare `always()` would also tolerate red
-    guardians and a cancelled workflow.
-    """
-    dispatch_if = _condition(_load_workflow()["jobs"]["dispatch-release-notes-check"])
-
-    def runs(
-        prs: str,
-        *,
-        detect: str = "success",
-        guard: str = "success",
-        release_please: str = "success",
-        cancelled: bool = False,
-    ) -> bool:
-        return _evaluate(
-            dispatch_if,
-            {
-                "needs.detect-release-commit.result": detect,
-                "needs.guard-pending-release.result": guard,
-                "needs.release-please.result": release_please,
-                "needs.release-please.outputs.prs": prs,
-            },
-            cancelled=cancelled,
-        )
-
-    # Release PRs exist and every guardian succeeded — dispatch the check.
-    assert runs("[1]")
-    # No PRs / unset prs — nothing to validate.
-    assert not runs("[]")
-    assert not runs("")
-    # Red ancestors fail closed even though the condition starts with always().
-    assert not runs("[1]", detect="failure")
-    assert not runs("[1]", guard="failure")
-    assert not runs("[1]", guard="skipped")
-    assert not runs("[1]", release_please="failure")
-    assert not runs("[1]", release_please="skipped")
-    assert not runs("[1]", cancelled=True)
+def _guard_step() -> dict:
+    return _step(_load_workflow()["jobs"]["release-please"], "guard")
 
 
-def test_guard_condition_fails_closed() -> None:
-    """Pin the guard's boolean structure, not just the presence of its clauses."""
-    guard_if = _condition(_load_workflow()["jobs"]["guard-pending-release"])
+def test_guard_runs_inside_the_concurrency_group_before_any_write() -> None:
+    """The pending check cannot go stale while the job waits in the queue."""
+    job = _load_workflow()["jobs"]["release-please"]
+    assert job["concurrency"]["group"] == "release-please"
+    steps = job["steps"]
+    names = [step.get("name") for step in steps]
+    guard_index = next(i for i, step in enumerate(steps) if step.get("id") == "guard")
+    # Checkout and the empty-commit check come first and write nothing.
+    assert names.index("Reject empty commits") < guard_index
+    assert all("uses" in step or step.get("name") == "Reject empty commits"
+               for step in steps[:guard_index])
+    # Everything that can touch release branches is gated on the guard.
+    for step in steps[guard_index + 1 :]:
+        assert step.get("if") == "steps.guard.outputs.skip == 'false'", step.get("name")
+    assert job["permissions"]["actions"] == "read"
 
-    def runs(
-        release_commit: str,
-        trigger: str,
-        *,
-        detect: str = "success",
-        cancelled: bool = False,
-    ) -> bool:
-        return _evaluate(
-            guard_if,
-            {
-                "needs.detect-release-commit.result": detect,
-                "needs.detect-release-commit.outputs.release-commit": release_commit,
-                "needs.trigger-releases.result": trigger,
-            },
-            cancelled=cancelled,
-        )
 
-    # Normal push: `trigger-releases` is skipped and must be ignored, not awaited.
-    assert runs("false", "skipped")
-    assert runs("false", "success")
-    # Release commit: maintenance only after the publish actually dispatched.
-    assert runs("true", "success")
-    assert not runs("true", "failure")
-    assert not runs("true", "skipped")
-    assert not runs("true", "cancelled")
-    # Malformed/unset detector output must not pass as a normal push.
-    assert not runs("", "skipped")
-    assert not runs("garbage", "success")
-    # A cancelled workflow must not start the check.
-    assert not runs("false", "skipped", cancelled=True)
-    # `!cancelled()` disables implicit needs-gating, so upstream failures have to
-    # be rejected explicitly or a red dependency would be silently tolerated.
-    assert not runs("false", "skipped", detect="failure")
-    assert not runs("true", "success", detect="failure")
+def test_both_jobs_block_empty_commits_with_one_script() -> None:
+    jobs = _load_workflow()["jobs"]
+    for name in ("detect-release-commit", "release-please"):
+        step = next(s for s in jobs[name]["steps"] if s.get("name") == "Reject empty commits")
+        assert step["run"].strip() == "bash .github/scripts/release/reject_empty_commit.sh", name
 
 
 def test_guard_defers_instead_of_polling() -> None:
     """The guard defers to release.yml's post-publish refresh; it never polls."""
-    guard = _load_workflow()["jobs"]["guard-pending-release"]
-
-    # A slow `gh` read must not hold the `release-please` slot that every other
-    # push queues on.
-    assert "concurrency" not in guard
-
-    script = _step(guard, "check")["run"]
+    job = _load_workflow()["jobs"]["release-please"]
+    script = _guard_step()["run"]
     # The old 45-minute label poll is gone; only GitHub read errors retry.
     assert "MAX_WAIT" not in script
     assert "POLL_INTERVAL" not in script
@@ -417,42 +235,24 @@ def test_guard_defers_instead_of_polling() -> None:
     fails = int(re.search(r"^\s*MAX_QUERY_FAILS=(\d+)", script, re.MULTILINE).group(1))
     # A hard timeout leaves `skip` unset, which blocks maintenance; the retry
     # budget has to finish well inside the job timeout.
-    assert guard["timeout-minutes"] * 60 - retry * fails >= 300
+    assert job["timeout-minutes"] * 60 - retry * fails >= 300
 
     # A pending release PR defers this run (skip=true) to the refresh dispatch.
     defer = script[script.index('if [ -z "$PENDING" ]; then') :]
     assert 'echo "skip=true" >> "$GITHUB_OUTPUT"' in defer
+    # Release commits never reach the guard, so it has no release-commit path.
+    assert "RELEASE_COMMIT" not in script
 
 
 def test_pending_check_reads_labels_directly() -> None:
-    """Search-index lag must neither hide a fresh merge nor a cleared label."""
+    """Search-index lag must not hide a cleared label."""
     script = PENDING_SCRIPT.read_text()
     # Candidates come from `gh pr list --label` (search index); each is then
     # re-read with `gh pr view`, which reflects a just-flipped label.
     assert "gh pr list" in script
     assert "gh pr view" in script
-    # A release commit's own PR is resolved from the commit, not the index.
-    assert "/commits/${INCLUDE_SHA}/pulls" in script
-
-    guard = _load_workflow()["jobs"]["guard-pending-release"]
-    step = _step(guard, "check")
-    assert step["env"]["HEAD_SHA"] == "${{ github.sha }}"
-    body = step["run"][step["run"].index("list_pending_json() {") :]
-    assert 'INCLUDE_SHA="$HEAD_SHA" bash .github/scripts/release/list_pending_releases.sh' in body
-
-
-def test_release_please_rechecks_inside_concurrency_group() -> None:
-    """The guard's answer can go stale while this job waits in the queue."""
-    job = _load_workflow()["jobs"]["release-please"]
-    steps = job["steps"]
-    recheck_index = next(i for i, step in enumerate(steps) if step.get("id") == "recheck")
-    recheck = steps[recheck_index]
-    assert "list_pending_releases.sh" in recheck["run"]
-    assert 'echo "skip=true" >> "$GITHUB_OUTPUT"' in recheck["run"]
-    # Nothing that touches release branches may run before or without it.
-    assert all("uses" in step for step in steps[:recheck_index])
-    for step in steps[recheck_index + 1 :]:
-        assert step.get("if") == "steps.recheck.outputs.skip == 'false'", step.get("name")
+    body = _guard_step()["run"]
+    assert "bash .github/scripts/release/list_pending_releases.sh" in body
 
 
 def test_dispatched_runs_are_maintenance_only() -> None:
@@ -491,8 +291,7 @@ def test_dispatched_runs_are_maintenance_only() -> None:
 
 def test_dispatched_refresh_defers_on_sibling_failure() -> None:
     """A refresh after a good publish must not go red over a sibling's failure."""
-    guard = _load_workflow()["jobs"]["guard-pending-release"]
-    step = _step(guard, "check")
+    step = _guard_step()
     assert step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     script = step["run"]
     body = script[script.index("fail_failed_releases() {") :]
@@ -506,7 +305,7 @@ def test_release_workflow_dispatches_refresh_after_tagging() -> None:
     release = yaml.safe_load(RELEASE_WORKFLOW.read_text())
     job = release["jobs"]["refresh-release-prs"]
 
-    # After the label flip, never before: see guard-pending-release.
+    # After the label flip, never before: see the release-please guard step.
     assert _needs(job) == {"mark-release"}
     condition = _condition(job)
     assert "needs.mark-release.result == 'success'" in condition
@@ -602,3 +401,58 @@ def test_unmatched_release_commit_fails_loudly() -> None:
     assert guard, "missing the unmatched-release-commit guard"
     assert "::error::" in guard.group(1)
     assert "exit 1" in guard.group(1)
+
+
+def _run_pending_script(tmp_path: Path, *, listed: list[int], labels: dict[int, list[str]],
+                        pulls: dict[str, list[dict]], include: str) -> list[int]:
+    """Run list_pending_releases.sh against a fake `gh`."""
+    import subprocess
+
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"listed": listed, "labels": {str(k): v for k, v in labels.items()},
+                                 "pulls": pulls}))
+    fake = tmp_path / "gh"
+    fake.write_text(f"""#!/usr/bin/env python3
+import json, sys
+state = json.load(open({str(state)!r}))
+args = sys.argv[1:]
+if args[:2] == ["pr", "list"]:
+    label = args[args.index("--label") + 1]
+    numbers = state["listed"] if label == "auto:release-pending" else []
+    print(json.dumps([{{"number": n, "title": f"release(pkg): {{n}}"}} for n in numbers]))
+elif args[:2] == ["pr", "view"]:
+    print("\\n".join(state["labels"].get(args[2], [])))
+elif args[0] == "api":
+    sha = args[-1].split("/commits/")[1].split("/")[0]
+    print(json.dumps(state["pulls"].get(sha, [])))
+else:
+    sys.exit(f"unexpected gh {{args}}")
+""")
+    fake.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(PENDING_SCRIPT)], capture_output=True, text=True, check=True,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+             "REPO": "o/r", "INCLUDE_SHAS": include},
+    )
+    return [pr["number"] for pr in json.loads(result.stdout)]
+
+
+def test_pending_check_finds_a_merge_the_label_search_has_not_indexed(tmp_path: Path) -> None:
+    """A release PR merged seconds ago is pending even if the search misses it."""
+    pulls = {
+        "aaa": [{"number": 7, "title": "release(pkg): 7", "merged_at": "now"}],
+        "bbb": [{"number": 8, "title": "release(pkg): 8", "merged_at": None}],
+    }
+    labels = {7: ["auto:release-pending"], 8: ["auto:release-pending"], 9: ["auto:release-tagged"]}
+    # PR 7 is missing from the search; PR 9 is a stale hit already tagged; the
+    # commit for PR 8 has no merged PR (an open PR sharing the SHA).
+    assert _run_pending_script(tmp_path, listed=[9], labels=labels, pulls=pulls,
+                               include="aaa bbb") == [7]
+
+
+def test_guard_checks_recent_release_commits_from_history() -> None:
+    body = _guard_step()["run"]
+    fn = body[body.index("list_pending_json() {") :]
+    assert "git log --since='1 hour ago'" in fn
+    assert "INCLUDE_SHAS=" in fn
+    assert "/^release\\(/" in fn

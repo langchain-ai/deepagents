@@ -288,6 +288,13 @@ def _clear_langsmith_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "DEEPAGENTS_CODE_LANGCHAIN_TRACING_V2",
     ):
         monkeypatch.delenv(key, raising=False)
+    # langsmith caches env lookups (`get_env_var` is an `lru_cache`), so a
+    # test that turned tracing on would keep it on for every later test in
+    # the worker even after its env is restored. With tracing on, later agent
+    # tests attach a LangChainTracer whose posts fail under --disable-socket.
+    from langsmith import utils as langsmith_utils
+
+    langsmith_utils.get_env_var.cache_clear()
 
 
 @pytest.fixture(autouse=True)

@@ -20339,7 +20339,9 @@ def _app_without_stale_banner(**kwargs: Any) -> DeepAgentsApp:
 
 
 @contextlib.contextmanager
-def _patched_update_env(*, auto_update: bool) -> Iterator[MagicMock]:
+def _patched_update_env(
+    *, auto_update: bool, windows: bool = False
+) -> Iterator[MagicMock]:
     """Patch the whole `update_check` surface one update run touches.
 
     Pins a v9.9.9 update, a 7-day-old install, and empty age fragments so
@@ -20348,12 +20350,15 @@ def _patched_update_env(*, auto_update: bool) -> Iterator[MagicMock]:
     Args:
         auto_update: What `is_auto_update_enabled` reports, which selects the
             restart-prompt branch (`True`) or the notice branch (`False`).
+        windows: Whether dcode is running as a uv tool on Windows.
 
     Yields:
         The `mark_update_notified` mock, so tests can assert whether the
         version was recorded as notified.
     """
     with (
+        patch("deepagents_code.update_check._is_windows", return_value=windows),
+        patch("deepagents_code.update_check.detect_install_method", return_value="uv"),
         patch("deepagents_code.config._is_editable_install", return_value=False),
         patch(
             "deepagents_code.update_check.is_update_available",
@@ -21443,14 +21448,28 @@ class TestNotificationCenterIntegration:
         assert app._notice_registry.get("update:available") is not None
         assert any("Update available: v9.9.9" in message for message in messages)
 
-    async def test_auto_update_mounts_durable_restart_prompt(self) -> None:
-        """With auto-update on, the restart prompt is a message, not a toast."""
+    @pytest.mark.parametrize("windows", [False, True])
+    async def test_auto_update_mounts_durable_update_hint(
+        self, *, windows: bool
+    ) -> None:
+        """Auto-update guidance stays in the transcript on both platforms."""
         from deepagents_code.tui.widgets.messages import AppMessage
 
         app = _app_without_stale_banner(agent=MagicMock(), thread_id="t")
         app.notify = MagicMock()  # ty: ignore
 
-        with _patched_update_env(auto_update=True) as mark_notified:
+        command = 'uv tool install -U "deepagents-code==9.9.9" --python 3.14'
+        with (
+            _patched_update_env(auto_update=True, windows=windows) as mark_notified,
+            patch(
+                "deepagents_code.update_check._target_python",
+                return_value=("3.14", False),
+            ),
+            patch(
+                "deepagents_code.update_check.upgrade_install_command",
+                return_value=command,
+            ),
+        ):
             async with app.run_test() as pilot:
                 await pilot.pause()
                 await app._check_for_updates(periodic=True)
@@ -21458,12 +21477,17 @@ class TestNotificationCenterIntegration:
                 await pilot.pause()
                 messages = [message.render().plain for message in app.query(AppMessage)]
 
-        assert messages == [
-            (
-                f"Update available: v9.9.9. Currently installed: {__version__}. "
-                "Quit and relaunch dcode to install the update automatically."
+        summary = f"Update available: v9.9.9. Currently installed: {__version__}. "
+        assert len(messages) == 1
+        assert messages[0].startswith(summary)
+        if windows:
+            assert "Quit every dcode session" in messages[0]
+            assert command in messages[0]
+            assert "automatically" not in messages[0]
+        else:
+            assert messages[0] == (
+                summary + "Quit and relaunch dcode to install the update automatically."
             )
-        ]
         app.notify.assert_not_called()  # ty: ignore
         mark_notified.assert_called_once_with("9.9.9")
 

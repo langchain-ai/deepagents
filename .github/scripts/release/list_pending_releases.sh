@@ -22,49 +22,46 @@ set -euo pipefail
 
 : "${REPO:?REPO must be set}"
 
-PENDING_LABELS='["auto:release-pending", "autorelease: pending"]'
-
 # --limit is explicit and generous: the default (30) could drop a genuinely
 # stuck pending PR in exactly the backlog scenario the guard exists to catch.
 # Separate queries implement OR; multiple --label flags mean AND.
 current=$(gh pr list --repo "$REPO" --state merged \
-  --label "auto:release-pending" --limit 100 --json number)
+  --label "auto:release-pending" --limit 100 --json number,title)
 legacy=$(gh pr list --repo "$REPO" --state merged \
-  --label "autorelease: pending" --limit 100 --json number)
+  --label "autorelease: pending" --limit 100 --json number,title)
 
 # Type-guarded: a valid-JSON body of the wrong shape (an API error object, an
 # HTML error page) must fail rather than read as "nothing pending".
-numbers=$(printf '%s\n%s\n' "$current" "$legacy" | jq -se '
+candidates=$(printf '%s\n%s\n' "$current" "$legacy" | jq -sce '
   if length != 2 or any(.[]; type != "array")
   then error("expected two arrays of PRs")
-  else add | map(.number) end
+  else add | map({number, title}) end
 ')
 
 if [ -n "${INCLUDE_SHA:-}" ]; then
   # `/commits/{sha}/pulls` reads the commit's PR association directly, not
   # through the search index. Filter to the merged PR so an unrelated open PR
   # sharing the SHA cannot stand in for it.
-  own=$(gh api -H "Accept: application/vnd.github+json" \
-    "/repos/${REPO}/commits/${INCLUDE_SHA}/pulls" \
-    --jq 'map(select(.merged_at != null)) | .[0].number // empty')
-  if [ -z "$own" ]; then
+  pulls=$(gh api -H "Accept: application/vnd.github+json" \
+    "/repos/${REPO}/commits/${INCLUDE_SHA}/pulls")
+  own=$(jq -ce 'map(select(.merged_at != null)) | .[0] // empty | {number, title}' <<< "$pulls") || {
     echo "No merged PR is associated with ${INCLUDE_SHA} yet." >&2
     exit 1
-  fi
-  numbers=$(jq -c --argjson own "$own" '. + [$own]' <<< "$numbers")
+  }
+  candidates=$(jq -c --argjson own "$own" '. + [$own]' <<< "$candidates")
 fi
 
 # The label search can also lag a label *removal* by seconds. The refresh
 # release.yml dispatches starts right after `mark-release` flips the label, so
 # a stale hit would make that refresh defer to a dispatch that never comes.
-# Re-read each candidate directly, which is consistent.
+# Re-read each candidate's labels directly, which is consistent.
+candidates=$(jq -c 'unique_by(.number)' <<< "$candidates")
 confirmed='[]'
-for number in $(jq -r 'unique | .[]' <<< "$numbers"); do
-  pr=$(gh pr view "$number" --repo "$REPO" --json number,title,labels)
-  confirmed=$(jq -c --argjson pending "$PENDING_LABELS" --argjson pr "$pr" '
-    if ([$pr.labels[].name] | any(. as $l | $pending | index($l)))
-    then . + [{number: $pr.number, title: $pr.title}]
-    else . end
-  ' <<< "$confirmed")
+for number in $(jq -r '.[].number' <<< "$candidates"); do
+  labels=$(gh pr view "$number" --repo "$REPO" --json labels --jq '.labels[].name')
+  if printf '%s\n' "$labels" | grep -qFx -e "auto:release-pending" -e "autorelease: pending"; then
+    confirmed=$(jq -c --argjson n "$number" --argjson all "$candidates" \
+      '. + [$all[] | select(.number == $n)]' <<< "$confirmed")
+  fi
 done
 printf '%s\n' "$confirmed"

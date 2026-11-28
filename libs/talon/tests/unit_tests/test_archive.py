@@ -347,6 +347,8 @@ async def test_list_conversations_is_scoped_paginated_and_readable(tmp_path):
         ]
 
 
+# Seeding 501 conversations one append at a time is slow on loaded CI runners.
+@pytest.mark.timeout(60)
 async def test_listing_past_the_scan_budget_returns_a_tool_error(tmp_path):
     async with make_saver(str(tmp_path / "history.sqlite")) as saver:
         for index in range(501):

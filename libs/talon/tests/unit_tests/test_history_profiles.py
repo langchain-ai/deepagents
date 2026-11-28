@@ -322,6 +322,8 @@ async def test_timed_out_search_frees_its_slot_for_the_next_search(tmp_path, mon
             "timeout"
         )
         raw.stall_queries = False
+        # A generous deadline here means only a still-held slot, not runner load, can fail this.
+        monkeypatch.setattr(history_vectors, "_SEARCH_TIMEOUT_SECONDS", 2)
         page = await asyncio.wait_for(archive.search_page(SCOPE, query="automobile"), 5)
         assert page["semantic_status"] == "completed"
 
@@ -372,7 +374,8 @@ class RecordingEmbeddings(Embeddings):
     async def aembed_query(self, text):
         self.queries.append(text)
         if self.stall_queries:
-            await asyncio.sleep(1)
+            # Stall until cancelled, so a slot the timeout fails to free stays held.
+            await asyncio.Event().wait()
         return [1.0, *([0.0] * (self.dims - 1))]
 
 

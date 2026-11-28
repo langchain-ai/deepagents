@@ -95,6 +95,37 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _encode_hostname(hostname: str) -> str:
+    """Encode `hostname` exactly the way `requests` will before dialing it.
+
+    `requests.PreparedRequest.prepare_url` leaves ASCII hosts untouched and
+    passes non-ASCII hosts through `idna.encode(host, uts46=True)` (IDNA
+    2008 / UTS-46). The stdlib `"idna"` codec implements IDNA 2003, which
+    maps some labels differently (e.g. `faß` -> `fass` vs `xn--fa-hia`).
+    The SSRF guard must resolve and pin the same name the socket dials, so
+    both `_validate_url` and `_pinned_dns` use this encoder.
+
+    Args:
+        hostname: Hostname as parsed from the URL.
+
+    Returns:
+        The ASCII hostname `requests` will connect to.
+
+    Raises:
+        _UrlValidationError: If the hostname cannot be IDNA-encoded.
+    """
+    if hostname.isascii():
+        return hostname
+
+    import idna
+
+    try:
+        return idna.encode(hostname, uts46=True).decode("ascii")
+    except (idna.IDNAError, UnicodeError) as exc:
+        msg = f"Could not encode hostname {hostname!r} as IDNA: {exc}"
+        raise _UrlValidationError(msg) from exc
+
+
 def _validate_url(url: str) -> list[str]:
     """Reject URLs that target private/internal/metadata addresses.
 
@@ -220,11 +251,7 @@ def _resolve_validated_ips(hostname: str, url: str) -> list[str]:
         _UrlValidationError: If the hostname cannot be IDNA-encoded or
             resolved, or resolves to a blocked address.
     """
-    try:
-        encoded_hostname = hostname.encode("idna").decode("ascii")
-    except UnicodeError as exc:
-        msg = f"Could not encode hostname {hostname!r} as IDNA: {exc}"
-        raise _UrlValidationError(msg) from exc
+    encoded_hostname = _encode_hostname(hostname)
 
     try:
         infos = socket.getaddrinfo(
@@ -275,7 +302,8 @@ def _pinned_dns(hostname: str, allowed_ips: list[str]) -> Iterator[None]:
     serializes concurrent fetches.
 
     Args:
-        hostname: The exact hostname (already IDNA-encoded by the caller)
+        hostname: The exact hostname (already encoded by the caller via
+            `_encode_hostname`)
             whose resolution must be pinned.
         allowed_ips: The IPs `_validate_url` confirmed are safe to connect
             to. Tried in order; the first that accepts the connection wins.
@@ -670,7 +698,7 @@ def _fetch_with_redirects(url: str, *, timeout: int) -> Any:  # noqa: ANN401  # 
         # vetted is the host urllib3 connects to (see `_canonical_target`).
         target, hostname = _canonical_target(current_url)
         validated_ips = _resolve_validated_ips(hostname, current_url)
-        encoded_hostname = hostname.encode("idna").decode("ascii")
+        encoded_hostname = _encode_hostname(hostname)
 
         with _pinned_dns(encoded_hostname, validated_ips):
             response = session.get(

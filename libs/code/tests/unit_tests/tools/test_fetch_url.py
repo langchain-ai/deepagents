@@ -356,6 +356,72 @@ def test_validate_url_strips_ipv6_scope_id(
         _validate_url("http://router.example/")
 
 
+_IDNA_ZONE = {
+    # IDNA 2003 (stdlib `"idna"` codec) maps `faß` -> `fass`.
+    "fass.example.com": "93.184.216.34",
+    # IDNA 2008 / UTS-46 (what `requests` dials) maps `faß` -> `xn--fa-hia`.
+    "xn--fa-hia.example.com": "127.0.0.1",
+}
+
+
+def _zone_resolver(
+    host: str,
+    port: int | None,
+    *_args: Any,
+    **_kwargs: Any,
+) -> list[tuple[Any, ...]]:
+    ip = _IDNA_ZONE[host]
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
+
+def test_validate_url_resolves_the_host_requests_will_dial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard must resolve the UTS-46 name `requests` dials, not IDNA 2003."""
+    monkeypatch.setattr(socket, "getaddrinfo", _zone_resolver)
+
+    with pytest.raises(_UrlValidationError, match="blocked address"):
+        _validate_url("http://faß.example.com/")
+
+
+def test_fetch_pins_connection_for_non_ascii_hostname(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host urllib3 dials must match the host `_pinned_dns` pins.
+
+    Points both IDNA spellings at public IPs so validation passes, then
+    records what the real `requests` -> urllib3 stack asks the socket layer
+    to connect to. If the encoders disagree, the pin is skipped and the
+    unvalidated hostname is dialed directly.
+    """
+    from urllib3.util import connection as urllib3_connection
+
+    zone = {"fass.example.com": "93.184.216.34", "xn--fa-hia.example.com": "8.8.8.8"}
+
+    def _resolver(host: str, port: int | None, *_a: Any, **_k: Any) -> list[Any]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (zone[host], port or 0))]
+
+    dialed: list[str] = []
+
+    def _recording_create_connection(
+        address: tuple[str, int], *_args: Any, **_kwargs: Any
+    ) -> socket.socket:
+        dialed.append(address[0])
+        msg = "recording stub: no network"
+        raise OSError(msg)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _resolver)
+    monkeypatch.setattr(
+        urllib3_connection, "create_connection", _recording_create_connection
+    )
+
+    with pytest.raises(requests.exceptions.ConnectionError):
+        tools._fetch_with_redirects("http://faß.example.com/", timeout=1)
+
+    assert dialed
+    assert set(dialed) == {"8.8.8.8"}
+
+
 def test_fetch_url_blocks_imds(monkeypatch: pytest.MonkeyPatch) -> None:
     """IMDS endpoint via hostname is blocked before any HTTP request."""
     resolver, _ = _make_resolver("169.254.169.254")

@@ -530,3 +530,59 @@ def test_fetch_url_redirect_cap_exhausted(
     assert "error" in result
     assert "Exceeded" in result["error"]
     assert result["category"] == "redirects"
+
+
+@responses.activate
+@pytest.mark.usefixtures("resolve_public")
+@pytest.mark.parametrize(
+    "url",
+    [
+        # `urlparse` sees `example.com`; urllib3 connects to `127.0.0.1`.
+        "http://127.0.0.1:8080\\@example.com/secret",
+        "http://127.0.0.1\\\\@example.com/secret",
+        # Reverse direction: `urlparse` sees the loopback, urllib3 the public
+        # host. Not exploitable on its own, but still an ambiguous host.
+        "http://example.com\\@127.0.0.1/",
+    ],
+)
+def test_fetch_url_rejects_backslash_host_confusion(url: str) -> None:
+    """Backslash authority tricks never reach the network.
+
+    Regression: the guard validated `urlparse(url).hostname` while `requests`
+    connected to a different host, so a loopback-only service was readable.
+    """
+    result = fetch_url(url)
+
+    assert result["category"] == "validation"
+    assert "backslash" in result["error"]
+    assert len(responses.calls) == 0
+
+
+def test_validate_url_resolves_the_host_requests_connects_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Percent-encoded hosts are validated in the form urllib3 dials."""
+    resolver, calls = _make_resolver("93.184.216.34")
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+
+    _validate_url("http://ex%61mple.com/")
+
+    assert calls == ["example.com"]
+
+
+@responses.activate
+@pytest.mark.usefixtures("resolve_public")
+def test_fetch_url_rejects_redirect_with_backslash_host_confusion() -> None:
+    """A redirect `Location` cannot smuggle in an ambiguous host either."""
+    responses.add(
+        responses.GET,
+        "http://example.com/redir",
+        status=302,
+        headers={"Location": "http://127.0.0.1\\@example.com/secret"},
+    )
+
+    result = fetch_url("http://example.com/redir")
+
+    assert result["category"] == "validation"
+    assert "backslash" in result["error"]
+    assert len(responses.calls) == 1

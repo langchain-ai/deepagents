@@ -5,9 +5,11 @@ import json
 import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Self
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import anyio
+import httpx2
 import pytest
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from httpx2 import ConnectError
@@ -23,6 +25,8 @@ from deepagents_talon.authorization import (
     AuthorizationBinding,
     AuthorizationCompleted,
     AuthorizationEvent,
+    AuthorizationURL,
+    CallbackURLRequested,
     DeviceCode,
     current_authorization_attempt,
     reset_authorization_handler,
@@ -506,9 +510,12 @@ async def test_mcp_tool_provider_does_not_retry_failed_refresh(
     assert await provider.refresh_if_needed() is None
 
 
-async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
+@pytest.mark.parametrize("rotate_credentials", [False, True])
+async def test_mcp_tool_provider_reports_existing_authorization(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    rotate_credentials: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -517,20 +524,167 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
     )
     provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
     provider._oauth_servers = frozenset({"notion"})
-    monkeypatch.setattr(
-        "deepagents_talon.mcp.FileTokenStorage.get_tokens",
-        lambda _self: _stored_tokens(),
-    )
+    tokens = _oauth_token()
+
+    async def get_tokens(_storage: object) -> OAuthToken:
+        return tokens
+
+    monkeypatch.setattr("deepagents_talon.mcp.FileTokenStorage.get_tokens", get_tokens)
 
     async def open_existing_session(_client: object) -> None:
-        return None
+        nonlocal tokens
+        if rotate_credentials:
+            tokens = OAuthToken(access_token="renewed")  # noqa: S106  # Test credential.
 
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", open_existing_session)
 
     result = await provider._authenticate("notion", "tool-call")
 
     assert result == {"status": "already_authenticated", "server_name": "notion"}
-    assert await provider.refresh_if_needed() is None
+    if rotate_credentials:
+        await _assert_refresh_scheduled(provider, monkeypatch)
+    else:
+        assert await provider.refresh_if_needed() is None
+
+
+@pytest.fixture
+def unchallenged_mcp(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> list[httpx2.Request]:
+    allow_anonymous = request.param
+    requests: list[httpx2.Request] = []
+
+    def resource(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        method = json.loads(request.content)["method"]
+        authorized = request.headers.get("Authorization") in {
+            "Bearer working",
+            "Bearer renewed",
+        } or (allow_anonymous and "Authorization" not in request.headers)
+        denied = 403 if request.headers.get("Authorization") == "Bearer forbidden" else 401
+        return httpx2.Response(200 if method == "initialize" or authorized else denied)
+
+    class Session:
+        def __init__(self, connection: StreamableHttpTransport) -> None:
+            self.client = httpx2.AsyncClient(
+                auth=connection.auth, transport=httpx2.MockTransport(resource)
+            )
+
+        async def __aenter__(self) -> Self:
+            await self.client.__aenter__()
+            try:
+                await self.request("initialize")
+            except BaseException:
+                await self.client.aclose()
+                raise
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            await self.client.aclose()
+
+        async def request(self, method: str) -> None:
+            response = await self.client.post("https://mcp.example", json={"method": method})
+            response.raise_for_status()
+
+        async def list_tools(self) -> list[object]:
+            await self.request("tools/list")
+            return []
+
+    async def oauth_request(_provider: object, request: httpx2.Request) -> httpx2.Response:
+        bodies = {
+            "/.well-known/oauth-protected-resource": {
+                "resource": "https://mcp.example",
+                "authorization_servers": ["https://mcp.example"],
+            },
+            "/token": {"access_token": "renewed", "expires_in": 3600},
+        }
+        body = bodies.get(
+            request.url.path,
+            {
+                "issuer": "https://mcp.example",
+                "authorization_endpoint": "https://mcp.example/authorize",
+                "token_endpoint": "https://mcp.example/token",
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+            },
+        )
+        return httpx2.Response(200, json=body, request=request)
+
+    monkeypatch.setattr(mcp, "FastMCPClient", Session)
+    monkeypatch.setattr("deepagents_talon.mcp_auth._validate_oauth_url", AsyncMock())
+    monkeypatch.setattr(
+        "deepagents_talon.mcp_auth._PersistedExpiryOAuthProvider._send_oauth_request", oauth_request
+    )
+    return requests
+
+
+@pytest.mark.parametrize("unchallenged_mcp", [False, True], indirect=True)
+@pytest.mark.parametrize(
+    ("credential", "reauthenticate"),
+    [
+        (None, False),
+        ("working", True),
+        ("rejected", False),
+        ("forbidden", False),
+        ("working", False),
+    ],
+)
+async def test_login_verifies_tools_and_authorizes_without_initialization_challenge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unchallenged_mcp: list[httpx2.Request],
+    credential: str | None,
+    *,
+    reauthenticate: bool,
+) -> None:
+    expected = (
+        "already_authenticated" if credential == "working" and not reauthenticate else "completed"
+    )
+    config_path = tmp_path / "oauth.mcp.json"
+    server = {"url": "https://mcp.example", "auth": "oauth", "oauth": {"client_id": "test-client"}}
+    _write_config(config_path, {"notion": server})
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+    storage = FileTokenStorage(
+        "notion", server_url="https://mcp.example", oauth=mcp.parse_oauth_config(server["oauth"])
+    )
+    if credential is not None:
+        await storage.set_tokens(OAuthToken(access_token=credential))
+    loaded = await provider.load()
+    if credential is None:
+        assert loaded.servers[0].status == "unauthenticated"
+    events: list[AuthorizationEvent] = []
+    state = ""
+
+    async def authorize(event: AuthorizationEvent) -> str | None:
+        nonlocal state
+        events.append(event)
+        if isinstance(event, AuthorizationURL):
+            state = parse_qs(urlparse(event.url).query)["state"][0]
+        if isinstance(event, CallbackURLRequested):
+            return f"http://localhost:3000/callback?code=code&state={state}"
+        return None
+
+    token = set_authorization_handler(authorize)
+    try:
+        result = await provider._authenticate("notion", "tool-call", reauthenticate=reauthenticate)
+    finally:
+        reset_authorization_handler(token)
+    assert result == {"status": expected, "server_name": "notion"}
+    if expected == "completed":
+        assert [type(event) for event in events] == [
+            AuthorizationURL,
+            CallbackURLRequested,
+            AuthorizationCompleted,
+        ]
+        assert (await storage.get_tokens()).access_token == "renewed"  # noqa: S105  # Test credential.
+        await _assert_refresh_scheduled(provider, monkeypatch)
+    else:
+        assert events == []
+        assert await provider.refresh_if_needed() is None
+    assert json.loads(unchallenged_mcp[-1].content)["method"] == "tools/list"
+    assert unchallenged_mcp[-1].headers["Authorization"] == (
+        "Bearer renewed" if expected == "completed" else "Bearer working"
+    )
 
 
 async def test_mcp_tool_provider_forces_explicit_reauthentication(
@@ -1075,6 +1229,9 @@ async def test_login_uses_talon_config_and_interactive_oauth(
 
         async def __aexit__(self, *_args: object) -> None:
             return None
+
+        async def list_tools(self) -> list[object]:
+            return []
 
     monkeypatch.setattr("deepagents_talon.mcp.FastMCPClient", LoginClient)
     monkeypatch.setattr("deepagents_talon.mcp._MCP_LOAD_TIMEOUT_SECONDS", 1)

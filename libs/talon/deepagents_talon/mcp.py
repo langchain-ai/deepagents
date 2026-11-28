@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 from fastmcp.client import Client as FastMCPClient
 from fastmcp.mcp_config import RemoteMCPServer, StdioMCPServer
-from httpx import HTTPError
-from httpx2 import HTTPError as MCPHTTPError
+from httpx import HTTPError, HTTPStatusError
+from httpx2 import HTTPError as MCPHTTPError, HTTPStatusError as MCPHTTPStatusError
 from langchain_core._api import suppress_langchain_beta_warning
 from langchain_core.tools import InjectedToolCallId, tool
 from mcp.client.auth import OAuthFlowError
@@ -31,6 +31,7 @@ from deepagents_talon.authorization import (
     AuthorizationCompleted,
     AuthorizationFailed,
     AuthorizationFailureReason,
+    current_authorization_attempt,
     current_authorization_handler,
     reset_authorization_attempt,
     reset_authorization_invocation,
@@ -122,6 +123,10 @@ def _exception_leaves(exc: BaseException) -> Iterator[BaseException]:
 def _authentication_required(exc: BaseException) -> bool:
     return any(
         isinstance(leaf, (_MCPLoginRequiredError, MCPAuthorizationError))
+        or (
+            isinstance(leaf, (HTTPStatusError, MCPHTTPStatusError))
+            and leaf.response.status_code in {401, 403}
+        )
         for leaf in _exception_leaves(exc)
     )
 
@@ -336,15 +341,25 @@ class MCPToolProvider:
             if server is None or not server.get("enabled", True) or server.get("auth") != "oauth":
                 return {"status": "failed", "server_name": server_name}
 
-            opened = await _run_authorized(
-                invocation_id,
-                lambda: _open_authenticated_session(
-                    server_name,
-                    server,
-                    force_authorization=reauthenticate,
-                ),
-                attempt=attempt,
+            storage = FileTokenStorage(
+                server_name,
+                server_url=str(server.get("url", "")),
+                oauth=parse_oauth_config(server.get("oauth")),
             )
+            tokens = await storage.get_tokens()
+            try:
+                opened = await _run_authorized(
+                    invocation_id,
+                    lambda: _open_authenticated_session(
+                        server_name,
+                        server,
+                        force_authorization=reauthenticate,
+                    ),
+                    attempt=attempt,
+                )
+            finally:
+                current_tokens = await storage.get_tokens()
+                self._refresh_revision += int(not attempt.completed and current_tokens != tokens)
             if not opened:
                 return {"status": "failed", "server_name": server_name}
         except asyncio.CancelledError:
@@ -387,7 +402,7 @@ class MCPToolProvider:
             "completed"
             if attempt.completed
             else "already_authenticated"
-            if attempt.binding is None
+            if attempt.binding is None and current_tokens is not None
             else "failed"
         )
         self._refresh_revision += int(attempt.completed)
@@ -576,7 +591,7 @@ def _cancel_mcp_elicitation(value: object) -> MCPElicitationResume | None:
 
 async def _open_mcp_session(client: FastMCPClient[ClientTransport]) -> None:
     async with client:
-        pass
+        await client.list_tools()
 
 
 async def _open_authenticated_session(
@@ -593,7 +608,17 @@ async def _open_authenticated_session(
     )
     if transport not in {"sse", "streamable_http"}:
         return False
-    await _open_mcp_session(FastMCPClient(connection))
+    try:
+        await _open_mcp_session(FastMCPClient(connection))
+    except Exception as exc:
+        attempt = current_authorization_attempt()
+        if (
+            force_authorization
+            or not _authentication_required(exc)
+            or (attempt is not None and attempt.binding is not None)
+        ):
+            raise
+        return await _open_authenticated_session(server_name, server, force_authorization=True)
     return True
 
 

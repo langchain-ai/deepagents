@@ -11,6 +11,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -857,6 +858,13 @@ class _PersistedExpiryOAuthProvider(OAuthClientProvider):
                     if outbound is request
                     else await self._send_oauth_request(outbound)
                 )
+                if (
+                    outbound is request
+                    and self.context.current_tokens is None
+                    and (response.is_success or response.status_code == HTTPStatus.FORBIDDEN)
+                ):
+                    # Some MCP servers permit initialization without checking credentials.
+                    response = httpx2.Response(401, headers=response.headers, request=request)
                 try:
                     outbound = await flow.asend(response)
                 except StopAsyncIteration:

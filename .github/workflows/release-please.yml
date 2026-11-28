@@ -467,9 +467,9 @@ jobs:
             local confirmed='[]' number labels
             for number in $(jq -r '.[].number' <<< "$candidates"); do
               labels=$(gh pr view "$number" --repo "$REPO" --json labels \
-                --jq '[.labels[].name]') || return 1
-              if jq -e 'any(.[]; . == "auto:release-pending" or . == "autorelease: pending")' \
-                <<< "$labels" > /dev/null; then
+                --jq '.labels[].name') || return 1
+              if printf '%s\n' "$labels" | grep -qFx \
+                -e "auto:release-pending" -e "autorelease: pending"; then
                 confirmed=$(jq -c --argjson n "$number" --argjson all "$candidates" \
                   '. + [$all[] | select(.number == $n)]' <<< "$confirmed") || return 1
               fi

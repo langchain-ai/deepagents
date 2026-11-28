@@ -4,17 +4,10 @@
 # `[]` when none are pending. Exits non-zero when GitHub cannot be read, so a
 # caller can tell "nothing pending" apart from "could not tell".
 #
-# Used by release-please.yml's `guard-pending-release` job and again inside
-# the serialized `release-please` job, so both read release state the same way.
+# Used by the `guard` step of release-please.yml's `release-please` job.
 #
 # Environment:
-#   REPO         owner/name (required)
-#   INCLUDE_SHA  optional commit SHA. The merged PR for that commit is always
-#                checked, whatever the label search returns. Release-commit
-#                runs pass their own SHA: the label search goes through the
-#                search index, which can lag a fresh merge, and missing your
-#                own just-merged release PR is exactly the half-updated state
-#                (version bumped, no tag yet) the guard exists to catch.
+#   REPO  owner/name (required)
 #
 # Both label names are read during migration; the publisher clears both after
 # tagging.
@@ -37,19 +30,6 @@ candidates=$(printf '%s\n%s\n' "$current" "$legacy" | jq -sce '
   then error("expected two arrays of PRs")
   else add | map({number, title}) end
 ')
-
-if [ -n "${INCLUDE_SHA:-}" ]; then
-  # `/commits/{sha}/pulls` reads the commit's PR association directly, not
-  # through the search index. Filter to the merged PR so an unrelated open PR
-  # sharing the SHA cannot stand in for it.
-  pulls=$(gh api -H "Accept: application/vnd.github+json" \
-    "/repos/${REPO}/commits/${INCLUDE_SHA}/pulls")
-  own=$(jq -ce 'map(select(.merged_at != null)) | .[0] // empty | {number, title}' <<< "$pulls") || {
-    echo "No merged PR is associated with ${INCLUDE_SHA} yet." >&2
-    exit 1
-  }
-  candidates=$(jq -c --argjson own "$own" '. + [$own]' <<< "$candidates")
-fi
 
 # The label search can also lag a label *removal* by seconds. The refresh
 # release.yml dispatches starts right after `mark-release` flips the label, so

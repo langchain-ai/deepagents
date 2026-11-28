@@ -986,8 +986,8 @@ jobs:
       # `mark_release_tagged` creates `auto:release-tagged` if it is missing.
       # Label creation is POST /repos/{o}/{r}/labels, which GitHub gates on
       # Issues, not Pull requests. Without this the publish succeeds but the
-      # PR keeps `auto:release-pending`, and `guard-pending-release` then
-      # blocks every later release-please run.
+      # PR keeps `auto:release-pending`, and release-please.yml's guard then
+      # defers every later release-please run.
       issues: write
     env:
       WORKING_DIR: ${{ needs.build.outputs.working-dir }}
@@ -1222,7 +1222,7 @@ jobs:
 
   # Refresh the open release PRs now that this publish has tagged its release.
   #
-  # release-please.yml's `guard-pending-release` defers any push that lands
+  # release-please.yml's `guard` step defers any push that lands
   # while a release PR is still `auto:release-pending`, instead of polling
   # until the publish finishes. Completing a publish does not push to main, so
   # this dispatch is what runs release-please for those deferred commits. It

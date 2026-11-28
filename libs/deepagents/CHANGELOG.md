@@ -2,6 +2,13 @@
 
 # Deep Agents Changelog
 
+## [0.7.43](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.42...deepagents==0.7.43) (2026-11-28)
+
+### Bug Fixes
+
+- Fixed filesystem permission rules to match dotfiles. ([#8066](https://github.com/langchain-ai/deepagents/pull/8066))
+- Preserved HTML comment syntax inside Markdown code in memory files. ([#8065](https://github.com/langchain-ai/deepagents/pull/8065))
+
 ## [0.7.42](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.41...deepagents==0.7.42) (2026-11-26)
 
 ### Bug Fixes

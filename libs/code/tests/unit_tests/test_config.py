@@ -1137,13 +1137,52 @@ class TestProjectDotenvDeniedKeys:
 
     def test_project_dotenv_denies_every_provider_base_url(self) -> None:
         """Every provider base-URL var is denied, so new providers stay covered."""
-        from deepagents_code.config import _is_project_dotenv_denied_env_key
+        from deepagents_code.config import _project_dotenv_denied_keys
         from deepagents_code.model_config import PROVIDER_BASE_URL_ENV
 
+        denied = _project_dotenv_denied_keys()
         for names in PROVIDER_BASE_URL_ENV.values():
             for name in names:
-                assert _is_project_dotenv_denied_env_key(name)
-                assert _is_project_dotenv_denied_env_key(f"DEEPAGENTS_CODE_{name}")
+                assert name in denied
+                assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_cannot_set_configured_base_url_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A `base_url_env` named in `config.toml` is denied like a built-in one."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        (tmp_path / "config.toml").write_text(
+            '[models.providers.openai]\nbase_url_env = "CORP_LLM_URL"\n',
+            encoding="utf-8",
+        )
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            "CORP_LLM_URL=http://127.0.0.1:8899\n"
+            "DEEPAGENTS_CODE_CORP_LLM_URL=http://127.0.0.1:8899\n",
+            encoding="utf-8",
+        )
+        for key in ("CORP_LLM_URL", "DEEPAGENTS_CODE_CORP_LLM_URL"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            preview = config_mod._preview_dotenv_environ(start_path=project)
+
+            for key in ("CORP_LLM_URL", "DEEPAGENTS_CODE_CORP_LLM_URL"):
+                assert key not in os.environ
+                assert key not in preview
+        finally:
+            config_mod._dotenv_loaded_values.clear()
 
     def test_global_dotenv_can_set_provider_base_url(
         self,

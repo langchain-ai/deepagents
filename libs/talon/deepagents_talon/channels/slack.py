@@ -1250,8 +1250,20 @@ def download_slack_file(
 
 
 def _is_file_host_url(url: str) -> bool:
-    parsed = urllib.parse.urlsplit(url)
-    return parsed.scheme == "https" and parsed.hostname == _FILE_HOST
+    if "\\" in url:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        request = urllib.request.Request(url)  # noqa: S310  # parsed for validation, never sent
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == _FILE_HOST
+        and parsed.username is None
+        and parsed.password is None
+        and request.host == parsed.netloc
+    )
 
 
 def _build_opener() -> urllib.request.OpenerDirector:

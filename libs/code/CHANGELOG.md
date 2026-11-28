@@ -2,6 +2,24 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.16](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.15...deepagents-code==0.2.16) (2026-11-28)
+
+### Features
+
+- Show resolved `${VAR}` values in MCP approval prompts ([#8062](https://github.com/langchain-ai/deepagents/pull/8062)).
+
+### Bug Fixes
+
+- Harden `fetch_url` against SSRF bypasses by fixing URL parser inconsistencies, matching `requests` hostname encoding, and refusing connections to unpinned hosts ([#8056](https://github.com/langchain-ai/deepagents/pull/8056), [#8055](https://github.com/langchain-ai/deepagents/pull/8055), [#8063](https://github.com/langchain-ai/deepagents/pull/8063)).
+- Prevent project `.env` files from redirecting provider and LangSmith endpoints ([#8058](https://github.com/langchain-ai/deepagents/pull/8058)).
+- Bind MCP approvals to interpolated launch values ([#8057](https://github.com/langchain-ai/deepagents/pull/8057)).
+- Show keys and URL hosts in approval prompts for `.env` writes ([#8059](https://github.com/langchain-ai/deepagents/pull/8059)).
+
+### Dependencies
+
+- `deepagents`: `==0.7.42` → `==0.7.43`
+- `langgraph-runtime-inmem`: `>=0.38.6,<1.0.0` → `>=0.39.0,<1.0.0`
+
 ## [0.2.15](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.14...deepagents-code==0.2.15) (2026-11-26)
 
 ### Bug Fixes

@@ -15,8 +15,8 @@ from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, HumanMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.pregel.remote import RemoteException, RemoteGraph
 from langgraph_api.serde import json_dumpb, json_loads
@@ -37,6 +37,8 @@ from deepagents_code.output_truncation import (
 from deepagents_code.tui.widgets.messages import ErrorMessage
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from langchain_core.callbacks import CallbackManagerForLLMRun
     from langchain_core.messages import BaseMessage
 
@@ -49,6 +51,12 @@ _RESPONSES_INCOMPLETE = {
     "incomplete_details": {"reason": "max_output_tokens"},
     "model_name": "gpt-6.1-sol",
     "model_provider": "openai",
+}
+
+
+_GOOGLE_PROMPT_BLOCK = {
+    "model_provider": "google_genai",
+    "prompt_feedback": {"block_reason": "OTHER"},
 }
 
 
@@ -115,6 +123,11 @@ _RESPONSES_INCOMPLETE = {
             OutputTruncation("content_filter", "SAFETY"),
             id="google-safety",
         ),
+        pytest.param(
+            _GOOGLE_PROMPT_BLOCK,
+            OutputTruncation("prompt_block", "OTHER"),
+            id="google-prompt-block",
+        ),
         pytest.param({"finish_reason": "STOP"}, None, id="google-stop"),
         pytest.param(
             {"stopReason": "max_tokens"},
@@ -135,6 +148,28 @@ def test_classifies_provider_stop_reasons(
 ) -> None:
     message = AIMessage(content="", response_metadata=metadata)
     assert output_truncation(message) == expected
+
+
+@pytest.mark.parametrize(
+    "feedback",
+    [
+        None,
+        "OTHER",
+        [],
+        {},
+        {"block_reason": ""},
+        {"block_reason": "BLOCK_REASON_UNSPECIFIED"},
+        {"block_reason": 1},
+    ],
+)
+def test_ignores_unspecified_or_malformed_prompt_feedback(feedback: object) -> None:
+    message = AIMessage(content="", response_metadata={"prompt_feedback": feedback})
+    assert output_truncation(message) is None
+
+
+def test_classifies_prompt_block_on_streamed_chunk() -> None:
+    chunk = AIMessageChunk(content="", response_metadata=_GOOGLE_PROMPT_BLOCK)
+    assert output_truncation(chunk) == OutputTruncation("prompt_block", "OTHER")
 
 
 def _response(
@@ -194,6 +229,36 @@ async def test_empty_truncated_reply_raises(
         "Model 'gpt-6.1-sol' stopped before replying: it reached its output token "
         "limit (max_output_tokens)."
     )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("no_usage", [False, True])
+async def test_empty_prompt_block_raises(*, asynchronous: bool, no_usage: bool) -> None:
+    message = AIMessage(content="", response_metadata=_GOOGLE_PROMPT_BLOCK)
+    if no_usage:
+        message.usage_metadata = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+        }
+    response = ModelResponse(result=[message])
+    middleware = EmptyTruncatedReplyMiddleware()
+
+    async def call() -> None:
+        if asynchronous:
+            await middleware.awrap_model_call(
+                _request(), AsyncMock(return_value=response)
+            )
+        else:
+            middleware.wrap_model_call(_request(), lambda _: response)
+
+    with pytest.raises(
+        ModelOutputTruncatedError, match=r"blocked the prompt \(OTHER\)"
+    ) as caught:
+        await call()
+    assert caught.value.truncation == OutputTruncation("prompt_block", "OTHER")
+    assert "rejected the conversation history" in str(caught.value)
+    assert "/compact" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -270,6 +335,10 @@ async def test_invalid_truncated_tool_call_reports_interrupted_call(
     "response",
     [
         pytest.param(_response("Partial answer"), id="partial-text"),
+        pytest.param(
+            _response("Partial answer", metadata=_GOOGLE_PROMPT_BLOCK),
+            id="prompt-block-with-text",
+        ),
         pytest.param(_response(with_tool_call=True), id="partial-tool-call"),
         pytest.param(_response(metadata={"finish_reason": "stop"}), id="normal-empty"),
         pytest.param(
@@ -465,6 +534,7 @@ def test_error_message_survives_server_serialization() -> None:
 
 class _TruncatingModel(BaseChatModel):
     attempts: int = 0
+    metadata: dict[str, Any] = _RESPONSES_INCOMPLETE
 
     @property
     def _llm_type(self) -> str:
@@ -478,13 +548,71 @@ class _TruncatingModel(BaseChatModel):
         **kwargs: Any,  # noqa: ARG002
     ) -> ChatResult:
         self.attempts += 1
-        message = AIMessage(content=[], response_metadata=_RESPONSES_INCOMPLETE)
+        message = AIMessage(content=[], response_metadata=self.metadata)
         return ChatResult(generations=[ChatGeneration(message=message)])
 
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        result = self._generate(messages, stop, run_manager, **kwargs)
+        message = result.generations[0].message
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="", response_metadata=message.response_metadata
+            )
+        )
 
-async def test_empty_truncated_reply_reaches_tui_as_error() -> None:
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_prompt_block_is_not_retried_or_checkpointed(
+    *, asynchronous: bool
+) -> None:
+    model = _TruncatingModel(metadata=_GOOGLE_PROMPT_BLOCK)
+    graph = create_agent(
+        model,
+        middleware=[
+            EmptyTruncatedReplyMiddleware(),
+            CodeModelRetryMiddleware(max_retries=5),
+        ],
+        checkpointer=InMemorySaver(),
+    )
+    config: Any = {"configurable": {"thread_id": _THREAD_ID}}
+    inputs = {"messages": [HumanMessage(content="hi")]}
+
+    async def call() -> None:
+        if asynchronous:
+            await graph.ainvoke(inputs, config)
+        else:
+            graph.invoke(inputs, config)
+
+    with pytest.raises(
+        ModelOutputTruncatedError, match=r"blocked the prompt \(OTHER\)"
+    ):
+        await call()
+    assert model.attempts == 1
+    state = await graph.aget_state(config)
+    assert [type(m).__name__ for m in state.values["messages"]] == ["HumanMessage"]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected_reason"),
+    [
+        (
+            _RESPONSES_INCOMPLETE,
+            "it reached its output token limit (max_output_tokens).",
+        ),
+        (_GOOGLE_PROMPT_BLOCK, "the provider blocked the prompt (OTHER)."),
+    ],
+)
+async def test_empty_truncated_reply_reaches_tui_as_error(
+    metadata: dict[str, Any], expected_reason: str
+) -> None:
     """The run fails, is not retried, saves nothing, and the TUI shows why."""
-    model = _TruncatingModel()
+    model = _TruncatingModel(metadata=metadata)
     checkpointer = InMemorySaver()
     # Same relative order as `create_cli_agent`: the guard wraps the retry.
     graph = create_agent(
@@ -542,8 +670,10 @@ async def test_empty_truncated_reply_reaches_tui_as_error() -> None:
     assert [type(m).__name__ for m in state.values["messages"]] == ["HumanMessage"]
 
     expected = (
-        "ModelOutputTruncatedError: Model 'gpt-6.1-sol' stopped before replying: "
-        "it reached its output token limit (max_output_tokens)."
+        "ModelOutputTruncatedError: "
+        + ("Model 'gpt-6.1-sol'" if metadata is _RESPONSES_INCOMPLETE else "The model")
+        + " stopped before replying: "
+        + expected_reason
     )
     assert format_agent_exception(caught.value).startswith(expected)
     app = DeepAgentsApp(agent=MagicMock())

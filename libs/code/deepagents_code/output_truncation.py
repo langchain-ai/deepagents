@@ -38,12 +38,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TruncationReason = Literal[
-    "max_output_tokens", "content_filter", "context_window_exceeded"
+    "max_output_tokens", "content_filter", "context_window_exceeded", "prompt_block"
 ]
 """Provider-neutral reason a reply stopped early."""
 
 MAX_OUTPUT_TOKENS: Final = "max_output_tokens"
 CONTENT_FILTER: Final = "content_filter"
+PROMPT_BLOCK: Final = "prompt_block"
 CONTEXT_WINDOW_EXCEEDED: Final = "context_window_exceeded"
 
 _RESPONSES_INCOMPLETE_REASONS: Final[Mapping[str, TruncationReason]] = {
@@ -91,6 +92,7 @@ _METADATA_TABLES: Final[tuple[tuple[str, Mapping[str, TruncationReason]], ...]] 
 _REASON_DESCRIPTIONS: Final[Mapping[TruncationReason, str]] = {
     MAX_OUTPUT_TOKENS: "it reached its output token limit",
     CONTENT_FILTER: "the provider blocked the reply",
+    PROMPT_BLOCK: "the provider blocked the prompt",
     CONTEXT_WINDOW_EXCEEDED: "the conversation filled its context window",
 }
 
@@ -107,21 +109,14 @@ class OutputTruncation:
 
 
 def output_truncation(message: BaseMessage) -> OutputTruncation | None:
-    """Classify whether the provider stopped this message early.
-
-    Reads the raw provider metadata on `response_metadata`, so it also works on
-    the streamed chunk that carries the stop reason.
-
-    Args:
-        message: A model message or streamed message chunk.
-
-    Returns:
-        The truncation, or `None` when the reply ended normally or the
-            metadata does not say.
-    """
+    """Return truncation or prompt-block details for a message or chunk, or `None`."""
     metadata = message.response_metadata
     if not isinstance(metadata, dict):
         return None
+    feedback = metadata.get("prompt_feedback")
+    raw = feedback.get("block_reason") if isinstance(feedback, dict) else None
+    if isinstance(raw, str) and raw and raw != "BLOCK_REASON_UNSPECIFIED":
+        return OutputTruncation(PROMPT_BLOCK, raw)
     if metadata.get("status") == "incomplete":
         details = metadata.get("incomplete_details")
         raw = details.get("reason") if isinstance(details, dict) else None
@@ -234,11 +229,12 @@ def _rebuild_truncated_error(
 
 
 def _hint(truncation: OutputTruncation, *, no_usage: bool, has_reasoning: bool) -> str:
-    """Return advice for the user, or an empty string.
-
-    A reply with zero reported tokens did not run out of output budget, even
-    when the provider says so, so do not suggest changing the output budget.
-    """
+    """Return recovery advice appropriate to the provider's stop reason and usage."""
+    if truncation.reason == PROMPT_BLOCK:
+        return (
+            " The provider rejected the conversation history. Run /compact,"
+            " remove offending pasted content, switch models, or start a new thread."
+        )
     if no_usage:
         return (
             " The provider reported no token usage, so the request likely"

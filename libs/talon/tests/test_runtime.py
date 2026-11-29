@@ -296,7 +296,7 @@ async def test_runtime_merges_local_and_async_subagents(
     tmp_path: Path,
 ) -> None:
     assistant_dir = tmp_path / "agent-home" / "agent"
-    researcher_dir = tmp_path / "agent-home" / "agents" / "researcher"
+    researcher_dir = assistant_dir / "agents" / "researcher"
     researcher_dir.mkdir(parents=True)
     (researcher_dir / "AGENTS.md").write_text(
         "---\ndescription: Research tasks\nmodel: openai:model\n---\nResearch carefully.",
@@ -332,13 +332,14 @@ async def test_runtime_merges_local_and_async_subagents(
     ]
 
 
-async def test_runtime_loads_subagents_from_explicit_target_dir(
+async def test_runtime_ignores_agents_outside_assistant_dir(
     tmp_path: Path,
 ) -> None:
-    assistant_dir = tmp_path / "imported-agent"
-    researcher_dir = assistant_dir / "agents" / "researcher"
-    researcher_dir.mkdir(parents=True)
-    (researcher_dir / "AGENTS.md").write_text(
+    assistant_dir = tmp_path / "agent-home" / "agent"
+    assistant_dir.mkdir(parents=True)
+    shared_dir = tmp_path / "agent-home" / "agents" / "researcher"
+    shared_dir.mkdir(parents=True)
+    (shared_dir / "AGENTS.md").write_text(
         "---\ndescription: Research tasks\n---\nResearch carefully.", encoding="utf-8"
     )
 
@@ -351,23 +352,14 @@ async def test_runtime_loads_subagents_from_explicit_target_dir(
         env={},
     )
 
-    resolved = runtime._resolve_subagents()
-
-    assert resolved == [
-        {
-            "name": "researcher",
-            "description": "Research tasks",
-            "system_prompt": "Research carefully.",
-            "tool_names": [],
-        },
-    ]
+    assert runtime._resolve_subagents() == []
 
 
 async def test_runtime_uses_user_defined_general_purpose_subagent(
     tmp_path: Path,
 ) -> None:
     assistant_dir = tmp_path / "agent-home" / "agent"
-    general_dir = tmp_path / "agent-home" / "agents" / "general-purpose"
+    general_dir = assistant_dir / "agents" / "general-purpose"
     general_dir.mkdir(parents=True)
     (general_dir / "AGENTS.md").write_text(
         "---\ndescription: Custom general agent\n---\nUse custom instructions.",
@@ -401,7 +393,7 @@ async def test_runtime_rejects_invalid_local_subagent_definitions(
 ) -> None:
     captured: dict[str, Any] = {}
     assistant_dir = tmp_path / "agent-home" / "agent"
-    invalid_dir = tmp_path / "agent-home" / "agents" / "invalid"
+    invalid_dir = assistant_dir / "agents" / "invalid"
     invalid_dir.mkdir(parents=True)
     (invalid_dir / "AGENTS.md").write_text(
         "---\ndescription: [not, text]\n---\nInvalid instructions.",
@@ -469,7 +461,7 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
             "LANGCHAIN_API_KEY": "legacy-langsmith-key",
             "OPENAI_API_KEY": "openai-key",
             "ANTHROPIC_API_KEY": "anthropic-key",
-            "FLEET_OAUTH_ACCESS_TOKEN": "oauth-token",
+            "OAUTH_ACCESS_TOKEN": "oauth-token",
             "MCP_BEARER_TOKEN": "bearer-token",
             "AWS_SECRET_ACCESS_KEY": "aws-secret",
             "AWS_SESSION_TOKEN": "aws-session",
@@ -486,7 +478,7 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
         '"$LANGCHAIN_API_KEY" '
         '"$OPENAI_API_KEY" '
         '"$ANTHROPIC_API_KEY" '
-        '"$FLEET_OAUTH_ACCESS_TOKEN" '
+        '"$OAUTH_ACCESS_TOKEN" '
         '"$MCP_BEARER_TOKEN" '
         '"$AWS_SECRET_ACCESS_KEY" '
         '"$AWS_SESSION_TOKEN" '

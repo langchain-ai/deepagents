@@ -1922,7 +1922,7 @@ def _manifest_memory_paths(assistant_dir: Path) -> list[str]:
 
 
 def _load_local_subagents(assistant_dir: Path) -> list[SubAgent]:
-    agents_dir = _local_subagents_dir(assistant_dir)
+    agents_dir = assistant_dir / "agents"
     if not agents_dir.is_dir():
         return []
     subagents: dict[str, SubAgent] = {}
@@ -2045,11 +2045,6 @@ def _normalize_subagent_metadata(
     if model is not None and not isinstance(model, str):
         return None
     return name.strip(), description.strip(), model
-
-
-def _local_subagents_dir(assistant_dir: Path) -> Path:
-    local = assistant_dir / "agents"
-    return local if local.is_dir() else assistant_dir.parent / "agents"
 
 
 def _prepare_memory_path(raw: str) -> str | None:

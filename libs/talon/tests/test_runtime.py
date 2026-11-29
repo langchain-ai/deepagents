@@ -461,7 +461,7 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
             "LANGCHAIN_API_KEY": "legacy-langsmith-key",
             "OPENAI_API_KEY": "openai-key",
             "ANTHROPIC_API_KEY": "anthropic-key",
-            "FLEET_OAUTH_ACCESS_TOKEN": "oauth-token",
+            "OAUTH_ACCESS_TOKEN": "oauth-token",
             "MCP_BEARER_TOKEN": "bearer-token",
             "AWS_SECRET_ACCESS_KEY": "aws-secret",
             "AWS_SESSION_TOKEN": "aws-session",
@@ -478,7 +478,7 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
         '"$LANGCHAIN_API_KEY" '
         '"$OPENAI_API_KEY" '
         '"$ANTHROPIC_API_KEY" '
-        '"$FLEET_OAUTH_ACCESS_TOKEN" '
+        '"$OAUTH_ACCESS_TOKEN" '
         '"$MCP_BEARER_TOKEN" '
         '"$AWS_SECRET_ACCESS_KEY" '
         '"$AWS_SESSION_TOKEN" '

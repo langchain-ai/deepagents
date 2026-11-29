@@ -1197,6 +1197,7 @@ if TYPE_CHECKING:
     )
     from deepagents_code.hooks.presenter import HookNoticeSeverity
     from deepagents_code.hooks.trust import WorkspaceTrust
+    from deepagents_code.launch_status import LaunchStatusSnapshot
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.model_catalog import ModelCatalog
     from deepagents_code.model_config import MissingProviderPackageError
@@ -2655,6 +2656,16 @@ def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> st
     return "\n".join(lines)
 
 
+_LAUNCH_STATUS_POLL_INTERVAL = 0.25
+"""Seconds between launch status polls while MCP discovery is running."""
+
+_LAUNCH_STATUS_MAX_FAILURES = 20
+"""Consecutive failed status polls before giving up on the server's status."""
+
+_LAUNCH_STATUS_MAX_WAIT = 900.0
+"""Seconds after which a still-pending launch status stops being polled."""
+
+
 def _log_task_exception(task: asyncio.Task[Any]) -> None:
     """Done-callback that surfaces unhandled exceptions from fire-and-forget tasks.
 
@@ -3556,11 +3567,16 @@ class DeepAgentsApp(App):
             agent: Any,  # noqa: ANN401
             server_proc: Any,  # noqa: ANN401
             mcp_server_info: list[Any] | None,
+            *,
+            mcp_pending: bool = False,
         ) -> None:
             super().__init__()
             self.agent = agent
             self.server_proc = server_proc
             self.mcp_server_info = mcp_server_info
+            self.mcp_pending = mcp_pending
+            """Whether MCP status is still to be read from the server's status
+            route; `mcp_server_info` is then a placeholder."""
 
     class ServerStartFailed(Message):
         """Posted by the background server-startup worker on failure."""
@@ -3646,8 +3662,8 @@ class DeepAgentsApp(App):
                 The app shows a status-bar connection state and starts the
                 server in the background using these kwargs
                 for `start_server_and_get_agent`.
-            mcp_preload_kwargs: Kwargs for `_preload_session_mcp_server_info`,
-                run concurrently with server startup when `server_kwargs` is set.
+            mcp_preload_kwargs: MCP launch settings (config path and project
+                trust), or `None` when MCP is disabled for the session.
             model_kwargs: Startup model selection retained for recovery.
 
                 When provided, the startup worker reads metadata from the server
@@ -3900,6 +3916,16 @@ class DeepAgentsApp(App):
         self._mcp_server_info = mcp_server_info
         """MCP server metadata surfaced in the `/mcp` viewer."""
 
+        self._mcp_loading = False
+        """Whether MCP discovery is still running in the server.
+
+        Set when the server is ready before its MCP discovery finished;
+        `_watch_launch_status` clears it once the server reports a final list.
+        """
+
+        self._launch_status_task: asyncio.Task[None] | None = None
+        """Background poll of the server's launch status, if one is running."""
+
         self._session_plugin_ids: frozenset[str] = frozenset()
         """Plugin ids loaded into the current session (startup or last `/reload`)."""
 
@@ -4069,8 +4095,10 @@ class DeepAgentsApp(App):
         """Whether the first-launch no-model guidance has been mounted."""
 
         self._mcp_preload_kwargs = mcp_preload_kwargs
-        """Kwargs for `_preload_session_mcp_server_info`, run concurrently
-        with server startup when `server_kwargs` is set."""
+        """MCP launch settings, or `None` when MCP is disabled for the session.
+
+        MCP discovery itself runs once in the server; the client reads its
+        result from the server's launch status."""
 
         self._model_kwargs = model_kwargs
         """Startup model selection retained for recovery.
@@ -6649,26 +6677,12 @@ class DeepAgentsApp(App):
                 **self._server_kwargs,  # ty: ignore[invalid-argument-type]
                 after_spawn=self._await_prewarm_imports,
             )
-        coros: list[Any] = [server_start]
-
-        if self._mcp_preload_kwargs is not None:
-            from deepagents_code.main import _preload_session_mcp_server_info
-
-            preload_kwargs = self._mcp_preload_kwargs
-
-            async def _preload_mcp() -> list[MCPServerInfo] | None:
-                await self._await_prewarm_imports()
-                return await _preload_session_mcp_server_info(**preload_kwargs)
-
-            coros.append(_preload_mcp())
-
+        # MCP discovery runs once, in the server; `_watch_launch_status` reads
+        # its progress after `ServerReady` instead of discovering again here.
         try:
-            results = await asyncio.gather(*coros, return_exceptions=True)
-        except Exception as exc:  # noqa: BLE001  # defensive catch around gather
-            self.post_message(self.ServerStartFailed(error=exc))
-            return
-
-        server_result = results[0]
+            server_result: Any = await server_start
+        except Exception as exc:  # noqa: BLE001  # reported as a startup failure
+            server_result = exc
         if isinstance(server_result, BaseException):
             self.post_message(
                 self.ServerStartFailed(
@@ -6709,16 +6723,6 @@ class DeepAgentsApp(App):
             touch_recent_model(resolved_spec)
             self._model_kwargs = None  # consumed
 
-        mcp_info = None
-        if len(results) > 1 and not isinstance(results[1], BaseException):
-            mcp_info = results[1]
-        elif len(results) > 1 and isinstance(results[1], BaseException):
-            logger.warning(
-                "MCP metadata preload failed: %s",
-                results[1],
-                exc_info=results[1],
-            )
-
         # The server can win the race against `_post_paint_init`; make sure
         # the adapter exists before the agent becomes usable.
         await self._await_prewarm_imports()
@@ -6727,7 +6731,8 @@ class DeepAgentsApp(App):
             self.ServerReady(
                 agent=agent,
                 server_proc=server_proc,
-                mcp_server_info=mcp_info,
+                mcp_server_info=None,
+                mcp_pending=True,
             ),
         )
 
@@ -6764,8 +6769,109 @@ class DeepAgentsApp(App):
         if self._active_plugin_manager is not None:
             self._active_plugin_manager.update_connection_state(
                 info,
-                mcp_connecting=False,
+                mcp_connecting=self._mcp_loading,
             )
+
+    def _start_launch_status_watch(self, agent: Any) -> None:  # noqa: ANN401
+        """Poll the server's launch status in the background for `agent`."""
+        self._cancel_launch_status_watch()
+        task = asyncio.create_task(self._watch_launch_status(agent))
+        task.add_done_callback(_log_task_exception)
+        self._launch_status_task = task
+
+    def _cancel_launch_status_watch(self) -> None:
+        """Stop any running launch status poll."""
+        task, self._launch_status_task = self._launch_status_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _watch_launch_status(self, agent: Any) -> None:  # noqa: ANN401
+        """Follow the server's MCP discovery and runtime build to completion.
+
+        Runs after `ServerReady` when the server reported readiness before
+        finishing MCP discovery. Keeps one request in flight, ignores stale
+        snapshots, and stops when the agent changes, the app exits, or the
+        runtime build reaches a final state.
+        """
+        started = time.monotonic()
+        last: LaunchStatusSnapshot | None = None
+        failures = 0
+        while not self._exiting and self._agent is agent:
+            try:
+                snapshot = await agent.aget_launch_status()
+            except Exception:
+                failures += 1
+                if failures >= _LAUNCH_STATUS_MAX_FAILURES:
+                    logger.warning(
+                        "Launch status unavailable; giving up", exc_info=True
+                    )
+                    self._settle_mcp_loading(None, error="status unavailable")
+                    return
+                await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+                continue
+            failures = 0
+            if self._agent is not agent:
+                return
+            if snapshot.is_newer_than(last):
+                last = snapshot
+                await self._apply_launch_status(snapshot)
+                if snapshot.runtime_state != "building" and snapshot.mcp_terminal:
+                    logger.info(
+                        "Launch status settled %d ms after server ready",
+                        round((time.monotonic() - started) * 1000),
+                    )
+                    return
+            if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
+                logger.warning("Launch status still pending; stopped polling")
+                self._settle_mcp_loading(None, error="status timed out")
+                return
+            await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+
+    async def _apply_launch_status(self, snapshot: LaunchStatusSnapshot) -> None:
+        """Show MCP progress, the final server list, or a late build failure."""
+        if self._mcp_loading:
+            if snapshot.mcp_terminal:
+                servers = (
+                    snapshot.servers
+                    if snapshot.mcp_state == "settled"
+                    else []
+                    if snapshot.mcp_state == "disabled"
+                    else None
+                )
+                self._settle_mcp_loading(servers, error=snapshot.mcp_error)
+            elif self._status_bar is not None:
+                self._status_bar.set_mcp_progress(
+                    snapshot.mcp_settled, snapshot.mcp_total
+                )
+        if snapshot.runtime_state == "failed":
+            await self._mount_message(
+                ErrorMessage(
+                    "The agent failed to finish starting: "
+                    f"{snapshot.runtime_error or 'unknown error'}. "
+                    "Run /reload to retry."
+                )
+            )
+
+    def _settle_mcp_loading(
+        self, servers: list[MCPServerInfo] | None, *, error: str | None
+    ) -> None:
+        """End the MCP loading state with the server's final list, if any."""
+        if not self._mcp_loading:
+            return
+        self._mcp_loading = False
+        if self._status_bar is not None:
+            self._status_bar.set_mcp_progress(0, 0)
+        if servers is None:
+            self.notify(
+                f"MCP status could not be read ({error or 'unknown error'}). "
+                "Use /mcp to check.",
+                severity="warning",
+                timeout=8,
+                markup=False,
+            )
+            servers = self._mcp_server_info
+        self._mcp_server_info = servers
+        self._refresh_mcp_client_state()
 
     def on_deep_agents_app_server_ready(self, event: ServerReady) -> None:
         """Handle successful background server startup."""
@@ -6779,7 +6885,11 @@ class DeepAgentsApp(App):
         self._agent_status.clear_error()
         self._agent = event.agent
         self._server_proc = event.server_proc
-        self._mcp_server_info = event.mcp_server_info
+        self._cancel_launch_status_watch()
+        self._mcp_loading = event.mcp_pending and self._mcp_preload_kwargs is not None
+        self._mcp_server_info = (
+            [] if event.mcp_pending and not self._mcp_loading else event.mcp_server_info
+        )
         self._mcp_optimistic_original_server_info.clear()
         self._pending_mcp_login_reconnect = False
         self._pending_mcp_disable_reconnect_servers.clear()
@@ -6808,6 +6918,8 @@ class DeepAgentsApp(App):
             task = asyncio.create_task(_drop())
             task.add_done_callback(_log_task_exception)
         self._refresh_mcp_client_state()
+        if event.mcp_pending:
+            self._start_launch_status_watch(event.agent)
 
         # Refresh the status bar model so a successful retry after a failed
         # startup (e.g. `/model` switching providers after `ModelConfigError`)
@@ -24013,6 +24125,7 @@ class DeepAgentsApp(App):
             )
         restore_iterm_cursor_guide()
         self._exiting = True
+        self._cancel_launch_status_watch()
         modal_command_tasks = self._cancel_modal_command_tasks()
 
         # Defer super().exit() so teardown can overlap independent slow phases
@@ -28817,7 +28930,7 @@ class DeepAgentsApp(App):
 
         screen = PluginManagerScreen(
             mcp_server_info=self._mcp_server_info or [],
-            mcp_connecting=self._connecting,
+            mcp_connecting=self._connecting or self._mcp_loading,
             loaded_plugin_ids=self._session_plugin_ids,
             on_auto_update_enabled=(
                 self._start_plugin_auto_update
@@ -29008,7 +29121,7 @@ class DeepAgentsApp(App):
 
         screen = MCPViewerScreen(
             server_info=self._mcp_server_info or [],
-            connecting=self._connecting,
+            connecting=self._connecting or self._mcp_loading,
             pending_reconnect=self._pending_mcp_reconnect,
             on_toggle_disable=self._toggle_mcp_server_disabled,
             on_close=self._replace_mcp_viewer_with_disable_reconnect_prompt,
@@ -30823,6 +30936,69 @@ class DeepAgentsApp(App):
         else:
             await asyncio.wait_for(restart, timeout=timeout)
 
+    def _graph_readiness_required(self) -> bool:
+        """Return whether a restart must wait for the full agent graph.
+
+        Returns:
+            `True` when headless, sandboxed, or extension candidates need it.
+        """
+        from deepagents_code.client.launch.server_manager import (
+            graph_readiness_required,
+        )
+        from deepagents_code.project_utils import ProjectContext
+
+        kwargs = self._server_kwargs or {}
+        try:
+            project_context: ProjectContext | None = ProjectContext.from_user_cwd(
+                Path(self._cwd)
+            )
+        except OSError, RuntimeError:
+            project_context = None
+        return graph_readiness_required(
+            interactive=bool(kwargs.get("interactive", True)),
+            sandbox_type=kwargs.get("sandbox_type"),
+            project_context=project_context,
+            trust_project_extensions=bool(kwargs.get("trust_project_extensions")),
+            extension_paths=tuple(kwargs.get("extension_paths") or ()),
+        )
+
+    async def _await_launch_mcp(self, agent: Any) -> list[MCPServerInfo]:  # noqa: ANN401
+        """Wait for the server to finish MCP discovery and return its list.
+
+        Shows discovery progress in the status bar while waiting.
+
+        Args:
+            agent: Remote agent for the freshly started server.
+
+        Returns:
+            The server's final MCP server list (empty when MCP is disabled).
+
+        Raises:
+            RuntimeError: If discovery failed or did not finish in time.
+        """
+        started = time.monotonic()
+        try:
+            while True:
+                snapshot = await agent.aget_launch_status()
+                if snapshot.mcp_state == "settled":
+                    return list(snapshot.servers or [])
+                if snapshot.mcp_state == "disabled":
+                    return []
+                if snapshot.mcp_state == "failed":
+                    msg = snapshot.mcp_error or "MCP discovery failed"
+                    raise RuntimeError(msg)
+                if self._status_bar is not None:
+                    self._status_bar.set_mcp_progress(
+                        snapshot.mcp_settled, snapshot.mcp_total
+                    )
+                if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
+                    msg = "MCP discovery did not finish in time"
+                    raise RuntimeError(msg)
+                await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+        finally:
+            if self._status_bar is not None:
+                self._status_bar.set_mcp_progress(0, 0)
+
     async def _respawn_server(
         self,
         *,
@@ -30841,9 +31017,9 @@ class DeepAgentsApp(App):
         Args:
             log_message: Error log written when `server_proc.restart()`
                 raises or times out.
-            mcp_failure_log: Error log written when post-restart MCP
-                metadata preload raises.
-            mcp_failure_toast: User-facing toast shown when MCP preload
+            mcp_failure_log: Error log written when reading the restarted
+                server's MCP status fails.
+            mcp_failure_toast: User-facing toast shown when that read
                 fails. Restart still succeeds; the agent comes up with
                 `mcp_info=None`.
             restart_timeout: Seconds to wait for the subprocess restart
@@ -30870,13 +31046,16 @@ class DeepAgentsApp(App):
                     server_proc,
                     timeout=restart_timeout,
                 )
-                # `langgraph dev` lazily builds the agent graph. Wait for that
-                # build before reporting a completed restart so graph-bound
-                # extensions are registered and `/extensions` is accurate.
-                await server_proc.wait_for_graph_ready(
-                    "agent",
-                    timeout=restart_timeout,
-                )
+                # Wait for the full graph only when graph-bound extensions or a
+                # sandbox need it, so `/extensions` is accurate; otherwise the
+                # resolved model is enough and MCP status is read below.
+                if await asyncio.to_thread(self._graph_readiness_required):
+                    await server_proc.wait_for_graph_ready(
+                        "agent",
+                        timeout=restart_timeout,
+                    )
+                else:
+                    await server_proc.wait_for_model_ready(timeout=restart_timeout)
             # `asyncio.CancelledError` is intentionally NOT caught here (it is a
             # `BaseException`): `_restart_server_process` raises it only when app
             # teardown has begun or a terminal `stop()` bumped the server's stop
@@ -30892,8 +31071,13 @@ class DeepAgentsApp(App):
                 return _ServerRespawnResult(restarted=False)
 
             from deepagents_code.client.remote_client import RemoteAgent as _RemoteAgent
-            from deepagents_code.main import _preload_session_mcp_server_info
 
+            def _build_agent(url: str) -> Any:  # noqa: ANN401  # union narrowed elsewhere
+                return self._configure_remote_agent(
+                    _RemoteAgent(url=url, graph_name="agent")
+                )
+
+            agent = _build_agent(server_proc.url)
             mcp_info = None
             mcp_error: str | None = None
             mcp_status: _McpRefreshStatus = "unavailable"
@@ -30913,9 +31097,7 @@ class DeepAgentsApp(App):
                 )
             else:
                 try:
-                    mcp_info = await _preload_session_mcp_server_info(
-                        **self._mcp_preload_kwargs,
-                    )
+                    mcp_info = await self._await_launch_mcp(agent)
                 except Exception as exc:
                     logger.exception(mcp_failure_log)
                     mcp_error = f"{type(exc).__name__}: {exc}"
@@ -30933,11 +31115,6 @@ class DeepAgentsApp(App):
                     # an indeterminate refresh rather than an all-clear.
                     mcp_status = "fresh" if mcp_info is not None else "unavailable"
 
-            def _build_agent(url: str) -> Any:  # noqa: ANN401  # union narrowed elsewhere
-                return self._configure_remote_agent(
-                    _RemoteAgent(url=url, graph_name="agent")
-                )
-
             # A failed refresh must not reach the UI as "zero servers": the
             # `ServerReady` handler recomputes the status-bar counters and the
             # `/mcp` viewer from this value, so `None` after a failure blanks
@@ -30952,7 +31129,7 @@ class DeepAgentsApp(App):
             if mcp_status == "unavailable":
                 ready_mcp_info = self._mcp_server_info
 
-            self._agent = _build_agent(server_proc.url)
+            self._agent = agent
             self.post_message(
                 self.ServerReady(
                     agent=self._agent,
@@ -31717,26 +31894,6 @@ class DeepAgentsApp(App):
             )
         return target
 
-    @staticmethod
-    def _unwrap_cwd_switch_server_result(
-        result: object,
-    ) -> tuple[RemoteAgent, ServerProcess, object | None]:
-        """Return a gathered server-startup result or raise its exception.
-
-        `asyncio.gather(..., return_exceptions=True)` yields the raised object
-        in place of a result. Any `BaseException` (not just `Exception`) is
-        re-raised so a `CancelledError` surfaces as itself instead of being
-        unpacked as a bogus success tuple.
-
-        Returns:
-            The successful `start_server_and_get_agent` result. The third slot
-                (the session manager) is typed `object | None` rather than its source
-                type because this caller discards it.
-        """
-        if isinstance(result, BaseException):
-            raise result
-        return cast("tuple[RemoteAgent, ServerProcess, object | None]", result)
-
     async def _replace_server_after_cwd_switch(
         self, cwd: Path
     ) -> Literal["continue", "abort"]:
@@ -31766,7 +31923,6 @@ class DeepAgentsApp(App):
             start_server_and_get_agent,
         )
         from deepagents_code.client.remote_client import RemoteAgent
-        from deepagents_code.main import _preload_session_mcp_server_info
 
         previous_cwd = Path(self._cwd)
         previous_agent = self._agent
@@ -31783,62 +31939,16 @@ class DeepAgentsApp(App):
 
             self._server_kwargs["cwd"] = self._cwd
             await self._rotate_thread_ownership()
-            coros: list[Any] = [
-                start_server_and_get_agent(**self._server_kwargs)  # ty: ignore[invalid-argument-type]
-            ]
-            if self._mcp_preload_kwargs is not None:
-                coros.append(
-                    _preload_session_mcp_server_info(**self._mcp_preload_kwargs)
-                )
-            results = await asyncio.gather(*coros, return_exceptions=True)
-            if (
-                isinstance(results[0], BaseException)
-                and len(results) > 1
-                and isinstance(results[1], BaseException)
-            ):
-                # The server startup (results[0]) is about to be re-raised below.
-                # Surface the concurrent MCP-preload failure too so it is not
-                # silently dropped as an unretrieved gather result.
-                logger.warning(
-                    "MCP metadata preload also failed during cwd switch",
-                    exc_info=(
-                        type(results[1]),
-                        results[1],
-                        results[1].__traceback__,
-                    ),
-                )
-            server_result = self._unwrap_cwd_switch_server_result(results[0])
-
-            mcp_info: list[Any] | None = None
-            if len(results) > 1:
-                mcp_result = results[1]
-                if isinstance(mcp_result, BaseException):
-                    logger.warning(
-                        "MCP metadata preload after cwd switch failed",
-                        exc_info=(
-                            type(mcp_result),
-                            mcp_result,
-                            mcp_result.__traceback__,
-                        ),
-                    )
-                    self.notify(
-                        "MCP tool metadata could not be refreshed after cwd switch. "
-                        "Use /mcp to check.",
-                        severity="warning",
-                        timeout=8,
-                        markup=False,
-                    )
-                    # Keep the prior tool metadata so the banner does not falsely
-                    # drop to zero tools — the MCP servers themselves are fine.
-                    mcp_info = previous_mcp_info
-                else:
-                    mcp_info = cast("list[Any] | None", mcp_result)
-
-            agent, server_proc, _manager = server_result
+            # The new server discovers MCP once; `ServerReady` starts reading
+            # its progress instead of discovering again here.
+            agent, server_proc, _manager = await start_server_and_get_agent(
+                **self._server_kwargs  # ty: ignore[invalid-argument-type]
+            )
             event = self.ServerReady(
                 agent=agent,
                 server_proc=server_proc,
-                mcp_server_info=mcp_info,
+                mcp_server_info=None,
+                mcp_pending=True,
             )
         except BaseException as exc:
             logger.exception("Failed to restart server after cwd switch")

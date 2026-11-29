@@ -700,6 +700,33 @@ class TestConnectionIndicator:
             indicator = pilot.app.query_one("#connection-indicator", Static)
             assert "Resuming" in str(indicator.render())
 
+    async def test_mcp_progress_shows_until_every_server_settles(self) -> None:
+        """Background MCP discovery shows `MCP n/m`, then clears."""
+        async with StatusBarApp().run_test() as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            indicator = pilot.app.query_one("#connection-indicator", Static)
+
+            bar.set_mcp_progress(2, 5)
+            await pilot.pause()
+            assert "MCP 2/5" in str(indicator.render())
+
+            bar.set_mcp_progress(5, 5)
+            await pilot.pause()
+            assert "MCP" not in str(indicator.render())
+
+    async def test_connection_state_takes_precedence_over_mcp_progress(self) -> None:
+        """While the server itself is connecting, MCP progress stays hidden."""
+        async with StatusBarApp().run_test() as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            bar.set_connection("connecting")
+            bar.set_mcp_progress(1, 3)
+            await pilot.pause()
+            rendered = str(
+                pilot.app.query_one("#connection-indicator", Static).render()
+            )
+            assert "Connecting" in rendered
+            assert "MCP" not in rendered
+
 
 class TestBusyIndicator:
     """Tests for the animated busy indicator used during model switches."""

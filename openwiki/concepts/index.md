@@ -1,7 +1,7 @@
 # Files
 
 - [Backends, Virtual Filesystems, and Execution](backends.md) - How DeepAgents backend contracts separate virtual file operations, graph state, durable stores, routing, and host shell execution. Covers persisted UTF-8 normalization, LocalShellBackend process cleanup, cross-platform output capture, and why virtual paths are not a security boundary.
-- [dcode Configuration Layering](config-layering.md) - How dcode discovers and validates configuration, resolves CLI, environment, and TOML precedence, and transfers invocation settings safely to its separate agent-server process.
+- [dcode Configuration Layering](config-layering.md) - How dcode resolves cached configuration generations, controls dotenv trust, preserves startup fast paths, and transfers typed invocation settings to its server process.
 - [Context Management](context-management.md) - How Deep Agents compacts model-visible history without deleting raw state, preserves evicted history when possible, and defines what an isolated or forked subagent receives.
 - [dcode Hook Lifecycle](hooks-lifecycle.md)
 - [Middleware Catalog](middleware-catalog.md) - Reference for Deep Agents middleware, its assembled stack, safe extension rules, delegation and refusal behavior, skills, memory, rubric review, and context compaction.

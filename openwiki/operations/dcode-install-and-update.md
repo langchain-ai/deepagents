@@ -32,12 +32,10 @@ sources:
     resource: repo://libs/code/tests/unit_tests/test_python_migration_bridge.py
   - id: openwiki-source-a67b4a4685cf61dfa2347cc6
     resource: repo://libs/code/tests/unit_tests/test_uninstall_command.py
-  - id: openwiki-source-1315dc43c5577f5948632387
-    resource: repo://libs/code/uv.lock
-generated: { by: "openwiki/0.4.2", at: "2026-11-28T08:03:41.605Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-28T08:03:41.605Z
+    at: 2026-11-29T08:04:04.517Z
 ---
 
 # dcode Installation and Update Operations
@@ -48,9 +46,9 @@ This page concerns the published `deepagents-code` distribution and its Python e
 
 ## Published package contract
 
-Version `0.2.15` is published as `deepagents-code` and exposes both `dcode` and `deepagents-code` console scripts. It supports Python `>=3.14,<3.15`; the committed uv resolution is correspondingly Python 3.14 and includes platform-specific resolution markers. `pyproject.toml` is the released dependency and extra contract, while `uv.lock` records the resolved development workspace graph and artifact hashes. Do not treat editable path sources in the lock as requirements for an installed wheel.
+Version `0.2.16` is published as `deepagents-code` and exposes both `dcode` and `deepagents-code` console scripts. It supports Python `>=3.14,<3.15`. `pyproject.toml` is the released distribution contract for Python, dependencies, extras, and scripts; do not infer installed-wheel requirements from development lockfile artifacts or editable workspace sources.
 
-The core contract pins the Deep Agents SDK exactly to `deepagents==0.7.42`, while the LangChain, LangGraph client/server, and built-in Anthropic, Google GenAI, and OpenAI integrations have bounded compatible ranges. The changelog records dependency changes for each release; dependency upgrades should be evaluated as part of the release rather than assumed to be interchangeable with the prior lockfile.
+The core contract pins the Deep Agents SDK exactly to `deepagents==0.7.43`, while the LangChain, LangGraph client/server, and built-in Anthropic, Google GenAI, and OpenAI integrations have bounded compatible ranges. The 0.2.16 changelog records the SDK pin and runtime dependency change. Evaluate a dependency change as part of its release contract rather than assuming that a prior development resolution is interchangeable.
 
 ### Optional capabilities
 
@@ -60,7 +58,7 @@ Optional extras are installation-time selections, not runtime feature flags. The
 - **Sandboxes:** `agentcore`, `daytona`, `modal`, `openshell`, `runloop`, and `vercel`; `all-sandboxes` expands to all six. The base distribution also includes `langsmith[sandbox]`.
 - **Standalone integrations:** `media` adds `av` and Pillow; `quickjs` remains an empty compatibility extra because the QuickJS integration is now core.
 
-MCP is a base capability through `fastmcp>=4.0.0b4` and `mcp>=2.0.0`; ACP is a base capability through `deepagents-acp>=0.1.0,<1.0.0`. The price subsystem uses `genai-prices>=0.2.5,<0.3.0` and bundled fallback price data. A deliberate uv override forces `filelock>=4.2.1,<4.3`, even though the declared direct range starts at 3.29.7, to keep the resolved graph on a patched release. These are operational compatibility boundaries: widening or removing a bound requires checking the call sites that rely on it.
+MCP is a base capability through `fastmcp>=4.0.0b4` and `mcp>=2.0.0`; ACP is a base capability through `deepagents-acp>=0.1.0,<1.0.0`. The price subsystem uses `genai-prices>=0.2.5,<0.3.0` and bundled fallback price data. The declared direct `filelock` range is `>=3.29.7,<4.3`; separately, the repository's uv development resolver has a `>=4.2.1,<4.3` override for a security fix. That resolver override is not an installed-wheel requirement. These bounds are compatibility boundaries: widening or removing one requires checking the call sites that rely on it.
 
 ## Installation, removal, and entry points
 
@@ -149,6 +147,6 @@ These operations require a supported uv environment, preserve receipt context un
 - Treat receipt failures, invalid names, editable detection, and lock contention as safety boundaries rather than steps to bypass.
 - After Windows or live-session migration deferral, close dcode and use the emitted shell command.
 - Preserve update logs when investigating a resolver, timeout, or migration failure. Recovery commands are safe only when dcode generated them from validated context.
-- Use [Development](/openwiki/operations/development.md) for local checkouts rather than package lifecycle commands. See [Profiles and models](/openwiki/concepts/profiles-models.md) for provider selection and [Cost and sessions](/openwiki/operations/cost-and-sessions.md) for price behavior.
+- Use [Development](/openwiki/operations/development.md) for local checkouts rather than package lifecycle commands. See [Configuration layering](/openwiki/concepts/config-layering.md) for precedence, [MCP](/openwiki/integrations/mcp.md) and [ACP](/openwiki/integrations/acp.md) for the base integrations, and [Testing guide](/openwiki/testing/testing-guide.md) for the broader test workflow.
 
-Update-check, main/startup, app/TUI, Python-migration bridge, extras, uninstall, and manifest tests exercise cache failure behavior, no-cross-installer execution, receipt preservation and target verification, prerelease constraints, migration and Windows deferral, locking and withheld recovery commands, notifications, validation-before-subprocesses, confirmation requirements, and idempotent/protected extra removal. The manifest tests separately protect defaults and TOML mappings; the lockfile and changelog make the published dependency graph and its release-to-release changes reviewable.
+Update-check, main/startup, app/TUI, Python-migration bridge, extras, uninstall, and manifest tests exercise cache failure behavior, no-cross-installer execution, receipt preservation and target verification, prerelease constraints, migration and Windows deferral, locking and withheld recovery commands, notifications, validation-before-subprocesses, confirmation requirements, and idempotent/protected extra removal. The manifest tests separately protect defaults and TOML mappings. For contributors, `make test` runs unit tests under `uv` with the test dependency group; `make check` adds linting, type and import checks, command-catalog verification, package/version consistency, and a lock freshness check.

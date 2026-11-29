@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal, override
 
 from langchain.agents.middleware.types import (
@@ -88,6 +89,9 @@ _METADATA_TABLES: Final[tuple[tuple[str, Mapping[str, TruncationReason]], ...]] 
 )
 """Top-level `response_metadata` keys and the values that signal truncation."""
 
+_UNSPECIFIED_BLOCK_REASON: Final = "BLOCKED_REASON_UNSPECIFIED"
+"""Google GenAI `BlockedReason` default, which does not mean the prompt was blocked."""
+
 _REASON_DESCRIPTIONS: Final[Mapping[TruncationReason, str]] = {
     MAX_OUTPUT_TOKENS: "it reached its output token limit",
     CONTENT_FILTER: "the provider blocked the reply",
@@ -131,7 +135,26 @@ def output_truncation(message: BaseMessage) -> OutputTruncation | None:
         raw = metadata.get(key)
         if isinstance(raw, str) and raw in table:
             return OutputTruncation(table[raw], raw)
-    return None
+    return _prompt_block(metadata)
+
+
+def _prompt_block(metadata: Mapping[str, object]) -> OutputTruncation | None:
+    """Classify a Google GenAI prompt block, which carries no `finish_reason`.
+
+    Gemini answers a blocked prompt with no candidates, so `langchain-google-genai`
+    returns an empty message whose only signal is `prompt_feedback.block_reason`.
+
+    Returns:
+        A content-filter truncation, or `None` when the prompt was not blocked.
+    """
+    feedback = metadata.get("prompt_feedback")
+    if not isinstance(feedback, dict):
+        return None
+    reason = feedback.get("block_reason")
+    raw = reason.value if isinstance(reason, Enum) else reason
+    if not isinstance(raw, str) or raw in {"", _UNSPECIFIED_BLOCK_REASON}:
+        return None
+    return OutputTruncation(CONTENT_FILTER, raw)
 
 
 def has_visible_reply(message: AIMessage) -> bool:

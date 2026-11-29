@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from google.genai.types import BlockedReason
 from langchain.agents import create_agent
 from langchain.agents.middleware import ToolErrorMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
@@ -117,6 +118,24 @@ _RESPONSES_INCOMPLETE = {
         ),
         pytest.param({"finish_reason": "STOP"}, None, id="google-stop"),
         pytest.param(
+            {"prompt_feedback": {"block_reason": BlockedReason.PROHIBITED_CONTENT}},
+            OutputTruncation("content_filter", "PROHIBITED_CONTENT"),
+            id="google-prompt-block",
+        ),
+        pytest.param(
+            {"prompt_feedback": {"block_reason": "OTHER"}},
+            OutputTruncation("content_filter", "OTHER"),
+            id="google-prompt-block-serialized",
+        ),
+        pytest.param(
+            {"prompt_feedback": {"block_reason": "BLOCKED_REASON_UNSPECIFIED"}},
+            None,
+            id="google-prompt-unspecified",
+        ),
+        pytest.param(
+            {"prompt_feedback": {"block_reason": None}}, None, id="google-prompt-ok"
+        ),
+        pytest.param(
             {"stopReason": "max_tokens"},
             OutputTruncation("max_output_tokens", "max_tokens"),
             id="bedrock-max-tokens",
@@ -194,6 +213,22 @@ async def test_empty_truncated_reply_raises(
         "Model 'gpt-6.1-sol' stopped before replying: it reached its output token "
         "limit (max_output_tokens)."
     )
+
+
+def test_gemini_prompt_block_raises_instead_of_empty_turn() -> None:
+    response = _response(
+        metadata={
+            "model_provider": "google_genai",
+            "prompt_feedback": {"block_reason": BlockedReason.PROHIBITED_CONTENT},
+        }
+    )
+
+    with pytest.raises(ModelOutputTruncatedError) as caught:
+        EmptyTruncatedReplyMiddleware().wrap_model_call(
+            _request(), MagicMock(return_value=response)
+        )
+
+    assert "the provider blocked the reply (PROHIBITED_CONTENT)" in str(caught.value)
 
 
 @pytest.mark.parametrize(

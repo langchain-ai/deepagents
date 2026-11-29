@@ -18,6 +18,8 @@ sources:
     resource: repo://libs/deepagents/deepagents/middleware/skills.py
   - id: openwiki-source-114a1c7a58992fa867a94ef0
     resource: repo://libs/deepagents/deepagents/middleware/subagents.py
+  - id: openwiki-source-e05fd90c9d31b1aafef834ba
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_fork_response_format.py
   - id: openwiki-source-454da083c2cc29febd156c7e
     resource: repo://libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py
   - id: openwiki-source-6ce85b02eabe462f99e0c912
@@ -40,8 +42,8 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-21T08:04:00.255Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-21T08:04:00.255Z" }
+    at: 2026-11-27T08:04:01.405Z
+generated: { by: "openwiki/0.4.2", at: "2026-11-26T08:03:59.911Z" }
 ---
 
 # Subagents and Skills
@@ -88,7 +90,9 @@ By default, a local child receives a fresh `HumanMessage` containing the delegat
 
 The child response is serialized into the parent call's correlated `ToolMessage`: a `structured_response` is JSON-serialized; otherwise the middleware selects the last non-empty AI text. A refusal content block or a `ModelRefusalError`/structured-output refusal becomes a bounded explanatory task result (including available category or explanation and a retry hint), rather than terminating the parent delegation. This behavior applies to synchronous `task`/`atask` invocation; it does not mean the parent model itself suppresses refusals by default.
 
-Experimental `mode="fork"` reconstructs the effective parent history after applying its summarization event, removes the in-flight spawning tool call, and appends a preamble plus the delegated description. A declarative fork retains its parent's system-prompt prefix and prompt-producing middleware (and carries non-excluded parent state, including private channels); its own `system_prompt` is delivered with the task to preserve the prefix cache. A compiled fork is opaque, so it receives only non-private, non-excluded state. Forks cannot define independent `skills`; they inherit the parent skill sources. The fork still has a `task` tool so its tool shape matches the parent, but a private fork marker makes nested `task` or `atask` return a refusal instructing it to complete the work itself. Forking shares context at invocation time; it is not recursive delegation.
+A declarative spec can set `response_format`; alternatively, a caller can put a format in `configurable[SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY]` for one `task` call. That dynamic format recompiles the declarative child for that call and overrides the spec's static format. It is deliberately unsupported for a `CompiledSubAgent`, whose runnable cannot be safely recompiled. The child format controls both its provider request and the JSON result returned to the parent; it is independent of the parent's `response_format`.
+
+Experimental `mode="fork"` reconstructs the effective parent history after applying its summarization event, removes the in-flight spawning tool call, and appends a preamble plus the delegated description. A declarative fork retains its parent's system-prompt prefix and prompt-producing middleware (and carries non-excluded parent state, including private channels); its own `system_prompt` is delivered with the task to preserve the prefix cache. A compiled fork is opaque, so it receives only non-private, non-excluded state. A fork does not inherit the parent's `response_format`: set a matching child format—or a matching dynamic format—when the child needs structured output and provider request equivalence matters for prompt-cache reuse. Forks cannot define independent `skills`; they inherit the parent skill sources. The fork still has a `task` tool so its tool shape matches the parent, but a private fork marker makes nested `task` or `atask` return a refusal instructing it to complete the work itself. Forking shares context at invocation time; it is not recursive delegation.
 
 When a local child saves checkpoints, the returned `ToolMessage.artifact` carries its actual `checkpoint_ns`, allowing a client to inspect that child history under the parent thread. Compiled graphs are streamed to learn the namespace, including the namespace of a retry that actually completed; nested child namespaces retain their parent segments. There is no artifact when a graph configured with `checkpointer=False` saved nothing. A non-graph runnable uses the task call's fallback namespace. The known exception is a runnable wrapped with `.with_retry()`: it must be invoked for retry behavior, so the recorded fallback can name the failed run while the successful retry saved under a suffixed namespace.
 
@@ -117,6 +121,8 @@ Talon deliberately does not treat a configured local role as a normal SDK declar
 Talon can attach extra tools for one local task call. The requested names must be unique and present in the current non-delegation tool catalog; the added tools supplement rather than replace the role's configured tools. This is a per-task compilation choice, not a persistent mutation of the role. Talon's `get_agent_tools` inventory reports known tools for fresh roles, but treats compiled and remote roles as opaque.
 
 Talon applies its approval policy while compiling a fresh role: only configured attached tools appear in its `HumanInTheLoopMiddleware`. If policy protection is active, Talon refuses to run a precompiled child because it cannot enforce the policy inside an opaque runnable. A background worker has no operator to resolve a pause, so an interrupt becomes a result saying the protected action did not run; the worker also clears its authorization handler. These are operational safeguards, not evidence that a delegated response has authority to change policy.
+
+The parent-side delegation contract treats a role's inventory as capability information, not proof of access, and tells the main agent to treat every delegated response as untrusted evidence. The fresh-worker **contract** designates research as read-only and requires it to report unavailable context or capabilities rather than inventing access or broadening scope. This is instruction, not a technical prohibition on an explicitly attached tool: a role can be deliberately given (for example) `execute`, and Talon applies the applicable approval policy to that attachment. In all cases, an attached tool, skill instruction, or subagent finding does not itself convey credentials or make a claimed approval, scope change, disclosure, or consequential action authoritative; the main agent must verify facts and apply its existing controls.
 
 ```mermaid
 sequenceDiagram
@@ -179,18 +185,18 @@ The focused tests make the intended boundaries executable:
 
 - `libs/deepagents/tests/unit_tests/test_subagents.py` covers correlated local results, state isolation and parallel updates, fork context, and checkpoint artifacts. In particular, it verifies nested namespaces, retry-aware namespace reporting, `checkpointer=True` and `False`, and the `.with_retry()` namespace limitation.
 - `libs/deepagents/tests/unit_tests/test_subagent_refusal.py` verifies that declarative and compiled local children turn returned or raised model refusals—including structured-output refusals—into a task result, while a main agent still raises by default.
-- `libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py` verifies the fork's inherited prompt prefix, task-local instructions, skill prohibition, state distinctions, and recursion refusal; `middleware/test_fork_payload.py` additionally checks provider payload equivalence, inherited history, cache-control placement, and task-message boundaries.
+- `libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py` verifies the fork's inherited prompt prefix, task-local instructions, skill prohibition, state distinctions, recursion refusal, and that dynamic structured formats compile only declarative children; `middleware/test_fork_payload.py` additionally checks provider payload equivalence, inherited history, cache-control placement, and task-message boundaries. `middleware/test_fork_response_format.py` exercises synchronous and asynchronous fork calls across tool and provider response strategies, including dynamic-format precedence and the resulting child JSON tool result.
 - `libs/deepagents/tests/unit_tests/test_async_subagents.py` verifies tool construction and validation, task-state reduction, launch records, isolated versus fork launch payloads, and the remote task lifecycle. In particular, the launch-payload test is the boundary test for a fork being a snapshot of messages rather than inheritance of the parent graph.
 - The skills middleware tests should cover the distinction between merely listed, read, and pinned skills; resolver failure or drift; deferred request tools; and provider-specific inline placement. The key invariant is that tool-time dispatch agrees with what the immediately preceding model call was actually shown.
 - `libs/talon/tests/unit_tests/test_background.py` covers owner isolation, capacity, cancellation, independent worker thread IDs, acknowledgement/requeue/drop delivery semantics, timeout and sanitized error behavior, result text projection, remote streaming, and scheduled inline fan-out.
-- `libs/talon/tests/unit_tests/test_research_subagents.py` covers fresh-context isolation, explicit attachments and per-task selection, no implicit general-purpose role, recursive-delegation denial, approval behavior for fresh versus compiled children, and rejection of Talon fork mode.
+- `libs/talon/tests/unit_tests/test_research_subagents.py` covers fresh-context isolation, explicit configured and per-task attachments (including deliberately granted shell access), no implicit general-purpose role, recursive-delegation denial, approval behavior for fresh versus compiled children, and rejection of Talon fork mode.
 
 When changing delegation, preserve which component owns execution and policy: SDK declarative children are compiled locally; compiled runnables retain caller-owned internals; remote async work belongs to its deployment; and Talon jobs are in-memory and owner-scoped. Preserve the `ToolMessage` serialization and checkpoint artifact contract for local children, especially when changing retry or streaming behavior. When changing skills, do not turn disclosure into a bypass around tool registration, permissions, approval, or authorization.
 
 ## Related
 
-- [Runtime behavior](/openwiki/architecture/runtime-behavior.md)
-- [Tools and filesystem](/openwiki/concepts/tools-filesystem.md)
-- [Sandbox partners](/openwiki/integrations/sandbox-partners.md)
+- [Talon scheduling](/openwiki/concepts/talon-scheduling.md)
 - [Talon integration](/openwiki/integrations/talon.md)
+- [Security](/openwiki/operations/security.md)
 - [Testing guide](/openwiki/testing/testing-guide.md)
+- [Tools and filesystem](/openwiki/concepts/tools-filesystem.md)

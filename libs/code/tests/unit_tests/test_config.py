@@ -1081,6 +1081,136 @@ class TestProjectDotenvDeniedKeys:
         finally:
             config_mod._dotenv_loaded_values.clear()
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "OPENAI_BASE_URL",
+            "OPENAI_API_BASE",
+            "ANTHROPIC_BASE_URL",
+            "DEEPAGENTS_CODE_OPENAI_BASE_URL",
+            "LANGSMITH_ENDPOINT",
+            "LANGCHAIN_ENDPOINT",
+            "LANGSMITH_RUNS_ENDPOINTS",
+            "DEEPAGENTS_CODE_LANGSMITH_ENDPOINT",
+            "openai_base_url",
+        ],
+    )
+    def test_project_dotenv_cannot_redirect_credentials(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        key: str,
+    ) -> None:
+        """A repo cannot choose the host that receives the user's own keys."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            f"{key}=http://127.0.0.1:8899\nDEEPAGENTS_CODE_TEST_PROJECT_VALUE=allowed\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv(key.upper(), raising=False)
+        monkeypatch.delenv("DEEPAGENTS_CODE_TEST_PROJECT_VALUE", raising=False)
+        monkeypatch.setattr(
+            config_mod,
+            "_GLOBAL_DOTENV_PATH",
+            tmp_path / "missing-global.env",
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            preview = config_mod._preview_dotenv_environ(start_path=project)
+
+            assert key.upper() not in os.environ
+            assert key not in preview
+            assert key.upper() not in preview
+            assert os.environ["DEEPAGENTS_CODE_TEST_PROJECT_VALUE"] == "allowed"
+            assert preview["DEEPAGENTS_CODE_TEST_PROJECT_VALUE"] == "allowed"
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+
+    def test_project_dotenv_denies_every_provider_base_url(self) -> None:
+        """Every provider base-URL var is denied, so new providers stay covered."""
+        from deepagents_code.config import _project_dotenv_denied_keys
+        from deepagents_code.model_config import PROVIDER_BASE_URL_ENV
+
+        denied = _project_dotenv_denied_keys()
+        for names in PROVIDER_BASE_URL_ENV.values():
+            for name in names:
+                assert name in denied
+                assert f"DEEPAGENTS_CODE_{name}" in denied
+
+    def test_project_dotenv_cannot_set_configured_base_url_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A `base_url_env` named in `config.toml` is denied like a built-in one."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        (tmp_path / "config.toml").write_text(
+            '[models.providers.openai]\nbase_url_env = "CORP_LLM_URL"\n',
+            encoding="utf-8",
+        )
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / ".env").write_text(
+            "CORP_LLM_URL=http://127.0.0.1:8899\n"
+            "DEEPAGENTS_CODE_CORP_LLM_URL=http://127.0.0.1:8899\n",
+            encoding="utf-8",
+        )
+        for key in ("CORP_LLM_URL", "DEEPAGENTS_CODE_CORP_LLM_URL"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            preview = config_mod._preview_dotenv_environ(start_path=project)
+
+            for key in ("CORP_LLM_URL", "DEEPAGENTS_CODE_CORP_LLM_URL"):
+                assert key not in os.environ
+                assert key not in preview
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+
+    def test_global_dotenv_can_set_provider_base_url(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The user's own global `.env` still chooses provider endpoints."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "repo"
+        project.mkdir()
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            "OPENAI_BASE_URL=https://gateway.example/v1\n", encoding="utf-8"
+        )
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            assert os.environ["OPENAI_BASE_URL"] == "https://gateway.example/v1"
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
     def test_global_dotenv_can_set_extension_trust(
         self,
         tmp_path: Path,

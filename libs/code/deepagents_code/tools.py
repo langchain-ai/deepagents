@@ -95,6 +95,37 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _encode_hostname(hostname: str) -> str:
+    """Encode `hostname` exactly the way `requests` will before dialing it.
+
+    `requests.PreparedRequest.prepare_url` leaves ASCII hosts untouched and
+    passes non-ASCII hosts through `idna.encode(host, uts46=True)` (IDNA
+    2008 / UTS-46). The stdlib `"idna"` codec implements IDNA 2003, which
+    maps some labels differently (e.g. `faß` -> `fass` vs `xn--fa-hia`).
+    The SSRF guard must resolve and pin the same name the socket dials, so
+    both `_validate_url` and `_pinned_dns` use this encoder.
+
+    Args:
+        hostname: Hostname as parsed from the URL.
+
+    Returns:
+        The ASCII hostname `requests` will connect to.
+
+    Raises:
+        _UrlValidationError: If the hostname cannot be IDNA-encoded.
+    """
+    if hostname.isascii():
+        return hostname
+
+    import idna
+
+    try:
+        return idna.encode(hostname, uts46=True).decode("ascii")
+    except (idna.IDNAError, UnicodeError) as exc:
+        msg = f"Could not encode hostname {hostname!r} as IDNA: {exc}"
+        raise _UrlValidationError(msg) from exc
+
+
 def _validate_url(url: str) -> list[str]:
     """Reject URLs that target private/internal/metadata addresses.
 
@@ -120,23 +151,107 @@ def _validate_url(url: str) -> list[str]:
 
     Raises:
         _UrlValidationError: If the URL is malformed, uses a disallowed
-            scheme, fails DNS resolution, or resolves to a blocked address.
+            scheme, has an ambiguous host, fails DNS resolution, or
+            resolves to a blocked address.
+    """  # noqa: DOC502  # raised by the helpers this delegates to
+    _, hostname = _canonical_target(url)
+    return _resolve_validated_ips(hostname, url)
+
+
+def _canonical_target(url: str) -> tuple[str, str]:
+    r"""Return `url` exactly as `requests` will send it, plus its hostname.
+
+    The SSRF guard must vet the host the transport actually connects to.
+    `urllib.parse` and urllib3 disagree on some inputs — e.g. for
+    `http://127.0.0.1\@example.com/`, `urlparse` reports `example.com`
+    while urllib3 treats the backslash as a path separator and connects to
+    `127.0.0.1`. Canonicalizing through `requests` first, then requiring
+    both parsers to agree on the canonical form, closes that whole class.
+
+    Args:
+        url: Candidate URL.
+
+    Returns:
+        The canonical URL (a fixed point of `requests` preparation, so
+            `session.get` sends it unchanged) and its lowercase,
+            IDNA-encoded hostname.
+
+    Raises:
+        _UrlValidationError: If the URL uses a disallowed scheme, lacks a
+            hostname, contains a backslash, or parses ambiguously.
+    """
+    _check_scheme_and_host(url)
+    if "\\" in url:
+        msg = "URL contains a backslash, which HTTP clients parse inconsistently"
+        raise _UrlValidationError(msg)
+
+    canonical = _prepare_url(url)
+    if _prepare_url(canonical) != canonical:
+        msg = f"URL {url!r} does not have a stable canonical form"
+        raise _UrlValidationError(msg)
+
+    from urllib3.util import parse_url
+
+    hostname = urlparse(canonical).hostname
+    transport_host = (parse_url(canonical).host or "").strip("[]").lower()
+    if not hostname or hostname != transport_host:
+        msg = f"URL {url!r} has an ambiguous host ({hostname!r} vs {transport_host!r})"
+        raise _UrlValidationError(msg)
+    return canonical, hostname
+
+
+def _check_scheme_and_host(url: str) -> None:
+    """Reject non-http(s) schemes and host-less URLs with specific messages.
+
+    Raises:
+        _UrlValidationError: If the scheme is disallowed or the host missing.
     """
     parsed = urlparse(url)
     if parsed.scheme not in _ALLOWED_URL_SCHEMES:
         msg = f"URL scheme not allowed: {parsed.scheme!r} (must be http or https)"
         raise _UrlValidationError(msg)
-
-    hostname = parsed.hostname
-    if not hostname:
+    if not parsed.hostname:
         msg = "URL is missing a hostname"
         raise _UrlValidationError(msg)
 
+
+def _prepare_url(url: str) -> str:
+    """Normalize `url` the way `requests` does before sending it.
+
+    Returns:
+        The prepared URL string.
+
+    Raises:
+        _UrlValidationError: If `requests` rejects the URL as malformed.
+    """
+    import requests
+
     try:
-        encoded_hostname = hostname.encode("idna").decode("ascii")
-    except UnicodeError as exc:
-        msg = f"Could not encode hostname {hostname!r} as IDNA: {exc}"
+        prepared = requests.Request("GET", url).prepare().url
+    except (requests.exceptions.RequestException, ValueError, UnicodeError) as exc:
+        msg = f"Malformed URL {url!r}: {exc}"
         raise _UrlValidationError(msg) from exc
+    if not prepared:
+        msg = f"Malformed URL {url!r}"
+        raise _UrlValidationError(msg)
+    return prepared
+
+
+def _resolve_validated_ips(hostname: str, url: str) -> list[str]:
+    """Resolve `hostname` and return its IPs, rejecting any blocked address.
+
+    Args:
+        hostname: Canonical hostname from `_canonical_target`.
+        url: Original URL, used only in log and error messages.
+
+    Returns:
+        Every IP `hostname` resolves to, all confirmed non-blocked.
+
+    Raises:
+        _UrlValidationError: If the hostname cannot be IDNA-encoded or
+            resolved, or resolves to a blocked address.
+    """
+    encoded_hostname = _encode_hostname(hostname)
 
     try:
         infos = socket.getaddrinfo(
@@ -176,6 +291,14 @@ def _validate_url(url: str) -> list[str]:
     return validated_ips
 
 
+class _UnpinnedHostError(OSError):
+    """Raised when a fetch tries to dial a host other than the pinned one.
+
+    An `OSError` so urllib3 wraps it as a connection failure and `requests`
+    surfaces it as `ConnectionError`, which `fetch_url` already reports.
+    """
+
+
 @contextlib.contextmanager
 def _pinned_dns(hostname: str, allowed_ips: list[str]) -> Iterator[None]:
     """Force outgoing urllib3 connections for `hostname` to use `allowed_ips`.
@@ -186,9 +309,16 @@ def _pinned_dns(hostname: str, allowed_ips: list[str]) -> Iterator[None]:
     rebinding TOCTOU). The patch is process-global, so the module lock
     serializes concurrent fetches.
 
+    The pin fails closed for the thread that entered the context: any other
+    host it dials is refused rather than resolved normally, so a mismatch
+    between the validated and dialed hostname can never bypass the guard.
+    urllib3 connects synchronously on the calling thread, so connections
+    made by unrelated threads while the patch is installed pass through
+    unchanged.
+
     Args:
-        hostname: The exact hostname (already IDNA-encoded by the caller)
-            whose resolution must be pinned.
+        hostname: The exact hostname (already encoded by the caller via
+            `_encode_hostname`) whose resolution must be pinned.
         allowed_ips: The IPs `_validate_url` confirmed are safe to connect
             to. Tried in order; the first that accepts the connection wins.
     """
@@ -196,12 +326,19 @@ def _pinned_dns(hostname: str, allowed_ips: list[str]) -> Iterator[None]:
 
     with _dns_pin_lock:
         original = urllib3_connection.create_connection
+        pinned_thread = threading.get_ident()
 
         def patched(
             address: tuple[str, int], *args: Any, **kwargs: Any
         ) -> socket.socket:
             host, port = address[0], address[1]
             if host != hostname:
+                if threading.get_ident() == pinned_thread:
+                    msg = (
+                        f"Refusing to connect to {host!r}: only the validated "
+                        f"host {hostname!r} may be dialed during this fetch"
+                    )
+                    raise _UnpinnedHostError(msg)
                 return original(address, *args, **kwargs)
             last_exc: OSError | None = None
             for ip in allowed_ips:
@@ -578,15 +715,15 @@ def _fetch_with_redirects(url: str, *, timeout: int) -> Any:  # noqa: ANN401  # 
     # proxies resolve the target separately, so they must be disabled here.
     session.trust_env = False
     for _hop in range(_MAX_FETCH_REDIRECTS + 1):
-        validated_ips = _validate_url(current_url)
-        hostname = urlparse(current_url).hostname
-        # `_validate_url` raises if hostname is missing, so this is non-None.
-        assert hostname is not None  # noqa: S101  # invariant from _validate_url
-        encoded_hostname = hostname.encode("idna").decode("ascii")
+        # Validate, pin, and send the *canonical* URL so the host the guard
+        # vetted is the host urllib3 connects to (see `_canonical_target`).
+        target, hostname = _canonical_target(current_url)
+        validated_ips = _resolve_validated_ips(hostname, current_url)
+        encoded_hostname = _encode_hostname(hostname)
 
         with _pinned_dns(encoded_hostname, validated_ips):
             response = session.get(
-                current_url,
+                target,
                 timeout=timeout,
                 headers={"User-Agent": "Mozilla/5.0 (compatible; DeepAgents/1.0)"},
                 allow_redirects=False,
@@ -603,7 +740,7 @@ def _fetch_with_redirects(url: str, *, timeout: int) -> Any:  # noqa: ANN401  # 
                     f"{current_url!r} is missing a Location header"
                 )
                 raise _UrlValidationError(msg)
-            current_url = urljoin(current_url, location)
+            current_url = urljoin(target, location)
             continue
 
         response.raise_for_status()

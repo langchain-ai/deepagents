@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import difflib
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
+from urllib.parse import urlsplit
 
 from deepagents_code._constants import FILE_NOT_FOUND
 from deepagents_code.diff_utils import (
@@ -491,6 +493,103 @@ def is_sensitive_file_path(path_str: str | None) -> bool:
     if name in _SENSITIVE_FILE_NAMES:
         return True
     return name.endswith(_SENSITIVE_FILE_SUFFIXES)
+
+
+def is_dotenv_file_path(path_str: str | None) -> bool:
+    """Return whether a path names a dotenv file (`.env` or `.env.*`).
+
+    Returns:
+        `True` for `.env` and its variants, compared case-insensitively.
+    """
+    if not path_str:
+        return False
+    try:
+        name = Path(path_str).name.lower()
+    except OSError, ValueError, TypeError:
+        return False
+    return name == ".env" or name.startswith(".env.")
+
+
+_DOTENV_ASSIGNMENT_RE = re.compile(
+    r"^(?P<lead>\s*(?:export\s+)?)(?P<key>[A-Za-z_][A-Za-z0-9_.]*)(?P<eq>\s*=\s*)(?P<value>.*)$"
+)
+_DOTENV_MASK = "••••••"
+_DOTENV_SHOWN_FLAGS = frozenset({"true", "false", "yes", "no", "on", "off", "0", "1"})
+_DOTENV_URL_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+
+
+def _dotenv_url_destination(value: str) -> str | None:
+    """Return a URL reduced to `scheme://host[:port]`, or `None` if not a URL.
+
+    User info, path, query, and fragment are dropped because each can carry a
+    secret (basic-auth passwords, webhook tokens, `?key=` parameters). A `/…`
+    suffix marks that something after the host was hidden.
+    """
+    if any(char.isspace() or not char.isprintable() for char in value):
+        return None
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return None
+    host = parts.hostname
+    if parts.scheme.lower() not in _DOTENV_URL_SCHEMES or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    shown = f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
+    if parts.path.strip("/") or parts.query or parts.fragment:
+        shown += "/…"
+    return shown
+
+
+def _redact_dotenv_value(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        return raw
+    if len(value) >= 2 and value[0] in "'\"" and value[-1] == value[0]:  # noqa: PLR2004  # opening + closing quote
+        value = value[1:-1]
+    else:
+        # python-dotenv drops an unquoted value's trailing ` # comment`.
+        value = value.split(" #", 1)[0].strip()
+    if value.lower() in _DOTENV_SHOWN_FLAGS:
+        return value
+    return _dotenv_url_destination(value) or _DOTENV_MASK
+
+
+def redact_dotenv_line(line: str) -> str:
+    """Redact one dotenv line for display, keeping its key visible.
+
+    Values are masked, except boolean-like flags and URLs. A URL is shown only
+    as its `scheme://host[:port]` (see `_dotenv_url_destination`) so the user
+    can see where a setting sends traffic without exposing credentials embedded
+    in it. Blank lines pass through; comment bodies and other unrecognized
+    content are masked.
+
+    Returns:
+        The display form of the line.
+    """
+    stripped = line.strip()
+    if not stripped:
+        return line
+    if stripped.startswith("#"):
+        return line[: len(line) - len(line.lstrip())] + "# " + _DOTENV_MASK
+    match = _DOTENV_ASSIGNMENT_RE.match(line)
+    if match is None:
+        return _DOTENV_MASK
+    return (
+        f"{match['lead']}{match['key']}{match['eq']}"
+        f"{_redact_dotenv_value(match['value'])}"
+    )
+
+
+def redact_dotenv_content(content: str) -> str:
+    """Redact dotenv content line by line, preserving the line count.
+
+    Returns:
+        The content with each line passed through `redact_dotenv_line`.
+    """
+    return "\n".join(redact_dotenv_line(line) for line in content.split("\n"))
 
 
 def format_display_path(path_str: str | None) -> str:

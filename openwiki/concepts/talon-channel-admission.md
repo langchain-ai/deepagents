@@ -1,12 +1,14 @@
 ---
-type: channel admission and turn routing
+type: channel admission and host routing
 title: Talon Channel Admission
-description: How Talon channel adapters admit provider events and how TalonHost binds those events to safe conversations, approvals, interactive questions, runtime turns, cancellation, and delivery.
-tags: [talon, channels, admission-control, pairing, approvals, questions, turn-routing, security]
+description: Talon adapters admit and normalize provider events; the host constructs trusted agent requests, manages turns and delivery, and binds per-turn file sending. Inbound attachment preparation and outbound uploads have separate trust boundaries.
+tags: [talon, channels, admission-control, media, turn-routing, file-sending, security]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-10T08:04:01.717Z
+    at: 2026-11-27T08:04:01.405Z
 sources:
+  - id: openwiki-source-8a4e357da1dab3192e01eb13
+    resource: repo://libs/talon/deepagents_talon/attachments.py
   - id: openwiki-source-0ad7ce4799b63dc215741642
     resource: repo://libs/talon/deepagents_talon/channels/base.py
   - id: openwiki-source-a8e2e928218febcb386206bf
@@ -15,115 +17,97 @@ sources:
     resource: repo://libs/talon/deepagents_talon/channels/slack.py
   - id: openwiki-source-8b5bca648d1b15423f889af2
     resource: repo://libs/talon/deepagents_talon/channels/telegram.py
-  - id: openwiki-source-80976c09402c30d4f886a2fa
-    resource: repo://libs/talon/deepagents_talon/commands.py
+  - id: openwiki-source-3d157a5857f325aceaade7f1
+    resource: repo://libs/talon/deepagents_talon/channels/whatsapp.py
+  - id: openwiki-source-fd3cc27f279ed4fb8aaca360
+    resource: repo://libs/talon/deepagents_talon/file_sending.py
   - id: openwiki-source-6801a88de6305bc8cbdd259f
     resource: repo://libs/talon/deepagents_talon/host.py
   - id: openwiki-source-cebe4ea270e21dce4de9b074
     resource: repo://libs/talon/deepagents_talon/interfaces.py
-  - id: openwiki-source-26b7e102f81f5c7bcfdc2424
-    resource: repo://libs/talon/deepagents_talon/pairing.py
-  - id: openwiki-source-7d5b64d12a06c1e53f89d47c
-    resource: repo://libs/talon/deepagents_talon/questions.py
-  - id: openwiki-source-665a21e2fbd09a89d3f13ac0
-    resource: repo://libs/talon/deepagents_talon/runtime.py
-  - id: openwiki-source-d41d7ef7f9d2f53eb0bd40e8
-    resource: repo://libs/talon/deepagents_talon/speech.py
-  - id: openwiki-source-94758cb9b3302b8f80f516f9
-    resource: repo://libs/talon/tests/channels/test_discord.py
-  - id: openwiki-source-a69daa62c9a3eb9a49f09bf9
-    resource: repo://libs/talon/tests/test_host.py
-  - id: openwiki-source-1dcbe1149c3884ccb5b7db9b
-    resource: repo://libs/talon/tests/test_speech.py
-  - id: openwiki-source-3d684c645b34f5e3a3092ca9
-    resource: repo://libs/talon/tests/unit_tests/test_questions.py
-  - id: openwiki-source-24a3ab902230428c874f14d8
-    resource: repo://libs/talon/tests/unit_tests/test_speech.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-10T08:04:01.717Z" }
+  - id: openwiki-source-ccdb88feadbc25be2fc7b63b
+    resource: repo://libs/talon/deepagents_talon/media.py
+  - id: openwiki-source-1c86f8e1d9b6cb62f342d9ed
+    resource: repo://libs/talon/tests/channels/test_base.py
+  - id: openwiki-source-54e71837eba2502331d41e03
+    resource: repo://libs/talon/tests/unit_tests/test_discord_attachments.py
+  - id: openwiki-source-412987bb51db9ba8f655d511
+    resource: repo://libs/talon/tests/unit_tests/test_file_sending.py
+generated: { by: "openwiki/0.4.2", at: "2026-11-27T08:04:01.405Z" }
 ---
 
-Talon channel adapters are the policy boundary between provider events and an agent turn. An adapter normalizes a provider event into `ChannelMessage` or `ChannelReaction`, applies provider-specific addressing, exposure, and pairing policy, and dispatches only admitted events to the callback installed by `TalonHost`. The host owns conversation identity, commands, pending interaction state, runtime invocation, cancellation, and delivery.
+Talon channel admission is the boundary between a provider event and a host-managed agent turn. An adapter turns an eligible provider message or reaction into transport-neutral data and dispatches it to `TalonHost`; the host decides what that event can do. In particular, the adapter does **not** get to select the agent conversation, model, effort, operator authority, or delivery lifecycle.
 
-> **Security boundary:** admission controls who may invoke a configured personal agent; it is not tenant isolation or execution containment. `open` lets arbitrary external senders invoke an agent with the host's configured credentials and local access. Pairing grants invocation, not operator authority. Media preparation and voice transcription happen after admission and never authorize a sender.
+> **Scope:** channel admission controls who may invoke a configured agent. It is not tenant isolation or execution containment. In particular, `open` exposure permits arbitrary senders to invoke an agent that has the host's configured credentials and local access.
 
-See [permissions and HITL](/openwiki/concepts/permissions-hitl.md), [Talon scheduling](/openwiki/concepts/talon-scheduling.md), [MCP](/openwiki/integrations/mcp.md), and [the Talon integration](/openwiki/integrations/talon.md).
+See [Talon integration](/openwiki/integrations/talon.md), [runtime behavior](/openwiki/architecture/runtime-behavior.md), [security operations](/openwiki/operations/security.md), and [testing guide](/openwiki/testing/testing-guide.md).
 
-## Contract and startup lifecycle
+## Contract and ownership
 
-`ChannelAdapter` is the transport-neutral lifecycle and delivery contract: `start`, `stop`, host message-handler registration, text/media send and edit, typing, and status. `ChannelMessage` and `ChannelReaction` carry stable, channel-specific conversation and sender identifiers plus adapter metadata. `ReactionChannelAdapter` is optional; only adapters implementing it receive the host's reaction callback.
+`ChannelAdapter` supplies lifecycle, inbound-handler registration, text/media delivery and editing, typing, and status. Its common inbound values are immutable `ChannelMessage` and `ChannelReaction`, carrying a provider-local conversation ID, sender identity, optional message ID, and metadata. Reactions are optional: the host only registers a reaction callback with adapters that implement `ReactionChannelAdapter`.
 
-The host starts the runtime first, binds callbacks before it starts each channel, then starts the scheduler. A failed start unwinds the started scheduler/channels and runtime; shutdown cancels work before stopping channels, scheduler, and runtime.
+`AgentRequest` is a host-to-runtime contract. Along with text and host-selected `conversation_id`, `model`, and `effort`, it can carry request-scoped callbacks for progress, approval, authorization, questions, breakout work, and sending a file. The `FileSendHandler` accepts file bytes, a display name, and an optional caption; it is not an adapter-supplied capability.
 
 ```mermaid
 sequenceDiagram
     participant Sender
     participant Adapter
-    participant Policy
     participant Host
     participant Runtime
+    participant Chat
 
     Sender->>Adapter: provider message or reaction
-    Adapter->>Policy: addressing exposure pairing
+    Adapter->>Adapter: normalize and apply admission policy
     alt rejected
-        Policy-->>Adapter: reject
-        Adapter->>Adapter: optional pairing offer
+        Adapter->>Adapter: drop or offer pairing
     else admitted message
-        Policy-->>Adapter: admit
-        Adapter->>Adapter: prepare inbound media
+        Adapter->>Adapter: download and normalize inbound media
         Adapter->>Host: ChannelMessage
-        Host->>Host: command pending state or replace turn
-        Host->>Runtime: invoke trusted request
-        Runtime-->>Host: result or interaction request
-        Host-->>Adapter: progress final or prompt
+        Host->>Host: derive trusted route and handle pending state
+        Host->>Host: replace or start serialized turn
+        Host->>Runtime: host-built AgentRequest
+        Runtime-->>Host: result or callback
+        Host->>Chat: deliver to origin conversation
     else admitted reaction
-        Policy-->>Adapter: admit
         Adapter->>Host: ChannelReaction
-        Host->>Host: settle matching approval only
+        Host->>Host: resolve matching pending approval only
     end
 ```
 
-*Inbound provider policy precedes attachment work and host routing; the host is the only component that creates the runtime request.*
+*Adapters admit and normalize provider events; the host owns authority-bearing request fields and delivery.*
 
-## Admission and provider routing
+## Adapter admission and normalized input
 
-`ChannelExposure` defaults to `self`: a message must be marked `from_self` or have a configured operator ID. In `allowlist`, configured conversation IDs or text glob patterns are admitted. `open` admits every message, but configuration requires an explicit risk acknowledgement and logs the arbitrary-sender risk. Provider adapters perform these checks before preparing inbound media; Slack and Telegram also independently gate reactions, and Telegram derives `from_self` from the bot identity.
+Shared `ChannelExposure` defaults to `self`, which admits messages marked `from_self` or sent by configured operator IDs. `allowlist` admits configured conversation IDs or message-text glob patterns. `open` admits every message, but configuration requires the explicit `allow-arbitrary-senders` acknowledgement and logs the arbitrary-sender risk.
 
-Discord adds an addressing gate for guild traffic: a human message must mention the bot or integration role unless `DEEPAGENTS_TALON_DISCORD_MENTION_OPTIONAL_CHATS` permits that channel. Exposure still applies. Once a top-level guild message is admitted, Discord opens a public thread for the turn and falls back to the parent channel if thread creation fails. Its command registry is shared with the host: hidden commands can still be typed but are neither in help nor registered as Discord application commands. An application interaction is normalized to a `ChannelMessage`, admitted before it is deferred, and routed through a task-local interaction sink.
+Discord, Slack, and Telegram apply exposure or pairing before they download inbound attachments; WhatsApp first parses bridge-provided normalized paths, applies exposure, then enforces its inbound size cap before dispatch. This ordering avoids fetching provider media for rejected Discord, Slack, and Telegram events. Discord also ignores its own gateway echoes before exposure checks, requires guild messages to address the bot unless a configured mention-optional channel allows a human message, and creates a public thread only after the message is admitted. Reactions are independently admitted and are merely candidates for a host-side pending approval, not approvals by themselves.
 
-Pairing is a separate, revocable admission route. It grants a normal sender access but never operator authority: configured operators and allowlisted IDs remain authoritative, `/pair` is handled outside the model, and only an explicitly configured operator may administer it. Pairing records are provider-scoped, codes expire after one hour and are consumed on approval, and corrupt or unreadable persisted state fails closed for paired senders. Revocation removes future paired access and makes a running host cancel the sender's tracked conversations and pause provider-scoped cron jobs.
+A successful downloaded attachment is normalized into `media_paths`, `media_path`, aligned MIME metadata, and—for voice—`voice_path`. Discord and Slack keep successfully downloaded attachments even when others fail and record `media_error`; Telegram retains a deliverable message with `has_media` false and `media_error` when its download fails. The host later turns an unavailable attachment into a generic notice, rather than exposing the provider/download failure to the model.
 
-## Host-owned routing and metadata
+## Host-built request and turn replacement
 
-For every non-`/help` message, `TalonHost.receive_message` derives a provider-qualified conversation root from the trusted adapter/provider identity and the adapter's channel conversation ID. It locks work by that root and derives the agent conversation ID, including any persisted reset suffix. This prevents equal raw IDs on different providers from sharing a runtime thread.
+On receipt, the host obtains the provider identity from the adapter and combines it with the adapter's provider-local conversation ID to form a conversation root. It serializes work under that root, derives the current agent conversation ID (including a reset suffix when applicable), and preserves the original channel ID as the reply target. Commands and pending approval, authorization, and question handling take precedence over a normal turn.
 
-Adapter metadata is input context, not authority. Before calling the runtime, the host composes metadata from host-owned `channel`, `sender_id`, and `message_id`, then adapter message metadata, then route metadata; the host's fields cannot be overwritten by channel metadata. It also adds host-owned history scope, origin conversation ID, interruption status, model/effort selected by commands, and the computed `tool_approval_operator` flag as appropriate. Channel metadata therefore cannot select the runtime conversation or model, nor grant tool-approval authority.
+Before invoking the runtime, the host builds metadata from normalized message context and host route context, with host route fields applied last. It separately supplies the host-derived conversation ID, selected model, effort, delivery callbacks, and operator flag. Consequently, adapter metadata is contextual input, not a way to restate authority-bearing request fields.
 
-Within the per-conversation lock, commands have precedence. The host then handles a pending tool-approval response, authorization callback, or interactive question reply before interpreting an ordinary message as a replacement agent turn. This ordering lets a prompt wait for its intended participant without allowing a reply to accidentally start another agent invocation.
+A newer ordinary input replaces a running turn for the same agent conversation. The host increments its generation, cancels the task, and allows cancellation plus runtime interruption recovery a shared 30-second budget. A timeout blocks further work for that conversation; a recovery exception permits the replacement but marks it degraded. Delivery and progress callbacks check generation and current conversation identity so a superseded turn cannot post into the chat.
 
-## Approval reactions and interactive questions
+## Inbound attachments are not outbound uploads
 
-A reaction being admitted by an adapter is not an approval. The host finds pending approval state only by the provider-qualified conversation/agent thread, then accepts only the configured decision emoji on the prompt message from the sender who initiated the run. Text approvals are bound to that sender too. Mismatches are ignored and audited rather than resolving a pending action.
+Inbound paths originate with an adapter or WhatsApp bridge and must be treated as untrusted. For document input, Talon adds a JSON-escaped path notice that explicitly tells the model that the attachment and its path are data rather than instructions; it does not inline document bytes in the prompt. When a remote runtime needs documents, its staging step revalidates containment under an inbound media root after resolution, opens without following symlinks, requires a bounded regular file, and enforces the configured size cap before uploading bytes to the sandbox. Eligible images can become base64 model-content blocks only when image MIME handling succeeds and the local file is no larger than 5 MiB.
 
-The `ask_user` tool is a distinct clarification mechanism, explicitly not tool approval. Runtime invocation scopes a request's `question_handler` in a context variable and serializes parallel question batches. The tool is unavailable to subagents or when no handler exists; cancelled or unanswered questions tell the model not to assume an answer.
+Outbound provider media is a separate boundary: adapters validate a `ChannelMedia` path against their configured outbound root, require a regular contained file, require its recognized type to match the requested category, and enforce `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` (1 GiB by default). Do not weaken this because inbound media was already downloaded: inbound-root acceptance does not authorize an outbound upload.
 
-For an attended channel turn with an identified sender, the host's handler stores a `QuestionSession` for the agent conversation, sends one formatted question at a time, and accepts replies only from that sender. A session supports numbered choices, an `Other` answer, notes, multi-select, `back`, `next`, and `cancel`; answers are limited to 2,000 characters. A failed prompt or follow-up send resolves the handler with no answers so the model is not left waiting. Voice replies to a pending question may be transcribed before parsing, while host checks the same pending session again after transcription to reject a reply whose question closed meanwhile.
+## Per-turn `send_file`
 
-Unattended work cannot solicit a person. Background-delivery turns and cron-triggered runtime requests receive no question handler. They also withhold channel approval and authorization handlers; tool-approval authority is false for those turns.
+The `send_file` tool reads through the active agent backend, so it works for either local workspaces or remote sandboxes. It is unavailable to subagents and to requests with no chat-bound handler; it reads at most the configured tool limit and returns a generic failure message rather than provider transport detail.
 
-## Replacement, cancellation, and delivery
+For an attended channel turn, the host binds a file handler to the exact origin channel and conversation and refuses delivery after that turn no longer reaches its chat. The handler stages supplied bytes in a fresh private directory below the outbound staging root, sanitizes the recipient-facing file name, writes using exclusive no-follow creation with mode `0600`, selects a channel media category from the staged name, retries the adapter upload, and removes the staging directory whether upload succeeds or fails. This is intentionally different from an adapter's path-based outbound upload validation: the host has already materialized bounded bytes in its own private staging location before calling `send_media`.
 
-Each conversation root is serialized. A new ordinary input replaces an active turn: the host increments its generation, cancels the task, and attempts runtime recovery within the same 30-second budget. If cancellation or recovery times out, the agent conversation is blocked rather than allowing potentially inconsistent concurrent turns; a recovery exception permits the replacement but marks its request with `interruption_recovery: failed`.
+## Change and test guidance
 
-Result settlement re-enters the conversation lock and compares the turn generation and current agent conversation ID. A stale or cancelled undelivered result is dropped, and its consumed background-subagent result IDs are requeued. Progress sends use the same current-turn checks. Current final text and extracted Markdown media references are sent back to the originating adapter conversation; retryable send failures use exponential backoff.
-
-For ordinary channel turns, the host transcribes eligible downloaded voice, audio, or video before optional runtime inbound-media preparation and model-content construction. It appends a successful transcript to an existing caption (or supplies the empty body), marks `voice_transcribed`, and otherwise keeps the original admitted message. Background-delivery turns skip this preprocessing. Adapters normalize successful local media paths and MIME metadata; failed preparation keeps a deliverable message with `has_media` false and `media_error`. Outbound media validation confines the resolved path to a trusted root and requires a regular file, matching type, and size cap.
-
-## Focused tests and operating guidance
-
-`libs/talon/tests/test_host.py` covers host startup, routing, cancellation/recovery, generation suppression, approval reactions, and metadata boundaries. `libs/talon/tests/test_runtime.py` covers runtime request scoping. `libs/talon/tests/unit_tests/test_questions.py` covers question schema and parsing, serialization, sender binding, failed delivery, voice replies, stale question replies, and the no-question invariant for cron/background work. Provider suites cover their adapter admission and media paths.
-
-1. Prefer `self` or explicit allowlists. Treat `open` as arbitrary invocation, not a sandbox.
-2. Treat provider conversation IDs and all adapter metadata as untrusted input. Preserve host ownership of conversation IDs, model selection, and authority flags when adding adapters or route metadata.
-3. Do not implement a new reaction type as a generic approval. Bind it to the originating provider, conversation, prompt message, sender, and decision.
-4. Keep interactive questions available only on attended, sender-identified turns. A new asynchronous turn type must explicitly decide whether it is attended; cron and background delivery must remain handler-free.
-5. On changes to cancellation behavior, retain generation checks and the blocked-on-timeout invariant so a late result cannot leak into a replacement conversation.
+- Preserve admission-before-download ordering for adapters that fetch provider media. A new adapter should normalize only local paths and MIME metadata, never provider URLs as model input.
+- Treat `ChannelMessage.metadata` as untrusted context. Keep provider qualification, conversation IDs, selected model/effort, callback binding, and delivery decisions in `TalonHost`.
+- Preserve generation checks on progress, final results, and file delivery when changing turn cancellation or routing.
+- Keep inbound document staging and outbound uploads separate: each needs its own root containment, regular-file, and byte-limit checks.
+- Focused coverage includes `libs/talon/tests/unit_tests/test_discord_attachments.py` for admission before attachment dispatch and partial failures, `libs/talon/tests/channels/test_telegram.py` and `libs/talon/tests/channels/test_whatsapp.py` for provider normalization and limits, `libs/talon/tests/channels/test_base.py` for exposure and outbound validation, and `libs/talon/tests/unit_tests/test_file_sending.py` for scoped delivery, filename handling, private staging, cleanup, and runtime binding.

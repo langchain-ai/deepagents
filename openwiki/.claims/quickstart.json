@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:8c83419ace0ff07510c187d3b5a5aca67939b7f96340ad43123f356e90564f44",
+  "pageVersion": "sha256:8c107ca82a3f4851ea1bb57cd8140159462b0ae43bbae029c114c1c49bd1aea5",
   "claims": [
     {
       "id": "claim_7da573d3acfd4e42a24d96f63c118dc3",
@@ -66,11 +66,11 @@
     },
     {
       "id": "claim_877ddb2adf2b4013aa3baed0790b81d2",
-      "statement": "Talon publishes direct requirements on `deepagents>=0.7.41` and `deepagents-code>=0.2.12,<1.0.0`, while history embedding adapters and MongoDB/PostgreSQL support are optional extras rather than base-host dependencies.",
+      "statement": "Talon publishes direct requirements on `deepagents>=0.7.42` and `deepagents-code>=0.2.15,<1.0.0`, while history embedding adapters and MongoDB/PostgreSQL support are optional extras rather than base-host dependencies.",
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:e8938910cd4c0bdb9d2a7b716b4b7e23571d6b16dcce160b4c8bc9848890176e"
         }
       ]
     },
@@ -114,15 +114,15 @@
     },
     {
       "id": "claim_5be19fac17ee4ea0b5a078eb4f901d39",
-      "statement": "The `deepagents` SDK supports Python `>=3.11,<4.0`, while dcode (`deepagents-code`) requires Python `>=3.14,<3.15` and pins its SDK dependency to `deepagents==0.7.41`.",
+      "statement": "The `deepagents` SDK supports Python `>=3.11,<4.0`, while dcode (`deepagents-code`) requires Python `>=3.14,<3.15` and pins its SDK dependency to `deepagents==0.7.42`.",
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:30ea0bbc420511c28c99c4b548fc0b41830fa9750ec2444b8a512e889ee94237"
+          "version": "repo-file-v1:sha256:6a833ec39a72349a21e9f9b7a01da30daef7637d852a1367a9798b0d0fa8ef32"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:8d3ab8b6b761bc6513ffed9d9ce1f774c80c3c7efb769760b0280af4d7845d52"
+          "version": "repo-file-v1:sha256:4bca2aa86076bde027f3261d091a43f288962a83473906440f5671b37951b467"
         }
       ]
     },
@@ -146,7 +146,7 @@
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:0ab7769ee9c3efa1434bc5eece2cd6ede2a63a2389f26f418af823475e59ecd3"
+          "version": "repo-file-v1:sha256:4fe3e76f297114936ce6921b8b29ab165343dcad226ad0c9ede144b91faa01ae"
         }
       ]
     },
@@ -162,11 +162,11 @@
     },
     {
       "id": "claim_eed40dbb3aec4c5b9ca8675175b7187e",
-      "statement": "QuickJS supports Python `>=3.11,<4.0`, publishes `deepagents>=0.7.41,<0.8.0`, and uses an editable local SDK source mapping during checkout development.",
+      "statement": "QuickJS supports Python `>=3.11,<4.0`, publishes `deepagents>=0.7.42,<0.8.0`, and uses an editable local SDK source mapping during checkout development.",
       "evidence": [
         {
           "resource": "repo://libs/partners/quickjs/pyproject.toml",
-          "version": "repo-file-v1:sha256:929c7ec45839589ccd4f920278488a660514a9d1c9f8f539d79bc22d46c9d0a5"
+          "version": "repo-file-v1:sha256:58ede89023ee6d43e8582bebf6c365b0e8dac9a339174ed4767eac03d041139f"
         }
       ]
     },
@@ -176,17 +176,17 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:e8938910cd4c0bdb9d2a7b716b4b7e23571d6b16dcce160b4c8bc9848890176e"
         }
       ]
     },
     {
       "id": "claim_be8d91fb2a5442fcabac908448ccf8ed",
-      "statement": "The release manifest baselines are deepagents 0.7.41, ACP 0.1.0, dcode 0.2.13, Talon 0.1.1, and partner packages Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0.",
+      "statement": "The release manifest baselines are deepagents 0.7.42, ACP 0.1.0, dcode 0.2.15, Talon 0.1.2, and partner packages Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0.",
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:0ab7769ee9c3efa1434bc5eece2cd6ede2a63a2389f26f418af823475e59ecd3"
+          "version": "repo-file-v1:sha256:4fe3e76f297114936ce6921b8b29ab165343dcad226ad0c9ede144b91faa01ae"
         }
       ]
     },
@@ -206,7 +206,7 @@
       "evidence": [
         {
           "resource": "repo://.github/RELEASING.md",
-          "version": "repo-file-v1:sha256:2f2eefb2ccb529147dc3959cdda030a99b59a843e53ae5dd17c48211c630b5ea"
+          "version": "repo-file-v1:sha256:f9200a9b80b043e5b7afaccbc75e6b41274fe0a9abcf345285535361884a5be8"
         }
       ]
     },
@@ -216,7 +216,7 @@
       "evidence": [
         {
           "resource": "repo://.github/RELEASING.md",
-          "version": "repo-file-v1:sha256:2f2eefb2ccb529147dc3959cdda030a99b59a843e53ae5dd17c48211c630b5ea"
+          "version": "repo-file-v1:sha256:f9200a9b80b043e5b7afaccbc75e6b41274fe0a9abcf345285535361884a5be8"
         }
       ]
     },
@@ -226,7 +226,7 @@
       "evidence": [
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:cc28193f478d9a8c41e81a7db5fee05d236a305164e29a0334b1c0d645a9ceb5"
+          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
         }
       ]
     },
@@ -239,10 +239,84 @@
           "version": "repo-file-v1:sha256:f0674e3d071ce5f1dc8b60b63d87f971a4b87a67b31a74b35391cc175ca56c13"
         }
       ]
+    },
+    {
+      "id": "claim_f3961eaf321145e5abb96b6e1d0641e4",
+      "statement": "`deepagents-evals` is independently versioned in its package manifest but is not a release-please manifest component.",
+      "evidence": [
+        {
+          "resource": "repo://.release-please-manifest.json",
+          "version": "repo-file-v1:sha256:4fe3e76f297114936ce6921b8b29ab165343dcad226ad0c9ede144b91faa01ae"
+        },
+        {
+          "resource": "repo://libs/evals/pyproject.toml",
+          "version": "repo-file-v1:sha256:f0674e3d071ce5f1dc8b60b63d87f971a4b87a67b31a74b35391cc175ca56c13"
+        }
+      ]
+    },
+    {
+      "id": "claim_2f8360554ba9453c96bd2e0271db85f3",
+      "statement": "The SDK manifest identifies `deepagents` 0.7.42, while the repository README uses `create_deep_agent` as the application construction entrypoint.",
+      "evidence": [
+        {
+          "resource": "repo://README.md",
+          "version": "repo-file-v1:sha256:738b16b9e3451b3e51f2818baa8e5c752960495b938c2b3ed4011c816fe9718d"
+        },
+        {
+          "resource": "repo://libs/deepagents/pyproject.toml",
+          "version": "repo-file-v1:sha256:4bca2aa86076bde027f3261d091a43f288962a83473906440f5671b37951b467"
+        }
+      ]
+    },
+    {
+      "id": "claim_f5ca5f1abd8e480288959bb476b2a611",
+      "statement": "The dcode distribution exposes both `dcode` and `deepagents-code` console commands, each dispatching to `deepagents_code:cli_main`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/pyproject.toml",
+          "version": "repo-file-v1:sha256:6a833ec39a72349a21e9f9b7a01da30daef7637d852a1367a9798b0d0fa8ef32"
+        }
+      ]
+    },
+    {
+      "id": "claim_0a48d560d53b474b9a9da7267c3846b2",
+      "statement": "Talon and evals expose console commands that dispatch respectively to `deepagents_talon.__main__:main` and `deepagents_evals.cli:main`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/evals/pyproject.toml",
+          "version": "repo-file-v1:sha256:f0674e3d071ce5f1dc8b60b63d87f971a4b87a67b31a74b35391cc175ca56c13"
+        },
+        {
+          "resource": "repo://libs/talon/pyproject.toml",
+          "version": "repo-file-v1:sha256:e8938910cd4c0bdb9d2a7b716b4b7e23571d6b16dcce160b4c8bc9848890176e"
+        }
+      ]
+    },
+    {
+      "id": "claim_4da738739dc94f86a784ef67656495f2",
+      "statement": "Daytona, Modal, Runloop, and Vercel partner distributions all support Python `>=3.11,<4.0` and publish `deepagents>=0.7.42,<0.8.0`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/partners/daytona/pyproject.toml",
+          "version": "repo-file-v1:sha256:18eebd3a45ec9c911f4531eabeb69c453ffd7c37a2fd1dd0673aa25099ca09ce"
+        },
+        {
+          "resource": "repo://libs/partners/modal/pyproject.toml",
+          "version": "repo-file-v1:sha256:dd13c1bc87892d55a70368f77b3d5687626dc519973d2f32902bc5343187bdb1"
+        },
+        {
+          "resource": "repo://libs/partners/runloop/pyproject.toml",
+          "version": "repo-file-v1:sha256:af2e2d8b66e541e93346e9d6cc9e91b6fdb89dbc710ed6e979beabd8ca6f8e75"
+        },
+        {
+          "resource": "repo://libs/partners/vercel/pyproject.toml",
+          "version": "repo-file-v1:sha256:354f237a3afe35ccc36115074ef3cde53bdec4faf45c942b6546e5b4e9760337"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-21T08:04:00.255Z"
+    "at": "2026-11-28T08:03:41.605Z"
   }
 }

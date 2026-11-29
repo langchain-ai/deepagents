@@ -1,220 +1,109 @@
 ---
 type: architecture source map
 title: Source Map
-description: Navigation-oriented ownership map for Deep Agents graph construction, dcode configuration and JavaScript execution, Talon runtime replacement, QuickJS internals, and CI release and Harbor evaluation paths.
-tags: [deepagents, dcode, talon, quickjs, ci, evaluations, release, source-map]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-20T08:04:05.944Z
+description: Behavior-oriented routing for Talon invocation scope, host-owned channel delivery, model selection, MCP reload, and agent-to-channel file delivery.
+tags: [talon, runtime, host, model-selection, mcp, file-delivery, source-map]
 sources:
-  - id: openwiki-source-d0bc66880aeeb0817674e1c3
-    resource: repo://.github/scripts/release/check_lockfile_release_scope.py
-  - id: openwiki-source-d8e4ee8c2eab091950193178
-    resource: repo://.github/scripts/release/check_wheel_dep_freshness.py
-  - id: openwiki-source-c0a8cdd7847afa481defa30b
-    resource: repo://.github/scripts/tests/evals/test_unified_workflow.py
-  - id: openwiki-source-60d75d0ff1b1cedd1f38db0c
-    resource: repo://.github/workflows/_harbor_run.yml
-  - id: openwiki-source-9f9a45e8530875c513dbc901
-    resource: repo://.github/workflows/check_dep_freshness.yml
-  - id: openwiki-source-7f3822065cb7dc086752e9d5
-    resource: repo://.github/workflows/release_please_scope_check.yml
-  - id: openwiki-source-b6252e3f3473cd89534f2acb
-    resource: repo://.github/workflows/unified_evals.yml
-  - id: openwiki-source-d4716b8ae162796c2c7ad991
-    resource: repo://libs/code/deepagents_code/_js_cost.py
-  - id: openwiki-source-05106e66a949150d557266a2
-    resource: repo://libs/code/deepagents_code/agent.py
-  - id: openwiki-source-ecf20e7a2684ba0d2ae7d701
-    resource: repo://libs/code/deepagents_code/client/non_interactive.py
-  - id: openwiki-source-a56bc888b2c3520dd1147a79
-    resource: repo://libs/code/deepagents_code/hooks/client.py
-  - id: openwiki-source-29b6a1fa5a88a4929da3f851
-    resource: repo://libs/code/deepagents_code/hooks/engine.py
-  - id: openwiki-source-86b89dcd6cd128907bd5792c
-    resource: repo://libs/code/deepagents_code/hooks/runtime.py
-  - id: openwiki-source-95960a358c0efd2540b626cf
-    resource: repo://libs/code/deepagents_code/hooks/server_middleware.py
-  - id: openwiki-source-2e03fee957625ca21a1c21af
-    resource: repo://libs/code/deepagents_code/main.py
-  - id: openwiki-source-4a7b6def251b42596a410ebc
-    resource: repo://libs/code/deepagents_code/model_config.py
-  - id: openwiki-source-e910f60434eab1ae29c9c630
-    resource: repo://libs/code/deepagents_code/program_status.py
-  - id: openwiki-source-167619fa8f7abb66659f9acd
-    resource: repo://libs/code/deepagents_code/terminal_escape.py
-  - id: openwiki-source-599fbd14ff0c0636bf987169
-    resource: repo://libs/code/tests/unit_tests/hooks/test_engine.py
-  - id: openwiki-source-49979ea2511a33d679dbbf04
-    resource: repo://libs/code/tests/unit_tests/hooks/test_server_lifecycle.py
-  - id: openwiki-source-84638d6cd0c222d6264dbef8
-    resource: repo://libs/code/tests/unit_tests/test_js_cost_sync.py
-  - id: openwiki-source-8574be7f7f29e3e1dd328837
-    resource: repo://libs/code/tests/unit_tests/test_js_cost_tracking.py
-  - id: openwiki-source-d86dd82872da8545a6c8d896
-    resource: repo://libs/code/tests/unit_tests/test_non_interactive.py
-  - id: openwiki-source-d279669247f0745d66a5160e
-    resource: repo://libs/code/tests/unit_tests/test_program_status.py
-  - id: openwiki-source-21e2b0401425a427d8cea9c1
-    resource: repo://libs/deepagents/deepagents/backends/store.py
-  - id: openwiki-source-0fc0e47059e4d07e23e50be2
-    resource: repo://libs/deepagents/deepagents/graph.py
-  - id: openwiki-source-e11958a6a68a079be57552fc
-    resource: repo://libs/deepagents/tests/unit_tests/backends/test_store_backend.py
-  - id: openwiki-source-e93ea9e1f8eb3113683abb76
-    resource: repo://libs/partners/quickjs/langchain_quickjs/middleware.py
+  - id: openwiki-source-fd3cc27f279ed4fb8aaca360
+    resource: repo://libs/talon/deepagents_talon/file_sending.py
+  - id: openwiki-source-6801a88de6305bc8cbdd259f
+    resource: repo://libs/talon/deepagents_talon/host.py
+  - id: openwiki-source-cebe4ea270e21dce4de9b074
+    resource: repo://libs/talon/deepagents_talon/interfaces.py
+  - id: openwiki-source-f04ce33d1db21a61b1e6e8b3
+    resource: repo://libs/talon/deepagents_talon/model_selection.py
   - id: openwiki-source-665a21e2fbd09a89d3f13ac0
     resource: repo://libs/talon/deepagents_talon/runtime.py
-  - id: openwiki-source-811fef57cecdbee2ba06a7b5
-    resource: repo://libs/talon/deepagents_talon/store_archive.py
-  - id: openwiki-source-4da8a26afda1126992004584
-    resource: repo://libs/talon/tests/store_archive_contract.py
   - id: openwiki-source-4d6726e17c8a0c78539a7d33
     resource: repo://libs/talon/tests/test_runtime.py
-  - id: openwiki-source-06d3e41642ffa8b7153931b6
-    resource: repo://libs/talon/tests/unit_tests/test_store_archive.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-20T08:04:05.944Z" }
+  - id: openwiki-source-1e472b2d67bd29dc25c17e85
+    resource: repo://libs/talon/tests/unit_tests/test_context_doctor.py
+  - id: openwiki-source-412987bb51db9ba8f655d511
+    resource: repo://libs/talon/tests/unit_tests/test_file_sending.py
+  - id: openwiki-source-817808ec0e85107297729a56
+    resource: repo://libs/talon/tests/unit_tests/test_model_selection.py
+generated: { by: "openwiki/0.4.2", at: "2026-11-27T08:04:01.405Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-11-27T08:04:01.405Z
 ---
 
 # Source Map
 
-Use this page to find the state owner and enforcement boundary before changing a public surface. It deliberately routes by behavior rather than cataloguing files. For system context, see [Architecture Overview](./overview.md), [Runtime Behavior](./runtime-behavior.md), [CI Labeling](../operations/ci-labeling.md), [Quickstart](../quickstart.md), and [Run evaluations](../workflows/run-evals.md).
+Use this page to find the owner of a Talon state transition or delivery boundary before changing it. It is intentionally organized by observable behavior, rather than as a file inventory. For operating context, see [Talon Runtime Integration](../integrations/talon.md), [Profiles and Models](../concepts/profiles-models.md), [Talon Channel Admission](../concepts/talon-channel-admission.md), [Runtime Behavior](./runtime-behavior.md), and the [Testing Guide](../testing/testing-guide.md).
 
 ## Change routing
 
-| Change affects… | Start here | Owner and safe-change boundary | Focused coverage |
+| Change affects… | Start here | State owner and enforcement boundary | Focused coverage |
 | --- | --- | --- | --- |
-| Agent construction, state schema, built-in tool visibility, caller middleware, profiles, persistence dependencies | `libs/deepagents/deepagents/graph.py` — `create_deep_agent` | The compiled Deep Agents graph; callers own the checkpointer, Store, cache, and custom middleware | `libs/deepagents/tests/unit_tests/test_graph.py`, subagent tests |
-| Persistent filesystem data across threads | `libs/deepagents/deepagents/backends/store.py` — `StoreBackend` | Caller-supplied or execution-context `BaseStore`; namespace factory is the tenant boundary | `libs/deepagents/tests/unit_tests/backends/test_store_backend.py` |
-| dcode model selection, credentials, provider configuration, or managed policy | `libs/code/deepagents_code/model_config.py` — `ModelConfig` | Merged default configuration and its `models.allowed` policy; an explicit path intentionally bypasses managed policy | `libs/code/tests/unit_tests/test_model_config.py` |
-| dcode CLI graph assembly, policy, hook placement, or subagent middleware | `libs/code/deepagents_code/agent.py` — `create_cli_agent` | The paired main and declarative-subagent stacks | `libs/code/tests/unit_tests/test_agent.py`, `hooks/test_server_lifecycle.py` |
-| Non-interactive dcode streaming, approval/hook resumes, quiet output, or exit behavior | `libs/code/deepagents_code/client/non_interactive.py` | One headless session and its client-owned stream state | `libs/code/tests/unit_tests/test_non_interactive.py` |
-| Hook snapshot/trust, command execution, tool denial/rewrite, or lifecycle interrupts | `libs/code/deepagents_code/hooks/runtime.py`, then `hooks/engine.py` and `hooks/server_middleware.py` | Client owns trusted handler execution; graph owns checkpointed placement and resumes | `hooks/test_engine.py`, `hooks/test_server_lifecycle.py` |
-| JavaScript subagent cost attribution in dcode | `libs/code/deepagents_code/_js_cost.py` | Durable receipt checkpoints and the parent session-cost transfer channel | `libs/code/tests/unit_tests/test_js_cost_tracking.py`, `test_js_cost_sync.py` |
-| The public QuickJS REPL, persistence, programmatic tool calls, or filesystem exposure | `libs/partners/quickjs/langchain_quickjs/middleware.py` — `CodeInterpreterMiddleware` | Private LangGraph REPL state and the process-local slot registry | `libs/partners/quickjs/tests/unit_tests/test_repl_middleware.py`, `test_snapshot_persistence.py`, `test_ptc.py` |
-| Talon graph construction, approval changes, tool/MCP reload, model selection, or per-turn context | `libs/talon/deepagents_talon/runtime.py` — `DeepAgentRuntime` | A compiled graph snapshot and context variables captured for the invocation | `libs/talon/tests/test_runtime.py`, `unit_tests/test_tool_approval_runtime.py` |
-| Talon durable history and semantic search | `libs/talon/deepagents_talon/store_archive.py` | Caller-owned metadata Store plus an optional separate vector Store | `libs/talon/tests/unit_tests/test_store_archive.py`, `store_archive_contract.py` |
-| Release-PR dependency validation | `.github/workflows/check_dep_freshness.yml` and `.github/scripts/release/check_wheel_dep_freshness.py` | The release workflow builds and validates one artifact; comments are advisory | release script tests and workflow validation |
-| Unified benchmark dispatch, cross-model pool sizing, Harbor leaves, shards, or artifacts | `.github/workflows/unified_evals.yml`, then `.github/workflows/_harbor_run.yml` | Unified prep owns the expected matrix; Harbor owns one validated leaf and category aggregation | `.github/scripts/tests/evals/test_unified_workflow.py`, `test_unified_prep.py`, `test_shard_matrix.py` |
+| A turn's graph, approval policy, request-scoped callbacks, hooks, model, or cleanup | `libs/talon/deepagents_talon/runtime.py` — `DeepAgentRuntime.invoke` | The runtime captures graph and approvals for one invocation, then binds and resets its context-local capabilities | `libs/talon/tests/test_runtime.py`, `unit_tests/test_tool_approval_runtime.py` |
+| Runtime-tool replacement or manual MCP activation | `runtime.py` — `_refresh_runtime_tools`, `reload_mcp_configuration`, `_replace_runtime_tools` | `_tools_lock` serializes replacement; compile the candidate graph before assigning the tool set and graph | `libs/talon/tests/test_runtime.py`, `unit_tests/test_mcp_config.py`, `unit_tests/test_skill_mcp.py` |
+| `/model` admission, persistence, or selected-model behavior | `host.py` — `_model_command`, then `model_selection.py` and `runtime.py` | The host owns global persisted selection; `ModelSelection` owns discovery/admission/build caching; middleware applies a turn override | `unit_tests/test_model_selection.py` |
+| `/mcp-reload` command presentation | `host.py` — `_reload_mcp_configuration`, plus the optional `MCPReloadableRuntime` protocol in `interfaces.py` | The host exposes only unavailable, success, or generic failure while the runtime owns reload mechanics | `tests/test_host.py`, `tests/test_runtime.py` |
+| Agent-created file delivery to the originating chat | `file_sending.py`, then `host.py` — `_file_handler` | The runtime supplies a turn-scoped handler; the host retains channel ownership, generation eligibility, staging directory, and upload | `unit_tests/test_file_sending.py`, `tests/test_host.py` |
+| Channel adapter contract or a new media-capable channel | `interfaces.py` — `ChannelAdapter`, `ChannelMedia`, `SendResult` | Adapters receive only a locally staged `ChannelMedia`; retry semantics live in the common channel helper | `unit_tests/test_file_sending.py`, channel-specific attachment tests |
+| Context diagnostics command behavior | `host.py` — `_context_doctor`, then `context_doctor.py` | Host command handling is bounded and content-safe; the runtime reads a checkpoint without invoking a model | `unit_tests/test_context_doctor.py` |
 
-## Graph construction: the SDK seam
+## Invocation scope: capture before execution
 
-`create_deep_agent()` is the SDK construction seam. It uses `DeepAgentState.messages` with a `DeltaChannel` so checkpoint growth is linear rather than quadratic, binds a caller-provided backend to middleware that consumes one, and sends caller persistence dependencies to the compiled LangGraph agent. The filesystem and synchronous delegation middleware are protected scaffolding: a harness profile cannot exclude them. This means changes to stack order, middleware names, or exclusions are behavior changes, not cosmetic refactors.
+`DeepAgentRuntime.start()` resolves subagents, ensures an approval snapshot, and creates the initial graph. At the start of every `invoke()`, the runtime refreshes runtime tools, enters `_tools_lock`, reads approvals, recompiles only if the approval snapshot changed, and stores the graph and snapshot in context variables. Graph calls subsequently resolve through that captured invocation graph, so a reload or policy change after capture cannot mutate an active turn.
 
-```mermaid
-flowchart TD
-  Input["Caller configuration"] --> Build["create_deep_agent"]
-  Build --> Core["Filesystem and delegation core"]
-  Core --> Custom["Caller middleware"]
-  Custom --> Tail["Profile skills cache memory approvals"]
-  Tail --> Guards["Content and refusal guards"]
-  Guards --> Filter["Final tool exclusion"]
-  Filter --> Graph["Compiled graph"]
-```
-
-*Construction preserves the core capability boundary, then applies caller and profile customization before the final tool filter.*
-
-Custom middleware with a matching name replaces its default in place; a new name is inserted after the core stack and before the tail. Declarative, compiled, and async subagents take different paths: synchronous children use the `task` boundary, while async specs become remote task lifecycle tools. When changing state fields, account for private-key filtering at the subagent boundary and preserve the final exclusion pass so custom middleware cannot restore a profile-excluded tool.
-
-`StoreBackend` is the durable cross-thread filesystem adapter. It resolves a caller namespace against an explicit or runtime `BaseStore`, validates namespace components so they cannot widen Store searches, and preserves text or binary data. Its tests are the change boundary for Store pagination, encoding, and literal recursive deletion.
-
-## dcode: configuration, hooks, and headless execution
-
-### Model and policy configuration
-
-`ModelConfig.load()` is the dcode configuration read boundary. The default read merges user configuration with managed policy and caches the result; an explicit path reads only that file. A `DEEPAGENTS_CODE_` environment variable takes precedence even when it is empty, deliberately suppressing its canonical counterpart. That precedence is important when diagnosing why a stored credential does not reach a provider.
-
-The `models.allowed` policy is three-valued: `None` means unrestricted, an empty tuple denies every model, and non-empty entries allow exact `provider:model` values or `provider:*`. A malformed declared allowlist becomes deny-all rather than silently becoming unrestricted. Model creation and UI preflight should use this policy gate rather than independently interpreting provider strings.
-
-### Hooks and command execution
-
-`HooksRuntime` freezes the trusted client configuration for a workspace and supplies the snapshot ID, transcript projection, and configured server events to the graph. Its project hooks are conditional on resolved workspace trust. `HookEngine` executes matching command handlers concurrently under per-handler timeout/output limits, but reduces their results in configuration order. The server middleware is intentionally a separate graph-side bridge: it checkpoints the expected hook context, routes lifecycle interrupts only for enabled events, and applies pre-tool decisions before normal approval routing.
+The request boundary then binds the operator-approval flag, pending background results, cron origin, authorization and breakout handlers, loaded hook session, progress handler, question handler, file handler, history context, checkpointer session protection, and selected model/effort. The `finally` block resets those bindings. New callback-like capabilities belong on `AgentRequest` in `interfaces.py`, must be bound around graph execution in `runtime.py`, and should be supplied only by `TalonHost` rather than channel metadata.
 
 ```mermaid
 sequenceDiagram
-  participant Client as dcode client
-  participant Graph as agent graph
-  participant Runtime as HooksRuntime
-  participant Engine as HookEngine
-  Client->>Graph: invoke snapshot and events
-  Graph-->>Client: hook interrupt
-  Client->>Runtime: validate and fulfill once
-  Runtime->>Engine: run matching handlers
-  Engine-->>Runtime: ordered decision
-  Runtime-->>Graph: typed resume value
-  Graph->>Graph: continue turn
-```
-
-*The graph decides where an interrupt belongs; the trusted client snapshot decides whether and how handlers run.*
-
-`create_cli_agent()` installs server-owned hook middleware on both parent and subagent stacks. The main stack places it after HITL so pre-tool policy is settled before approval routing; subagents retain tool hooks but do not emit their own `Stop` lifecycle. Preserve that paired-stack property when adding policy or telemetry middleware.
-
-The server middleware checkpoints private hook state and a per-turn snapshot/event gate, and rejects a resume that changes this context. Its private fields stay out of public graph I/O and subagent result merges. It evaluates pre-tool hooks before execution and approval routing: a hook can deny a call or rewrite only eligible local `execute` commands. Completed calls are checkpointed before post-tool or post-failure handling; a `Stop` decision may feed feedback into a bounded continuation. The fulfillment path rejects another snapshot and de-duplicates repeated `(snapshot_id, invocation_id)` deliveries before returning the typed resume value.
-
-`run_non_interactive()` owns one headless stream session. It applies the resolved shell allow-list and explicit project-hook trust, resumes hook and interrupt responses in a bounded loop, routes response text to stdout in quiet mode, and returns 124 when its turn budget is exhausted. `cli_main()` surrounds that path with best-effort OSC status publication; status never changes the process exit result.
-
-`ProgramStatusReporter` owns thread-safe, best-effort OSC 7501 output: it validates and size-bounds records, sanitizes and encodes display text, de-duplicates records, clears tracked subtrees, and honors the global terminal-escape opt-out. `AgentStatusTracker` separately owns TUI precedence and lifecycle: the newest blocker wins over working and prior outcome; starting work clears prior outcome; a closed non-error blocker returns to idle while an error remains visible; a new conversation removes transcript-mounted blockers; and close prevents later writes. In headless runs, `cli_main()` publishes initial working then final done, error, or clear status without affecting the exit code.
-
-### JavaScript cost transport
-
-`CostAwareCodeInterpreterMiddleware` subclasses the QuickJS middleware solely to transport accounting across JavaScript-dispatched subagents. On an async `eval`, it wraps the exposed `task` tool with request-isolated checkpoint namespaces, waits for active dispatches to settle or cancel, totals durable child receipts, and emits `_session_cost_transfers` back to the parent graph. Receipt writes are idempotent by checkpoint namespace so graph replay does not charge the same local delta twice. Synchronous execution intentionally delegates unchanged.
-
-Use `test_js_cost_tracking.py` for child completion, interruption, cancellation, replay, and receipt attribution; use `test_js_cost_sync.py` to retain the no-regression synchronous tool path.
-
-## QuickJS integration: private state, capability boundaries, and persistence
-
-`CodeInterpreterMiddleware` exposes an `eval` tool backed by a per-thread QuickJS slot. Its private state contains a slot ID and, in thread mode, a delta-replayed snapshot payload plus optional HMAC. `before_agent` prepares or validates the slot and discards a stale live context; `after_agent` either snapshots thread state or closes non-thread contexts. A bad, missing, oversized, or failed snapshot is cleared rather than executed or retained.
-
-Programmatic tool calling binds only the current request's allowed `BaseTool` objects, keeps deferred tools callable but out of the prompt until discovery, and excludes the REPL tool itself. `task()` dispatch can run subagents concurrently within the REPL limit, but it is inside the approved `eval` call rather than the parent ToolNode path.
-
-Treat `fs=True`, PTC, and unbounded limits as capability decisions. The JavaScript `fs` bridge calls the backend directly, bypassing Deep Agents filesystem permissions and HITL; PTC-invoked tools also bypass per-tool parent HITL. The VM timeout excludes time spent awaiting host tool calls, so it does not bound wall-clock time. Use a sandboxed backend and retain explicit limits for untrusted code.
-
-## Talon: compile first, replace only after success
-
-`DeepAgentRuntime.start()` resolves subagents and approval configuration before compiling the initial graph. `_create_graph()` builds the current tool catalog, resolves local subagent tool names, attaches approval tools and Talon middleware, then delegates to `create_deep_agent`. `invoke()` refreshes tools before acquiring the tool lock, recompiles when approval configuration changed, and snapshots the graph and approval policy into context variables before binding authorization, background results, cron origin, breakout behavior, hooks, and selected model state.
-
-```mermaid
-sequenceDiagram
-  participant Host as Talon host
+  participant Host as TalonHost
   participant Runtime as DeepAgentRuntime
-  participant Reload as tool refresh
-  participant Graph as compiled graph
-  Host->>Runtime: invoke request
-  Runtime->>Reload: refresh before turn
-  Runtime->>Runtime: lock and snapshot graph policy
-  Runtime->>Runtime: bind request context
-  Runtime->>Graph: invoke conversation thread
-  Graph-->>Runtime: text or interrupt result
-  Runtime-->>Host: reply and consumed results
+  participant Refresh as tool refresh
+  participant Candidate as candidate graph
+  participant Graph as invocation graph
+  Host->>Runtime: invoke AgentRequest
+  Runtime->>Refresh: refresh supplied runtime tools
+  Refresh->>Candidate: compile before publish when tools changed
+  Candidate-->>Refresh: replacement graph
+  Runtime->>Runtime: lock and read approval snapshot
+  Runtime->>Candidate: compile if approval policy changed
+  Candidate-->>Runtime: replacement graph
+  Runtime->>Runtime: capture graph and approvals in context
+  Runtime->>Graph: invoke with request scoped bindings
+  Graph-->>Runtime: text or interrupt state
+  Runtime-->>Host: AgentResult and consumed result IDs
 ```
 
-*Reload happens before the per-turn snapshot, so an active invocation cannot observe a half-replaced graph.*
+*Replacement construction finishes before publication; the active turn resolves graph calls through its captured context rather than a later reload.*
 
-Tool and subagent replacement compile a candidate graph before assigning it. On failed automatic MCP refresh, the previous graph remains usable and saved edits are flagged inactive. Approval or reload changes apply on a later turn; running work keeps its original graph and capabilities. This is the key invariant for MCP, tool-approval, and subagent-reload changes.
+A failed automatic refresh logs the error, marks saved MCP changes inactive, and retains the old graph. Explicit `reload_mcp_configuration()` uses the same lock and replacement path, but re-raises to let the host present a generic failure. Subagent configuration follows the same compile-before-assignment rule, but must be explicitly reloaded; running turns and local tasks retain their original graphs. `get_agent_tools` reports this distinction through `saved_changes_inactive` and `current_turn_uses_previous_graph`.
 
-Talon's `StoreConversationArchive` is distinct from graph checkpointing. It stores scoped idempotent records in a caller-owned metadata Store, uses a separate vector Store only when indexing is enabled, indexes user text and host-confirmed replies, bounds retrieval scans, and journals vector-first deletion for restart-safe recovery.
+## Model selection: host authority, runtime enforcement
 
-## CI and evaluation ownership
+Model choice has three owners. `TalonHost` accepts `/model` listing from any caller, but permits a change only from an operator. Before writing the global selection file, it asks the runtime to validate and prepare the requested model; it clears persisted state for `default`. That global selection is passed on later requests as `AgentRequest.model`, not accepted from incoming channel metadata. A model switch that races with a turn already being prepared applies on the following turn.
 
-`.github/LAYOUT.md` defines the CI topology: entry workflows trigger on events and reusable workflows are `_*.yml`; helper scripts are organized by checks, evals, labeling, and release domains with matching test directories. Start with the workflow entrypoint, then follow the named script and its mirrored test before adding a new CI path.
+`ModelSelection` discovers only providers with usable credentials in Talon's environment, includes the startup default, requires an exact `provider:model` match, and lazily caches non-default models after successful construction. Gateway discovery is also constrained to the configured trusted endpoint and usable model credentials. A persisted selection that later becomes unavailable does not fail a conversation: the runtime logs it and uses the default model.
 
-### Release artifact gate
+`DeepAgentRuntime._turn_models()` resolves the request's model and binds it with `ACTIVE_MODEL` only for that invocation. `ModelSelectionMiddleware` substitutes that model for main-agent calls, while `SelectedModelSummarization` constructs and caches a summarizer whose thresholds follow the selected model. This avoids graph recompilation and prevents a model with a smaller context budget from inheriting the startup model's budget; subagents retain the startup summarizer.
 
-`check_dep_freshness.yml` applies only to release-please-style PR titles. It resolves the release target, reports dependency-minimum freshness, builds exactly one wheel with the target Python version, validates that wheel's metadata against PyPI and sibling source constraints, then installs it with dependencies resolved only from PyPI. The separate comment job is advisory: it preserves an existing warning on an indeterminate or crashed check and degrades a 403 comment failure to a warning.
+## MCP reload: activation is transactional, command output is not diagnostic
 
-The release-please scope gate is different: its detector identifies potential multi-package fan-out from trusted base-revision configuration, while the workflow turns that report into the merge-facing decision and supports the explicit `ci:allow-lockfile-release` acknowledgement.
+MCP configuration may schedule saved changes, but saved and active configuration are distinct. At the next turn, optional refresh can construct a replacement from refreshed tools. `/mcp-reload` invokes the optional `MCPReloadableRuntime` capability for an immediate attempt. Both paths build the candidate graph before publishing `tools` and `_graph`; if construction fails, the previous graph remains usable and saved changes remain inactive.
 
-### Unified evaluations and Harbor leaves
+`TalonHost` is the channel-facing enforcement boundary. It routes the command while holding the conversation command path, detects runtimes without the optional capability, logs underlying exceptions, and returns only a success, unavailable, or generic failure message. Do not expose MCP config, credentials, or transport errors in this response. Add reload mechanics to the runtime protocol and runtime tests; add only presentation behavior to host tests.
 
-`unified_evals.yml` is the manual cross-model dispatcher. Its prep job validates and resolves models, categories, harnesses, branch SHAs, task profile, and expected leaves; for a full profile it enumerates the same category task sets used by the leaf path. It passes one per-model pre-expanded `flat_matrix` to `_harbor_run.yml`, caps concurrent model jobs with the derived outer pool, and records the requested/resolved setup even if prep fails. LangSmith usage collection is best-effort and isolated from the publishing job, so the job with repository write permission does not receive the LangSmith API key.
+## Agent-to-channel file delivery
 
-`_harbor_run.yml` owns a single-model evaluation leaf. Its prep either expands a single dataset into shards or passes through a unified flat matrix, derives a matching aggregate matrix, and caps the leaf runner pool. The Harbor job verifies provider, sandbox, verifier, and research-search credentials before installing dependencies; validates task, category, timeout, boolean, and local-dataset inputs before use; and partitions the exact selected task list across shards. It stages the Deep Agents, dcode, ACP, and QuickJS sibling packages together so editable path dependencies resolve inside the sandbox. A failed optional snapshot prewarm does not block leaves, while an empty legitimate shard writes a marker so aggregation can distinguish it from a missing artifact.
+The main Talon graph always receives a `send_file` tool built over the same backend as its filesystem tools. On a call, the tool refuses subagent execution and turns with no bound handler; otherwise it downloads one backend file, enforces the configured byte ceiling, derives a safe display name, and calls the turn-local `FileSendHandler`. Backend read failures can be shown as tool text, but channel send failures are deliberately reduced to a generic message so transport details do not enter model context.
 
-## Focused test plan
+The host creates that handler for a live chat turn and passes it through `AgentRequest`. Before staging or uploading, the handler verifies that the turn remains eligible to reach its chat: a superseding message, reset, or terminal authorization prevents late delivery. It stages bytes under `outbound_media_dir` in a fresh private directory, writes the file with exclusive no-follow creation and private permissions, derives `ChannelMedia.media_type` from the sanitized path, sends with the shared retry helper, and removes the staging directory whether upload succeeds or fails. The channel adapter therefore owns the actual `send_media` transport, while no agent filesystem path is passed to it.
 
-- **Graph and Store:** begin with `libs/deepagents/tests/unit_tests/test_graph.py`, then pair Store changes with `unit_tests/backends/test_store_backend.py` and its async counterpart.
-- **dcode policy and hooks:** use `libs/code/tests/unit_tests/test_model_config.py`, `hooks/test_engine.py`, and `hooks/test_server_lifecycle.py`; pair headless changes with `test_non_interactive.py` and status/CLI tests.
-- **JavaScript:** use `libs/code/tests/unit_tests/test_js_cost_tracking.py` for durable transfer accounting. In `libs/partners/quickjs/tests/unit_tests/`, pair lifecycle/persistence work with `test_repl_middleware.py` and `test_snapshot_persistence.py`; pair tool binding or approval-boundary work with `test_ptc.py` and `test_subagent_replay.py`.
-- **Talon:** use `libs/talon/tests/test_runtime.py` for replacement and turn-context behavior, and `unit_tests/test_tool_approval_runtime.py` for approval snapshots. Retain archive contract coverage for durable history.
-- **Evaluations:** use `.github/scripts/tests/evals/test_unified_workflow.py` for dispatch-to-reusable-workflow wiring and `test_unified_prep.py` for input/matrix validation. Pair shard algorithm changes with `test_shard_matrix.py` and reusable-workflow changes with its workflow contracts.
-- **Release:** preserve release script parser/metadata tests and workflow coverage for target resolution, one-wheel validation, and PyPI-only installation.
+`display_filename()` preserves ordinary Unicode names and extensions where possible, but replaces path separators and control or formatting characters, rejects dot-only names, and bounds the UTF-8 name length. Keep these checks both at tool display-name creation and staging: the handler protocol is an integration boundary and should treat filenames as untrusted even if a future caller bypasses the model tool.
+
+## Protocol boundaries and focused tests
+
+`interfaces.py` makes host/runtime coupling capability-based. `AgentRuntime` is required for lifecycle and invocation; context diagnostics, model switching, MCP reload, delivery recording, history, and inbound-media handling are optional runtime-checkable protocols. `AgentRequest` carries host-installed callbacks with `repr=False` and `compare=False`; its `model` documentation explicitly reserves population for the host. `ChannelAdapter.send_media()` accepts a local `ChannelMedia` and returns `SendResult`, including retryability, rather than exposing a transport exception to the runtime.
+
+Use the narrowest test suite that crosses the boundary being changed:
+
+- **Invocation and replacement:** `libs/talon/tests/test_runtime.py` covers initial construction, refresh, explicit MCP reload, approval-driven graph replacement, and failure retention. Pair new scoped capability bindings with `unit_tests/test_tool_approval_runtime.py` or the specific runtime suite.
+- **Models:** `libs/talon/tests/unit_tests/test_model_selection.py` covers operator gating, persistence across restart, default reset, concurrent-turn timing, credentialed catalog admission, one-time model construction, unavailable fallback, selected-model context limits, gateway catalog validation, and selected-model summarization.
+- **Host commands:** use `libs/talon/tests/test_host.py` for optional-runtime command routing and generic failure presentation. Keep `/context-doctor` coverage in `unit_tests/test_context_doctor.py` because it asserts the ten-second bound, selected-model forwarding, and content-safe diagnostics behavior.
+- **File delivery:** `libs/talon/tests/unit_tests/test_file_sending.py` covers backend reads, byte limits, subagent and no-chat denial, error redaction, filename sanitization, private staging and cleanup after success or failure, media typing, and runtime handler binding. Pair host wiring changes with the host test that verifies the request receives and invokes `file_handler`.
+- **Adapters:** pair a channel-specific upload change with that adapter's attachment suite as well as the shared file-sending tests. Preserve the `ChannelMedia` and `SendResult` contract rather than teaching the runtime a provider-specific upload API.

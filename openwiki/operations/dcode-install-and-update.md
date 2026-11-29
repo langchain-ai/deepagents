@@ -1,173 +1,154 @@
 ---
 type: operational lifecycle
-title: dcode Installation and Update Lifecycle
-description: How dcode checks, announces, and applies self-updates, including install-method safeguards, metadata caching, locking, Python migrations, and optional dependency changes. Covers safe deferral, recovery, and editable-install behavior for updates, extras, and arbitrary packages.
-tags: [dcode, installation, updates, operations, uv]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-04T08:04:03.075Z
+title: dcode Installation and Update Operations
+description: Published Python and dependency contracts plus the operational controls that discover, configure, and safely apply dcode application and optional-dependency updates. Covers uv installation, provider and sandbox extras, MCP and ACP dependencies, pricing, caching, migration, and diagnostics.
+tags: [dcode, installation, updates, dependencies, uv]
 sources:
+  - id: openwiki-source-6c2e9cfaa20096e021221d47
+    resource: repo://libs/code/CHANGELOG.md
   - id: openwiki-source-858a770d7d203979f196c65b
     resource: repo://libs/code/deepagents_code/_session_lock.py
+  - id: openwiki-source-ac769408e1d61a20b9874382
+    resource: repo://libs/code/deepagents_code/_version.py
   - id: openwiki-source-fdf5afeb1dd1d11652374e88
     resource: repo://libs/code/deepagents_code/app.py
   - id: openwiki-source-7435c34d6cade0602c1c8c57
     resource: repo://libs/code/deepagents_code/client/commands/extras.py
   - id: openwiki-source-2fb89d2b59c886d0cb3ee3ea
     resource: repo://libs/code/deepagents_code/config_manifest.py
+  - id: openwiki-source-41e4f56312bc6b9cf8252246
+    resource: repo://libs/code/deepagents_code/doctor.py
   - id: openwiki-source-2e03fee957625ca21a1c21af
     resource: repo://libs/code/deepagents_code/main.py
   - id: openwiki-source-116a1f598e2b0900a09761fc
     resource: repo://libs/code/deepagents_code/update_check.py
+  - id: openwiki-source-7ba50bd13eb62341a2061ef9
+    resource: repo://libs/code/pyproject.toml
+  - id: openwiki-source-4321e3084ed6619c7c63c8dc
+    resource: repo://libs/code/scripts/install.sh
+  - id: openwiki-source-754b557086d66d3d7cb0a983
+    resource: repo://libs/code/tests/unit_tests/test_config_manifest.py
   - id: openwiki-source-1bd8974a129eb6fb98f7622c
     resource: repo://libs/code/tests/unit_tests/test_python_migration_bridge.py
   - id: openwiki-source-a67b4a4685cf61dfa2347cc6
     resource: repo://libs/code/tests/unit_tests/test_uninstall_command.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-04T08:04:03.075Z" }
+  - id: openwiki-source-1315dc43c5577f5948632387
+    resource: repo://libs/code/uv.lock
+generated: { by: "openwiki/0.4.2", at: "2026-11-28T08:03:41.605Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-11-28T08:03:41.605Z
 ---
 
-# dcode Installation and Update Lifecycle
+# dcode Installation and Update Operations
 
-`deepagents_code.update_check` owns the package-environment lifecycle: release discovery, upgrade command construction and execution, receipt-aware rebuilds, and update state. The CLI (`dcode update`, `dcode install`, and `dcode uninstall`), the TUI (`/update`, `/install`, `/uninstall`), and startup auto-update are entrypoints over that same core. They are deliberately conservative: a detected installation method determines what may execute; an unavailable or unsafe path is reported as a refusal or deferral, not retried through another installer.
+`deepagents_code.update_check` owns the installed package lifecycle: PyPI discovery and cache state, install-method detection, receipt-aware rebuild commands, and update preferences. Shell commands, TUI actions, and startup auto-update use that shared boundary. It is deliberately conservative: a displayed command is guidance, not authorization to switch package managers or rebuild an environment whose context cannot be preserved.
 
-This page covers the application package and its optional Python dependencies, not managed host tools or marketplace plugin updates. For normal local development and editable environments, see [Development](/openwiki/operations/development.md).
+This page concerns the published `deepagents-code` distribution and its Python extras or `--with` packages, not plugin-marketplace updates. For a local checkout, use the [Development](/openwiki/operations/development.md) workflow instead of package lifecycle commands.
 
-## Entry points and user-visible modes
+## Published package contract
 
-| Need | Entry points | What happens |
+Version `0.2.15` is published as `deepagents-code` and exposes both `dcode` and `deepagents-code` console scripts. It supports Python `>=3.14,<3.15`; the committed uv resolution is correspondingly Python 3.14 and includes platform-specific resolution markers. `pyproject.toml` is the released dependency and extra contract, while `uv.lock` records the resolved development workspace graph and artifact hashes. Do not treat editable path sources in the lock as requirements for an installed wheel.
+
+The core contract pins the Deep Agents SDK exactly to `deepagents==0.7.42`, while the LangChain, LangGraph client/server, and built-in Anthropic, Google GenAI, and OpenAI integrations have bounded compatible ranges. The changelog records dependency changes for each release; dependency upgrades should be evaluated as part of the release rather than assumed to be interchangeable with the prior lockfile.
+
+### Optional capabilities
+
+Optional extras are installation-time selections, not runtime feature flags. Their published names and ranges come from `[project.optional-dependencies]` in `pyproject.toml`; the workspace lockfile is useful for reviewing the resolved graph but does not define the distributable contract:
+
+- **Model providers:** `anthropic`, `baseten`, `bedrock`, `cohere`, `deepseek`, `fireworks`, `google-genai`, `groq`, `huggingface`, `ibm`, `litellm`, `meta`, `mistralai`, `nvidia`, `ollama`, `openai`, `openrouter`, `perplexity`, `together`, `vertex`, and `xai`. `all-providers` expands to that set. Several base providers are already core dependencies; selecting their matching extra is still a valid published contract.
+- **Sandboxes:** `agentcore`, `daytona`, `modal`, `openshell`, `runloop`, and `vercel`; `all-sandboxes` expands to all six. The base distribution also includes `langsmith[sandbox]`.
+- **Standalone integrations:** `media` adds `av` and Pillow; `quickjs` remains an empty compatibility extra because the QuickJS integration is now core.
+
+MCP is a base capability through `fastmcp>=4.0.0b4` and `mcp>=2.0.0`; ACP is a base capability through `deepagents-acp>=0.1.0,<1.0.0`. The price subsystem uses `genai-prices>=0.2.5,<0.3.0` and bundled fallback price data. A deliberate uv override forces `filelock>=4.2.1,<4.3`, even though the declared direct range starts at 3.29.7, to keep the resolved graph on a patched release. These are operational compatibility boundaries: widening or removing a bound requires checking the call sites that rely on it.
+
+## Installation, removal, and entry points
+
+The supported installer downloads through `https://langch.in/dcode` and installs an isolated uv tool environment. It can be rerun: it prompts before an interactive upgrade, upgrades unattended runs, and accepts `DEEPAGENTS_CODE_YES=1` for explicit automation. `DEEPAGENTS_CODE_EXTRAS`, `DEEPAGENTS_CODE_VERSION`, `DEEPAGENTS_CODE_PRERELEASE`, and `DEEPAGENTS_CODE_PYTHON` select the tool environment; exact version and explicit prerelease strategy are mutually exclusive. The script defaults to uv prerelease admission so a stable dcode release with a prerelease dependency can resolve.
+
+`uv tool uninstall deepagents-code` removes the tool venv and both console binaries, but not the effective `DEEPAGENTS_HOME` profile data. Run `dcode doctor` first to identify the data directory, and remove only that confirmed dedicated directory if profile erasure is intended. The script also offers `DEEPAGENTS_CODE_NO_MODIFY_PATH=1` for managed PATH setups and a verified managed-ripgrep path with an offline opt-out.
+
+| Need | Entry point | Result |
 | --- | --- | --- |
-| Check and upgrade from a shell | `dcode update` or `dcode --update` | Checks the selected channel and, after the installation lock is acquired, performs a method-specific upgrade. `--prerelease` is valid only with this update mode. |
-| Upgrade in a session | `/update`, optionally `--deps` or `--prerelease` | Checks first, confirms where appropriate, and runs the same protected performer. A dependency-only refresh rebuilds the current app version rather than selecting a newer one. |
-| Automatically update before launch | Normal startup | Enabled auto-update consumes cached availability before the TUI/server loads, then upgrades and re-execs on success. |
-| Discover an update in a running TUI | Background and periodic checks | Checks and presents a durable notification or restart prompt; it does **not** silently replace the running environment merely because a release was found. |
-| Add an optional extra | `dcode install NAME`, `/install NAME`, or legacy `--install` | Rebuilds a supported uv tool environment while preserving the recorded selection. |
-| Add an arbitrary package | `dcode install NAME --package` or `/install NAME --package` | Uses the same uv-tool rebuild mechanism, with a confirmation for third-party code unless explicitly approved. |
-| Remove an extra | `dcode uninstall NAME`, `/uninstall NAME`, or legacy `--uninstall` | Rebuilds the recorded tool selection without that extra; an already-absent extra is an idempotent success. |
+| Update from a shell | `dcode update` or `dcode --update` | Selects a release channel and executes only the detected installer path. |
+| Update in a session | `/update`, optionally with dependency or prerelease choices | Uses the same protected update performer; a dependency refresh keeps the current dcode release. |
+| Update before an interactive launch | Normal startup | Uses cached availability and, if permitted, rebuilds before the TUI/server loads. |
+| Discover while the TUI is open | Initial and periodic background checks | Presents a notification or restart prompt; discovery itself does not mutate the environment. |
+| Add/remove optional dependencies | `dcode install`, `dcode uninstall`, `/install`, `/uninstall` | Rebuilds a supported uv tool environment from recorded selections. |
+| Inspect without network access | `dcode doctor` | Reports install method, dependency versions, effective update policy, and cached update state. |
 
-`dcode --auto-update` and `/auto-update` toggle the persisted automatic-update preference. Update checking and automatic installation are separate decisions: a check can be enabled while auto-update is disabled.
+## Configuration and safe inspection
 
-## Decision and recovery flow
+The manifest is the canonical declaration for update settings. `update.auto_update` is a Boolean defaulting to `true`, exposed as `DEEPAGENTS_CODE_AUTO_UPDATE`, persisted at `[update].auto_update`, and bound to `--auto-update`. `update.no_update_check` defaults to `false`, uses `DEEPAGENTS_CODE_NO_UPDATE_CHECK`, and has inverted TOML semantics: `[update].check = false` disables checking. `update.prices_auto_update` independently controls hourly upstream pricing-catalog refresh; it does not self-update dcode.
+
+Readers resolve the manifest options from managed and user configuration snapshots. Managed policy wins. An unusable managed file or invalid managed update value disables the affected behavior; an invalid environment value is warned about and falls through. Auto-update also fails closed when an existing user configuration cannot yield a usable `[update]` section and no higher-priority source decides the value. An absent user configuration receives the manifest default.
+
+- Set `[update].auto_update = false` or `DEEPAGENTS_CODE_AUTO_UPDATE=0` to keep checks but opt out of automatic installation.
+- Set `[update].check = false` or `DEEPAGENTS_CODE_NO_UPDATE_CHECK` to disable automatic checks and prevent startup auto-update from using cached availability.
+- The interactive auto-update toggle atomically persists `[update].auto_update`; an inability to write it is surfaced instead of silently changing only the process.
+- `dcode doctor` is offline: its Updates section reports effective check and auto-update settings plus cache-backed latest-version and last-checked values. Editable installs are explicitly reported as auto-update-disabled.
+
+## Decision and execution flow
 
 ```mermaid
 flowchart TD
-    Start["Update or install request"] --> Check["Validate request and inspect install"]
-    Check --> Editable{"Editable install"}
-    Editable -->|yes| EditRefuse["Refuse and give editable guidance"]
+    Start["Update or dependency request"] --> Inspect["Validate request and inspect installation"]
+    Inspect --> Editable{"Editable install"}
+    Editable -->|yes| Guidance["Refuse and give editable guidance"]
     Editable -->|no| Method{"Recognized method"}
-    Method -->|unsupported| MethodRefuse["Refuse without cross-installer fallback"]
+    Method -->|unsupported| Refuse["Refuse without installer fallback"]
+    Method -->|brew| Brew["Run Homebrew update path"]
     Method -->|uv| Lock["Try shared update install lock"]
-    Method -->|brew update| Brew["Run Homebrew update path"]
-    Lock -->|contended| Wait["Safe refusal: wait and retry"]
-    Lock -->|held| Receipt["Read and validate uv receipt"]
-    Receipt -->|invalid or unpreservable| ReceiptRefuse["Leave environment unchanged"]
-    Receipt -->|valid| Platform{"Windows or Python migration"}
-    Platform -->|unsafe live migration or Windows| Defer["Defer with shell guidance"]
-    Platform -->|safe| Execute["Pinned receipt-preserving uv rebuild"]
+    Lock -->|contended| Busy["Refuse and wait for active rebuild"]
+    Lock -->|held| Receipt["Inspect uv receipt"]
+    Receipt -->|unsafe| Preserve["Leave environment unchanged"]
+    Receipt -->|valid| Platform{"Migration or Windows deferral"}
+    Platform -->|defer| Shell["Give shell guidance"]
+    Platform -->|safe| Rebuild["Pinned receipt preserving rebuild"]
     Brew --> Result{"Succeeded"}
-    Execute --> Result
-    Result -->|yes| Verify["Verify installed target then restart or relaunch"]
-    Result -->|no or interrupted| Log["Keep log and show safe recovery if available"]
+    Rebuild --> Result
+    Result -->|yes| Verify["Verify target and restart when required"]
+    Result -->|no| Failure["Keep logs and show bounded recovery"]
 ```
 
-*The execution path validates, serializes, preserves recorded context, and either verifies success or safely refuses, defers, or supplies bounded recovery guidance.*
+*The lifecycle validates the request and installation context before it mutates an environment, then verifies success or safely refuses or defers.*
 
-The **user-facing hint** is intentionally less authoritative than this execution flow. `upgrade_command()` can render a documented uv fallback when detection fails so a notification has a useful manual instruction. That display fallback does not authorize `perform_upgrade()` to run uv against an unrecognized environment. In particular, it does not mean that Homebrew, an editable checkout, or an unknown installer may be updated by a different package manager.
+## Discovery, cache, and TUI behavior
 
-## Release discovery, cached state, and notifications
+`get_latest_version()` caches stable and prerelease release candidates in `latest_version.json` for 24 hours. The cache also carries release times and targeted prerelease-pin metadata. Cache parsing, file I/O, missing dependencies, and PyPI failures are absorbed: callers receive a cached answer where available or a sentinel such as `None`, rather than an update-check exception.
 
-### Metadata cache
+The separate update-state file records notification and "what's new" history; it is not the auto-update preference store. TUI discovery skips editable installations and retains an existing warning if lookup fails. When a newer release is found, enabled auto-update produces a durable restart/relaunch prompt so startup owns installation. With auto-update disabled, dcode surfaces an actionable update notification. Neither background path silently installs into a running session.
 
-`get_latest_version()` reads `latest_version.json` in the dcode state directory before calling PyPI. A cache younger than 24 hours can satisfy stable or prerelease lookup and includes release upload times used for age copy. A successful PyPI response refreshes stable and prerelease candidates, release times, a check timestamp, and metadata used for targeted prerelease dependency handling. Cache read, HTTP, parse, and write failures are absorbed: callers receive a cached answer when possible or `None` rather than an update-check exception.
+## Installer boundary, receipts, and concurrency
 
-The separate update-state file tracks notification and “what's new” history, including the version and time last notified/seen. It throttles repeat announcements across invocations; it is not the source of the auto-update preference.
+Install detection classifies the environment as `uv`, `brew`, `other`, or `unknown` (editable/development). `upgrade_command()` may render a documented uv fallback when detection fails, but `perform_upgrade()` runs only the detected method. Unknown/editable and other installs are refused rather than speculatively updating a different environment.
 
-The configuration manifest supplies these effective settings through the standard configuration resolution model described in [Configuration layering](/openwiki/concepts/config-layering.md):
+All tool-environment rebuilds—app upgrades, dependency refreshes, extra additions/removals, and arbitrary package additions—serialize through `update_install_lock()`. It is nonblocking and combines a process-local guard with an installation-scoped file lock, falling back to profile scope when necessary. Contention returns immediately and callers suppress manual recovery commands that would race the active rebuild. If no usable lock can be established, dcode warns and proceeds unsynchronized rather than permanently disabling updates; do not interpret that fail-open behavior as permission for concurrent manual rebuilds.
 
-- `update.auto_update` defaults to enabled and maps to `[update].auto_update` and `DEEPAGENTS_CODE_AUTO_UPDATE`.
-- `update.no_update_check` maps to `[update].check` with inverted TOML semantics and to `DEEPAGENTS_CODE_NO_UPDATE_CHECK`.
-- Managed-policy failures fail closed for update behavior rather than allowing an uncertain policy to enable network or install work.
+For a uv upgrade, dcode builds an exact target requirement from the tool receipt so existing extras, `--with` packages, and interpreter choice survive. If receipt or installed-context introspection is unsafe, it does not fall back to a bare install that might drop selections. A successful uv subprocess must also yield the requested installed version on readback; exit status alone is insufficient, except for the documented ambiguous stale-`dist-info` exact-pin case.
 
-### TUI discovery versus installation
+A stable target that requires an exact prerelease first-party dependency uses validated pins from release metadata, a temporary constraints file, and uv's `if-necessary-or-explicit` strategy. This admits the named prerequisite without globally opening unrelated dependencies to prereleases. Explicitly following dcode's prerelease channel is a separate uv-only mode.
 
-When checks are enabled, `DeepAgentsApp` starts a background check and periodic rechecks. It skips editable installations. It retains a last-known warning if PyPI is unavailable, updates the stale-install header when it can determine age, and always signals completion so dependent startup work is not stranded.
+## Python migration, startup, and failures
 
-A found update has two distinct presentations:
+The release's Python contract is `>=3.14,<3.15`. When the target release requires an interpreter migration, dcode preserves receipt context and uses the target release's Python requirement rather than guessing. A live-session migration is deferred without mutation when the rebuilt environment cannot safely replace a shared running installation. On Windows, uv updates are deferred to an external shell after dcode closes because the running environment can be locked.
 
-- With auto-update enabled, the TUI tells the user to quit and relaunch; startup owns automatic execution.
-- With auto-update disabled, the initial check registers an actionable notification and opens the update UI; a periodic check registers it and posts a durable message pointing to `/update` or the notification center.
+Startup runs auto-update only for a non-editable interactive launch that passes update-check, auto-update, cached-availability, and version gates. Resume launches have bounded deferral behavior so resuming work is not interrupted indefinitely. A persisted failure/defer state prevents repeated retries of the same broken target, and the default-enabled policy is announced once before its first automatic install so the user can opt out.
 
-Notification throttling suppresses repeat presentation without pretending the update disappeared. Only an actually scheduled modal sets the modal-pending state, so a throttled update does not suppress unrelated startup notices.
-
-## Install-method boundary and serialization
-
-Install detection classifies the current prefix as `uv`, `brew`, `other`, or `unknown`. A uv tool prefix permits receipt-preserving tool operations; Homebrew has its own update command; `other` and editable/`unknown` paths do not get a speculative tool install. Editable detection is also checked directly on extra/package operations because an editable checkout can be located under a uv-looking prefix.
-
-All operations that rebuild the tool environment—upgrade, dependency refresh, extra add/remove, and arbitrary package add—use `update_install_lock()`. It combines an in-process non-reentrant guard with a nonblocking cross-process file lock. A loser gets an immediate “another update or install is already running” refusal and must not be given a manual rebuild command, because that could bypass the lock while the winner is rebuilding.
-
-The normal lock is installation scoped so profiles sharing the same tool environment serialize. If that location is not writable, dcode uses a profile-scoped fallback; if lock infrastructure is unusable it logs a warning and proceeds unsynchronized rather than permanently disabling updates. This is best-effort serialization, not a reason to run concurrent manual rebuilds.
-
-## Upgrade execution and interpreter migration
-
-For uv, an upgrade resolves a target release then installs an exact `deepagents-code==target` requirement constructed from the uv receipt. This preserves selected extras, recorded `--with` packages, and the receipt’s interpreter choice. If the receipt or installed context cannot be safely introspected, dcode refuses before spawning uv rather than rebuilding a bare tool that drops selections. The installer must verify that the installed version equals the target; a zero subprocess exit alone is insufficient.
-
-For a target whose `Requires-Python` excludes the current interpreter, dcode can ask uv to rebuild using the supported Python 3.14 bridge. It announces the migration before installation, uses the longer migration timeout, and reads the installed distribution through the rebuilt interpreter afterward. It does not downgrade a newer interpreter or guess a compatible one from an unsupported requirement.
-
-A migration replaces the shared environment and can invalidate other dcode processes. On POSIX, non-editable sessions hold a shared installation session lock for their lifetime, including inherited server descriptors. Startup auto-update permits a migration only when it can establish that it is the sole session. In a live TUI or with other sessions, it defers without changing the environment and tells the user to close sessions and run an explicit update. On Windows, running dcode files may be locked, so uv updates—including non-migration updates—are deferred to a shell after dcode is closed.
-
-If a migration is interrupted, the environment may be partially rebuilt. The migration runner emits recovery guidance before propagating cancellation; failed migration guidance points to the log and a recovery installer rather than suggesting an uninstall-first sequence.
-
-### Prerelease behavior
-
-There are two distinct prerelease cases:
-
-1. A user already following a prerelease dcode channel, or explicitly requesting `--prerelease`, uses uv's prerelease-allowing resolution and is refused on non-uv installs.
-2. A stable dcode release can require an exact prerelease first-party dependency. dcode obtains and validates exact pins from release metadata, writes a temporary constraints file, and invokes uv with `if-necessary-or-explicit`. This admits the named prerequisite without globally widening unrelated optional dependencies to prerelease candidates.
-
-Cached prerelease pins are revalidated before use because they become constraint-file content. If dcode cannot safely stage those constraints, it does not run the installation.
-
-## Startup lifecycle and failure semantics
-
-Startup auto-update is gated by: non-editable installation, update checking enabled, auto-update enabled, cached availability, and a target newer than the installed version. It also uses a persisted failure/defer marker to avoid retrying the same broken target on every launch. The first time the default-enabled auto-update policy needs announcement, it announces the behavior and gives the user an opportunity to opt out before performing that install.
-
-A successful startup install is followed by process re-exec so Python does not continue with a mixture of old imported modules and newly replaced files. If re-exec cannot occur after the installation lands, startup exits rather than starting a mixed-version TUI. By contrast, a failed installation is fail-soft: dcode reports the problem and continues using the installed version. A restart sentinel detects a no-op/restart loop and stops repeated automatic attempts.
-
-Every invocation that launches an install can create an update log. CLI and TUI failure surfaces show a bounded output tail and the log location when creation succeeded; they do not advertise a nonexistent log. A safe, receipt-derived recovery command may be shown after a failed or interrupted rebuild, but not after lock contention or before enough validated context exists to build one.
+After a successful startup install, dcode re-execs to avoid importing a mixture of old and replaced modules. If re-exec cannot happen after files changed, startup exits with relaunch guidance rather than launching the TUI in a mixed-version state. Failed installation remains fail-soft: the existing version starts and logs/error guidance are reported. A restart sentinel breaks a no-op update/restart loop.
 
 ## Extras and arbitrary packages
 
-### Adds
+`dcode install NAME` treats `NAME` as an extra; `dcode install NAME --package` uses uv's `--with` mechanism for an arbitrary package. Names are validated before prompting or command construction. An unlisted but syntactically valid extra is warned about rather than rejected—the curated known-extra list is not the authoritative package-metadata allowlist. Arbitrary packages are third-party code and require interactive confirmation unless `--yes` is supplied; noninteractive use without that approval is refused.
 
-`dcode install NAME` treats `NAME` as a dcode extra. Names are validated before prompts or subprocesses. The known-extra list is a curated suggestion list, not an allowlist: a syntactically valid unknown extra warns and requires confirmation unless `--yes` is supplied. The authoritative resolution remains the package metadata handled by uv.
+These operations require a supported uv environment, preserve receipt context under the shared lock, and refuse editable installs with instructions to manage dependencies in the editable environment. Extra removal rebuilds from recorded receipt selections, retaining remaining extras, packages, and interpreter. It fails closed for missing or ambiguous receipt/source state and for protected or composite-provided extras. Removing an already absent extra is intentionally an idempotent no-op.
 
-`dcode install NAME --package` is the escape hatch for an arbitrary package, such as a custom provider package. The package name is validated before it can be incorporated into a shell command. Because arbitrary packages are third-party code rather than curated extras, the CLI requires an interactive confirmation unless `--yes` is present; noninteractive use without approval is refused. The TUI presents a confirmation without blocking its message pump.
+## Operational guardrails and focused tests
 
-Both forms refuse automated mutation on editable, Homebrew, unknown, or missing-uv environments. They preserve the existing receipt context under the shared lock. Successful extra changes may require relaunching or restarting the relevant dcode server so the running process imports the rebuilt environment.
+- Do not substitute a different package manager because a displayed hint mentions uv. The hint is not execution authorization.
+- Treat receipt failures, invalid names, editable detection, and lock contention as safety boundaries rather than steps to bypass.
+- After Windows or live-session migration deferral, close dcode and use the emitted shell command.
+- Preserve update logs when investigating a resolver, timeout, or migration failure. Recovery commands are safe only when dcode generated them from validated context.
+- Use [Development](/openwiki/operations/development.md) for local checkouts rather than package lifecycle commands. See [Profiles and models](/openwiki/concepts/profiles-models.md) for provider selection and [Cost and sessions](/openwiki/operations/cost-and-sessions.md) for price behavior.
 
-### Removal
-
-Uninstall validates the extra and installation method before reading the receipt. It uses the recorded requirement selection—not an inference from currently importable transitive packages—to construct a rebuild that removes only the requested extra while retaining remaining extras, `--with` packages, and interpreter choice. Therefore a removed extra stays removed on subsequent rebuilds.
-
-The operation fails closed when the receipt is missing, malformed, uses a source it cannot preserve, contains unsafe/ambiguous selections, or the installed dcode version cannot be determined. It also refuses removal of protected base-provider extras and refuses a direct member selection whose packages are still supplied by a selected composite extra. Removing an extra that is already absent is the intentional idempotent exception: it returns success without running uv.
-
-## Editable-install behavior
-
-Editable installs are never automatically upgraded and cannot have extras or arbitrary packages mutated by these commands. Instead, dcode explains how to resolve the desired dependency in the checkout's own environment, or—in the extra case—how to rerun the editable uv tool installation with the extra included. This protects a development tree from a tool-environment rebuild whose receipt cannot represent the checkout.
-
-## Operational guardrails
-
-- Treat install method, receipt inspection, package/extra-name validation, and lock contention as safety boundaries. Do not work around them by substituting a package manager or manually racing a held lock.
-- Use an explicit shell update after a Windows or live-session migration deferral; do not expect the running process to replace its own locked environment.
-- Preserve logs when diagnosing resolver, timeout, or migration failures. Recovery advice is meaningful only when dcode has produced it from validated context.
-- For a local checkout, manage dependencies using the development workflow rather than package lifecycle commands. See [Development](/openwiki/operations/development.md).
-- `dcode doctor` provides an offline view of effective update settings and cached status, useful when diagnosing without triggering a new network check.
-
-## Focused test coverage
-
-The installation lifecycle is tested at the behavior boundaries that prevent environment corruption:
-
-- Update tests cover the 24-hour cache, stale/malformed cache behavior, prerelease metadata and constraints, installer verification, and the no-cross-installer rule.
-- Startup and TUI tests cover lock ownership and release, re-exec and cooldown behavior, notification throttling, editable skips, migration deferral, and safe handling of a shadowed executable.
-- Python-migration bridge tests verify exact-release metadata, receipt-preserved extras/packages/interpreter, sole-session deferral, Windows deferral, cancellation recovery, and verification through the rebuilt interpreter.
-- Install/uninstall tests cover validation before subprocesses, noninteractive confirmations, receipt preservation, protected/composite extra rules, idempotent removal, lock contention with withheld manual commands, logs, and interruption recovery.
-
-For broader command and UI testing conventions, see the [Testing guide](/openwiki/testing/testing-guide.md). For the user-facing session lifecycle in which TUI notices occur, see [Run a dcode session](/openwiki/workflows/run-dcode-session.md).
+Update-check, main/startup, app/TUI, Python-migration bridge, extras, uninstall, and manifest tests exercise cache failure behavior, no-cross-installer execution, receipt preservation and target verification, prerelease constraints, migration and Windows deferral, locking and withheld recovery commands, notifications, validation-before-subprocesses, confirmation requirements, and idempotent/protected extra removal. The manifest tests separately protect defaults and TOML mappings; the lockfile and changelog make the published dependency graph and its release-to-release changes reviewable.

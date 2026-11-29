@@ -1,7 +1,7 @@
 ---
 type: composite-action integration
 title: GitHub Action Integration
-description: Run one bounded, headless dcode task from a GitHub Actions job. Covers the composite action contract, its published deepagents-code runtime boundary, safety controls, state lifecycle, and verification.
+description: Run one bounded, headless dcode task from a GitHub Actions job. Covers the composite action contract, published deepagents-code runtime boundary, safety controls, state lifecycle, and verification.
 tags: [github-actions, dcode, deepagents-code, automation, memory, mcp, sandbox]
 sources:
   - id: openwiki-source-b1423dca16677f7643488f74
@@ -18,13 +18,13 @@ sources:
     resource: repo://libs/code/pyproject.toml
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-26T08:03:59.911Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-26T08:03:59.911Z" }
+    at: 2026-11-29T08:04:04.517Z
+generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
 ---
 
 # GitHub Action Integration
 
-The repository-root composite action, `langchain-ai/deepagents`, is the supported GitHub Actions adapter for one headless `dcode` task. `action.yml` declares its `with:` contract and three outputs; GitHub executes its setup, optional cache and skills steps, and run step as a composite action. It is a CLI adapter rather than the programmatic Deep Agents graph API: it installs the published `deepagents-code` distribution and invokes `dcode` in the requested workspace.
+The repository-root composite action, `langchain-ai/deepagents`, is the GitHub Actions adapter for one headless `dcode` task. `action.yml` declares the `with:` contract and three outputs; GitHub executes its setup, optional cache and skills steps, and run step as a composite action. It is a CLI adapter rather than the programmatic Deep Agents graph API: it installs the published `deepagents-code` distribution and invokes `dcode` in the requested workspace.
 
 ## Use in a job
 
@@ -76,7 +76,7 @@ flowchart TD
     Persist --> Finish
 ```
 
-*The action restores memory before dcode and attempts to save it after the run even if the task fails.*
+*The composite action restores memory before dcode and attempts cache save after the run even if the task fails.*
 
 The install step uses `uvx --from deepagents-code dcode --version` for the latest package, or `uvx --from "deepagents-code==${INPUT_CLI_VERSION}" dcode --version` for an exact version. It rejects a selected version below `0.1.0`; that floor only covers always-used flags, so an older valid pin may still lack an optional flag selected by the workflow.
 
@@ -118,7 +118,7 @@ The action captures the first pipeline stage via `PIPESTATUS[0]`, so a successfu
 
 The action reference and `cli_version` select different artifacts: `uses: langchain-ai/deepagents@<ref>` chooses the root composite action, while `cli_version` chooses the latest `deepagents-code` distribution or the exact release passed to `uvx`. The distribution exposes both `dcode` and `deepagents-code` console scripts, each invoking `deepagents_code:cli_main`.
 
-The source package currently declares `deepagents-code` `0.2.15`, Python `>=3.14,<3.15`, and an exact runtime SDK dependency, `deepagents==0.7.42`. A runner resolving the current package therefore needs Python 3.14 and receives that SDK version. The editable mappings in `[tool.uv.sources]` are repository-development wiring, not published dependency metadata; they do not change what `uvx --from deepagents-code` resolves. When changing an action-used flag, consider both the action's parser compatibility test and the oldest supported `cli_version`.
+The source package currently declares `deepagents-code` `0.2.16`, Python `>=3.14,<3.15`, and exact runtime SDK dependency `deepagents==0.7.43`. A runner resolving the current package therefore needs Python 3.14 and receives that SDK version. The editable mappings in `[tool.uv.sources]` are repository-development wiring, not published dependency metadata; they do not change what `uvx --from deepagents-code` resolves. When changing an action-used flag, consider both the action's parser compatibility test and the oldest supported `cli_version`.
 
 ## Verification and safe changes
 
@@ -130,4 +130,4 @@ Run it from the repository root:
 python -m pytest .github/scripts/tests/workflows/test_github_action.py -v
 ```
 
-CI runs that test inside the helper-script suite in the `Validate Release Options` job after installing `packaging`, `pyyaml`, and `pytest` on Python 3.14. Update input declarations, shell mapping, parser expectations, and behavioral tests together when changing this boundary.
+CI runs this test as part of the `.github/scripts/tests` helper-script suite in the `Validate Release Options` job. That job installs `packaging`, `pyyaml`, and `pytest` on Python 3.14; it runs on pushes and merge groups, and on pull requests only when the release-scripts path filter reports an input change.

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:8c107ca82a3f4851ea1bb57cd8140159462b0ae43bbae029c114c1c49bd1aea5",
+  "pageVersion": "sha256:33491176fa4292cfb6d2625c7fb130644b626839bccd90695ac0483eaf944e5d",
   "claims": [
     {
       "id": "claim_7da573d3acfd4e42a24d96f63c118dc3",
@@ -114,15 +114,15 @@
     },
     {
       "id": "claim_5be19fac17ee4ea0b5a078eb4f901d39",
-      "statement": "The `deepagents` SDK supports Python `>=3.11,<4.0`, while dcode (`deepagents-code`) requires Python `>=3.14,<3.15` and pins its SDK dependency to `deepagents==0.7.42`.",
+      "statement": "The `deepagents` SDK supports Python `>=3.11,<4.0`, while dcode (`deepagents-code`) requires Python `>=3.14,<3.15` and pins its SDK dependency to `deepagents==0.7.43`.",
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:6a833ec39a72349a21e9f9b7a01da30daef7637d852a1367a9798b0d0fa8ef32"
+          "version": "repo-file-v1:sha256:f0447d0642be2b44a47cdc06c0680f15577132a3bf8d73dd298a203dc34861e6"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:4bca2aa86076bde027f3261d091a43f288962a83473906440f5671b37951b467"
+          "version": "repo-file-v1:sha256:b597317cae2515bcb3f446debf1ad3200b8c15cd58516a21aeebeed818dddf14"
         }
       ]
     },
@@ -146,7 +146,7 @@
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:4fe3e76f297114936ce6921b8b29ab165343dcad226ad0c9ede144b91faa01ae"
+          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
         }
       ]
     },
@@ -156,7 +156,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/Makefile",
-          "version": "repo-file-v1:sha256:c88666cced9fe1c76690177d407f3e9df9ad46874234d1f0e3c3dde39191372b"
+          "version": "repo-file-v1:sha256:8554b9a70c2083e03592bf7bc874c6ae52accd58d00c8ecf43b770211ce396ee"
         }
       ]
     },
@@ -182,11 +182,11 @@
     },
     {
       "id": "claim_be8d91fb2a5442fcabac908448ccf8ed",
-      "statement": "The release manifest baselines are deepagents 0.7.42, ACP 0.1.0, dcode 0.2.15, Talon 0.1.2, and partner packages Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0.",
+      "statement": "The release manifest baselines are deepagents 0.7.43, ACP 0.1.0, dcode 0.2.16, Talon 0.1.2, and partner packages Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0.",
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:4fe3e76f297114936ce6921b8b29ab165343dcad226ad0c9ede144b91faa01ae"
+          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
         }
       ]
     },
@@ -206,7 +206,7 @@
       "evidence": [
         {
           "resource": "repo://.github/RELEASING.md",
-          "version": "repo-file-v1:sha256:f9200a9b80b043e5b7afaccbc75e6b41274fe0a9abcf345285535361884a5be8"
+          "version": "repo-file-v1:sha256:164285452b79812a732bf71bf2bbf52658849aca2e28ada030a17471a8e3f97d"
         }
       ]
     },
@@ -216,7 +216,7 @@
       "evidence": [
         {
           "resource": "repo://.github/RELEASING.md",
-          "version": "repo-file-v1:sha256:f9200a9b80b043e5b7afaccbc75e6b41274fe0a9abcf345285535361884a5be8"
+          "version": "repo-file-v1:sha256:164285452b79812a732bf71bf2bbf52658849aca2e28ada030a17471a8e3f97d"
         }
       ]
     },
@@ -246,7 +246,7 @@
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:4fe3e76f297114936ce6921b8b29ab165343dcad226ad0c9ede144b91faa01ae"
+          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -256,7 +256,7 @@
     },
     {
       "id": "claim_2f8360554ba9453c96bd2e0271db85f3",
-      "statement": "The SDK manifest identifies `deepagents` 0.7.42, while the repository README uses `create_deep_agent` as the application construction entrypoint.",
+      "statement": "The SDK manifest identifies `deepagents` 0.7.43, while the repository README uses `create_deep_agent` as the application construction entrypoint.",
       "evidence": [
         {
           "resource": "repo://README.md",
@@ -264,7 +264,7 @@
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:4bca2aa86076bde027f3261d091a43f288962a83473906440f5671b37951b467"
+          "version": "repo-file-v1:sha256:b597317cae2515bcb3f446debf1ad3200b8c15cd58516a21aeebeed818dddf14"
         }
       ]
     },
@@ -274,7 +274,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:6a833ec39a72349a21e9f9b7a01da30daef7637d852a1367a9798b0d0fa8ef32"
+          "version": "repo-file-v1:sha256:f0447d0642be2b44a47cdc06c0680f15577132a3bf8d73dd298a203dc34861e6"
         }
       ]
     },
@@ -317,6 +317,6 @@
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-28T08:03:41.605Z"
+    "at": "2026-11-29T08:04:04.517Z"
   }
 }

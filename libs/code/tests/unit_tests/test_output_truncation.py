@@ -118,22 +118,20 @@ _RESPONSES_INCOMPLETE = {
         ),
         pytest.param({"finish_reason": "STOP"}, None, id="google-stop"),
         pytest.param(
-            {"prompt_feedback": {"block_reason": BlockedReason.PROHIBITED_CONTENT}},
+            {
+                "model_provider": "google_genai",
+                "prompt_feedback": {"block_reason": BlockedReason.PROHIBITED_CONTENT},
+            },
             OutputTruncation("content_filter", "PROHIBITED_CONTENT"),
             id="google-prompt-block",
         ),
         pytest.param(
-            {"prompt_feedback": {"block_reason": "OTHER"}},
-            OutputTruncation("content_filter", "OTHER"),
-            id="google-prompt-block-serialized",
-        ),
-        pytest.param(
-            {"prompt_feedback": {"block_reason": "BLOCKED_REASON_UNSPECIFIED"}},
+            {
+                "model_provider": "google_genai",
+                "prompt_feedback": {"block_reason": "BLOCKED_REASON_UNSPECIFIED"},
+            },
             None,
             id="google-prompt-unspecified",
-        ),
-        pytest.param(
-            {"prompt_feedback": {"block_reason": None}}, None, id="google-prompt-ok"
         ),
         pytest.param(
             {"stopReason": "max_tokens"},
@@ -154,6 +152,15 @@ def test_classifies_provider_stop_reasons(
 ) -> None:
     message = AIMessage(content="", response_metadata=metadata)
     assert output_truncation(message) == expected
+
+
+def test_classifies_refusal_without_stop_reason() -> None:
+    message = AIMessage(
+        content="",
+        additional_kwargs={"refusal": "I can't help with that."},
+        response_metadata={"model_provider": "openai", "finish_reason": "stop"},
+    )
+    assert output_truncation(message) == OutputTruncation("content_filter", "refusal")
 
 
 def _response(

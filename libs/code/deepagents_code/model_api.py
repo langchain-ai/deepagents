@@ -27,18 +27,34 @@ async def startup_model_metadata(_request: Request) -> JSONResponse:
     Returns:
         Cached launch model properties or an availability error.
     """
-    from deepagents_code.server_graph import get_server_runtime
+    from deepagents_code.server_graph import startup_model_metadata as resolve
 
     try:
-        runtime = await get_server_runtime()
-        if runtime.model_metadata is not None:
-            return JSONResponse(runtime.model_metadata.to_payload())
+        metadata = await resolve()
+        return JSONResponse(metadata.to_payload())
     except Exception, SystemExit:
         logger.exception("Server startup model metadata is unavailable")
     return JSONResponse(
         {"detail": "Startup model metadata is unavailable. Restart the server."},
         status_code=503,
     )
+
+
+async def launch_mcp_status(_request: Request) -> JSONResponse:  # noqa: RUF029  # Starlette route handlers on the server loop are async
+    """Report launch runtime and MCP discovery progress for the client.
+
+    Never starts discovery or waits on the graph build; it reads the status the
+    launch build reports into.
+
+    Args:
+        _request: The status request.
+
+    Returns:
+        The versioned launch status snapshot.
+    """
+    from deepagents_code.launch_status import LAUNCH_STATUS
+
+    return JSONResponse(LAUNCH_STATUS.snapshot())
 
 
 async def model_metadata(request: Request) -> JSONResponse:

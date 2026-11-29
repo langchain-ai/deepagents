@@ -32,6 +32,7 @@ from deepagents_code.hooks.server_middleware import (
     operation_hook_responses,
 )
 from deepagents_code.model_api import (
+    launch_mcp_status,
     model_catalog,
     model_metadata,
     startup_model_metadata,
@@ -199,11 +200,9 @@ def _start_runtime_prebuild() -> asyncio.Task[object]:
     Returns:
         The background build task.
     """
-    from deepagents_code.server_graph import get_server_runtime
+    from deepagents_code.server_graph import ensure_launch_build
 
-    task: asyncio.Task[object] = asyncio.create_task(
-        get_server_runtime(), name="dcode-runtime-prebuild"
-    )
+    task: asyncio.Task[object] = ensure_launch_build()  # ty: ignore[invalid-assignment]
     task.add_done_callback(_log_prebuild_failure)
     return task
 
@@ -1467,6 +1466,12 @@ app = Starlette(
         Route(
             "/dcode/model",
             startup_model_metadata,
+            methods=["GET"],
+            include_in_schema=False,
+        ),
+        Route(
+            "/dcode/mcp/status",
+            launch_mcp_status,
             methods=["GET"],
             include_in_schema=False,
         ),

@@ -1,0 +1,318 @@
+"""Launch runtime status shared by the server and its interactive client.
+
+The server records how its launch runtime build is progressing: when the model
+is resolved, how far MCP discovery has got, and whether the agent graph was
+assembled. The client reads that snapshot from `GET /dcode/mcp/status` instead
+of running its own MCP discovery, so each server is discovered once per launch.
+
+Only standard-library modules are imported here so the client can parse
+snapshots without paying for the server's import graph.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from deepagents_code.mcp_tools import MCPServerInfo
+    from deepagents_code.model_metadata import ModelMetadata
+
+logger = logging.getLogger(__name__)
+
+STATUS_VERSION = 1
+"""Version of the `/dcode/mcp/status` payload."""
+
+RuntimeState = Literal["building", "ready", "failed"]
+"""Where the launch runtime build stands."""
+
+McpState = Literal["pending", "settled", "disabled", "failed"]
+"""Where MCP discovery for the launch runtime stands.
+
+`pending` means discovery has not finished. `settled` carries the final server
+list, `disabled` means MCP is off for the session, and `failed` means discovery
+raised before producing a server list.
+"""
+
+_MCP_TERMINAL: frozenset[str] = frozenset({"settled", "disabled", "failed"})
+
+
+class RuntimeBuildError(RuntimeError):
+    """The launch runtime failed after the server had reported it was ready."""
+
+
+@dataclass
+class LaunchStatus:
+    """Mutable, process-wide record of the launch runtime build."""
+
+    epoch: str = field(default_factory=lambda: uuid.uuid4().hex)
+    """Identity of this server process; changes on every restart."""
+
+    revision: int = 0
+    """Monotonic counter bumped on every change within one epoch."""
+
+    runtime_state: RuntimeState = "building"
+    runtime_error: str | None = None
+    mcp_state: McpState = "pending"
+    mcp_error: str | None = None
+    mcp_total: int = 0
+    mcp_settled: int = 0
+    servers: list[MCPServerInfo] | None = None
+    deferred_failures: bool = False
+    """Whether a build failure after model resolution should be reported here
+    rather than terminating the server process."""
+
+    model_metadata: ModelMetadata | None = None
+    started_at: float = field(default_factory=time.monotonic)
+    timings_ms: dict[str, int] = field(default_factory=dict)
+    _model_ready: asyncio.Event | None = field(default=None, repr=False)
+
+    def _bump(self) -> None:
+        self.revision += 1
+
+    def _mark(self, milestone: str) -> None:
+        elapsed = round((time.monotonic() - self.started_at) * 1000)
+        self.timings_ms[milestone] = elapsed
+        logger.info("Launch milestone %s after %d ms", milestone, elapsed)
+
+    def _model_event(self) -> asyncio.Event:
+        if self._model_ready is None:
+            self._model_ready = asyncio.Event()
+        return self._model_ready
+
+    def publish_model(
+        self, metadata: ModelMetadata, *, deferred_failures: bool
+    ) -> None:
+        """Record the resolved launch model so readiness need not wait on MCP.
+
+        Args:
+            metadata: Resolved startup model properties.
+            deferred_failures: Whether later build failures are reported through
+                this status instead of exiting the process.
+        """
+        self.model_metadata = metadata
+        self.deferred_failures = deferred_failures
+        self._mark("model_ready")
+        self._bump()
+        self._model_event().set()
+
+    async def wait_for_model(self) -> ModelMetadata | None:
+        """Wait until the launch model is resolved or the build has failed.
+
+        Returns:
+            The model metadata, or `None` when the build failed first.
+        """
+        if self.model_metadata is None and self.runtime_state != "failed":
+            await self._model_event().wait()
+        return self.model_metadata
+
+    def mcp_disabled(self) -> None:
+        """Record that MCP is off for this session."""
+        self.mcp_state = "disabled"
+        self._mark("mcp_settled")
+        self._bump()
+
+    def mcp_discovery_started(self, servers: Sequence[str]) -> None:
+        """Record the servers whose discovery is starting."""
+        self.mcp_total = len(servers)
+        self.mcp_settled = 0
+        self._bump()
+
+    def mcp_server_settled(self, server: str) -> None:  # noqa: ARG002
+        """Record that one server's discovery attempt finished."""
+        self.mcp_settled = min(self.mcp_settled + 1, self.mcp_total)
+        self._bump()
+
+    def mcp_finished(self, servers: list[MCPServerInfo]) -> None:
+        """Record the final MCP server list."""
+        self.servers = list(servers)
+        self.mcp_settled = self.mcp_total
+        self.mcp_state = "settled"
+        self._mark("mcp_settled")
+        self._bump()
+
+    def mcp_failed(self, error: str) -> None:
+        """Record that MCP discovery raised before producing a server list."""
+        self.mcp_state = "failed"
+        self.mcp_error = error
+        self._bump()
+
+    def runtime_ready(self) -> None:
+        """Record that the agent graph was assembled."""
+        self.runtime_state = "ready"
+        self._mark("runtime_ready")
+        self._bump()
+
+    def runtime_failed(self, error: str) -> None:
+        """Record a launch runtime failure and release readiness waiters."""
+        self.runtime_state = "failed"
+        self.runtime_error = error
+        if self.mcp_state == "pending":
+            self.mcp_state = "failed"
+            self.mcp_error = error
+        self._bump()
+        self._model_event().set()
+
+    def snapshot(self) -> dict[str, Any]:
+        """Serialize the current state for the status route.
+
+        Returns:
+            A versioned, JSON-compatible snapshot.
+        """
+        servers = (
+            [server.to_payload() for server in self.servers]
+            if self.servers is not None and self.mcp_state == "settled"
+            else None
+        )
+        return {
+            "version": STATUS_VERSION,
+            "epoch": self.epoch,
+            "revision": self.revision,
+            "runtime": {"state": self.runtime_state, "error": self.runtime_error},
+            "mcp": {
+                "state": self.mcp_state,
+                "error": self.mcp_error,
+                "total": self.mcp_total,
+                "settled": self.mcp_settled,
+                "servers": servers,
+            },
+            "timings_ms": dict(self.timings_ms),
+        }
+
+
+LAUNCH_STATUS = LaunchStatus()
+"""Status of this server process's launch runtime."""
+
+_current: contextvars.ContextVar[LaunchStatus | None] = contextvars.ContextVar(
+    "dcode_launch_status", default=None
+)
+
+
+def current_launch_status() -> LaunchStatus | None:
+    """Return the status to report into, when building the launch runtime.
+
+    Returns:
+        The launch status inside the launch build, otherwise `None`.
+    """
+    return _current.get()
+
+
+def bind_launch_status(status: LaunchStatus | None) -> contextvars.Token[Any]:
+    """Report into `status` for the rest of the current build.
+
+    Returns:
+        A token for `unbind_launch_status`.
+    """
+    return _current.set(status)
+
+
+def unbind_launch_status(token: contextvars.Token[Any]) -> None:
+    """Undo `bind_launch_status`."""
+    _current.reset(token)
+
+
+@dataclass(frozen=True)
+class LaunchStatusSnapshot:
+    """Client-side view of one `/dcode/mcp/status` response."""
+
+    epoch: str
+    revision: int
+    runtime_state: RuntimeState
+    runtime_error: str | None
+    mcp_state: McpState
+    mcp_error: str | None
+    mcp_total: int
+    mcp_settled: int
+    servers: list[MCPServerInfo] | None
+
+    @property
+    def mcp_terminal(self) -> bool:
+        """Whether MCP discovery has reached a final state."""
+        return self.mcp_state in _MCP_TERMINAL
+
+    def is_newer_than(self, other: LaunchStatusSnapshot | None) -> bool:
+        """Whether this snapshot should replace `other`.
+
+        A different epoch always wins; within an epoch, only a higher revision.
+
+        Returns:
+            `True` when this snapshot is newer.
+        """
+        if other is None or other.epoch != self.epoch:
+            return True
+        return self.revision > other.revision
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> LaunchStatusSnapshot:
+        """Validate and restore a status payload.
+
+        Args:
+            payload: JSON body returned by the status route.
+
+        Returns:
+            The parsed snapshot.
+
+        Raises:
+            TypeError: If the payload shape is malformed.
+            ValueError: If the payload version or a state is not supported.
+        """
+        from deepagents_code.mcp_tools import MCPServerInfo
+
+        if payload.get("version") != STATUS_VERSION:
+            msg = f"Unsupported MCP status version {payload.get('version')!r}"
+            raise ValueError(msg)
+        runtime = payload.get("runtime")
+        mcp = payload.get("mcp")
+        epoch = payload.get("epoch")
+        revision = payload.get("revision")
+        if (
+            not isinstance(runtime, dict)
+            or not isinstance(mcp, dict)
+            or not isinstance(epoch, str)
+            or isinstance(revision, bool)
+            or not isinstance(revision, int)
+        ):
+            msg = "Malformed MCP status payload"
+            raise TypeError(msg)
+        runtime_state = runtime.get("state")
+        mcp_state = mcp.get("state")
+        if runtime_state not in {"building", "ready", "failed"} or mcp_state not in {
+            "pending",
+            *_MCP_TERMINAL,
+        }:
+            msg = "Unknown MCP status state"
+            raise ValueError(msg)
+        raw_servers = mcp.get("servers")
+        try:
+            servers = (
+                [MCPServerInfo.from_payload(server) for server in raw_servers]
+                if isinstance(raw_servers, list)
+                else None
+            )
+        except TypeError as exc:
+            msg = f"Malformed MCP server entry: {exc}"
+            raise ValueError(msg) from exc
+        total = mcp.get("total")
+        settled = mcp.get("settled")
+        return cls(
+            epoch=epoch,
+            revision=revision,
+            runtime_state=runtime_state,
+            runtime_error=_optional_str(runtime.get("error")),
+            mcp_state=mcp_state,
+            mcp_error=_optional_str(mcp.get("error")),
+            mcp_total=total if isinstance(total, int) else 0,
+            mcp_settled=settled if isinstance(settled, int) else 0,
+            servers=servers,
+        )
+
+
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None

@@ -49,6 +49,27 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.self_managed_update_check
 
 
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [("12", 12.0), ("0", 30.0), ("601", 30.0), ("nan", 30.0), (None, 30.0)],
+)
+def test_mcp_startup_timeout_resolves_env_and_bounds(
+    monkeypatch: pytest.MonkeyPatch, env_value: str | None, expected: float
+) -> None:
+    """Out-of-range discovery deadlines fall back to the default."""
+    from deepagents_code.config_manifest import resolve_mcp_startup_timeout
+
+    option = get_option("mcp.startup_timeout")
+    assert option is not None
+    assert option.env_var == _env_vars.MCP_STARTUP_TIMEOUT
+    if env_value is None:
+        monkeypatch.delenv(_env_vars.MCP_STARTUP_TIMEOUT, raising=False)
+    else:
+        monkeypatch.setenv(_env_vars.MCP_STARTUP_TIMEOUT, env_value)
+
+    assert resolve_mcp_startup_timeout() == pytest.approx(expected)
+
+
 def test_mcp_tool_timeout_resolves_env_and_bounds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

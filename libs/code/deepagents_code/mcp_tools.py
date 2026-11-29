@@ -21,17 +21,28 @@ import fnmatch
 import functools
 import json
 import logging
+import math
 import os
 import re
 import shutil
+import time
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from hashlib import sha256
 from itertools import starmap
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NamedTuple,
+    Protocol,
+    cast,
+    get_args,
+    overload,
+)
 
 from deepagents_code import _env_vars
 from deepagents_code._paths import PATHS, project_paths
@@ -87,6 +98,42 @@ class MCPToolInfo:
     `None` is rendered as "no parameters".
     """
 
+    def to_payload(self) -> dict[str, Any]:
+        """Serialize for the server's MCP status route.
+
+        Returns:
+            A JSON-compatible mapping.
+        """
+        return {
+            "name": self.name,
+            "description": self.description,
+            "input_schema": self.input_schema,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> MCPToolInfo:
+        """Restore a tool from the server's MCP status route.
+
+        Args:
+            payload: Mapping produced by `to_payload`.
+
+        Returns:
+            The restored tool metadata.
+
+        Raises:
+            TypeError: If a field has the wrong type.
+        """
+        name = payload.get("name")
+        description = payload.get("description")
+        schema = payload.get("input_schema")
+        if not isinstance(name, str) or not isinstance(description, str):
+            msg = "MCP tool payload requires string name and description"
+            raise TypeError(msg)
+        if schema is not None and not isinstance(schema, dict):
+            msg = "MCP tool payload input_schema must be an object"
+            raise TypeError(msg)
+        return cls(name=name, description=description, input_schema=schema)
+
 
 MCPServerStatus = Literal[
     "ok",
@@ -119,6 +166,9 @@ and `/mcp` can say so instead of dropping the server silently.
 has succeeded but before the LangGraph server has restarted and loaded
 the newly available MCP tools.
 """
+
+_MCP_SERVER_STATUSES: frozenset[str] = frozenset(get_args(MCPServerStatus))
+"""Every valid `MCPServerStatus`, for validating payloads from the server."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +221,15 @@ class MCPServerInfo:
     already covered by `needs_attention()`.
     """
 
+    duration_ms: int | None = field(default=None, compare=False)
+    """Milliseconds from admission to settling this server's discovery.
+
+    Excluded from equality: timing never makes two snapshots different servers.
+
+    `None` for servers that never attempted a connection (disabled, untrusted,
+    config errors).
+    """
+
     def __post_init__(self) -> None:
         """Enforce the status/error/tools consistency invariant.
 
@@ -210,6 +269,70 @@ class MCPServerInfo:
     def needs_attention(self) -> bool:
         """Return whether this server is blocked on user login."""
         return self.status == "unauthenticated"
+
+    def to_payload(self) -> dict[str, Any]:
+        """Serialize for the server's MCP status route.
+
+        Returns:
+            A JSON-compatible mapping.
+        """
+        return {
+            "name": self.name,
+            "transport": self.transport,
+            "tools": [tool.to_payload() for tool in self.tools],
+            "status": self.status,
+            "error": self.error,
+            "pending_reconnect": self.pending_reconnect,
+            "uses_oauth": self.uses_oauth,
+            "duration_ms": self.duration_ms,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> MCPServerInfo:
+        """Restore server metadata from the server's MCP status route.
+
+        Args:
+            payload: Mapping produced by `to_payload`.
+
+        Returns:
+            The restored server metadata.
+
+        Raises:
+            TypeError: If a field has the wrong type.
+            ValueError: If the status is unknown or the fields are inconsistent.
+        """
+        name = payload.get("name")
+        transport = payload.get("transport")
+        status = payload.get("status")
+        tools = payload.get("tools") or []
+        error = payload.get("error")
+        duration = payload.get("duration_ms")
+        if not isinstance(name, str) or not isinstance(transport, str):
+            msg = "MCP server payload requires string name and transport"
+            raise TypeError(msg)
+        if status not in _MCP_SERVER_STATUSES:
+            msg = f"Unknown MCP server status {status!r}"
+            raise ValueError(msg)
+        if not isinstance(tools, list) or (
+            error is not None and not isinstance(error, str)
+        ):
+            msg = "MCP server payload has malformed tools or error"
+            raise TypeError(msg)
+        if duration is not None and (
+            isinstance(duration, bool) or not isinstance(duration, int)
+        ):
+            msg = "MCP server payload duration_ms must be an integer"
+            raise TypeError(msg)
+        return cls(
+            name=name,
+            transport=transport,
+            tools=tuple(MCPToolInfo.from_payload(tool) for tool in tools),
+            status=cast("MCPServerStatus", status),
+            error=error,
+            pending_reconnect=payload.get("pending_reconnect") is True,
+            uses_oauth=payload.get("uses_oauth") is True,
+            duration_ms=duration,
+        )
 
 
 _SUPPORTED_REMOTE_TYPES = {"sse", "http"}
@@ -452,6 +575,9 @@ def _validate_server_config(server_name: str, server_config: dict[str, Any]) -> 
         error_msg = f"Server '{server_name}' 'skillOnly' must be a boolean"
         raise TypeError(error_msg)
 
+    if "startupTimeout" in server_config:
+        _validate_startup_timeout(server_name, server_config["startupTimeout"])
+
     server_type = _resolve_server_type(server_config)
 
     if server_type in _SUPPORTED_REMOTE_TYPES:
@@ -533,6 +659,37 @@ def _validate_server_config(server_name: str, server_config: dict[str, Any]) -> 
             raise ValueError(msg)
 
     _validate_tool_filter_fields(server_name, server_config)
+
+
+def _validate_startup_timeout(server_name: str, value: object) -> None:
+    """Validate a per-server `startupTimeout` override in seconds.
+
+    Args:
+        server_name: Name of the server, for error messages.
+        value: Raw `startupTimeout` value from the config.
+
+    Raises:
+        TypeError: If the value is not a number.
+        ValueError: If the value is not finite or is outside the accepted range.
+    """
+    from deepagents_code.config_manifest import (
+        MCP_STARTUP_TIMEOUT_CEILING,
+        MCP_STARTUP_TIMEOUT_FLOOR,
+    )
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        msg = f"Server '{server_name}' 'startupTimeout' must be a number of seconds"
+        raise TypeError(msg)
+    if not (
+        math.isfinite(value)
+        and MCP_STARTUP_TIMEOUT_FLOOR <= value <= MCP_STARTUP_TIMEOUT_CEILING
+    ):
+        msg = (
+            f"Server '{server_name}' 'startupTimeout' must be between "
+            f"{MCP_STARTUP_TIMEOUT_FLOOR:g} and {MCP_STARTUP_TIMEOUT_CEILING:g} "
+            "seconds"
+        )
+        raise ValueError(msg)
 
 
 def _validate_tool_filter_fields(
@@ -1497,8 +1654,8 @@ def _config_uses_env_interpolation(server_config: dict[str, Any]) -> bool:
     sequence_values = server_config.get("args")
     if isinstance(sequence_values, list):
         scalar_values.extend(sequence_values)
-    for field in ("env", "headers"):
-        mapping = server_config.get(field)
+    for key in ("env", "headers"):
+        mapping = server_config.get(key)
         if isinstance(mapping, dict):
             scalar_values.extend(mapping.values())
     return any(isinstance(value, str) and "${" in value for value in scalar_values)
@@ -1719,6 +1876,52 @@ _MCP_REMOTE_CONNECT_TIMEOUT = 2.0
 _MCP_LOAD_CONCURRENCY = 8
 """Upper bound on simultaneous MCP setup and discovery pipelines."""
 
+_LOADER_ONLY_FIELDS = frozenset({"startupTimeout"})
+"""Config fields consumed by the loader that never reach a FastMCP transport."""
+
+
+class MCPLoadProgress(Protocol):
+    """Receives per-server discovery progress while MCP servers connect."""
+
+    def mcp_discovery_started(self, servers: Sequence[str]) -> None:
+        """Record the servers whose discovery is about to start."""
+
+    def mcp_server_settled(self, server: str) -> None:
+        """Record that one server's discovery attempt has finished."""
+
+
+def _server_startup_timeouts(
+    server_items: Sequence[tuple[str, Mapping[str, Any]]],
+) -> dict[str, float]:
+    """Resolve each server's discovery deadline in seconds.
+
+    Args:
+        server_items: `(name, raw config)` pairs being loaded.
+
+    Returns:
+        The per-server override when set, otherwise `mcp.startup_timeout`.
+    """
+    from deepagents_code.config_manifest import resolve_mcp_startup_timeout
+
+    default = resolve_mcp_startup_timeout()
+    return {
+        name: float(cfg.get("startupTimeout", default)) for name, cfg in server_items
+    }
+
+
+def _startup_timeout_message(server_name: str, seconds: float) -> str:
+    """Explain a discovery deadline and how to raise it.
+
+    Returns:
+        A user-facing error naming both settings that control the deadline.
+    """
+    return (
+        f"MCP server {server_name!r} did not finish connecting and listing its "
+        f"tools within {seconds:g}s. Raise `startupTimeout` for this server in "
+        "its MCP config, or `[mcp].startup_timeout` in config.toml "
+        "(DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT)."
+    )
+
 
 def _warm_mcp_adapter_imports() -> None:
     """Warm MCP imports and lazy filesystem-backed caches off the event loop.
@@ -1870,6 +2073,11 @@ def _build_transport(
     from fastmcp.client.transports import SSETransport, StreamableHttpTransport
     from fastmcp.mcp_config import RemoteMCPServer, StdioMCPServer
 
+    server_config = {
+        key: value
+        for key, value in server_config.items()
+        if key not in _LOADER_ONLY_FIELDS
+    }
     if server_type in _SUPPORTED_REMOTE_TYPES:
         # Only pin the transport when the config actually named one. Left unset,
         # FastMCP infers it from the URL, which is what makes a bare
@@ -1905,11 +2113,14 @@ async def _mount_backends(
     ],
     *,
     redact: Mapping[str, bool],
+    timeouts: Mapping[str, float] | None = None,
+    progress: MCPLoadProgress | None = None,
 ) -> tuple[
     FastMCPClient[Any],
     AsyncExitStack,
     dict[str, list[Any]],
     dict[str, tuple[MCPServerStatus, str]],
+    dict[str, int],
 ]:
     """Connect, discover, and mount every backend on one router.
 
@@ -1917,15 +2128,23 @@ async def _mount_backends(
     per-server failures remain exact. The TUI can then identify a failed server,
     and filters cannot be bypassed by ambiguous mounted names.
 
+    Each server's prepare, initialize and tool listing run under its own
+    deadline, counted from when the server is admitted to a concurrency slot.
+    A server that misses it is reported as failed before its cleanup runs.
+
     Args:
         backends: Transport factories keyed by server name, run immediately
             before that server's discovery under the same concurrency bound.
         redact: Per-server flag for whether error detail may quote a config
             that interpolates `${VAR}` references.
+        timeouts: Per-server discovery deadline in seconds. Servers missing
+            from the mapping have no deadline.
+        progress: Optional receiver notified as each server settles.
 
     Returns:
         The router client, the stack holding every backend open, discovered tools
-            keyed by server, and a `(status, error)` entry for each failed server.
+            keyed by server, a `(status, error)` entry for each failed server,
+            and each attempted server's discovery time in milliseconds.
     """
     from fastmcp import FastMCP
     from fastmcp.client import Client as FastMCPClient
@@ -1937,54 +2156,88 @@ async def _mount_backends(
     router: Any = FastMCP(name="deepagents-code")
     discovered: dict[str, list[Any]] = {}
     failures: dict[str, tuple[MCPServerStatus, str]] = {}
+    durations: dict[str, int] = {}
 
     from fastmcp.client.transports import ClientTransport, StdioTransport
 
     stack = AsyncExitStack()
     connected: dict[str, StatefulProxyClient[Any]] = {}
 
+    async def discover(
+        server_name: str,
+        prepare: Callable[[], Awaitable[ClientTransport | tuple[MCPServerStatus, str]]],
+        owned: AsyncExitStack,
+    ) -> tuple[StatefulProxyClient[Any], list[Any]] | None:
+        transport = await prepare()
+        if not isinstance(transport, ClientTransport):
+            failures[server_name] = transport
+            return None
+        owned.push_async_callback(_close_mcp_resource, "transport", transport.close)
+        if isinstance(transport, StdioTransport):
+            # Register ownership in the worker too: cancellation must not lose
+            # a handle opened after the awaiting task has been cancelled.
+            def prepare_stderr() -> None:
+                handle = _server_stderr_log(server_name)
+                owned.push_async_callback(asyncio.to_thread, handle.close)
+                transport.log_file = handle
+
+            await _finish_cleanup(
+                asyncio.create_task(asyncio.to_thread(prepare_stderr))
+            )
+        backend = StatefulProxyClient(
+            transport=transport, log_handler=_server_log_handler(server_name)
+        )
+        owned.push_async_callback(
+            _close_mcp_resource,
+            "backend client",
+            functools.partial(backend._disconnect, force=True),
+        )
+        await backend.__aenter__()  # noqa: PLC2801 - explicit forced disconnect above
+        return backend, await backend.list_tools()
+
     async def connect(
         server_name: str,
         prepare: Callable[[], Awaitable[ClientTransport | tuple[MCPServerStatus, str]]],
     ) -> None:
         owned = AsyncExitStack()
+        started = time.monotonic()
+        limit = (timeouts or {}).get(server_name)
+        deadline = asyncio.timeout(limit)
         try:
-            transport = await prepare()
-            if not isinstance(transport, ClientTransport):
-                failures[server_name] = transport
-                return
-            owned.push_async_callback(_close_mcp_resource, "transport", transport.close)
-            if isinstance(transport, StdioTransport):
-                # Register ownership in the worker too: cancellation must not lose
-                # a handle opened after the awaiting task has been cancelled.
-                def prepare_stderr() -> None:
-                    handle = _server_stderr_log(server_name)
-                    owned.push_async_callback(asyncio.to_thread, handle.close)
-                    transport.log_file = handle
-
-                await _finish_cleanup(
-                    asyncio.create_task(asyncio.to_thread(prepare_stderr))
+            async with deadline:
+                result = await discover(server_name, prepare, owned)
+            if result is not None:
+                backend, tools = result
+                connected[server_name] = backend
+                discovered[server_name] = tools
+                stack.push_async_callback(_close_backend_stack, owned.pop_all())
+        except TimeoutError as exc:
+            if limit is not None and deadline.expired():
+                logger.warning(
+                    "MCP server '%s' skipped: discovery exceeded %gs",
+                    server_name,
+                    limit,
                 )
-            backend = StatefulProxyClient(
-                transport=transport, log_handler=_server_log_handler(server_name)
-            )
-            owned.push_async_callback(
-                _close_mcp_resource,
-                "backend client",
-                functools.partial(backend._disconnect, force=True),
-            )
-            await backend.__aenter__()  # noqa: PLC2801 - explicit forced disconnect above
-            tools = await backend.list_tools()
-            connected[server_name] = backend
-            discovered[server_name] = tools
-            stack.push_async_callback(_close_backend_stack, owned.pop_all())
+                failures[server_name] = (
+                    "error",
+                    _startup_timeout_message(server_name, limit),
+                )
+            else:
+                failures[server_name] = _classify_connect_failure(
+                    server_name, exc, redact=redact.get(server_name, False)
+                )
         except Exception as exc:  # noqa: BLE001 - isolate each backend
             failures[server_name] = _classify_connect_failure(
                 server_name, exc, redact=redact.get(server_name, False)
             )
         finally:
+            durations[server_name] = round((time.monotonic() - started) * 1000)
+            if progress is not None:
+                progress.mcp_server_settled(server_name)
             await _close_backend_stack(owned)
 
+    if progress is not None:
+        progress.mcp_discovery_started(tuple(backends))
     try:
         await _gather_bounded(
             [
@@ -2003,6 +2256,7 @@ async def _mount_backends(
             stack.pop_all(),
             {name: discovered[name] for name in backends if name in discovered},
             {name: failures[name] for name in backends if name in failures},
+            durations,
         )
     except BaseException:
         await _close_backend_stack(stack)
@@ -2099,6 +2353,7 @@ async def _load_tools_from_config(
     server_cwds: dict[str, str] | None = None,
     stateless: bool = False,
     session_manager: MCPSessionManager | None = None,
+    progress: MCPLoadProgress | None = None,
 ) -> tuple[list[BaseTool], MCPSessionManager | None, list[MCPServerInfo]]:
     """Build MCP connections from a validated config and load tools.
 
@@ -2120,6 +2375,7 @@ async def _load_tools_from_config(
             process directory; explicit server `cwd` settings take precedence.
         stateless: When `True`, tools avoid returning an owned session manager.
         session_manager: Optional externally owned runtime session manager.
+        progress: Optional receiver notified as each server's discovery settles.
 
     Returns:
         Tuple of `(tools_list, session_manager, server_infos)`.
@@ -2143,6 +2399,8 @@ async def _load_tools_from_config(
     # *raw* config: once refs are expanded, an error message could echo a
     # resolved secret, so those servers' failures are reported without detail.
     redacts = {name: _config_uses_env_interpolation(cfg) for name, cfg in server_items}
+    # The resolver reads config files, which `blockbuster` rejects on the loop.
+    timeouts = await asyncio.to_thread(_server_startup_timeouts, server_items)
 
     async def _prepare_transport(
         server_name: str,
@@ -2277,12 +2535,14 @@ async def _load_tools_from_config(
             return ("error", error)
 
     runtime_manager = MCPSessionManager()
-    client, stack, by_server, skipped = await _mount_backends(
+    client, stack, by_server, skipped, durations = await _mount_backends(
         {
             name: functools.partial(_prepare_transport, name, cfg)
             for name, cfg in server_items
         },
         redact=redacts,
+        timeouts=timeouts,
+        progress=progress,
     )
     runtime_manager.adopt(client, stack)
     tool_names = _unique_mcp_tool_names(
@@ -2369,6 +2629,7 @@ async def _load_tools_from_config(
                 transport=transports[server_name],
                 status="error",
                 error=error,
+                duration_ms=durations.get(server_name),
             )
 
         return server_tools, MCPServerInfo(
@@ -2376,6 +2637,7 @@ async def _load_tools_from_config(
             transport=transports[server_name],
             tools=tuple(tool_infos),
             uses_oauth=server_name in oauth_servers,
+            duration_ms=durations.get(server_name),
         )
 
     all_tools: list[BaseTool] = []
@@ -2390,6 +2652,7 @@ async def _load_tools_from_config(
                         transport=transports[server_name],
                         status=status,
                         error=error,
+                        duration_ms=durations.get(server_name),
                     ),
                 )
                 continue
@@ -2611,6 +2874,7 @@ async def resolve_and_load_mcp_tools(
     additional_configs: tuple[dict[str, Any], ...] = (),
     stateless: bool = False,
     session_manager: MCPSessionManager | None = None,
+    progress: MCPLoadProgress | None = None,
 ) -> tuple[list[BaseTool], MCPSessionManager | None, list[MCPServerInfo]]:
     """Resolve MCP config and load tools.
 
@@ -2653,6 +2917,7 @@ async def resolve_and_load_mcp_tools(
             `mcpServers`) is skipped and surfaced as a config error.
         stateless: When `True`, do not return an owned runtime session manager.
         session_manager: Optional externally owned runtime session manager.
+        progress: Optional receiver notified as each server's discovery settles.
 
     Returns:
         Tuple of `(tools_list, session_manager, server_infos)`.
@@ -2975,6 +3240,7 @@ async def resolve_and_load_mcp_tools(
         else None,
         stateless=stateless,
         session_manager=session_manager,
+        progress=progress,
     )
     server_infos.extend(disabled_infos)
     server_infos.extend(_untrusted_infos())

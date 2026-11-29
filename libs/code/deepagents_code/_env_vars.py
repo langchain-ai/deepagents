@@ -77,6 +77,15 @@ Values outside 1-900 seconds are ignored in favor of the next config source.
 Also settable via `[mcp].tool_timeout` in config.toml.
 """
 
+MCP_STARTUP_TIMEOUT = "DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT"
+"""Seconds one MCP server may take to connect and list its tools.
+
+Counted per server from when it starts connecting. A per-server `startupTimeout`
+in the MCP config overrides it. Values outside 1-600 seconds are ignored in
+favor of the next config source. Also settable via `[mcp].startup_timeout` in
+config.toml.
+"""
+
 ASK_ABOUT_SELECTION = "DEEPAGENTS_CODE_ASK_ABOUT_SELECTION"
 """Show "Ask about this" when conversation text is selected.
 

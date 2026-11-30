@@ -12,7 +12,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from deepagents import create_deep_agent
+from deepagents import (
+    FilesystemMiddleware,
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from deepagents.backends import LocalShellBackend
 from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
@@ -56,6 +62,28 @@ trigger, far below these models' context windows.
 """
 
 # Bounds on the gated `web_search` tool (see `_web_search_tool`).
+_EXECUTE_ONLY_MODELS: frozenset[str] = frozenset({"openai:gpt-6.1-sol"})
+"""Models the bare graph runs with `execute` as their only tool and no system prompt."""
+
+_EXECUTE_ONLY_DESCRIPTION = """Executes a shell command in an isolated sandbox and returns combined stdout/stderr with the exit code (truncated if very large).
+
+Usage:
+- Quote paths containing spaces (e.g. cd "/path/with spaces").
+- Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); do not use newlines except inside quoted strings.
+- Use absolute paths and avoid `cd` so the working directory stays stable; use the optional timeout to override the default."""
+"""`execute` description without the guidance that points at the hidden file tools."""
+
+for _spec in _EXECUTE_ONLY_MODELS:
+    # Drop the general-purpose subagent so the `task` tool is never built, and
+    # hide `read_file`, which `FilesystemMiddleware` refuses to run without.
+    register_harness_profile(
+        _spec,
+        HarnessProfile(
+            excluded_tools=frozenset({"read_file"}),
+            general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
+        ),
+    )
+
 _WEB_SEARCH_MAX_RESULTS = 10
 _WEB_SEARCH_MAX_CHARS = 20_000
 
@@ -502,6 +530,13 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
     # prompt-free default. The sandbox workdir is already enforced by the shell
     # backend's `root_dir`.
     tools = await _mcp_tools(configurable)
+    if (configurable.get("model") or os.environ.get("HARBOR_MODEL")) in _EXECUTE_ONLY_MODELS:
+        return create_deep_agent(
+            model=model,
+            backend=backend,
+            tools=tools or None,
+            middleware=[_execute_only_filesystem(backend)],
+        )
     search_tool = _web_search_tool()
     if search_tool is not None:
         tools.append(search_tool)
@@ -510,6 +545,28 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
         backend=backend,
         tools=tools or None,
         skills=_skills(configurable),
+    )
+
+
+def _execute_only_filesystem(backend: LocalShellBackend) -> FilesystemMiddleware:
+    """Build a filesystem middleware whose only model-facing tool is `execute`.
+
+    Replaces the base `FilesystemMiddleware`. It also registers `read_file`,
+    which the middleware requires; the harness profile hides it from the model. Eviction is off because its
+    message tells the model to page with `read_file`, which this setup hides;
+    `LocalShellBackend` already caps command output at 100 KB.
+
+    Args:
+        backend: The shell backend `execute` runs on.
+
+    Returns:
+        The replacement middleware.
+    """
+    return FilesystemMiddleware(
+        backend=backend,
+        tools=["read_file", "execute"],
+        custom_tool_descriptions={"execute": _EXECUTE_ONLY_DESCRIPTION},
+        tool_token_limit_before_evict=None,
     )
 
 

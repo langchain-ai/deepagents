@@ -58,7 +58,9 @@ _JSON_SECRET = re.compile(
     r"(?i)([\"']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|"
     r"secret|client[_-]?secret|authorization)[\"']?\s*:\s*)([\"'])(?:\\.|(?!\2).)*\2"
 )
-_HOME = re.compile(r"(?:/Users|/home)/[^/\s'\"]+|[A-Za-z]:\\Users\\[^\\\s'\"]+")
+_HOME = re.compile(
+    r"(?<![\w.:/-])(?:/Users|/home)/[^/\s'\"]+|[A-Za-z]:\\Users\\[^\\\s'\"]+"
+)
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|"
     r"secret|client[_-]?secret)(\s*[=:]\s*)(['\"]?)[^\s'\",;]+\3"
@@ -89,6 +91,73 @@ def sanitize_status_error(text: str | None) -> str | None:
     line = _SECRET_ASSIGNMENT.sub(r"\1\2\3***\3", line)
     line = _HOME.sub("~", line)
     return line if len(line) <= _ERROR_LIMIT else f"{line[: _ERROR_LIMIT - 1]}…"
+
+
+_COMPOSED_STATUSES = frozenset(
+    {"unauthenticated", "disabled", "untrusted", "awaiting_reconnect"}
+)
+"""Server statuses whose messages dcode composes from fixed text and names."""
+
+_TIMEOUT_TEMPLATE = re.compile(
+    r"^MCP server '[^'\n]{1,200}' did not finish connecting and listing its tools "
+    r"within [\d.]+s\."
+)
+_TYPE_NAME = re.compile(
+    r"^(?:[a-z_][\w]*\.)*([A-Z]\w{0,60}(?:Error|Exception|Timeout|Group|Exit))\b"
+)
+_CONFIG_FILE = re.compile(r"^(?:\S*[/\\])?([\w.-]{1,80}\.(?:json|jsonc|toml))\b")
+_SAFE_REASON = re.compile(
+    r"(?i)\b(connection refused|connection reset|connection closed|"
+    r"name or service not known|nodename nor servname provided|"
+    r"temporary failure in name resolution|certificate verify failed|"
+    r"timed out|no such file or directory|permission denied|command not found|"
+    r"exited with (?:exit )?code -?\d+|http(?: status)? [1-5]\d\d|"
+    r"[45]\d\d (?:bad request|unauthorized|forbidden|not found|"
+    r"internal server error|bad gateway|service unavailable|gateway timeout)|"
+    r"expecting value|invalid json|unknown [a-z ]{1,30}tool)\b"
+)
+_LOG_HINT = "Set DEEPAGENTS_CODE_DEBUG=1 to keep the server log with the full error."
+
+
+def public_status_error(
+    text: str | None,
+    *,
+    status: str | None = None,
+    lead: str = "Could not connect",
+) -> str | None:
+    """Describe an error for the status route without raw diagnostics.
+
+    Messages dcode composes itself (login, approval, disable and timeout
+    guidance) are kept. Anything else is reduced to a category built from safe
+    fields: the exception type, a known failure reason, and a config file's
+    base name. URLs, paths, credentials and free exception text never cross
+    the route; the full error stays in the server log.
+
+    Args:
+        text: Raw error text, or `None`.
+        status: The server status the error belongs to, if any.
+        lead: Opening phrase for a categorized error.
+
+    Returns:
+        The public message, or `None` when `text` is `None`.
+    """
+    if text is None:
+        return None
+    line = next(iter(text.splitlines()), "").strip()
+    if status in _COMPOSED_STATUSES or _TIMEOUT_TEMPLATE.match(line):
+        return sanitize_status_error(line)
+    details: list[str] = []
+    config_file = _CONFIG_FILE.match(line)
+    if config_file is not None:
+        lead = f"Invalid MCP config in {config_file.group(1)}"
+    type_name = _TYPE_NAME.match(line)
+    if type_name is not None:
+        details.append(type_name.group(1))
+    reason = _SAFE_REASON.search(line)
+    if reason is not None:
+        details.append(reason.group(1))
+    detail = f" ({': '.join(details)})" if details else ""
+    return f"{lead}{detail}. {_LOG_HINT}"
 
 
 class RuntimeBuildError(RuntimeError):
@@ -230,7 +299,12 @@ class LaunchStatus:
         """
         servers = (
             [
-                {**payload, "error": sanitize_status_error(payload["error"])}
+                {
+                    **payload,
+                    "error": public_status_error(
+                        payload["error"], status=payload["status"]
+                    ),
+                }
                 for payload in (server.to_payload() for server in self.servers)
             ]
             if self.servers is not None and self.mcp_state == "settled"
@@ -242,11 +316,15 @@ class LaunchStatus:
             "revision": self.revision,
             "runtime": {
                 "state": self.runtime_state,
-                "error": sanitize_status_error(self.runtime_error),
+                "error": public_status_error(
+                    self.runtime_error, lead="The agent failed to build"
+                ),
             },
             "mcp": {
                 "state": self.mcp_state,
-                "error": sanitize_status_error(self.mcp_error),
+                "error": public_status_error(
+                    self.mcp_error, lead="MCP discovery failed"
+                ),
                 "total": self.mcp_total,
                 "settled": self.mcp_settled,
                 "servers": servers,

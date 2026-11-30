@@ -4936,6 +4936,8 @@ class TestDiscoveryDeadline:
             tools, manager, infos = await asyncio.wait_for(
                 _load_tools_from_config(config, progress=Progress()), timeout=5
             )
+            # The timed-out attempt is reaped in the background.
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
         try:
             by_name = {info.name: info for info in infos}
             assert by_name["ready"].status == "ok"
@@ -4985,6 +4987,7 @@ class TestDiscoveryDeadlineEdges:
                 _load_tools_from_config({"mcpServers": {"slow": {"command": "node"}}}),
                 timeout=5,
             )
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
         if manager is not None:
             await manager.cleanup()
 
@@ -5045,17 +5048,22 @@ class TestDiscoveryDeadlineIsPrompt:
         for name in ("stuck", "next"):
             mcp_servers.register(name, "tool")
         list_tools = StatefulProxyClient.list_tools
-        events: dict[str, float] = {}
+        next_listed = asyncio.Event()
+        overlapped: list[bool] = []
 
         async def stubborn(client: StatefulProxyClient) -> list[Tool]:
             if client.transport.server.name != "stuck":
-                events["next_listed"] = time.monotonic()
+                next_listed.set()
                 return await list_tools(client)
             try:
                 await asyncio.Event().wait()
             finally:
-                await asyncio.sleep(0.5)
-                events["finalizer_done"] = time.monotonic()
+                # Still unwinding: the next server must already have the slot.
+                try:
+                    await asyncio.wait_for(next_listed.wait(), timeout=20)
+                    overlapped.append(True)
+                except TimeoutError:
+                    overlapped.append(False)
             return []
 
         config = {
@@ -5073,15 +5081,89 @@ class TestDiscoveryDeadlineIsPrompt:
             _tools, manager, infos = await asyncio.wait_for(
                 _load_tools_from_config(config), timeout=30
             )
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
         if manager is not None:
             await manager.cleanup()
 
         by_name = {info.name: info for info in infos}
         assert by_name["stuck"].status == "error"
         assert by_name["next"].status == "ok"
-        # The next server started before the stuck one finished unwinding,
-        # and that unwinding was allowed to complete.
-        assert events["next_listed"] < events["finalizer_done"]
+        assert overlapped == [True]
+
+
+class TestReapAbandonedAttempt:
+    async def test_resources_opened_after_the_grace_period_are_closed(
+        self,
+    ) -> None:
+        """Resources an attempt opens after its grace period are still closed."""
+        from contextlib import AsyncExitStack
+
+        from deepagents_code import mcp_tools as module
+
+        owned = AsyncExitStack()
+        early_closed = asyncio.Event()
+        late_closed = asyncio.Event()
+        release = asyncio.Event()
+
+        async def close_early() -> None:
+            early_closed.set()
+
+        async def close_late() -> None:
+            late_closed.set()
+
+        async def attempt_body() -> None:
+            owned.push_async_callback(close_early)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+                owned.push_async_callback(close_late)
+
+        attempt = asyncio.create_task(attempt_body())
+        await asyncio.sleep(0)
+        with patch.object(module, "_MCP_REAP_TIMEOUT", 0.05):
+            module._abandon_attempt(attempt, owned)
+            await asyncio.wait_for(early_closed.wait(), timeout=5)
+            assert not late_closed.is_set()
+            release.set()
+            await asyncio.wait_for(late_closed.wait(), timeout=5)
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+
+    async def test_load_does_not_wait_for_a_stubborn_attempt(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """The final list is published while an abandoned attempt still unwinds."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        mcp_servers.register("stuck", "tool")
+        release = asyncio.Event()
+
+        async def stubborn(_client: StatefulProxyClient) -> list[Tool]:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+            return []
+
+        with (
+            patch("deepagents_code.mcp_tools._check_stdio_server"),
+            patch.object(StatefulProxyClient, "list_tools", stubborn),
+            patch.object(
+                module, "_server_startup_timeouts", lambda _i: {"stuck": 0.05}
+            ),
+        ):
+            _tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config({"mcpServers": {"stuck": {"command": "node"}}}),
+                timeout=10,
+            )
+            assert infos[0].status == "error"
+            assert module._ABANDONED_ATTEMPTS
+            release.set()
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+        if manager is not None:
+            await manager.cleanup()
 
 
 class TestMCPServerInfoPayload:

@@ -515,6 +515,57 @@ async def _finish_cleanup(task: asyncio.Task[None]) -> None:
         raise asyncio.CancelledError
 
 
+_ABANDONED_ATTEMPTS: set[asyncio.Task[None]] = set()
+"""Reaps of timed-out discovery attempts, kept alive until they finish."""
+
+
+def _abandon_attempt(
+    attempt: asyncio.Task[Any], owned: AsyncExitStack
+) -> asyncio.Task[None]:
+    """Hand an abandoned attempt to a background reap.
+
+    Returns:
+        The reap task; a timed-out attempt's reap is not awaited by the load.
+    """
+    reap = asyncio.create_task(_reap_attempt(attempt, owned))
+    _ABANDONED_ATTEMPTS.add(reap)
+    reap.add_done_callback(_ABANDONED_ATTEMPTS.discard)
+    return reap
+
+
+async def _reap_attempt(attempt: asyncio.Task[Any], owned: AsyncExitStack) -> None:
+    """Cancel an abandoned attempt once and close everything it opened.
+
+    The attempt gets a bounded grace period to unwind before its resources are
+    closed. Anything it registers after that is closed once it finishes, and
+    its outcome is retrieved so a late failure is logged rather than lost.
+    """
+    attempt.cancel()
+    try:
+        await asyncio.wait({attempt}, timeout=_MCP_REAP_TIMEOUT)
+    finally:
+        await _close_backend_stack(owned)
+    if not attempt.done():
+        logger.warning(
+            "MCP discovery did not stop within %gs of its deadline; "
+            "closed its resources and will close any it opens later",
+            _MCP_REAP_TIMEOUT,
+        )
+        await asyncio.wait({attempt})
+    _log_abandoned_outcome(attempt)
+    # Close anything registered after the first close; a no-op otherwise.
+    await _close_backend_stack(owned)
+
+
+def _log_abandoned_outcome(attempt: asyncio.Task[Any]) -> None:
+    """Retrieve an abandoned attempt's outcome so its failure is not lost."""
+    if attempt.cancelled():
+        return
+    exc = attempt.exception()
+    if exc is not None:
+        logger.debug("Abandoned MCP discovery attempt failed", exc_info=exc)
+
+
 async def _close_backend_stack(stack: AsyncExitStack) -> None:
     """Keep backend teardown alive when its owning load is cancelled."""
     await _finish_cleanup(asyncio.create_task(stack.aclose()))
@@ -2204,24 +2255,6 @@ async def _mount_backends(
         await backend.__aenter__()  # noqa: PLC2801 - explicit forced disconnect above
         return backend, await backend.list_tools()
 
-    async def reap(attempt: asyncio.Task[Any], owned: AsyncExitStack) -> None:
-        """Cancel an abandoned attempt once, then close whatever it opened.
-
-        The attempt gets a bounded grace period to unwind; its resources are
-        closed even if it does not finish or the reap itself is cancelled.
-        """
-        attempt.cancel()
-        try:
-            await asyncio.wait({attempt}, timeout=_MCP_REAP_TIMEOUT)
-        finally:
-            if not attempt.done():
-                logger.warning(
-                    "MCP discovery did not stop within %gs of its deadline; "
-                    "closing its resources anyway",
-                    _MCP_REAP_TIMEOUT,
-                )
-            await _close_backend_stack(owned)
-
     async def connect(
         server_name: str,
         prepare: Callable[[], Awaitable[ClientTransport | tuple[MCPServerStatus, str]]],
@@ -2236,7 +2269,8 @@ async def _mount_backends(
             # released on time. A late result is never published.
             done, _ = await asyncio.wait({attempt}, timeout=limit)
         except BaseException:
-            cleanups.append(asyncio.create_task(reap(attempt, owned)))
+            # The load itself is being torn down, so it waits for this reap.
+            cleanups.append(_abandon_attempt(attempt, owned))
             raise
         try:
             if attempt not in done:
@@ -2250,7 +2284,7 @@ async def _mount_backends(
                     "error",
                     _startup_timeout_message(server_name, limit),
                 )
-                cleanups.append(asyncio.create_task(reap(attempt, owned)))
+                _abandon_attempt(attempt, owned)
                 return
             backend, payload = attempt.result()
             if backend is not None:

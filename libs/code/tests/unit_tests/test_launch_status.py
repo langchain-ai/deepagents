@@ -72,7 +72,10 @@ class TestLaunchStatus:
         snapshot = _parse(status)
 
         assert snapshot.runtime_state == "failed"
-        assert snapshot.runtime_error == "ValueError: bad tools"
+        assert snapshot.runtime_error is not None
+        assert snapshot.runtime_error.startswith(
+            "The agent failed to build (ValueError)"
+        )
         assert snapshot.mcp_state == "failed"
 
     def test_newer_revisions_replace_older_ones_within_an_epoch(self) -> None:
@@ -271,8 +274,14 @@ async def test_status_route_serves_the_launch_snapshot() -> None:
     }
 
 
+_TIMEOUT_MESSAGE = (
+    "MCP server 'slow' did not finish connecting and listing its tools "
+    "within 5s. Raise `startupTimeout`."
+)
+
+
 class TestFailureAndRecovery:
-    def test_status_errors_are_sanitized(self) -> None:
+    def test_runtime_errors_cross_the_route_as_categories(self) -> None:
         status = LaunchStatus()
         status.runtime_failed(
             "ConnectError: https://user:pw@host.example/mcp?token=abc failed\nTrace"
@@ -280,7 +289,59 @@ class TestFailureAndRecovery:
 
         error = status.snapshot()["runtime"]["error"]
 
-        assert error == "ConnectError: https://***@host.example/mcp?… failed"
+        assert error.startswith("The agent failed to build (ConnectError).")
+        assert "host.example" not in error
+        assert "DEEPAGENTS_CODE_DEBUG" in error
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "ENOENT: /workspace/acme/private/.mcp.json",
+            "connect failed: https://internal.example.test/tenant/private-id/mcp",
+            "Authorization: Token SyntheticLettersOnly",
+            'bad {"api_key": "sk-1"}',
+        ],
+    )
+    def test_raw_server_errors_never_cross_the_route(self, raw: str) -> None:
+        from deepagents_code.launch_status import public_status_error
+
+        error = public_status_error(raw, status="error")
+
+        assert error is not None
+        for fragment in ("workspace", "internal", "Synthetic", "sk-1"):
+            assert fragment not in error
+
+    @pytest.mark.parametrize(
+        ("raw", "status", "expected"),
+        [
+            (
+                "httpx.ConnectError: [Errno 111] Connection refused",
+                "error",
+                "Could not connect (ConnectError: Connection refused).",
+            ),
+            (
+                "/p/.mcp.json: Expecting value: line 1 column 1",
+                "error",
+                "Invalid MCP config in .mcp.json (Expecting value).",
+            ),
+            ("Login required.", "unauthenticated", "Login required."),
+            (
+                "Not approved for this project.",
+                "untrusted",
+                "Not approved for this project.",
+            ),
+            (_TIMEOUT_MESSAGE, "error", _TIMEOUT_MESSAGE),
+        ],
+    )
+    def test_actionable_messages_survive(
+        self, raw: str, status: str, expected: str
+    ) -> None:
+        from deepagents_code.launch_status import public_status_error
+
+        error = public_status_error(raw, status=status)
+
+        assert error is not None
+        assert error.startswith(expected)
 
     @pytest.mark.parametrize(
         ("raw", "expected"),
@@ -289,31 +350,15 @@ class TestFailureAndRecovery:
             ("Authorization: token ghp_abc123456789", "Authorization: token ***"),
             ("access token has expired", "access token has expired"),
             ("ENOENT /Users/dariel/p/.mcp.json", "ENOENT ~/p/.mcp.json"),
+            ("https://api.example.com/home/v1", "https://api.example.com/home/v1"),
         ],
     )
-    def test_quoted_secrets_and_home_paths_are_redacted(
+    def test_composed_messages_are_still_redacted(
         self, raw: str, expected: str
     ) -> None:
         from deepagents_code.launch_status import sanitize_status_error
 
         assert sanitize_status_error(raw) == expected
-
-    def test_server_errors_are_sanitized(self) -> None:
-        status = LaunchStatus()
-        status.mcp_finished(
-            [
-                MCPServerInfo(
-                    name="s",
-                    transport="http",
-                    status="error",
-                    error="401 from https://h/mcp?api_key=secret",
-                )
-            ]
-        )
-
-        server = status.snapshot()["mcp"]["servers"][0]
-
-        assert server["error"] == "401 from https://h/mcp?…"
 
     def test_model_wait_works_on_a_second_event_loop(self) -> None:
         status = LaunchStatus()

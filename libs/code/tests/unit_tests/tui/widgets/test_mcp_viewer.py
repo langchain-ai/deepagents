@@ -1254,3 +1254,20 @@ def test_header_shows_discovery_time(duration_ms: int, label: str) -> None:
     )
 
     assert label in header.plain
+
+
+async def test_unavailable_message_is_not_parsed_as_markup() -> None:
+    """Bracketed error text renders literally instead of crashing the viewer."""
+    from deepagents_code.tui.widgets.mcp_viewer import MCPViewerScreen
+
+    message = "MCP discovery failed ([/tmp/x] [mcp])."
+
+    class _Host(App[None]):
+        def on_mount(self) -> None:
+            self.push_screen(MCPViewerScreen(server_info=[], unavailable=message))
+
+    app = _Host()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        placeholder = app.screen.query_one(".mcp-empty", Static)
+        assert message in str(placeholder.render())

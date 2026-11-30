@@ -26705,6 +26705,34 @@ class TestLaunchStatusWatch:
             assert info[0].status == "awaiting_reconnect"
             assert not app._mcp_logins_during_loading
 
+    async def test_login_during_loading_keeps_a_server_that_already_connected(
+        self,
+    ) -> None:
+        """Discovery that used the new token is not overwritten by the login."""
+        from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._mcp_loading = True
+            app._mcp_server_info = None
+            app._apply_optimistic_mcp_login_pending_state("notion")
+
+            app._settle_mcp_loading(
+                [
+                    MCPServerInfo(
+                        name="notion",
+                        transport="http",
+                        tools=(MCPToolInfo("search", ""),),
+                    )
+                ]
+            )
+
+            info = app._mcp_server_info
+            assert info is not None
+            assert info[0].status == "ok"
+            assert len(info[0].tools) == 1
+
     async def test_server_ready_clears_previous_mcp_progress(self) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:

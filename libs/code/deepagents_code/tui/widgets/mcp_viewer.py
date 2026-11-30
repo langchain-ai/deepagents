@@ -1359,7 +1359,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
                 if self._connecting
                 else self._unavailable or "No MCP servers configured."
             )
-            scroll.mount(Static(placeholder, classes="mcp-empty"))
+            scroll.mount(Static(placeholder, classes="mcp-empty", markup=False))
             return
 
         tokens = [tok for tok in query.lower().split() if tok]

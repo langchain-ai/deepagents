@@ -6901,7 +6901,7 @@ class DeepAgentsApp(App):
                     timeout=8,
                     markup=False,
                 )
-            if self._mcp_server_info is None:
+            if not self._mcp_server_info:
                 # Never let an unknown state read as "no servers configured".
                 self._mcp_status_unavailable = notice or "MCP status is unavailable."
             servers = self._mcp_server_info
@@ -6910,8 +6910,9 @@ class DeepAgentsApp(App):
         self._mcp_server_info = servers
         if servers is not None:
             # Logins finished while discovery was running apply to the list
-            # that just arrived.
-            for name in sorted(self._mcp_logins_during_loading):
+            # that just arrived, unless discovery already used the new token.
+            still_needed = {server.name for server in servers if server.status != "ok"}
+            for name in sorted(self._mcp_logins_during_loading & still_needed):
                 self._apply_optimistic_mcp_login_pending_state(name)
         self._mcp_logins_during_loading.clear()
         self._refresh_mcp_client_state()
@@ -7021,6 +7022,7 @@ class DeepAgentsApp(App):
         # nothing is left to settle it.
         self._cancel_launch_status_watch()
         self._mcp_loading = False
+        self._mcp_logins_during_loading.clear()
         if self._status_bar is not None:
             self._status_bar.set_mcp_progress(0, 0)
 
@@ -27356,6 +27358,10 @@ class DeepAgentsApp(App):
             # follow it so the MCP list refreshes and late failures surface.
             self._mcp_loading = self._mcp_preload_kwargs is not None
             self._mcp_status_unavailable = None
+            self._mcp_logins_during_loading.clear()
+            if self._mcp_loading:
+                # The previous agent's list does not describe the new server.
+                self._mcp_server_info = None
             self._start_launch_status_watch(self._agent)
             self._refresh_mcp_client_state()
             try:
@@ -31081,10 +31087,7 @@ class DeepAgentsApp(App):
             A user-facing failure, or `None` when the agent is usable.
         """
         if snapshot is not None and snapshot.runtime_state == "failed":
-            return (
-                "The agent failed to finish starting: "
-                f"{snapshot.runtime_error or 'unknown error'}"
-            )
+            return snapshot.runtime_error or "The agent failed to finish starting."
         if snapshot is None and not waited_for_graph:
             # Only the model was confirmed; without the status, nothing proves
             # the agent finished building.
@@ -32219,6 +32222,7 @@ class DeepAgentsApp(App):
         # already returned the destination's MCP list.
         self._mcp_loading = False
         self._mcp_status_unavailable = None
+        self._mcp_logins_during_loading.clear()
         self._mcp_server_info = mcp_server_info
         self._mcp_optimistic_original_server_info.clear()
         self._pending_mcp_login_reconnect = False

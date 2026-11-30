@@ -53,6 +53,7 @@ from deepagents.middleware.async_subagents import (
     TaskEvent,
 )
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
+from deepagents.middleware.mcp import MCPToolErrorMiddleware, MCPToolTimeoutError, MCPToolTimeoutMiddleware
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.rubric import (
     GRADER_SYSTEM_PROMPT,
@@ -95,6 +96,9 @@ __all__ = [
     "FilesystemPermission",
     "GraderResponse",
     "GraderVerdict",
+    "MCPToolErrorMiddleware",
+    "MCPToolTimeoutError",
+    "MCPToolTimeoutMiddleware",
     "MemoryMiddleware",
     "RubricEvaluation",
     "RubricMiddleware",

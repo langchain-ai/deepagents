@@ -41,6 +41,7 @@ from deepagents.middleware._prompt_caching import (
 from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 from deepagents.middleware.async_subagents import AsyncSubAgentMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.middleware.mcp import MCPToolErrorMiddleware, MCPToolTimeoutMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware, create_sub_agent
 from deepagents.middleware.summarization import SummarizationMiddleware, _DeepAgentsSummarizationMiddleware
@@ -3175,8 +3176,12 @@ class TestSkillsMiddlewarePlacement:
 
     @staticmethod
     def _tail(stack: list[AgentMiddleware]) -> list[str]:
-        """Return the names from `PatchToolCallsMiddleware` through prompt caching."""
-        names = [m.name for m in stack]
+        """Return the names from `PatchToolCallsMiddleware` through prompt caching.
+
+        Default MCP middleware is left out; these tests are about where Skills
+        and caller middleware land.
+        """
+        names = [m.name for m in stack if not isinstance(m, (MCPToolErrorMiddleware, MCPToolTimeoutMiddleware))]
         return names[names.index("PatchToolCallsMiddleware") : names.index("AnthropicPromptCachingMiddleware") + 1]
 
     def test_main_and_general_purpose_stacks_put_skills_after_user_middleware(self) -> None:

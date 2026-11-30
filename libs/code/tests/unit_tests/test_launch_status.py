@@ -519,3 +519,30 @@ class TestFailureAndRecovery:
                 await server_graph._workspace_runtime(binding)  # ty: ignore[invalid-argument-type]
 
         make.assert_not_called()
+
+    def test_rejected_auth_value_never_reaches_the_route(self) -> None:
+        """A credential pasted into `auth` is not echoed by validation."""
+        from deepagents_code.mcp_tools import _validate_server_config
+
+        with pytest.raises(ValueError, match="unsupported 'auth' value") as raised:
+            _validate_server_config(
+                "x",
+                {
+                    "type": "http",
+                    "url": "https://h.example/mcp",
+                    "auth": "SyntheticCredentialOnly",
+                },
+            )
+        status = LaunchStatus()
+        status.mcp_finished(
+            [
+                MCPServerInfo(
+                    name="x", transport="http", status="error", error=str(raised.value)
+                )
+            ]
+        )
+
+        body = json.dumps(status.snapshot())
+
+        assert "SyntheticCredentialOnly" not in body
+        assert "Only 'oauth' is supported" in body

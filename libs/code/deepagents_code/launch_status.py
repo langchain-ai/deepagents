@@ -93,18 +93,6 @@ def sanitize_status_error(text: str | None) -> str | None:
     return line if len(line) <= _ERROR_LIMIT else f"{line[: _ERROR_LIMIT - 1]}…"
 
 
-_COMPOSED_STATUSES = frozenset(
-    {"unauthenticated", "disabled", "untrusted", "awaiting_reconnect"}
-)
-"""Server statuses whose messages dcode composes from fixed text and names."""
-
-_TIMEOUT_TEMPLATE = re.compile(
-    r"MCP server '[^'\n]{1,200}' did not finish connecting and listing its tools "
-    r"within [\d.e+-]{1,20}s\. Raise `startupTimeout` for this server in its MCP "
-    r"config, or `\[mcp\]\.startup_timeout` in config\.toml "
-    r"\(DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT\)\."
-)
-"""The whole of `mcp_tools._startup_timeout_message`, matched exactly."""
 _TYPE_NAME = re.compile(
     r"^(?:[a-z_][\w]*\.)*([A-Z]\w{0,60}(?:Error|Exception|Timeout|Group|Exit))\b"
 )
@@ -149,11 +137,13 @@ def public_status_error(
 ) -> str | None:
     """Describe an error for the status route without raw diagnostics.
 
-    Messages dcode composes itself (login, approval, disable and timeout
-    guidance) are kept. Anything else is reduced to a category built from safe
-    fields: the exception type, a known failure reason, and a config file's
-    base name. URLs, paths, credentials and free exception text never cross
-    the route; the full error stays in the server log.
+    Server messages dcode composes itself (validation, preflight, login,
+    approval and timeout guidance) are kept, sanitized and with paths cut to
+    file names and URLs to their origin. Third-party exception text
+    (`ExternalErrorText`) and runtime or discovery errors are reduced to a
+    category built from safe fields: the exception type, a known failure
+    reason, and a config file's base name. The full error stays in the server
+    log.
 
     Args:
         text: Raw error text, or `None`.

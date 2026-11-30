@@ -575,7 +575,10 @@ class ExternalErrorText(str):  # noqa: FURB189  # must stay a real `str` for MCP
     """Error text copied from a third-party exception rather than written by dcode.
 
     It stays in `MCPServerInfo.error` for in-process display, but the launch
-    status route reduces it to a category instead of forwarding it.
+    status route reduces it to a category instead of forwarding it. Messages
+    dcode composes (config validation, env resolution, stdio preflight, config
+    file load errors) stay plain strings: they name fields and files, not
+    values, and are sanitized rather than categorized.
     """
 
     __slots__ = ()
@@ -700,7 +703,7 @@ def _validate_server_config(server_name: str, server_config: dict[str, Any]) -> 
             raise TypeError(error_msg)
     else:
         error_msg = (
-            f"Server '{server_name}' has unsupported transport type '{server_type}'. "
+            f"Server '{server_name}' has an unsupported transport type. "
             "Supported types: stdio, sse, http"
         )
         raise ValueError(error_msg)
@@ -708,9 +711,11 @@ def _validate_server_config(server_name: str, server_config: dict[str, Any]) -> 
     auth = server_config.get("auth")
     if auth is not None:
         if auth != "oauth":
+            # The rejected value is not echoed: a misplaced credential is the
+            # likeliest thing to end up in this field.
             msg = (
-                f"Server '{server_name}' has unsupported auth value "
-                f"{auth!r}. Only 'oauth' is supported."
+                f"Server '{server_name}' has an unsupported 'auth' value. "
+                "Only 'oauth' is supported."
             )
             raise ValueError(msg)
         if server_type == "stdio":

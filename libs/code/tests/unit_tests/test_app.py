@@ -26733,6 +26733,36 @@ class TestLaunchStatusWatch:
             assert info[0].status == "ok"
             assert len(info[0].tools) == 1
 
+    async def test_login_picked_up_by_discovery_clears_the_reconnect_hint(
+        self,
+    ) -> None:
+        """No reconnect is advertised when discovery already used the new token."""
+        from deepagents_code.mcp_tools import MCPServerInfo
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._mcp_loading = True
+            app._mcp_server_info = None
+            app._pending_mcp_login_reconnect = True
+            app._apply_optimistic_mcp_login_pending_state("notion")
+
+            app._settle_mcp_loading(
+                [
+                    MCPServerInfo(
+                        name="notion",
+                        transport="http",
+                        status="untrusted",
+                        error="Not approved for this project.",
+                    )
+                ]
+            )
+
+            info = app._mcp_server_info
+            assert info is not None
+            assert info[0].status == "untrusted"
+            assert app._pending_mcp_login_reconnect is False
+
     async def test_server_ready_clears_previous_mcp_progress(self) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
@@ -27251,6 +27281,41 @@ class TestRespawnServer:
             failures = [m for m in posted if isinstance(m, app.ServerStartFailed)]
             assert len(failures) == 1
             assert "Could not confirm" in str(failures[0].error)
+
+    async def test_late_runtime_failure_reports_the_server_logs_full_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The actionable message comes from this client's own server log."""
+        from deepagents_code.client.launch.server import _STARTUP_ERROR_MARKER
+
+        def failed(status: Any) -> None:  # noqa: ANN401
+            status.mcp_finished([])
+            status.runtime_failed("ValueError: interpreter_ptc names unknown tools")
+
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            proc = await self._prepare(app)
+            proc._read_log_file = MagicMock(
+                return_value=(
+                    "noise\n"
+                    f"{_STARTUP_ERROR_MARKER}ValueError: interpreter_ptc names "
+                    "unknown tools: foo, bar\n"
+                )
+            )
+            monkeypatch.setattr(
+                app,
+                "_await_launch_runtime",
+                AsyncMock(return_value=_launch_snapshot(failed)),
+            )
+            posted: list[Any] = []
+            monkeypatch.setattr(app, "post_message", posted.append)
+
+            result = await app._restart_server_manual_result()
+
+            assert result.restarted is False
+            failures = [m for m in posted if isinstance(m, app.ServerStartFailed)]
+            assert "unknown tools: foo, bar" in str(failures[0].error)
 
     @pytest.mark.parametrize("no_mcp", [False, True])
     async def test_late_runtime_failure_fails_the_restart(

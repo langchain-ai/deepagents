@@ -57,7 +57,7 @@ if TYPE_CHECKING:
         Sequence,
     )
     from ssl import SSLContext
-    from typing import TextIO
+    from typing import Self, TextIO
 
     import httpx2
     from fastmcp.client import Client as FastMCPClient
@@ -557,6 +557,11 @@ async def _reap_attempt(attempt: asyncio.Task[Any], owned: AsyncExitStack) -> No
     await _close_backend_stack(owned)
 
 
+async def _bounded_wait(reap: asyncio.Task[None]) -> None:
+    """Wait for a reap's grace period and first close, but never indefinitely."""
+    await asyncio.wait({reap}, timeout=_MCP_REAP_TIMEOUT * 2)
+
+
 def _log_abandoned_outcome(attempt: asyncio.Task[Any]) -> None:
     """Retrieve an abandoned attempt's outcome so its failure is not lost."""
     if attempt.cancelled():
@@ -564,6 +569,19 @@ def _log_abandoned_outcome(attempt: asyncio.Task[Any]) -> None:
     exc = attempt.exception()
     if exc is not None:
         logger.debug("Abandoned MCP discovery attempt failed", exc_info=exc)
+
+
+class ExternalErrorText(str):  # noqa: FURB189  # must stay a real `str` for MCPServerInfo and JSON
+    """Error text copied from a third-party exception rather than written by dcode.
+
+    It stays in `MCPServerInfo.error` for in-process display, but the launch
+    status route reduces it to a category instead of forwarding it.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, exc: BaseException) -> Self:  # noqa: D102
+        return super().__new__(cls, str(exc))
 
 
 async def _close_backend_stack(stack: AsyncExitStack) -> None:
@@ -2269,8 +2287,11 @@ async def _mount_backends(
             # released on time. A late result is never published.
             done, _ = await asyncio.wait({attempt}, timeout=limit)
         except BaseException:
-            # The load itself is being torn down, so it waits for this reap.
-            cleanups.append(_abandon_attempt(attempt, owned))
+            # The load itself is being torn down: wait for the reap's grace
+            # period and first close, but never indefinitely. The reap keeps
+            # running in the background to close anything opened later.
+            reap = _abandon_attempt(attempt, owned)
+            cleanups.append(asyncio.create_task(_bounded_wait(reap)))
             raise
         try:
             if attempt not in done:
@@ -2414,7 +2435,7 @@ def _classify_connect_failure(
     logger.warning(
         "MCP server '%s' skipped: connection failed", server_name, exc_info=exc
     )
-    return ("error", str(exc))
+    return ("error", ExternalErrorText(exc))
 
 
 async def _load_tools_from_config(
@@ -2596,7 +2617,7 @@ async def _load_tools_from_config(
                     exc.__class__.__name__,
                 )
             else:
-                error = str(exc)
+                error = ExternalErrorText(exc)
                 logger.warning(
                     "MCP server '%s' skipped: config/setup failed",
                     server_name,
@@ -2687,7 +2708,7 @@ async def _load_tools_from_config(
                 f"MCP server {server_name!r}: tool construction failed "
                 "after resolving environment variables."
                 if redact_failure_details
-                else str(exc)
+                else ExternalErrorText(exc)
             )
             logger.warning(
                 "MCP server '%s' skipped: tool construction failed",

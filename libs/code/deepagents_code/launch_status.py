@@ -99,9 +99,12 @@ _COMPOSED_STATUSES = frozenset(
 """Server statuses whose messages dcode composes from fixed text and names."""
 
 _TIMEOUT_TEMPLATE = re.compile(
-    r"^MCP server '[^'\n]{1,200}' did not finish connecting and listing its tools "
-    r"within [\d.]+s\."
+    r"MCP server '[^'\n]{1,200}' did not finish connecting and listing its tools "
+    r"within [\d.e+-]{1,20}s\. Raise `startupTimeout` for this server in its MCP "
+    r"config, or `\[mcp\]\.startup_timeout` in config\.toml "
+    r"\(DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT\)\."
 )
+"""The whole of `mcp_tools._startup_timeout_message`, matched exactly."""
 _TYPE_NAME = re.compile(
     r"^(?:[a-z_][\w]*\.)*([A-Z]\w{0,60}(?:Error|Exception|Timeout|Group|Exit))\b"
 )
@@ -116,7 +119,26 @@ _SAFE_REASON = re.compile(
     r"internal server error|bad gateway|service unavailable|gateway timeout)|"
     r"expecting value|invalid json|unknown [a-z ]{1,30}tool)\b"
 )
-_LOG_HINT = "Set DEEPAGENTS_CODE_DEBUG=1 to keep the server log with the full error."
+_MISSING_COMMAND = re.compile(r"No such file or directory: '([\w.+-]{1,60})'")
+_ABS_PATH = re.compile(
+    r"(?<![\w.:/~-])(?:~|[A-Za-z]:)?[/\\](?:[^\s'\"/\\]+[/\\])+([^\s'\"/\\:,;)]+)"
+)
+_URL_PATH = re.compile(r"\b(?P<origin>[a-z][a-z0-9+.-]*://[^/\s'\"]+)/[^\s'\"]*")
+
+
+def _without_locations(text: str | None) -> str | None:
+    """Reduce absolute paths to their file name and URLs to their origin.
+
+    Returns:
+        The text with locations shortened, or `None` for `None`.
+    """
+    if text is None:
+        return None
+    text = _URL_PATH.sub(r"\g<origin>/…", text)
+    return _ABS_PATH.sub(r"\1", text)
+
+
+_LOG_HINT = "The full error is in the dcode server log."
 
 
 def public_status_error(
@@ -143,9 +165,12 @@ def public_status_error(
     """
     if text is None:
         return None
+    from deepagents_code.mcp_tools import ExternalErrorText
+
+    if status is not None and not isinstance(text, ExternalErrorText):
+        # Written by dcode from config values and fixed guidance.
+        return _without_locations(sanitize_status_error(text))
     line = next(iter(text.splitlines()), "").strip()
-    if status in _COMPOSED_STATUSES or _TIMEOUT_TEMPLATE.match(line):
-        return sanitize_status_error(line)
     details: list[str] = []
     config_file = _CONFIG_FILE.match(line)
     if config_file is not None:
@@ -155,7 +180,10 @@ def public_status_error(
         details.append(type_name.group(1))
     reason = _SAFE_REASON.search(line)
     if reason is not None:
-        details.append(reason.group(1))
+        missing = _MISSING_COMMAND.search(line)
+        details.append(
+            f"{reason.group(1)}: {missing.group(1)}" if missing else reason.group(1)
+        )
     detail = f" ({': '.join(details)})" if details else ""
     return f"{lead}{detail}. {_LOG_HINT}"
 

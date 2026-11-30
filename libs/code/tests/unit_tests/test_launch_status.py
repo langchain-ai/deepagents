@@ -275,8 +275,9 @@ async def test_status_route_serves_the_launch_snapshot() -> None:
 
 
 _TIMEOUT_MESSAGE = (
-    "MCP server 'slow' did not finish connecting and listing its tools "
-    "within 5s. Raise `startupTimeout`."
+    "MCP server 'slow' did not finish connecting and listing its tools within 5s. "
+    "Raise `startupTimeout` for this server in its MCP config, or "
+    "`[mcp].startup_timeout` in config.toml (DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT)."
 )
 
 
@@ -291,7 +292,7 @@ class TestFailureAndRecovery:
 
         assert error.startswith("The agent failed to build (ConnectError).")
         assert "host.example" not in error
-        assert "DEEPAGENTS_CODE_DEBUG" in error
+        assert "server log" in error
 
     @pytest.mark.parametrize(
         "raw",
@@ -300,29 +301,39 @@ class TestFailureAndRecovery:
             "connect failed: https://internal.example.test/tenant/private-id/mcp",
             "Authorization: Token SyntheticLettersOnly",
             'bad {"api_key": "sk-1"}',
+            (
+                "MCP server 'slow' did not finish connecting and listing its tools "
+                "within 5s. Failed to read /workspace/demo/private.json"
+            ),
         ],
     )
     def test_raw_server_errors_never_cross_the_route(self, raw: str) -> None:
         from deepagents_code.launch_status import public_status_error
+        from deepagents_code.mcp_tools import ExternalErrorText
 
-        error = public_status_error(raw, status="error")
+        error = public_status_error(ExternalErrorText(Exception(raw)), status="error")
 
         assert error is not None
-        for fragment in ("workspace", "internal", "Synthetic", "sk-1"):
+        for fragment in ("workspace", "internal", "Synthetic", "sk-1", "private"):
             assert fragment not in error
 
     @pytest.mark.parametrize(
         ("raw", "status", "expected"),
         [
             (
-                "httpx.ConnectError: [Errno 111] Connection refused",
+                "Server 'gh' 'startupTimeout' must be between 1 and 600 seconds",
                 "error",
-                "Could not connect (ConnectError: Connection refused).",
+                "Server 'gh' 'startupTimeout' must be between 1 and 600 seconds",
             ),
             (
-                "/p/.mcp.json: Expecting value: line 1 column 1",
+                "Command 'uvx' for MCP server 'x' was not found on PATH",
                 "error",
-                "Invalid MCP config in .mcp.json (Expecting value).",
+                "Command 'uvx' for MCP server 'x' was not found on PATH",
+            ),
+            (
+                "/home/a/proj/.mcp.json: Server 'x' missing required field 'command'",
+                "error",
+                ".mcp.json: Server 'x' missing required field 'command'",
             ),
             ("Login required.", "unauthenticated", "Login required."),
             (
@@ -339,6 +350,30 @@ class TestFailureAndRecovery:
         from deepagents_code.launch_status import public_status_error
 
         error = public_status_error(raw, status=status)
+
+        assert error is not None
+        assert error.startswith(expected)
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (
+                "httpx.ConnectError: [Errno 111] Connection refused",
+                "Could not connect (ConnectError: Connection refused).",
+            ),
+            (
+                "Client failed to connect: [Errno 2] No such file or directory: 'npx'",
+                "Could not connect (No such file or directory: npx).",
+            ),
+        ],
+    )
+    def test_third_party_errors_keep_their_category(
+        self, raw: str, expected: str
+    ) -> None:
+        from deepagents_code.launch_status import public_status_error
+        from deepagents_code.mcp_tools import ExternalErrorText
+
+        error = public_status_error(ExternalErrorText(Exception(raw)), status="error")
 
         assert error is not None
         assert error.startswith(expected)

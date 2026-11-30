@@ -5129,6 +5129,45 @@ class TestReapAbandonedAttempt:
             await asyncio.wait_for(late_closed.wait(), timeout=5)
             await asyncio.gather(*module._ABANDONED_ATTEMPTS)
 
+    async def test_cancelling_the_load_does_not_wait_on_a_stubborn_attempt(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """Cancellation propagates after a bounded wait; late cleanup continues."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        mcp_servers.register("stuck", "tool")
+        listing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def stubborn(_client: StatefulProxyClient) -> list[Tool]:
+            listing.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+            return []
+
+        with (
+            patch("deepagents_code.mcp_tools._check_stdio_server"),
+            patch.object(StatefulProxyClient, "list_tools", stubborn),
+            patch.object(module, "_MCP_REAP_TIMEOUT", 0.05),
+            patch.object(
+                module, "_server_startup_timeouts", lambda _i: {"stuck": 30.0}
+            ),
+        ):
+            load = asyncio.create_task(
+                _load_tools_from_config({"mcpServers": {"stuck": {"command": "node"}}})
+            )
+            await asyncio.wait_for(listing.wait(), timeout=10)
+            load.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(load, timeout=5)
+            assert module._ABANDONED_ATTEMPTS
+            release.set()
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+
     async def test_load_does_not_wait_for_a_stubborn_attempt(
         self, mcp_servers: MCPServerRegistry
     ) -> None:

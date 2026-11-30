@@ -6862,7 +6862,7 @@ class DeepAgentsApp(App):
                 notice = (
                     None
                     if snapshot.runtime_state == "failed"
-                    else f"MCP discovery failed ({snapshot.mcp_error or 'unknown'})."
+                    else snapshot.mcp_error or "MCP discovery failed."
                 )
                 self._settle_mcp_loading(None, notice=notice)
             elif self._status_bar is not None:
@@ -6870,13 +6870,40 @@ class DeepAgentsApp(App):
                     snapshot.mcp_settled, snapshot.mcp_total
                 )
         if snapshot.runtime_state == "failed":
+            reason = await self._startup_error_from_server_log()
             await self._mount_message(
                 ErrorMessage(
                     "The agent failed to finish starting: "
-                    f"{snapshot.runtime_error or 'unknown error'}. "
-                    "Run /reload to retry."
+                    f"{reason or snapshot.runtime_error or 'unknown error'} "
+                    "Run /reload to retry.",
                 )
             )
+
+    async def _startup_error_from_server_log(self) -> str | None:
+        """Read the full startup failure from this client's own server log.
+
+        The status route only carries a categorized error; the owned server's
+        log, which this client already captures, has the actionable message.
+
+        Returns:
+            The marked startup error, or `None` when none is available.
+        """
+        from deepagents_code.client.launch.server import (
+            _extract_startup_error_marker,
+        )
+
+        read_log = getattr(self._server_proc, "_read_log_file", None)
+        if not callable(read_log):
+            return None
+        try:
+            output = await asyncio.to_thread(read_log)
+        except Exception:
+            logger.debug("Could not read the server log", exc_info=True)
+            return None
+        if not isinstance(output, str):
+            return None
+        marker = _extract_startup_error_marker(output)
+        return f"{marker.rstrip('.')}." if marker else None
 
     def _settle_mcp_loading(
         self, servers: list[MCPServerInfo] | None, *, notice: str | None = None
@@ -6911,9 +6938,16 @@ class DeepAgentsApp(App):
         if servers is not None:
             # Logins finished while discovery was running apply to the list
             # that just arrived, unless discovery already used the new token.
-            still_needed = {server.name for server in servers if server.status != "ok"}
-            for name in sorted(self._mcp_logins_during_loading & still_needed):
+            still_needed = {
+                server.name for server in servers if server.status == "unauthenticated"
+            }
+            replay = self._mcp_logins_during_loading & still_needed
+            for name in sorted(replay):
                 self._apply_optimistic_mcp_login_pending_state(name)
+            if self._mcp_logins_during_loading and not replay:
+                # Discovery already used every new token; nothing to reconnect.
+                self._pending_mcp_login_reconnect = False
+                self._sync_pending_mcp_reconnect()
         self._mcp_logins_during_loading.clear()
         self._refresh_mcp_client_state()
 
@@ -31224,6 +31258,8 @@ class DeepAgentsApp(App):
             if failure is not None:
                 # The server resolved its model, but the agent either failed to
                 # build or could not be confirmed as built.
+                if snapshot is not None and snapshot.runtime_state == "failed":
+                    failure = await self._startup_error_from_server_log() or failure
                 self._connecting = False
                 self._reconnecting = False
                 self._sync_status_connection()

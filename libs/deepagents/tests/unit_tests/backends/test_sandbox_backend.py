@@ -2033,29 +2033,16 @@ def test_glob_path_not_found_sets_error() -> None:
     assert result.error == "Path '/missing': path_not_found"
 
 
-@pytest.mark.parametrize("code", ["path_not_found", "not_a_directory", "permission_denied", "invalid_pattern", "pattern_too_broad"])
-def test_glob_expected_error_not_logged_at_error(code: str, caplog: pytest.LogCaptureFixture) -> None:
-    """Expected helper codes describe the caller's input, so they must not log at ERROR."""
+def test_glob_error_code_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A helper error code is a normal tool outcome, so glob logs nothing, like `read`."""
     sandbox = MockSandbox()
-    sandbox._next_output = json.dumps({"error": code})
+    sandbox._next_output = json.dumps({"error": "path_not_found"})
 
     with caplog.at_level(logging.DEBUG, logger="deepagents.backends.sandbox"):
         result = sandbox.glob("*.py", path="/missing")
 
-    assert result.error == f"Path '/missing': {code}"
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-
-
-def test_glob_unknown_error_logged_at_error(caplog: pytest.LogCaptureFixture) -> None:
-    """An unrecognized helper code is a backend fault and stays at ERROR."""
-    sandbox = MockSandbox()
-    sandbox._next_output = json.dumps({"error": "internal_error: KeyError: 'x'"})
-
-    with caplog.at_level(logging.ERROR, logger="deepagents.backends.sandbox"):
-        result = sandbox.glob("*.py", path="/workspace")
-
-    assert result.matches is None
-    assert any(r.levelno == logging.ERROR and "returned error" in r.getMessage() for r in caplog.records)
+    assert result.error == "Path '/missing': path_not_found"
+    assert not caplog.records
 
 
 def test_glob_empty_returns_empty_matches() -> None:

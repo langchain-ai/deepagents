@@ -1168,7 +1168,7 @@ def _glob_output_shortcut(result: ExecuteResponse, output: str, search_path: str
     """
     if result.exit_code is not None and result.exit_code != 0:
         detail = output[:200] if output else f"exit code {result.exit_code}"
-        logger.error("Sandbox glob helper failed for path %r: %s", search_path, detail)
+        logger.warning("Sandbox glob helper failed for path %r: %s", search_path, detail)
         return GlobResult(matches=None, error=f"Path '{search_path}': glob helper failed: {detail}")
     if not output:
         return GlobResult(
@@ -1202,22 +1202,6 @@ def _glob_warning_reason(
     if current is None:
         return "budget"
     return current
-
-
-_GLOB_EXPECTED_ERRORS: Final = frozenset({"path_not_found", "not_a_directory", "permission_denied", "invalid_pattern", "pattern_too_broad"})
-"""Glob helper error codes that describe the caller's input, not a backend fault."""
-
-
-def _glob_error_result(error: str, search_path: str) -> GlobResult:
-    """Wrap a helper error code, logging only unrecognized codes at ERROR.
-
-    Known codes are ordinary tool outcomes (e.g. a model globbing a missing
-    directory), like `read` on a missing file, so they must not trip error
-    trackers that report ERROR-level records.
-    """
-    level = logging.DEBUG if error in _GLOB_EXPECTED_ERRORS else logging.ERROR
-    logger.log(level, "Sandbox glob returned error %r for path %r", error, search_path)
-    return GlobResult(matches=None, error=f"Path '{search_path}': {error}")
 
 
 def _parse_glob_output(result: ExecuteResponse, search_path: str) -> GlobResult:
@@ -1279,9 +1263,9 @@ def _parse_glob_output(result: ExecuteResponse, search_path: str) -> GlobResult:
                 payload[:200],
             )
     if error is not None:
-        return _glob_error_result(error, search_path)
+        return GlobResult(matches=None, error=f"Path '{search_path}': {error}")
     if unparsed:
-        logger.error(
+        logger.warning(
             "Sandbox glob emitted %d unparseable line(s) for path %r; first: %s",
             len(unparsed),
             search_path,

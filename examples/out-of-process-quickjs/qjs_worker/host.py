@@ -39,7 +39,7 @@ class WorkerConfig:
     host_timeout: float = 10.0  # wall clock after which the host kills the worker
     cpu_seconds: int = 60  # RLIMIT_CPU over the worker's whole life
     max_files: int = 16
-    max_evals: int = 100  # recycle after this many evals
+    max_evals: int = 100  # recycle at the end of the turn that reaches this many evals
     seccomp: bool = sys.platform == "linux"
     user: str = "nobody"  # applied only when the host runs as root
     # Prefix for the worker command, e.g. ["runsc", "--network=none", "do"] or
@@ -149,7 +149,9 @@ class ProcessSlot:
     """A `Slot` whose QuickJS Context lives in a pooled worker process.
 
     The worker is the Context: closing the Context kills it, and the next eval
-    takes a fresh one from the pool. Async only, so run the agent with
+    takes a fresh one from the pool. A worker recycled after a timeout, OOM or
+    crash can't be trusted to snapshot, so the thread rolls back to its last
+    snapshot, from the end of the previous turn. Async only, so run the agent with
     `ainvoke`/`astream`. `fs` and `task()` are not bridged; create the
     middleware with `subagents=False` and no `fs`.
     """
@@ -162,13 +164,15 @@ class ProcessSlot:
         self.eval_running = False
         self.snapshot: bytes | None = None  # the snapshot the live worker still matches
         self.restored = False  # a worker restores a snapshot at most once
+        self.taking = asyncio.Lock()  # one worker per slot, even for overlapping calls
 
     async def _live_worker(self) -> WorkerProcess:
-        if self.worker is None or self.worker.proc.returncode is not None:
-            self.worker = await self.pool.take()
-            self.snapshot, self.restored = None, False
-            await self.worker.send({"op": "init", "memory_limit": self.config.memory_limit})
-        return self.worker
+        async with self.taking:
+            if self.worker is None or self.worker.proc.returncode is not None:
+                self.worker = await self.pool.take()
+                self.snapshot, self.restored = None, False
+                await self.worker.send({"op": "init", "memory_limit": self.config.memory_limit})
+            return self.worker
 
     async def _close_worker(self) -> None:
         if self.worker is not None:
@@ -192,8 +196,14 @@ class ProcessSlot:
             return EvalOutcome(error_type="ConcurrentEval", error_message="another eval call is still running")
         if tools is not None:
             self.tools = {to_camel_case(tool.name): tool for tool in tools}
-        worker = await self._live_worker()
         self.eval_running = True
+        try:
+            return await self._eval(code, outer_runtime, close_context_after=close_context_after)
+        finally:
+            self.eval_running = False
+
+    async def _eval(self, code: str, outer_runtime: ToolRuntime | None, *, close_context_after: bool) -> EvalOutcome:
+        worker = await self._live_worker()
         worker.evals += 1
         self.snapshot = None
         outcome = None
@@ -202,11 +212,9 @@ class ProcessSlot:
         except TimeoutError:
             outcome = EvalOutcome(error_type="HostTimeout", error_message="worker killed after host_timeout")
         finally:
-            self.eval_running = False
             # No outcome means the eval was cancelled with its script still
             # running: the worker can't be reused.
-            recycle = outcome is None or outcome.error_type in RECYCLE_ON
-            if recycle or close_context_after or worker.evals >= self.pool.config.max_evals:
+            if outcome is None or outcome.error_type in RECYCLE_ON or close_context_after:
                 await self._close_worker()
         return outcome
 
@@ -270,8 +278,13 @@ class ProcessSlot:
         if self.worker is None or self.snapshot is not None:
             return None
         reply = await self.worker.request({"op": "snapshot"})
-        self.snapshot, self.restored = base64.b64decode(reply["data"]), True
-        return self.snapshot
+        snapshot = base64.b64decode(reply["data"])
+        self.snapshot, self.restored = snapshot, True
+        # Recycle a worn-out worker only once its state is saved: the next
+        # turn restores this snapshot into a fresh one.
+        if self.worker.evals >= self.pool.config.max_evals:
+            await self._close_worker()
+        return snapshot
 
     async def aclose_context(self, *, keep_snapshot: bytes | None = None) -> None:
         if keep_snapshot is None or keep_snapshot != self.snapshot:

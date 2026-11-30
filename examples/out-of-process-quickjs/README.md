@@ -23,7 +23,7 @@ The worker:
 - has rlimits on CPU time, open files and core dumps;
 - on Linux, installs a seccomp filter after QuickJS has loaded. The filter blocks file opens, sockets, exec and new processes;
 - talks to the host only through length-prefixed JSON frames on stdin/stdout;
-- is thrown away after a timeout, out-of-memory, a crash, a cancelled eval, the host's wall-clock limit, or `max_evals` evals. A pool keeps replacements started.
+- is thrown away after a timeout, out-of-memory, a crash, a cancelled eval, or the host's wall-clock limit, and at the end of a turn once it has run `max_evals` evals. A pool keeps replacements started.
 
 `ProcessSlot` is async only (run the agent with `ainvoke`/`astream`). It doesn't bridge `fs` or `task()`, so create the middleware with `subagents=False` and no `fs`.
 

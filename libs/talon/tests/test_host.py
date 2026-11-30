@@ -47,6 +47,7 @@ from deepagents_talon.authorization import (
     CallbackURLRequested,
     DeviceCode,
 )
+from deepagents_talon.mcp_auth import MCPAuthorizationError, format_login_error
 
 
 class RecordingScheduler:
@@ -343,6 +344,35 @@ class DeviceAuthorizationAgent(BlockingAgent):
         )
         await self.released.wait()
         return AgentResult(text="authorization:completed")
+
+
+class ConcurrentAuthorizationAgent(BlockingAgent):
+    """Start a second MCP login while the first one awaits its callback."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
+        self.attempted = asyncio.Event()
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        self.requests.append(request)
+        assert request.authorization_handler is not None
+        expires_at = asyncio.get_running_loop().time() + 30
+        for server_name in ("notion", "linear"):
+            binding = AuthorizationBinding(
+                server_name=server_name,
+                invocation_id=f"tool-call-{server_name}",
+                expires_at=expires_at,
+            )
+            try:
+                await request.authorization_handler(
+                    AuthorizationURL(binding=binding, url="https://auth.example/authorize")
+                )
+            except MCPAuthorizationError as exc:
+                self.errors.append(format_login_error(ExceptionGroup("flow", [exc])))
+        self.attempted.set()
+        await self.released.wait()
+        return AgentResult(text="authorization:pending")
 
 
 def _config(tmp_path: Path, env: dict[str, str] | None = None) -> TalonConfig:
@@ -2505,3 +2535,26 @@ async def test_failed_turn_reports_checkpointed_tool_activity(
         assert "sensitive upstream detail" not in response
     finally:
         await host.stop()
+
+
+async def test_second_mcp_authorization_tells_agent_to_wait(tmp_path: Path) -> None:
+    channel = RecordingChannel(provider="telegram")
+    agent = ConcurrentAuthorizationAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+
+    await host.receive_message(
+        channel,
+        ChannelMessage(conversation_id="chat", text="log in to both", sender_id="operator"),
+    )
+    async with asyncio.timeout(2):
+        await agent.attempted.wait()
+
+    (error,) = agent.errors
+    assert "`notion` is still pending" in error
+    assert "one MCP server can be authorized at a time" in error
+    assert "retry `linear`" in error
+    assert len(channel.sent) == 1
+    assert "`notion`" in channel.sent[0][1]
+    assert host._authorization_flows["telegram:chat"].binding.server_name == "notion"
+    await host.stop()

@@ -1245,7 +1245,7 @@ async def _preseed_slack_client_info(storage: FileTokenStorage) -> None:
 
 def format_login_error(exc: BaseException) -> str:
     """Return a credential-safe OAuth failure message."""
-    if isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
     if isinstance(exc, MCPAuthorizationError):
         return str(exc) or "OAuth authorization failed; retry login."

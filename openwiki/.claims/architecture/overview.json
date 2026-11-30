@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:c146cf40c452848ed9cd37429a3ae361b6864bab21556643e73eefa6ec67fa92",
+  "pageVersion": "sha256:14e342c457105e17f66f1b9786b8de15ce98d3011636898d185ad49e7195e0eb",
   "claims": [
     {
       "id": "claim_5ef39897fd084ab1ab8be36de0d9b51e",
@@ -106,7 +106,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/README.md",
-          "version": "repo-file-v1:sha256:ca03c379606c60b0e51e551f2316beb60cd3518444444c406ae234b4cee4ebac"
+          "version": "repo-file-v1:sha256:7aeb3fdaf3be706e6c217c2440c9892707e05b0da56c6b47131defc61ff2de77"
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
@@ -120,7 +120,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/README.md",
-          "version": "repo-file-v1:sha256:ca03c379606c60b0e51e551f2316beb60cd3518444444c406ae234b4cee4ebac"
+          "version": "repo-file-v1:sha256:7aeb3fdaf3be706e6c217c2440c9892707e05b0da56c6b47131defc61ff2de77"
         }
       ]
     },
@@ -299,10 +299,70 @@
           "version": "repo-lines-v1:sha256:6dcc31625c296db75084a6bdc09709531b51ed69a686ca2cc5e3d0e567278c1f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0YzcxOWVkNmQ1NWY1YzZlZGQzODU1MjFjMGFkNTE2NmZhZDRiYTQzMjhmOGUwZDI0ZjdkOWJjMmIxZjQxYTY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NWEwNWNiNzU4MzBiOTJlOWJlMGRiZjU0OGNlZGU3MTM2YTdmMzcyMThkODI0NWNjNjQ0OGFhYTc4MTk2ZTU3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5NzI5ZGZlMGI5OTc1MjU4ZTIzMGZiNjAyNjYwNjlkMmVmZWNhMGM1NTZkNmJmZGZlMzhiYmNiNDhkNjA4NWMwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2MDMyNDE3N2ZhOTA3MDRlOGU3MzNkM2NlYjMzMWY2MTMxZDRiYjNhZTRjZjk0YTEyNzZmODU0OWRjZjQyZTkyIn0"
         }
       ]
+    },
+    {
+      "id": "claim_30cc6746fd0e4789b7d91bc14186c6ba",
+      "statement": "The Talon CLI creates its environment-derived configuration and assistant state before host startup, then selects requested or enabled channel adapters; `--once` starts and stops that same host, while `mcp` and `pairing` are separate management subcommands.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L215-L275",
+          "version": "repo-lines-v1:sha256:238a53f337bd40e29a1cb98bef88701be59911d4852861ce88fc983be7a09378:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmYzkyMjNhY2Y4NmU1MDA5NmE0NDUzMzMzNDE4ODZkMTc0MWU1NTdhZDFmMDRhMjA2ZmFhOGJmOTg2MzdhOWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3M2ViNGQ3M2EwN2RhOWNmYzg5NTAyNDE1YTgzN2JmZGQwMzI5NjIwMDY2ZGUzZWQ3YmUyNzhjNjJhNGRiMTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIzMjFkNmM1Y2MxYTZmYzRlYmU4Mjc0NTI4YTdhYjlhNTU4NTczOTg5ODFmODhkMjg5YmYxZTBjOGIyZDdmYjUifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L66-L124",
+          "version": "repo-lines-v1:sha256:d051d4cc2eccd5415f5a6377f8c1af6694330af562d0a4ca7ebbff82e08e4c7c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwYmM1MTI2NWRhM2M0OTRiZGQyOTQwOGMwZTE3NzY2NWJmZWFkNmZkMjc5MzZmMDU5ZDJjNTU3YjE5YTNjZTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmYTIwODU4YWY2NDI0N2FhNDdmMzFkMWUwMDQ0ZjcxMDc1NmJkMjc0Y2Y1MmYwODk3ZjgxNTU3YzU1MjViZjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM2MDlmMWYzZGE4ZTliODUxMzE3ZTFhOTcxYWM5N2M1YTE2YmQ5NjYzYzZjNzMzMTIzMTk2ZjI5NTg0MTI5MjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiODhmYzQzM2Y2YTQ3MzdlMmFlNmZhNzgxZWE2ZWQ3MTdmZjQ4NjRmNWJjMmJjYTAxODJjZGNjODYzMzQxMjQifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L58-L134",
+          "version": "repo-lines-v1:sha256:5c81e502d976e8c1bb496482a2a2c695d5282bb6f8dc6e58ca78622dc33dd095:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyMGI0NTNmNWUwYzkyZDVmNmMyNTFhNWVhMTk2MGQ3MmYzYmQwNzk1NmFlODU3ZGEyMGUzMWE4OGM1NTk2OWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMDhmMzg4OWY5NDBmMTY5MmZkZjM2NjIwZTI0MmIzMjk0NTQ1MjE4MWUzZjAyZGUwMzQ3M2JhZWI3MWQyZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkZTdjNWIzNGI2ODI0ODc5ZDk3N2Y5YmJjNjUzYTJhOGUzZmQwNWRhMzU4OGI5NjRlYzRiYjQ0ZDQyZWY1ZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkM2ExMzgwNjBjNWU2YTZjMWM5NWEyYTE0ZjkwYjQyMDBjNDdlOGRiNGFkNjJiZmJmMDViMWUwZmQ0N2IwNWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1bb26b2027ec44609adfa85da405ce6e",
+      "statement": "Without `DEEPAGENTS_TALON_MODEL` or `AGENT_MODEL`, Talon uses `EchoAgentRuntime`; with a model it opens the sandbox, independent checkpoint and history contexts, wraps the checkpointer for conversation history, loads MCP tools, and builds `DeepAgentRuntime`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/README.md#L22-L30",
+          "version": "repo-lines-v1:sha256:6614a12d62fa64f71a66e28b460790d3b0ac38234611bdd27c8b117c77e93d20:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWRlMmY1MzI4ZWU2ZTgwNTBlOGFhZmQ4ZGM4NjlhMDY5Y2Q5NTg0ZWRhYWY1NGZlNTg5ZDczYzNiN2RjZDc5OSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWFjOTdlZTE1ZDZjZTZjYzJkMWIyZTVkZjUwNGNjYTZlNmY1MzgzOWYxMzlmYTlhY2Y4MDZkYTIwNTk1NzE0MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGM3NjA0Y2EwOGQyZmQxZDQzNjQzZGQ1YWViMTA2MmYwYzZmZjFhMGVlMTllZDA5MTkwMWIwODljZTVlYjcwMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjNhOGNmNTgzMmVmMmMzMjNjZjZlMDVmZTI3OWM1MGU0Y2VmN2FjZjg0ZmI1NjExZmQ2NjM0ZTQ3ZWYwMTdiNCJ9"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L215-L250",
+          "version": "repo-lines-v1:sha256:2b6a04eb998d705fbd0b3c0f771170a9b0b0bf1b12b7505327bd96d9f11dfbdc:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmYzkyMjNhY2Y4NmU1MDA5NmE0NDUzMzMzNDE4ODZkMTc0MWU1NTdhZDFmMDRhMjA2ZmFhOGJmOTg2MzdhOWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5YzVjZjJmMGZkYjM0YTEzOWJmMzBiYzhjYjM3YjYwOTlmODcxNjViOTJkMjlkYmJjYzA1ZjAyNWFiY2QxYTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlmZjNmMGI1MmVlOGQxMjZkMzc3NGYxMmI3MmM5YjY0NTRlMDEwYWE4OGM3ODFiZjc3MGY4OTEzY2VjZmI1ZjkifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L278-L313",
+          "version": "repo-lines-v1:sha256:5e6fc288685e902c2d8580da0eadfefed706ea47c359df72e01152aa77c4255d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhZDgzMDFjYzBmYjBjNjYwZWNhMjkyODY4ZTdkMjYwNzEwODk4YTgyMjU5MTBiNGMxZGQ5OWZlOTkyZjUwZWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzZjgyZWJlNTc4ZGU5YzkzZTdhNThkNzNjZDIyMWRkMzExNDNlNTA5NmVlNzA5ZTY0MTEyMWEwZGFiM2JiNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0NWRjY2NiN2JmYmEwYTZjNzI0MjNlYTE2NjdiMjMwNTBjNzY5MzM1MmEzOTU1YjZhNmNhYWRmMTVkZTA3NmUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3aa1fe8311084e898ea01f13da27410d",
+      "statement": "Talon namespaces persistent state under a validated assistant ID and defaults to `~/.deepagents/<assistant_id>/`; home bootstrap creates restrictive directories, preserves existing default Markdown files, and ensures the assistant-local approval policy file exists.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L288-L317",
+          "version": "repo-lines-v1:sha256:b4adda1f0ce91a1550afd54fb7d9ad9b2580be0b835446d8d67a05116b394fa3:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1NzBhODAyNjQ5NjQ4MDAwYTFiZjcyYTk2ZDQ4ODhkNjI1ZWUzZWYwMjlkOTY4NGQ5ZTJjYWMxNWJjNzQwMGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZhNTVjM2UyZDFkM2M5MTY4ODJkYTUxNzZiNTEwYTU2MDUyZjQ5OWRjZDZmMTcwNzQ3NDA3Mzc0NDI0ZDk0ZDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU5NDFkMGI2NjlmNTdlZjM5OGVlNTExMGM4ODZjNmYwMzEyZWYzMzkwZTE0MzBkNDA5MzMwNWVmMGUzMDlhMTEifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L58-L134",
+          "version": "repo-lines-v1:sha256:5c81e502d976e8c1bb496482a2a2c695d5282bb6f8dc6e58ca78622dc33dd095:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyMGI0NTNmNWUwYzkyZDVmNmMyNTFhNWVhMTk2MGQ3MmYzYmQwNzk1NmFlODU3ZGEyMGUzMWE4OGM1NTk2OWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMDhmMzg4OWY5NDBmMTY5MmZkZjM2NjIwZTI0MmIzMjk0NTQ1MjE4MWUzZjAyZGUwMzQ3M2JhZWI3MWQyZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkZTdjNWIzNGI2ODI0ODc5ZDk3N2Y5YmJjNjUzYTJhOGUzZmQwNWRhMzU4OGI5NjRlYzRiYjQ0ZDQyZWY1ZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkM2ExMzgwNjBjNWU2YTZjMWM5NWEyYTE0ZjkwYjQyMDBjNDdlOGRiNGFkNjJiZmJmMDViMWUwZmQ0N2IwNWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_830b596bab7d4ce884b057e62a3c623c",
+      "statement": "Talon's package Makefile runs WhatsApp bridge tests before socket-disabled Python tests, and its lint target runs Ruff checks and formatting verification followed by `ty` type checking.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/Makefile#L12-L34",
+          "version": "repo-lines-v1:sha256:ce6f9f577cf1a16c97e68da9edfbd8b4199151174ee77e1cb1e3445c7dce92ff:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzMjE4OWUyZGI5MzNiNmEyYWQ5NmI0ZGUwODc3ZDE1NTg5YzU4MmMzYjRjM2JlZGNkNDY1MDA0YzQ4OGI5ZDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiNjM1OTE0OGFkMzFhZjNlMzgwZWVhYTAzMDcyYjJlYzIyMjI2M2Y2YzA1OWY5YTg0MzUxN2Y1ODA5NTE2MGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY5NDE1MTdmMzYyOGJkNGVhMTdmZDUwYTJmYjc1YzVkMGIyZWM1YTJlZmY2MmY5YTE4ZTBjY2IxNmM4MTM5N2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZlOTZjZTZlYjIyOTY2Y2M2MDBmODg3ZmZmZDM1NWI1ZDNiYWZkMjZhNmQ5YzYxNTEyZWI1NGJmMDlhMDliNmEifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-29T08:04:04.517Z"
+    "at": "2026-11-30T08:04:23.793Z"
   }
 }

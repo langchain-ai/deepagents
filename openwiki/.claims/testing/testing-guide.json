@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:ff6a0db4154b6042a5f4741b40871ff2eb4ba0b949d695701310ab0c75d0e237",
+  "pageVersion": "sha256:2b84bb5a77f455967382c4708ad5ae4347011a02213ea589fb0fc5c53e9a0b16",
   "claims": [
     {
       "id": "claim_9b874aaaa31741e0b658ac34a75025a1",
@@ -341,10 +341,82 @@
           "version": "repo-lines-v1:sha256:ebde9b22286a6f6b4e14d35f593987b0f93118334613fe4c3ae411a8249a3b57:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmMzQ1ODNhNTk4NzY3YmY1NmFlZmViNjVlMjAzM2ExNjUxY2M0YzhkN2U2ZjBhZjNlNWNmZDMyOTNmOTMzYjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1MzgxMWI0NmJhOGIzMDE5MGI4OWJhNzA0ZGZhM2Y0NDEzZjNmY2Q0Nzk2YjNmZmIxN2I0ZjgyNzIxODI4M2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVkNTM4Njg5MGIxZDc3YWMzNjI5Zjc4NWY0YTgwNDY1NjA4ODgyYzY3M2E2NTVkZjZiNDQzYThmYjliODI4YTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZmNTRjZTUyN2U2NmE0NTQ3ZjllYmUzOTEwNjU4ZDc1ODdhOWRhNjgzMjgxZDE0ZWUyZTQxODJmZWExNDI5MmEifQ"
         }
       ]
+    },
+    {
+      "id": "claim_7504459a1e554bc7b2bce3550e38b932",
+      "statement": "Talon configuration tests require assistant-home initialization to create default approve/reject policy entries only when `tools.json` is absent, preserve existing policy bytes, reject malformed policy without overwriting it, and reject checkpoint resolution through a symlinked assistant home.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L111-L134",
+          "version": "repo-lines-v1:sha256:b5b1c8a4e7e1c7c804930ceca71381c0f6acea10c506648fe3b470bcd3bd005c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImViNThkZmI0ZGQ0MGY1YTJmM2M2Yjc1N2JlY2FlZmZiZGZkNjJiNDExYjVkM2Y5YzM4NjI5YTczNTQwMDg4MjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMDhmMzg4OWY5NDBmMTY5MmZkZjM2NjIwZTI0MmIzMjk0NTQ1MjE4MWUzZjAyZGUwMzQ3M2JhZWI3MWQyZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhiODg2OTE5N2FiYTNiNTM2OTA0NDNlMDljZTgxOTFmYjJkYjNkZTIyY2JjMDQ3NWY5NzBmZjU1NzUxNjU2MmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkM2ExMzgwNjBjNWU2YTZjMWM5NWEyYTE0ZjkwYjQyMDBjNDdlOGRiNGFkNjJiZmJmMDViMWUwZmQ0N2IwNWMifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L30-L39",
+          "version": "repo-lines-v1:sha256:b217d672ad8f1e7e80a1a3df1dd85ec19797c8b301dac7e654cd2a2fd7429837:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4N2UyZDVkODFiMGJmYzg1M2M1MmE0NjRjZDE5MzdhYjFkNDNmOWYwNmRhMTdiZWQwMjRhN2Y2OTQ1MzQ3ZWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhZmJhMDUyN2MzOTUzYzRiNmUwZTViNTczOWJhODM2MTJmODA1M2JjZGM5NDY2NzMwMTkzY2QxZDU5MGI0MDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA3NmUxYzQzOGMxMjZiMzJkMGI0NTJkNGJmZWNkOWQ1NGJkYTA3YzgxZDBkZDE2NTQ0ZjRmMmY3NzYzYTZjYjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhNzQ3YjFkNjBkZDVmMTIyZDllYWYxMTNlNTQ2ZTgxODM2MzY0YmQ2MmZkZWM4ZDg5MzBhNmUxZGU0NTQyZTkifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/test_config.py#L46-L106",
+          "version": "repo-lines-v1:sha256:db9d48dffc86306e0a90f2e3d57c59e0c185f4b4e67bb46942f67d6111e37863:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmNmJhZGI0OWI0NzMyMjY3MTgxY2U5M2U5MGZlZTBlYzZkYzhkZmYyZjY2MDdhOGFkYTdiNmU4YTEwOGRmNjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5ZjA4ODNkZTI1MTVkZWVlMDQ0YTM4MzA0NzhkOTk4YzhmZDJhNmUyMzNkMDVjZjEwMmE4ODVmYTRmMWRmMzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ4MjMwNWU2YTc0ZWZjYjhiYTViNzdkZjdlYjExZWEyY2QxZWUzN2E5ZDMzY2EwYzM0YzFlYWY4YTE1OThmNzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjMTYxNDhjYTRlZjY5Y2QwZDY1Y2I5NDY5NmM4MmQ3ZWY2MDk4MjY2M2JlNGJhNTRhMjVhYWVlMjYyZTNlMzIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_23be203743e2411881abff775992e487",
+      "statement": "Talon runtime tests require tool and MCP graph replacement to be transactional, preserve the graph that raised an approval interrupt until that approval resumes, scope authorization handlers to an invocation, and retain a request conversation ID as the graph thread ID across turns.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/tests/test_runtime.py#L155-L245",
+          "version": "repo-lines-v1:sha256:44372b2bc7359721fab3e95f1e70082ba528e9c4537887f7cf3f752a6652daef:eyJzZWxlY3RlZExpbmVDb3VudCI6OTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliZmRkNjgyMTU0NjEzZGMzNzNhMjY2MjkyNWEzNzU4NzFlMWFkODNjZGY0YzRhM2E2ZjdiMzk3ZGMxOGVlMTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFmZTRiOTBjZjM4MGNiN2MwMjgyMDkyZmY5ZGIyNTI1Mjk1YWYzYjdjNzE0NzI1YTVlZTdhYTUyZTg3OGRmNzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwOGNhNzI2OGYwMjMxNWI3NGJmOWYxOTIzNjExYmQ2Y2QwODM1N2E2NGVkYTU1OTRkYTY3MmNjZTg2YmY2MWEifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/test_runtime.py#L827-L845",
+          "version": "repo-lines-v1:sha256:fa402db18f8fb44fe7c1aabc3807285326e3d050f73decea18cb3816e7152b5d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4MmUzOWI4MDY3NDE1YjEwZGNiZDljODY0YTBjODBjY2JmZTFiNTRjNGU2ZmUwMTMzMzExOWUwZWU3OTlmZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxM2MxNDI3ZmY3YWNiZTM3ZTBiMjA0ZjkxMjZhMzIyMDg0Y2ZhYzg0YzE4NjdjOGU5YTRhY2U4ZWJkMDlkZjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM4Yzc5MzRkNWE0Yjk5Zjc1NTAzYTRkYWM4YzkyNGU4ZThiNTYxOTFjNDI4OThiMmI4MTBkZmZlYzBiODk4YjgifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/test_runtime.py#L953-L993",
+          "version": "repo-lines-v1:sha256:5f99d1c9b96277702b0544056b24fad8ebdbe4fec7fcb3744421e3252cd17628:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjNTA3NGY2NTQ3ODlmZDlhOGNjNDIyODNiNzBlZWFjYTZmZTAyNGU3ZTUzZDVkYzU0MGE1YTMxOGY3ZmM2YzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MzAxNDg5YjJhZGMzMWFkZDA1YmFiOWQ4ZmM3YzZkZjcwYmI2YTRiNGUyNjdhYWM2NGI0NmI3YTZhZTU2N2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU1ZmM2MTNjOGRkNzc2NzJmYjhjZWQ0M2IxYzlkMjZiMjg0ZjgzNWJmZTQzNjI2ODMzNzZlYzEyZmU1YjliZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhZTllN2Q5NTY2NDgzOGFjNjYxMjc1NmI0OGU2MjZkN2UxZjkxZjRiZTQ1ODk4NjI4YTE3M2FkMmIxZTc1ZTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_9d1d4d9d9775448ebdf14a1772e925b7",
+      "statement": "Talon pairing tests require provider-bound, expiring single-use sender codes and fail-closed private pairing storage; pairing administration stays operator-only, and revocation cancels work, pauses the revoked sender's jobs, rejects or withholds their scheduled runs until reapproval, without revoking environment-configured senders.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L165-L260",
+          "version": "repo-lines-v1:sha256:fba20aebab93da489cb2885ba72c6ffb424e153478ad8610f3824ff5c8fc7d67:eyJzZWxlY3RlZExpbmVDb3VudCI6OTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0ZDA5NWQ5ZmE4OWIxZjdlMjVlNmNjOWU4ZWUzOGIzOGNhODk5ZWFmNjkyNWJlZjFmMDM2OGRkMDcxYzZjYjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkNzlhM2E5OWFmOTAxZDE1MmM3MDMyYmUxNmYwZDg4NzAzNGYxNGUxMzJhN2QxZDFmNDA1N2U1NjVjOTFiYmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNiOTRlNTZjYzY3NzU2ZGE0MTRiMDFiNWZkYWM5YjkzNWNmNzNhMzU5ZjFmNDBjMTJlZjMyOTA0NGFjNTZhOTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkwYjE1ZDAyZWZhMTEzMGZlNzVjZDI2MzBhN2I2YTIxMDM5NWJiNzcwOGMwZjIyZTE2YzY4MjFjODQ0MzAwNTAifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L449-L518",
+          "version": "repo-lines-v1:sha256:87c48891aef84b0ce45393ae7e3e7a08093bb22982ff9dc2374326a0177f6ae1:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3YmRhYzI4ZTEyZGNmN2E3MTNmZjc3MzVmODBjYzI0Yjg1OGQ3ZjYzYTFmNDM2MThiNGQyOWQ3YjBhZDc5OGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkMjQ0ZWEyNjU0OTcxZWNmMzJiN2Y3M2I2ZmY3ZWI5ZGFkODFlNWY1ZWY2ZDEzYTAwY2Q3MTcwYWEyMzk0ZWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhNzQ3YzUxNTdmZGE4MTAyYzJiNGM0Mzg1NTVmNzFjYzQwNjkzYTE5NjgzM2M4NzBmZjQyZDc5NmUyZWQzMzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjczMzlmMjY4YzkwNmRlMTFhOWFlMzI4OGRiNTM2YTI1YzI4ZWI3MTk2ZmRlOTQ2Y2FjNzQxYzY2MThjZTgyYWMifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L529-L666",
+          "version": "repo-lines-v1:sha256:2e3d6b40af3d56b6558f9065db065b177977b010448fb42f259538100cddc234:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmYTE3NTAwYTg0YmJlN2M3OThjYjhlYjIxMzIzYmJiZTBjMWFjMThlMTA3YzJjZjhiYzk4ZWU0Y2FkZGZmMGFiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzNzFjNGNmNjZhYzBiYjhiZTMyNzZiNTk4OGU0MjViMzFjM2E5ZjQyYWVhNTdiYjhiMTMzYzhkNGFhYzM4OWRhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4Y2M0YTdkMWNjNzk2YWJhM2U0NjcyMzMyN2Y1MTdlOWY4MTE5ODJkMjUwZjA3MDI5ODZlNGI1NzY0YWQ5NTg5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NDk3ZjdiMmIzZWFhNzNmNGU1NDMyMWEzM2VlNjUyNTdkNWYzNjViN2IxZjRiYzhiNjljZjcwYTg4OTE1OGMwIn0"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L695-L705",
+          "version": "repo-lines-v1:sha256:c123681ae4bef0c334335830fda84bd78fe04aa0ca1b73f93c3faf32b8419e33:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4OWMyZGM4MDQ1MGY2ODRiOWY3MmM5NDM5NjFmNjQ3NmQyYjAxNjM3OTg2NTE3ZWZmM2FhZGFhMTU2ODRmYWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5MWY4NGM1NGExOGI1YmZkZjg0YmJmNjMxZjI1OTQyNTMxZTg1NWE3MTk1ODFlZjg1YTM4N2NjODM2YWUwYjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhODJlYmU5ZWQ0MDdjM2E2YmE0YjAwMzQyOTJiYWE1MmMxMWNlNWFlMjg2MTA3NDAyZGU0NzkyZWVlY2FjZmMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0e1837bb0a514b688a7a97784f031121",
+      "statement": "Talon host lifecycle tests require failed channel startup to unwind started and partially started channels and the agent without starting the scheduler, require shutdown to continue after a component stop error, and preserve the provider conversation ID separately from the namespaced agent thread used for a reply.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/tests/test_host.py#L2072-L2112",
+          "version": "repo-lines-v1:sha256:505a40512930fa965c61be939a60ac91e3fdd2319c46a99caec8249f0a105d97:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmMjc3OTVlNjk1NGQwZGZlMGM0OWNhYjBhOGZmOGU5MDAxMGI2OTY0NjE3YWE3OGI1MGNiOGU1NTk2ZmM2YWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZkMWY3ZGRjYzc4MjAyODUzMWU1YmI0NDIzYjY3MmE0NDE1OTcwN2RhY2MyNDVkN2ZlZDU3YzJiNWRlMjBjNGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFkOTUzODcxMTljNWFjZjg2ZTEwOWE1MjM3NWRhODNjMjgzNWU4MDRhNzJhZTQ1YWY5MDIzNGYyZmZjZjVmMzkifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/test_host.py#L2265-L2306",
+          "version": "repo-lines-v1:sha256:3f94bb932b6a30383a460ddd1dad950546e5a1f036901f293c7ae32fbb2b2b65:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwMDVlN2IwMzczNjBiOTJjNzk1NDlkYzI4MWQyMTAxOWUyNDEzMDhlNjQ5NTNiMmY2YTY3YjJhNGI0ZjllYTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlMWVhY2ExNTJhYjM5NjA4NzFkNmQzOWJhMTY5NGZlMzI4ZDYzNTJlMTQwM2EyNDU4ZDk2MjEwZGZhODFiNTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1ZTRlNmFmMDc1NDFkN2FhNDJmNGM2NTcxMWNmZDQwNTJiMzRiZjY2ZjdmMmY4MDY4NzIwNTVlMTc2ZjBkZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzNGQ2MWI0YjFhMGZjOTljN2Q3ZWExYWY0NTM1YzVmNjM0MDA3MGY5ZmFmODlkNDFhOTE0OWNhNmVlNzliOWIifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-29T08:04:04.517Z"
+    "at": "2026-11-30T08:04:23.793Z"
   }
 }

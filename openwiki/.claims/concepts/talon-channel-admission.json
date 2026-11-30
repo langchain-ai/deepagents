@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:caf6974123ddb624fbcb2262cac5159a95dcad9b039278f3f21f1f978c1c0f8f",
+  "pageVersion": "sha256:411d367c7362a4f2b7bb80762f5de3eaab7a456e5d628825ce87226a61e93f35",
   "claims": [
     {
       "id": "claim_0c5d862f533545f9aadcc99ac6555b7d",
@@ -177,10 +177,100 @@
           "version": "repo-lines-v1:sha256:7111c36fd17129d51547625ba8de042be24aa5f5f3b6a08b57654edae59f8db7:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmMzQ1ODNhNTk4NzY3YmY1NmFlZmViNjVlMjAzM2ExNjUxY2M0YzhkN2U2ZjBhZjNlNWNmZDMyOTNmOTMzYjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3YjJiZmY3Yjg1ZmNkYjkzNjA1ZTU4MDY4YThmMzc5ZWZmOTJiY2M5ZmNkYWViOGI1ODBjYjhmZGNlYTcxNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI2MGEyZjhhYjBhNzVmOGEzNjcxMjI0MGM3MWFhNzM3MzQyYTMzYzkwN2FiMWJjZTA4NWMyZDIzMDU1YTU3ZTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNhYmYwYWJlYzJjMjQxZWI2OGJlMzBjYjY5ZWE5ZDBhZDc3NTQyN2RmZTZlMzEyMzk1MDBhY2YzZTMzYjRmZGYifQ"
         }
       ]
+    },
+    {
+      "id": "claim_0219fa8680304598ada4cb6a8ffdc630",
+      "statement": "Opt-in sender pairing is available for Discord, Slack, and Telegram but not WhatsApp, cannot be combined with open exposure, and adds persisted paired-sender admission without making a paired sender an operator or allowing them to administer pairing or tool approval policy.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L1-L16",
+          "version": "repo-lines-v1:sha256:cfc434247992f65218f99c8ac8ee7a3aee85e426bc20ad9e85dea4cd6125f3b7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmNGQ0OWE0NGY4ZGIxMDhhOTVmMjRmZmE2YTRiN2YzNjgxNzNmYTNhMjU4NGZmZTU2MjE0NzkwZGY5NDRjMWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEzMDNlY2RkNGE0ZDEwZjE5YzczZmQ0MmZkMTI0MzdmZDMzNTRhODI2ODE2MDVkYTUyNTVhOTdhMzkwNjhkYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1YjZlODcwNmI0MzA0N2YyYTZkYjY3ZjEzMjYzODU5NTYwNGU2N2YzNjk2Njg3NmNlMDE1OGYwMDUzZTZiZDEifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L389-L423",
+          "version": "repo-lines-v1:sha256:856516bc57ab70255a1586746d21cfd212227539a7cbb37724426444b36b0fac:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjYjc1YWMzNWNkYmExZjE2MDQwM2Q1ZWJmNzc1YTk0NjkyN2U3NzYxZDJmZmU3ODVhNGY1ODA1ZDYwZDhjYzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjZjM4Y2FkNTMwZDg1ZDMyNTA3ZjQ5Yzk3YTE3MTFlNTgxMjY5YzQ0MmU5ODk0MDhjOTBiZTIwOGEyYzIzZGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImExNTZlMTljNWUwMDE2YzE5MWQ1OTdmZjY2OWZiNmI1NmZkM2UzZDdkZmY4ODA1ZWE4NDM0MGYzODhkZTEwNWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5YzkyZGUyZTNiOTQyMzQxM2RkNmQwMzAzNjQxNjQwMWE1MjQ0YTc1MDIxZTA0YTUwYWNlNTdhNTNhNjdlNDYifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L617-L667",
+          "version": "repo-lines-v1:sha256:5588b863291e618d7cd65b4527ad907509ec1495397aaeff86120010cfb5c7a9:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc5ODk1ZmNjYzJlZTAxMjIwMWQ5MDEwN2VhMWU5ZjAxOWUxMTAzMjA5NzRhOTBkZTk5ZjdlODA3NWEyZTE0ODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3ZGRlZDZiNTMzNDYyYzgyZGI2ZGI0MTQ2YmQ5Y2ZjMjQyY2VlYWM1YTA2MWI0Njc2ZDg1OTVmMDFlNTFjMDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ5ZDlmMTNlY2M3ODdmMzM2ZTZhNWYwOTI3YjQ2YWZiOWJjZTA4YzAwNzQyZTJmN2I1ODExNzg4MjMzMWZiZGMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5e9ab91e67c74a0caa648332e862ac64",
+      "statement": "For an unpaired sender, the pairing store persists a provider-, sender-, and DM-bound request with an eight-character secure code, one-hour expiry, single-use approval, and per-channel pending and approved capacities; state mutation is lock-protected and atomically replaced, while malformed, unreadable, nonregular, oversized, or symlinked stores fail closed for admission.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L158-L237",
+          "version": "repo-lines-v1:sha256:2f398e576d763486fd5997abbac72fbe5146380b068f017027518976788bfb76:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4ODhlY2U1ZTQzNWY1NzZhNDMyNTYwYzUzNjkzYTBmOGYwMDNjNzIyODgzNjAxMzI2MDUwZTZlYWU1N2VjMWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ3NjQ4MDA0ZDEyMWZiMzVlZWY5MWU1OTM2ZGNmN2I1ZGY5M2I1M2ZiN2IzYTU0ZDVjZjhkNDFkZWU2MGRkODYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIwOWM0Zjg4ODRhMjBkZjFkYjY2ZGFjOTFiMWExZTcyNDMwZWZiNzMzMDFmOTJhM2MyZDlhMzJiZTkwYTk3OTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1NzU2NzkwYWZhMDcyNGYyNjE5N2MxM2Q4MWE3YTdiOTQ2N2RhMWVlNjZmM2QyZmNiODBiYzhhM2MxMDc2NGEifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L252-L330",
+          "version": "repo-lines-v1:sha256:1ae57ba653e6ca1a35221f0ef01facb7b35e7e0faeb5ada45fc29a9e97e683bd:eyJzZWxlY3RlZExpbmVDb3VudCI6NzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJjZmQ3ZWYyZjNhZjUwY2FiZTg5MjY3YWU2M2E5NDIxZWMxNzgxZmIyZTFhNzQyMzc1NDE4OGQ1ZmIxZjRhZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5NWUxMTNhYmRhNDlhNGQyZGJmZGViZTJhZTkwZjAxYWNiMzY4ZGE0MGRmYmZkNTEyNmYzNGNhYTc2YzIzODMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU0ZDE3NjU5NjE1NjgyMDBiYWZlNTkxYmI4NzQ4NjVkZmMzYzY0YzllNzYxMjc5ODRlYWFjZTZiZWMzODBiMGIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImViYTM3Y2Q1ZDdjZDk0NTljMmYxMWMwZjNkNDU2MzY2ZTI5ZGQ1MGJkMTJjZmY1ZmM4MzEwMmM5MTQ3ZTc2OWYifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L345-L361",
+          "version": "repo-lines-v1:sha256:70abafca868272186034bf29453bca777e23033ee160b440829836d5b0d95a6c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkNzIxMzEyMjhkZTMxYzcwN2Q4MDFkOGMxMzljNDdkMDQyMjhjNjBhM2UwODUxNWFhNTU4YjNlNGI2OWZjNDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5ZGYwODg1MzkwNjFjMGI2ZGZkMzZmMzQ0MDVhYTRmZGJmY2UwYjhhMGY5OTZmNzQyZjk5MWU5MGYwN2ZmMWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRhMjY2YWUzNTg2MTdjYzUyMTcyMTgyOGYzZmI1NWFlMjQyMjQwZDUwYzIzMWVjNGE0NzZhMzc1OTU4ZDYwNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhOGI5Y2MwZmJmZGU2Y2ZlMGRiNjFlMTBjOGFmYTkzNzg4NDkxZTY5ZWViZGRhMjJkNWZjOWUzODkxODNlMzYifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L45-L60",
+          "version": "repo-lines-v1:sha256:529511ca650942fbece42419713c52b7650ab499bb5b12f2149a29fd080ea69c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiMDJkMzZlZDE4ODZmZmE4ZjA4NDM1Mzg4OGI0MzE0ZWNjYzJhZmFmNTE1N2RhMGExZTEyM2Q4ZDE5YjJkNzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU0NzI1MmY4NDYzYmY4ZGVmYmNhMTBhMWU2YzkxN2RiODQ0MjhlMjQ2NDI0ZTI3NGE2YWJhMzdmNzhjMDUxNzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1YzFjNDYyZTJhMzlkNzQ3NTlmNWUxYjEyNmY3NjgzYTJiNzMwMTE4ZTE4ZjUxMjJiMDhjZWRlZWI2NTBlMjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRkYTAyOGMxNWRkMDVjNzBhNjUxN2JiZmQwNGUyMjliZWVmMWRlZjIxN2Q0MGU1MGVlY2Y4MTNkNjNlZDJhYWYifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/pairing.py#L739-L832",
+          "version": "repo-lines-v1:sha256:efd86a9dd556a0d358d4fe5b1470c8501531ffa1244b3cf90542c948b79b1550:eyJzZWxlY3RlZExpbmVDb3VudCI6OTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjNTc0MDQzYWI2MzU4NGFjMDgxYzE0ZWZjZGY0ZTI3YWM2MzAwZjQzNDU0NWRhODdiZWQ5YjM4Yjg0NWY5NzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIwNDQ4NGNmMTA0ZTk3MTRhODU0OTI2N2I1MzM5ZmNiYzJkMzk0N2NlODgxNTYxZDI1NTM0ZmRjY2YzZWQzNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmYmQwMDkzMTRiYzI3MDg0MTY3MzRhMDJhZTVmZjM5YTFlNDhhMDUwYmU5MWY0M2IyZmFhOTIwMDJjNjJiZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZkMDNlZDgxMDhhZmVjOTBiYjk4YzYxOTdhYWEzODQzMDY5NDBiN2FjZjNmZmU3MGM1NGFiNDQxOWRiM2M3MjIifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L165-L260",
+          "version": "repo-lines-v1:sha256:fba20aebab93da489cb2885ba72c6ffb424e153478ad8610f3824ff5c8fc7d67:eyJzZWxlY3RlZExpbmVDb3VudCI6OTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0ZDA5NWQ5ZmE4OWIxZjdlMjVlNmNjOWU4ZWUzOGIzOGNhODk5ZWFmNjkyNWJlZjFmMDM2OGRkMDcxYzZjYjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkNzlhM2E5OWFmOTAxZDE1MmM3MDMyYmUxNmYwZDg4NzAzNGYxNGUxMzJhN2QxZDFmNDA1N2U1NjVjOTFiYmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNiOTRlNTZjYzY3NzU2ZGE0MTRiMDFiNWZkYWM5YjkzNWNmNzNhMzU5ZjFmNDBjMTJlZjMyOTA0NGFjNTZhOTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkwYjE1ZDAyZWZhMTEzMGZlNzVjZDI2MzBhN2I2YTIxMDM5NWJiNzcwOGMwZjIyZTE2YzY4MjFjODQ0MzAwNTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0b4e77ccd5ab460784f2aec681c6e435",
+      "statement": "TalonHost intercepts /pair before model invocation and permits it only for configured operator IDs; listing and revocation require a DM, approval can arrive in any chat, and revoking a paired sender cancels their active conversations and pauses their cron jobs when the host owns a CronJobStore.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L630-L768",
+          "version": "repo-lines-v1:sha256:59023823c0072e8b62db43d4d98388b29fa829f3009d2edd5479398f0f4e1e4f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyZDE3ZTk2MGE5MmRkMGM1YTQyZTA0MWI5MTEyZDU1NzU1ZGM3Y2QzZGVjOTMwY2M3ZGE4ZWE5MTY4ZDYwYWI0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhM2FjZDYwZGU4Njg2MDNhMGE3ZDE4NmY4ZmRiNDIyOTNjN2M2MjFkODJkOTk4MmY2MjY5NDhkNDliOTQxNjIxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3ZjFmYTRmMjYxNDA1ZTQyNWM3NDcxYTQ4NmU0YjY1ZjU2NDE0NjIxYmM3NDhhYzQyYzkyNDliODZkZjA4NzVkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwMDBiMDZiM2VlM2JhZGY5Y2FhOGYzMjYwMmI3OTJlZjE1MmMxZjVkNjg2ODdlODAxNmJlOTYwNDM1NGE3Y2JhIn0"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L449-L553",
+          "version": "repo-lines-v1:sha256:59a61f08f196d31bbbb137b5a2210b192bb23faafb85609da359ef711f339861:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlN2JkYWMyOGUxMmRjZjdhNzEzZmY3NzM1ZjgwY2MyNGI4NThkN2Y2M2ExZjQzNjE4YjRkMjlkN2IwYWQ3OThlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhZGQyNDQ1ODJiNmZiMDNkMjNiODQxNWFiZWNkMzQ2YjBjOWY0NjZiNmY3NTJiMDY4MTg5Y2U3ZTlhMmRjMzUwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlYTc0N2M1MTU3ZmRhODEwMmMyYjRjNDM4NTU1ZjcxY2M0MDY5M2ExOTY4MzNjODcwZmY0MmQ3OTZlMmVkMzM0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzOTUzZWNjODJmODA3MmZlYmYwZTg1OGY1YmNlYzNlZmUzOGJmZDMzYTVjNjJlOTljODI0MTUzZDAwYTA2ZDljIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_34ddf131a1e94eceae15e0f1c0541076",
+      "statement": "A host tracks revoked paired senders to reject their scheduled jobs, converts a revocation cancellation of an in-progress scheduled run into ScheduledRunRevokedError, and checks revocation on every scheduled-result send attempt so a completed result is withheld until reapproval.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L1322-L1450",
+          "version": "repo-lines-v1:sha256:9241751f4523475248bde747615e7419f061824b880f7016038447c0d0a9f7a9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmNzVmM2U0YzRkMmZhMWE1ODA0MjU5OWNiMjU1NGJmOGY5NTNkNzA5Y2EzNmVhYWZkNjc1NmQ1ZDNkODg3N2RiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmYjNiNDhjZTZiZWJkOGQ3MDNjNWU5MmFjMzBjMDM2NzYyMDQ0N2ZiZjQyMDg0YjY1NjE2MDczMzg4YmQ3MjM2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0MmFiNjc3YmE2YjRjMDQyYjEwODRkYjY1YjViMzRhN2JkNGNlOWM1NDBhNTJhM2IyZGIzNjljZDczZWQyOWRiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNDFjOWJiZGQyZTJiNzUwZjJmOWRiNTk0ZTk2M2U4NjZiNGI3YmE3ZmRlNTlkYjc1NWNlMGExNDk0MjdhOWRjIn0"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L626-L666",
+          "version": "repo-lines-v1:sha256:e8d087cadb65add87c7403153d11adf67b75bfdb72a0249ba212543aa3449362:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2NDFmMTlhNzU2ZDMyMGIwMDU1ZmU2YTFiOGVhYWQwYjQ2NDE1NDQyMjUxYmY5ZDM5YWM1N2I2MmYyZGFjOGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MWM0Y2Y2NmFjMGJiOGJlMzI3NmI1OTg4ZTQyNWIzMWMzYTlmNDJhZWE1N2JiOGIxMzNjOGQ0YWFjMzg5ZGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg4YTViZDAxOTZkZjI3YmEzZDE5NDEyY2RmNDc0MmE4Y2QyODVkZjkxODVmZTkwMTZmOTk1NmJmZjEyZDYzYzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg0OTdmN2IyYjNlYWE3M2Y0ZTU0MzIxYTMzZWU2NTI1N2Q1ZjM2NWI3YjFmNGJjOGI2OWNmNzBhODg5MTU4YzAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_9e4a6349085941e6a5f239ee27ca45b6",
+      "statement": "The pairing CLI lists, approves, revokes, and separately pauses a sender's jobs; CLI revocation reports enabled jobs but requires Talon to be stopped before pause-jobs because the running host is the cron store's sole writer.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L140-L212",
+          "version": "repo-lines-v1:sha256:aca6c305d7acc49242a678bf4aa3ddd22b3e399bf3be9b6debe5222e428730a5:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljZjE2ZmM2MGM2ZGJmNzk2OTM1MzgyYWE1MmUzZTMxOGViNWQzZjBhMTRlMDM4MTVmZTY3ODMyZWE0NWYyODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3OWIwYTI1ODU4Yjk5ZjA5MGU1MTAzMjVkZWJhNTA5ODQ1NGViMTc5YmVjYThlNDk2MDY4MWYyNzNjYTI0OTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgxODcxOTdiNTNhMTU5NzMwNjI0MDU3ZTdhMWE1M2M3Y2VlNjQ4ZTcxZTVmOTBkMzEwNjNkYWMxYzE4ZjI4YjUifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_pairing.py#L721-L745",
+          "version": "repo-lines-v1:sha256:913fac0881601f48acc8ecb134c7abf71138178cd349f7d4abc4070df5022825:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhlYzY4M2JjOGM5ZTViNDFjYzNiMWYxYmNlMzM5NmVmNDQwMjZhZWQ3MTNjNjU3NWU1NmM5NDY1ODAwNjQxMmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkMzIzMzZiNmI5MjA2YTY2YjEzNzFjOTNhYzU0YTQ0NWI1Mzk2MjYxYTcyOTQ0ZmNkZmRmOGY4YmYxZTQzOTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzMjZkOWQ3NWI2NDRiMGQ5MzI0NzBkOGQwOTIxNWRlZjQ0YjA1MDFkMDk2OGJiZjQ0NmI2M2Q5YmQzNGM2ODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-27T08:04:01.405Z"
+    "at": "2026-11-30T08:04:23.793Z"
   }
 }

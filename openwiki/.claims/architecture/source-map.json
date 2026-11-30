@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:c085ddaff0195b5fc201561143edacc4c1d399ee45ed5ff5a507bde1a7f2ab07",
+  "pageVersion": "sha256:2744709efded2b47aa645725db22167b7eb59a52a78225b1555354c9329401c3",
   "claims": [
     {
       "id": "claim_fbd29786919e418c9820b9d34e35ada3",
@@ -20,7 +20,7 @@
         },
         {
           "resource": "repo://libs/talon/tests/test_runtime.py",
-          "version": "repo-file-v1:sha256:bce213aa94e8aa185431d669405918efc03b79ff43dc4d81d505d43bcf609e2a"
+          "version": "repo-file-v1:sha256:65e361d566536a620a7a436f34931fa09462a47d1efb0b445d9cfd1d943ac564"
         }
       ]
     },
@@ -123,10 +123,66 @@
           "version": "repo-lines-v1:sha256:e8b714cafe50dd55dfb7d19772b5a23c387d90b98a3faa0b2207c5aeeb87576a:eyJzZWxlY3RlZExpbmVDb3VudCI6NjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3NmU0MzdhZThiNmVkYWE3YzFkNGE0MjI1NzgzNjM4ZmVjMmY0ZDRiZmMwNjdlNDk5ZDcyMGUxODA5N2I5MjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlNmM1NTJkNWM3YjU2MzA3ZmE1ZDk4ZGY3NDIyMTljNmIxMjRhNWJmNjZhYjEzY2ViOGZjZTIzODMyYzM5ZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY1YzYyMDgwZGMxNGY0MDQ2ZWU0ZWMxZTZhZDZkMDI1MTRkYjJlMmVhNDg1MDNhZTAxZmU3N2JjYjNlMzliZjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzYzYyNWY5MWRmYjhlNGMzZDFlYjFjN2NjNDU3NWNjOGE1NWJhOGE2N2E4ZmM1MjA1MjYwYTBiZDgyYTgyYjIifQ"
         }
       ]
+    },
+    {
+      "id": "claim_8e24f952093c4b5e9495e5f9c77d8340",
+      "statement": "TalonConfig validates and namespaces assistant state from a restricted runtime environment; ensure_home creates private assistant directories, installs defaults, and ensures usable tool approvals without overwriting a valid custom approval file.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L42-L134",
+          "version": "repo-lines-v1:sha256:4aa8136b5982940952a1677b49ac9966ff37908130a6ccf4c0c8e141f0640a3e:eyJzZWxlY3RlZExpbmVDb3VudCI6OTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlM2ZiMWU1OGZiYzkwNDc5NGQ1MDczMTRmYTkxYzlmMmYxOThjODhkM2ZmMzk1ZTAwODI4OTAxYzM3ZGM5MWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMDhmMzg4OWY5NDBmMTY5MmZkZjM2NjIwZTI0MmIzMjk0NTQ1MjE4MWUzZjAyZGUwMzQ3M2JhZWI3MWQyZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA4YmI2OTI4OTUzY2Q1OTVkN2I4OGM3ZDQwMjk5M2UzNTgzZWYzMmRmMWY1NWUwNTVhOTRjOTkwNjM4Y2Y1ZDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkM2ExMzgwNjBjNWU2YTZjMWM5NWEyYTE0ZjkwYjQyMDBjNDdlOGRiNGFkNjJiZmJmMDViMWUwZmQ0N2IwNWMifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/test_config.py#L9-L95",
+          "version": "repo-lines-v1:sha256:d7e876ab99adc6c6eaa29b382324f88fd6f2e25fb3ed9213ee7eb01629eecae0:eyJzZWxlY3RlZExpbmVDb3VudCI6ODcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkZDUxZGQ5OWQyNjUyOGFlNTJkMjc2Yzk0YWFkNWM4ODIxMDg1MWMxMDBhMGMwYjhhYWJlM2Y2OGE0N2E3YmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZmViNDA0ZjgwMjhjNWU3ZTQ5MzlmYjEyZmU0NTRjNmE1NmVkNGZhM2M5YjE0ZjFiMzhkODk0OGFmZTkxNzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2ZTYwN2I1MmJlNmQzNzA5YmI0NDM4ZDI0YTg4OGY4ZWQwMTdkNTlhNWViNjljYWI2OGZmYTI5Nzg5YWY4MDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5NGY3OTljZmU3OTRmZTlhYjRjNmMzZThmOGI5ZDc2NmI1MjEzNWVmYzMzMjA4MGU5OGJjNmJmZjdjYWY0YzcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_02b5e5ff21c041c49c899aef26bf80ea",
+      "statement": "Talon rejects unsafe assistant identifiers and a symlinked assistant home when resolving the SQLite checkpoint path, preventing state from being redirected outside the intended assistant home.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L79-L109",
+          "version": "repo-lines-v1:sha256:783f5b8ba2f6c348e4e7043bb51d7b2592aaf2a4ca3cc2f8842421a0419e1ce8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4OGMyYmU0YjNhNmI2OWI3MzExNjI3NDE3OGM5MDdiY2JjY2E4Y2Q4NDQ1MTIyNWQzZGRiODNkNjM5OGU5ZjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkYzMxMjE4ZGEwOTllOWQ1NjBlYzU4MzdiMGU4MTQwMzVkMGY3OWUyZDNjYjAxZDk3OGJlMGZjNmRiYWVhYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkwYWFjNDEyOGFkZDgzZjUyY2ZhNGY2NDYxOWY4YzFiYjg5MWFlM2IwYWIxNDk0OGZkNjJiZTUwNmJkMzlhMjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI3Mjc3ZDA3NmNjMDM4ZDBhMGRlYzZiZGRkYTg1YjQyNTNiOWRmNzg1YTFjYTkxMDBiMWE0NzIwZGM0ZjNlZmUifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/test_config.py#L98-L122",
+          "version": "repo-lines-v1:sha256:56f27cd98e106dabcc397bd6b62dd03480abd1a8183ba5986946abdcb2c41392:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmMzFhOWJhYmE4OTllOTQzN2ZlYjg5M2UxOWViNmZhMDMxM2NmZjQ2MGQ2NzNiZTgxNDZhYjNlNmU4ZDU1YzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3MGE1YmZjOGY2NGRjZGVhNzE3ODIxMTg5NjI5NzA5NzFhNDlhYzE3MThlOGVkYTYxYzMzZmMwYTkxMGY2YWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmZmJmMjhmMzA5YmIzNDM4ZDk0NWMxOWM4NWVjYzk5YjBkNTNiOTU0M2I5OThkODBhZTA0MTc2MWQ2YzY3MzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ2YzI4YTQzZTM4MmNkYTY2MmI4ZmFmNDg1NjZhYzBiODE3MWEzNjFhOTViNWEzMGRhOWU3MTdjYjI1YzVlNzEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_bc053599cbd84eca9d7b37f1076a12c4",
+      "statement": "A host-created turn captures global model selection and effort before invoking the runtime, while unattended background-delivery turns withhold interactive approval and authorization handlers.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L1044-L1141",
+          "version": "repo-lines-v1:sha256:5f8135aa3052d1cb3b88c22734db9f8c40ef439e8f45e7fa7ca47967580df078:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxMTRhNzAzODI4M2ExZmIwNGQxOTFlY2ZhMjIwMGJiY2QyMjk0OTUxYzlkN2RiMGQ1OGZkM2NhNDNhYjMzNDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MDMyZTk2NGQwOTMyMzUxZTVkMTg1MjY5MjgxYjE3MWEzYTA5YjA4YjI4NmU2NjFlYTQ3MDMyM2M4MmViNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY0NGVkYjllZTJlODAxOGUzNTM0NDBhMzM5MWE2ZWJiMDVlMGVjYmNmYWY5OGI0OTBhNjQ0NWYxYzY2YjhkYmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBlYTlkZDEzZDA4Mjg0MTQ0MzU1NjBhMDEzMmQwMTBkODJhNDYxNTA4YjM1MmE5ZTRiYTA5YzU4NTk5YmY1ZmQifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L914-L963",
+          "version": "repo-lines-v1:sha256:95101bb25832dfd43eadfd8801eac267e391eba864a89e84c245d0e53951ad75:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0ODc0NTYwMzI0YTczMjQ0YWY5NjM1YWZmY2VkMjYzMjY1NmJiMzc3NzI2YjZhZmRmNGZhMmY0OWI1NmIzYjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlMzc2MDAwZDU3M2IyY2MxYjRjYzhmYjg0YzI2YWZiN2M1OGFlNDU3ZDhkNDVmZDk2ZTQ3OTMwOTY0MTkyNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwMWE2MjBhOWRkYWE4ZDk1YzlmYmQ0YWZlZDBmMThiMTZiNjVkNGIyOTBjMWNkMWQ0ZWQ2MzA4MjhkNDk2NWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxYzdkNTIzNTZmODZiY2E5NTc4MzBkY2ZmODQ1Y2M3ODE2NDc3Y2NkMjgxMDVhNTM1MjI5MzJiOTM2ZmFiZWYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_841a4cbe85434551b416052ad5a71e58",
+      "statement": "DeepAgentRuntime does not close its graph or checkpointer until background workers have stopped; if cancellation cannot complete, stop raises and intentionally leaves resources open to avoid writes against closed state.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L724-L748",
+          "version": "repo-lines-v1:sha256:6b43875c73260b1705d203097c99e95fa2107c3b5897dcef969f25791dc993fb:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1MWI2N2I2OWQxZDk1MDVlZWI5OTBiNjRjNmM3NWY2ZGViNTg5MzIwODc3OGY3MDExYjNlZGNlZDRkNjhlMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNhYTkzOGRkODcxNWY5ZDI5YzRiNmRmMjFmYTUzODk0Y2ZmODk2Zjc2ZjAwOWZkMzMzOGQ0ZjBhOGNiOWI4ZDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg3OGFjMDY2YWZhZmViZDY2YzVhNjhhMWM5ZDJkMDZlODA5ZGQyZTQ1M2MyODliNzExM2EwOWEyNjg5NDc3ZDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlNGE1OGNjM2FhYzgyMDc5NGQwN2JkMjlkODc2YTM5MzU2ZThkMDM1ZmJmMzYxNzEyY2VkM2VmZGM3Nzk5NjMifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/test_runtime.py#L1237-L1279",
+          "version": "repo-lines-v1:sha256:4bad9a29738fd384e42270c83ebc95c4025a1b946f47d5e07c23c031b4277679:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzMzNhYjcwM2MwZTFlMmNjYWRhYTViNzRhNDZlYjNiMTk1OTkzNDIwODI2NTM2ZjFkMmZkMTk2NzMxNjVlODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVjNDIyZGUyM2YzYzZiNzQ4NGE4ZTcyNGExMWUyYTI1MWZmMWRhOGI4ZDUyY2Q4NDc4OWM0NDExYzdiM2FmODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJkM2JjZDdlN2YxOGE2MzNlMzg0OTNhODEzMjE2OGM3NTY5OTM4NjlhNmYzODQ3MzUyYjI0MmI0NDE0MWEyZWMifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-27T08:04:01.405Z"
+    "at": "2026-11-30T08:04:23.793Z"
   }
 }

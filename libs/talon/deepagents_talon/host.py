@@ -69,6 +69,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
 )
 from deepagents_talon.mcp_auth import (
+    MCPAuthorizationError,
     extract_loopback_oauth_callback_url,
     extract_oauth_callback_url,
 )
@@ -1840,10 +1841,7 @@ class TalonHost:
         if event.binding.expires_at <= asyncio.get_running_loop().time():
             msg = "MCP authorization request expired"
             raise TimeoutError(msg)
-        existing = self._pending_authorizations.get(agent_conversation_id)
-        if existing is not None or agent_conversation_id in self._authorization_flows:
-            msg = "Another MCP authorization request is already pending"
-            raise RuntimeError(msg)
+        self._reject_concurrent_authorization(agent_conversation_id, event.binding)
         future = asyncio.get_running_loop().create_future()
         pending = _PendingAuthorization(
             future=future,
@@ -1988,6 +1986,32 @@ class TalonHost:
             )
         await send_with_retry(lambda: channel.send_message(message.conversation_id, text))
 
+    def _reject_concurrent_authorization(
+        self,
+        agent_conversation_id: str,
+        binding: AuthorizationBinding,
+    ) -> None:
+        """Refuse a second authorization while one is pending in the conversation.
+
+        The operator can complete only one callback per conversation, so the
+        error tells the agent how to sequence its logins instead of failing opaquely.
+
+        Raises:
+            MCPAuthorizationError: Another authorization is already pending.
+        """
+        flow = self._authorization_flows.get(agent_conversation_id)
+        pending = self._pending_authorizations.get(agent_conversation_id)
+        active = flow.binding if flow is not None else pending.binding if pending else None
+        if active is None:
+            return
+        msg = (
+            f"Authorization for MCP server `{active.server_name}` is still pending in this "
+            "conversation, and only one MCP server can be authorized at a time. Do not "
+            "authenticate MCP servers in parallel: wait for the user to finish the pending "
+            f"authorization, then retry `{binding.server_name}`."
+        )
+        raise MCPAuthorizationError(msg)
+
     def _register_authorization_flow(
         self,
         agent_conversation_id: str,
@@ -2000,9 +2024,7 @@ class TalonHost:
         if binding.expires_at <= asyncio.get_running_loop().time():
             msg = "MCP authorization request expired"
             raise TimeoutError(msg)
-        if agent_conversation_id in self._authorization_flows:
-            msg = "Another MCP authorization request is already pending"
-            raise RuntimeError(msg)
+        self._reject_concurrent_authorization(agent_conversation_id, binding)
         self._authorization_flows[agent_conversation_id] = _AuthorizationFlow(
             binding=binding,
             provider=provider,

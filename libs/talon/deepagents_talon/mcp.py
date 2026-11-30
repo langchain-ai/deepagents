@@ -295,8 +295,10 @@ class MCPToolProvider:
                 "Authenticate a configured OAuth MCP server through the current Talon channel. "
                 "Use only the configured server name; authorization links are handled by Talon. "
                 "If current credentials work, returns already_authenticated without starting "
-                "a new authorization flow. Set reauthenticate only when the user explicitly "
-                "asks to log in again or switch accounts."
+                "a new authorization flow. Authenticate one server at a time: never call this "
+                "tool in parallel, and wait for each authorization to finish before starting "
+                "the next. Set reauthenticate only when the user explicitly asks to log in "
+                "again or switch accounts."
             ),
         )
         async def authenticate_mcp_server(

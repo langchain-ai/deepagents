@@ -1181,6 +1181,13 @@ def test_format_login_error_unknown_failure_is_actionable_and_safe(exception_typ
         (httpx2.ConnectError("secret-token"), "check connectivity"),
         (OAuthFlowError("secret-token"), "registered callback_url"),
         (MCPAuthorizationError("Safe authorization remedy"), "Safe authorization remedy"),
+        (
+            ExceptionGroup(
+                "outer",
+                [ExceptionGroup("inner", [MCPAuthorizationError("Safe nested remedy")])],
+            ),
+            "Safe nested remedy",
+        ),
     ],
 )
 def test_format_login_error_preserves_specialized_remedies(error, remedy: str) -> None:

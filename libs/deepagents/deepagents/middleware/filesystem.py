@@ -411,6 +411,12 @@ class FilesystemPermission:
         if self.mode not in ("allow", "deny", "interrupt"):
             msg = f"Permission mode must be 'allow', 'deny', or 'interrupt': {self.mode!r}"
             raise ValueError(msg)
+        if isinstance(self.operations, str):
+            msg = "Permission operations must be a list, not a string; use ['read'] or ['write']"
+            raise TypeError(msg)
+        if not self.operations:
+            msg = "Permission operations must not be empty"
+            raise ValueError(msg)
         for operation in self.operations:
             if operation not in ("read", "write"):
                 msg = f"Permission operation must be 'read' or 'write': {operation!r}"

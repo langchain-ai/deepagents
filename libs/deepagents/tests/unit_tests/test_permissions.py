@@ -558,6 +558,15 @@ class TestFilesystemPermission:
         with pytest.raises(ValueError, match="Permission operation must be 'read' or 'write'"):
             FilesystemPermission(operations=operations, paths=["/secrets/**"], mode="deny")
 
+    @pytest.mark.parametrize("operations", ["read", "write", ""])
+    def test_string_operations_raises(self, operations: str) -> None:
+        with pytest.raises(TypeError, match="Permission operations must be a list, not a string"):
+            FilesystemPermission(operations=operations, paths=["/secrets/**"], mode="deny")
+
+    def test_empty_operations_raises(self) -> None:
+        with pytest.raises(ValueError, match="Permission operations must not be empty"):
+            FilesystemPermission(operations=[], paths=["/secrets/**"], mode="deny")
+
     def test_path_without_leading_slash_raises(self):
         with pytest.raises(ValueError, match="Permission path must start with '/'"):
             FilesystemPermission(operations=["read"], paths=["workspace/**"])

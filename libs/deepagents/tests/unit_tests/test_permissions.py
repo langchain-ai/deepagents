@@ -548,6 +548,25 @@ class TestFilesystemPermission:
         assert "read" in rule.operations
         assert "write" in rule.operations
 
+    @pytest.mark.parametrize("mode", ["Deny", "block", ""])
+    def test_invalid_mode_raises(self, mode: str) -> None:
+        with pytest.raises(ValueError, match="Permission mode must be 'allow', 'deny', or 'interrupt'"):
+            FilesystemPermission(operations=["read"], paths=["/secrets/**"], mode=mode)
+
+    @pytest.mark.parametrize("operations", [["ls"], ["Read"], ["read", "ls"], ["write", ""]])
+    def test_invalid_operation_raises(self, operations: list[str]) -> None:
+        with pytest.raises(ValueError, match="Permission operation must be 'read' or 'write'"):
+            FilesystemPermission(operations=operations, paths=["/secrets/**"], mode="deny")
+
+    @pytest.mark.parametrize("operations", ["read", "write", ""])
+    def test_string_operations_raises(self, operations: str) -> None:
+        with pytest.raises(TypeError, match="Permission operations must be a list, not a string"):
+            FilesystemPermission(operations=operations, paths=["/secrets/**"], mode="deny")
+
+    def test_empty_operations_raises(self) -> None:
+        with pytest.raises(ValueError, match="Permission operations must not be empty"):
+            FilesystemPermission(operations=[], paths=["/secrets/**"], mode="deny")
+
     def test_path_without_leading_slash_raises(self):
         with pytest.raises(ValueError, match="Permission path must start with '/'"):
             FilesystemPermission(operations=["read"], paths=["workspace/**"])

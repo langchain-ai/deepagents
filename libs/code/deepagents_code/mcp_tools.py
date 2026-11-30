@@ -576,9 +576,10 @@ class ExternalErrorText(str):  # noqa: FURB189  # must stay a real `str` for MCP
 
     It stays in `MCPServerInfo.error` for in-process display, but the launch
     status route reduces it to a category instead of forwarding it. Messages
-    dcode composes (config validation, env resolution, stdio preflight, config
-    file load errors) stay plain strings: they name fields and files, not
-    values, and are sanitized rather than categorized.
+    dcode composes (config validation, env resolution, stdio preflight) stay
+    plain strings: they name fields and files, not values. Config file load
+    errors also stay plain: their JSON decode text carries only a position.
+    Plain strings are sanitized rather than categorized.
     """
 
     __slots__ = ()

@@ -520,19 +520,31 @@ class TestFailureAndRecovery:
 
         make.assert_not_called()
 
-    def test_rejected_auth_value_never_reaches_the_route(self) -> None:
-        """A credential pasted into `auth` is not echoed by validation."""
-        from deepagents_code.mcp_tools import _validate_server_config
-
-        with pytest.raises(ValueError, match="unsupported 'auth' value") as raised:
-            _validate_server_config(
-                "x",
+    @pytest.mark.parametrize(
+        ("config", "guidance"),
+        [
+            (
                 {
                     "type": "http",
                     "url": "https://h.example/mcp",
                     "auth": "SyntheticCredentialOnly",
                 },
-            )
+                "Only 'oauth' is supported",
+            ),
+            (
+                {"type": "SyntheticCredentialOnly", "url": "https://h.example/mcp"},
+                "Supported types: stdio, sse, http",
+            ),
+        ],
+    )
+    def test_rejected_values_never_reach_the_route(
+        self, config: dict[str, str], guidance: str
+    ) -> None:
+        """A credential pasted into `auth` or `type` is not echoed by validation."""
+        from deepagents_code.mcp_tools import _validate_server_config
+
+        with pytest.raises(ValueError, match="unsupported") as raised:
+            _validate_server_config("x", config)
         status = LaunchStatus()
         status.mcp_finished(
             [
@@ -545,4 +557,4 @@ class TestFailureAndRecovery:
         body = json.dumps(status.snapshot())
 
         assert "SyntheticCredentialOnly" not in body
-        assert "Only 'oauth' is supported" in body
+        assert guidance in body

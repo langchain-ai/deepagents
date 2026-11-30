@@ -5028,6 +5028,57 @@ class TestDiscoveryDeadlineEdges:
         assert [info.status for info in infos] == ["ok", "ok"]
 
 
+class TestDiscoveryDeadlineIsPrompt:
+    @pytest.fixture(autouse=True)
+    def _bypass_stdio_health_check(self) -> Generator[None]:
+        with patch("deepagents_code.mcp_tools._check_stdio_server"):
+            yield
+
+    async def test_slow_cancellation_does_not_delay_expiry_or_hold_the_slot(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """Expiry is reported on time and the next server starts right away."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        for name in ("stuck", "next"):
+            mcp_servers.register(name, "tool")
+        list_tools = StatefulProxyClient.list_tools
+
+        async def stubborn(client: StatefulProxyClient) -> list[Tool]:
+            if client.transport.server.name != "stuck":
+                return await list_tools(client)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0.5)
+            return []
+
+        config = {
+            "mcpServers": {name: {"command": "node"} for name in ("stuck", "next")}
+        }
+        with (
+            patch.object(StatefulProxyClient, "list_tools", stubborn),
+            patch.object(module, "_MCP_LOAD_CONCURRENCY", 1),
+            patch.object(
+                module,
+                "_server_startup_timeouts",
+                lambda _items: {"stuck": 0.05, "next": 0.4},
+            ),
+        ):
+            _tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config(config), timeout=10
+            )
+        if manager is not None:
+            await manager.cleanup()
+
+        by_name = {info.name: info for info in infos}
+        assert by_name["stuck"].status == "error"
+        assert (by_name["stuck"].duration_ms or 0) < 400
+        assert by_name["next"].status == "ok"
+
+
 class TestMCPServerInfoPayload:
     """Server metadata survives the status route unchanged."""
 

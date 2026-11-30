@@ -17,11 +17,12 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.model_metadata import ModelMetadata
@@ -49,14 +50,19 @@ _ERROR_LIMIT = 300
 
 _URL_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][\w+.-]*://)[^/\s@]+@")
 _URL_QUERY = re.compile(r"(?P<base>[A-Za-z][\w+.-]*://[^\s?#]+)[?#]\S*")
-_BEARER = re.compile(r"(?i)\b(bearer|token|basic)\s+[\w\-.~+/=]+")
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[\w\-.~+/=]+")
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|"
+    r"secret|client[_-]?secret)(\s*[=:]\s*)(['\"]?)[^\s'\",;]+\3"
+)
 
 
 def sanitize_status_error(text: str | None) -> str | None:
     """Reduce an error to one line without credentials for the status route.
 
-    Strips URL user info and query strings and bearer-style tokens, keeps only
-    the first line, and caps the length. The full error stays in the server log.
+    Strips URL user info and query strings, bearer and basic credentials, and
+    `key=value` secrets, keeps only the first line, and caps the length. The
+    full error stays in the server log.
 
     Args:
         text: Raw error text, or `None`.
@@ -70,6 +76,7 @@ def sanitize_status_error(text: str | None) -> str | None:
     line = _URL_USERINFO.sub(r"\g<scheme>***@", line)
     line = _URL_QUERY.sub(r"\g<base>?…", line)
     line = _BEARER.sub(lambda match: f"{match.group(1)} ***", line)
+    line = _SECRET_ASSIGNMENT.sub(r"\1\2\3***\3", line)
     return line if len(line) <= _ERROR_LIMIT else f"{line[: _ERROR_LIMIT - 1]}…"
 
 
@@ -169,7 +176,7 @@ class LaunchStatus:
         self.mcp_settled = 0
         self._bump()
 
-    def mcp_server_settled(self, server: str) -> None:  # noqa: ARG002
+    def mcp_server_settled(self, server: str) -> None:  # noqa: ARG002  # protocol signature
         """Record that one server's discovery attempt finished."""
         self.mcp_settled = min(self.mcp_settled + 1, self.mcp_total)
         self._bump()
@@ -316,8 +323,6 @@ class LaunchStatusSnapshot:
             TypeError: If the payload shape is malformed.
             ValueError: If the payload version or a state is not supported.
         """
-        from deepagents_code.mcp_tools import MCPServerInfo
-
         if payload.get("version") != STATUS_VERSION:
             msg = f"Unsupported MCP status version {payload.get('version')!r}"
             raise ValueError(msg)
@@ -345,7 +350,7 @@ class LaunchStatusSnapshot:
         raw_servers = mcp.get("servers")
         try:
             servers = (
-                [MCPServerInfo.from_payload(server) for server in raw_servers]
+                [_server_from_payload(server) for server in raw_servers]
                 if isinstance(raw_servers, list)
                 else None
             )
@@ -365,6 +370,23 @@ class LaunchStatusSnapshot:
             mcp_settled=_count(settled),
             servers=servers,
         )
+
+
+def _server_from_payload(payload: object) -> MCPServerInfo:
+    """Restore one server entry, rejecting non-object entries.
+
+    Returns:
+        The restored server metadata.
+
+    Raises:
+        TypeError: If the entry is not a JSON object.
+    """
+    from deepagents_code.mcp_tools import MCPServerInfo
+
+    if not isinstance(payload, Mapping):
+        msg = "MCP server entry must be an object"
+        raise TypeError(msg)
+    return MCPServerInfo.from_payload(cast("Mapping[str, Any]", payload))
 
 
 def _optional_str(value: object) -> str | None:

@@ -18971,6 +18971,30 @@ class TestRestartServerForAgentSwap:
         )
         return app, server_proc
 
+    async def test_swap_follows_the_new_servers_launch_status(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A swap during MCP loading hands the watch to the new server."""
+        app, server_proc = self._make_app()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            server_proc.restart = AsyncMock()
+            old_watch = MagicMock(done=MagicMock(return_value=False))
+            app._launch_status_task = old_watch
+            app._mcp_loading = True
+            app._mcp_preload_kwargs = {}
+            started: list[Any] = []
+            monkeypatch.setattr(app, "_start_launch_status_watch", started.append)
+
+            with patch(
+                "deepagents_code.model_config.save_recent_agent", return_value=True
+            ):
+                await app._restart_server_for_agent_swap("researcher")
+
+            old_watch.cancel.assert_called_once()
+            assert started == [app._agent]
+            assert app._mcp_loading is True
+
     async def test_happy_path_rebuilds_agent_and_updates_identity(
         self,
     ) -> None:
@@ -26455,6 +26479,22 @@ class TestFormatMcpServerChanges:
         )
 
 
+@pytest.fixture(autouse=True)
+def _settled_remote_launch_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep real `RemoteAgent`s built by restarts off the network.
+
+    Restarts and agent swaps read the new server's launch status; report it as
+    settled so tests about other behavior neither poll nor time out.
+    """
+    from deepagents_code.client.remote_client import RemoteAgent
+
+    monkeypatch.setattr(
+        RemoteAgent,
+        "aget_launch_status",
+        AsyncMock(return_value=_launch_snapshot(_settled_runtime)),
+    )
+
+
 def _launch_snapshot(configure: Callable[[Any], None]) -> Any:  # noqa: ANN401
     """Build a client-side launch status snapshot from a configured status."""
     from deepagents_code.launch_status import LaunchStatus, LaunchStatusSnapshot
@@ -26593,6 +26633,37 @@ class TestLaunchStatusWatch:
 
         assert snapshot.runtime_state == "ready"
         assert agent.aget_launch_status.await_count == 2
+
+    async def test_settling_without_any_snapshot_does_not_claim_no_servers(
+        self,
+    ) -> None:
+        """An unreadable first status is shown as unknown, not as empty."""
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._mcp_loading = True
+            app._mcp_server_info = None
+
+            app._settle_mcp_loading(None, notice="MCP status could not be read.")
+
+            info = app._mcp_server_info
+            assert info is not None
+            assert len(info) == 1
+            assert info[0].status == "error"
+
+    async def test_server_ready_clears_previous_mcp_progress(self) -> None:
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            status_bar = MagicMock()
+            app._status_bar = status_bar
+
+            app.post_message(
+                app.ServerReady(agent=MagicMock(), server_proc=None, mcp_server_info=[])
+            )
+            await pilot.pause()
+
+            status_bar.set_mcp_progress.assert_any_call(0, 0)
 
     async def test_server_start_failure_clears_mcp_loading(self) -> None:
         app = DeepAgentsApp(agent=MagicMock())
@@ -26980,6 +27051,9 @@ class TestRespawnServer:
             await pilot.pause()
 
             await self._prepare(app)
+            # The graph probe already proved the agent is built, so a failed
+            # status read only makes the MCP refresh indeterminate.
+            monkeypatch.setattr(app, "_graph_readiness_required", lambda: True)
 
             async def _preload(*_: Any) -> list[str]:  # noqa: RUF029
                 msg = "boom"
@@ -27049,6 +27123,9 @@ class TestRespawnServer:
             await pilot.pause()
 
             await self._prepare(app)
+            # The graph probe already proved the agent is built, so a failed
+            # status read only makes the MCP refresh indeterminate.
+            monkeypatch.setattr(app, "_graph_readiness_required", lambda: True)
             app._mcp_server_info = [known]
 
             async def _preload(*_: Any) -> list[Any]:  # noqa: RUF029
@@ -27069,6 +27146,29 @@ class TestRespawnServer:
             # unknown rather than diffing the stale snapshot against itself.
             assert result.mcp_server_info is None
             assert result.mcp_status == "unavailable"
+
+    async def test_unreadable_status_fails_a_model_only_restart(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without the graph probe, an unreadable status cannot confirm a restart."""
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._prepare(app)
+            monkeypatch.setattr(
+                app,
+                "_await_launch_runtime",
+                AsyncMock(side_effect=RuntimeError("connection refused")),
+            )
+            posted: list[Any] = []
+            monkeypatch.setattr(app, "post_message", posted.append)
+
+            result = await app._restart_server_manual_result()
+
+            assert result.restarted is False
+            failures = [m for m in posted if isinstance(m, app.ServerStartFailed)]
+            assert len(failures) == 1
+            assert "Could not confirm" in str(failures[0].error)
 
     @pytest.mark.parametrize("no_mcp", [False, True])
     async def test_late_runtime_failure_fails_the_restart(

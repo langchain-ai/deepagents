@@ -1266,6 +1266,7 @@ class RemoteAgent:
                         error=item.get("error"),
                         pending_reconnect=item.get("pending_reconnect", False),
                         uses_oauth=item.get("uses_oauth", False),
+                        duration_ms=_optional_int(item.get("duration_ms")),
                     )
                     for item in raw_mcp
                 ]
@@ -1772,3 +1773,12 @@ def _convert_message_data(data: dict[str, Any]) -> Any:  # noqa: ANN401
         return converter(data)
     logger.warning("Unknown message type in stream: %s", msg_type)
     return None
+
+
+def _optional_int(value: object) -> int | None:
+    """Return `value` when it is a plain integer, otherwise `None`.
+
+    Returns:
+        The integer, or `None` for missing, boolean or non-integer values.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None

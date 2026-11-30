@@ -40,21 +40,41 @@ async def startup_model_metadata(_request: Request) -> JSONResponse:
     )
 
 
-async def launch_mcp_status(_request: Request) -> JSONResponse:  # noqa: RUF029  # Starlette route handlers on the server loop are async
+async def launch_mcp_status(request: Request) -> JSONResponse:  # noqa: RUF029  # Starlette route handlers on the server loop are async
     """Report launch runtime and MCP discovery progress for the client.
 
     Never starts discovery or waits on the graph build; it reads the status the
-    launch build reports into.
+    launch build reports into. Only loopback callers may read it, since the
+    launching client always connects locally.
 
     Args:
-        _request: The status request.
+        request: The status request.
 
     Returns:
-        The versioned launch status snapshot.
+        The versioned launch status snapshot, or 403 for non-loopback callers.
     """
     from deepagents_code.launch_status import LAUNCH_STATUS
 
+    if not _is_loopback_client(request):
+        return JSONResponse({"detail": "Forbidden"}, status_code=403)
     return JSONResponse(LAUNCH_STATUS.snapshot())
+
+
+def _is_loopback_client(request: Request) -> bool:
+    """Return whether the request comes from this machine's loopback interface.
+
+    Returns:
+        `True` for a loopback peer address.
+    """
+    import ipaddress
+
+    client = request.client
+    if client is None:
+        return False
+    try:
+        return ipaddress.ip_address(client.host).is_loopback
+    except ValueError:
+        return False
 
 
 async def model_metadata(request: Request) -> JSONResponse:

@@ -247,13 +247,19 @@ class TestStartupModelMetadata:
 
 
 async def test_status_route_serves_the_launch_snapshot() -> None:
+    from types import SimpleNamespace
+
     from deepagents_code import launch_status, model_api
 
     status = LaunchStatus()
     status.mcp_discovery_started(["a", "b"])
+    local = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    remote = SimpleNamespace(client=SimpleNamespace(host="203.0.113.7"))
     with patch.object(launch_status, "LAUNCH_STATUS", status):
-        response = await model_api.launch_mcp_status(None)  # ty: ignore[invalid-argument-type]
+        response = await model_api.launch_mcp_status(local)  # ty: ignore[invalid-argument-type]
+        forbidden = await model_api.launch_mcp_status(remote)  # ty: ignore[invalid-argument-type]
 
+    assert forbidden.status_code == 403
     body = json.loads(bytes(response.body))
     assert body["version"] == 1
     assert body["mcp"] == {
@@ -265,7 +271,7 @@ async def test_status_route_serves_the_launch_snapshot() -> None:
     }
 
 
-class TestRound1Fixes:
+class TestFailureAndRecovery:
     def test_status_errors_are_sanitized(self) -> None:
         status = LaunchStatus()
         status.runtime_failed(
@@ -375,3 +381,45 @@ class TestRound1Fixes:
         assert status.model_metadata == _metadata()
         assert status.mcp_state == "settled"
         assert status.runtime_state == "ready"
+
+    async def test_launch_failure_is_shared_with_matching_workspace_requests(
+        self,
+    ) -> None:
+        """The key the launch path records is the one workspace lookups check."""
+        from types import SimpleNamespace
+
+        from deepagents_code import server_graph
+
+        binding = SimpleNamespace(
+            workspace_id="w", runtime_fingerprint="r", config_fingerprint="c"
+        )
+        config = MagicMock(sandbox_type=None)
+        config.runtime_fingerprint.return_value = "r"
+        make = AsyncMock()
+        with (
+            patch.object(server_graph.ServerConfig, "from_env", return_value=config),
+            patch.object(
+                server_graph,
+                "_default_workspace_binding",
+                AsyncMock(return_value=binding),
+            ),
+            patch.object(server_graph, "_claim_sandbox_workspace"),
+            patch.object(
+                server_graph,
+                "_get_runtime",
+                AsyncMock(side_effect=RuntimeBuildError("ValueError: bad tools")),
+            ),
+            patch.object(
+                server_graph,
+                "_resolve_bound_workspace_config",
+                AsyncMock(return_value=config),
+            ),
+            patch.object(server_graph, "_make_graphs", make),
+            patch.dict(server_graph._failed_workspace_runtimes, clear=True),
+        ):
+            with pytest.raises(RuntimeBuildError):
+                await server_graph.get_server_runtime()
+            with pytest.raises(RuntimeBuildError, match="bad tools"):
+                await server_graph._workspace_runtime(binding)  # ty: ignore[invalid-argument-type]
+
+        make.assert_not_called()

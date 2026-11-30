@@ -844,6 +844,7 @@ async def _await_launch_build() -> None:
         build is not None
         and not build.done()
         and build.get_loop() is asyncio.get_running_loop()
+        and build is not asyncio.current_task()
     ):
         await asyncio.wait({build})
 
@@ -1272,7 +1273,10 @@ def _adopt_cached_launch_runtime(runtime: ServerRuntime) -> None:
     if status.model_metadata is None:
         status.publish_model(runtime.model_metadata, deferred_failures=False)
     if status.mcp_state == "pending":
-        status.mcp_finished(list(runtime.mcp_server_info or []))
+        if runtime.mcp_server_info is None:
+            status.mcp_disabled()
+        else:
+            status.mcp_finished(list(runtime.mcp_server_info))
     status.runtime_ready()
 
 

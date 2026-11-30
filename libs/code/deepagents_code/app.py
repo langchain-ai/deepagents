@@ -6782,10 +6782,21 @@ class DeepAgentsApp(App):
         self._launch_status_task = task
 
     def _cancel_launch_status_watch(self) -> None:
-        """Stop any running launch status poll."""
+        """Stop any running launch status poll and clear its progress."""
         task, self._launch_status_task = self._launch_status_task, None
         if task is not None and not task.done():
             task.cancel()
+        if self._status_bar is not None:
+            self._status_bar.set_mcp_progress(0, 0)
+
+    def _launch_status_watch_active(self) -> bool:
+        """Whether a launch status poll is still running.
+
+        Returns:
+            `True` while the background poll task has not finished.
+        """
+        task = self._launch_status_task
+        return task is not None and not task.done()
 
     async def _watch_launch_status(self, agent: Any) -> None:  # noqa: ANN401
         """Follow the server's MCP discovery and runtime build to completion.
@@ -6883,6 +6894,18 @@ class DeepAgentsApp(App):
                     markup=False,
                 )
             servers = self._mcp_server_info
+            if servers is None:
+                from deepagents_code.mcp_tools import MCPServerInfo
+
+                # Never let an unknown state read as "no servers configured".
+                servers = [
+                    MCPServerInfo(
+                        name="MCP status",
+                        transport="config",
+                        status="error",
+                        error=notice or "MCP status is unavailable.",
+                    )
+                ]
         self._mcp_server_info = servers
         self._refresh_mcp_client_state()
 
@@ -27123,6 +27146,7 @@ class DeepAgentsApp(App):
                 self._connecting = True
                 self._reconnecting = True
                 self._agent = None
+                self._cancel_launch_status_watch()
                 self._sync_status_connection()
 
                 if self._chat_input:
@@ -27312,6 +27336,10 @@ class DeepAgentsApp(App):
             # cosmetic — the new server is healthy.
             self._connecting = False
             self._reconnecting = False
+            # The new server discovers MCP and builds its runtime on its own;
+            # follow it so the MCP list refreshes and late failures surface.
+            self._mcp_loading = self._mcp_preload_kwargs is not None
+            self._start_launch_status_watch(self._agent)
             try:
                 banner = self.query_one("#welcome-banner", WelcomeBanner)
                 banner.set_connected(self._mcp_tool_count)
@@ -30995,14 +31023,53 @@ class DeepAgentsApp(App):
             RuntimeError: If the status does not settle in time.
         """
         started = time.monotonic()
+        failures = 0
         while True:
-            snapshot = await agent.aget_launch_status()
-            if snapshot.runtime_state != "building" and snapshot.mcp_terminal:
-                return snapshot
+            try:
+                snapshot = await agent.aget_launch_status()
+            except Exception:
+                failures += 1
+                if failures >= _LAUNCH_STATUS_MAX_FAILURES:
+                    raise
+            else:
+                failures = 0
+                if snapshot.runtime_state != "building" and snapshot.mcp_terminal:
+                    return snapshot
             if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
                 msg = "The restarted server did not finish starting in time"
                 raise RuntimeError(msg)
             await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+
+    @staticmethod
+    def _respawn_runtime_failure(
+        snapshot: LaunchStatusSnapshot | None,
+        status_error: str | None,
+        *,
+        waited_for_graph: bool,
+    ) -> str | None:
+        """Explain why a restarted server is not usable, if it is not.
+
+        Args:
+            snapshot: Final launch status, or `None` when it could not be read.
+            status_error: Why the status could not be read.
+            waited_for_graph: Whether readiness already confirmed the graph.
+
+        Returns:
+            A user-facing failure, or `None` when the agent is usable.
+        """
+        if snapshot is not None and snapshot.runtime_state == "failed":
+            return (
+                "The agent failed to finish starting: "
+                f"{snapshot.runtime_error or 'unknown error'}"
+            )
+        if snapshot is None and not waited_for_graph:
+            # Only the model was confirmed; without the status, nothing proves
+            # the agent finished building.
+            return (
+                "Could not confirm the restarted agent finished starting "
+                f"({status_error or 'status unavailable'})."
+            )
+        return None
 
     def _respawn_mcp_result(
         self,
@@ -31073,7 +31140,9 @@ class DeepAgentsApp(App):
             self._connecting = True
             self._reconnecting = True
             self._agent = None
+            self._cancel_launch_status_watch()
             self._sync_status_connection()
+            waited_for_graph = False
 
             try:
                 await self._rotate_thread_ownership(restart_timeout=restart_timeout)
@@ -31084,7 +31153,10 @@ class DeepAgentsApp(App):
                 # Wait for the full graph only when graph-bound extensions or a
                 # sandbox need it, so `/extensions` is accurate; otherwise the
                 # resolved model is enough and MCP status is read below.
-                if await asyncio.to_thread(self._graph_readiness_required):
+                waited_for_graph = await asyncio.to_thread(
+                    self._graph_readiness_required
+                )
+                if waited_for_graph:
                     await server_proc.wait_for_graph_ready(
                         "agent",
                         timeout=restart_timeout,
@@ -31120,18 +31192,17 @@ class DeepAgentsApp(App):
             except Exception as exc:  # noqa: BLE001  # reported as an MCP refresh failure
                 logger.warning("Reading the restarted server's status failed: %s", exc)
                 status_error = f"{type(exc).__name__}: {exc}"
-            if snapshot is not None and snapshot.runtime_state == "failed":
-                # The server resolved its model but could not finish building
-                # the agent, so the restart did not produce a usable agent.
+            failure = self._respawn_runtime_failure(
+                snapshot, status_error, waited_for_graph=waited_for_graph
+            )
+            if failure is not None:
+                # The server resolved its model, but the agent either failed to
+                # build or could not be confirmed as built.
                 self._connecting = False
                 self._reconnecting = False
                 self._sync_status_connection()
-                logger.error("%s: %s", log_message, snapshot.runtime_error)
-                error = RuntimeError(
-                    "The agent failed to finish starting: "
-                    f"{snapshot.runtime_error or 'unknown error'}"
-                )
-                self.post_message(self.ServerStartFailed(error=error))
+                logger.error("%s: %s", log_message, failure)
+                self.post_message(self.ServerStartFailed(error=RuntimeError(failure)))
                 return _ServerRespawnResult(restarted=False)
             mcp_info, mcp_status, mcp_error = self._respawn_mcp_result(
                 snapshot,
@@ -31953,7 +32024,7 @@ class DeepAgentsApp(App):
         previous_agent = self._agent
         previous_server = self._server_proc
         previous_mcp_info = self._mcp_server_info
-        previous_mcp_loading = self._mcp_loading
+        previous_watch = self._mcp_loading or self._launch_status_watch_active()
 
         try:
             self._connecting = True
@@ -32008,9 +32079,9 @@ class DeepAgentsApp(App):
             self._mcp_server_info = previous_mcp_info
             self._connecting = False
             self._reconnecting = False
-            if previous_mcp_loading and previous_agent is not None:
-                # The previous server may still be discovering MCP servers;
-                # resume following it so the loading state can settle.
+            if previous_watch and previous_agent is not None:
+                # The previous server may still be discovering MCP servers or
+                # building its runtime; resume following it.
                 self._start_launch_status_watch(previous_agent)
             try:
                 banner = self.query_one("#welcome-banner", WelcomeBanner)

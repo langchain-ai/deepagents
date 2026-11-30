@@ -2168,11 +2168,16 @@ async def _mount_backends(
         server_name: str,
         prepare: Callable[[], Awaitable[ClientTransport | tuple[MCPServerStatus, str]]],
         owned: AsyncExitStack,
-    ) -> tuple[StatefulProxyClient[Any], list[Any]] | None:
+    ) -> tuple[StatefulProxyClient[Any] | None, Any]:
+        """Prepare, connect and list one server's tools.
+
+        Returns:
+            `(backend, tools)` on success, or `(None, (status, error))` when
+            preflight decided the server must be skipped.
+        """
         transport = await prepare()
         if not isinstance(transport, ClientTransport):
-            failures[server_name] = transport
-            return None
+            return None, transport
         owned.push_async_callback(_close_mcp_resource, "transport", transport.close)
         if isinstance(transport, StdioTransport):
             # Register ownership in the worker too: cancellation must not lose
@@ -2196,6 +2201,12 @@ async def _mount_backends(
         await backend.__aenter__()  # noqa: PLC2801 - explicit forced disconnect above
         return backend, await backend.list_tools()
 
+    async def reap(attempt: asyncio.Task[Any], owned: AsyncExitStack) -> None:
+        """Finish an abandoned attempt, then close whatever it opened."""
+        attempt.cancel()
+        await asyncio.gather(attempt, return_exceptions=True)
+        await _close_backend_stack(owned)
+
     async def connect(
         server_name: str,
         prepare: Callable[[], Awaitable[ClientTransport | tuple[MCPServerStatus, str]]],
@@ -2203,17 +2214,19 @@ async def _mount_backends(
         owned = AsyncExitStack()
         started = time.monotonic()
         limit = (timeouts or {}).get(server_name)
-        deadline = asyncio.timeout(limit)
+        attempt = asyncio.create_task(discover(server_name, prepare, owned))
         try:
-            async with deadline:
-                result = await discover(server_name, prepare, owned)
-            if result is not None:
-                backend, tools = result
-                connected[server_name] = backend
-                discovered[server_name] = tools
-                stack.push_async_callback(_close_backend_stack, owned.pop_all())
-        except TimeoutError as exc:
-            if limit is not None and deadline.expired():
+            # Race the attempt against its deadline instead of waiting for a
+            # cancelled attempt to unwind, so expiry is reported and the slot
+            # released on time. A late result is never published.
+            done, _ = await asyncio.wait({attempt}, timeout=limit)
+        except BaseException:
+            attempt.cancel()
+            cleanups.append(asyncio.create_task(reap(attempt, owned)))
+            raise
+        try:
+            if attempt not in done:
+                assert limit is not None  # noqa: S101  # `wait` only times out with a limit
                 logger.warning(
                     "MCP server '%s' skipped: discovery exceeded %gs",
                     server_name,
@@ -2223,21 +2236,26 @@ async def _mount_backends(
                     "error",
                     _startup_timeout_message(server_name, limit),
                 )
+                attempt.cancel()
+                cleanups.append(asyncio.create_task(reap(attempt, owned)))
+                return
+            backend, payload = attempt.result()
+            if backend is not None:
+                connected[server_name] = backend
+                discovered[server_name] = payload
+                stack.push_async_callback(_close_backend_stack, owned.pop_all())
             else:
-                failures[server_name] = _classify_connect_failure(
-                    server_name, exc, redact=redact.get(server_name, False)
-                )
+                failures[server_name] = payload
+                cleanups.append(asyncio.create_task(_close_backend_stack(owned)))
         except Exception as exc:  # noqa: BLE001 - isolate each backend
             failures[server_name] = _classify_connect_failure(
                 server_name, exc, redact=redact.get(server_name, False)
             )
+            cleanups.append(asyncio.create_task(_close_backend_stack(owned)))
         finally:
             durations[server_name] = round((time.monotonic() - started) * 1000)
             if progress is not None:
                 progress.mcp_server_settled(server_name)
-            # Close a failed server's resources outside its concurrency slot;
-            # the load still waits for every cleanup before returning.
-            cleanups.append(asyncio.create_task(_close_backend_stack(owned)))
 
     if progress is not None:
         progress.mcp_discovery_started(tuple(backends))

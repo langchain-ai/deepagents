@@ -498,11 +498,17 @@ def _render_server_header(
             (f" — {MCP_RECONNECT_KEY_LABEL} to load tools", dim_style),
         )
     if server.status == "error":
+        elapsed = (
+            f" {glyphs.bullet} after {_format_duration(server.duration_ms)}"
+            if server.duration_ms is not None
+            else ""
+        )
         return Content.assemble(
             (f"{indicator_glyph} ", indicator_color),
             name,
             (f" {server.transport}", dim_style),
             (f" {glyphs.bullet} {server.status}", indicator_color),
+            (elapsed, dim_style),
         )
     if server.status == "disabled":
         error_text = sanitize_control_chars(

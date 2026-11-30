@@ -17,12 +17,11 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, cast
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.model_metadata import ModelMetadata
@@ -207,7 +206,6 @@ class LaunchStatus:
 
     model_metadata: ModelMetadata | None = None
     started_at: float = field(default_factory=time.monotonic)
-    timings_ms: dict[str, int] = field(default_factory=dict)
     _model_ready: asyncio.Event | None = field(default=None, repr=False)
     _model_ready_loop: asyncio.AbstractEventLoop | None = field(
         default=None, repr=False
@@ -218,7 +216,6 @@ class LaunchStatus:
 
     def _mark(self, milestone: str) -> None:
         elapsed = round((time.monotonic() - self.started_at) * 1000)
-        self.timings_ms[milestone] = elapsed
         logger.info("Launch milestone %s after %d ms", milestone, elapsed)
 
     def _model_event(self) -> asyncio.Event:
@@ -276,7 +273,7 @@ class LaunchStatus:
         self.mcp_settled = 0
         self._bump()
 
-    def mcp_server_settled(self, server: str) -> None:  # noqa: ARG002  # protocol signature
+    def mcp_server_settled(self) -> None:
         """Record that one server's discovery attempt finished."""
         self.mcp_settled = min(self.mcp_settled + 1, self.mcp_total)
         self._bump()
@@ -325,7 +322,7 @@ class LaunchStatus:
                         payload["error"], status=payload["status"]
                     ),
                 }
-                for payload in (server.to_payload() for server in self.servers)
+                for payload in (asdict(server) for server in self.servers)
             ]
             if self.servers is not None and self.mcp_state == "settled"
             else None
@@ -349,42 +346,16 @@ class LaunchStatus:
                 "settled": self.mcp_settled,
                 "servers": servers,
             },
-            "timings_ms": dict(self.timings_ms),
         }
 
 
 LAUNCH_STATUS = LaunchStatus()
 """Status of this server process's launch runtime."""
 
-_current: contextvars.ContextVar[LaunchStatus | None] = contextvars.ContextVar(
-    "dcode_launch_status", default=None
+CURRENT_LAUNCH_STATUS: contextvars.ContextVar[LaunchStatus | None] = (
+    contextvars.ContextVar("dcode_launch_status", default=None)
 )
-
-
-def current_launch_status() -> LaunchStatus | None:
-    """Return the status to report into, when building the launch runtime.
-
-    Returns:
-        The launch status inside the launch build, otherwise `None`.
-    """
-    return _current.get()
-
-
-def bind_launch_status(status: LaunchStatus | None) -> contextvars.Token[Any]:
-    """Report into `status` for the rest of the current build.
-
-    Args:
-        status: Status to report into, or `None` to report nowhere.
-
-    Returns:
-        A token for `unbind_launch_status`.
-    """
-    return _current.set(status)
-
-
-def unbind_launch_status(token: contextvars.Token[Any]) -> None:
-    """Undo `bind_launch_status`."""
-    _current.reset(token)
+"""Status to report into while building the launch runtime; `None` elsewhere."""
 
 
 @dataclass(frozen=True)
@@ -432,6 +403,8 @@ class LaunchStatusSnapshot:
             TypeError: If the payload shape is malformed.
             ValueError: If the payload version or a state is not supported.
         """
+        from deepagents_code.mcp_tools import MCPServerInfo
+
         if payload.get("version") != STATUS_VERSION:
             msg = f"Unsupported MCP status version {payload.get('version')!r}"
             raise ValueError(msg)
@@ -459,11 +432,11 @@ class LaunchStatusSnapshot:
         raw_servers = mcp.get("servers")
         try:
             servers = (
-                [_server_from_payload(server) for server in raw_servers]
+                [MCPServerInfo.from_payload(server) for server in raw_servers]
                 if isinstance(raw_servers, list)
                 else None
             )
-        except TypeError as exc:
+        except (TypeError, ValueError) as exc:
             msg = f"Malformed MCP server entry: {exc}"
             raise ValueError(msg) from exc
         total = mcp.get("total")
@@ -479,23 +452,6 @@ class LaunchStatusSnapshot:
             mcp_settled=_count(settled),
             servers=servers,
         )
-
-
-def _server_from_payload(payload: object) -> MCPServerInfo:
-    """Restore one server entry, rejecting non-object entries.
-
-    Returns:
-        The restored server metadata.
-
-    Raises:
-        TypeError: If the entry is not a JSON object.
-    """
-    from deepagents_code.mcp_tools import MCPServerInfo
-
-    if not isinstance(payload, Mapping):
-        msg = "MCP server entry must be an object"
-        raise TypeError(msg)
-    return MCPServerInfo.from_payload(cast("Mapping[str, Any]", payload))
 
 
 def _optional_str(value: object) -> str | None:

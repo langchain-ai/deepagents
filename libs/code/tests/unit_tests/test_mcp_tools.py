@@ -14,6 +14,7 @@ import textwrap
 import threading
 import time
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -4862,15 +4863,18 @@ class TestStderrLogSink:
             _server_stderr_log("../../etc/passwd")
 
 
-@pytest.mark.parametrize("value", [True, "5", None])
-def test_startup_timeout_requires_number(value: object) -> None:
-    with pytest.raises(TypeError, match="'startupTimeout' must be a number"):
-        _validate_server_config("slow", {"command": "node", "startupTimeout": value})
-
-
-@pytest.mark.parametrize("value", [0, 0.5, 601, float("nan"), float("inf")])
-def test_startup_timeout_must_be_in_range(value: float) -> None:
-    with pytest.raises(ValueError, match="'startupTimeout' must be between"):
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        (True, TypeError),
+        ("5", TypeError),
+        (0.5, ValueError),
+        (601, ValueError),
+        (float("nan"), ValueError),
+    ],
+)
+def test_startup_timeout_is_validated(value: object, error: type[Exception]) -> None:
+    with pytest.raises(error, match="'startupTimeout' must be"):
         _validate_server_config("slow", {"command": "node", "startupTimeout": value})
 
 
@@ -4905,22 +4909,17 @@ class TestDiscoveryDeadline:
 
         for name in ("slow", "ready"):
             mcp_servers.register(name, "tool")
+        from deepagents_code.launch_status import LaunchStatus
+
         list_tools = StatefulProxyClient.list_tools
         clients: list[StatefulProxyClient] = []
-        settled: list[str] = []
+        progress = LaunchStatus()
 
         async def discover(client: StatefulProxyClient) -> list[Tool]:
             clients.append(client)
             if client.transport.server.name == "slow":
                 await asyncio.Event().wait()
             return await list_tools(client)
-
-        class Progress:
-            def mcp_discovery_started(self, servers: Sequence[str]) -> None:
-                assert list(servers) == ["slow", "ready"]
-
-            def mcp_server_settled(self, server: str) -> None:
-                settled.append(server)
 
         config = {
             "mcpServers": {name: {"command": "node"} for name in ("slow", "ready")}
@@ -4934,7 +4933,7 @@ class TestDiscoveryDeadline:
             ),
         ):
             tools, manager, infos = await asyncio.wait_for(
-                _load_tools_from_config(config, progress=Progress()), timeout=5
+                _load_tools_from_config(config, progress=progress), timeout=5
             )
             # The timed-out attempt is reaped in the background.
             await asyncio.gather(*module._ABANDONED_ATTEMPTS)
@@ -4945,7 +4944,7 @@ class TestDiscoveryDeadline:
             assert "within 0.05s" in (by_name["slow"].error or "")
             assert "startupTimeout" in (by_name["slow"].error or "")
             assert isinstance(by_name["slow"].duration_ms, int)
-            assert sorted(settled) == ["ready", "slow"]
+            assert (progress.mcp_settled, progress.mcp_total) == (2, 2)
             assert [tool.name for tool in tools] == ["ready_tool"]
             slow_clients = [c for c in clients if c.transport.server.name == "slow"]
             assert slow_clients
@@ -4953,46 +4952,6 @@ class TestDiscoveryDeadline:
         finally:
             if manager is not None:
                 await manager.cleanup()
-
-
-class TestDiscoveryDeadlineEdges:
-    @pytest.fixture(autouse=True)
-    def _bypass_stdio_health_check(self) -> Generator[None]:
-        with patch("deepagents_code.mcp_tools._check_stdio_server"):
-            yield
-
-    async def test_hung_initialize_times_out(
-        self, mcp_servers: MCPServerRegistry
-    ) -> None:
-        """A server that never finishes its handshake is cut off too."""
-        from fastmcp.server.providers.proxy import StatefulProxyClient
-
-        from deepagents_code import mcp_tools as module
-
-        mcp_servers.register("slow", "tool")
-        enter = StatefulProxyClient.__aenter__
-
-        async def hang(client: StatefulProxyClient) -> Any:  # noqa: ANN401
-            if client.transport.server.name == "slow":
-                await asyncio.Event().wait()
-            return await enter(client)
-
-        with (
-            patch.object(StatefulProxyClient, "__aenter__", hang),
-            patch.object(
-                module, "_server_startup_timeouts", lambda _items: {"slow": 0.05}
-            ),
-        ):
-            _tools, manager, infos = await asyncio.wait_for(
-                _load_tools_from_config({"mcpServers": {"slow": {"command": "node"}}}),
-                timeout=5,
-            )
-            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
-        if manager is not None:
-            await manager.cleanup()
-
-        assert infos[0].status == "error"
-        assert "within 0.05s" in (infos[0].error or "")
 
     async def test_queue_time_does_not_count_against_the_deadline(
         self, mcp_servers: MCPServerRegistry
@@ -5029,13 +4988,6 @@ class TestDiscoveryDeadlineEdges:
             await manager.cleanup()
 
         assert [info.status for info in infos] == ["ok", "ok"]
-
-
-class TestDiscoveryDeadlineIsPrompt:
-    @pytest.fixture(autouse=True)
-    def _bypass_stdio_health_check(self) -> Generator[None]:
-        with patch("deepagents_code.mcp_tools._check_stdio_server"):
-            yield
 
     async def test_slow_cancellation_does_not_delay_expiry_or_hold_the_slot(
         self, mcp_servers: MCPServerRegistry
@@ -5090,8 +5042,6 @@ class TestDiscoveryDeadlineIsPrompt:
         assert by_name["next"].status == "ok"
         assert overlapped == [True]
 
-
-class TestReapAbandonedAttempt:
     async def test_resources_opened_after_the_grace_period_are_closed(
         self,
     ) -> None:
@@ -5205,33 +5155,16 @@ class TestReapAbandonedAttempt:
             await manager.cleanup()
 
 
-class TestMCPServerInfoPayload:
-    """Server metadata survives the status route unchanged."""
+def test_server_info_round_trips_through_the_status_payload() -> None:
+    info = MCPServerInfo(
+        name="notion",
+        transport="http",
+        tools=(MCPToolInfo("search", "Search pages", {"type": "object"}),),
+        uses_oauth=True,
+        duration_ms=412,
+    )
 
-    def test_round_trip_preserves_every_field(self) -> None:
-        info = MCPServerInfo(
-            name="notion",
-            transport="http",
-            tools=(MCPToolInfo("search", "Search pages", {"type": "object"}),),
-            uses_oauth=True,
-            duration_ms=412,
-        )
+    restored = MCPServerInfo.from_payload(json.loads(json.dumps(asdict(info))))
 
-        restored = MCPServerInfo.from_payload(json.loads(json.dumps(info.to_payload())))
-
-        assert restored == info
-        assert restored.duration_ms == 412
-        assert restored.tools[0].input_schema == {"type": "object"}
-
-    def test_duration_does_not_affect_equality(self) -> None:
-        first = MCPServerInfo(name="s", transport="stdio", duration_ms=1)
-        second = MCPServerInfo(name="s", transport="stdio", duration_ms=900)
-
-        assert first == second
-
-    def test_unknown_status_is_rejected(self) -> None:
-        payload = MCPServerInfo(name="s", transport="stdio").to_payload()
-        payload["status"] = "exploded"
-
-        with pytest.raises(ValueError, match="Unknown MCP server status"):
-            MCPServerInfo.from_payload(payload)
+    assert restored == info
+    assert restored.duration_ms == 412

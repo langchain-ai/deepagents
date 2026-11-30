@@ -2666,6 +2666,36 @@ _LAUNCH_STATUS_MAX_WAIT = 900.0
 """Seconds after which a still-pending launch status stops being polled."""
 
 
+async def _poll_launch_status(
+    agent: Any,  # noqa: ANN401  # `RemoteAgent`; annotated loosely like its callers
+) -> AsyncIterator[LaunchStatusSnapshot]:
+    """Yield the server's launch status until MCP and the runtime build are final.
+
+    Transient read errors are retried.
+
+    Raises:
+        TimeoutError: If the status is still pending after `_LAUNCH_STATUS_MAX_WAIT`.
+    """  # read errors propagate after `_LAUNCH_STATUS_MAX_FAILURES`
+    started = time.monotonic()
+    failures = 0
+    while True:
+        try:
+            snapshot = await agent.aget_launch_status()
+        except Exception:
+            failures += 1
+            if failures >= _LAUNCH_STATUS_MAX_FAILURES:
+                raise
+        else:
+            failures = 0
+            yield snapshot
+            if snapshot.runtime_state != "building" and snapshot.mcp_terminal:
+                return
+        if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
+            msg = "The server's launch status did not settle in time"
+            raise TimeoutError(msg)
+        await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+
+
 def _log_task_exception(task: asyncio.Task[Any]) -> None:
     """Done-callback that surfaces unhandled exceptions from fire-and-forget tasks.
 
@@ -6797,6 +6827,13 @@ class DeepAgentsApp(App):
         if self._status_bar is not None:
             self._status_bar.set_mcp_progress(0, 0)
 
+    def _reset_mcp_loading(self, *, loading: bool = False) -> None:
+        """Stop following the launch status and start a fresh MCP loading state."""
+        self._cancel_launch_status_watch()
+        self._mcp_loading = loading
+        self._mcp_status_unavailable = None
+        self._mcp_logins_during_loading.clear()
+
     def _launch_status_watch_active(self) -> bool:
         """Whether a launch status poll is still running.
 
@@ -6814,43 +6851,22 @@ class DeepAgentsApp(App):
         snapshots, and stops when the agent changes, the app exits, or the
         runtime build reaches a final state.
         """
-        started = time.monotonic()
         last: LaunchStatusSnapshot | None = None
-        failures = 0
-        while not self._exiting and self._agent is agent:
-            try:
-                snapshot = await agent.aget_launch_status()
-            except Exception:
-                failures += 1
-                if failures >= _LAUNCH_STATUS_MAX_FAILURES:
-                    logger.warning(
-                        "Launch status unavailable; giving up", exc_info=True
-                    )
-                    self._settle_mcp_loading(
-                        None, notice="MCP status could not be read."
-                    )
+        try:
+            async for snapshot in _poll_launch_status(agent):
+                if self._exiting or self._agent is not agent:
                     return
-                await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
-                continue
-            failures = 0
-            if self._agent is not agent:
-                return
-            if snapshot.is_newer_than(last):
-                last = snapshot
-                await self._apply_launch_status(snapshot)
-                if snapshot.runtime_state != "building" and snapshot.mcp_terminal:
-                    logger.info(
-                        "Launch status settled %d ms after server ready",
-                        round((time.monotonic() - started) * 1000),
-                    )
-                    return
-            if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
-                logger.warning("Launch status still pending; stopped polling")
-                self._settle_mcp_loading(
-                    None, notice="MCP status did not settle in time."
-                )
-                return
-            await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+                if snapshot.is_newer_than(last):
+                    last = snapshot
+                    await self._apply_launch_status(snapshot)
+        except Exception as exc:
+            logger.warning("Launch status unavailable; giving up", exc_info=True)
+            notice = (
+                "MCP status did not settle in time."
+                if isinstance(exc, TimeoutError)
+                else "MCP status could not be read."
+            )
+            self._settle_mcp_loading(None, notice=notice)
 
     async def _apply_launch_status(self, snapshot: LaunchStatusSnapshot) -> None:
         """Show MCP progress, the final server list, or a late build failure."""
@@ -6963,10 +6979,9 @@ class DeepAgentsApp(App):
         self._agent_status.clear_error()
         self._agent = event.agent
         self._server_proc = event.server_proc
-        self._cancel_launch_status_watch()
-        self._mcp_status_unavailable = None
-        self._mcp_logins_during_loading.clear()
-        self._mcp_loading = event.mcp_pending and self._mcp_preload_kwargs is not None
+        self._reset_mcp_loading(
+            loading=event.mcp_pending and self._mcp_preload_kwargs is not None
+        )
         self._mcp_server_info = (
             [] if event.mcp_pending and not self._mcp_loading else event.mcp_server_info
         )
@@ -7054,11 +7069,7 @@ class DeepAgentsApp(App):
         self._connection_ready_event.set()
         # A failed (re)start ends any MCP loading state from the previous agent;
         # nothing is left to settle it.
-        self._cancel_launch_status_watch()
-        self._mcp_loading = False
-        self._mcp_logins_during_loading.clear()
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._reset_mcp_loading()
 
         # A failed startup settles the connection just as `ServerReady` does.
         # Without this the manager keeps `mcp_connecting=True` for the life of
@@ -27390,9 +27401,7 @@ class DeepAgentsApp(App):
             self._reconnecting = False
             # The new server discovers MCP and builds its runtime on its own;
             # follow it so the MCP list refreshes and late failures surface.
-            self._mcp_loading = self._mcp_preload_kwargs is not None
-            self._mcp_status_unavailable = None
-            self._mcp_logins_during_loading.clear()
+            self._reset_mcp_loading(loading=self._mcp_preload_kwargs is not None)
             if self._mcp_loading:
                 # The previous agent's list does not describe the new server.
                 self._mcp_server_info = None
@@ -31083,25 +31092,15 @@ class DeepAgentsApp(App):
             The first snapshot whose MCP discovery and runtime build are final.
 
         Raises:
-            RuntimeError: If the status does not settle in time.
+            RuntimeError: If the status ends without a final snapshot.
         """
-        started = time.monotonic()
-        failures = 0
-        while True:
-            try:
-                snapshot = await agent.aget_launch_status()
-            except Exception:
-                failures += 1
-                if failures >= _LAUNCH_STATUS_MAX_FAILURES:
-                    raise
-            else:
-                failures = 0
-                if snapshot.runtime_state != "building" and snapshot.mcp_terminal:
-                    return snapshot
-            if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
-                msg = "The restarted server did not finish starting in time"
-                raise RuntimeError(msg)
-            await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+        snapshot: LaunchStatusSnapshot | None = None
+        async for snapshot in _poll_launch_status(agent):  # noqa: B007  # keep last
+            pass
+        if snapshot is None:
+            msg = "The restarted server reported no launch status"
+            raise RuntimeError(msg)
+        return snapshot
 
     @staticmethod
     def _respawn_runtime_failure(
@@ -32256,9 +32255,7 @@ class DeepAgentsApp(App):
             raise
         # The launch status describes the previous workspace; this switch
         # already returned the destination's MCP list.
-        self._mcp_loading = False
-        self._mcp_status_unavailable = None
-        self._mcp_logins_during_loading.clear()
+        self._reset_mcp_loading()
         self._mcp_server_info = mcp_server_info
         self._mcp_optimistic_original_server_info.clear()
         self._pending_mcp_login_reconnect = False

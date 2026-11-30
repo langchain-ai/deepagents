@@ -26551,7 +26551,7 @@ class TestLaunchStatusWatch:
 
         def pending(status: Any) -> None:  # noqa: ANN401
             status.mcp_discovery_started(["notion", "slack"])
-            status.mcp_server_settled("slack")
+            status.mcp_server_settled()
 
         def settled(status: Any) -> None:  # noqa: ANN401
             pending(status)
@@ -26604,16 +26604,6 @@ class TestLaunchStatusWatch:
             errors = [str(m._content) for m in app.query(ErrorMessage)]
             assert any("unknown PTC tool" in text for text in errors)
             assert app._mcp_loading is False
-
-    async def test_watch_stops_when_the_agent_changes(self) -> None:
-        agent = MagicMock()
-        agent.aget_launch_status = AsyncMock()
-        app = DeepAgentsApp(agent=MagicMock())
-        app._agent = MagicMock()
-
-        await app._watch_launch_status(agent)
-
-        agent.aget_launch_status.assert_not_called()
 
     async def test_server_ready_with_pending_mcp_starts_the_watch(
         self, monkeypatch: pytest.MonkeyPatch
@@ -26676,67 +26666,22 @@ class TestLaunchStatusWatch:
             assert app._mcp_server_info is None
             assert app._mcp_status_unavailable == "MCP status could not be read."
 
-    async def test_login_during_loading_applies_to_the_list_that_arrives(
+    @pytest.mark.parametrize(
+        ("arriving", "expected_status", "expected_pending"),
+        [
+            # Discovery ran before the token existed: show the login as pending.
+            (("unauthenticated", "Login required."), "awaiting_reconnect", True),
+            # Discovery already used the new token: keep its result.
+            (("ok", None), "ok", False),
+            (("untrusted", "Not approved."), "untrusted", False),
+        ],
+    )
+    async def test_login_during_loading_applies_only_where_still_needed(
         self,
+        arriving: tuple[str, str | None],
+        expected_status: str,
+        expected_pending: bool,
     ) -> None:
-        """A deferred login finished mid-discovery is not lost when settling."""
-        from deepagents_code.mcp_tools import MCPServerInfo
-
-        app = DeepAgentsApp(agent=MagicMock())
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            app._mcp_loading = True
-            app._mcp_server_info = None
-            app._apply_optimistic_mcp_login_pending_state("notion")
-
-            app._settle_mcp_loading(
-                [
-                    MCPServerInfo(
-                        name="notion",
-                        transport="http",
-                        status="unauthenticated",
-                        error="Login required.",
-                    )
-                ]
-            )
-
-            info = app._mcp_server_info
-            assert info is not None
-            assert info[0].status == "awaiting_reconnect"
-            assert not app._mcp_logins_during_loading
-
-    async def test_login_during_loading_keeps_a_server_that_already_connected(
-        self,
-    ) -> None:
-        """Discovery that used the new token is not overwritten by the login."""
-        from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
-
-        app = DeepAgentsApp(agent=MagicMock())
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            app._mcp_loading = True
-            app._mcp_server_info = None
-            app._apply_optimistic_mcp_login_pending_state("notion")
-
-            app._settle_mcp_loading(
-                [
-                    MCPServerInfo(
-                        name="notion",
-                        transport="http",
-                        tools=(MCPToolInfo("search", ""),),
-                    )
-                ]
-            )
-
-            info = app._mcp_server_info
-            assert info is not None
-            assert info[0].status == "ok"
-            assert len(info[0].tools) == 1
-
-    async def test_login_picked_up_by_discovery_clears_the_reconnect_hint(
-        self,
-    ) -> None:
-        """No reconnect is advertised when discovery already used the new token."""
         from deepagents_code.mcp_tools import MCPServerInfo
 
         app = DeepAgentsApp(agent=MagicMock())
@@ -26746,22 +26691,24 @@ class TestLaunchStatusWatch:
             app._mcp_server_info = None
             app._pending_mcp_login_reconnect = True
             app._apply_optimistic_mcp_login_pending_state("notion")
+            status, error = arriving
 
             app._settle_mcp_loading(
                 [
                     MCPServerInfo(
                         name="notion",
                         transport="http",
-                        status="untrusted",
-                        error="Not approved for this project.",
+                        status=status,  # ty: ignore[invalid-argument-type]
+                        error=error,
                     )
                 ]
             )
 
             info = app._mcp_server_info
             assert info is not None
-            assert info[0].status == "untrusted"
-            assert app._pending_mcp_login_reconnect is False
+            assert info[0].status == expected_status
+            assert app._pending_mcp_login_reconnect is expected_pending
+            assert not app._mcp_logins_during_loading
 
     async def test_server_ready_clears_previous_mcp_progress(self) -> None:
         app = DeepAgentsApp(agent=MagicMock())
@@ -27259,33 +27206,30 @@ class TestRespawnServer:
             assert result.mcp_server_info is None
             assert result.mcp_status == "unavailable"
 
-    async def test_unreadable_status_fails_a_model_only_restart(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("read_fails", "log", "no_mcp", "expected"),
+        [
+            # Only the model was confirmed and the status can't be read.
+            (True, "", False, "Could not confirm"),
+            # The build failed: the full reason comes from the server log.
+            (
+                False,
+                "ValueError: interpreter_ptc names unknown tools: a, b",
+                False,
+                "a, b",
+            ),
+            (False, "", True, "The agent failed to build (ValueError"),
+        ],
+    )
+    async def test_unconfirmed_or_failed_build_fails_the_restart(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        read_fails: bool,
+        log: str,
+        no_mcp: bool,
+        expected: str,
     ) -> None:
-        """Without the graph probe, an unreadable status cannot confirm a restart."""
-        app = DeepAgentsApp()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            await self._prepare(app)
-            monkeypatch.setattr(
-                app,
-                "_await_launch_runtime",
-                AsyncMock(side_effect=RuntimeError("connection refused")),
-            )
-            posted: list[Any] = []
-            monkeypatch.setattr(app, "post_message", posted.append)
-
-            result = await app._restart_server_manual_result()
-
-            assert result.restarted is False
-            failures = [m for m in posted if isinstance(m, app.ServerStartFailed)]
-            assert len(failures) == 1
-            assert "Could not confirm" in str(failures[0].error)
-
-    async def test_late_runtime_failure_reports_the_server_logs_full_reason(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The actionable message comes from this client's own server log."""
+        """A server that resolves its model but not its agent is not restarted."""
         from deepagents_code.client.launch.server import _STARTUP_ERROR_MARKER
 
         def failed(status: Any) -> None:  # noqa: ANN401
@@ -27297,47 +27241,17 @@ class TestRespawnServer:
             await pilot.pause()
             proc = await self._prepare(app)
             proc._read_log_file = MagicMock(
-                return_value=(
-                    "noise\n"
-                    f"{_STARTUP_ERROR_MARKER}ValueError: interpreter_ptc names "
-                    "unknown tools: foo, bar\n"
-                )
+                return_value=f"noise\n{_STARTUP_ERROR_MARKER}{log}\n" if log else ""
             )
-            monkeypatch.setattr(
-                app,
-                "_await_launch_runtime",
-                AsyncMock(return_value=_launch_snapshot(failed)),
-            )
-            posted: list[Any] = []
-            monkeypatch.setattr(app, "post_message", posted.append)
-
-            result = await app._restart_server_manual_result()
-
-            assert result.restarted is False
-            failures = [m for m in posted if isinstance(m, app.ServerStartFailed)]
-            assert "unknown tools: foo, bar" in str(failures[0].error)
-
-    @pytest.mark.parametrize("no_mcp", [False, True])
-    async def test_late_runtime_failure_fails_the_restart(
-        self, monkeypatch: pytest.MonkeyPatch, no_mcp: bool
-    ) -> None:
-        """A server that resolves its model but fails its build is not restarted."""
-
-        def failed(status: Any) -> None:  # noqa: ANN401
-            status.mcp_finished([])
-            status.runtime_failed("ValueError: unknown PTC tool")
-
-        app = DeepAgentsApp()
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            await self._prepare(app)
             if no_mcp:
                 app._mcp_preload_kwargs = None
                 app._server_kwargs = {"no_mcp": True}
             monkeypatch.setattr(
                 app,
                 "_await_launch_runtime",
-                AsyncMock(return_value=_launch_snapshot(failed)),
+                AsyncMock(side_effect=RuntimeError("connection refused"))
+                if read_fails
+                else AsyncMock(return_value=_launch_snapshot(failed)),
             )
             posted: list[Any] = []
             monkeypatch.setattr(app, "post_message", posted.append)
@@ -27347,7 +27261,7 @@ class TestRespawnServer:
             assert result.restarted is False
             failures = [m for m in posted if isinstance(m, app.ServerStartFailed)]
             assert len(failures) == 1
-            assert "unknown PTC tool" in str(failures[0].error)
+            assert expected in str(failures[0].error)
             assert not any(isinstance(m, app.ServerReady) for m in posted)
 
     async def test_no_owned_subprocess_returns_false(

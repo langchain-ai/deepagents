@@ -35,12 +35,10 @@ from deepagents_code._startup_error import (
 from deepagents_code.configuration.interpreter import InterpreterConfig
 from deepagents_code.configuration.resolver import get_config_resolver
 from deepagents_code.launch_status import (
+    CURRENT_LAUNCH_STATUS,
     LAUNCH_STATUS,
     LaunchStatus,
     RuntimeBuildError,
-    bind_launch_status,
-    current_launch_status,
-    unbind_launch_status,
 )
 from deepagents_code.model_metadata import ModelMetadata
 from deepagents_code.project_utils import ProjectContext, get_server_project_context
@@ -258,7 +256,7 @@ async def _build_tools(
         plugin_mcp_configs = await asyncio.to_thread(
             discover_plugin_mcp_configs, project_dir=project_dir
         )
-        launch_status = current_launch_status()
+        launch_status = CURRENT_LAUNCH_STATUS.get()
         try:
             mcp_tools, _, mcp_server_info = await resolve_and_load_mcp_tools(
                 explicit_config_path=config.mcp_config_path,
@@ -291,7 +289,7 @@ async def _build_tools(
         if mcp_tools:
             logger.info("Loaded %d MCP tool(s)", len(mcp_tools))
 
-    elif (launch_status := current_launch_status()) is not None:
+    elif (launch_status := CURRENT_LAUNCH_STATUS.get()) is not None:
         launch_status.mcp_disabled()
 
     return tools, mcp_server_info, mcp_tools, read_only_builtins
@@ -507,7 +505,7 @@ async def _make_graphs_in_environment(
         result.context_limit,
         result.unsupported_modalities,
     )
-    if (launch_status := current_launch_status()) is not None:
+    if (launch_status := CURRENT_LAUNCH_STATUS.get()) is not None:
         # Readiness only needs the model. Interactive local sessions report any
         # later build failure through the status route instead of exiting, so
         # the client can stop waiting for MCP discovery and graph assembly.
@@ -743,7 +741,7 @@ def _build_runtime_factory(
                 if failure is not None:
                     raise RuntimeBuildError(failure)
                 if runtime is None:
-                    token = bind_launch_status(status)
+                    token = CURRENT_LAUNCH_STATUS.set(status)
                     try:
                         from deepagents_code.configuration.service import (
                             require_healthy_managed_config,
@@ -768,7 +766,7 @@ def _build_runtime_factory(
                         status.runtime_failed(failure)
                         raise RuntimeBuildError(failure) from exc
                     finally:
-                        unbind_launch_status(token)
+                        CURRENT_LAUNCH_STATUS.reset(token)
         return runtime
 
     return get_runtime
@@ -823,18 +821,10 @@ def ensure_launch_build() -> asyncio.Task[ServerRuntime]:
         _launch_build = loop.create_task(
             get_server_runtime(), name="dcode-runtime-prebuild"
         )
-        _launch_build.add_done_callback(_retrieve_build_exception)
+        # Failures surface through the launch status or the caller's request;
+        # retrieving them here keeps asyncio from logging them as unretrieved.
+        _launch_build.add_done_callback(lambda t: t.cancelled() or t.exception())
     return _launch_build
-
-
-def _retrieve_build_exception(task: asyncio.Task[ServerRuntime]) -> None:
-    """Mark a finished launch build's exception as retrieved.
-
-    Callers report the failure through the launch status or their own request;
-    this only keeps asyncio from logging it as never retrieved.
-    """
-    if not task.cancelled():
-        task.exception()
 
 
 async def _await_launch_build() -> None:

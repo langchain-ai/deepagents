@@ -421,12 +421,14 @@ class TestGraphReadinessRequired:
     """Interactive local launches wait only for the model, not MCP discovery."""
 
     @pytest.mark.parametrize(
-        ("interactive", "sandbox_type", "expected"),
+        ("interactive", "sandbox_type", "experimental", "candidates", "expected"),
         [
-            (True, None, False),
-            (True, "none", False),
-            (False, None, True),
-            (True, "modal", True),
+            (True, None, False, True, False),
+            (True, "none", False, True, False),
+            (False, None, False, False, True),
+            (True, "modal", False, False, True),
+            (True, None, True, True, True),
+            (True, None, True, False, False),
         ],
     )
     def test_waits_for_the_graph_only_when_needed(
@@ -434,48 +436,30 @@ class TestGraphReadinessRequired:
         monkeypatch: pytest.MonkeyPatch,
         interactive: bool,
         sandbox_type: str | None,
+        experimental: bool,
+        candidates: bool,
         expected: bool,
     ) -> None:
+        """Headless, sandboxed and extension-candidate launches wait for the graph."""
         from deepagents_code._env_vars import EXPERIMENTAL
         from deepagents_code.client.launch.server_manager import (
             graph_readiness_required,
         )
 
-        monkeypatch.delenv(EXPERIMENTAL, raising=False)
-        assert (
-            graph_readiness_required(
-                interactive=interactive,
-                sandbox_type=sandbox_type,
-                project_context=None,
-                trust_project_extensions=False,
-                extension_paths=(),
-            )
-            is expected
-        )
-
-    @pytest.mark.parametrize("candidates", [True, False])
-    def test_extension_candidates_keep_the_graph_wait(
-        self, monkeypatch: pytest.MonkeyPatch, candidates: bool
-    ) -> None:
-        from deepagents_code._env_vars import EXPERIMENTAL
-        from deepagents_code.client.launch.server_manager import (
-            graph_readiness_required,
-        )
-
-        monkeypatch.setenv(EXPERIMENTAL, "1")
+        monkeypatch.setenv(EXPERIMENTAL, "1" if experimental else "0")
         with patch(
             "deepagents_code.extensions.runtime.has_extension_candidates",
             return_value=candidates,
         ):
             assert (
                 graph_readiness_required(
-                    interactive=True,
-                    sandbox_type=None,
+                    interactive=interactive,
+                    sandbox_type=sandbox_type,
                     project_context=None,
                     trust_project_extensions=False,
                     extension_paths=(),
                 )
-                is candidates
+                is expected
             )
 
     @pytest.mark.parametrize("interactive", [True, False])

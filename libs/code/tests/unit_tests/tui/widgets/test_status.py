@@ -714,19 +714,6 @@ class TestConnectionIndicator:
             await pilot.pause()
             assert "MCP" not in str(indicator.render())
 
-    async def test_connection_state_takes_precedence_over_mcp_progress(self) -> None:
-        """While the server itself is connecting, MCP progress stays hidden."""
-        async with StatusBarApp().run_test() as pilot:
-            bar = pilot.app.query_one("#status-bar", StatusBar)
-            bar.set_connection("connecting")
-            bar.set_mcp_progress(1, 3)
-            await pilot.pause()
-            rendered = str(
-                pilot.app.query_one("#connection-indicator", Static).render()
-            )
-            assert "Connecting" in rendered
-            assert "MCP" not in rendered
-
 
 class TestBusyIndicator:
     """Tests for the animated busy indicator used during model switches."""

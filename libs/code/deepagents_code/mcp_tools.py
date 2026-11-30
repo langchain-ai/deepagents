@@ -33,16 +33,7 @@ from hashlib import sha256
 from itertools import starmap
 from pathlib import Path
 from types import MappingProxyType
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    Literal,
-    NamedTuple,
-    Protocol,
-    cast,
-    get_args,
-    overload,
-)
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast, overload
 
 from deepagents_code import _env_vars
 from deepagents_code._paths import PATHS, project_paths
@@ -64,6 +55,7 @@ if TYPE_CHECKING:
     from fastmcp.client.transports import ClientTransport
     from langchain_core.tools import BaseTool
 
+    from deepagents_code.launch_status import LaunchStatus
     from deepagents_code.model_config import McpServerTrustLists
     from deepagents_code.project_utils import ProjectContext
 
@@ -98,42 +90,6 @@ class MCPToolInfo:
     `None` is rendered as "no parameters".
     """
 
-    def to_payload(self) -> dict[str, Any]:
-        """Serialize for the server's MCP status route.
-
-        Returns:
-            A JSON-compatible mapping.
-        """
-        return {
-            "name": self.name,
-            "description": self.description,
-            "input_schema": self.input_schema,
-        }
-
-    @classmethod
-    def from_payload(cls, payload: Mapping[str, Any]) -> MCPToolInfo:
-        """Restore a tool from the server's MCP status route.
-
-        Args:
-            payload: Mapping produced by `to_payload`.
-
-        Returns:
-            The restored tool metadata.
-
-        Raises:
-            TypeError: If a field has the wrong type.
-        """
-        name = payload.get("name")
-        description = payload.get("description")
-        schema = payload.get("input_schema")
-        if not isinstance(name, str) or not isinstance(description, str):
-            msg = "MCP tool payload requires string name and description"
-            raise TypeError(msg)
-        if schema is not None and not isinstance(schema, dict):
-            msg = "MCP tool payload input_schema must be an object"
-            raise TypeError(msg)
-        return cls(name=name, description=description, input_schema=schema)
-
 
 MCPServerStatus = Literal[
     "ok",
@@ -166,9 +122,6 @@ and `/mcp` can say so instead of dropping the server silently.
 has succeeded but before the LangGraph server has restarted and loaded
 the newly available MCP tools.
 """
-
-_MCP_SERVER_STATUSES: frozenset[str] = frozenset(get_args(MCPServerStatus))
-"""Every valid `MCPServerStatus`, for validating payloads from the server."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,69 +223,27 @@ class MCPServerInfo:
         """Return whether this server is blocked on user login."""
         return self.status == "unauthenticated"
 
-    def to_payload(self) -> dict[str, Any]:
-        """Serialize for the server's MCP status route.
-
-        Returns:
-            A JSON-compatible mapping.
-        """
-        return {
-            "name": self.name,
-            "transport": self.transport,
-            "tools": [tool.to_payload() for tool in self.tools],
-            "status": self.status,
-            "error": self.error,
-            "pending_reconnect": self.pending_reconnect,
-            "uses_oauth": self.uses_oauth,
-            "duration_ms": self.duration_ms,
-        }
-
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> MCPServerInfo:
-        """Restore server metadata from the server's MCP status route.
+        """Restore server metadata serialized with `dataclasses.asdict`.
 
         Args:
-            payload: Mapping produced by `to_payload`.
+            payload: Mapping produced from an `MCPServerInfo`.
 
         Returns:
             The restored server metadata.
 
         Raises:
-            TypeError: If a field has the wrong type.
-            ValueError: If the status is unknown or the fields are inconsistent.
+            TypeError: If the payload is not a mapping of known fields.
         """
-        name = payload.get("name")
-        transport = payload.get("transport")
-        status = payload.get("status")
-        tools = payload.get("tools") or []
-        error = payload.get("error")
-        duration = payload.get("duration_ms")
-        if not isinstance(name, str) or not isinstance(transport, str):
-            msg = "MCP server payload requires string name and transport"
+        if not isinstance(payload, dict):
+            msg = "MCP server entry must be an object"
             raise TypeError(msg)
-        if status not in _MCP_SERVER_STATUSES:
-            msg = f"Unknown MCP server status {status!r}"
-            raise ValueError(msg)
-        if not isinstance(tools, list) or (
-            error is not None and not isinstance(error, str)
-        ):
-            msg = "MCP server payload has malformed tools or error"
-            raise TypeError(msg)
-        if duration is not None and (
-            isinstance(duration, bool) or not isinstance(duration, int)
-        ):
-            msg = "MCP server payload duration_ms must be an integer"
-            raise TypeError(msg)
-        return cls(
-            name=name,
-            transport=transport,
-            tools=tuple(MCPToolInfo.from_payload(tool) for tool in tools),
-            status=cast("MCPServerStatus", status),
-            error=error,
-            pending_reconnect=payload.get("pending_reconnect") is True,
-            uses_oauth=payload.get("uses_oauth") is True,
-            duration_ms=duration,
+        fields: dict[str, Any] = dict(payload)
+        fields["tools"] = tuple(
+            MCPToolInfo(**tool) for tool in fields.get("tools") or ()
         )
+        return cls(**fields)
 
 
 _SUPPORTED_REMOTE_TYPES = {"sse", "http"}
@@ -1958,16 +1869,6 @@ _LOADER_ONLY_FIELDS = frozenset({"startupTimeout"})
 """Config fields consumed by the loader that never reach a FastMCP transport."""
 
 
-class MCPLoadProgress(Protocol):
-    """Receives per-server discovery progress while MCP servers connect."""
-
-    def mcp_discovery_started(self, servers: Sequence[str]) -> None:
-        """Record the servers whose discovery is about to start."""
-
-    def mcp_server_settled(self, server: str) -> None:
-        """Record that one server's discovery attempt has finished."""
-
-
 def _server_startup_timeouts(
     server_items: Sequence[tuple[str, Mapping[str, Any]]],
 ) -> dict[str, float]:
@@ -1979,9 +1880,9 @@ def _server_startup_timeouts(
     Returns:
         The per-server override when set, otherwise `mcp.startup_timeout`.
     """
-    from deepagents_code.config_manifest import resolve_mcp_startup_timeout
+    from deepagents_code.config_manifest import resolve_mcp_startup_timeout_with_source
 
-    default = resolve_mcp_startup_timeout()
+    default, _ = resolve_mcp_startup_timeout_with_source()
     return {
         name: float(cfg.get("startupTimeout", default)) for name, cfg in server_items
     }
@@ -2192,7 +2093,7 @@ async def _mount_backends(
     *,
     redact: Mapping[str, bool],
     timeouts: Mapping[str, float] | None = None,
-    progress: MCPLoadProgress | None = None,
+    progress: LaunchStatus | None = None,
 ) -> tuple[
     FastMCPClient[Any],
     AsyncExitStack,
@@ -2329,7 +2230,7 @@ async def _mount_backends(
         finally:
             durations[server_name] = round((time.monotonic() - started) * 1000)
             if progress is not None:
-                progress.mcp_server_settled(server_name)
+                progress.mcp_server_settled()
 
     if progress is not None:
         progress.mcp_discovery_started(tuple(backends))
@@ -2450,7 +2351,7 @@ async def _load_tools_from_config(
     server_cwds: dict[str, str] | None = None,
     stateless: bool = False,
     session_manager: MCPSessionManager | None = None,
-    progress: MCPLoadProgress | None = None,
+    progress: LaunchStatus | None = None,
 ) -> tuple[list[BaseTool], MCPSessionManager | None, list[MCPServerInfo]]:
     """Build MCP connections from a validated config and load tools.
 
@@ -2971,7 +2872,7 @@ async def resolve_and_load_mcp_tools(
     additional_configs: tuple[dict[str, Any], ...] = (),
     stateless: bool = False,
     session_manager: MCPSessionManager | None = None,
-    progress: MCPLoadProgress | None = None,
+    progress: LaunchStatus | None = None,
 ) -> tuple[list[BaseTool], MCPSessionManager | None, list[MCPServerInfo]]:
     """Resolve MCP config and load tools.
 

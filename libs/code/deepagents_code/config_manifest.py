@@ -1787,16 +1787,6 @@ def resolve_mcp_startup_timeout_with_source(
         excluded.update(resolved.ranks)
 
 
-def resolve_mcp_startup_timeout() -> float:
-    """Resolve the default per-server deadline for MCP discovery.
-
-    Returns:
-        The deadline in seconds within the accepted bounds.
-    """
-    value, _ = resolve_mcp_startup_timeout_with_source()
-    return value
-
-
 def blank_auto_classifier_env_name() -> str | None:
     """Return the env var blanking the Auto classifier model, if any.
 

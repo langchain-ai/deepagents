@@ -96,8 +96,7 @@ def _solve_rate() -> float | None:
         if r.expected_steps is None or r.duration_s is None:
             continue
         if r.passed:
-            values.append(r.expected_steps /
-                          r.duration_s if r.duration_s > 0 else 0.0)
+            values.append(r.expected_steps / r.duration_s if r.duration_s > 0 else 0.0)
         else:
             values.append(0.0)
     if not values:
@@ -168,8 +167,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         with _LangSmithTestSuite._lock:
             if not _LangSmithTestSuite._instances:
                 _LangSmithTestSuite._instances = {}
-            suite_instance = _LangSmithTestSuite(
-                client, experiment, dataset, experiment_metadata)
+            suite_instance = _LangSmithTestSuite(client, experiment, dataset, experiment_metadata)
             _LangSmithTestSuite._instances[test_suite_name] = suite_instance
     except Exception as exc:  # noqa: BLE001
         msg = f"warning: experiment created but could not register in _LangSmithTestSuite (langsmith=={_langsmith_version()}): {exc!r}"
@@ -193,8 +191,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
                     **({"public_url": public_url} if public_url else {}),
                 }
             )
-            terminal = session.config.pluginmanager.getplugin(
-                "terminalreporter")
+            terminal = session.config.pluginmanager.getplugin("terminalreporter")
             if terminal is not None:
                 terminal.write_line(f"LangSmith experiment: {experiment.name}")
                 if public_url:
@@ -256,8 +253,7 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
     category = _NODEID_TO_CATEGORY.get(report.nodeid)
     if category and outcome in {"passed", "failed"}:
-        bucket = _CATEGORY_RESULTS.setdefault(
-            category, {"passed": 0, "failed": 0, "total": 0})
+        bucket = _CATEGORY_RESULTS.setdefault(category, {"passed": 0, "failed": 0, "total": 0})
         bucket[outcome] += 1
         bucket["total"] += 1
 
@@ -361,13 +357,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if not _EXPERIMENT_LINKS:
         _EXPERIMENT_LINKS.extend(_collect_experiment_links())
 
-    correctness = round(
-        (_RESULTS["passed"] / _RESULTS["total"]) if _RESULTS["total"] else 0.0, 2)
+    correctness = round((_RESULTS["passed"] / _RESULTS["total"]) if _RESULTS["total"] else 0.0, 2)
     step_ratio = _micro_step_ratio()
     tool_call_ratio = _micro_tool_call_ratio()
     solve_rate = _solve_rate()
-    median_duration_s = round(statistics.median(
-        _DURATIONS_S), 4) if _DURATIONS_S else 0.0
+    median_duration_s = round(statistics.median(_DURATIONS_S), 4) if _DURATIONS_S else 0.0
 
     category_scores: dict[str, float] = {}
     for cat, counts in sorted(_CATEGORY_RESULTS.items()):
@@ -390,8 +384,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "failures": _FAILURES,
     }
 
-    terminal_reporter = session.config.pluginmanager.getplugin(
-        "terminalreporter")
+    terminal_reporter = session.config.pluginmanager.getplugin("terminalreporter")
     if terminal_reporter is not None:
         terminal_reporter.write_sep("=", "deepagents evals summary")
         terminal_reporter.write_line(f"created_at: {payload['created_at']}")
@@ -411,12 +404,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         if step_ratio is not None:
             terminal_reporter.write_line(f"step_ratio: {step_ratio:.2f}")
         if tool_call_ratio is not None:
-            terminal_reporter.write_line(
-                f"tool_call_ratio: {tool_call_ratio:.2f}")
+            terminal_reporter.write_line(f"tool_call_ratio: {tool_call_ratio:.2f}")
         if solve_rate is not None:
             terminal_reporter.write_line(f"solve_rate: {solve_rate:.4f}")
-        terminal_reporter.write_line(
-            f"median_duration_s: {median_duration_s:.4f}")
+        terminal_reporter.write_line(f"median_duration_s: {median_duration_s:.4f}")
         if _EXPERIMENT_LINKS:
             terminal_reporter.write_sep("-", "langsmith experiments")
             for link in _EXPERIMENT_LINKS:
@@ -424,11 +415,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
                 if public_url:
                     terminal_reporter.write_line(f"  {link['name']}:")
                     terminal_reporter.write_line(f"    Public:   {public_url}")
-                    terminal_reporter.write_line(
-                        f"    Internal: {link['url']}")
+                    terminal_reporter.write_line(f"    Internal: {link['url']}")
                 else:
-                    terminal_reporter.write_line(
-                        f"  {link['name']}: {link['url']}")
+                    terminal_reporter.write_line(f"  {link['name']}: {link['url']}")
 
     report_path_opt = session.config.getoption("--evals-report-file")
     if not report_path_opt:
@@ -446,5 +435,4 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     report_path = Path(str(report_path_opt))
     report_path.parent.mkdir(parents=True, exist_ok=True)
 
-    report_path.write_text(json.dumps(
-        payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    report_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")

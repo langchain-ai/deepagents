@@ -13,14 +13,19 @@ Eval test suites for the Deep Agents SDK. See the [root README](../../README.md)
 - `memory_agent_bench/` — MemoryAgentBench (ICLR 2026) runner
 - `tau2_airline/` — tau2-bench airline domain (vendored from [sierra-research/tau-bench](https://github.com/sierra-research/tau-bench), MIT License; see [`libs/evals/AGENTS.md`](../../AGENTS.md#vendored-data) for formatting exclusions)
 
-## Tweak harness
+## Comparing harnesses
 
-WIP: logic to switch the middlewares set experimented in test_file_operations
-Metadatas should now include which "agent-factory" was used = which middleware harness
+Evals hold the model fixed and can vary the *harness*: extra middleware layered on every
+`create_deep_agent` call. Variants live in `harnesses.py` (`HARNESSES`); an autouse fixture in
+`conftest.py` swaps them in, so test files are not modified. `default` is the untouched SDK.
+The variant is recorded as `agent_factory` in the LangSmith experiment metadata.
+
+Tests built on bare `create_agent` (`test_langchain_middleware_todo`, `test_goal_tools`) and
+`test_auto_mode_authorization` are unaffected by the harness.
 
 ```sh
 for f in default early-return; do
-  LANGSMITH_TRACING=true LANGSMITH_PROJECT=deep-agents uv run --group test python -m pytest tests/evals/test_file_operations.py \
+  LANGSMITH_TRACING=true LANGSMITH_PROJECT=deep-agents uv run --group test python -m pytest tests/evals \
      -q --model openrouter:deepseek/deepseek-v4-flash --agent-factory "$f"
 done
 ```

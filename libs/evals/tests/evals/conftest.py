@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -10,7 +11,10 @@ from langchain.chat_models import init_chat_model
 if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
+import deepagents
 from deepagents import __version__ as deepagents_version
+
+from tests.evals.harnesses import DEFAULT_HARNESS, HARNESSES, make_agent_factory
 
 pytest_plugins = ["tests.evals.pytest_reporter"]
 
@@ -46,10 +50,6 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "repl(*allowed): declare optional REPL backends allowed for a test/module; used with --repl quickjs",
     )
-
-    factory_name = config.getoption("--agent-factory")
-    if factory_name:
-        os.environ["DEEPAGENTS_AGENT_FACTORY"] = factory_name
 
     tracing_enabled = any(
         os.environ.get(var, "").lower() == "true"
@@ -88,9 +88,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--agent-factory",
         action="store",
-        choices=("default", "early-return"),
-        default="default",
-        help="Run the suite against a specific agent factory variant. E.g. --agent-factory early-return.",
+        choices=tuple(HARNESSES),
+        default=DEFAULT_HARNESS,
+        help=(
+            "Middleware harness layered on every `create_deep_agent` call made by the evals. "
+            "Defined in tests/evals/harnesses.py. E.g. --agent-factory early-return."
+        ),
     )
     parser.addoption(
         "--eval-category",
@@ -173,8 +176,7 @@ def _filter_by_marker(
     if not values and not excluded:
         return
 
-    known = {m.args[0] for item in items if (
-        m := item.get_closest_marker(marker_name)) and m.args}
+    known = {m.args[0] for item in items if (m := item.get_closest_marker(marker_name)) and m.args}
     unknown = set(values) - known
     unknown_excluded = set(excluded) - known
     if unknown or unknown_excluded:
@@ -182,8 +184,7 @@ def _filter_by_marker(
         if unknown:
             parts.append(f"Unknown {option} values: {sorted(unknown)}")
         if unknown_excluded:
-            parts.append(
-                f"Unknown {exclude_option} values: {sorted(unknown_excluded)}")
+            parts.append(f"Unknown {exclude_option} values: {sorted(unknown_excluded)}")
         msg = f"{'; '.join(parts)}. Known values in collected tests: {sorted(known)}"
         pytest.exit(msg, returncode=1)
 
@@ -210,8 +211,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         marker_name="eval_category",
         exclude_option="--eval-category-exclude",
     )
-    _filter_by_marker(config, items, option="--eval-tier",
-                      marker_name="eval_tier")
+    _filter_by_marker(config, items, option="--eval-tier", marker_name="eval_tier")
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -237,14 +237,39 @@ def repl_name(request: pytest.FixtureRequest) -> ReplName | None:
     if selected is None:
         return None
     if marker is None or not marker.args:
-        pytest.skip(
-            "--repl was provided but this test is not marked with @pytest.mark.repl(...)")
+        pytest.skip("--repl was provided but this test is not marked with @pytest.mark.repl(...)")
     allowed = tuple(str(arg) for arg in marker.args)
     if selected not in allowed:
         pytest.skip(
             f"--repl={selected} is not supported for this test; allowed values: {', '.join(allowed)}"
         )
     return selected
+
+
+@pytest.fixture(autouse=True)
+def agent_harness(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Swap `create_deep_agent` for the selected harness in every eval module.
+
+    Test modules bind `create_deep_agent` at import time
+    (`from deepagents import create_deep_agent`), so patching `deepagents`
+    itself would not reach them. Instead, every already-imported eval module
+    whose `create_deep_agent` is still the SDK original gets the wrapped
+    factory; `monkeypatch` restores the original after each test. Helper
+    modules such as `external_benchmarks` are covered the same way.
+
+    The default harness patches nothing, so the baseline is the untouched SDK.
+    """
+    name = request.config.getoption("--agent-factory")
+    if name == DEFAULT_HARNESS:
+        return name
+    factory = make_agent_factory(HARNESSES[name])
+    for module in list(sys.modules.values()):
+        module_name = getattr(module, "__name__", "")
+        if not module_name.startswith("tests.evals"):
+            continue
+        if getattr(module, "create_deep_agent", None) is deepagents.create_deep_agent:
+            monkeypatch.setattr(module, "create_deep_agent", factory)
+    return name
 
 
 @pytest.fixture(scope="session")
@@ -261,8 +286,7 @@ def langsmith_experiment_metadata(request: pytest.FixtureRequest) -> dict[str, A
 def model(model_name: str, request: pytest.FixtureRequest) -> BaseChatModel:
     kwargs: dict[str, Any] = {}
     provider = request.config.getoption("--openrouter-provider")
-    allow_fallbacks = bool(request.config.getoption(
-        "--openrouter-allow-fallbacks"))
+    allow_fallbacks = bool(request.config.getoption("--openrouter-allow-fallbacks"))
     if provider:
         if not model_name.startswith("openrouter:"):
             msg = "--openrouter-provider requires an openrouter: model prefix"

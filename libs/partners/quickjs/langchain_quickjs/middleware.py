@@ -28,6 +28,7 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.runnables.config import patch_config
 from langchain_core.tools import StructuredTool
 from langgraph.channels import DeltaChannel
+from langgraph.graph import Private
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
@@ -83,6 +84,7 @@ class REPLState(AgentState):
             bytes,
             DeltaChannel(replay_snapshot_chain),
             PrivateStateAttr,
+            Private,
         ]
     ]
     _quickjs_snapshot_hmac: NotRequired[Annotated[bytes, PrivateStateAttr]]

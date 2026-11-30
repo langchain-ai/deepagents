@@ -16,6 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langchain_quickjs import CodeInterpreterMiddleware, _repl
 from tests._common import FakeChatModel
 from tests.unit_tests._slots import slot_of, slots_of
+from tests.unit_tests._state import snapshot_payload
 
 InvokeMode = Literal["invoke", "ainvoke"]
 
@@ -360,7 +361,7 @@ async def test_model_only_turn_never_allocates_runtime(
     config = {"configurable": {"thread_id": "model-only"}}
     result = await _invoke(agent, invoke_mode, config)
     assert result["messages"][-1].content == "No eval needed."
-    assert not agent.get_state(config).values.get("_quickjs_snapshot_payload")
+    assert not snapshot_payload(agent, config)
 
 
 @pytest.mark.parametrize("invoke_mode", ["invoke", "ainvoke"])
@@ -404,13 +405,10 @@ async def test_signed_snapshot_survives_model_only_turns_and_rebuilt_agent(
 
     def checkpoint(agent):
         state = agent.get_state(config).values
-        return tuple(
-            state[key]
-            for key in (
-                "_quickjs_slot_id",
-                "_quickjs_snapshot_payload",
-                "_quickjs_snapshot_hmac",
-            )
+        return (
+            state["_quickjs_slot_id"],
+            snapshot_payload(agent, config),
+            state["_quickjs_snapshot_hmac"],
         )
 
     agent = build(

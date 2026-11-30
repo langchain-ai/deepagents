@@ -39,6 +39,7 @@ from langchain_quickjs._snapshot import (
     verify_snapshot,
 )
 from tests.unit_tests._slots import drop_slots, slot_of, warm_slot
+from tests.unit_tests._state import snapshot_payload
 
 if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
@@ -520,8 +521,7 @@ def test_delta_channel_bounds_checkpoint_blob_growth() -> None:
     writes_bytes = _snapshot_writes_bytes(saver)
 
     # The materialized snapshot is full bytes (reducer coalesced the chain).
-    state = agent.get_state(config)
-    payload = state.values.get("_quickjs_snapshot_payload")
+    payload = snapshot_payload(agent, config)
     assert isinstance(payload, bytes)
     one_snapshot = len(payload)
     assert one_snapshot > 1000  # a real, non-trivial heap snapshot
@@ -564,7 +564,7 @@ def test_delta_channel_resume_from_history_reconstructs_state() -> None:
     final = agent.invoke({"messages": [HumanMessage(content="resumed-2")]}, config)
 
     # State still materializes to full snapshot bytes after the fork.
-    payload = agent.get_state(config).values.get("_quickjs_snapshot_payload")
+    payload = snapshot_payload(agent, config)
     assert isinstance(payload, bytes)
     assert len(payload) > 1000
     assert any(getattr(m, "content", None) == "done" for m in final["messages"])
@@ -989,7 +989,8 @@ async def test_failed_restore_clears_checkpoint_before_agent_finishes(
             agent.invoke(inputs, config)
         state = agent.get_state(config)
         assert state.next
-        assert not state.values["_quickjs_snapshot_payload"]
+        assert "_quickjs_snapshot_payload" not in state.values
+        assert not snapshot_payload(agent, config)
         assert state.values.get("_quickjs_snapshot_hmac") is None
         assert "requested code was not executed" in state.values["messages"][-1].content
     finally:

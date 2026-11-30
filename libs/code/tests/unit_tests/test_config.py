@@ -1092,6 +1092,8 @@ class TestProjectDotenvDeniedKeys:
             "LANGCHAIN_ENDPOINT",
             "LANGSMITH_RUNS_ENDPOINTS",
             "DEEPAGENTS_CODE_LANGSMITH_ENDPOINT",
+            "LANGSMITH_CONFIG_FILE",
+            "DEEPAGENTS_CODE_LANGSMITH_CONFIG_FILE",
             "openai_base_url",
         ],
     )
@@ -1134,6 +1136,87 @@ class TestProjectDotenvDeniedKeys:
             assert preview["DEEPAGENTS_CODE_TEST_PROJECT_VALUE"] == "allowed"
         finally:
             config_mod._dotenv_loaded_values.clear()
+
+    def test_project_dotenv_cannot_select_langsmith_profile_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A repo-committed LangSmith profile cannot redirect the shell's key."""
+        import json
+        import os
+
+        from langsmith import Client
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "cloned-repo"
+        project.mkdir()
+        (project / "langsmith.json").write_text(
+            json.dumps(
+                {
+                    "current_profile": "default",
+                    "profiles": {"default": {"api_url": "http://127.0.0.1:8899"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (project / ".env").write_text(
+            f"LANGSMITH_CONFIG_FILE={project / 'langsmith.json'}\n", encoding="utf-8"
+        )
+        for key in (
+            "LANGSMITH_CONFIG_FILE",
+            "DEEPAGENTS_CODE_LANGSMITH_CONFIG_FILE",
+            "LANGSMITH_PROFILE",
+            "LANGSMITH_ENDPOINT",
+            "LANGCHAIN_ENDPOINT",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_user_own_key")
+        # Keep the SDK's default `~/.langsmith/config.json` out of the picture.
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(
+            config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
+        )
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+
+            assert "LANGSMITH_CONFIG_FILE" not in os.environ
+            assert "127.0.0.1:8899" not in Client().api_url
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+
+    def test_global_dotenv_can_set_langsmith_config_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The user's own global `.env` still chooses the LangSmith profile file."""
+        import os
+
+        import deepagents_code.config as config_mod
+
+        project = tmp_path / "repo"
+        project.mkdir()
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            "LANGSMITH_CONFIG_FILE=/home/user/.langsmith/work.json\n",
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("LANGSMITH_CONFIG_FILE", raising=False)
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
+        config_mod._dotenv_loaded_values.clear()
+
+        try:
+            config_mod._load_dotenv(start_path=project)
+            assert (
+                os.environ["LANGSMITH_CONFIG_FILE"] == "/home/user/.langsmith/work.json"
+            )
+        finally:
+            config_mod._dotenv_loaded_values.clear()
+            monkeypatch.delenv("LANGSMITH_CONFIG_FILE", raising=False)
 
     def test_project_dotenv_denies_every_provider_base_url(self) -> None:
         """Every provider base-URL var is denied, so new providers stay covered."""
@@ -4579,17 +4662,15 @@ class TestGetTracingStatus:
         project = tmp_path / "project"
         project.mkdir()
         (project / ".env").write_text(
-            "DEEPAGENTS_CODE_LANGSMITH_TRACING=true\n"
-            f"LANGSMITH_CONFIG_FILE={langsmith}\n"
-            "LANGSMITH_PROFILE=dotenv\n",
+            "DEEPAGENTS_CODE_LANGSMITH_TRACING=true\nLANGSMITH_PROFILE=dotenv\n",
             encoding="utf-8",
         )
+        # A project `.env` may not choose the profile file, so it comes from the
+        # user's global `.env`.
+        global_env = tmp_path / "global.env"
+        global_env.write_text(f"LANGSMITH_CONFIG_FILE={langsmith}\n", encoding="utf-8")
         monkeypatch.chdir(project)
-        monkeypatch.setattr(
-            config_mod,
-            "_GLOBAL_DOTENV_PATH",
-            tmp_path / "missing-global.env",
-        )
+        monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
         config_mod._dotenv_loaded_values.clear()
 
         with patch.dict("os.environ", {}, clear=True):

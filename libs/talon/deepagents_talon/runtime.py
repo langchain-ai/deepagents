@@ -95,7 +95,7 @@ from deepagents_talon.mcp_middleware import (
     TalonMCPMiddleware,
     mcp_tool_search,
 )
-from deepagents_talon.memory import TalonMemoryMiddleware
+from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
@@ -583,7 +583,9 @@ class DeepAgentRuntime:
                 [
                     *self.middleware,
                     diagnostics.tool_search,
-                    AnthropicPromptCachingMiddleware(ttl="1h", unsupported_model_behavior="ignore"),
+                    AnthropicPromptCachingMiddleware(
+                        ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
+                    ),
                 ],
                 key=lambda layer: isinstance(layer, TalonMCPMiddleware),
             )

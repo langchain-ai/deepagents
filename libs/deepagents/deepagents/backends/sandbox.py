@@ -1204,6 +1204,22 @@ def _glob_warning_reason(
     return current
 
 
+_GLOB_EXPECTED_ERRORS: Final = frozenset({"path_not_found", "not_a_directory", "permission_denied", "invalid_pattern", "pattern_too_broad"})
+"""Glob helper error codes that describe the caller's input, not a backend fault."""
+
+
+def _glob_error_result(error: str, search_path: str) -> GlobResult:
+    """Wrap a helper error code, logging only unrecognized codes at ERROR.
+
+    Known codes are ordinary tool outcomes (e.g. a model globbing a missing
+    directory), like `read` on a missing file, so they must not trip error
+    trackers that report ERROR-level records.
+    """
+    level = logging.DEBUG if error in _GLOB_EXPECTED_ERRORS else logging.ERROR
+    logger.log(level, "Sandbox glob returned error %r for path %r", error, search_path)
+    return GlobResult(matches=None, error=f"Path '{search_path}': {error}")
+
+
 def _parse_glob_output(result: ExecuteResponse, search_path: str) -> GlobResult:
     """Parse the remote glob script's JSON-lines output into a `GlobResult`.
 
@@ -1263,8 +1279,7 @@ def _parse_glob_output(result: ExecuteResponse, search_path: str) -> GlobResult:
                 payload[:200],
             )
     if error is not None:
-        logger.error("Sandbox glob returned error %r for path %r", error, search_path)
-        return GlobResult(matches=None, error=f"Path '{search_path}': {error}")
+        return _glob_error_result(error, search_path)
     if unparsed:
         logger.error(
             "Sandbox glob emitted %d unparseable line(s) for path %r; first: %s",

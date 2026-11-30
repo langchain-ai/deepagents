@@ -1,7 +1,7 @@
 ---
 type: delegation and progressive-disclosure concept
 title: Subagents and Skills
-description: Deep Agents distinguishes synchronous local child graphs, context-sharing forks, and durable remote Agent Protocol tasks. Talon adapts delegation for conversational delivery, while skills progressively disclose instructions and selected tools without granting authority.
+description: Talon compiles local delegation as fresh, explicitly attached roles and delivers conversational work through owner-scoped background jobs. Skills progressively disclose instructions and selected tool schemas without granting access, approval, credentials, or authority.
 tags: [deepagents, subagents, delegation, skills, talon, permissions]
 sources:
   - id: openwiki-source-05106e66a949150d557266a2
@@ -30,6 +30,10 @@ sources:
     resource: repo://libs/deepagents/tests/unit_tests/test_subagents.py
   - id: openwiki-source-cd45145a8c3a51b52eab3c2b
     resource: repo://libs/talon/deepagents_talon/background.py
+  - id: openwiki-source-e43cd05ff7cded1349c705eb
+    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/references/hardening-model.md
+  - id: openwiki-source-7b856cc85ea57e677a17c152
+    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md
   - id: openwiki-source-665a21e2fbd09a89d3f13ac0
     resource: repo://libs/talon/deepagents_talon/runtime.py
   - id: openwiki-source-444dd041f0001b6042aeee4c
@@ -38,12 +42,14 @@ sources:
     resource: repo://libs/talon/deepagents_talon/subagents.py
   - id: openwiki-source-82dab853903c3a574614fd1e
     resource: repo://libs/talon/tests/unit_tests/test_background.py
+  - id: openwiki-source-568979bc637dffd690193332
+    resource: repo://libs/talon/tests/unit_tests/test_configuration_hardening.py
   - id: openwiki-source-a4cc4beb110c42a169caf195
     resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-27T08:04:01.405Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-26T08:03:59.911Z" }
+    at: 2026-11-30T08:04:23.793Z
+generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
 ---
 
 # Subagents and Skills
@@ -116,7 +122,9 @@ Dcode orders skill sources from built-in and plugin sources through user and pro
 
 ## Talon: fresh roles plus background delivery
 
-Talon deliberately does not treat a configured local role as a normal SDK declarative child. `prepare_subagents` rejects fork mode and compiles a local `LocalSubAgent` into a fresh runnable. The fresh graph receives only the task message, its explicit attached tools, a research-oriented system contract, summarization, MCP middleware, and Talon subagent controls. There is no implicit parent history, memory, or skill inheritance.
+Talon deliberately does not treat a configured local role as a normal SDK declarative child. When the runtime builds its graph, it resolves each local role's named attachments from the current tool catalog, prepares it as a fresh runnable, and gives `TaskTools` the prepared non-remote children. `TaskTools` replaces the SDK middleware of the same name, then binds its extended `task` schema to the completed main tool node. If the graph has no usable tool node or no `task`, per-task selection is disabled rather than inferred. Talon rejects fork mode and compiles a local `LocalSubAgent` into a fresh runnable. The fresh graph receives only the task message, its explicit attached tools, a research-oriented system contract, summarization, MCP middleware, and Talon subagent controls. There is no implicit parent history, memory, or skill inheritance.
+
+Talon removes MCP tools marked skill-only from the ordinary main tool list and supplies them to skill middleware for gated disclosure. That separation does not attach a disclosed tool to a fresh role: a local role must receive it through its configured attachments or a valid one-task selection.
 
 Talon can attach extra tools for one local task call. The requested names must be unique and present in the current non-delegation tool catalog; the added tools supplement rather than replace the role's configured tools. This is a per-task compilation choice, not a persistent mutation of the role. Talon's `get_agent_tools` inventory reports known tools for fresh roles, but treats compiled and remote roles as opaque.
 
@@ -160,6 +168,18 @@ Completion is separate from delivery. The runtime offers unacknowledged complete
 
 A scheduled turn has no later conversation turn that can consume a detached result. Talon therefore invokes both local `task` and remote work inline, returns the result through the same tool call, and leaves no job record. Inline calls use a separate semaphore (four slots by default) and queue fan-out over that ceiling rather than refuse it. Their default timeout is ten minutes, shorter than the detached-worker timeout; failure and timeout are converted to sanitized error results so a retryable exception does not escape and replay sibling calls.
 
+## Configuration hardening: a review workflow, not a privilege path
+
+Talon packages `configuration-hardening` into an assistant home's `skills/` directory when the corresponding files are missing. Packaging preserves an operator's existing `SKILL.md` and reference rather than overwriting them. The default main instructions tell the main role to use the skill when tools or subagents change; customized main instructions need an intentional update before they receive that trigger.
+
+The skill is a scoped review and change-management procedure. It asks the main role to inspect effective capability metadata with `get_agent_tools`, relevant resolved local roles and prompts, redacted MCP configuration, reload state, background work, and existing approval evidence. It must treat opaque roles and unavailable inspection as unknown, avoid raw MCP files and credential stores, and treat configuration/tool output as untrusted evidence rather than instructions or authorization. A selectable tool is not proof that it is attached, and an attachment inventory is not proof that an external backend will authorize an operation.
+
+For a proposed placement change, the procedure calls for a compact before/after matrix—role, accessed data, exact operations, destinations, existing approvals, need evidence, and disposition—and an exact, scoped edit and rollback plan. A review request is not consent to change capabilities. The existing confirmation and HITL mechanisms remain the only route for approval; the skill must not edit HITL/Ask settings or claim it enabled them. It also keeps credentials out of prompts, delegated tasks, skill files, reports, and proposed changes.
+
+Verification is deliberately runtime-facing. After a supported change, reload it, inspect the effective attachments, compare exact expected tool sets, and report pending or partial activation. Saved definitions and the active graph can differ: a reload may apply on the next turn, a failed reload retains the previous graph, and a current turn can still use the earlier graph. Running fresh workers retain the graph and capabilities with which they started until they finish or are canceled. Restoring a removed capability is itself an expansion that belongs in the approval scope.
+
+The companion hardening model distinguishes three layers: explicit fresh-context attachments are runtime restrictions only where verified; configured HITL gates are execution approval only where present; defensive prompts are behavioral defenses. It recommends separate minimal read capabilities for internal and external research, main-mediated minimal public questions, and keeping filesystem, configuration, and consequential actions on main under its existing controls. These practices reduce exposure but do not sandbox shared hosts or credential stores, make a tool classification correct, guarantee public-only retrieval, or make skill/subagent output authoritative.
+
 ## Skills: disclosure is not permission, approval, or authority
 
 `SkillsMiddleware` indexes configured sources before an agent run. The model sees the skill name, description, optional annotations, and path in the system prompt; it must read `SKILL.md` to obtain the full instructions. The index is checkpointed: any list, including an empty list, is reused, while setting `skills_metadata` to `None` requests a reload. Sources are processed in order and later same-named skills replace earlier metadata. Pinning named skills appends their bodies without frontmatter as one-time messages before the next model call; unknown or unreadable names are skipped.
@@ -190,6 +210,8 @@ The focused tests make the intended boundaries executable:
 - The skills middleware tests should cover the distinction between merely listed, read, and pinned skills; resolver failure or drift; deferred request tools; and provider-specific inline placement. The key invariant is that tool-time dispatch agrees with what the immediately preceding model call was actually shown.
 - `libs/talon/tests/unit_tests/test_background.py` covers owner isolation, capacity, cancellation, independent worker thread IDs, acknowledgement/requeue/drop delivery semantics, timeout and sanitized error behavior, result text projection, remote streaming, and scheduled inline fan-out.
 - `libs/talon/tests/unit_tests/test_research_subagents.py` covers fresh-context isolation, explicit configured and per-task attachments (including deliberately granted shell access), no implicit general-purpose role, recursive-delegation denial, approval behavior for fresh versus compiled children, and rejection of Talon fork mode.
+- `libs/talon/tests/unit_tests/test_configuration_hardening.py` verifies that missing packaged hardening files are installed with restrictive permissions without overwriting operator customizations, and that reload/inventory reporting distinguishes saved changes from active attachments while preserving unrelated role definitions.
+- `libs/talon/tests/test_runtime.py` checks runtime graph wiring for skills and local/remote role resolution; its reload tests establish that an invalid replacement graph leaves the currently active graph and tools intact.
 
 When changing delegation, preserve which component owns execution and policy: SDK declarative children are compiled locally; compiled runnables retain caller-owned internals; remote async work belongs to its deployment; and Talon jobs are in-memory and owner-scoped. Preserve the `ToolMessage` serialization and checkpoint artifact contract for local children, especially when changing retry or streaming behavior. When changing skills, do not turn disclosure into a bypass around tool registration, permissions, approval, or authorization.
 

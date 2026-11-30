@@ -5,7 +5,7 @@ description: Package-owned focused test routes for dcode, Talon, and release aut
 tags: [testing, dcode, talon, release-automation, regression-tests, ci]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-29T08:04:04.517Z
+    at: 2026-11-30T08:04:23.793Z
 sources:
   - id: openwiki-source-a5116e7a92fd114b50b38c00
     resource: repo://.github/scripts/release/release_pr_test_evidence.py
@@ -23,8 +23,12 @@ sources:
     resource: repo://libs/code/tests/unit_tests/test_sharding.py
   - id: openwiki-source-0ad7ce4799b63dc215741642
     resource: repo://libs/talon/deepagents_talon/channels/base.py
+  - id: openwiki-source-81698d033a5726401d48b135
+    resource: repo://libs/talon/deepagents_talon/config.py
   - id: openwiki-source-fd3cc27f279ed4fb8aaca360
     resource: repo://libs/talon/deepagents_talon/file_sending.py
+  - id: openwiki-source-267468fe937003d4716fe6c2
+    resource: repo://libs/talon/deepagents_talon/tool_approvals.py
   - id: openwiki-source-ba53b2ab73965694b2510a58
     resource: repo://libs/talon/Makefile
   - id: openwiki-source-266f810628c26d9ced8dfceb
@@ -33,6 +37,8 @@ sources:
     resource: repo://libs/talon/tests/channels/test_telegram.py
   - id: openwiki-source-5579730ec125bd0d3b15931a
     resource: repo://libs/talon/tests/channels/test_whatsapp.py
+  - id: openwiki-source-8ff0443530eb892bd6b121d5
+    resource: repo://libs/talon/tests/test_config.py
   - id: openwiki-source-a69daa62c9a3eb9a49f09bf9
     resource: repo://libs/talon/tests/test_host.py
   - id: openwiki-source-9b2c01939550b673ef6b4bed
@@ -51,7 +57,9 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_history_profiles.py
   - id: openwiki-source-817808ec0e85107297729a56
     resource: repo://libs/talon/tests/unit_tests/test_model_selection.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
+  - id: openwiki-source-8614e79d8a8371505c879e50
+    resource: repo://libs/talon/tests/unit_tests/test_pairing.py
+generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
 ---
 
 # Testing Guide
@@ -134,8 +142,47 @@ make test TEST_FILE=tests/channels/test_slack.py
 | Archive persistence, retrieval, reset, scope, and pagination | `make test TEST_FILE=tests/unit_tests/test_archive.py` | Archive content survives resets where intended, remains scoped to its channel/chat, and deletion/reset isolates other scopes. |
 | Embedding profile and vector-history configuration | `make test TEST_FILE=tests/unit_tests/test_history_profiles.py` | Unsafe/malformed profiles fail without secrets, vector-space changes require explicit reindex, and timeout/indexing behavior releases capacity and preserves transcripts. |
 | Model selection | `make test TEST_FILE=tests/unit_tests/test_model_selection.py` | Operator selection, persistence, context budgets, and unavailable-model fallback. |
+| Assistant-home initialization and default approval policy | `make test TEST_FILE=tests/test_config.py` | Per-assistant home permissions and paths; first-run `tools.json` defaults; preservation and rejection behavior for an existing policy. |
+| Runtime graph and invocation boundaries | `make test TEST_FILE=tests/test_runtime.py` | Tool refresh/reload, graph replacement and approval-resume behavior, request-scoped authorization, persisted thread use, and runtime configuration. |
+| Sender pairing and revoked scheduled work | `make test TEST_FILE=tests/unit_tests/test_pairing.py` | Pairing-store safety and code lifecycle; adapter admission; operator-only controls; cancellation, job pausing, and withholding after revocation. |
+| Host lifecycle and scheduler boundary | `make test TEST_FILE=tests/test_host.py` | Startup/unwind and shutdown ordering, channel-to-thread/reply separation, commands, and host-managed channel/scheduler interactions. |
 | MCP reload and status | `make test TEST_FILE=tests/test_mcp.py` and `make test TEST_FILE=tests/test_host.py` | User-visible reload/status behavior and transactional runtime replacement. |
 | Files and prompt media | `make test TEST_FILE=tests/unit_tests/test_file_sending.py` and `make test TEST_FILE=tests/test_media.py` | Correct recipient delivery, staging cleanup, bounded media input, and outbound path containment. |
+
+### Assistant home, runtime graph, and host lifecycle
+
+Use `tests/test_config.py` when changing first-run state or filesystem layout. `TalonConfig.ensure_home()` creates a private assistant home and its state directories, and initializes `tools.json` only when it is absent. The default policy requests approve/reject decisions for `update_tool_approvals`, `delete_conversations`, `update_mcp_server`, `start_async_task`, and `send_message`. Existing policy bytes must survive repeated initialization unchanged; malformed policy must fail rather than be replaced. The test also guards assistant-ID validation and rejects a symlinked assistant home when resolving the checkpoint database.
+
+Use `tests/test_runtime.py` for changes that affect the graph a turn actually invokes. Tool refresh can rebuild the graph between turns, while MCP reload must construct a replacement before committing the new tools and graph; a construction failure leaves the prior usable graph in place. An invocation retains its graph while awaiting a tool-approval decision even if a later replacement is installed. The runtime also binds an authorization handler only for that invocation and clears it afterward, and uses the request conversation ID as the graph thread ID across turns. These are concurrency and ownership tests, not merely tool-list tests.
+
+```mermaid
+sequenceDiagram
+    participant Host
+    participant Runtime
+    participant Active as Active graph
+    participant Approval
+    participant Next as Replacement graph
+    Host->>Runtime: invoke request with approval handler
+    Runtime->>Active: invoke graph
+    Active-->>Runtime: interrupt
+    Runtime->>Approval: request operator decision
+    Runtime->>Next: build replacement for a later reload
+    Approval-->>Runtime: approve or reject
+    Runtime->>Active: resume original interrupt
+    Runtime->>Runtime: commit replacement for future turns
+```
+
+*An approval-resume continues on the graph that created its interrupt; a replacement becomes the graph for later work only.*
+
+`tests/test_host.py` covers the host rather than provider-specific admission. It starts the runtime and channels before the scheduler; if channel startup fails, it stops channels that started or partially started and the agent, does not start the scheduler, and leaves the host non-running. On shutdown it continues stopping remaining components even if one stop raises. It also protects the separation between the host's namespaced agent thread and the provider conversation ID used for replies and cron origins.
+
+### Sender pairing and revoked scheduling
+
+Run `tests/unit_tests/test_pairing.py` for any change to pairing, host `/pair` handling, or the scheduling effect of revocation. The store issues a provider-bound, eight-character code for an unknown eligible direct-message sender; codes are single-use, expire, and cannot approve another sender or provider. Pending requests are bounded per provider and repeated live requests do not send another code. Pairing state is private, rejects symlinked files, and fails closed when corrupt.
+
+A paired sender may be admitted where the adapter can see them, but does not become a pairing administrator. The tests require `/pair` administration to remain operator-only and restrict listing/revocation to a DM; an operator can approve a code from either a DM or a guild/chat context. Pairing is opt-in and cannot coexist with open exposure.
+
+Revocation is an end-to-end host/scheduler boundary. It blocks subsequent sender input, cancels the sender's current and background work, pauses only cron jobs created by that sender, and turns an in-progress revoked scheduled run into `ScheduledRunRevokedError`. It must also withhold a completed scheduled result after revocation until the sender is re-approved. Environment-configured senders remain authoritative and cannot be revoked through the pairing mechanism.
 
 ### Channel admission and Slack
 
@@ -162,5 +209,6 @@ Talon media tests represent documents as untrusted path notices without reading 
 1. Run the focused product route for changed behavior; run planner or automation-policy tests in addition only when that control plane changed.
 2. For dcode timing changes, use `make shard-weights` deliberately and review the JSON diff as scheduling data; do not claim it validates product behavior.
 3. For release changes, run both focused release test files, then the complete `.github/scripts/tests` route when shared workflow assumptions changed.
-4. For Talon, use fake gateways, temporary storage, and fake providers; assert dispatch, persisted/archive state, status, or delivered output rather than helper ordering.
-5. Run the package lint route after focused tests where the package Makefile provides one.
+4. For Talon configuration, runtime, pairing, or host changes, add the applicable focused route: `tests/test_config.py`, `tests/test_runtime.py`, `tests/unit_tests/test_pairing.py`, or `tests/test_host.py`. Pairing changes that can affect cron delivery require the pairing route even when no scheduler file changed.
+5. For Talon, use fake gateways, temporary storage, and fake providers; assert dispatch, persisted/archive state, status, scheduled result, or delivered output rather than helper ordering.
+6. Run the package lint route after focused tests where the package Makefile provides one.

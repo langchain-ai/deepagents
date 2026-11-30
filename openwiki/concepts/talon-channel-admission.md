@@ -1,12 +1,14 @@
 ---
 type: channel admission and host routing
 title: Talon Channel Admission
-description: Talon adapters admit and normalize provider events; the host constructs trusted agent requests, manages turns and delivery, and binds per-turn file sending. Inbound attachment preparation and outbound uploads have separate trust boundaries.
-tags: [talon, channels, admission-control, media, turn-routing, file-sending, security]
+description: Talon adapters admit and normalize provider events, including an opt-in persisted sender-pairing route; the host constructs trusted agent requests, administers pairing only for configured operators, and stops revoked work. Inbound attachment preparation and outbound uploads have separate trust boundaries.
+tags: [talon, channels, admission-control, sender-pairing, scheduling, media, turn-routing, file-sending, security]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-27T08:04:01.405Z
+    at: 2026-11-30T08:04:23.793Z
 sources:
+  - id: openwiki-source-6a038e6e1a11f450bcafce54
+    resource: repo://libs/talon/deepagents_talon/__main__.py
   - id: openwiki-source-8a4e357da1dab3192e01eb13
     resource: repo://libs/talon/deepagents_talon/attachments.py
   - id: openwiki-source-0ad7ce4799b63dc215741642
@@ -27,20 +29,24 @@ sources:
     resource: repo://libs/talon/deepagents_talon/interfaces.py
   - id: openwiki-source-ccdb88feadbc25be2fc7b63b
     resource: repo://libs/talon/deepagents_talon/media.py
+  - id: openwiki-source-26b7e102f81f5c7bcfdc2424
+    resource: repo://libs/talon/deepagents_talon/pairing.py
   - id: openwiki-source-1c86f8e1d9b6cb62f342d9ed
     resource: repo://libs/talon/tests/channels/test_base.py
   - id: openwiki-source-54e71837eba2502331d41e03
     resource: repo://libs/talon/tests/unit_tests/test_discord_attachments.py
   - id: openwiki-source-412987bb51db9ba8f655d511
     resource: repo://libs/talon/tests/unit_tests/test_file_sending.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-27T08:04:01.405Z" }
+  - id: openwiki-source-8614e79d8a8371505c879e50
+    resource: repo://libs/talon/tests/unit_tests/test_pairing.py
+generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
 ---
 
-Talon channel admission is the boundary between a provider event and a host-managed agent turn. An adapter turns an eligible provider message or reaction into transport-neutral data and dispatches it to `TalonHost`; the host decides what that event can do. In particular, the adapter does **not** get to select the agent conversation, model, effort, operator authority, or delivery lifecycle.
+Talon channel admission is the boundary between a provider event and a host-managed agent turn. An adapter turns an eligible provider message or reaction into transport-neutral data and dispatches it to `TalonHost`; the host decides what that event can do. In particular, the adapter does **not** select the agent conversation, model, effort, operator authority, or delivery lifecycle.
 
-> **Scope:** channel admission controls who may invoke a configured agent. It is not tenant isolation or execution containment. In particular, `open` exposure permits arbitrary senders to invoke an agent that has the host's configured credentials and local access.
+> **Scope:** admission controls who may invoke a configured agent. It is not tenant isolation or execution containment. `open` exposure permits arbitrary senders to invoke an agent with the host's configured credentials and local access. Sender pairing is an additional admission route—not operator elevation and not a security boundary.
 
-See [Talon integration](/openwiki/integrations/talon.md), [runtime behavior](/openwiki/architecture/runtime-behavior.md), [security operations](/openwiki/operations/security.md), and [testing guide](/openwiki/testing/testing-guide.md).
+See [Talon integration](/openwiki/integrations/talon.md), [scheduling](/openwiki/concepts/talon-scheduling.md), [security operations](/openwiki/operations/security.md), and the [testing guide](/openwiki/testing/testing-guide.md).
 
 ## Contract and ownership
 
@@ -52,37 +58,76 @@ See [Talon integration](/openwiki/integrations/talon.md), [runtime behavior](/op
 sequenceDiagram
     participant Sender
     participant Adapter
+    participant Pairing
     participant Host
     participant Runtime
     participant Chat
 
     Sender->>Adapter: provider message or reaction
-    Adapter->>Adapter: normalize and apply admission policy
-    alt rejected
-        Adapter->>Adapter: drop or offer pairing
+    Adapter->>Adapter: normalize and apply exposure policy
+    alt rejected message with pairing route
+        Adapter->>Pairing: check paired sender
+        alt paired
+            Adapter->>Adapter: download and normalize inbound media
+            Adapter->>Host: ChannelMessage
+        else unpaired eligible request
+            Pairing->>Chat: offer a pairing code
+        end
+    else rejected
+        Adapter->>Adapter: drop
     else admitted message
         Adapter->>Adapter: download and normalize inbound media
         Adapter->>Host: ChannelMessage
-        Host->>Host: derive trusted route and handle pending state
-        Host->>Host: replace or start serialized turn
-        Host->>Runtime: host-built AgentRequest
-        Runtime-->>Host: result or callback
-        Host->>Chat: deliver to origin conversation
     else admitted reaction
         Adapter->>Host: ChannelReaction
-        Host->>Host: resolve matching pending approval only
     end
+    Host->>Host: derive trusted route and handle pending state
+    Host->>Host: replace or start serialized turn
+    Host->>Runtime: host-built AgentRequest
+    Runtime-->>Host: result or callback
+    Host->>Chat: deliver to origin conversation
 ```
 
-*Adapters admit and normalize provider events; the host owns authority-bearing request fields and delivery.*
+*Adapters apply exposure and the pairing fallback before media preparation; the host owns authority-bearing request fields and delivery.*
 
-## Adapter admission and normalized input
+## Exposure and normalized input
 
 Shared `ChannelExposure` defaults to `self`, which admits messages marked `from_self` or sent by configured operator IDs. `allowlist` admits configured conversation IDs or message-text glob patterns. `open` admits every message, but configuration requires the explicit `allow-arbitrary-senders` acknowledgement and logs the arbitrary-sender risk.
 
 Discord, Slack, and Telegram apply exposure or pairing before they download inbound attachments; WhatsApp first parses bridge-provided normalized paths, applies exposure, then enforces its inbound size cap before dispatch. This ordering avoids fetching provider media for rejected Discord, Slack, and Telegram events. Discord also ignores its own gateway echoes before exposure checks, requires guild messages to address the bot unless a configured mention-optional channel allows a human message, and creates a public thread only after the message is admitted. Reactions are independently admitted and are merely candidates for a host-side pending approval, not approvals by themselves.
 
 A successful downloaded attachment is normalized into `media_paths`, `media_path`, aligned MIME metadata, and—for voice—`voice_path`. Discord and Slack keep successfully downloaded attachments even when others fail and record `media_error`; Telegram retains a deliverable message with `has_media` false and `media_error` when its download fails. The host later turns an unavailable attachment into a generic notice, rather than exposing the provider/download failure to the model.
+
+## Sender pairing lifecycle
+
+Sender pairing is opt-in for Discord, Slack, and Telegram; WhatsApp is deliberately excluded because it runs on the operator's own account. Set `<PREFIX>_PAIRING` to an enabled boolean, where `<PREFIX>` is the provider prefix such as `DEEPAGENTS_TALON_DISCORD`. `open` exposure and pairing cannot be combined because open already admits everyone. `<PREFIX>_PAIRING_REPLY` defaults to enabled and controls whether a newly requesting sender receives the code; silent mode still records the request for an operator to list.
+
+When normal exposure rejects a sender, the pairing fallback admits only a sender recorded as approved for that provider. An unpaired sender can create a request only through a direct-message route: Discord and Telegram offer it for rejected DMs; Slack can open a DM for a rejected sender outside a DM and then offer it there. The request binds the provider, sender ID, and DM conversation, and gets an eight-character, unambiguous-alphabet code. Codes expire after one hour, are single-use, provider-specific, and are not reissued while the same sender has a live request. Requests are capped at 16 per provider and approved senders at 1,024.
+
+Approval persists in the assistant home as `pairing.json`. The store uses an exclusive sidecar lock and atomic replacement for mutations; reads cache file identity but an atomic replacement changes the inode, so a revocation becomes visible to admission. It reads with no-follow semantics, accepts only a bounded regular file and a strict versioned schema, and fails closed on malformed or unreadable state. Thus a pairing-store problem does not broaden access; environment-configured admission continues to be evaluated normally.
+
+A paired sender is admitted in DMs and in chats the bot can see, including for reactions that might match a pending approval. This resembles the reach of an operator for admission only. It does **not** make the sender an operator, grant `/pair` administration, or change tool-approval policy. Environment-listed sender IDs remain environment-controlled and cannot be revoked through pairing; remove them from environment and restart instead.
+
+### Operator administration
+
+The host handles `/pair list`, `/pair approve <code>`, and `/pair revoke <sender-id>` before ordinary model invocation. It accepts those controls only from a sender ID in that channel's configured `exposure.operator_ids`; `from_self` alone is insufficient. Listing and revocation must arrive in a DM with the assistant. Approval may be sent by that operator from any chat, then the host notifies the approved sender in the DM where their request originated. A paired sender, a stranger, and the model cannot administer pairing.
+
+The local CLI exposes the same persisted store:
+
+```text
+deepagents-talon pairing list [discord|slack|telegram]
+deepagents-talon pairing approve <channel> <code>
+deepagents-talon pairing revoke <channel> <sender-id>
+deepagents-talon pairing pause-jobs <channel> <sender-id>
+```
+
+Use the CLI as a local operational control. Its `revoke` command removes pairing but, because the running host is the cron-store writer, only reports any still-enabled jobs and directs the operator to stop Talon before using `pause-jobs`.
+
+## Revocation and scheduled work
+
+A live host records a `/pair revoke` immediately, marks the provider/sender revoked, cancels the sender's current DM and every non-idle conversation in which they started a turn, and also stops related background work through those conversation cancellations. If cancellation cannot complete within the normal 30-second bound, the operator is told to restart Talon. When its scheduler has a `CronJobStore`, the host disables every job whose origin records that provider and sender, and cancels matching scheduled runs already in progress.
+
+Revocation also closes the scheduler delivery race. Before starting a job, the host rejects an origin whose paired creator remains revoked. A cancellation caused by revocation becomes `ScheduledRunRevokedError`, so the scheduler records the run as failed rather than delivering it. The host checks the origin again for every scheduled-result send attempt, including retries; a result completed before revocation is therefore withheld until the sender is approved again. Approval clears the host's revoked marker, but it does not automatically re-enable jobs paused by revocation.
 
 ## Host-built request and turn replacement
 
@@ -106,8 +151,10 @@ For an attended channel turn, the host binds a file handler to the exact origin 
 
 ## Change and test guidance
 
-- Preserve admission-before-download ordering for adapters that fetch provider media. A new adapter should normalize only local paths and MIME metadata, never provider URLs as model input.
+- Preserve exposure-or-pairing admission before attachment download. A new pairing-capable adapter must keep pairing an admission decision, not an authorization capability.
+- Do not make paired senders operators. Keep `/pair` checks against configured operator IDs and outside model execution; preserve the DM restriction for listing and revocation.
+- Preserve store hardening, fail-closed admission, provider-scoped code matching, and atomic mutation/cache invalidation if changing persistence.
+- When changing revocation, cover ordinary turns, background work, disabled jobs, in-progress scheduled runs, and completed results delayed until delivery.
 - Treat `ChannelMessage.metadata` as untrusted context. Keep provider qualification, conversation IDs, selected model/effort, callback binding, and delivery decisions in `TalonHost`.
-- Preserve generation checks on progress, final results, and file delivery when changing turn cancellation or routing.
 - Keep inbound document staging and outbound uploads separate: each needs its own root containment, regular-file, and byte-limit checks.
-- Focused coverage includes `libs/talon/tests/unit_tests/test_discord_attachments.py` for admission before attachment dispatch and partial failures, `libs/talon/tests/channels/test_telegram.py` and `libs/talon/tests/channels/test_whatsapp.py` for provider normalization and limits, `libs/talon/tests/channels/test_base.py` for exposure and outbound validation, and `libs/talon/tests/unit_tests/test_file_sending.py` for scoped delivery, filename handling, private staging, cleanup, and runtime binding.
+- Focused coverage includes `libs/talon/tests/unit_tests/test_pairing.py` for store invariants, adapter fallback, operator-only controls, revocation, scheduling, and CLI behavior; `libs/talon/tests/test_host.py` for lifecycle and turn replacement; `libs/talon/tests/unit_tests/test_discord_attachments.py` for partial attachment failures; `libs/talon/tests/channels/test_base.py` for exposure and outbound validation; and `libs/talon/tests/unit_tests/test_file_sending.py` for scoped delivery and staging.

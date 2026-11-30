@@ -3,6 +3,9 @@ type: security operations guide
 title: Security and Trust Boundaries
 description: Operational security guidance for Talon's request-scoped authority, unattended work, untrusted attachments, sandbox staging, backend-to-channel file transfer, integrations, and CI credentials. It distinguishes input handling and convenience controls from authorization and containment boundaries.
 tags: [security, operations, talon, trust-boundaries, approvals, credentials, mcp]
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-11-30T08:04:23.793Z
 sources:
   - id: openwiki-source-ce9e844e8d33dbc3e766d8f1
     resource: repo://.github/scripts/tests/workflows/test_workflow_secret_scoping.py
@@ -22,14 +25,24 @@ sources:
     resource: repo://libs/talon/deepagents_talon/claude_sessions.py
   - id: openwiki-source-41ff73b838d042459b2a69ca
     resource: repo://libs/talon/deepagents_talon/codex_sessions.py
+  - id: openwiki-source-81698d033a5726401d48b135
+    resource: repo://libs/talon/deepagents_talon/config.py
   - id: openwiki-source-2a219768ba2f2599d951e7bb
     resource: repo://libs/talon/deepagents_talon/dcode_sessions.py
+  - id: openwiki-source-5287972896df162b4a5d58c8
+    resource: repo://libs/talon/deepagents_talon/defaults/AGENTS.md
+  - id: openwiki-source-e43cd05ff7cded1349c705eb
+    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/references/hardening-model.md
+  - id: openwiki-source-7b856cc85ea57e677a17c152
+    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md
   - id: openwiki-source-fd3cc27f279ed4fb8aaca360
     resource: repo://libs/talon/deepagents_talon/file_sending.py
   - id: openwiki-source-6801a88de6305bc8cbdd259f
     resource: repo://libs/talon/deepagents_talon/host.py
   - id: openwiki-source-31e40ff79779f51cafd03f01
     resource: repo://libs/talon/deepagents_talon/mcp_auth.py
+  - id: openwiki-source-111101dcd1462ff54277b1fc
+    resource: repo://libs/talon/deepagents_talon/mcp_config.py
   - id: openwiki-source-ccdb88feadbc25be2fc7b63b
     resource: repo://libs/talon/deepagents_talon/media.py
   - id: openwiki-source-665a21e2fbd09a89d3f13ac0
@@ -46,6 +59,8 @@ sources:
     resource: repo://libs/talon/tests/test_media.py
   - id: openwiki-source-82dab853903c3a574614fd1e
     resource: repo://libs/talon/tests/unit_tests/test_background.py
+  - id: openwiki-source-568979bc637dffd690193332
+    resource: repo://libs/talon/tests/unit_tests/test_configuration_hardening.py
   - id: openwiki-source-412987bb51db9ba8f655d511
     resource: repo://libs/talon/tests/unit_tests/test_file_sending.py
   - id: openwiki-source-a4cc4beb110c42a169caf195
@@ -54,10 +69,7 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_tool_approval_authorization.py
   - id: openwiki-source-242a21b2da46507f58415265
     resource: repo://libs/talon/tests/unit_tests/test_tool_approval_runtime.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-27T08:04:01.405Z" }
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-27T08:04:01.405Z
+generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
 ---
 
 # Security and Trust Boundaries
@@ -154,6 +166,33 @@ See [Talon channel admission](/openwiki/concepts/talon-channel-admission.md) for
 
 Tool approval is an invocation-time mediation mechanism. Talon's policy is an exact tool-name mapping that is snapshotted for an invocation; changing it is an operator operation and takes effect on later invocations. An absent or `false` entry means no approval interrupt is created—it does not remove a tool, credential, or downstream service permission. A same-UID process or unrestricted host shell remains outside this API-level gate.
 
+### Bundled configuration-hardening model
+
+On home initialization, Talon publishes missing bundled Markdown defaults—including the main `AGENTS.md`, research-agent definitions, and `skills/configuration-hardening/`—with restrictive file permissions, but it does not overwrite a pre-existing operator customization. The shipped main instruction asks for a placement and defensive-prompt review when tools or subagents change. The installed skill makes that review scoped and read-only until a user confirms a capability change through an existing control; it explicitly does not edit HITL/Ask policy. This is operating guidance shipped into model context, not a policy engine.
+
+The intended configuration pattern separates roles by **actual operations and data**, not by connector or directory name. The main agent retains filesystem work, configuration, delegation, and consequential actions under the controls already configured. Internal and external researchers should receive fresh minimal context and only the exact read tools needed; research definitions should use explicit `tools` lists. The packaged external role can declare `web: true`, while internal research starts with no tools; neither a role name nor a defensive prompt technically prevents a later explicit attachment from granting broader access. In particular, a task-time `tools=[...]` addition is temporary and additive for a named local role—it does not change persistent frontmatter or remove main's tool.
+
+`get_agent_tools` is the verification entry point, not an authorization oracle. It reports credential-free active attachment inventories, selectable task-time tool names, whether saved changes are inactive, whether the current turn still uses the previous graph, and that running work retains its original capabilities. `null` tools means an opaque compiled or remote agent was not inspected, not that it is safe. After a definition change, call `reload_subagent_configuration`: validation/rebuild failure retains the previous agents; a successful reload activates for the next turn, while running local tasks remain on their original graph. Inspect the latest inventory from a subsequent turn before reporting a restriction, removal, or rollback as active; use task listing/cancellation where appropriate for work already launched.
+
+```mermaid
+flowchart TD
+    Review["Review actual role operations and exact tools"] --> Proposal["Scoped change and rollback proposal"]
+    Proposal --> Confirm{"Existing control confirms capability change"}
+    Confirm -->|no| Report["Report advisory gap or pending decision"]
+    Confirm -->|yes| Edit["Edit local definition or MCP server"]
+    Edit --> Reload["Reload supported configuration"]
+    Reload --> Check{"Reload succeeded"}
+    Check -->|no| Previous["Previous graph remains active"]
+    Check -->|yes| Inventory["Verify latest attachment inventory next turn"]
+    Inventory --> Running["Identify work retaining old capabilities"]
+```
+
+*The bundled workflow distinguishes an advisory prompt review from a confirmed, runtime-verified attachment change; it does not retroactively contain existing work.*
+
+For MCP settings, use `get_mcp_configuration` and `update_mcp_server` rather than reading a raw configuration file. The view redacts stored strings except selected enum values and `${ENV_VAR}` references, and the update is a revision-checked whole-server replacement that preserves unknown managed fields. A successful write is only `after_successful_reload`; an invalid reload leaves the existing runtime graph usable. Keep the file outside the agent workspace and credentials in environment references. This API's redaction, no-follow reads, revision check, and usual approval interrupt mediate this supported path, but do **not** prevent Talon's default shell/file authority from directly reading or overwriting a path it can reach. Filesystem isolation and secret placement remain operator responsibilities.
+
+The local shell backend also starts child commands with a small allowlisted environment and fixed safe `PATH`, excluding common loader/hijack variables, tracing variables, and names containing secret markers. That reduces accidental inheritance into shell children; it neither removes secrets from the Talon process nor substitutes for sandbox, OS-account, or service authorization.
+
 Cron fires and background-result delivery are **unattended**. The host withholds approval, authorization, and question handlers for those paths, and the runtime independently auto-denies tool-approval interrupts for cron and delivery even if a handler is injected. OAuth similarly will not begin a channel authorization flow without a current authorization handler, invocation, and attempt. Schedule work that needs a new credential grant must be remediated from an attended chat or with `deepagents-talon mcp login <server>`; do not route an authorization link to an unrelated or absent recipient.
 
 Talon deliberately compiles local subagents as fresh graphs. `fork` is rejected; parent history and skills are not implicitly inherited. Configured tools and per-task additions are explicit, and requested additions must be unique names from the parent catalog. The fresh graph installs approval middleware only for enabled tools it actually attaches. A precompiled local subagent is refused whenever any approval policy is enabled because Talon cannot retrofit policy into an opaque runnable. A fresh subagent's research-oriented prompt is guidance, not a technical prohibition: explicitly attaching `execute` can still grant shell authority.
@@ -229,8 +268,9 @@ The credential-scoping tests statically assert package-conditional integration e
 2. **Keep authority separate from model context.** Treat prompts, skill text, MCP output, subagent responses, bridge replies, and channel history as untrusted. Verify consequential facts and destinations independently.
 3. **Make channel exposure intentional.** Prefer `self` or narrow IDs over patterns and `open`; pair out of band; assume paired users exercise the operator agent's authority; revoke stale access.
 4. **Use approval as a checkpoint, not containment.** Keep approval-policy mutation operator-only, test sender/reaction binding, and ensure scheduled/background work denies gated actions rather than prompting unattended channels.
-5. **Review MCP and bridge enablement like code execution.** Scope OAuth and service credentials, protect token state, restrict local commands and egress, and do not place sensitive text in Codex bridge messages.
-6. **Preserve fresh delegation.** Explicitly attach minimum tools; never treat a subagent result as proof of authorization; retain safe failure/result projection and cron inline semantics.
-7. **Verify focused boundary tests.** Run `libs/talon/tests/unit_tests/test_research_subagents.py`, `test_background.py`, `test_claude_sessions.py`, `test_codex_sessions.py`, and `test_dcode_sessions.py` after relevant Talon changes. Run `.github/scripts/tests/workflows/test_workflow_secret_scoping.py` after changing workflow credential wiring or environments.
+5. **Make configuration changes reviewable and verifiable.** Use the hardening review to minimize explicit role attachments, obtain confirmation through the existing control for the exact capability change, reload supported definitions, then inspect `get_agent_tools` from the next turn. Treat opaque inventories and running old tasks as unknown or still-authorized, not as revoked.
+6. **Review MCP and bridge enablement like code execution.** Scope OAuth and service credentials, protect token state, keep MCP configuration and token stores out of the workspace, restrict local commands and egress, and do not place sensitive text in Codex bridge messages.
+7. **Preserve fresh delegation.** Explicitly attach minimum tools; never treat a subagent result as proof of authorization; retain safe failure/result projection and cron inline semantics.
+8. **Verify focused boundary tests.** Run `libs/talon/tests/unit_tests/test_configuration_hardening.py`, `test_research_subagents.py`, `test_background.py`, `test_claude_sessions.py`, `test_codex_sessions.py`, and `test_dcode_sessions.py` after relevant Talon changes. Run `.github/scripts/tests/workflows/test_workflow_secret_scoping.py` after changing workflow credential wiring or environments.
 
 Related: [Talon runtime integration](/openwiki/integrations/talon.md), [Talon channel admission](/openwiki/concepts/talon-channel-admission.md), and [Subagents and skills](/openwiki/concepts/subagents-skills.md).

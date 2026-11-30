@@ -22,7 +22,6 @@ from langchain.agents.middleware.types import (
     omit_payload,
 )
 from langchain.tools import BaseTool, ToolRuntime
-from langchain_core._api import beta
 from langchain_core.callbacks import BaseCallbackManager
 from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.runnables.config import patch_config
@@ -121,7 +120,6 @@ def _new_slot_id() -> str:
     return f"qjs_{uuid.uuid4().hex}"
 
 
-@beta()
 class CodeInterpreterMiddleware(
     AgentMiddleware[REPLState, ContextT, ResponseT], BackendConsumer
 ):

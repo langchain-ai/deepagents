@@ -18960,6 +18960,8 @@ class TestRestartServerForAgentSwap:
         server_proc = MagicMock()
         server_proc.update_env = MagicMock()
         server_proc.restart = AsyncMock()
+        server_proc.wait_for_model_ready = AsyncMock()
+        server_proc.wait_for_graph_ready = AsyncMock()
         server_proc.url = "http://127.0.0.1:54321"
         app = DeepAgentsApp(
             agent=MagicMock(),
@@ -18994,6 +18996,29 @@ class TestRestartServerForAgentSwap:
             old_watch.cancel.assert_called_once()
             assert started == [app._agent]
             assert app._mcp_loading is True
+
+    async def test_swap_rolls_back_when_the_replacement_never_resolves(
+        self,
+    ) -> None:
+        """A replacement that never resolves its model is not reported as switched."""
+        app, server_proc = self._make_app()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            server_proc.wait_for_model_ready = AsyncMock(
+                side_effect=RuntimeError("model never resolved")
+            )
+            posted: list[Any] = []
+            with (
+                patch.object(app, "_graph_readiness_required", return_value=False),
+                patch.object(app, "post_message", side_effect=posted.append),
+                patch("deepagents_code.model_config.save_recent_agent") as save,
+            ):
+                switched = await app._restart_server_for_agent_swap("researcher")
+
+            assert switched is False
+            assert app._assistant_id == "coder"
+            save.assert_not_called()
+            assert any(isinstance(m, app.ServerStartFailed) for m in posted)
 
     async def test_happy_path_rebuilds_agent_and_updates_identity(
         self,
@@ -19460,6 +19485,8 @@ class TestRestartServerForAgentSwap:
         server_proc = MagicMock()
         server_proc.update_env = MagicMock()
         server_proc.restart = AsyncMock()
+        server_proc.wait_for_model_ready = AsyncMock()
+        server_proc.wait_for_graph_ready = AsyncMock()
         server_proc.url = "http://127.0.0.1:54321"
         app = DeepAgentsApp(
             agent=MagicMock(),
@@ -26646,10 +26673,37 @@ class TestLaunchStatusWatch:
 
             app._settle_mcp_loading(None, notice="MCP status could not be read.")
 
+            assert app._mcp_server_info is None
+            assert app._mcp_status_unavailable == "MCP status could not be read."
+
+    async def test_login_during_loading_applies_to_the_list_that_arrives(
+        self,
+    ) -> None:
+        """A deferred login finished mid-discovery is not lost when settling."""
+        from deepagents_code.mcp_tools import MCPServerInfo
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._mcp_loading = True
+            app._mcp_server_info = None
+            app._apply_optimistic_mcp_login_pending_state("notion")
+
+            app._settle_mcp_loading(
+                [
+                    MCPServerInfo(
+                        name="notion",
+                        transport="http",
+                        status="unauthenticated",
+                        error="Login required.",
+                    )
+                ]
+            )
+
             info = app._mcp_server_info
             assert info is not None
-            assert len(info) == 1
-            assert info[0].status == "error"
+            assert info[0].status == "awaiting_reconnect"
+            assert not app._mcp_logins_during_loading
 
     async def test_server_ready_clears_previous_mcp_progress(self) -> None:
         app = DeepAgentsApp(agent=MagicMock())
@@ -28299,6 +28353,46 @@ class TestResumeThreadCwdSwitch:
         assert app._cwd == str(current)
         assert app._server_kwargs["cwd"] == str(current)
         assert agent._snapshot_workspace() == original
+
+    async def test_failed_reused_switch_resumes_the_suspended_watch(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The launch watch is paused during the switch and resumed on failure."""
+        from deepagents_code.client.remote_client import RemoteAgent
+
+        current = tmp_path / "current"
+        target = tmp_path / "target"
+        current.mkdir()
+        target.mkdir()
+        monkeypatch.chdir(current)
+        agent = RemoteAgent("http://test:0")
+        agent._workspace_cwd = str(current)
+        agent._workspaces["thread-1"] = {"cwd": str(current)}
+        original = agent._snapshot_workspace()
+        app = DeepAgentsApp(thread_id="thread-1", cwd=current)
+        app._agent = agent
+        app._server_kwargs = {"cwd": str(current)}
+        app._mcp_loading = True
+        watch = MagicMock(done=MagicMock(return_value=False))
+        app._launch_status_task = watch
+        started: list[Any] = []
+        monkeypatch.setattr(app, "_start_launch_status_watch", started.append)
+
+        async def fail_after_check(*_args: object) -> None:  # noqa: RUF029
+            watch.cancel.assert_called_once()
+            msg = "cannot bind"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(agent, "aswitch_workspace", fail_after_check)
+        reuse = _CwdServerReuseResult("continue", workspace_snapshot=original)
+
+        with pytest.raises(RuntimeError, match="cannot bind"):
+            await app._apply_reused_server_cwd_switch(target, "thread-1", reuse)
+
+        assert app._mcp_loading is True
+        assert started == [agent]
 
     @pytest.mark.parametrize(
         "failure", ["prompt", "prefetch", "cross-prefetch", "cross-policy"]

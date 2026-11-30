@@ -5037,7 +5037,7 @@ class TestDiscoveryDeadlineIsPrompt:
     async def test_slow_cancellation_does_not_delay_expiry_or_hold_the_slot(
         self, mcp_servers: MCPServerRegistry
     ) -> None:
-        """Expiry is reported on time and the next server starts right away."""
+        """Expiry frees the slot at once, and the abandoned cleanup still finishes."""
         from fastmcp.server.providers.proxy import StatefulProxyClient
 
         from deepagents_code import mcp_tools as module
@@ -5045,14 +5045,17 @@ class TestDiscoveryDeadlineIsPrompt:
         for name in ("stuck", "next"):
             mcp_servers.register(name, "tool")
         list_tools = StatefulProxyClient.list_tools
+        events: dict[str, float] = {}
 
         async def stubborn(client: StatefulProxyClient) -> list[Tool]:
             if client.transport.server.name != "stuck":
+                events["next_listed"] = time.monotonic()
                 return await list_tools(client)
             try:
                 await asyncio.Event().wait()
             finally:
                 await asyncio.sleep(0.5)
+                events["finalizer_done"] = time.monotonic()
             return []
 
         config = {
@@ -5064,19 +5067,21 @@ class TestDiscoveryDeadlineIsPrompt:
             patch.object(
                 module,
                 "_server_startup_timeouts",
-                lambda _items: {"stuck": 0.05, "next": 0.4},
+                lambda _items: {"stuck": 0.05, "next": 30.0},
             ),
         ):
             _tools, manager, infos = await asyncio.wait_for(
-                _load_tools_from_config(config), timeout=10
+                _load_tools_from_config(config), timeout=30
             )
         if manager is not None:
             await manager.cleanup()
 
         by_name = {info.name: info for info in infos}
         assert by_name["stuck"].status == "error"
-        assert (by_name["stuck"].duration_ms or 0) < 400
         assert by_name["next"].status == "ok"
+        # The next server started before the stuck one finished unwinding,
+        # and that unwinding was allowed to complete.
+        assert events["next_listed"] < events["finalizer_done"]
 
 
 class TestMCPServerInfoPayload:

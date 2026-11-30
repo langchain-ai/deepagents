@@ -84,6 +84,11 @@ Counted per server from when it starts connecting. A per-server `startupTimeout`
 in the MCP config overrides it. Values outside 1-600 seconds are ignored in
 favor of the next config source. Also settable via `[mcp].startup_timeout` in
 config.toml.
+
+Interactive launches don't wait for discovery, so any value is honored there.
+Headless, sandbox and extension launches still wait up to 60 seconds for the
+agent, and a remote workspace bind waits up to 300 seconds, so longer limits
+only help interactive sessions.
 """
 
 ASK_ABOUT_SELECTION = "DEEPAGENTS_CODE_ASK_ABOUT_SELECTION"

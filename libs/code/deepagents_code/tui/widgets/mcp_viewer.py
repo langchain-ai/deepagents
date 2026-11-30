@@ -946,6 +946,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
         server_info: list[MCPServerInfo],
         *,
         connecting: bool = False,
+        unavailable: str | None = None,
         pending_reconnect: bool = False,
         on_toggle_disable: Callable[[str], Awaitable[None]] | None = None,
         on_close: Callable[[], bool] | None = None,
@@ -958,6 +959,8 @@ class MCPViewerScreen(ModalScreen[str | None]):
                 "connecting..." placeholder instead of the "no servers"
                 message; the screen refreshes when `refresh_server_info`
                 is called after the server startup completes.
+            unavailable: Message shown instead of "no servers" when
+                `server_info` is empty because the list is unknown.
             pending_reconnect: `True` when a deferred MCP login is queued
                 and a restart will pick it up. Surfaces the `Ctrl+R`
                 reconnect hint in the footer; the keybind itself is a
@@ -976,6 +979,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
         super().__init__()
         self._server_info = server_info
         self._connecting = connecting
+        self._unavailable = unavailable
         self._pending_reconnect = pending_reconnect
         self._on_toggle_disable = on_toggle_disable
         self._on_close = on_close
@@ -1001,6 +1005,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
         *,
         pending_reconnect: bool | None = None,
         select_server: str | None = None,
+        unavailable: str | None = None,
     ) -> None:
         """Replace the displayed server list; typically after server startup.
 
@@ -1028,9 +1033,12 @@ class MCPViewerScreen(ModalScreen[str | None]):
                 cursor to the header row whose `server.name` matches.
                 Unmatched names are silently ignored (the rebuild keeps
                 the default index-0 selection).
+            unavailable: Message shown instead of "no servers" when
+                `server_info` is empty because the list is unknown.
         """
         self._server_info = server_info
         self._connecting = False
+        self._unavailable = unavailable
         self._query = ""
         if pending_reconnect is not None:
             self._pending_reconnect = pending_reconnect
@@ -1349,7 +1357,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
             placeholder = (
                 "Loading MCP tools..."
                 if self._connecting
-                else "No MCP servers configured."
+                else self._unavailable or "No MCP servers configured."
             )
             scroll.mount(Static(placeholder, classes="mcp-empty"))
             return

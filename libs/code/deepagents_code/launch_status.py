@@ -50,7 +50,15 @@ _ERROR_LIMIT = 300
 
 _URL_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][\w+.-]*://)[^/\s@]+@")
 _URL_QUERY = re.compile(r"(?P<base>[A-Za-z][\w+.-]*://[^\s?#]+)[?#]\S*")
-_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[\w\-.~+/=]+")
+_BEARER = re.compile(
+    r"(?i)\b(bearer|basic)\s+[\w\-.~+/=]+"
+    r"|\b(token)\s+(?=[\w\-.~+/=]*\d)[\w\-.~+/=]{8,}"
+)
+_JSON_SECRET = re.compile(
+    r"(?i)([\"']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|"
+    r"secret|client[_-]?secret|authorization)[\"']?\s*:\s*)([\"'])(?:\\.|(?!\2).)*\2"
+)
+_HOME = re.compile(r"(?:/Users|/home)/[^/\s'\"]+|[A-Za-z]:\\Users\\[^\\\s'\"]+")
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|"
     r"secret|client[_-]?secret)(\s*[=:]\s*)(['\"]?)[^\s'\",;]+\3"
@@ -60,9 +68,10 @@ _SECRET_ASSIGNMENT = re.compile(
 def sanitize_status_error(text: str | None) -> str | None:
     """Reduce an error to one line without credentials for the status route.
 
-    Strips URL user info and query strings, bearer and basic credentials, and
-    `key=value` secrets, keeps only the first line, and caps the length. The
-    full error stays in the server log.
+    Strips URL user info and query strings, bearer and basic credentials,
+    `key=value` and quoted JSON secrets, and the user's home directory, keeps
+    only the first line, and caps the length. The full error stays in the
+    server log.
 
     Args:
         text: Raw error text, or `None`.
@@ -75,8 +84,10 @@ def sanitize_status_error(text: str | None) -> str | None:
     line = next(iter(text.splitlines()), "")
     line = _URL_USERINFO.sub(r"\g<scheme>***@", line)
     line = _URL_QUERY.sub(r"\g<base>?…", line)
-    line = _BEARER.sub(lambda match: f"{match.group(1)} ***", line)
+    line = _BEARER.sub(lambda match: f"{match.group(1) or match.group(2)} ***", line)
+    line = _JSON_SECRET.sub(r"\1\2***\2", line)
     line = _SECRET_ASSIGNMENT.sub(r"\1\2\3***\3", line)
+    line = _HOME.sub("~", line)
     return line if len(line) <= _ERROR_LIMIT else f"{line[: _ERROR_LIMIT - 1]}…"
 
 

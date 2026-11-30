@@ -3142,7 +3142,8 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         group="MCP",
         summary=(
             "Seconds one MCP server may take to connect and list its tools "
-            "(1-600); per-server startupTimeout overrides it."
+            "(1-600); per-server startupTimeout overrides it. Headless launches "
+            "still wait at most 60s for the agent."
         ),
         kind=OptionKind.FLOAT,
         default=MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT,

@@ -3926,6 +3926,12 @@ class DeepAgentsApp(App):
         self._launch_status_task: asyncio.Task[None] | None = None
         """Background poll of the server's launch status, if one is running."""
 
+        self._mcp_status_unavailable: str | None = None
+        """Why the MCP list is unknown, when discovery settled without one."""
+
+        self._mcp_logins_during_loading: set[str] = set()
+        """Servers logged into while discovery ran, applied once the list lands."""
+
         self._session_plugin_ids: frozenset[str] = frozenset()
         """Plugin ids loaded into the current session (startup or last `/reload`)."""
 
@@ -6763,8 +6769,10 @@ class DeepAgentsApp(App):
         if self._active_mcp_viewer is not None and not self._mcp_loading:
             viewer = self._active_mcp_viewer
 
+            unavailable = None if info else self._mcp_status_unavailable
+
             async def _refresh_viewer() -> None:
-                await viewer.refresh_server_info(info)
+                await viewer.refresh_server_info(info, unavailable=unavailable)
 
             task = asyncio.create_task(_refresh_viewer())
             task.add_done_callback(_log_task_exception)
@@ -6893,20 +6901,19 @@ class DeepAgentsApp(App):
                     timeout=8,
                     markup=False,
                 )
-            servers = self._mcp_server_info
-            if servers is None:
-                from deepagents_code.mcp_tools import MCPServerInfo
-
+            if self._mcp_server_info is None:
                 # Never let an unknown state read as "no servers configured".
-                servers = [
-                    MCPServerInfo(
-                        name="MCP status",
-                        transport="config",
-                        status="error",
-                        error=notice or "MCP status is unavailable.",
-                    )
-                ]
+                self._mcp_status_unavailable = notice or "MCP status is unavailable."
+            servers = self._mcp_server_info
+        else:
+            self._mcp_status_unavailable = None
         self._mcp_server_info = servers
+        if servers is not None:
+            # Logins finished while discovery was running apply to the list
+            # that just arrived.
+            for name in sorted(self._mcp_logins_during_loading):
+                self._apply_optimistic_mcp_login_pending_state(name)
+        self._mcp_logins_during_loading.clear()
         self._refresh_mcp_client_state()
 
     def on_deep_agents_app_server_ready(self, event: ServerReady) -> None:
@@ -6922,6 +6929,8 @@ class DeepAgentsApp(App):
         self._agent = event.agent
         self._server_proc = event.server_proc
         self._cancel_launch_status_watch()
+        self._mcp_status_unavailable = None
+        self._mcp_logins_during_loading.clear()
         self._mcp_loading = event.mcp_pending and self._mcp_preload_kwargs is not None
         self._mcp_server_info = (
             [] if event.mcp_pending and not self._mcp_loading else event.mcp_server_info
@@ -27280,6 +27289,13 @@ class DeepAgentsApp(App):
                     **{f"{SERVER_ENV_PREFIX}ASSISTANT_ID": agent_name},
                 )
                 await self._restart_server_process(server_proc)
+                # Confirm the replacement the same way `/reload` does before
+                # committing the swap, so a server that never resolves its
+                # model rolls back here instead of reporting success.
+                if await asyncio.to_thread(self._graph_readiness_required):
+                    await server_proc.wait_for_graph_ready("agent")
+                else:
+                    await server_proc.wait_for_model_ready()
                 # `ServerProcess.restart()` may rebind to a different port
                 # if the original is still in TIME_WAIT, so rebuild the
                 # client against the current URL rather than reusing it.
@@ -27339,7 +27355,9 @@ class DeepAgentsApp(App):
             # The new server discovers MCP and builds its runtime on its own;
             # follow it so the MCP list refreshes and late failures surface.
             self._mcp_loading = self._mcp_preload_kwargs is not None
+            self._mcp_status_unavailable = None
             self._start_launch_status_watch(self._agent)
+            self._refresh_mcp_client_state()
             try:
                 banner = self.query_one("#welcome-banner", WelcomeBanner)
                 banner.set_connected(self._mcp_tool_count)
@@ -29169,6 +29187,9 @@ class DeepAgentsApp(App):
         screen = MCPViewerScreen(
             server_info=self._mcp_server_info or [],
             connecting=self._connecting or self._mcp_loading,
+            unavailable=(
+                None if self._mcp_server_info else self._mcp_status_unavailable
+            ),
             pending_reconnect=self._pending_mcp_reconnect,
             on_toggle_disable=self._toggle_mcp_server_disabled,
             on_close=self._replace_mcp_viewer_with_disable_reconnect_prompt,
@@ -29574,6 +29595,8 @@ class DeepAgentsApp(App):
         """
         from deepagents_code.mcp_tools import MCPServerInfo
 
+        if self._mcp_loading:
+            self._mcp_logins_during_loading.add(server_name)
         info = self._mcp_server_info
         if not info:
             return
@@ -32165,6 +32188,11 @@ class DeepAgentsApp(App):
         previous_server_cwd = (
             self._server_kwargs.get("cwd") if self._server_kwargs is not None else None
         )
+        # Suspend the launch watch first so it cannot settle the previous
+        # workspace's list mid-switch; a failed switch resumes it.
+        previous_watch = self._mcp_loading or self._launch_status_watch_active()
+        previous_mcp_loading = self._mcp_loading
+        self._cancel_launch_status_watch()
         previous_mcp_info = self._mcp_server_info
         config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         try:
@@ -32182,14 +32210,15 @@ class DeepAgentsApp(App):
                 self._cwd_paths_equal, self._cwd, previous_cwd
             ):
                 await self._switch_process_cwd(previous_cwd)
+            self._mcp_loading = previous_mcp_loading
+            if previous_watch and self._agent is not None:
+                self._start_launch_status_watch(self._agent)
             self._refresh_mcp_client_state()
             raise
         # The launch status describes the previous workspace; this switch
         # already returned the destination's MCP list.
-        self._cancel_launch_status_watch()
         self._mcp_loading = False
-        if self._status_bar is not None:
-            self._status_bar.set_mcp_progress(0, 0)
+        self._mcp_status_unavailable = None
         self._mcp_server_info = mcp_server_info
         self._mcp_optimistic_original_server_info.clear()
         self._pending_mcp_login_reconnect = False

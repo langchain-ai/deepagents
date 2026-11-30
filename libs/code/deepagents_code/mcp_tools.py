@@ -1876,6 +1876,9 @@ _MCP_REMOTE_CONNECT_TIMEOUT = 2.0
 _MCP_LOAD_CONCURRENCY = 8
 """Upper bound on simultaneous MCP setup and discovery pipelines."""
 
+_MCP_REAP_TIMEOUT = 10.0
+"""Seconds an abandoned discovery attempt gets to unwind before its resources close."""
+
 _LOADER_ONLY_FIELDS = frozenset({"startupTimeout"})
 """Config fields consumed by the loader that never reach a FastMCP transport."""
 
@@ -2202,10 +2205,22 @@ async def _mount_backends(
         return backend, await backend.list_tools()
 
     async def reap(attempt: asyncio.Task[Any], owned: AsyncExitStack) -> None:
-        """Finish an abandoned attempt, then close whatever it opened."""
+        """Cancel an abandoned attempt once, then close whatever it opened.
+
+        The attempt gets a bounded grace period to unwind; its resources are
+        closed even if it does not finish or the reap itself is cancelled.
+        """
         attempt.cancel()
-        await asyncio.gather(attempt, return_exceptions=True)
-        await _close_backend_stack(owned)
+        try:
+            await asyncio.wait({attempt}, timeout=_MCP_REAP_TIMEOUT)
+        finally:
+            if not attempt.done():
+                logger.warning(
+                    "MCP discovery did not stop within %gs of its deadline; "
+                    "closing its resources anyway",
+                    _MCP_REAP_TIMEOUT,
+                )
+            await _close_backend_stack(owned)
 
     async def connect(
         server_name: str,
@@ -2221,7 +2236,6 @@ async def _mount_backends(
             # released on time. A late result is never published.
             done, _ = await asyncio.wait({attempt}, timeout=limit)
         except BaseException:
-            attempt.cancel()
             cleanups.append(asyncio.create_task(reap(attempt, owned)))
             raise
         try:
@@ -2236,7 +2250,6 @@ async def _mount_backends(
                     "error",
                     _startup_timeout_message(server_name, limit),
                 )
-                attempt.cancel()
                 cleanups.append(asyncio.create_task(reap(attempt, owned)))
                 return
             backend, payload = attempt.result()

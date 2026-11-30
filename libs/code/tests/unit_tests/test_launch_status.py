@@ -282,6 +282,22 @@ class TestFailureAndRecovery:
 
         assert error == "ConnectError: https://***@host.example/mcp?… failed"
 
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ('bad {"api_key": "sk-1"}', 'bad {"api_key": "***"}'),
+            ("Authorization: token ghp_abc123456789", "Authorization: token ***"),
+            ("access token has expired", "access token has expired"),
+            ("ENOENT /Users/dariel/p/.mcp.json", "ENOENT ~/p/.mcp.json"),
+        ],
+    )
+    def test_quoted_secrets_and_home_paths_are_redacted(
+        self, raw: str, expected: str
+    ) -> None:
+        from deepagents_code.launch_status import sanitize_status_error
+
+        assert sanitize_status_error(raw) == expected
+
     def test_server_errors_are_sanitized(self) -> None:
         status = LaunchStatus()
         status.mcp_finished(

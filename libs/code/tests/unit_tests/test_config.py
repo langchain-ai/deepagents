@@ -2790,6 +2790,12 @@ class TestCreateModelProfileOverrides:
             "deepagents_code.model_config.has_provider_credentials", lambda _: True
         )
 
+    @pytest.fixture(autouse=True)
+    def _drop_cached_test_config(self) -> Iterator[None]:
+        """Keep a temporary config's profile overrides out of later tests."""
+        yield
+        clear_caches()
+
     @patch("langchain.chat_models.init_chat_model")
     def test_profile_override_logs_warning_on_frozen_model(
         self,

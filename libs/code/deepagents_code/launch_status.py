@@ -56,7 +56,8 @@ _BEARER = re.compile(
 )
 _JSON_SECRET = re.compile(
     r"(?i)([\"']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|"
-    r"secret|client[_-]?secret|authorization)[\"']?\s*:\s*)([\"'])(?:\\.|(?!\2).)*\2"
+    r"secret|client[_-]?secret|authorization)[\"']?\s*:\s*)([\"'])"
+    r"(?:\\.|(?!\2)[^\\])*\2"
 )
 _HOME = re.compile(
     r"(?<![\w.:/-])(?:/Users|/home)/[^/\s'\"]+|[A-Za-z]:\\Users\\[^\\\s'\"]+"
@@ -83,7 +84,8 @@ def sanitize_status_error(text: str | None) -> str | None:
     """
     if text is None:
         return None
-    line = next(iter(text.splitlines()), "")
+    # Bound the input before any pattern runs; only the capped prefix is shown.
+    line = next(iter(text.splitlines()), "")[: _ERROR_LIMIT * 4]
     line = _URL_USERINFO.sub(r"\g<scheme>***@", line)
     line = _URL_QUERY.sub(r"\g<base>?…", line)
     line = _BEARER.sub(lambda match: f"{match.group(1) or match.group(2)} ***", line)

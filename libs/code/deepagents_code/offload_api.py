@@ -31,6 +31,7 @@ from deepagents_code.hooks.server_middleware import (
     HookTransportInterruptError,
     operation_hook_responses,
 )
+from deepagents_code.launch_status import RuntimeBuildError
 from deepagents_code.model_api import (
     launch_mcp_status,
     model_catalog,
@@ -68,6 +69,7 @@ if TYPE_CHECKING:
         OffloadResponse,
         _OffloadState,
     )
+    from deepagents_code.server_graph import ServerRuntime
     from deepagents_code.workspace import WorkspaceBinding
 
 logger = logging.getLogger(__name__)
@@ -172,7 +174,7 @@ async def _flush_traces() -> None:
         )
 
 
-def _log_prebuild_failure(task: asyncio.Task[object]) -> None:
+def _log_prebuild_failure(task: asyncio.Task[ServerRuntime]) -> None:
     """Retrieve a failed runtime prebuild so asyncio does not report it.
 
     The first request retries the build, so it surfaces the error to the
@@ -190,7 +192,7 @@ def _log_prebuild_failure(task: asyncio.Task[object]) -> None:
         )
 
 
-def _start_runtime_prebuild() -> asyncio.Task[object]:
+def _start_runtime_prebuild() -> asyncio.Task[ServerRuntime]:
     """Start building the default runtime while the client polls for health.
 
     The client asks for the graph only after `/ok` answers. Building here
@@ -202,7 +204,7 @@ def _start_runtime_prebuild() -> asyncio.Task[object]:
     """
     from deepagents_code.server_graph import ensure_launch_build
 
-    task: asyncio.Task[object] = ensure_launch_build()  # ty: ignore[invalid-assignment]
+    task = ensure_launch_build()
     task.add_done_callback(_log_prebuild_failure)
     return task
 
@@ -384,7 +386,7 @@ async def workspace(request: Request) -> JSONResponse:
         runtime = await get_server_runtime(binding)
     except WorkspaceConflictError as exc:
         return _workspace_conflict_response(exc)
-    except SystemExit:
+    except SystemExit, RuntimeBuildError:
         logger.exception("Workspace runtime build failed for thread %s", thread_id)
         detail = _runtime_unavailable_detail("this workspace cannot be used")
         return JSONResponse({"detail": detail}, status_code=503)
@@ -1196,7 +1198,7 @@ async def _execute_offload(
             server = await get_server_runtime(binding)
         except WorkspaceConflictError as exc:
             raise _OffloadConflictError(str(exc)) from exc
-        except SystemExit as exc:
+        except (SystemExit, RuntimeBuildError) as exc:
             msg = _runtime_unavailable_detail("/offload is unavailable")
             raise _OffloadUnavailableError(msg) from exc
         runtime = Runtime[CLIContextSchema](

@@ -421,6 +421,17 @@ class MCPToolItem(Static):
             self.toggle_expand()
 
 
+def _format_duration(duration_ms: int) -> str:
+    """Format a server's discovery time for its header.
+
+    Returns:
+        Milliseconds under one second, otherwise seconds with one decimal.
+    """
+    if duration_ms < 1000:  # noqa: PLR2004  # one second
+        return f"{duration_ms} ms"
+    return f"{duration_ms / 1000:.1f} s"
+
+
 def _render_server_header(
     server: MCPServerInfo,
     indicator_glyph: str,
@@ -464,6 +475,8 @@ def _render_server_header(
     t_label = "tool" if tool_count == 1 else "tools"
     if server.status == "ok":
         summary = f" {server.transport} {glyphs.bullet} {tool_count} {t_label}"
+        if server.duration_ms is not None:
+            summary += f" {glyphs.bullet} {_format_duration(server.duration_ms)}"
         return Content.assemble(
             (f"{indicator_glyph} ", indicator_color),
             name,

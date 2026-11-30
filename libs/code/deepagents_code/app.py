@@ -6758,7 +6758,9 @@ class DeepAgentsApp(App):
         except ScreenStackError:
             logger.debug("Screen stack empty during MCP state refresh", exc_info=True)
         self._sync_status_connection()
-        if self._active_mcp_viewer is not None:
+        # While MCP is still loading, an open `/mcp` keeps its connecting
+        # placeholder; it is refreshed once the server reports a final list.
+        if self._active_mcp_viewer is not None and not self._mcp_loading:
             viewer = self._active_mcp_viewer
 
             async def _refresh_viewer() -> None:
@@ -6805,7 +6807,9 @@ class DeepAgentsApp(App):
                     logger.warning(
                         "Launch status unavailable; giving up", exc_info=True
                     )
-                    self._settle_mcp_loading(None, error="status unavailable")
+                    self._settle_mcp_loading(
+                        None, notice="MCP status could not be read."
+                    )
                     return
                 await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
                 continue
@@ -6823,22 +6827,25 @@ class DeepAgentsApp(App):
                     return
             if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
                 logger.warning("Launch status still pending; stopped polling")
-                self._settle_mcp_loading(None, error="status timed out")
+                self._settle_mcp_loading(
+                    None, notice="MCP status did not settle in time."
+                )
                 return
             await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
 
     async def _apply_launch_status(self, snapshot: LaunchStatusSnapshot) -> None:
         """Show MCP progress, the final server list, or a late build failure."""
         if self._mcp_loading:
-            if snapshot.mcp_terminal:
-                servers = (
-                    snapshot.servers
-                    if snapshot.mcp_state == "settled"
-                    else []
-                    if snapshot.mcp_state == "disabled"
-                    else None
+            if snapshot.mcp_state in {"settled", "disabled"}:
+                self._settle_mcp_loading(list(snapshot.servers or []))
+            elif snapshot.mcp_state == "failed":
+                # A runtime failure gets its own error message below.
+                notice = (
+                    None
+                    if snapshot.runtime_state == "failed"
+                    else f"MCP discovery failed ({snapshot.mcp_error or 'unknown'})."
                 )
-                self._settle_mcp_loading(servers, error=snapshot.mcp_error)
+                self._settle_mcp_loading(None, notice=notice)
             elif self._status_bar is not None:
                 self._status_bar.set_mcp_progress(
                     snapshot.mcp_settled, snapshot.mcp_total
@@ -6853,22 +6860,28 @@ class DeepAgentsApp(App):
             )
 
     def _settle_mcp_loading(
-        self, servers: list[MCPServerInfo] | None, *, error: str | None
+        self, servers: list[MCPServerInfo] | None, *, notice: str | None = None
     ) -> None:
-        """End the MCP loading state with the server's final list, if any."""
+        """End the MCP loading state with the server's final list, if any.
+
+        Args:
+            servers: The final server list, or `None` when it is unknown; the
+                last-known list is then kept.
+            notice: Warning to show when the list is unknown.
+        """
         if not self._mcp_loading:
             return
         self._mcp_loading = False
         if self._status_bar is not None:
             self._status_bar.set_mcp_progress(0, 0)
         if servers is None:
-            self.notify(
-                f"MCP status could not be read ({error or 'unknown error'}). "
-                "Use /mcp to check.",
-                severity="warning",
-                timeout=8,
-                markup=False,
-            )
+            if notice is not None:
+                self.notify(
+                    f"{notice} Use /mcp to check.",
+                    severity="warning",
+                    timeout=8,
+                    markup=False,
+                )
             servers = self._mcp_server_info
         self._mcp_server_info = servers
         self._refresh_mcp_client_state()
@@ -6972,6 +6985,12 @@ class DeepAgentsApp(App):
         self._resuming = False
         self._restoring_resumed_history = False
         self._connection_ready_event.set()
+        # A failed (re)start ends any MCP loading state from the previous agent;
+        # nothing is left to settle it.
+        self._cancel_launch_status_watch()
+        self._mcp_loading = False
+        if self._status_bar is not None:
+            self._status_bar.set_mcp_progress(0, 0)
 
         # A failed startup settles the connection just as `ServerReady` does.
         # Without this the manager keeps `mcp_connecting=True` for the life of
@@ -30962,42 +30981,58 @@ class DeepAgentsApp(App):
             extension_paths=tuple(kwargs.get("extension_paths") or ()),
         )
 
-    async def _await_launch_mcp(self, agent: Any) -> list[MCPServerInfo]:  # noqa: ANN401
-        """Wait for the server to finish MCP discovery and return its list.
-
-        Shows discovery progress in the status bar while waiting.
+    @staticmethod
+    async def _await_launch_runtime(agent: Any) -> LaunchStatusSnapshot:  # noqa: ANN401
+        """Wait until the server finishes MCP discovery and its runtime build.
 
         Args:
             agent: Remote agent for the freshly started server.
 
         Returns:
-            The server's final MCP server list (empty when MCP is disabled).
+            The first snapshot whose MCP discovery and runtime build are final.
 
         Raises:
-            RuntimeError: If discovery failed or did not finish in time.
+            RuntimeError: If the status does not settle in time.
         """
         started = time.monotonic()
-        try:
-            while True:
-                snapshot = await agent.aget_launch_status()
-                if snapshot.mcp_state == "settled":
-                    return list(snapshot.servers or [])
-                if snapshot.mcp_state == "disabled":
-                    return []
-                if snapshot.mcp_state == "failed":
-                    msg = snapshot.mcp_error or "MCP discovery failed"
-                    raise RuntimeError(msg)
-                if self._status_bar is not None:
-                    self._status_bar.set_mcp_progress(
-                        snapshot.mcp_settled, snapshot.mcp_total
-                    )
-                if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
-                    msg = "MCP discovery did not finish in time"
-                    raise RuntimeError(msg)
-                await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
-        finally:
-            if self._status_bar is not None:
-                self._status_bar.set_mcp_progress(0, 0)
+        while True:
+            snapshot = await agent.aget_launch_status()
+            if snapshot.runtime_state != "building" and snapshot.mcp_terminal:
+                return snapshot
+            if time.monotonic() - started > _LAUNCH_STATUS_MAX_WAIT:
+                msg = "The restarted server did not finish starting in time"
+                raise RuntimeError(msg)
+            await asyncio.sleep(_LAUNCH_STATUS_POLL_INTERVAL)
+
+    def _respawn_mcp_result(
+        self,
+        snapshot: LaunchStatusSnapshot | None,
+        status_error: str | None,
+        *,
+        mcp_failure_log: str,
+        mcp_failure_toast: str,
+    ) -> tuple[list[MCPServerInfo] | None, _McpRefreshStatus, str | None]:
+        """Turn a restarted server's status into the `/reload` MCP result.
+
+        Returns:
+            `(mcp_server_info, mcp_status, mcp_error)` for `_ServerRespawnResult`.
+        """
+        if self._mcp_preload_kwargs is None:
+            # MCP is off for this session (`--no-mcp`). Confirmed against the
+            # session's own flag rather than trusting absent kwargs as a proxy:
+            # `disabled` makes `/reload` emit an unconditional all-clear.
+            disabled = bool((self._server_kwargs or {}).get("no_mcp"))
+            return None, "disabled" if disabled else "unavailable", None
+        if snapshot is not None and snapshot.mcp_state in {"settled", "disabled"}:
+            return list(snapshot.servers or []), "fresh", None
+        error = status_error or (
+            f"RuntimeError: {snapshot.mcp_error or 'MCP discovery failed'}"
+            if snapshot is not None
+            else "MCP status unavailable"
+        )
+        logger.error("%s: %s", mcp_failure_log, error)
+        self.notify(f"{mcp_failure_toast} ({error})", severity="warning", markup=False)
+        return None, "unavailable", error
 
     async def _respawn_server(
         self,
@@ -31078,42 +31113,32 @@ class DeepAgentsApp(App):
                 )
 
             agent = _build_agent(server_proc.url)
-            mcp_info = None
-            mcp_error: str | None = None
-            mcp_status: _McpRefreshStatus = "unavailable"
-            if self._mcp_preload_kwargs is None:
-                # MCP is off for this session (`--no-mcp`). Splatting `None`
-                # would raise `TypeError` into the handler below, logging a
-                # traceback and toasting an MCP failure for a session that
-                # never asked for MCP.
-                #
-                # Confirmed against the session's own flag rather than trusting
-                # absent kwargs as a proxy for it: `disabled` makes `/reload`
-                # emit an unconditional all-clear, so a session that somehow has
-                # MCP live but no preload kwargs must degrade to the pessimistic
-                # value instead of fabricating a clean bill of health.
-                mcp_status = (
-                    "disabled" if self._server_kwargs.get("no_mcp") else "unavailable"
+            snapshot: LaunchStatusSnapshot | None = None
+            status_error: str | None = None
+            try:
+                snapshot = await self._await_launch_runtime(agent)
+            except Exception as exc:  # noqa: BLE001  # reported as an MCP refresh failure
+                logger.warning("Reading the restarted server's status failed: %s", exc)
+                status_error = f"{type(exc).__name__}: {exc}"
+            if snapshot is not None and snapshot.runtime_state == "failed":
+                # The server resolved its model but could not finish building
+                # the agent, so the restart did not produce a usable agent.
+                self._connecting = False
+                self._reconnecting = False
+                self._sync_status_connection()
+                logger.error("%s: %s", log_message, snapshot.runtime_error)
+                error = RuntimeError(
+                    "The agent failed to finish starting: "
+                    f"{snapshot.runtime_error or 'unknown error'}"
                 )
-            else:
-                try:
-                    mcp_info = await self._await_launch_mcp(agent)
-                except Exception as exc:
-                    logger.exception(mcp_failure_log)
-                    mcp_error = f"{type(exc).__name__}: {exc}"
-                    self.notify(
-                        f"{mcp_failure_toast} ({mcp_error})",
-                        severity="warning",
-                        markup=False,
-                    )
-                else:
-                    # Keyed off the returned value, not merely off not raising:
-                    # the preload is typed `list[...] | None` and returns `None`
-                    # when its own `no_mcp` is set, which would otherwise pair
-                    # `fresh` with `None` and violate the contract the callers
-                    # rely on. Degrades to the pessimistic value, which reports
-                    # an indeterminate refresh rather than an all-clear.
-                    mcp_status = "fresh" if mcp_info is not None else "unavailable"
+                self.post_message(self.ServerStartFailed(error=error))
+                return _ServerRespawnResult(restarted=False)
+            mcp_info, mcp_status, mcp_error = self._respawn_mcp_result(
+                snapshot,
+                status_error,
+                mcp_failure_log=mcp_failure_log,
+                mcp_failure_toast=mcp_failure_toast,
+            )
 
             # A failed refresh must not reach the UI as "zero servers": the
             # `ServerReady` handler recomputes the status-bar counters and the
@@ -31928,11 +31953,13 @@ class DeepAgentsApp(App):
         previous_agent = self._agent
         previous_server = self._server_proc
         previous_mcp_info = self._mcp_server_info
+        previous_mcp_loading = self._mcp_loading
 
         try:
             self._connecting = True
             self._reconnecting = True
             self._agent = None
+            self._cancel_launch_status_watch()
             self._sync_status_connection()
             self._preserve_launch_relative_server_paths(previous_cwd)
             await self._switch_process_cwd(cwd)
@@ -31981,6 +32008,10 @@ class DeepAgentsApp(App):
             self._mcp_server_info = previous_mcp_info
             self._connecting = False
             self._reconnecting = False
+            if previous_mcp_loading and previous_agent is not None:
+                # The previous server may still be discovering MCP servers;
+                # resume following it so the loading state can settle.
+                self._start_launch_status_watch(previous_agent)
             try:
                 banner = self.query_one("#welcome-banner", WelcomeBanner)
                 banner.set_connected(
@@ -32082,6 +32113,12 @@ class DeepAgentsApp(App):
                 await self._switch_process_cwd(previous_cwd)
             self._refresh_mcp_client_state()
             raise
+        # The launch status describes the previous workspace; this switch
+        # already returned the destination's MCP list.
+        self._cancel_launch_status_watch()
+        self._mcp_loading = False
+        if self._status_bar is not None:
+            self._status_bar.set_mcp_progress(0, 0)
         self._mcp_server_info = mcp_server_info
         self._mcp_optimistic_original_server_info.clear()
         self._pending_mcp_login_reconnect = False

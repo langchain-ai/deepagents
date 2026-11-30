@@ -4953,6 +4953,81 @@ class TestDiscoveryDeadline:
                 await manager.cleanup()
 
 
+class TestDiscoveryDeadlineEdges:
+    @pytest.fixture(autouse=True)
+    def _bypass_stdio_health_check(self) -> Generator[None]:
+        with patch("deepagents_code.mcp_tools._check_stdio_server"):
+            yield
+
+    async def test_hung_initialize_times_out(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """A server that never finishes its handshake is cut off too."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        mcp_servers.register("slow", "tool")
+        enter = StatefulProxyClient.__aenter__
+
+        async def hang(client: StatefulProxyClient) -> Any:  # noqa: ANN401
+            if client.transport.server.name == "slow":
+                await asyncio.Event().wait()
+            return await enter(client)
+
+        with (
+            patch.object(StatefulProxyClient, "__aenter__", hang),
+            patch.object(
+                module, "_server_startup_timeouts", lambda _items: {"slow": 0.05}
+            ),
+        ):
+            _tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config({"mcpServers": {"slow": {"command": "node"}}}),
+                timeout=5,
+            )
+        if manager is not None:
+            await manager.cleanup()
+
+        assert infos[0].status == "error"
+        assert "within 0.05s" in (infos[0].error or "")
+
+    async def test_queue_time_does_not_count_against_the_deadline(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """A server waiting for a free slot keeps its full deadline."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        for name in ("first", "second"):
+            mcp_servers.register(name, "tool")
+        list_tools = StatefulProxyClient.list_tools
+
+        async def slow_list(client: StatefulProxyClient) -> list[Tool]:
+            await asyncio.sleep(0.2)
+            return await list_tools(client)
+
+        config = {
+            "mcpServers": {name: {"command": "node"} for name in ("first", "second")}
+        }
+        with (
+            patch.object(StatefulProxyClient, "list_tools", slow_list),
+            patch.object(module, "_MCP_LOAD_CONCURRENCY", 1),
+            patch.object(
+                module,
+                "_server_startup_timeouts",
+                lambda _items: {"first": 0.35, "second": 0.35},
+            ),
+        ):
+            _tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config(config), timeout=10
+            )
+        if manager is not None:
+            await manager.cleanup()
+
+        assert [info.status for info in infos] == ["ok", "ok"]
+
+
 class TestMCPServerInfoPayload:
     """Server metadata survives the status route unchanged."""
 

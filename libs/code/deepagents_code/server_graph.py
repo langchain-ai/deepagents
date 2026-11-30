@@ -823,7 +823,29 @@ def ensure_launch_build() -> asyncio.Task[ServerRuntime]:
         _launch_build = loop.create_task(
             get_server_runtime(), name="dcode-runtime-prebuild"
         )
+        _launch_build.add_done_callback(_retrieve_build_exception)
     return _launch_build
+
+
+def _retrieve_build_exception(task: asyncio.Task[ServerRuntime]) -> None:
+    """Mark a finished launch build's exception as retrieved.
+
+    Callers report the failure through the launch status or their own request;
+    this only keeps asyncio from logging it as never retrieved.
+    """
+    if not task.cancelled():
+        task.exception()
+
+
+async def _await_launch_build() -> None:
+    """Wait for an in-flight launch build on this loop, whatever its outcome."""
+    build = _launch_build
+    if (
+        build is not None
+        and not build.done()
+        and build.get_loop() is asyncio.get_running_loop()
+    ):
+        await asyncio.wait({build})
 
 
 async def startup_model_metadata() -> ModelMetadata:
@@ -840,8 +862,16 @@ async def startup_model_metadata() -> ModelMetadata:
     """
     status = LAUNCH_STATUS
     if status.model_metadata is None and status.runtime_state != "failed":
-        ensure_launch_build()
-        await status.wait_for_model()
+        build = ensure_launch_build()
+        model_ready = asyncio.ensure_future(status.wait_for_model())
+        try:
+            # A build that is cancelled or fails before publishing the model
+            # never sets the event, so wake on whichever finishes first.
+            await asyncio.wait(
+                {model_ready, build}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            model_ready.cancel()
     if status.model_metadata is None:
         msg = status.runtime_error or "The launch runtime failed to start."
         raise RuntimeBuildError(msg)
@@ -850,6 +880,8 @@ async def startup_model_metadata() -> ModelMetadata:
 
 _MAX_WORKSPACE_RUNTIMES = 32
 _workspace_runtimes: OrderedDict[str, ServerRuntime] = OrderedDict()
+_failed_workspace_runtimes: dict[str, str] = {}
+"""Launch runtimes that failed after readiness, keyed like `_workspace_runtimes`."""
 _workspace_runtime_lock = asyncio.Lock()
 _sandbox_workspace_id: str | None = None
 
@@ -1137,18 +1169,29 @@ async def _workspace_runtime(binding: WorkspaceBinding) -> ServerRuntime:
         The runtime selected by the binding's workspace identity and the
             current full runtime fingerprint (so a model change rebuilds while
             the binding and its checkpoints are preserved).
+
+    Raises:
+        RuntimeBuildError: If the launch build already failed for this runtime.
     """
     current_config = await _resolve_bound_workspace_config(binding)
     runtime_fp = current_config.runtime_fingerprint()
     cached = _cached_workspace_runtime(binding, current_config_fingerprint=runtime_fp)
     if cached is not None:
         return cached
+    # Join the launch build first: it may be building this very runtime, and
+    # building it again here would repeat MCP discovery.
+    await _await_launch_build()
     async with _workspace_runtime_lock:
         cached = _cached_workspace_runtime(
             binding, current_config_fingerprint=runtime_fp
         )
         if cached is not None:
             return cached
+        key = _runtime_cache_key(binding, current_config_fingerprint=runtime_fp)
+        if (failure := _failed_workspace_runtimes.get(key)) is not None:
+            # The launch build already failed for this runtime; `/reload` is
+            # the retry path, not a silent rebuild on every request.
+            raise RuntimeBuildError(failure)
         _claim_sandbox_workspace(current_config.sandbox_type, binding)
         project_context = ProjectContext(
             user_cwd=Path(binding.cwd),
@@ -1185,6 +1228,9 @@ async def get_server_runtime() -> ServerRuntime:
 
     Returns:
         The cached server runtime.
+
+    Raises:
+        RuntimeBuildError: If the launch build failed after readiness.
     """
     # Resolving the launch binding touches the filesystem and can raise, and
     # claiming the sandbox can refuse. Both run before `_get_runtime`, so they
@@ -1201,11 +1247,33 @@ async def get_server_runtime() -> ServerRuntime:
             return await _get_runtime()
         cached = _cached_workspace_runtime(binding)
         if cached is not None:
+            _adopt_cached_launch_runtime(cached)
             return cached
         _claim_sandbox_workspace(config.sandbox_type, binding)
-        runtime = await _get_runtime()
+        try:
+            runtime = await _get_runtime()
+        except RuntimeBuildError as exc:
+            _failed_workspace_runtimes[_runtime_cache_key(binding)] = str(exc)
+            raise
         _remember_workspace_runtime(binding, runtime)
         return runtime
+
+
+def _adopt_cached_launch_runtime(runtime: ServerRuntime) -> None:
+    """Settle the launch status from an equivalent runtime built elsewhere.
+
+    A matching workspace runtime can exist before the launch build ran, in
+    which case readiness would otherwise wait for a model that is never
+    published.
+    """
+    status = LAUNCH_STATUS
+    if status.runtime_state != "building" or runtime.model_metadata is None:
+        return
+    if status.model_metadata is None:
+        status.publish_model(runtime.model_metadata, deferred_failures=False)
+    if status.mcp_state == "pending":
+        status.mcp_finished(list(runtime.mcp_server_info or []))
+    status.runtime_ready()
 
 
 async def make_graph(

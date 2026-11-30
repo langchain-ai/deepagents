@@ -26464,6 +26464,12 @@ def _launch_snapshot(configure: Callable[[Any], None]) -> Any:  # noqa: ANN401
     return LaunchStatusSnapshot.from_payload(status.snapshot())
 
 
+def _settled_runtime(status: Any) -> None:  # noqa: ANN401
+    """Configure a launch status whose MCP discovery and build finished."""
+    status.mcp_finished([])
+    status.runtime_ready()
+
+
 class TestLaunchStatusWatch:
     """The client reads MCP discovery from the server instead of repeating it."""
 
@@ -26542,14 +26548,16 @@ class TestLaunchStatusWatch:
 
         agent.aget_launch_status.assert_not_called()
 
-    async def test_server_ready_with_pending_mcp_starts_the_watch(self) -> None:
+    async def test_server_ready_with_pending_mcp_starts_the_watch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         agent = MagicMock()
         app = DeepAgentsApp(agent=agent)
         async with app.run_test() as pilot:
             await pilot.pause()
             app._mcp_preload_kwargs = {}
             started: list[Any] = []
-            app._start_launch_status_watch = started.append  # ty: ignore[invalid-assignment]
+            monkeypatch.setattr(app, "_start_launch_status_watch", started.append)
 
             app.on_deep_agents_app_server_ready(
                 app.ServerReady(
@@ -26563,31 +26571,46 @@ class TestLaunchStatusWatch:
             assert started == [agent]
             assert app._mcp_loading is True
 
-    @pytest.mark.parametrize(
-        ("configure", "expected"),
-        [
-            (lambda s: s.mcp_disabled(), []),
-            (lambda s: s.mcp_finished([]), []),
-        ],
-    )
-    async def test_await_launch_mcp_returns_the_final_list(
-        self, configure: Callable[[Any], None], expected: list[Any]
+    async def test_await_launch_runtime_waits_for_the_runtime_build(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        agent = MagicMock()
-        agent.aget_launch_status = AsyncMock(return_value=_launch_snapshot(configure))
-        app = DeepAgentsApp(agent=agent)
+        """A restart is not settled until the runtime build is final, too."""
+        from deepagents_code import app as app_module
 
-        assert await app._await_launch_mcp(agent) == expected
+        monkeypatch.setattr(app_module, "_LAUNCH_STATUS_POLL_INTERVAL", 0)
+        mcp_only = _launch_snapshot(lambda s: s.mcp_finished([]))
 
-    async def test_await_launch_mcp_raises_on_discovery_failure(self) -> None:
+        def ready(status: Any) -> None:  # noqa: ANN401
+            status.mcp_finished([])
+            status.runtime_ready()
+
         agent = MagicMock()
         agent.aget_launch_status = AsyncMock(
-            return_value=_launch_snapshot(lambda s: s.mcp_failed("bad config"))
+            side_effect=[mcp_only, _launch_snapshot(ready)]
         )
-        app = DeepAgentsApp(agent=agent)
 
-        with pytest.raises(RuntimeError, match="bad config"):
-            await app._await_launch_mcp(agent)
+        snapshot = await DeepAgentsApp._await_launch_runtime(agent)
+
+        assert snapshot.runtime_state == "ready"
+        assert agent.aget_launch_status.await_count == 2
+
+    async def test_server_start_failure_clears_mcp_loading(self) -> None:
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            status_bar = MagicMock()
+            app._status_bar = status_bar
+            app._mcp_loading = True
+            watch = MagicMock(done=MagicMock(return_value=False))
+            app._launch_status_task = watch
+
+            app.on_deep_agents_app_server_start_failed(
+                app.ServerStartFailed(error=RuntimeError("boom"))
+            )
+
+            assert app._mcp_loading is False
+            watch.cancel.assert_called_once()
+            status_bar.set_mcp_progress.assert_called_with(0, 0)
 
 
 class TestRespawnServer:
@@ -26637,6 +26660,10 @@ class TestRespawnServer:
         app._server_proc = proc
         app._server_kwargs = {}
         app._mcp_preload_kwargs = {}
+        # Instance override of the static status read; tests replace it again.
+        app.__dict__["_await_launch_runtime"] = AsyncMock(
+            return_value=_launch_snapshot(_settled_runtime)
+        )
         return proc
 
     async def test_reload_does_not_leave_restart_task_registration(
@@ -26894,7 +26921,7 @@ class TestRespawnServer:
             assert handled == ["typed during reload"]
 
     async def test_pending_mcp_reconnect_does_not_leave_restart_registration(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
     ) -> None:
         """Pending `/mcp reconnect` may respawn inline without tracking its caller."""
         app = DeepAgentsApp(agent=MagicMock())
@@ -26903,11 +26930,6 @@ class TestRespawnServer:
             proc = await self._prepare(app)
             app._pending_mcp_login_reconnect = True
             app._sync_pending_mcp_reconnect()
-
-            async def preload(*_: Any) -> list[str]:  # noqa: RUF029
-                return []
-
-            monkeypatch.setattr(app, "_await_launch_mcp", preload)
 
             caller = asyncio.current_task()
             await app._handle_command("/mcp reconnect")
@@ -26937,14 +26959,6 @@ class TestRespawnServer:
             app._mcp_preload_kwargs = None
             app._server_kwargs = {"no_mcp": True}
 
-            called = False
-
-            async def _preload(*_: Any) -> list[str]:  # noqa: RUF029
-                nonlocal called
-                called = True
-                return ["info"]
-
-            monkeypatch.setattr(app, "_await_launch_mcp", _preload)
             notes: list[Any] = []
             monkeypatch.setattr(app, "notify", lambda *a, **k: notes.append((a, k)))
             monkeypatch.setattr(app, "post_message", lambda _m: None)
@@ -26954,7 +26968,6 @@ class TestRespawnServer:
             assert result.restarted is True
             assert result.mcp_status == "disabled"
             assert result.mcp_server_info is None
-            assert called is False
             assert notes == []
             proc.restart.assert_awaited_once()
 
@@ -26972,7 +26985,7 @@ class TestRespawnServer:
                 msg = "boom"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(app, "_await_launch_mcp", _preload)
+            monkeypatch.setattr(app, "_await_launch_runtime", _preload)
             notes: list[Any] = []
             monkeypatch.setattr(app, "notify", lambda *a, **k: notes.append((a, k)))
             monkeypatch.setattr(app, "post_message", lambda _m: None)
@@ -27042,7 +27055,7 @@ class TestRespawnServer:
                 msg = "boom"
                 raise RuntimeError(msg)
 
-            monkeypatch.setattr(app, "_await_launch_mcp", _preload)
+            monkeypatch.setattr(app, "_await_launch_runtime", _preload)
             monkeypatch.setattr(app, "notify", lambda *_a, **_k: None)
             posted: list[Any] = []
             monkeypatch.setattr(app, "post_message", posted.append)
@@ -27056,6 +27069,39 @@ class TestRespawnServer:
             # unknown rather than diffing the stale snapshot against itself.
             assert result.mcp_server_info is None
             assert result.mcp_status == "unavailable"
+
+    @pytest.mark.parametrize("no_mcp", [False, True])
+    async def test_late_runtime_failure_fails_the_restart(
+        self, monkeypatch: pytest.MonkeyPatch, no_mcp: bool
+    ) -> None:
+        """A server that resolves its model but fails its build is not restarted."""
+
+        def failed(status: Any) -> None:  # noqa: ANN401
+            status.mcp_finished([])
+            status.runtime_failed("ValueError: unknown PTC tool")
+
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await self._prepare(app)
+            if no_mcp:
+                app._mcp_preload_kwargs = None
+                app._server_kwargs = {"no_mcp": True}
+            monkeypatch.setattr(
+                app,
+                "_await_launch_runtime",
+                AsyncMock(return_value=_launch_snapshot(failed)),
+            )
+            posted: list[Any] = []
+            monkeypatch.setattr(app, "post_message", posted.append)
+
+            result = await app._restart_server_manual_result()
+
+            assert result.restarted is False
+            failures = [m for m in posted if isinstance(m, app.ServerStartFailed)]
+            assert len(failures) == 1
+            assert "unknown PTC tool" in str(failures[0].error)
+            assert not any(isinstance(m, app.ServerReady) for m in posted)
 
     async def test_no_owned_subprocess_returns_false(
         self, monkeypatch: pytest.MonkeyPatch
@@ -29147,6 +29193,43 @@ class TestResumeThreadCwdSwitch:
         assert app._server_proc is old_server
         assert app._connecting is False
         old_server.stop.assert_not_called()
+
+    async def test_failed_switch_resumes_following_mcp_loading(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A rolled-back switch keeps following the previous server's MCP load."""
+        current = tmp_path / "current"
+        target = tmp_path / "target"
+        current.mkdir()
+        target.mkdir()
+        monkeypatch.chdir(current)
+        app = DeepAgentsApp(thread_id="t", cwd=current)
+        self._arm_server_backed_app(app, monkeypatch)
+        old_agent = MagicMock()
+        app._server_proc = MagicMock()
+        app._agent = old_agent
+        app._server_kwargs = {"assistant_id": "agent"}
+        app._mcp_loading = True
+        started: list[Any] = []
+        monkeypatch.setattr(app, "_start_launch_status_watch", started.append)
+
+        async def boom(**_kwargs: object) -> tuple[Any, Any, None]:  # noqa: RUF029
+            msg = "server failed"
+            raise RuntimeError(msg)
+
+        with (
+            patch(
+                "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+                side_effect=boom,
+            ),
+            patch("deepagents_code.model_config.clear_caches"),
+        ):
+            result = await app._replace_server_after_cwd_switch(target)
+
+        assert result == "abort"
+        assert started == [old_agent]
 
     async def test_replace_server_reads_mcp_from_the_new_server(
         self,

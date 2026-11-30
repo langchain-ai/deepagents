@@ -1745,27 +1745,37 @@ def _is_valid_mcp_startup_timeout(value: object) -> TypeIs[float]:
     )
 
 
-def resolve_mcp_startup_timeout() -> float:
+def resolve_mcp_startup_timeout_with_source(
+    *,
+    toml_data: dict[str, Any] | None = None,
+    managed_toml_data: dict[str, Any] | None = None,
+) -> tuple[float, str]:
     """Resolve the default per-server deadline for MCP discovery.
 
     Out-of-range overrides fall through to the next configuration source.
 
+    Args:
+        toml_data: Parsed user TOML. Omit both tables to use the shared resolver.
+        managed_toml_data: Parsed managed TOML for an explicit generation.
+
     Returns:
-        The deadline in seconds within the accepted bounds.
+        `(timeout_seconds, source)` with the timeout within the accepted bounds.
     """
     option = get_option("mcp.startup_timeout")
     if option is None:
-        return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT
-    resolver = _resolver_for_option_sources(toml_data=None, managed_toml_data=None)
+        return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT, "default"
+    resolver = _resolver_for_option_sources(
+        toml_data=toml_data, managed_toml_data=managed_toml_data
+    )
     excluded: set[int] = set()
     while True:
         resolved = resolver.get_without_ranks(option, excluded)
         _emit_ranked_diagnostics(option, resolved)
         value, source = resolved.value, _ranked_source(resolved)
         if _is_valid_mcp_startup_timeout(value):
-            return value
+            return value, source
         if source == "default" or not resolved.ranks:
-            return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT
+            return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT, "default"
         logger.warning(
             "Ignoring %s mcp.startup_timeout %r (expected seconds in [%g, %g]); "
             "falling through to the next config source",
@@ -1775,6 +1785,16 @@ def resolve_mcp_startup_timeout() -> float:
             MCP_STARTUP_TIMEOUT_CEILING,
         )
         excluded.update(resolved.ranks)
+
+
+def resolve_mcp_startup_timeout() -> float:
+    """Resolve the default per-server deadline for MCP discovery.
+
+    Returns:
+        The deadline in seconds within the accepted bounds.
+    """
+    value, _ = resolve_mcp_startup_timeout_with_source()
+    return value
 
 
 def blank_auto_classifier_env_name() -> str | None:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -42,6 +43,34 @@ raised before producing a server list.
 """
 
 _MCP_TERMINAL: frozenset[str] = frozenset({"settled", "disabled", "failed"})
+
+_ERROR_LIMIT = 300
+"""Longest error text the status route returns; full detail stays in logs."""
+
+_URL_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][\w+.-]*://)[^/\s@]+@")
+_URL_QUERY = re.compile(r"(?P<base>[A-Za-z][\w+.-]*://[^\s?#]+)[?#]\S*")
+_BEARER = re.compile(r"(?i)\b(bearer|token|basic)\s+[\w\-.~+/=]+")
+
+
+def sanitize_status_error(text: str | None) -> str | None:
+    """Reduce an error to one line without credentials for the status route.
+
+    Strips URL user info and query strings and bearer-style tokens, keeps only
+    the first line, and caps the length. The full error stays in the server log.
+
+    Args:
+        text: Raw error text, or `None`.
+
+    Returns:
+        The sanitized text, or `None` when `text` is `None`.
+    """
+    if text is None:
+        return None
+    line = next(iter(text.splitlines()), "")
+    line = _URL_USERINFO.sub(r"\g<scheme>***@", line)
+    line = _URL_QUERY.sub(r"\g<base>?…", line)
+    line = _BEARER.sub(lambda match: f"{match.group(1)} ***", line)
+    return line if len(line) <= _ERROR_LIMIT else f"{line[: _ERROR_LIMIT - 1]}…"
 
 
 class RuntimeBuildError(RuntimeError):
@@ -73,6 +102,9 @@ class LaunchStatus:
     started_at: float = field(default_factory=time.monotonic)
     timings_ms: dict[str, int] = field(default_factory=dict)
     _model_ready: asyncio.Event | None = field(default=None, repr=False)
+    _model_ready_loop: asyncio.AbstractEventLoop | None = field(
+        default=None, repr=False
+    )
 
     def _bump(self) -> None:
         self.revision += 1
@@ -83,9 +115,21 @@ class LaunchStatus:
         logger.info("Launch milestone %s after %d ms", milestone, elapsed)
 
     def _model_event(self) -> asyncio.Event:
-        if self._model_ready is None:
+        loop = asyncio.get_running_loop()
+        if self._model_ready is None or self._model_ready_loop is not loop:
+            # An `asyncio.Event` binds to the loop that first waits on it, and
+            # this status outlives any one loop, so give each loop its own.
             self._model_ready = asyncio.Event()
+            self._model_ready_loop = loop
+            if self.model_metadata is not None or self.runtime_state == "failed":
+                self._model_ready.set()
         return self._model_ready
+
+    def _wake_model_waiters(self) -> None:
+        """Release `wait_for_model` callers on the current loop, if any."""
+        loop, event = self._model_ready_loop, self._model_ready
+        if event is not None and loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(event.set)
 
     def publish_model(
         self, metadata: ModelMetadata, *, deferred_failures: bool
@@ -101,7 +145,7 @@ class LaunchStatus:
         self.deferred_failures = deferred_failures
         self._mark("model_ready")
         self._bump()
-        self._model_event().set()
+        self._wake_model_waiters()
 
     async def wait_for_model(self) -> ModelMetadata | None:
         """Wait until the launch model is resolved or the build has failed.
@@ -158,7 +202,7 @@ class LaunchStatus:
             self.mcp_state = "failed"
             self.mcp_error = error
         self._bump()
-        self._model_event().set()
+        self._wake_model_waiters()
 
     def snapshot(self) -> dict[str, Any]:
         """Serialize the current state for the status route.
@@ -167,7 +211,10 @@ class LaunchStatus:
             A versioned, JSON-compatible snapshot.
         """
         servers = (
-            [server.to_payload() for server in self.servers]
+            [
+                {**payload, "error": sanitize_status_error(payload["error"])}
+                for payload in (server.to_payload() for server in self.servers)
+            ]
             if self.servers is not None and self.mcp_state == "settled"
             else None
         )
@@ -175,10 +222,13 @@ class LaunchStatus:
             "version": STATUS_VERSION,
             "epoch": self.epoch,
             "revision": self.revision,
-            "runtime": {"state": self.runtime_state, "error": self.runtime_error},
+            "runtime": {
+                "state": self.runtime_state,
+                "error": sanitize_status_error(self.runtime_error),
+            },
             "mcp": {
                 "state": self.mcp_state,
-                "error": self.mcp_error,
+                "error": sanitize_status_error(self.mcp_error),
                 "total": self.mcp_total,
                 "settled": self.mcp_settled,
                 "servers": servers,
@@ -206,6 +256,9 @@ def current_launch_status() -> LaunchStatus | None:
 
 def bind_launch_status(status: LaunchStatus | None) -> contextvars.Token[Any]:
     """Report into `status` for the rest of the current build.
+
+    Args:
+        status: Status to report into, or `None` to report nowhere.
 
     Returns:
         A token for `unbind_launch_status`.
@@ -308,11 +361,15 @@ class LaunchStatusSnapshot:
             runtime_error=_optional_str(runtime.get("error")),
             mcp_state=mcp_state,
             mcp_error=_optional_str(mcp.get("error")),
-            mcp_total=total if isinstance(total, int) else 0,
-            mcp_settled=settled if isinstance(settled, int) else 0,
+            mcp_total=_count(total),
+            mcp_settled=_count(settled),
             servers=servers,
         )
 
 
 def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0

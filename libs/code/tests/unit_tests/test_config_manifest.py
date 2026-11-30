@@ -2433,3 +2433,21 @@ def test_idle_compaction_env_override(
         option, toml_data={"history": {"idle_compaction_tokens": 50000}}
     )
     assert resolved == int(value)
+
+
+def test_mcp_startup_timeout_reports_its_effective_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`dcode config` shows the fallback, not a rejected out-of-range value."""
+    from deepagents_code.config_manifest import resolve_mcp_startup_timeout_with_source
+
+    monkeypatch.setenv(_env_vars.MCP_STARTUP_TIMEOUT, "999")
+    assert resolve_mcp_startup_timeout_with_source(
+        toml_data={"mcp": {"startup_timeout": 45.0}}
+    ) == (pytest.approx(45.0), "config.toml")
+
+
+def test_project_dotenv_cannot_set_mcp_startup_timeout() -> None:
+    from deepagents_code.config import _PROJECT_DOTENV_DENIED_ENV_KEYS
+
+    assert _env_vars.MCP_STARTUP_TIMEOUT in _PROJECT_DOTENV_DENIED_ENV_KEYS

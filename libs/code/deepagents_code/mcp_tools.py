@@ -2162,6 +2162,7 @@ async def _mount_backends(
 
     stack = AsyncExitStack()
     connected: dict[str, StatefulProxyClient[Any]] = {}
+    cleanups: list[asyncio.Task[None]] = []
 
     async def discover(
         server_name: str,
@@ -2234,7 +2235,9 @@ async def _mount_backends(
             durations[server_name] = round((time.monotonic() - started) * 1000)
             if progress is not None:
                 progress.mcp_server_settled(server_name)
-            await _close_backend_stack(owned)
+            # Close a failed server's resources outside its concurrency slot;
+            # the load still waits for every cleanup before returning.
+            cleanups.append(asyncio.create_task(_close_backend_stack(owned)))
 
     if progress is not None:
         progress.mcp_discovery_started(tuple(backends))
@@ -2246,6 +2249,7 @@ async def _mount_backends(
             ],
             limit=_MCP_LOAD_CONCURRENCY,
         )
+        await asyncio.gather(*cleanups)
         for name in backends:
             if name in connected:
                 proxy = create_proxy(connected[name])
@@ -2259,6 +2263,7 @@ async def _mount_backends(
             durations,
         )
     except BaseException:
+        await asyncio.gather(*cleanups, return_exceptions=True)
         await _close_backend_stack(stack)
         raise
 

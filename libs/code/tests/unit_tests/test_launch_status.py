@@ -263,3 +263,115 @@ async def test_status_route_serves_the_launch_snapshot() -> None:
         "settled": 0,
         "servers": None,
     }
+
+
+class TestRound1Fixes:
+    def test_status_errors_are_sanitized(self) -> None:
+        status = LaunchStatus()
+        status.runtime_failed(
+            "ConnectError: https://user:pw@host.example/mcp?token=abc failed\nTrace"
+        )
+
+        error = status.snapshot()["runtime"]["error"]
+
+        assert error == "ConnectError: https://***@host.example/mcp?… failed"
+
+    def test_server_errors_are_sanitized(self) -> None:
+        status = LaunchStatus()
+        status.mcp_finished(
+            [
+                MCPServerInfo(
+                    name="s",
+                    transport="http",
+                    status="error",
+                    error="401 from https://h/mcp?api_key=secret",
+                )
+            ]
+        )
+
+        server = status.snapshot()["mcp"]["servers"][0]
+
+        assert server["error"] == "401 from https://h/mcp?…"
+
+    def test_model_wait_works_on_a_second_event_loop(self) -> None:
+        status = LaunchStatus()
+
+        async def wait_briefly() -> None:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(status.wait_for_model(), timeout=0.01)
+
+        asyncio.run(wait_briefly())
+        status.publish_model(_metadata(), deferred_failures=True)
+
+        assert asyncio.run(status.wait_for_model()) == _metadata()
+
+    async def test_metadata_request_wakes_when_the_build_is_cancelled(self) -> None:
+        from deepagents_code import server_graph
+
+        status = LaunchStatus()
+        started = asyncio.Event()
+
+        async def hung_build() -> object:
+            started.set()
+            await asyncio.Event().wait()
+            return object()
+
+        with (
+            patch.object(server_graph, "LAUNCH_STATUS", status),
+            patch.object(server_graph, "_launch_build", None),
+            patch.object(server_graph, "get_server_runtime", hung_build),
+        ):
+            request = asyncio.create_task(server_graph.startup_model_metadata())
+            await started.wait()
+            build = server_graph._launch_build
+            assert build is not None
+            build.cancel()
+            with pytest.raises(RuntimeBuildError):
+                await asyncio.wait_for(request, timeout=2)
+
+    async def test_failed_launch_runtime_is_not_rebuilt_per_request(self) -> None:
+        from types import SimpleNamespace
+
+        from deepagents_code import server_graph
+
+        binding = SimpleNamespace(
+            workspace_id="w", runtime_fingerprint="r", config_fingerprint="c"
+        )
+        config = MagicMock()
+        config.runtime_fingerprint.return_value = "r"
+        key = server_graph._runtime_cache_key(
+            binding,  # ty: ignore[invalid-argument-type]  # duck-typed binding double
+            current_config_fingerprint="r",
+        )
+        make = AsyncMock()
+        with (
+            patch.object(
+                server_graph,
+                "_resolve_bound_workspace_config",
+                AsyncMock(return_value=config),
+            ),
+            patch.object(server_graph, "_make_graphs", make),
+            patch.dict(server_graph._failed_workspace_runtimes, {key: "boom"}),
+            pytest.raises(RuntimeBuildError, match="boom"),
+        ):
+            await server_graph._workspace_runtime(binding)  # ty: ignore[invalid-argument-type]
+
+        make.assert_not_called()
+
+    def test_equivalent_cached_runtime_settles_the_launch_status(self) -> None:
+        from deepagents_code import server_graph
+
+        status = LaunchStatus()
+        runtime = server_graph.ServerRuntime(
+            object(),
+            MagicMock(),
+            MagicMock(),
+            mcp_server_info=[],
+            model_metadata=_metadata(),
+        )
+        with patch.object(server_graph, "LAUNCH_STATUS", status):
+            server_graph._adopt_cached_launch_runtime(runtime)
+
+        assert status.model_metadata == _metadata()
+        assert status.mcp_state == "settled"
+        assert status.runtime_state == "ready"

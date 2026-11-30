@@ -533,9 +533,12 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
     assert await provider.refresh_if_needed() is None
 
 
-async def test_mcp_tool_provider_forces_explicit_reauthentication(
+@pytest.mark.parametrize("reauthenticate", [False, True])
+async def test_mcp_tool_provider_updates_status_after_authentication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    reauthenticate: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -543,7 +546,12 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
         {"notion": {"url": "https://mcp.example", "auth": "oauth"}},
     )
     provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
-    provider._oauth_servers = frozenset({"notion"})
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _no_tokens())
+    loaded = await provider.load()
+    status_tool = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
+    schema = convert_to_openai_tool(status_tool)
+    assert status_tool.invoke({})[0]["status"] == "unauthenticated"
+    assert "notion_read" not in {tool.name for tool in loaded.tools}
     forced: list[bool] = []
 
     async def connection(
@@ -568,14 +576,37 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
         )
         attempt.completed = True
 
+    original_connection = mcp._connection
     monkeypatch.setattr("deepagents_talon.mcp._connection", connection)
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_authorization)
 
-    result = await provider._authenticate("notion", "tool-call", reauthenticate=True)
+    result = await provider._authenticate("notion", "tool-call", reauthenticate=reauthenticate)
 
-    assert forced == [True]
-    assert result == {"status": "completed", "server_name": "notion"}
-    await _assert_refresh_scheduled(provider, monkeypatch)
+    assert forced == [reauthenticate]
+    assert result == {
+        "status": "completed",
+        "server_name": "notion",
+        "tools_available": "next_message",
+    }
+    assert status_tool.invoke({}) == (
+        {
+            "server_name": "notion",
+            "status": "authenticated",
+            "can_authenticate": True,
+            "tools_available": "next_message",
+        },
+    )
+    assert convert_to_openai_tool(status_tool) == schema
+    monkeypatch.setattr(mcp, "_connection", original_connection)
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _stored_tokens())
+    refreshed = await provider.refresh_if_needed()
+    assert refreshed is not None
+    assert "notion_read" in {tool.name for tool in refreshed}
+    refreshed_status = next(tool for tool in refreshed if tool.name == "get_mcp_server_status")
+    assert convert_to_openai_tool(refreshed_status) == schema
+    assert status_tool.invoke({}) == (
+        {"server_name": "notion", "status": "ok", "can_authenticate": True},
+    )
 
 
 def _provider_with_post_persistence_error(
@@ -629,7 +660,11 @@ async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     finally:
         reset_authorization_handler(token)
 
-    assert result == {"status": "completed", "server_name": "notion"}
+    assert result == {
+        "status": "completed",
+        "server_name": "notion",
+        "tools_available": "next_message",
+    }
     await _assert_refresh_scheduled(provider, monkeypatch)
     assert [type(event) for event in events] == [AuthorizationCompleted]
     assert isinstance(events[0], AuthorizationCompleted)

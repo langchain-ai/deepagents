@@ -195,6 +195,7 @@ class MCPToolProvider:
         """Bind the provider to one Talon configuration."""
         self._config = config
         self._oauth_servers: frozenset[str] = frozenset()
+        self._server_statuses: dict[str, dict[str, object]] = {}
         self._refresh_revision = 0
         self._applied_revision = 0
         self._lock = asyncio.Lock()
@@ -210,9 +211,17 @@ class MCPToolProvider:
         self._oauth_servers = frozenset(
             server.name for server in loaded.servers if server.uses_oauth
         )
+        self._server_statuses = {
+            server.name: {
+                "server_name": server.name,
+                "status": server.status,
+                "can_authenticate": server.uses_oauth,
+            }
+            for server in loaded.servers
+        }
         tools = tuple(loaded.tools)
         if loaded.servers:
-            tools = (*tools, self._status_tool(loaded.servers))
+            tools = (*tools, self._status_tool())
         if self._oauth_servers:
             tools = (*tools, self._authorization_tool())
         tools = (*tools, self._reload_tool(), *self._config_store.tools())
@@ -267,16 +276,7 @@ class MCPToolProvider:
 
         return reload_mcp_configuration
 
-    def _status_tool(self, servers: Sequence[MCPServerInfo]) -> BaseTool:
-        statuses: tuple[dict[str, object], ...] = tuple(
-            {
-                "server_name": server.name,
-                "status": server.status,
-                "can_authenticate": server.uses_oauth,
-            }
-            for server in servers
-        )
-
+    def _status_tool(self) -> BaseTool:
         @tool(
             "get_mcp_server_status",
             description=(
@@ -284,7 +284,7 @@ class MCPToolProvider:
             ),
         )
         def get_mcp_server_status() -> tuple[dict[str, object], ...]:
-            return statuses
+            return tuple(dict(status) for status in self._server_statuses.values())
 
         return get_mcp_server_status
 
@@ -298,7 +298,8 @@ class MCPToolProvider:
                 "a new authorization flow. Authenticate one server at a time: never call this "
                 "tool in parallel, and wait for each authorization to finish before starting "
                 "the next. Set reauthenticate only when the user explicitly asks to log in "
-                "again or switch accounts."
+                "again or switch accounts. Newly authorized tools load at the start of the "
+                "next message."
             ),
         )
         async def authenticate_mcp_server(
@@ -351,7 +352,7 @@ class MCPToolProvider:
                 return {"status": "failed", "server_name": server_name}
         except asyncio.CancelledError:
             if attempt.completed:
-                self._refresh_revision += 1
+                self._authentication_completed(server_name)
             raise
         except (
             ExceptionGroup,
@@ -385,15 +386,29 @@ class MCPToolProvider:
                 "MCP authorization session failed after credentials persisted",
                 exc_info=True,
             )
-        status = (
-            "completed"
-            if attempt.completed
-            else "already_authenticated"
-            if attempt.binding is None
-            else "failed"
-        )
-        self._refresh_revision += int(attempt.completed)
+        return self._authentication_result(server_name, attempt)
+
+    def _authentication_result(
+        self, server_name: str, attempt: AuthorizationAttempt
+    ) -> dict[str, str]:
+        if attempt.completed:
+            self._authentication_completed(server_name)
+            return {
+                "status": "completed",
+                "server_name": server_name,
+                "tools_available": "next_message",
+            }
+        status = "already_authenticated" if attempt.binding is None else "failed"
         return {"status": status, "server_name": server_name}
+
+    def _authentication_completed(self, server_name: str) -> None:
+        self._server_statuses[server_name] = {
+            "server_name": server_name,
+            "status": "authenticated",
+            "can_authenticate": True,
+            "tools_available": "next_message",
+        }
+        self.request_refresh()
 
 
 def mcp_config_path(config: TalonConfig) -> Path:

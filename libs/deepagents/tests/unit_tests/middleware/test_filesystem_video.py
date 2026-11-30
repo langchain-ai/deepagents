@@ -119,7 +119,7 @@ def test_read_file_video_routes_to_frame_extractor(monkeypatch: pytest.MonkeyPat
         ),
         (
             {},
-            {"offset_seconds": 0.0, "duration_seconds": 100.0, "sampling_rate": 0.5},
+            {"offset_seconds": 0.0, "duration_seconds": 1000.0, "sampling_rate": 0.5},
         ),
     ],
     ids=["explicit-window", "default-window"],

@@ -1548,6 +1548,25 @@ class TestFilesystemMiddleware:
         assert lines[2].count("m") == 2000
         assert lines[3] == "  4  line4"
 
+    @pytest.mark.parametrize("limit", [None, 2])
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_read_file_default_limit_and_explicit_override(self, limit: int | None, *, use_async: bool) -> None:
+        content = "\n".join(f"line {i}" for i in range(1001))
+        backend, _ = _make_backend({"/notes.txt": create_file_data(content)})
+        middleware = FilesystemMiddleware(backend=backend)
+        read_file_tool = next(tool for tool in middleware.tools if tool.name == "read_file")
+        args = {"runtime": _runtime(), "file_path": "/notes.txt"}
+        if limit is not None:
+            args["limit"] = limit
+
+        result = await read_file_tool.ainvoke(args) if use_async else read_file_tool.invoke(args)
+
+        expected_limit = 1000 if limit is None else limit
+        assert isinstance(result, ToolMessage)
+        assert result.content == (
+            f"@@ lines 1-{expected_limit} of 1001 | next offset {expected_limit} @@\n" + "\n".join(f"line {i}" for i in range(expected_limit))
+        )
+
     def test_read_file_partial_window_includes_remaining_lines_notice(self):
         files = {
             "/notes.txt": FileData(

@@ -4469,7 +4469,7 @@ def test_read_file_video_frames_attached_after_tool_message(monkeypatch: pytest.
     assert isinstance(media_message, HumanMessage)
     assert media_message.additional_kwargs["read_file_media_result"] is True
     assert media_message.content == [
-        {"type": "text", "text": "Reading first 100s of /clip.mp4 at 0.5 fps."},
+        {"type": "text", "text": "Reading first 1000s of /clip.mp4 at 0.5 fps."},
         {"type": "text", "text": "Frame at t=00:00:00.000"},
         {"type": "image", "base64": "AAAA", "mime_type": "image/jpeg"},
     ]

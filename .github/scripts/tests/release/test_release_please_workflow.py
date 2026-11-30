@@ -119,14 +119,25 @@ def test_release_dispatch_and_maintenance_are_independent() -> None:
 
     for name in ("label-release-prs", "update-lockfiles"):
         assert _needs(jobs[name]) == {"release-please"}, name
-    assert _needs(jobs["dispatch-release-notes-check"]) == {
-        "release-please",
-        "update-lockfiles",
-    }
-    dispatch_if = _condition(jobs["dispatch-release-notes-check"])
-    assert "always()" in dispatch_if
-    # Sequencing-only: a failed lockfile refresh must not block the check.
-    assert "update-lockfiles" not in dispatch_if
+
+
+def test_release_notes_check_dispatches_after_each_lockfile_push() -> None:
+    """Each lockfile leg re-validates its own PR once its push has landed."""
+    jobs = _load_workflow()["jobs"]
+    # The separate job is gone: it waited on the whole matrix and a runner start-up.
+    assert "dispatch-release-notes-check" not in jobs
+
+    job = jobs["update-lockfiles"]
+    names = [step.get("name") for step in job["steps"]]
+    # Last, so the check validates the head the lockfile push produced.
+    assert names[-1] == "Dispatch release-notes check"
+    assert names.index("Commit and push") < names.index("Dispatch release-notes check")
+    step = job["steps"][-1]
+    # A failed lockfile refresh must not block the check; a cancelled run may.
+    assert step["if"] == "${{ !cancelled() }}"
+    assert step["env"]["RELEASE_PR"] == "${{ toJson(matrix.pr) }}"
+    assert "gh workflow run release_notes_check.yml" in step["run"]
+    assert job["permissions"]["actions"] == "write"
 
 
 def test_release_please_skips_release_commits_before_queueing() -> None:
@@ -166,7 +177,7 @@ def _downstream_runs(condition: str, prs: str, *, release_please: str = "success
     )
 
 
-@pytest.mark.parametrize("job", ["update-lockfiles", "label-release-prs", "dispatch-release-notes-check"])
+@pytest.mark.parametrize("job", ["update-lockfiles", "label-release-prs"])
 def test_downstream_conditions_fail_closed(job: str) -> None:
     """Follow-up jobs run only after a successful release-please with PRs.
 
@@ -190,7 +201,6 @@ def test_label_release_prs_is_off_the_lockfile_path() -> None:
     """Labeling must not sit between release-please and the lockfile refresh."""
     jobs = _load_workflow()["jobs"]
     assert "label-release-prs" not in _needs(jobs["update-lockfiles"])
-    assert "label-release-prs" not in _needs(jobs["dispatch-release-notes-check"])
     assert not any(
         step.get("name") == "Label release PRs" for step in jobs["release-please"]["steps"]
     )

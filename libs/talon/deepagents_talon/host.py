@@ -205,6 +205,10 @@ class ScheduledRunRevokedError(RuntimeError):
     """Raised when revoking a paired sender stops a scheduled run from their DM."""
 
 
+_REVOKED_RUN_MESSAGE = "scheduled run stopped: its sender's pairing was revoked"
+_WITHHELD_RESULT_MESSAGE = "scheduled result withheld: its sender's pairing was revoked"
+
+
 class _CancelOutcome(StrEnum):
     NONE = "none"
     SUCCESS = "success"
@@ -353,6 +357,7 @@ class TalonHost:
         self._background_retries: dict[str, _BackgroundRetry] = {}
         self._scheduled_runs: dict[str, asyncio.Task[str]] = {}
         self._revoked_runs: set[str] = set()
+        self._revoked_senders: set[tuple[str, str]] = set()
         # Everyone who started a turn in a conversation since it was last idle.
         # Background workers belong to a conversation, not a sender, so revoking a
         # paired sender stops all work in every chat they have work pending in.
@@ -695,6 +700,7 @@ class TalonHost:
             return _PAIR_DISABLED_MESSAGE
         result = await asyncio.to_thread(run_pair_command, pairing, command)
         if (approved := result.approved) is not None:
+            self._revoked_senders.discard((pairing.provider, approved.sender_id))
             await send_with_retry(
                 lambda: channel.send_message(approved.conversation_id, APPROVED_NOTICE)
             )
@@ -709,6 +715,7 @@ class TalonHost:
         self, channel_key: str, provider: str, revoked: PairedSender
     ) -> str:
         """Stop a revoked sender's work in every chat and pause the jobs they created."""
+        self._revoked_senders.add((provider, revoked.sender_id))
         outcomes = [
             await self._cancel_conversation_tasks(conversation_id, user_interrupted=False)
             for conversation_id in self._conversations_of(channel_key, revoked)
@@ -1330,6 +1337,8 @@ class TalonHost:
         conversation_root = f"{job.id}{_CRON_THREAD_SUFFIX}"
         conversation_id = f"{conversation_root}:{uuid4().hex}"
         async with self._conversation_lock(conversation_root):
+            if self._origin_revoked(job.origin):
+                raise ScheduledRunRevokedError(_REVOKED_RUN_MESSAGE)
             # A separate task so revoking a paired sender can stop this run alone,
             # without cancelling the scheduler that awaits it.
             run = asyncio.create_task(self._bounded_scheduled_run(job, conversation_id))
@@ -1342,8 +1351,7 @@ class TalonHost:
                     raise
                 with contextlib.suppress(Exception):
                     await self.agent.recover_interrupted(conversation_id)
-                msg = "scheduled run stopped: its sender's pairing was revoked"
-                raise ScheduledRunRevokedError(msg) from None
+                raise ScheduledRunRevokedError(_REVOKED_RUN_MESSAGE) from None
             finally:
                 self._scheduled_runs.pop(job.id, None)
                 self._revoked_runs.discard(job.id)
@@ -1406,14 +1414,40 @@ class TalonHost:
             channel: Channel that should deliver the result.
             job: Cron job that produced the result.
             text: Message text to send.
+
+        Raises:
+            ScheduledRunRevokedError: If the paired sender who created the job was
+                revoked before the result went out, so nothing was sent.
         """
         target = _scheduled_target(channel, job)
-        result = await send_with_retry(lambda: channel.send_message(target, text))
+        result = await send_with_retry(
+            lambda: self._send_scheduled_result(channel, job.origin, target, text)
+        )
+        if not result.success and self._origin_revoked(job.origin):
+            raise ScheduledRunRevokedError(_WITHHELD_RESULT_MESSAGE)
         if result.success and not is_silent(text):
             provider = _channel_key(channel, job.origin.channel)
             chat = job.origin.history_chat or job.origin.conversation_id
             async with self._history_lock((provider, chat)):
                 await self._record_delivery(f"{job.id}{_CRON_THREAD_SUFFIX}", provider, chat, text)
+
+    async def _send_scheduled_result(
+        self, channel: ChannelAdapter, origin: CronOrigin, target: str, text: str
+    ) -> SendResult:
+        """Send one attempt of a scheduled result unless its creator was revoked.
+
+        Checked on every retry attempt with no await before the send, so a
+        revocation during retry backoff still withholds the result.
+        """
+        if self._origin_revoked(origin):
+            return SendResult(success=False, error=_WITHHELD_RESULT_MESSAGE)
+        return await channel.send_message(target, text)
+
+    def _origin_revoked(self, origin: CronOrigin) -> bool:
+        """Return whether the job's creator was revoked through `/pair` and not re-approved."""
+        if origin.channel is None or origin.sender_id is None:
+            return False
+        return (origin.channel, origin.sender_id) in self._revoked_senders
 
     async def _record_delivery(self, session: str, provider: str, chat: str, text: str) -> None:
         if isinstance(self.agent, ConversationDeliveryRuntime):

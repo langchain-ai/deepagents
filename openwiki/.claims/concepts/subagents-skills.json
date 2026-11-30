@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:2c7dac7f6041b0646acebefff79c06813ab74f0df41c7f869753f15f7c417d98",
+  "pageVersion": "sha256:957c62832c54365bf80a69522605813d19de4da053d779fff055c7d6e98c8ee5",
   "claims": [
     {
       "id": "claim_6bdfb8742f1343cf8ba28d8db535656f",
@@ -206,7 +206,7 @@
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/runtime.py",
-          "version": "repo-file-v1:sha256:3d8d980150c3a06e512be539a9a36c3583c84593b3375398a851e59c3d957f71"
+          "version": "repo-file-v1:sha256:45da922467d5930a6aa7b830842d87978ccc490d99878d7f9afd0da26de42713"
         },
         {
           "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
@@ -273,10 +273,60 @@
           "version": "repo-lines-v1:sha256:6b7d5d7f51c271ccff24ffd68897d2927a73b5d0c8747c86df9ff302944a258b:eyJzZWxlY3RlZExpbmVDb3VudCI6OTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzODAwNzQ4MTE0Njk4NWMxM2EwYTUzYjY1NDQ5ZTBlY2E5ZjY4NTQ3YmZkZTc3ZmFkZmQ2ZDRlY2YyZmFkZGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MDMyZTk2NGQwOTMyMzUxZTVkMTg1MjY5MjgxYjE3MWEzYTA5YjA4YjI4NmU2NjFlYTQ3MDMyM2M4MmViNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg4NjZhNjJlNDhkYjg4N2JhNTY1MzhiMGU0MDVjYTMyYzg4YmNmNTNjODExNmU2ZmNiNDcxNGU4NGQyZTI2M2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYTVmMDM1ZTYyMDBkODRjZmY4MmQ1MWE2MmQ2MjAxNWMwNmE5YWQ4OTY3NWVkMjVkNGQ4M2Y2YmM4NzI5M2IifQ"
         }
       ]
+    },
+    {
+      "id": "claim_df2ea366170240e8a8201f73dad4f4c2",
+      "statement": "During graph construction, Talon separates MCP tools marked skill-only from ordinary tools for gated skill disclosure, resolves local role attachments from the current catalog, and replaces the SDK subagent middleware with `TaskTools` so a valid main tool node can expose per-task local attachments.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L479-L517",
+          "version": "repo-lines-v1:sha256:e8fd6e20463746a557c0d62ee3d9e8010fe4e80770254eff8d991b9afe35e9fb:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxZmZjZThhNTcyMjg3YjA1OTFjZmRhMDMzYjY3M2E4ZDQ1NWFjZDIwY2ZmNTgwNTdkOWEyMmZjYzdiMzVmMWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2NDdmNmIyM2I5ZjBiZWJkODIxNmU5YjZhY2M5M2RjY2FhMTJjNTI5OGQ5Nzg0YjZkYTgzZDMyZDY2MDZlY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUzNDZiNDVjNzc3NjY1ODFjZTk2YzdkMzg2YmYxM2U3ZDcxZTM3NTI0NmFlZjkxMGI0Nzk5MWFjOTBmMjcxMTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU0OThmYWQ3YWFkYTliYWI3OWE4NjhjM2M2MGI0MGI0MDYyZThmNWQ3MDk0YTE0ZTRmY2UxZGFhNGE1MzMyODkifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L547-L624",
+          "version": "repo-lines-v1:sha256:4a818127d290c09aa379f4bb55f96859c5e43b9f2bdb9f8e95e213ca0c52eac7:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzZGI1MGM5NmM4ZDczZmMxZGM3YTRlODNjNjQxM2E4NTQzMjU2ZDFkNDAzODdmNmY4YjNjYmM4NDM4Mzc5MjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlMDU1Y2Q2MjU1OTIzNzBhNjVjNjExZWUzYWE4ZGRhNDkyZDZhNmNhYTNkMjFmMTJkNGVjOTQ4NTA5MjEyZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyYzQyYzIzZWRkMmU5ODM5MWZjMzA3NjcyNjVkNzYwNDU3YTc2NTVjZGM2YWQwOTc3OTliYzMzMzkyNjg2YmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA2NmQ5MjkwYWY4MTFiYzIwZjRmMmViMjE0YTA4NjI4YmQzZTA2NGNjZjJiNTgwMGViMGJmMzJiYTczMGRiNTgifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/subagents.py#L102-L245",
+          "version": "repo-lines-v1:sha256:e1548a809208ad95205ad74ea4d3a2772ac4e9cbd49e89948fc55d1ccdedc813:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQ0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyZDljM2ExZDdhMmRiNDRiZDE2OWQ2YmJjOGRlNTg5MzZhMDUwZmJmMzZmOWYzMTRlNTM5MGFmNmU1YWZjOGRkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3MWVhNjNhNjJmOTIxYWNmZTkxYTE3MjMxMTA5MjI5YzU5M2RlNzgzMWYwMWFmZGFmZDYwNTFjNTI2MTU0Y2U5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhOThiMDYzZDliNDdlNjUzNzk2MjU1NzJjY2UxOTc2NjlkNTc2N2UxMmMxOGJlMDc1NjUyYjhjZDk4MWNlOGQ1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwMDBiMDcyNmRiOWIxZTA4Mzg4NDU3NDg3OWZjOWU1ODJhYmUxMmYwNjNkMWZhZjdiNmNiNDFkMGI2Nzk2NDczIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_aa5f66acb5b446269a10606db2fe34ed",
+      "statement": "Talon packages the `configuration-hardening` skill and reference into an assistant home only when missing, preserving existing operator customizations; the resulting skill directs scoped capability review rather than granting configuration or approval authority.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md#L6-L31",
+          "version": "repo-lines-v1:sha256:328663703ce04c28c61fc2db1044c0025fad1ce3c84337173057114f27d8dc4f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2M2MxNjc4MzQ2ZDk4MmIwMjE0OGU4MjE1NWYyZmFlNTQzMzBmMjg3MzEyYTliMDI2MjJmMzUwOWY2YjJlMGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIxMjE2NjJjYmI0ZTE5NzJhMDc0MjdhYzU5OGFkZTQwZDIxZDkzZmY2N2NjN2FmNjZjYjE5NGM2NzllYmQxY2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmNjkxOGZmYWNmYjYxYWQ3M2YzMDU4MDFiOWY3NTE2ZWEwMDJiZTk1ZDE3NmI2NWVmMzI4ZmY3N2QyY2IxY2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_configuration_hardening.py#L18-L37",
+          "version": "repo-lines-v1:sha256:ea82cd41dbdac4789c6a5ea74f53c4915c253ae81a314a67f8890ee507b6e7b0:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxODNmYTBmYmJiNDQ5YWI4NmU0NTdkMjExZTdhY2ZiM2FlOGRhNGU2ZWMzNjk3MzQ3ZDY0MmM4ZmE0MGYwMjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0MzQ5ZGQ2NzkzNjg4YmM2YTYwNDA3YWE0MWMxNGZiMzMyMmIyZWViZTg4ZDlhZDY3NTY0NGQ2MzMwMmY1NWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY0MDQ1MDE5YjVmMjdiNGJjYWUzN2JjYTIxN2Q3ZDY1MGQzOTE1YWQzNzRmODE5NDVkN2Q2MTc5YmZhZGQ3ZmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRjYTgzOGEwNThkMmI4Y2RhYzc2ZTRjZjRlZTIwMzI3YzZiYzZmMWI5MGZjNTBkZDUwYWZhMzcxMTUzZDlhZWIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a38ea09989464d93a57d961c186b4270",
+      "statement": "The configuration-hardening guidance requires verification against effective attachments after a supported change, recognizes next-turn activation and failed reload retention of the previous graph, and treats workers already running with original capabilities as requiring completion or cancellation rather than claiming immediate revocation.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md#L23-L31",
+          "version": "repo-lines-v1:sha256:47a8b366cb2179e5c1e2671d75f7177655eb4caf9f0e5488ca2f37570a497019:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjQwMzg2NjEzZWM0MzdkMmUzMTcyYmEzZjA3OWY4MGMyMTFjY2Y2OGQxNDE1MDhlYTRlODZkMWRlMjY2OWVjMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjEyMTY2MmNiYjRlMTk3MmEwNzQyN2FjNTk4YWRlNDBkMjFkOTNmZjY3Y2M3YWY2NmNiMTk0YzY3OWViZDFjZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjRkYjZjMjJmYjc5NGQxNDdiZTZjMjQ2NjJkYzg2NjNjM2FlMzg0NDk1YWQzZmMzYTgwOTI0ODJjZTdiNDg4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/references/hardening-model.md#L25-L31",
+          "version": "repo-lines-v1:sha256:39f34c7a5da47f57658aa55c4a724f70832427af2d4d30f79cc9318ce6740d5f:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGUzNWVlZTAxMzE5ZjgyNjc1YzRiYjMzZWUxNzhmMzhiMTRiMDI3MzBlOTU2MDc0YjU0ZDdmOGZlZWU3MzNkOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTVhNmNkMDMyMDI1YjZhOGI1NWZkNzE3MWFhYmJhNmJjZTJkY2UzMDFlN2I0M2Q1YmYyN2ViZmI5MzcxNDQxYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODU5ZWI1NjNiOWYxZTA1MTA4ZGE0NmZmZDNjZDE2ZTBjMmRkMzI3N2YzYTQ2MDFiNDVjOTdjYzc4ZDQ2OTA2OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDllNDc0ZDgxNDk4MmM0ZmM4MDQ5Y2RkMWIyYjM1OGFlM2EzYWNiNzk2YmI4NTkzMjFlMTY5NzBmMmMzN2Q1ZiJ9"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_configuration_hardening.py#L53-L87",
+          "version": "repo-lines-v1:sha256:fffe0e9ec9e5e3b7d0e4a47b236260c533b2ee48db623e721ff1cf38b9d5b67a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliZTA1ODc3MjNlOGFiOGZhYzlhNGJhNGM2NDViNTViNTkxMjA0OGNlZmRlMzIzYmE4ZGY3M2I1ODA0ZjFkZjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MDAzYjVmMmM5MzI0MmQzY2I3YTU4OGM1MDllZTU0YWU0M2ZmODhjNjcwN2EzNjczNmZlY2E5MmM5NmI0YzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3OWFhNjlhNDZiZjg0MDg1ZjczMGRmNzc2YWY0YmNmM2U1OGI5Y2ZjMDY2ZDNhZDA0MzExZmE4NTgyOTNjMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1YmY2ODYwZTBkZjdjYmQ5MzM4OWYzOTE3MjBmZjRiNjYwY2NjZjNhYWFjZjk3OWRkMzgwZjZmNmFhYTE3NmMifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-27T08:04:01.405Z"
+    "at": "2026-11-30T08:04:23.793Z"
   }
 }

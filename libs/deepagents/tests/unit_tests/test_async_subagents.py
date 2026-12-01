@@ -28,11 +28,13 @@ from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
 from deepagents.middleware.async_subagents import (
+    _LOST,
     AsyncSubAgent,
     AsyncSubAgentMiddleware,
     AsyncSubAgentState,
     AsyncTask,
     _build_async_subagent_tools,
+    _is_not_found_error,
     _notification_message,
     _resolve_headers,
     _tasks_reducer,
@@ -2461,3 +2463,194 @@ class TestQueuedUpdates:
     def test_invalid_strategy(self, strategy: str | None) -> None:
         with pytest.raises(ValueError, match="invalid update_strategy"):
             AsyncSubAgentMiddleware(async_subagents=[_make_spec(update_strategy=strategy)])
+
+
+
+class _NotFoundError(Exception):
+    """Simulates the SDK NotFoundError (HTTP 404) for tests."""
+
+    status_code = 404
+
+
+class TestLostTaskStatus:
+    """Tests for the `lost` task status when a remote thread/run is gone (404).
+
+    Covers the fix for the issue where `AsyncSubAgentMiddleware` keeps a dead
+    subagent's task `running` forever because no tool can clear it.
+    """
+
+    @patch("deepagents.middleware.async_subagents.get_sync_client")
+    def test_check_marks_task_lost_on_404(self, mock_get_client: MagicMock) -> None:
+        """check_async_task marks a task `lost` when the remote returns 404."""
+        mock_client = MagicMock()
+        mock_client.runs.get.side_effect = _NotFoundError("Thread not found")
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        check = _get_tool(tools, "check_async_task")
+        rt = _make_runtime_with_task(tool_call_id="tc_check")
+        result = check.func(task_id="thread_abc", runtime=rt)
+
+        assert isinstance(result, Command)
+        tasks = result.update["async_tasks"]
+        assert tasks["thread_abc"]["status"] == _LOST
+        assert tasks["thread_abc"]["last_updated_at"] != "2024-01-15T10:30:00Z"
+        msg = result.update["messages"][0]
+        assert msg.tool_call_id == "tc_check"
+        assert "404" in msg.content
+        assert "lost" in msg.content.lower()
+
+    @patch("deepagents.middleware.async_subagents.get_sync_client")
+    def test_check_non_404_error_returns_error_string(self, mock_get_client: MagicMock) -> None:
+        """check_async_task still returns a plain error string for non-404 errors."""
+        mock_client = MagicMock()
+        mock_client.runs.get.side_effect = RuntimeError("connection refused")
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        check = _get_tool(tools, "check_async_task")
+        rt = _make_runtime_with_task(tool_call_id="tc_check")
+        result = check.func(task_id="thread_abc", runtime=rt)
+
+        assert isinstance(result, str)
+        assert "Failed to get run status" in result
+        assert "connection refused" in result
+
+    @patch("deepagents.middleware.async_subagents.get_sync_client")
+    def test_cancel_marks_cancelled_on_404(self, mock_get_client: MagicMock) -> None:
+        """cancel_async_task marks a task cancelled locally when the remote run is gone (404)."""
+        mock_client = MagicMock()
+        mock_client.runs.cancel.side_effect = _NotFoundError("Run not found")
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        cancel = _get_tool(tools, "cancel_async_task")
+        rt = _make_runtime_with_task(tool_call_id="tc_cancel")
+        result = cancel.func(task_id="thread_abc", runtime=rt)
+
+        assert isinstance(result, Command)
+        tasks = result.update["async_tasks"]
+        assert tasks["thread_abc"]["status"] == "cancelled"
+        assert tasks["thread_abc"]["last_updated_at"] != "2024-01-15T10:30:00Z"
+
+    @patch("deepagents.middleware.async_subagents.get_sync_client")
+    def test_cancel_non_404_error_returns_error_string(self, mock_get_client: MagicMock) -> None:
+        """cancel_async_task still returns a plain error string for non-404 errors."""
+        mock_client = MagicMock()
+        mock_client.runs.cancel.side_effect = RuntimeError("connection refused")
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        cancel = _get_tool(tools, "cancel_async_task")
+        rt = _make_runtime_with_task(tool_call_id="tc_cancel")
+        result = cancel.func(task_id="thread_abc", runtime=rt)
+
+        assert isinstance(result, str)
+        assert "Failed to cancel run" in result
+        assert "connection refused" in result
+
+    @patch("deepagents.middleware.async_subagents.get_sync_client")
+    def test_list_shows_lost_status_on_404(self, mock_get_client: MagicMock) -> None:
+        """list_async_tasks reports `lost` when the remote thread/run is gone (404)."""
+        mock_client = MagicMock()
+        mock_client.runs.get.side_effect = _NotFoundError("Thread not found")
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        list_tool = _get_tool(tools, "list_async_tasks")
+        rt = _make_runtime_with_task(tool_call_id="tc_list")
+        result = list_tool.func(runtime=rt)
+
+        assert isinstance(result, Command)
+        tasks = result.update["async_tasks"]
+        assert tasks["thread_abc"]["status"] == _LOST
+        msg = result.update["messages"][0]
+        assert "lost" in msg.content.lower()
+
+    @patch("deepagents.middleware.async_subagents.get_sync_client")
+    def test_lost_task_not_polled_in_list(self, mock_get_client: MagicMock) -> None:
+        """A task already marked `lost` is terminal; list_async_tasks does not re-fetch it."""
+        mock_client = MagicMock()
+        mock_client.runs.get.side_effect = _NotFoundError("Thread not found")
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        list_tool = _get_tool(tools, "list_async_tasks")
+        rt = _make_runtime_with_task(tool_call_id="tc_list", status=_LOST)
+        result = list_tool.func(runtime=rt)
+
+        assert isinstance(result, Command)
+        tasks = result.update["async_tasks"]
+        assert tasks["thread_abc"]["status"] == _LOST
+        # The client was not called because `lost` is terminal
+        mock_client.runs.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("deepagents.middleware.async_subagents.get_client")
+    async def test_async_list_shows_lost_status_on_404(self, mock_get_client: MagicMock) -> None:
+        """alist_async_tasks reports `lost` when the remote thread/run is gone (404)."""
+        mock_client = MagicMock()
+        mock_client.runs.get = AsyncMock(side_effect=_NotFoundError("Thread not found"))
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        list_tool = _get_tool(tools, "list_async_tasks")
+        rt = _make_runtime_with_task(tool_call_id="tc_list")
+        result = await list_tool.coroutine(runtime=rt)
+
+        assert isinstance(result, Command)
+        tasks = result.update["async_tasks"]
+        assert tasks["thread_abc"]["status"] == _LOST
+        msg = result.update["messages"][0]
+        assert "lost" in msg.content.lower()
+
+    @pytest.mark.asyncio
+    @patch("deepagents.middleware.async_subagents.get_client")
+    async def test_async_check_marks_task_lost_on_404(self, mock_get_client: MagicMock) -> None:
+        """acheck_async_task marks a task `lost` when the remote returns 404."""
+        mock_client = MagicMock()
+        mock_client.runs.get = AsyncMock(side_effect=_NotFoundError("Thread not found"))
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        check = _get_tool(tools, "check_async_task")
+        rt = _make_runtime_with_task(tool_call_id="tc_check")
+        result = await check.coroutine(task_id="thread_abc", runtime=rt)
+
+        assert isinstance(result, Command)
+        tasks = result.update["async_tasks"]
+        assert tasks["thread_abc"]["status"] == _LOST
+
+    @pytest.mark.asyncio
+    @patch("deepagents.middleware.async_subagents.get_client")
+    async def test_async_cancel_marks_cancelled_on_404(self, mock_get_client: MagicMock) -> None:
+        """acancel_async_task marks a task cancelled locally when the remote run is gone (404)."""
+        mock_client = MagicMock()
+        mock_client.runs.cancel = AsyncMock(side_effect=_NotFoundError("Run not found"))
+        mock_get_client.return_value = mock_client
+
+        tools = _build_async_subagent_tools([_make_spec()])
+        cancel = _get_tool(tools, "cancel_async_task")
+        rt = _make_runtime_with_task(tool_call_id="tc_cancel")
+        result = await cancel.coroutine(task_id="thread_abc", runtime=rt)
+
+        assert isinstance(result, Command)
+        tasks = result.update["async_tasks"]
+        assert tasks["thread_abc"]["status"] == "cancelled"
+
+    def test_is_not_found_error_detects_404(self) -> None:
+        """_is_not_found_error returns True for exceptions with status_code 404."""
+        assert _is_not_found_error(_NotFoundError("not found")) is True
+
+        # httpx-style: response.status_code
+        response = SimpleNamespace(status_code=404)
+        httpx_error = httpx.HTTPStatusError("not found", request=httpx.Request("GET", "http://x"), response=response)
+        assert _is_not_found_error(httpx_error) is True
+
+    def test_is_not_found_error_rejects_non_404(self) -> None:
+        """_is_not_found_error returns False for non-404 errors."""
+        assert _is_not_found_error(RuntimeError("connection refused")) is False
+
+        response = SimpleNamespace(status_code=500)
+        httpx_error = httpx.HTTPStatusError("server error", request=httpx.Request("GET", "http://x"), response=response)
+        assert _is_not_found_error(httpx_error) is False

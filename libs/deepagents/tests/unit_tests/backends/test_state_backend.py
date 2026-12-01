@@ -210,3 +210,66 @@ def test_state_backend_edit_empty_old_string_returns_error(monkeypatch: pytest.M
     assert result.error is not None
     assert "old_string cannot be empty" in result.error
     assert updates == []
+
+
+@pytest.fixture
+def state_backend_files(monkeypatch: pytest.MonkeyPatch) -> tuple[StateBackend, dict[str, Any]]:
+    """StateBackend wired to an in-memory files dict (no graph context needed)."""
+    backend = StateBackend()
+    files: dict[str, Any] = {}
+    monkeypatch.setattr(backend, "_read_files", lambda: files)
+    monkeypatch.setattr(backend, "_send_files_update", files.update)
+    return backend, files
+
+
+TRAVERSAL_PATHS = ["../../dummy.md", "../outside.txt", "/safe/../../escape.txt", "~/secret.txt", "C:/windows.txt"]
+
+
+@pytest.mark.parametrize("bad_path", TRAVERSAL_PATHS)
+def test_state_backend_write_rejects_traversal(state_backend_files, bad_path: str) -> None:
+    """write() must not store keys with traversal sequences or non-virtual paths."""
+    backend, files = state_backend_files
+    result = backend.write(bad_path, "content")
+    assert result.error is not None
+    assert files == {}
+
+
+@pytest.mark.parametrize("bad_path", TRAVERSAL_PATHS)
+def test_state_backend_read_edit_delete_reject_traversal(state_backend_files, bad_path: str) -> None:
+    backend, files = state_backend_files
+    assert backend.read(bad_path).error is not None
+    assert backend.edit(bad_path, "a", "b").error is not None
+    assert backend.delete(bad_path).error is not None
+    assert backend.ls(bad_path).error is not None
+    assert files == {}
+
+
+@pytest.mark.parametrize("bad_path", TRAVERSAL_PATHS)
+def test_state_backend_upload_download_reject_traversal(state_backend_files, bad_path: str) -> None:
+    backend, files = state_backend_files
+    [upload] = backend.upload_files([(bad_path, b"data")])
+    assert upload.error == "invalid_path"
+    [download] = backend.download_files([bad_path])
+    assert download.error == "invalid_path"
+    assert download.content is None
+    assert files == {}
+
+
+def test_state_backend_grep_glob_reject_traversal_path(state_backend_files) -> None:
+    backend, _ = state_backend_files
+    assert backend.grep("x", path="../../etc").error is not None
+    assert backend.glob("*.txt", path="../../etc").error is not None
+
+
+def test_state_backend_paths_are_normalized(state_backend_files) -> None:
+    """Relative and redundant path forms resolve to the same canonical key."""
+    backend, files = state_backend_files
+    result = backend.write("docs//notes.txt", "hello")
+    assert result.error is None
+    assert result.path == "/docs/notes.txt"
+    assert list(files) == ["/docs/notes.txt"]
+
+    assert backend.read("/docs/./notes.txt").error is None
+    [download] = backend.download_files(["docs/notes.txt"])
+    assert download.error is None
+    assert download.content == b"hello"

@@ -1729,7 +1729,13 @@ class TestBinaryContentOffload:
         )
         # Blobs go to their own backend; the rest of the filesystem stays in state.
         backend = CompositeBackend(default=StateBackend(), routes={"/blobs/": FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)})
-        agent = create_deep_agent(model=model, tools=[screenshot], backend=backend, checkpointer=InMemorySaver(), offload_binary_content=True)
+        agent = create_deep_agent(
+            model=model,
+            tools=[screenshot],
+            backend=backend,
+            checkpointer=InMemorySaver(),
+            middleware=[FilesystemMiddleware(backend=backend, offload_binary_content=True)],
+        )
         config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
         payload = {"messages": [HumanMessage(content="Look at the page")]}
 

@@ -313,7 +313,6 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     debug: bool = False,
     name: str | None = None,
     cache: BaseCache | None = None,
-    offload_binary_content: bool = False,
 ) -> CompiledStateGraph[AgentState[ResponseT], ContextT, InputAgentState, OutputAgentState[ResponseT]]:  # ty: ignore[invalid-type-arguments]  # ty can't verify generic TypedDicts satisfy StateLike bound
     r"""Create a deep agent.
 
@@ -621,11 +620,6 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         cache: The cache to use for the agent.
 
             Passed through to [`create_agent`][langchain.agents.create_agent].
-        offload_binary_content: Keep inline media in human messages and tool
-            results out of message history, for the main agent and its inline
-            subagents, by storing payloads on `backend`.
-
-            See `FilesystemMiddleware(offload_binary_content=...)`.
 
     Returns:
         A configured deep agent.
@@ -761,7 +755,6 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                     backend=backend,
                     custom_tool_descriptions=_subagent_profile.tool_description_overrides,
                     permissions=subagent_permissions,
-                    offload_binary_content=offload_binary_content,
                 ),
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
@@ -867,7 +860,6 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 backend=backend,
                 custom_tool_descriptions=_profile.tool_description_overrides,
                 permissions=permissions,
-                offload_binary_content=offload_binary_content,
             ),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
@@ -934,7 +926,6 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             backend=backend,
             custom_tool_descriptions=_profile.tool_description_overrides,
             permissions=permissions,
-            offload_binary_content=offload_binary_content,
         ),
     ]
     sub_agent_middleware: SubAgentMiddleware | None = None

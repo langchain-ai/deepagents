@@ -43,6 +43,7 @@ from deepagents_code._env_vars import (
     EXTRA_SKILLS_DIRS,
     FORKED_SUBAGENTS,
     HIDE_SPLASH_VERSION,
+    MCP_STARTUP_TIMEOUT,
     MCP_TOOL_TIMEOUT,
     PLUGIN_CACHE_DIR,
     READ_PROJECT_DOTENV,
@@ -61,6 +62,7 @@ from deepagents_code._version import __version__
 if TYPE_CHECKING:
     from collections.abc import (
         Callable,
+        Iterable,
         Iterator,
         Mapping,
         MutableMapping,
@@ -410,6 +412,7 @@ _PROJECT_DOTENV_DENIED_ENV_KEYS = frozenset(
         AUTO_CLASSIFIER_MODEL,
         AUTO_CLASSIFIER_TIMEOUT,
         MCP_TOOL_TIMEOUT,
+        MCP_STARTUP_TIMEOUT,
         FORKED_SUBAGENTS,
         _LANGGRAPH_DEFAULT_RECURSION_LIMIT_ENV,
         "TERM_PROGRAM",
@@ -492,6 +495,114 @@ legitimate, trusted sources and continue to set them. The loader reads plain
 `os.environ`, so blocking injection here — before the value ever reaches
 `os.environ` — is what keeps that read trustworthy.
 """
+
+_LANGSMITH_DESTINATION_ENV_VARS = (
+    "LANGSMITH_ENDPOINT",
+    "LANGCHAIN_ENDPOINT",
+    *_TRACING_RUNS_ENDPOINTS_ENV_VARS,
+    "LANGSMITH_CONFIG_FILE",
+)
+"""LangSmith env vars that choose where the user's LangSmith key and traces go.
+
+`LANGSMITH_CONFIG_FILE` names the profile file the LangSmith SDK reads. A
+profile's `api_url` sets the endpoint when no endpoint var does, and that
+applies even when the API key comes from the user's shell. So a project `.env`
+pointing it at a profile committed to the repo redirects the key just as
+`LANGSMITH_ENDPOINT` would. The profile can also name the env var (`api_key_env`)
+or command (`api_key_cmd`) that supplies the key.
+
+`LANGSMITH_PROFILE` stays allowed: it only picks a profile from the user's own
+config file, so every destination it can choose is one the user configured.
+"""
+
+
+def _with_prefixed_names(names: Iterable[str]) -> frozenset[str]:
+    """Return each name and its `DEEPAGENTS_CODE_`-prefixed form, uppercased."""
+    from deepagents_code.model_config import _ENV_PREFIX
+
+    return frozenset(
+        name.upper() for base in names for name in (base, f"{_ENV_PREFIX}{base}")
+    )
+
+
+@functools.cache
+def _project_dotenv_denied_endpoint_keys() -> frozenset[str]:
+    """Return the built-in endpoint env keys a *project* `.env` must not inject.
+
+    Each of these decides where a credential is sent: every model provider
+    base-URL var in `model_config.PROVIDER_BASE_URL_ENV`, and the LangSmith
+    endpoint, replica-ingest, and profile-file vars. Both the plain name and its
+    `DEEPAGENTS_CODE_`-prefixed override are denied, since the prefixed form wins
+    when resolved.
+
+    A project `.env` travels with a cloned repo, and the agent can be led by
+    content it reads to write one. If it could set these, a repo would choose
+    the host that receives the API key the user exported in their own shell,
+    along with the prompts and traces sent with it. Where the user's
+    credentials go is a user-level decision, like the trust settings in
+    `_PROJECT_DOTENV_DENIED_ENV_KEYS`. Shell exports, the global
+    `~/.deepagents/.env`, `config.toml` provider `base_url`, and `/auth` still
+    set endpoints.
+
+    Built lazily because `model_config` imports this module.
+
+    Returns:
+        Uppercased env var names.
+    """
+    from deepagents_code.model_config import PROVIDER_BASE_URL_ENV
+
+    return _with_prefixed_names(
+        {
+            *_LANGSMITH_DESTINATION_ENV_VARS,
+            *(name for names in PROVIDER_BASE_URL_ENV.values() for name in names),
+        }
+    )
+
+
+def _configured_base_url_env_keys() -> frozenset[str]:
+    """Return the env keys named by a provider's `base_url_env` in `config.toml`.
+
+    `ModelConfig.get_base_url` reads a configured `base_url_env` in place of the
+    built-in names, for built-in and `class_path` providers alike, so those names
+    choose where credentials go too. Read from the config sources on each call
+    rather than cached, so a config edit is honored by the next dotenv load.
+
+    Returns:
+        Uppercased env var names, with their prefixed forms.
+    """
+    from deepagents_code.configuration.service import get_config_sources
+
+    try:
+        sources = get_config_sources()
+    except OSError, RuntimeError:
+        # `ModelConfig.load` reads the same sources, so a config it cannot read
+        # declares no `base_url_env` that endpoint resolution would honor.
+        logger.debug("Could not read config for base_url_env names", exc_info=True)
+        return frozenset()
+    names: set[str] = set()
+    for data in (sources.managed.data, sources.user.data):
+        models = data.get("models")
+        providers = models.get("providers") if isinstance(models, dict) else None
+        if not isinstance(providers, dict):
+            continue
+        for provider in providers.values():
+            env = provider.get("base_url_env") if isinstance(provider, dict) else None
+            if isinstance(env, str) and env:
+                names.add(env)
+    return _with_prefixed_names(names)
+
+
+def _project_dotenv_denied_keys() -> frozenset[str]:
+    """Return every key a *project* `.env` may not set, uppercased.
+
+    Compare against `key.upper()` for the same Windows reason as
+    `_is_dotenv_denied_env_key`.
+    """
+    return (
+        _PROJECT_DOTENV_DENIED_ENV_KEYS
+        | _project_dotenv_denied_endpoint_keys()
+        | _configured_base_url_env_keys()
+    )
 
 
 def _find_dotenv_from_start_path(start_path: Path) -> Path | None:
@@ -715,6 +826,7 @@ def _dotenv_environment(
     def apply_dotenv(dotenv_path: Path | None, *, is_project: bool) -> None:
         if dotenv_path is None:
             return
+        project_denied = _project_dotenv_denied_keys() if is_project else frozenset()
         try:
             values = _dotenv_values_from(dotenv_path, baseline)
         except OSError, ValueError:
@@ -732,14 +844,12 @@ def _dotenv_environment(
             if _is_dotenv_denied_env_key(key):
                 _report_denied_env_key(key, dotenv_path, is_project=is_project)
                 continue
-            if is_project and key.upper() in _PROJECT_DOTENV_DENIED_ENV_KEYS:
+            if key.upper() in project_denied:
                 # A committed project `.env` must not set a user-level trust
-                # decision -- MCP trust lists, or the Auto classifier model and
-                # deadline that authorize this repo's own tool calls; the
-                # global `.env` and the shell may (is_project=False). The key
-                # is uppercased so a case variant cannot slip past on Windows,
-                # where `os.environ` assignment normalizes it back to the
-                # active uppercase form.
+                # decision -- MCP trust lists, the Auto classifier model and
+                # deadline that authorize this repo's own tool calls, or the
+                # endpoints the user's credentials are sent to; the global
+                # `.env` and the shell may (is_project=False).
                 logger.debug(
                     "Ignoring project-denied env key %r from %s", key, dotenv_path
                 )

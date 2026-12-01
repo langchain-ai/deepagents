@@ -37,20 +37,6 @@ class ReplyModel(FakeMessagesListChatModel):
         return self
 
 
-class SmartAgent(BlockingAgent):
-    def __init__(self, smart_model: str | None = None) -> None:
-        super().__init__()
-        self.smart_model = smart_model
-        self.prepared: list[str | None] = []
-
-    async def select_smart_model(self, spec: str | None) -> bool:
-        if spec is not None and spec not in {"test:helper", "test:alt"}:
-            return False
-        self.prepared.append(spec)
-        self.smart_model = spec
-        return True
-
-
 class SelectableAgent(BlockingAgent):
     default_model = "test:primary"
 
@@ -86,150 +72,6 @@ async def _turn_model(host: TalonHost, agent: BlockingAgent, channel, chat: str)
     return next(r.model for r in agent.requests if r.text == f"hello {chat}")
 
 
-async def test_smart_model_command_persists_across_chats_and_restart(tmp_path: Path) -> None:
-    config = _config(tmp_path)
-    agent, channel = SmartAgent(), _operator_channel()
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await host.receive_message(channel, _from("op", "/smart-model test:helper"))
-        assert channel.sent[-1] == ("chat", "Smart model now uses test:helper across chats.")
-        await host.receive_message(channel, _from("op", "/smart-model", "elsewhere"))
-        assert "Smart model: test:helper" in channel.sent[-1][1]
-        assert config.smart_model_state_path.stat().st_mode & 0o777 == 0o600
-        assert json.loads(config.smart_model_state_path.read_text()) == {"model": "test:helper"}
-        await host.receive_message(channel, _from("op", "/smart-model off"))
-        assert agent.smart_model is None
-        assert json.loads(config.smart_model_state_path.read_text()) == {"model": None}
-    finally:
-        await host.stop()
-
-    restarted = SmartAgent("test:alt")
-    host = TalonHost(config=config, agent=restarted, channels=[channel])
-    await host.start()
-    try:
-        assert restarted.smart_model is None
-        await host.receive_message(channel, _from("op", "/smart-model default"))
-        assert json.loads(config.smart_model_state_path.read_text()) == {}
-        assert restarted.smart_model is None
-    finally:
-        await host.stop()
-
-
-async def test_smart_model_override_survives_restart(tmp_path: Path) -> None:
-    config = _config(tmp_path)
-    agent, channel = SmartAgent(), _operator_channel()
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await host.receive_message(channel, _from("op", "/smart-model test:helper"))
-    finally:
-        await host.stop()
-    restarted = SmartAgent()
-    host = TalonHost(config=config, agent=restarted, channels=[channel])
-    await host.start()
-    try:
-        assert restarted.smart_model == "test:helper"
-        await host.receive_message(channel, _from("op", "/smart-model default"))
-        assert restarted.smart_model is None
-        assert json.loads(config.smart_model_state_path.read_text()) == {}
-    finally:
-        await host.stop()
-
-
-async def test_smart_model_default_uses_configured_model(tmp_path: Path) -> None:
-    config = _config(tmp_path, {"DEEPAGENTS_TALON_HELP_MODEL": "test:alt"})
-    agent, channel = SmartAgent("test:alt"), _operator_channel()
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await host.receive_message(channel, _from("op", "/smart-model test:helper"))
-        await host.receive_message(channel, _from("op", "/smart-model default"))
-        assert agent.smart_model == "test:alt"
-        assert json.loads(config.smart_model_state_path.read_text()) == {}
-    finally:
-        await host.stop()
-
-
-async def test_smart_model_default_uses_process_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("DEEPAGENTS_TALON_HELP_MODEL", "test:alt")
-    config = _config(tmp_path)
-    agent, channel = SmartAgent("test:alt"), _operator_channel()
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await host.receive_message(channel, _from("op", "/smart-model off"))
-        await host.receive_message(channel, _from("op", "/smart-model default"))
-        assert agent.smart_model == "test:alt"
-        assert json.loads(config.smart_model_state_path.read_text()) == {}
-    finally:
-        await host.stop()
-
-
-async def test_smart_model_save_failure_restores_previous_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent, channel = SmartAgent("test:alt"), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
-    await host.start()
-    try:
-
-        def fail_save(_path: Path, _state: object) -> None:
-            message = "not writable"
-            raise OSError(message)
-
-        monkeypatch.setattr("deepagents_talon.host._write_json_state", fail_save)
-        await host.receive_message(channel, _from("op", "/smart-model test:helper"))
-        assert channel.sent[-1][1] == "Could not save the smart model selection. Check Talon logs."
-        assert agent.smart_model == "test:alt"
-    finally:
-        await host.stop()
-
-
-async def test_smart_model_save_failure_reports_failed_rollback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class UnavailablePreviousAgent(SmartAgent):
-        async def select_smart_model(self, spec: str | None) -> bool:
-            if spec == "test:alt":
-                return False
-            return await super().select_smart_model(spec)
-
-    agent, channel = UnavailablePreviousAgent("test:alt"), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
-    await host.start()
-    try:
-
-        def fail_save(_path: Path, _state: object) -> None:
-            msg = "not writable"
-            raise OSError(msg)
-
-        monkeypatch.setattr("deepagents_talon.host._write_json_state", fail_save)
-        await host.receive_message(channel, _from("op", "/smart-model test:helper"))
-        assert channel.sent[-1][1] == (
-            "Could not save or restore the smart model selection. Check Talon logs."
-        )
-        assert agent.smart_model == "test:helper"
-    finally:
-        await host.stop()
-
-
-async def test_smart_model_command_rejects_nonoperator_and_unknown_model(tmp_path: Path) -> None:
-    agent, channel = SmartAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await host.receive_message(channel, _from("stranger", "/smart-model test:helper"))
-        assert channel.sent[-1][1] == "Only an operator can change the smart model."
-        await host.receive_message(channel, _from("op", "/smart-model test:unknown"))
-        assert channel.sent[-1][1] == "Not an available model. Send /model to list them."
-        assert agent.prepared == []
-    finally:
-        await host.stop()
-
-
 async def test_switch_applies_to_new_conversations(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
     host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
@@ -242,6 +84,24 @@ async def test_switch_applies_to_new_conversations(tmp_path: Path) -> None:
         assert await _turn_model(host, agent, channel, "elsewhere") == "other:two"
         await host.receive_message(channel, _from("op", "/model other:one", "elsewhere"))
         assert await _turn_model(host, agent, channel, "third-thread") == "other:one"
+    finally:
+        await host.stop()
+
+
+_SLACK_FOOTER = "\n*Sent using* <@U0ABFK68KT6|Claude>"
+"""Attribution a Slack app appends below a message it posts for a user."""
+
+
+async def test_trailing_lines_are_not_part_of_the_argument(tmp_path: Path) -> None:
+    agent, channel = SelectableAgent(), _operator_channel()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _from("op", "/model" + _SLACK_FOOTER))
+        assert channel.sent[-1][1].startswith("All chats use ")
+
+        await host.receive_message(channel, _from("op", "/model other:two" + _SLACK_FOOTER))
+        assert channel.sent[-1] == ("chat", "All chats now use other:two.")
     finally:
         await host.stop()
 
@@ -360,13 +220,13 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def _runtime(tmp_path: Path, **kwargs: object) -> DeepAgentRuntime:
+def _runtime(tmp_path: Path, **kwargs: Any) -> DeepAgentRuntime:
+    kwargs.setdefault("memory", ())
     return DeepAgentRuntime(
         model="test:primary",
         assistant_dir=tmp_path,
         include_web_tools=False,
         skills=(),
-        memory=(),
         **kwargs,
     )
 
@@ -764,9 +624,12 @@ def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.usefixtures("discovered")
+@pytest.mark.parametrize(
+    "memory_text", [None, "Prefers short answers."], ids=["no-memory", "memory"]
+)
 @pytest.mark.parametrize("provider", ["anthropic", "openai", "baseten", "gateway"])
 async def test_selected_model_request_cache_lifetime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, memory_text: str | None
 ) -> None:
     requests: list[dict[str, Any]] = []
 
@@ -819,7 +682,12 @@ async def test_selected_model_request_cache_lifetime(
             "deepagents_talon.runtime._resolve_model_from_env",
             lambda model, *_args, **_kwargs: models[model],
         )
-        runtime = _runtime(tmp_path)
+        memory: tuple[str, ...] = ()
+        if memory_text is not None:
+            source = tmp_path / "memory.md"
+            source.write_text(memory_text)
+            memory = (str(source),)
+        runtime = _runtime(tmp_path, memory=memory)
         await runtime.start()
         try:
             result = await runtime.invoke(AgentRequest("a", "hi", model="test:alt"))
@@ -834,5 +702,14 @@ async def test_selected_model_request_cache_lifetime(
         assert payload["cache_control"] == control
         assert payload["system"][-1]["cache_control"] == control
         assert payload["tools"][-1]["cache_control"] == control
+        # Anthropic rejects a 1h breakpoint after a 5m one, so every marker must match.
+        markers = [
+            block["cache_control"]
+            for block in [*payload["tools"], *payload["system"]]
+            if "cache_control" in block
+        ]
+        assert all(marker == control for marker in markers)
+        if memory_text is not None:
+            assert memory_text in json.dumps(payload["system"])
     else:
         assert "cache_control" not in json.dumps(payload)

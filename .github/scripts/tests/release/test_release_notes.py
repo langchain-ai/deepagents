@@ -182,11 +182,13 @@ def test_workflows_reference_helper_scripts_that_exist() -> None:
 
 def test_release_notes_cover_every_release_please_component() -> None:
     """Keep the curated-notes gate component-agnostic across the whole repo."""
-    dispatch = yaml.safe_load(RELEASE_PLEASE_WORKFLOW.read_text())["jobs"][
-        "dispatch-release-notes-check"
+    lockfiles = yaml.safe_load(RELEASE_PLEASE_WORKFLOW.read_text())["jobs"][
+        "update-lockfiles"
     ]
     step = next(
-        step for step in dispatch["steps"] if "release_notes_check.yml" in step["run"]
+        step
+        for step in lockfiles["steps"]
+        if "release_notes_check.yml" in step.get("run", "")
     )
     # A hardcoded component here would silently skip every other package's release
     # PR, which is exactly the scoping this workflow moved away from. Only the

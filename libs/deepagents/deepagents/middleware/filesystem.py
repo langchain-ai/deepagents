@@ -38,6 +38,7 @@ from langchain_core.messages.content import ContentBlock
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.untracked_value import UntrackedValue
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -161,8 +162,14 @@ def __getattr__(name: str) -> str:
     raise AttributeError(msg)
 
 
-_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR
-"""wcmatch flags enabling brace expansion and `**` globstar recursion."""
+_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR | wcglob.DOTGLOB
+"""wcmatch flags for permission matching: brace expansion, `**` recursion, and dotfiles.
+
+`DOTGLOB` makes `*` and `**` match leading-dot names, so a rule like `/**` also covers
+`/.env` and `/secrets/.ssh/key`. Without it, hidden paths would slip past wildcard
+`deny`/`interrupt` rules. This is deliberately broader than the `glob` tool's discovery
+semantics (see `backends/utils.py`), which skip dotfiles unless the pattern names them.
+"""
 
 _SYNC_GLOB_WORKERS = 4
 """Thread-pool size for synchronous glob operations."""
@@ -400,7 +407,20 @@ class FilesystemPermission:
     """
 
     def __post_init__(self) -> None:
-        """Validate permission path patterns."""
+        """Validate permission modes, operations, and path patterns."""
+        if self.mode not in ("allow", "deny", "interrupt"):
+            msg = f"Permission mode must be 'allow', 'deny', or 'interrupt': {self.mode!r}"
+            raise ValueError(msg)
+        if isinstance(self.operations, str):
+            msg = "Permission operations must be a list, not a string; use ['read'] or ['write']"
+            raise TypeError(msg)
+        if not self.operations:
+            msg = "Permission operations must not be empty"
+            raise ValueError(msg)
+        for operation in self.operations:
+            if operation not in ("read", "write"):
+                msg = f"Permission operation must be 'read' or 'write': {operation!r}"
+                raise ValueError(msg)
         for path in self.paths:
             if not path.startswith("/"):
                 msg = f"Permission path must start with '/': {path!r}"
@@ -1159,7 +1179,7 @@ def _discard_task_result(task: asyncio.Future[Any]) -> None:
 
 
 DEFAULT_READ_OFFSET = 0
-DEFAULT_READ_LIMIT = 100
+DEFAULT_READ_LIMIT = 1000
 # Template for truncation message in read_file
 # {file_path} will be filled in at runtime
 READ_FILE_TRUNCATION_MSG = (
@@ -1593,15 +1613,15 @@ _IMAGE_PDF_PAGINATION_BULLET = "- For images and PDFs, pagination via `offset`/`
 """Multimodal bullet shared by both `read_file` descriptions (images/PDFs are not paginated)."""
 
 READ_FILE_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="By default, it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"By default, it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=_IMAGE_PDF_PAGINATION_BULLET,
 )
 
 READ_FILE_VIDEO_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="For text files, by default it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"For text files, by default it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=(
         f"{_IMAGE_PDF_PAGINATION_BULLET}\n"
-        "- For videos, `offset`/`limit` are interpreted as seconds (default window 100 s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
+        f"- For videos, `offset`/`limit` are interpreted as seconds (default window {DEFAULT_READ_LIMIT} s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
     ),
 )
 
@@ -2781,6 +2801,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 )
             try:
                 glob_result = future.result()
+            except GraphBubbleUp:
+                # Interrupts and parent commands are control flow, not a failed search.
+                raise
             except Exception as e:  # noqa: BLE001  # tool boundary: surface backend errors, never let them escape
                 # run_glob's finally already released the slot before the
                 # exception propagated, so do not release again here.
@@ -2859,6 +2882,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 )
             try:
                 glob_result = task.result()
+            except GraphBubbleUp:
+                # Interrupts and parent commands are control flow, not a failed search.
+                raise
             except Exception as e:  # noqa: BLE001  # tool boundary: surface backend errors, never let them escape
                 return ToolMessage(
                     content=f"Error: glob failed: {e}",

@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from deepagents_code.client.session_cost import SessionCost
     from deepagents_code.cost_tracking import CostBreakdown
+    from deepagents_code.launch_status import LaunchStatusSnapshot
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.model_catalog import ModelCatalog
     from deepagents_code.model_metadata import ModelMetadata, ModelPurpose
@@ -420,6 +421,26 @@ class RemoteAgent:
             msg = "Startup model metadata timed out. Restart the server and retry."
             raise RuntimeError(msg) from exc
         return ModelMetadata.from_payload(response)
+
+    async def aget_launch_status(self) -> LaunchStatusSnapshot:
+        """Read launch runtime and MCP discovery progress from the server.
+
+        Returns:
+            The parsed status snapshot.
+
+        Raises:
+            RuntimeError: If the status request times out.
+        """
+        from deepagents_code.launch_status import LaunchStatusSnapshot
+
+        try:
+            response = await asyncio.wait_for(
+                self._get_graph().client.http.get("/dcode/mcp/status"), timeout=10
+            )
+        except TimeoutError as exc:
+            msg = "MCP status request timed out."
+            raise RuntimeError(msg) from exc
+        return LaunchStatusSnapshot.from_payload(response)
 
     async def aget_model_catalog(
         self,
@@ -1245,6 +1266,7 @@ class RemoteAgent:
                         error=item.get("error"),
                         pending_reconnect=item.get("pending_reconnect", False),
                         uses_oauth=item.get("uses_oauth", False),
+                        duration_ms=_optional_int(item.get("duration_ms")),
                     )
                     for item in raw_mcp
                 ]
@@ -1751,3 +1773,12 @@ def _convert_message_data(data: dict[str, Any]) -> Any:  # noqa: ANN401
         return converter(data)
     logger.warning("Unknown message type in stream: %s", msg_type)
     return None
+
+
+def _optional_int(value: object) -> int | None:
+    """Return `value` when it is a plain integer, otherwise `None`.
+
+    Returns:
+        The integer, or `None` for missing, boolean or non-integer values.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None

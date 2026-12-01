@@ -1,11 +1,11 @@
 ---
 type: configuration architecture
 title: dcode Configuration Layering
-description: How dcode discovers and validates configuration, resolves CLI, environment, and TOML precedence, and transfers invocation settings safely to its separate agent-server process.
+description: How dcode resolves cached configuration generations, controls dotenv trust, preserves startup fast paths, and transfers typed invocation settings to its server process.
 tags: [configuration, deepagents-code, bootstrap, precedence, startup, server, security]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-11T08:04:08.950Z
+    at: 2026-12-01T08:05:31.416Z
 sources:
   - id: openwiki-source-1728494bdd59604ce9b5f65b
     resource: repo://libs/code/deepagents_code/_server_config.py
@@ -19,26 +19,32 @@ sources:
     resource: repo://libs/code/deepagents_code/configuration/resolver.py
   - id: openwiki-source-2e03fee957625ca21a1c21af
     resource: repo://libs/code/deepagents_code/main.py
+  - id: openwiki-source-216ca680d81dc35eb4d3e76e
+    resource: repo://libs/code/deepagents_code/mcp_config.py
   - id: openwiki-source-2843d86bbaef4173c77ca3e1
     resource: repo://libs/code/tests/unit_tests/test_config.py
+  - id: openwiki-source-6fafd399a848bd81dad433e6
+    resource: repo://libs/code/tests/unit_tests/test_mcp_config.py
+  - id: openwiki-source-4df2bda291da47157bed7cbb
+    resource: repo://libs/code/tests/unit_tests/test_reload.py
   - id: openwiki-source-54521cccedf4bf9153674a9d
     resource: repo://libs/code/tests/unit_tests/test_server_helpers.py
   - id: openwiki-source-0c1ad33c13d023a3467dbca9
     resource: repo://libs/code/tests/unit_tests/test_startup_fast_paths.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-11T08:04:08.950Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
 ---
 
 # dcode Configuration Layering
 
-`dcode` configuration is a process-level policy and invocation system, not runtime graph state. It has two related jobs: resolve durable and launch-time choices consistently inside a process, and explicitly hand the subset needed for an invocation to the separately spawned LangGraph server. The graph, thread state, and resolver cache are not serialized as configuration.
+`dcode` configuration is process-level policy and invocation state, not graph or thread state. It resolves durable and launch-time choices within a process, then explicitly transfers the invocation subset required by the separately spawned LangGraph server. Resolver caches, graph state, and mutable session state do not cross that boundary.
 
-For model-selection detail, see [Profiles and models](/openwiki/concepts/profiles-models.md). For an end-to-end invocation, see [Run a dcode session](/openwiki/workflows/run-dcode-session.md).
+For model-selection detail, see [Profiles and models](/openwiki/concepts/profiles-models.md). For MCP usage, see [MCP](/openwiki/integrations/mcp.md), and for a session lifecycle see [Run a dcode session](/openwiki/workflows/run-dcode-session.md).
 
-## Configuration surface and precedence
+## Configuration surface, precedence, and generations
 
-`config_manifest.py` is the catalog for user-tunable scalar options: it defines the option key, type/coercion, default, environment-variable and TOML locations, optional CLI binding, and sensitivity metadata. Structured tables remain owned by their dedicated typed loaders; the manifest lists them for discovery but does not flatten them. Credential-bearing structured tables are marked redacted, allowing `dcode config` to report their source and presence without printing their contents.
+`config_manifest.py` is the canonical catalog for user-tunable scalar settings: option key, coercion, typed default, environment and TOML locations, optional CLI binding, and sensitivity metadata. Structured user tables retain dedicated typed loaders; the manifest exposes them only for discovery. Credential-carrying structured tables are redacted so `dcode config` can report presence and source without printing secrets.
 
-The shared `ConfigResolver` resolves a snapshot through ordered providers. Lower rank wins:
+The shared `ConfigResolver` processes ranked providers, where the lower number wins:
 
 1. managed TOML policy;
 2. parsed session CLI flags;
@@ -47,21 +53,23 @@ The shared `ConfigResolver` resolves a snapshot through ordered providers. Lower
 5. user `~/.deepagents/config.toml`;
 6. the typed manifest default.
 
-An invalid value does not make the whole configuration unusable: malformed numeric, list, duration, or ISO values, unrecognized booleans, and wrong-typed TOML values are diagnosed and resolution falls through to the next layer. This means an administrator can impose managed policy above a CLI flag; when the manifest detects that a supplied flag was masked, it reports the winning source. Options that accumulate restrictions use their declared merge strategy rather than ordinary replacement.
+Providers coerce their own inputs and return found, unset, or invalid results. A malformed numeric, list, duration, ISO value, boolean token, or wrong-typed TOML value is diagnosed and falls through to the next provider instead of preventing sibling settings from resolving. Managed policy can therefore mask a CLI value; manifest reporting preserves source/provenance and can identify a masked flag. Options declared to merge restrictions use their declared merge behavior rather than ordinary replacement.
 
-The resolver is process-cached around a consistent user and managed snapshot. The CLI provider is installed after parsing but before normal resolution; it is deliberately light and can be retained until the first real resolver construction. A different CLI provider for the same process is rejected, preventing one argv from silently replacing another's session tier. A configuration reload advances the shared generation; a hand edit does not affect later consumers until that reload occurs.
+A resolver is a cached process generation, keyed by active config paths and carrying one installed CLI provider. `install_cli_provider()` deliberately neither imports model configuration nor reads TOML: it stores parsed argv for the first real resolver access, preserving help-path performance. A second, different provider is rejected rather than silently changing the CLI tier. An explicit reload refreshes the served generation; an on-disk edit alone does not change an already cached resolver. In particular, a supplied managed snapshot from a different generation must be installed through `refresh_managed=True`, not silently discarded.
 
-`dcode config` uses the same manifest and resolver model as runtime reads, so `config` and `config get` can show options, values, sources, and set-via locations without maintaining a parallel configuration schema. `dcode config path` additionally discovers the managed file, user config, nearest project `.env`, global `.env`, and related state paths.
+`dcode config` uses the same manifest/resolver model as runtime reads, so inspection and execution cannot maintain divergent schemas. It can expose values, sources, and set-via locations; `dcode config path` discovers managed/user config, dotenv, and relevant state locations.
 
-## Discovery and dotenv trust boundary
+## Dotenv discovery is a trust-gated input
 
-Bootstrap finds the nearest project `.env` by walking upward from the relevant start directory, then layers the profile-global `.env`. Existing process environment values win over both files, and the trusted global file only fills gaps left by the project file. Project dotenv values are not an unrestricted configuration channel: dcode blocks all dotenv keys that could trigger unsafe startup behavior and blocks additional user-level trust decisions from a project `.env`. These include project-MCP allow/deny lists, Auto reviewer model and timeout, extension trust, shell allow-list, extra skill directories, profile-adjacent locations, and the upstream recursion default. Those values can still come from the shell or the user's global dotenv/configuration surfaces.
+Bootstrap discovers the nearest project `.env` by walking upward from the start directory, but project loading is conditional on the resolver-backed `startup.read_project_dotenv` decision. The loader first reads that toggle from the trusted global dotenv against the original environment; if that file cannot be read, it fails closed by skipping project dotenv rather than disregarding a user opt-out. The project file loads before the global profile dotenv, and both sit below the caller environment: a shell value wins, while the global file fills only a project-file gap. Files interpolate against the original baseline, so one dotenv layer cannot supply a value used while expanding another layer.
 
-The prefixed environment namespace is centrally registered in `_env_vars.py`. Callers using `resolve_env_var` receive a deliberate credential convention: `DEEPAGENTS_CODE_{NAME}` overrides `{NAME}`. Direct environment reads do not get that behavior, so new variables should use a manifest/provider or an intentional direct-read contract rather than assuming all environment reads have identical precedence. Boolean parsing similarly distinguishes recognized true/false tokens from unrecognized values, which normally fall through to the next source.
+A project dotenv is not a general policy channel. It cannot set dangerous startup controls or user-level decisions such as project-MCP allow/deny lists, Auto classifier model or deadline, extension trust, plugin-cache location, shell allow-list, extra skills directories, forked subagents, or the upstream recursion default. It also cannot choose destinations for credentials: built-in model-provider base-URL variables, LangSmith endpoints, and provider-specific `base_url_env` names found in configuration are denied in both canonical and `DEEPAGENTS_CODE_`-prefixed forms. The global dotenv and shell remain trusted sources for those choices.
+
+`resolve_env_var()` supplies a separate credential convention: a present `DEEPAGENTS_CODE_{NAME}` wins over `{NAME}`, even when empty (an empty prefixed value suppresses the canonical value). Code which reads the environment directly does not acquire this convention automatically. New settings should therefore use the appropriate manifest/provider or an intentional direct-read contract.
 
 ## Startup paths and lazy bootstrap
 
-`cli_main()` first handles the version-only fast path, parses argv, and installs the CLI provider. Bare command-group help returns before settings resolution. `config`, `auth path`, `doctor`, and completion are dispatched before the managed-policy health gate so operators can inspect or diagnose a broken managed file; remaining non-help paths require enforceable managed policy and exit with status 78 if it cannot be enforced. State migration and credential/settings access occur only after these fast paths.
+`cli_main()` prints version before parsing. Otherwise it parses arguments and installs the light CLI provider before normal resolution. Bare command-group help returns before settings bootstrap. `config`, `auth path`, `doctor`, and completion dispatch before the managed-policy health gate; other non-help paths require enforceable managed policy and exit with status 78 when it cannot be enforced. State migration and credential access occur only afterward.
 
 ```mermaid
 flowchart TD
@@ -77,21 +85,23 @@ flowchart TD
     Normal --> Bootstrap["Lazy bootstrap on credential access"]
 ```
 
-This shows why parsing a CLI option is not itself a settings bootstrap or runtime initialization.
+This shows the command-level startup decision points; parsing a CLI option is not settings bootstrap or runtime initialization.
 
-Bootstrap is process-local, lock-protected, and one-shot. It snapshots tracing selectors before dotenv changes, establishes the project context, loads dotenv values, refreshes debug logging, records the original LangSmith project, and applies stored tracing/auth settings. Any exception is retained and logged, but the completion flag is set in `finally`; an incomplete bootstrap proceeds with the current environment rather than retrying partial work indefinitely. The server is another Python process and consequently has independent bootstrap and resolver state.
+Bootstrap is process-local, lock-protected, and one-shot. Before dotenv changes it snapshots LangSmith selectors; it establishes project context, loads dotenv, refreshes logging, preserves the original LangSmith project, and applies stored tracing/auth settings. Errors are logged, and the completion flag is set in `finally`, so a partial bootstrap proceeds with the current environment rather than retrying indefinitely. The server is a separate interpreter and has independent bootstrap and resolver state.
 
-Focused subprocess tests protect this performance boundary: help-only commands must not import heavy agent, model, LangChain/LangGraph, Textual, or HTTP modules, and must not complete settings bootstrap. Tests also distinguish lightweight diagnostics from credential-resolving auth commands, which do need dotenv-loaded settings.
+Subprocess regression tests protect this boundary: help-only commands must neither import heavy agent/model/LangChain/LangGraph/Textual/HTTP modules nor complete bootstrap. Lightweight diagnostics also skip bootstrap, while credential-resolving auth commands complete it so dotenv-loaded credentials are visible.
 
-## Model and profile layers
+## Model and MCP configuration consumers
 
-Model construction canonicalizes an explicit or inferred `provider:model` specification, then checks `models.allowed` before credential bridging, provider profile hooks, or provider imports. A prohibited model therefore cannot copy stored credentials into environment variables or cause provider initialization side effects. After construction, bundled fallback metadata can apply, then configured provider/model profile overrides, then explicit `--profile-override` values. The explicit CLI layer wins over configured profile metadata. Failure to assign a configured override only warns; failure to assign an explicit CLI override is fatal. The resulting profile supplies metadata such as context limit and modality support.
+Model construction first canonicalizes or infers the provider/model specification and checks `models.allowed`. This policy gate precedes stored-credential bridging, provider profiles, and provider imports, so a rejected model cannot copy credentials to environment variables or trigger provider initialization. Provider kwargs layer profile/configuration and explicit `--model-params`; explicit parameters win. Configured profile overrides are applied before explicit CLI profile overrides. A configured override assignment failure warns, while an explicit CLI override failure is fatal.
 
-This order is intentionally distinct from the scalar manifest ranking: profiles are model metadata merged during construction, while manifest options are independently resolved settings. Do not treat a model profile mutation as a global resolver update.
+MCP server configuration uses the active environment snapshot rather than blindly reading live process environment. It expands only `${VAR}` and `${VAR:-default}` in supported `command`, `url`, `args`, `env`, `headers`, and `oauth` fields. The `:-` form uses its default for unset or empty variables; an unset required value or malformed braced expression is an error, and resolution returns a copied configuration rather than mutating the input. Approval previews use the same expansion semantics but do not fail: unset values are displayed as placeholders and secret-looking variable names are masked.
+
+These consumer-specific rules are not additional scalar-resolver ranks. Model profile metadata is merged during model construction, and MCP interpolation is applied to a server definition under the run's environment snapshot.
 
 ## Typed client-to-server handoff
 
-`ServerConfig` is the explicit transport contract between the client and the server interpreter. The client creates it from parsed launch choices and project context, normalizing launch-relative paths such as MCP configuration paths into absolute values. It serializes fields as `DEEPAGENTS_CODE_SERVER_*` variables; JSON is used for structured values and `None` clears a variable rather than becoming an ambiguous empty string. The server calls `ServerConfig.from_env()` to reconstruct and validate that invocation payload.
+`ServerConfig` is the explicit transport contract between client and server interpreter. The client builds it from parsed launch choices and project context, normalizing launch-relative paths such as MCP configuration paths to absolute paths. It serializes fields into `DEEPAGENTS_CODE_SERVER_*` variables, encoding structured fields as JSON; `None` means remove the variable rather than transmit an ambiguous empty string. The server reconstructs and validates the payload with `ServerConfig.from_env()`.
 
 ```mermaid
 flowchart TD
@@ -104,21 +114,17 @@ flowchart TD
     Rebuild --> Resolve["Server resolves its own runtime settings"]
 ```
 
-The client transfers deliberate invocation intent, not its resolver cache, graph state, or mutable session state. New fields must be handled as a versioned boundary: give them a typed default, validation, serialization and parsing behavior, and decide whether they should instead remain server-resolved policy.
+This is the client-to-server handoff, not a shared-memory configuration cache. `ServerConfig` validates security-relevant invariants at the boundary, including non-empty shell and filesystem lists, mandatory `read_file` in a filesystem allowlist, and valid numeric retry/recursion values. New fields need a typed default, validation, serialization, parsing, and a decision about whether they belong in invocation transport or server-resolved policy.
 
-## Child-environment boundary
+The spawned environment is also constrained: dotenv-loaded, startup-hijack, and control-plane values are removed; profile and internal carrier values are pinned against caller overrides. Launch `PYTHONPATH` is retained only in an owned carrier for later approval-gated shell execution, not handed to the server interpreter as an import-path override.
 
-The child environment derives from the parent but is constrained before spawning `langgraph dev`. dcode removes values loaded from dotenv and startup-hijack variables such as loader, Python startup, and import-path controls, plus LangGraph control-plane credentials. It pins the active profile and internal carriers against both persistent and scoped override maps, so an override cannot select another profile, forge the user tracing carrier, or inject an interpreter `PYTHONPATH`.
-
-A launch `PYTHONPATH` is captured in an owned internal carrier before it is removed from the server interpreter environment. It is later reapplied only for approval-gated agent `execute` commands. User LangSmith selectors are likewise encoded from bootstrap snapshots rather than accepted from an inherited carrier. These controls preserve user launch intent where it is needed without allowing untrusted import-time execution or caller-forged internal state.
-
-## Safe change and operations checklist
+## Safe changes and focused tests
 
 When adding a setting:
 
-- Put scalar cross-surface settings in the manifest with typed coercion, default, sources, and redaction/merge behavior. Keep structured tables in their dedicated loader.
-- State the precedence and invalid-value fallthrough. If the option is a security grant or changes startup/import behavior, decide explicitly whether project dotenv must be denied.
-- Bind a CLI flag through the installed CLI provider only when it is truly session-scoped; managed policy may intentionally override it.
-- For a server-needed launch choice, add a validated `ServerConfig` field and round-trip test. Do not use an ad-hoc inherited environment variable to transfer client state.
-- Preserve help and diagnostics fast paths by avoiding heavy imports or settings bootstrap before their dispatch.
-- Test the material invariant: precedence/masking and invalid fallthrough for manifest values, bootstrap/fast-path behavior, model-policy ordering before credentials, and child-environment stripping and pinning for sensitive values.
+- Put scalar cross-surface settings in the manifest with coercion, default, source, redaction, and merge behavior. Keep structured tables in their typed loader.
+- Test precedence, masking, and invalid-value fallthrough, plus cache/reload behavior when source snapshots change.
+- Decide whether a new environment setting is safe for a project dotenv. Any trust decision, startup/import control, endpoint, or credential-routing input should have an explicit boundary.
+- For server-needed launch intent, add a validated `ServerConfig` field and a serialization round trip; do not rely on an inherited ad-hoc environment variable.
+- Preserve help and diagnostic fast paths by avoiding heavy imports and settings bootstrap before their dispatch.
+- For model or MCP changes, test policy before credential/provider side effects and test environment interpolation/validation under an explicit environment snapshot.

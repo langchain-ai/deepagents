@@ -1,8 +1,8 @@
 ---
 type: architecture concept
 title: Tools and Filesystem
-description: Deep Agents exposes filesystem tools through capability-aware middleware and pluggable backends. This page documents delete semantics, bounded glob execution, permission-aware resolved paths, and error handling across local, store, and composite backends.
-tags: [tools, filesystem, execution, middleware, backends, persistence, multimodal, permissions]
+description: FilesystemMiddleware exposes a capability-aware file-tool surface over pluggable backends, with permissions, bounded search, media reads, and optional command execution. This page explains the request path, backend boundaries, sandbox helper behavior, video extraction, and safe change boundaries.
+tags: [tools, filesystem, middleware, backends, sandbox, permissions, multimodal]
 sources:
   - id: openwiki-source-a1549ea98d425efea270be93
     resource: repo://libs/deepagents/deepagents/backends/composite.py
@@ -10,149 +10,80 @@ sources:
     resource: repo://libs/deepagents/deepagents/backends/filesystem.py
   - id: openwiki-source-e3efb5f3e4a9e8517eb6d8f5
     resource: repo://libs/deepagents/deepagents/backends/protocol.py
+  - id: openwiki-source-d4463137befa776cd47750d4
+    resource: repo://libs/deepagents/deepagents/backends/sandbox.py
   - id: openwiki-source-21e2b0401425a427d8cea9c1
     resource: repo://libs/deepagents/deepagents/backends/store.py
+  - id: openwiki-source-454ab6b822ad87c53f679f58
+    resource: repo://libs/deepagents/deepagents/middleware/_video.py
   - id: openwiki-source-fed4b84a38685f37e58018c5
     resource: repo://libs/deepagents/deepagents/middleware/filesystem.py
   - id: openwiki-source-7b8607fdda73d9d47ee17387
     resource: repo://libs/deepagents/tests/unit_tests/backends/test_filesystem_backend.py
+  - id: openwiki-source-5132c2eb08d294721cb871ff
+    resource: repo://libs/deepagents/tests/unit_tests/backends/test_sandbox_backend.py
   - id: openwiki-source-e11958a6a68a079be57552fc
     resource: repo://libs/deepagents/tests/unit_tests/backends/test_store_backend.py
+  - id: openwiki-source-270e58b08372692cc14c869c
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_filesystem_video.py
+  - id: openwiki-source-2afcce27b890b6ddc0d4f55a
+    resource: repo://libs/deepagents/tests/unit_tests/test_middleware_async.py
+  - id: openwiki-source-3dd6a4926b92ae499082a552
+    resource: repo://libs/deepagents/tests/unit_tests/test_middleware.py
   - id: openwiki-source-851e3a9c96663d8db5ca3dec
     resource: repo://libs/deepagents/tests/unit_tests/test_permissions.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-14T08:03:44.053Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-14T08:03:44.053Z
+    at: 2026-12-01T08:05:31.416Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 ---
 
-# Tools and Filesystem Access
+# Tools and Filesystem
 
-`FilesystemMiddleware` is the model-facing adapter over an initialized `BackendProtocol`: it creates tools, validates and formats their results, applies middleware-owned filesystem policy, and manages large or binary message content. The backend owns storage and operation implementation. A visible tool is not a guarantee that the backend implements it. SDK profile exclusions are model-surface controls rather than authorization, while dcode treats its explicitly configured filesystem allowlist as a security control and carries it into configurable subagents. See [Backends](backends.md) for storage and routing, [Permissions & HITL](permissions-hitl.md) for approval configuration, and [MCP](../integrations/mcp.md) for remote tools.
+`FilesystemMiddleware` is the model-facing adapter over an initialized `BackendProtocol`. It constructs file tools, validates and presents their structured results, applies middleware-owned policy, and manages oversized or binary content. Backends implement storage and operations; a visible tool does not prove that the chosen backend supports every optional capability. See [Backends](backends.md) for storage choices, [Permissions & HITL](permissions-hitl.md) for approval policy, and [Sandbox partners](../integrations/sandbox-partners.md) for isolation providers.
 
 ## Tool surface and request boundary
 
-The built-in vocabulary is `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, and `execute`. `tools=None` and `tools="all"` build all of them; an explicit list must include `read_file`, and tools absent from that list are not registered with the dispatchable tool node. At model-request time, filesystem middleware removes `delete` when the backend does not implement the optional operation and removes `execute` unless the backend is execution capable. It also adjusts the `grep` and `execute` descriptions to the remaining visible tools.
+The built-in vocabulary is `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, and `execute`. `tools=None` and `tools="all"` expose the full requested vocabulary; an explicit list must include `read_file`. At model-request time the middleware removes `delete` if the backend lacks that optional operation and removes `execute` unless it implements `SandboxBackendProtocol`. This is capability adaptation, not authorization.
 
-A harness profile's `excluded_tools` is a later, independent model-surface control. Graph construction appends `_ToolExclusionMiddleware` after profile processing and caller middleware placement so it removes named tools after all injection has happened; it also rejects a tool call that still names an excluded tool. This makes the advertised and executable surfaces agree for that agent/profile, but it is explicitly not a security control. It is distinct from an absent construction-time tool, capability filtering, a filesystem permission denial, and a HITL interruption.
-
-### Assembly order matters
-
-For the main agent, `create_deep_agent` starts with `FilesystemMiddleware`, then adds the subagent task layer when applicable, parent notification, summarization, and tool-call patching (plus optional async subagents). Its tail then materializes profile middleware, optionally adds skills and prompt caching, adds memory when configured, compiles filesystem `interrupt` permissions into `HumanInTheLoopMiddleware`, then adds `UnsupportedContentMiddleware` and `ModelRefusalMiddleware`. Profile middleware exclusions are applied before and after caller middleware is placed, so exclusions cannot be restored by that placement. Finally, `_ToolExclusionMiddleware` is appended last when the profile names excluded tools. Thus it sees the final request tool set and wraps the final tool-call path; a custom `wrap_model_call` cannot re-advertise an excluded name.
-
-The same final tool-exclusion rule is applied to configured and generated subagents, including the general-purpose subagent. Their middleware stacks differ from the main-agent tail, so do not infer that a main-agent memory, HITL, or unsupported-content wrapper automatically exists in every subagent solely from a profile setting. See [Middleware catalog](middleware-catalog.md) for the broader assembly model.
+The middleware's defaults bound presentation as well as backend work: `grep_max_count` defaults to 1,000 total matches (or can be disabled with `None`), and `max_execute_timeout` defaults to 3,600 seconds. `ReadResult` is deliberately structured: its pagination fields must form a coherent window before middleware formats line-numbered output. A successful `glob` or `grep` can be incomplete; `truncated=True` means that omitted matches are not evidence of absence.
 
 ```mermaid
 flowchart TD
-    Config["Middleware configuration"] --> Factories["Create allowed tool factories"]
-    Factories --> Capability["Remove unsupported delete and execute"]
-    Capability --> Exclusion["Profile excludes named tools last"]
-    Exclusion --> Model["Model-visible tools"]
-    Model --> Call["Tool call"]
-    Call --> Check{"Excluded name"}
-    Check --> Reject["Reject excluded name"]
-    Check --> Guard["Validate path and enforce policy"]
-    Guard --> Backend["Backend file operation or execution"]
+    Config["Middleware configuration"] --> Factories["Create requested tool factories"]
+    Factories --> Capabilities["Remove unsupported delete and execute"]
+    Capabilities --> Model["Model-visible tool set"]
+    Model --> Call["Tool invocation"]
+    Call --> Guard["Validate path and enforce policy"]
+    Guard --> Backend["Backend operation or execution"]
     Backend --> Result["Structured result and ToolMessage"]
 ```
 
-This flow separates construction-time registration, request-time capability and profile filtering, tool-call exclusion rejection, per-call policy, and backend behavior.
+This flow separates model-visible registration, capability filtering, request policy, and backend behavior.
 
-`BackendProtocol` returns structured results rather than presentation strings. `ReadResult` rejects incoherent pagination metadata; the middleware owns line-number formatting and long-line continuation rows. `grep` and `glob` can be successful yet incomplete, so `truncated=True` means absence from returned matches is not proof of absence from storage. When a backend can say why a glob is incomplete, `GlobResult.truncation_reason` distinguishes a time/match **budget**, an **unreadable** subtree, and clipped sandbox **transport**; only the budget case is plausibly addressed by narrowing the search. The agent-facing `grep` is literal, not regex; its configured default total cap is 1,000 matches, and a positive per-call `max_count` can override it. Set `grep_max_count=None` when constructing the middleware to disable the default cap.
+## Paths, routing, and storage semantics
 
-## dcode composition, enumeration, and trust
+`CompositeBackend` makes multiple backends look like one path tree. It chooses the longest matching route prefix, strips that prefix before delegating, and restores it in path-bearing results. At `/`, its listing combines default-backend entries with virtual route directories. Searches merge route results under their global semantics, whereas `execute` always goes to the default backend: a routed file path is not automatically a shell path.
 
-At runtime, dcode supplies caller tools (for example, `fetch_url`, `get_current_thread_id`, and credential-gated `web_search`) to its agent construction, and separately loads MCP tools. The filesystem tools remain SDK middleware tools rather than a parallel dcode implementation. An MCP-enabled agent wraps those remote calls with dcode's MCP timeout middleware; MCP loading can be disabled entirely with `no_mcp`.
+`FilesystemBackend` is direct local filesystem access. With the default `virtual_mode=True`, its `root_dir` is an agent-visible virtual root: absolute and relative input are mapped below it, traversal and resolved paths outside it are rejected, and returned paths hide the host root. This is useful path normalization for agents and composite routes, but **not** process or sandbox isolation. Disabling virtual mode lets relative paths escape `root_dir`; even virtual mode does not constrain an independently available host shell or the process's ambient permissions.
 
-MCP availability is deliberately not inferred from configuration alone. Project MCP servers, including remote HTTP/SSE servers, are trust-gated because discovery may reach a server or interpolate headers. Whole-project trust, scoped user approvals keyed to project root and server fingerprint, and explicit user denial are applied before loading; plugin-provided servers are treated as install-trusted but still obey user denial and fail closed if that policy cannot be read.
+`StoreBackend` stores persistent records through a validated namespace factory. When no store is supplied, it obtains the store and runtime from LangGraph execution context; factories that require runtime give an actionable error outside that context. Its directories are logical prefixes: delete removes the exact key and descendants in one batch, not a physical directory object. Uploads that are valid UTF-8 without NUL are stored as text; other bytes are base64 so download can restore the original content. Binary uploads are excluded from literal grep.
 
-```mermaid
-flowchart TD
-    Config["dcode configuration"] --> Builtin["SDK filesystem middleware"]
-    Config --> Caller["Caller supplied tools"]
-    Config --> McpConfig["MCP configuration and trust gate"]
-    McpConfig --> Mcp["Loaded MCP tools"]
-    Builtin --> Agent["Bound agent tool node"]
-    Caller --> Agent
-    Mcp --> Agent
-    Agent --> Catalog["tools list or slash command"]
-```
+### Search and glob failure semantics
 
-This shows composition, not equivalent trust: caller tools are supplied by the application, while MCP tools must pass configuration and trust resolution before they enter the bound set.
+Local `grep` is literal substring search. It prefers streaming fixed-string ripgrep and falls back to Python when `rg` is missing or hard-fails. Both paths cap total matches and preserve partial-result semantics; ripgrep also rejects symlink targets that resolve outside the requested root. A grep phase has a 15-second deadline. If ripgrep timed out after producing matches, those matches are returned as truncated; with no output it falls back to Python. The async wrapper permits both phases.
 
-`dcode tools list` and interactive `/tools` derive the built-in listing from the actual tools bound on an agent compiled with an offline placeholder model, rather than maintaining a display catalog. It forwards the session filesystem allowlist into that compilation and deliberately reports an allowlist leak rather than cosmetically filtering it. MCP tools are grouped by server; non-`ok` servers with no tools are surfaced as unavailable, and a discovery-wide failure leaves built-ins visible with a generic notice rather than leaking exception details.
+The glob dialect supports braces, `**`, basename-at-any-depth matching for patterns without `/`, and root-relative matching for patterns with `/`. Traversal patterns are refused. Local glob checks a five-second walk budget for every visited entry and returns sorted partial results with `truncation_reason="budget"`; a mid-walk error is an error, not a successful partial search.
 
-`--allow-fs-tools` accepts `all` or a case-insensitive comma-separated subset of the eight SDK filesystem names. Omission and `all` leave the SDK's unrestricted default middleware in place; an explicit empty list, unknown name, mixed `all`, or subset without `read_file` is rejected. dcode installs a restricted replacement middleware for an explicit subset and appends equivalent middleware to raw subagent specifications. It rejects compiled subagents instead of silently letting delegation bypass that restriction.
+The middleware adds an independent ten-second glob deadline. In synchronous execution it uses four bounded worker slots; a timed-out backend thread may keep its slot until it returns, after which additional calls fail rather than queue indefinitely. The async version cancels its task on expiry. In either wrapper, a backend exception—including its own `TimeoutError`—is reported as a backend failure, while `GraphBubbleUp` is re-raised as LangGraph control flow.
 
-### Server-launched sessions
+## Permission enforcement and bulk scope
 
-`start_server_and_get_agent` is the process boundary used by dcode's server-backed client. It preflights only an explicitly supplied MCP configuration (discovered project and user configurations remain lenient), resolves a `ServerConfig` from launch options—including `allow_fs_tools`, sandbox selection, and shell settings—and serializes it through `ServerConfig.to_env()` into `DEEPAGENTS_CODE_SERVER_*` variables. It scaffolds a temporary LangGraph runtime whose graph entry point reads the same schema with `ServerConfig.from_env()`. Thus `allow_fs_tools` crosses the process boundary as a JSON list when explicitly restricted; malformed, empty, unknown, or `read_file`-less values are rejected rather than becoming unrestricted access.
+`FilesystemPermission` classifies operations as `read` or `write` and effects as `allow`, `deny`, or `interrupt`. Patterns must be absolute and cannot contain traversal or home segments. Ordinary operations use first matching rule order. For a direct `FilesystemBackend`, including one reached through a composite route, middleware checks both the normalized request path and its resolved symlink target; with configured rules, failure to resolve a target fails closed.
 
-```mermaid
-sequenceDiagram
-    participant Client as dcode client
-    participant Manager as server manager
-    participant Process as LangGraph server
-    participant Remote as RemoteAgent
-    Client->>Manager: start with launch options and workspace
-    Manager->>Manager: preflight explicit MCP config
-    Manager->>Process: config environment and temporary workspace
-    Process->>Process: read ServerConfig and build agent graph
-    Manager->>Process: wait for agent graph readiness
-    Manager->>Remote: create remote graph client
-    Manager->>Remote: set workspace with session claim and fingerprint
-    Remote->>Process: bind thread workspace
-```
+Bulk operations need two checks. The base search path is authorized before dispatch (`glob` without `path` is authorized at `/`), then successful `ls`, `glob`, and `grep` results are filtered. Filtering excludes entries denied directly or through a resolved alias, and also removes entries requiring an `interrupt` approval beyond the roots covered by the bulk request. A glob pattern that is absolute or climbs with `..` expands that approval scope conservatively.
 
-This sequence shows configuration transport and binding order; it does not make all configuration client-claimable.
-
-Only after the `agent` graph is ready does the manager create a `RemoteAgent` and call `set_workspace` with the resolved working directory, the exact session-policy subset, and that subset's fingerprint. The session claim includes command-scoped controls such as `allow_fs_tools`, shell and approval settings, sandbox identity, and `no_mcp`. It deliberately excludes project-scoped policy—MCP config path and trust, sandbox setup, extension paths, and extension trust—because those settings can grant code execution for a checkout and must be resolved by the server for the requested project. The workspace endpoint rejects a claim that includes any project-scoped field or whose claim/fingerprint differs from the server-resolved session policy, then persists the complete trusted workspace policy for the thread. This separation means that the filesystem allowlist is a policy the client and server must agree on; it is neither an MCP trust grant nor a sandbox boundary.
-
-If startup fails or the await is cancelled before ownership is transferred to the caller, the manager reaps the server in its `finally` block and runs the blocking stop off the event loop. It uses a short abandoned-start grace period unless a sandbox is being created, in which case graceful shutdown is retained so the server can clean it up. `server_session` then provides the normal owner-facing lifecycle: it delegates startup and stops the returned process on context exit. This prevents an orphaned local server; it does not itself make shell execution or filesystem access safe.
-
-## Managed helper and local presentation lifecycle
-
-The `grep` filesystem tool is backend functionality; dcode optionally provisions its `rg` helper. `ensure_ripgrep` first honors a `system` installer choice, accepts a current checksum-verified managed binary, can use a system binary when no managed copy exists, and otherwise downloads a pinned platform asset, verifies archive SHA-256, extracts it, then atomically installs and exposes it on `PATH`. Offline mode returns no managed binary; unsupported platforms may use a system `rg` or raise a remediation-oriented availability error. A profile fallback binary directory is never put directly on `PATH`: dcode copies a verified `rg` into a process-private shim so repository-controlled sibling executables cannot be shadowed in.
-
-The terminal and non-interactive dcode surfaces also track `read_file`, `write_file`, `edit_file`, and `delete` calls for diffs, metrics, and approval presentation. A tracker captures a pre-image through the configured backend when available and reads a post-image after a successful write or edit. It distinguishes a trustworthy diff from an unavailable pre-image, unavailable post-image, and a line-terminator-only change; it therefore suppresses invented diff counts instead of representing unknown content as an empty file. Sensitive filename heuristics redact display of `.env` variants, known credential names, and private-key/keystore suffixes, failing closed when the path cannot be parsed. This is a UI/transcript safeguard, not filesystem authorization.
-
-Focused unit tests cover the failure semantics: a missing pre-image is normal only when creating with `write_file`; malformed backend responses and failed reads are marked untrustworthy; a successful write with failed read-back retains request-derived metrics and its reason; delete previews distinguish text, directories, and unreadable targets; and credential-like paths are classified for redaction.
-
-## Composite routes are a path namespace, not a shell namespace
-
-`CompositeBackend` chooses the longest matching route prefix for a file path. It strips that prefix before delegating to the routed backend and restores it on path-bearing results, while unmatched paths go to the default backend. A listing of `/` combines the default root with synthetic route directories. This lets one model-visible tree span state, persistent, local, or remote backends without exposing each backend's internal root.
-
-Search has deliberate cross-route semantics. With `path` omitted or `/`, `grep` searches the default and routes under one global match budget, remapping route result paths; if an earlier backend fills the budget, later routes are skipped and the result is conservatively marked truncated. `glob` also merges and remaps results, but rewrites a route-targeting anchored pattern relative to that route, forwards a bare pattern into every route, and skips routes for a root-anchored pattern that cannot match beneath their prefix. An error from any searched backend is surfaced rather than represented as a successful partial glob. These details matter when interpreting an empty or truncated search result.
-
-File operations route individually, but `execute` does not: a composite always delegates execution to its default backend. Consequently, a route prefix is a file-tool addressing mechanism, not evidence that the default shell can access the same path.
-
-### Store-backed files and delete
-
-`StoreBackend` persists file records in a LangGraph `BaseStore` under a namespace supplied by a factory. The factory receives the graph `Runtime` when available; an explicit store is optional, but without one the backend must run in graph execution so it can obtain the configured store. Namespace components are validated as nonempty safe strings, rejecting wildcard syntax and path separators before any store lookup.
-
-A store delete is recursive by key prefix: it removes the exact key and keys below `file_path.rstrip("/") + "/"`, but treats wildcard-looking characters in the requested path literally. It returns a not-found error when no exact or descendant key exists and submits all matching removals in one synchronous or asynchronous `batch` call. This makes a store "directory" a logical prefix, not a separately stored directory object.
-
-Store glob uses the shared glob dialect and returns a structured error for a refused pattern. Store grep is literal and ignores binary uploads: uploads retain valid UTF-8 without NUL as text, while other bytes are base64 encoded so JSON-backed stores can retain them and download can restore the original bytes. Legacy list-of-string content remains readable for compatibility and is normalized to string content on a subsequent write or edit.
-
-## Direct filesystem access and permission policy
-
-`FilesystemBackend` reads and writes the host filesystem directly. Its default `virtual_mode=True` treats `root_dir` (or the process working directory) as a virtual root: `/x` maps below that root, relative inputs are normalized into that virtual namespace, and traversal through `..` or `~` is refused. Resolved paths must remain under the root; agent-visible paths use virtual absolute form and do not reveal the host root. The implementation also detects symlink loops, avoids following a final symlink when the platform supports `O_NOFOLLOW`, and reports batch upload/download failures per input with normalized error codes.
-
-`virtual_mode` provides stable path semantics—especially when `CompositeBackend` strips a route prefix before forwarding a path—but is **not** a sandbox or process-isolation boundary. It does not remove the process's ambient host permissions, prevent a separately available shell/network capability from reading host data, or make direct host access safe for untrusted agents. `FilesystemBackend` remains capability-sensitive direct host filesystem access and should be used only in an appropriately trusted or externally isolated environment. With `virtual_mode=False`, absolute paths are used as-is and relative paths can escape `root_dir`.
-
-### Local search and glob behavior
-
-The backend-level `grep` is a literal substring search, not a regex facility. It first uses `rg` when available with fixed-string mode, streams JSON matches, drains stderr concurrently, and stops only after observing a match beyond a total `max_count` cap; therefore exactly `max_count` matches can still be complete, while a result marked `truncated=True` is incomplete. One synchronous search phase has a 15-second deadline. A watchdog kills a stalled `rg`: if it already emitted matches, those partial results are returned as truncated; with no output it falls back to Python. An unavailable or unexecutable `rg`, and a hard nonzero exit, also trigger the fallback (discarding any hard-error partial output). The Python fallback has its own 15-second budget, skips files over `max_file_size_mb`, and returns previously found matches with an error when a walk or file read fails partway through. The asynchronous wrapper allows 35 seconds so a timed-out ripgrep phase can be followed by the fallback phase. Both paths preserve the searched symlink spelling in results where possible but filter results whose resolved target lies outside the requested search root. In virtual mode, agent-visible fallback errors are sanitized so the physical root and embedded host paths do not leak.
-
-`glob` and grep's `glob` filter share one matcher. A pattern without `/` matches a basename at any depth; a pattern with `/` is evaluated relative to the search root; `**` is supported; and a leading `/` anchors to that root. Brace expansion is supported. Dot names require an explicit dot in the matching segment, and `**` does not descend into dot-directories—so `*.yml` can match a nested file beneath `.github`, while `**/*.yml` does not. Traversal segments (`..`) and patterns refused by the matcher return a structured glob error rather than escaping the backend. Local `glob` checks its five-second walk budget at every visited entry, returns sorted regular-file matches collected before expiry with `truncated=True` and reason `budget`, and reports a mid-walk failure as an error rather than benign truncation.
-
-The middleware imposes a separate 10-second `GLOB_TIMEOUT`. A synchronous call runs in a bounded shared worker pool: a worker that times out may continue until its backend returns, but holds its slot, and later calls fail promptly rather than queueing without limit. The asynchronous path separately waits on and cancels its backend task on deadline. In either mode, a deadline returns an error tool message; a backend exception is surfaced as `glob failed`, while a returned `GlobResult.error` is passed through. Thus timeout is not a successful partial response at the middleware layer—only a backend result explicitly marked `truncated` is.
-
-`FilesystemPermission` rules classify operations as `read` or `write` and have `allow`, `deny`, or `interrupt` mode. Patterns must be absolute and may not contain `..` or `~`. For ordinary exact operations, declaration order is significant: the first matching rule decides. Middleware checks both the requested normalized path and, for `FilesystemBackend` including routed composites, its symlink-resolved target; with rules configured, a target that cannot be resolved is refused. List, glob, and grep results filter denied entries, including aliases that resolve to denied targets.
-
-A pathless `glob` is authorized against `/`, not paths named by its pattern; if `/` is denied, middleware explains that the caller must use an explicit allowed `path`. For an explicit base path, glob also checks its resolved target before it starts. Returned glob entries are filtered afterward, including entries whose resolved target is denied or whose `interrupt` approval would have fallen outside the scope that was approved.
-
-`interrupt` is not enforced inside a filesystem tool. During `create_deep_agent` assembly, `_fs_interrupt` turns interrupt rules into `HumanInTheLoopMiddleware` predicates. Exact tools (`read_file`, `write_file`, `edit_file`) prompt only for matching requested or resolved paths unless a matching deny wins. Bulk tools (`ls`, `glob`, `grep`, and `delete`) prompt if their target subtree could overlap an interrupt rule; an omitted path or current-directory alias is treated as root. The glob predicate also examines absolute patterns and conservatively prompts for relative patterns containing `..`, preventing a benign `path` argument from bypassing a protected target.
+`interrupt` itself is compiled by `create_deep_agent` into `HumanInTheLoopMiddleware`; it is not an in-tool prompt. Exact calls can be matched directly. Bulk calls are conservatively interruptible when their target subtree could overlap a protected rule. Delete is stricter than an ordinary write: a confirmed leaf follows the first matching write rule, but a recursive or ambiguous target is refused if any deny-write pattern can overlap its subtree.
 
 ```mermaid
 flowchart TD
@@ -160,99 +91,70 @@ flowchart TD
     Hitl -->|Yes| Pause["Pause for approval"]
     Hitl -->|No| Validate["Normalize and validate path"]
     Pause --> Validate
-    Validate -->|Invalid| Invalid["Error tool message"]
-    Validate -->|Valid| Check["Check requested and resolved paths"]
-    Check -->|Denied or unresolved| Refuse["Permission error"]
-    Check -->|Allowed| Backend["Backend operation"]
-    Backend -->|Exception or result error| Failure["Error tool message"]
-    Backend -->|Successful bulk result| Filter["Filter denied results"]
-    Backend -->|Successful exact result| Result["Tool result"]
+    Validate -->|Invalid| Invalid["Error ToolMessage"]
+    Validate -->|Valid| Policy["Check requested and resolved paths"]
+    Policy -->|Denied or unresolved| Refuse["Permission error"]
+    Policy -->|Allowed| Backend["Backend operation"]
+    Backend -->|Bulk result| Filter["Filter denied and out-of-scope results"]
+    Backend -->|Exact result| Result["Tool result"]
     Filter --> Result
 ```
 
-This flow distinguishes graph-level approval from tool-level validation and policy. It also preserves failure semantics: backend errors and the middleware glob deadline are errors, while a successful backend glob may carry an explicitly truncated partial result. A recursive or ambiguous delete is stricter: it fails closed if a deny-write pattern could overlap its subtree, while a confirmed leaf uses the normal first-match rule.
+This flow distinguishes graph-level approval from tool-level enforcement. It also explains why a successful bulk response can omit entries even after its backend searched them.
 
-## Execution is a separate trust boundary
+## Execution and the sandbox helper contract
 
-`execute` requires `SandboxBackendProtocol`; for a composite, only the default backend supplies execution. The middleware validates a supplied timeout against its positive `max_execute_timeout` setting (default 3,600 seconds) and whether the backend accepts per-command overrides. A command invocation that completes gets a successful tool message and an exit-code artifact even if the command exits nonzero; callers must inspect that exit code. Capture-capable sandbox execution can write oversized command output at the source; otherwise generic message eviction applies.
+`execute` is a separate trust boundary. It is exposed only for `SandboxBackendProtocol`; a composite delegates it solely to its default backend. The middleware validates requested command timeouts against its configured maximum. A command that finishes produces a successful tool result even when its exit code is nonzero, so callers must inspect the exit-code artifact. Filesystem permission patterns do not parse shell syntax; do not treat them as shell confinement. Combining permissions with an execution-capable backend is rejected unless every rule is scoped below a composite route, which governs file tools but does not authorize shell access.
 
-Filesystem permission patterns do not parse or constrain command syntax. Therefore, middleware rejects permissions combined with an execution-capable backend unless every permission pattern is scoped beneath a `CompositeBackend` route; that exception separates governed file-tool routes from the default executor but does not authorize or confine shell commands. A `LocalShellBackend` runs `shell=True` on the host as the current user, with no isolation, and its virtual paths restrict only inherited file operations—not commands. Use an isolated sandbox and HITL for untrusted work.
+`BaseSandbox` is a reusable implementation layer, not an isolation mechanism. A concrete subclass supplies `execute()` and upload/download transport. The base class derives `ls`, paginated `read`, `grep`, and `glob` from commands executed in that environment; `write` preflights parent creation and transfers content with `upload_files()`. Small edits use a server-side replacement command; large edit payloads upload old and new temporary files, run the replacement beside the target, and clean those temporary files. Consequently, the security and path semantics of these helpers are those of the subclass's command executor and transport.
 
-`SandboxBackendProtocol` is the extension contract that adds a sandbox identifier and synchronous/asynchronous command execution; it does not by itself guarantee a particular isolation mechanism. `BaseSandbox` builds `ls`, paginated `read`, `grep`, `glob`, `write`, and `edit` on that execution primitive and upload/download transport. Consequently, those helpers inherit the trust boundary of the subclass's `execute()` implementation rather than creating a second containment boundary. Capture-at-source output offload is opt-in on `BaseSandbox`; when enabled and its artifact path resolves to the executing backend, large combined command output can remain in the sandbox with a model-facing preview and `read_file` pointer.
-
-The local sandbox operation suite is a behavioral contract, not evidence of host isolation. It runs only with `RUN_SANDBOX_TESTS=true` and supplies a `LocalSubprocessSandbox` test double whose `execute` uses local `subprocess.run(..., shell=True)`. The double maps a virtual test prefix to a temporary real directory so tests can verify structured file results, pagination, errors, edits, search, and uploads without exposing that directory in returned paths. In particular, CRLF files are read as LF for the model, while edit accepts the LF view and preserves the matched file section's line-ending style; mixed-ending `replace_all` affects the first matching style only. Production sandbox containment must instead be established by the selected backend and is covered in [Sandbox partners](../integrations/sandbox-partners.md).
-
-When execution is active, middleware adds route-to-host mapping guidance only for composite routes that share a local `LocalShellBackend` filesystem. Remote, sandbox, and store-backed routes have no shell mapping and must be accessed through file tools. It does not rewrite commands.
+Sandbox command templates base64-encode model-supplied paths and the path-glob fallback inputs before inserting them in shell scripts. Their parsers convert malformed or nonzero command responses into structured errors rather than treating them as an empty search or read. The sandbox glob script separately limits expansion, result count, and walk time; `ASYNC_GLOB_TIMEOUT` bounds the remote round trip above that internal walk budget.
 
 ## Read media and content lifecycle
 
-For text, `read_file` produces a paginated line-numbered result. For backend-declared base64, it normally emits a multimodal block selected from the extension (`image`, `audio`, `video`, or generic `file`) rather than line-numbered text, retaining the validated source path and MIME type in metadata.
+Text reads are paginated and line-numbered by middleware. A backend-declared base64 result normally becomes a typed multimodal content block selected from the extension (`image`, `audio`, `video`, or generic `file`). Large ordinary text can be evicted to backend artifact paths with a model preview. With `offload_binary_content=True`, eligible inline binary content is content-addressed under `blobs/`: history keeps a reference, while a model request rehydrates and digest-verifies the bytes. This option is disabled when the blob route is a `StateBackend`, because checkpoint state would still retain the payload.
 
 ### Optional video frame extraction
 
-The optional `deepagents[video]` extra changes the `read_file` path for supported videos; it does **not** supply a sandbox. `FilesystemMiddleware` probes the optional PyAV and Pillow dependencies when it creates the read tool, and advertises a schema whose `offset` and `limit` describe video semantics only when they are available. A binary video result is base64-decoded, subject to an input-size cap, and passed to the extractor. For video reads, `offset` is seconds from the source start and `limit` is seconds of source duration, not text-line pagination. The extractor samples JPEG frames at the middleware's fixed 0.5 fps and emits timestamp text/image blocks; it also bounds decode time, output frames, dimensions, and encoded bytes. Extraction errors—including corrupt payloads, missing streams, no frame in the requested window, and a broken optional installation—become a `read_file` tool error so the turn can recover rather than receiving raw video bytes.
+Installing `deepagents[video]` enables a different `read_file` path for supported video extensions; it neither provides a sandbox nor changes backend access. Middleware probes optional PyAV and Pillow availability while creating the read tool. When available, its schema explains that `offset` and `limit` are seconds for video reads. The middleware base64-decodes the backend result, enforces an input cap, and requests sampled frames at its fixed 0.5 fps rate.
 
-A successful extraction returns a normal `ToolMessage` describing the sampled-frame count plus a marked synthetic `HumanMessage` containing the window header and frame blocks. Before either sync or async model call, middleware relocates marked media messages behind **all** `ToolMessage`s belonging to the preceding assistant tool-call batch; this preserves provider-required tool-result ordering when a video read and other tools ran in parallel. Without the optional dependencies, extraction is not attempted: established video extensions retain the generic inline `video` block behavior, while `.mkv` remains a generic `file` block (although backends still read it as binary). Thus media decoding support and backend/sandbox isolation are separate concerns.
+The extractor decodes only the requested window and emits interleaved timestamp text and JPEG image blocks. It bounds decode time, emitted frame count, frame dimensions, and total emitted bytes; a reached frame/output cap appends a continuation hint. Invalid base64, an oversized source, corrupt payloads, missing video streams, an empty requested window, and recognized optional-dependency failures become error `ToolMessage`s. Unexpected implementation errors are not silently swallowed.
+
+A successful video read returns a regular `ToolMessage` plus a marked synthetic `HumanMessage` containing the header and frame blocks. Before both synchronous and asynchronous model calls, middleware moves marked media behind every `ToolMessage` from the preceding assistant tool-call batch. This preserves provider-required ordering when a video read and another tool ran in parallel. Without the optional dependencies, no extraction is attempted: established video extensions retain generic inline video behavior, while `.mkv` remains a generic file block.
 
 ```mermaid
 sequenceDiagram
-    participant Agent as Agent tool turn
-    participant Middleware as FilesystemMiddleware
-    participant Backend as Backend
-    participant Extractor as Optional video extractor
-    participant Model as Model request
-    Agent->>Middleware: read_file video with offset and limit
-    Middleware->>Backend: read binary video
-    alt video extra available
+    participant Agent
+    participant Middleware
+    participant Backend
+    participant Extractor
+    participant Model
+    Agent->>Middleware: read_file video window
+    Middleware->>Backend: read base64 video
+    alt video dependencies available
         Middleware->>Extractor: bytes and seconds window
-        Extractor-->>Middleware: timestamped JPEG frame blocks
-        Middleware-->>Agent: ToolMessage plus synthetic HumanMessage
-        Middleware->>Model: ToolMessages then media message
-    else video extra unavailable
-        Middleware-->>Agent: generic video or file ToolMessage
-        Middleware->>Model: generic media block
+        Extractor-->>Middleware: timestamped JPEG blocks
+        Middleware-->>Agent: ToolMessage and media message
+        Middleware->>Model: tool result batch then media
+    else dependencies unavailable
+        Middleware-->>Agent: generic media ToolMessage
     end
 ```
 
-This sequence shows the optional media transformation and ordering repair; it makes no claim about execution or filesystem isolation.
+This sequence shows an optional representation transformation, not an execution or containment boundary.
 
-In the main-agent assembly, `UnsupportedContentMiddleware` follows the core, memory, and HITL layers and precedes `ModelRefusalMiddleware` and the final tool-exclusion tail. It copies model-request messages and replaces only blocks the active model explicitly cannot accept with a `read_file` path placeholder. Persisted message history remains unchanged. As a fallback, filesystem middleware retries once after a `ModelInvalidRequestError` only when the latest tool turn contains multimodal `read_file` material; it replaces that material with an unsupported-content notice and re-raises unrelated request errors.
+## Safe change boundaries and focused tests
 
-Large text and binary payloads have separate lifecycles:
+Keep backend results structured and preserve the distinction between a result error, a successful truncated result, an outer middleware deadline, and graph control flow. Any new backend must obey path and pagination invariants expected by middleware; any new sandbox subclass must be assessed as an execution/transport trust boundary rather than relying on `BaseSandbox` for containment.
 
-- **Text eviction:** oversized human text and ordinary tool text are written under backend artifact paths with a preview for the model request. Filesystem tools are excluded from generic tool-result eviction because their output is already paginated, bounded, or compact. An artifact-write failure leaves the original content intact.
-- **Binary offload:** with `offload_binary_content=True`, valid inline base64 from `read_file` results and eligible human media are SHA-256-addressed under `blobs/`; history stores a reference instead of bytes, and the model request receives rehydrated media. Offload is disabled with a warning if the blob path routes to `StateBackend`, because that would preserve bytes in checkpoint state.
+When changing local search, test literal input, total-match caps, ripgrep fallback and timeout paths, partial results, and symlink-target containment. The filesystem suite conditionally skips real-ripgrep coverage only when it is absent locally; when `DEEPAGENTS_RIPGREP_EXPECTED=1`, absence fails the suite so CI cannot silently lose real-binary and symlink coverage. For glob, retain the separate local walk budget and middleware deadline, including sync worker saturation, async cancellation, backend `TimeoutError`, and `GraphBubbleUp` propagation.
 
-```mermaid
-sequenceDiagram
-    participant Tool as read_file tool
-    participant MW as FilesystemMiddleware
-    participant Store as Backend blob storage
-    participant History as Message history
-    participant Model as Model request
-    Tool->>MW: Base64 media result
-    MW->>Store: Upload digest-addressed bytes
-    MW->>History: Store blob reference
-    MW->>Store: Download referenced bytes
-    MW->>Model: Send verified Base64 media
-```
-
-The binary lifecycle stores references in history but restores verified payloads only for a model request. Binary offload is best effort: failed uploads keep inline content. Rehydration uses an in-run untracked cache when possible and verifies every downloaded payload against its digest because blobs are agent-writable. Missing, malformed, failed, or digest-mismatched references become a text notice rather than untrusted media.
-
-## Operational guidance
-
-Keep `read_file` in explicit tool lists, and treat missing `delete` or `execute` as a backend capability issue rather than an allowlist issue. Use a harness profile exclusion to suppress a tool for a particular agent surface, not to authorize storage or isolate execution. Treat composite search truncation as incomplete output and do not assume file-tool route paths are shell paths. Configure binary offload only when the blob route supports upload/download outside checkpoint state. Install `deepagents[video]` only to enable frame extraction; choose and operate a sandbox separately. For direct host backends, keep virtual mode enabled unless trusted local workflows explicitly need host paths; do not mistake it for sandboxing.
-
-When changing this area, exercise the focused behavior rather than only tool registration. The filesystem-backend suite is the regression boundary for both modes: it checks virtual paths and host-path mode, direct-child `ls` ordering and errors, text pagination (including negative/zero limits and end-of-file), binary/video classification and size guards, byte upload/download with partial batch success, edit newline normalization, and recursive deletion that removes a symlink itself rather than its directory target. It also verifies symlink-loop errors and that virtual display paths do not reveal `root_dir`. The video middleware suite separately verifies sync and async extraction routing, seconds-window forwarding, error conversion, generic fallback without the optional extra, and reordering synthetic media after a parallel tool-result batch.
-
-For search, retain literal treatment of regex-looking input; directory-component include globs when the process cwd differs from the search root; file-scoped search; total match caps; ripgrep timeout, executable-race, stderr-draining, and hard-error fallback paths; Python fallback partial-error behavior; and containment filtering for a symlink that points outside a searched root. The suite isolates the cached ripgrep resolver around tests. It skips real-binary coverage when `rg` is locally unavailable, but treats a missing binary as a failure when CI sets `DEEPAGENTS_RIPGREP_EXPECTED=1`; this protects the real-binary and symlink-containment contract from a silently failed CI installation. Preserve the shared glob dialect—hidden-name behavior, brace expansion, traversal refusal, anchoring, and basename-at-any-depth matching—and its failure distinction: a deadline returns partial `truncated` results, while a mid-walk exception is an error. Keep the backend glob budget below the middleware deadline so the useful partial backend result wins before the outer tool timeout.
-
-Also test composite routing and merged search errors/truncation; request-time capability filtering and excluded-call rejection; permission first-match, recursive-delete, and bulk HITL cases; execution timeout/exit-code behavior; and offload upload, digest verification, and state-backed-route disablement. For server-backed dcode sessions, also test the environment round trip and fail-closed `allow_fs_tools` validation, workspace claim contents, cancellation-safe startup cleanup, and context-manager shutdown. Run the `BaseSandbox` local operation suite with `RUN_SANDBOX_TESTS=true` when modifying its portable file-operation behavior, but do not treat its local subprocess fixture as a sandbox security test.
+For permissions, exercise first-match ordering, symlink resolution, pathless bulk calls, result filtering, interrupt scope, and confirmed-leaf versus recursive-delete behavior. For sandbox helpers, test command parsing, server-side pagination, transfer-based writes, small and large edit routes, and error conversion—not merely template construction. The video middleware tests cover sync and async extraction, seconds-window forwarding, fallback behavior without the extra, malformed/oversized input, tool-error conversion, and reordering after a parallel tool-result batch.
 
 ## Related pages
 
 - [Backends](backends.md) — storage, routing, and execution-capable implementations.
-- [Middleware catalog](middleware-catalog.md) — composition and request/tool wrappers.
 - [Permissions & HITL](permissions-hitl.md) — policy and approval configuration.
-- [Sandbox partners](../integrations/sandbox-partners.md) — isolated execution integrations.
-- [Security](../operations/security.md) — operational threat model and safeguards.
+- [SDK construction and execution](../architecture/sdk-construction-execution.md) — agent assembly and runtime behavior.
+- [Sandbox partners](../integrations/sandbox-partners.md) — isolation integrations.
+- [Build a Deep Agent](../workflows/build-a-deep-agent.md) — configuration guidance.

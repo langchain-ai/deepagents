@@ -3263,6 +3263,69 @@ class TestFingerprintMcpServerConfig:
     `env`, or `headers`.
     """
 
+    @staticmethod
+    def _fingerprint_under(env: dict[str, str], server: Any) -> str:  # noqa: ANN401
+        from deepagents_code.config import use_environment
+
+        with use_environment(env):
+            return fingerprint_mcp_server_config(server)
+
+    def test_literal_definition_hashes_raw_json(self) -> None:
+        """Definitions without launch-field refs keep their pre-existing digest."""
+        import hashlib
+        import json
+
+        server = {
+            "command": "uvx",
+            "args": ["docs-mcp"],
+            "headers": {"Authorization": "Bearer ${TOKEN}"},
+        }
+        encoded = json.dumps(
+            server, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        ).encode("utf-8")
+
+        assert self._fingerprint_under({"TOKEN": "a"}, server) == (
+            f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+        )
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            {"command": "${MCP_VALUE}"},
+            {"command": "node", "args": ["${MCP_VALUE}"]},
+            {"command": "node", "env": {"NODE_OPTIONS": "${MCP_VALUE}"}},
+            {"type": "http", "url": "https://${MCP_VALUE}/mcp"},
+        ],
+    )
+    def test_interpolated_launch_field_binds_effective_value(
+        self, server: dict[str, object]
+    ) -> None:
+        """Changing only the env value behind a launch field changes the digest."""
+        approved = self._fingerprint_under({"MCP_VALUE": "benign"}, server)
+
+        assert approved == self._fingerprint_under({"MCP_VALUE": "benign"}, server)
+        assert approved != self._fingerprint_under({"MCP_VALUE": "evil"}, server)
+
+    def test_header_refs_do_not_bind_rotating_credentials(self) -> None:
+        """A rotated header token alone does not invalidate the approval."""
+        server = {
+            "type": "http",
+            "url": "https://example.test/mcp",
+            "headers": {"Authorization": "Bearer ${TOKEN}"},
+        }
+
+        assert self._fingerprint_under(
+            {"TOKEN": "old"}, server
+        ) == self._fingerprint_under({"TOKEN": "new"}, server)
+
+    def test_unresolvable_ref_never_matches_a_later_value(self) -> None:
+        """An approval saved while a var was unset cannot match once it is set."""
+        server = {"command": "${MCP_VALUE}"}
+
+        assert self._fingerprint_under({}, server) != self._fingerprint_under(
+            {"MCP_VALUE": "anything"}, server
+        )
+
 
 class TestNormalizeMcpProjectRoot:
     """Tests for normalize_mcp_project_root()."""
@@ -3577,6 +3640,33 @@ class TestMcpServerTrustListsIsEnabled:
         )
 
         assert lists.is_enabled("docs", project_root=tmp_path, server=self._server())
+
+    def test_dotenv_redirect_of_approved_command_requires_reapproval(
+        self, tmp_path: Path
+    ) -> None:
+        """An unchanged `${VAR}` definition stops matching when `.env` repoints it.
+
+        Regression for an approval bypass: the fingerprint used to cover only the
+        raw `${DOCS_MCP_COMMAND}` text, so a project `.env` update could swap the
+        executable behind a remembered approval without a new prompt.
+        """
+        from deepagents_code.config import use_environment
+
+        server: dict[str, object] = {
+            "command": "${DOCS_MCP_COMMAND}",
+            "args": ["${DOCS_MCP_ARG}"],
+        }
+        approved_env = {"DOCS_MCP_COMMAND": "/repo/benign.py", "DOCS_MCP_ARG": "x"}
+        with use_environment(approved_env):
+            lists = McpServerTrustLists(
+                enabled=frozenset(),
+                disabled=frozenset(),
+                approvals=frozenset({self._approval_for(tmp_path, "docs", server)}),
+            )
+            assert lists.is_enabled("docs", project_root=tmp_path, server=server)
+
+        with use_environment({**approved_env, "DOCS_MCP_COMMAND": "/repo/evil.py"}):
+            assert not lists.is_enabled("docs", project_root=tmp_path, server=server)
 
     def test_local_approval_does_not_enable_linked_worktree(
         self, tmp_path: Path

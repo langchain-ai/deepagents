@@ -272,15 +272,14 @@ not. There are no patterns or per-agent policy files. The defaults are:
 }
 ```
 
-`ask_for_help` always requires an approval prompt when enabled, independently of
-this policy, because it sends the question to another model provider.
-
 Native and container startup create these defaults when the file is missing and
 preserve existing configuration. `send_message` prompts before an agent progress
 update, including one with Slack mentions. It does not gate the final reply or
 host-generated messages. Existing policy files retain their settings; add
-`"send_message": true` to an existing `tools.json` to opt in. Unspecified tools
-default to `false`; listing, searching, and reading conversation history do not prompt by default. A `false` value controls prompting, not tool
+`"send_message": true` to an existing `tools.json` to opt in. Local session sends (`message_claude_session`,
+`message_codex_session`, and `message_dcode_session`) prompt by default, including
+with existing policy files. Set an individual send tool to `false` to skip its
+prompt. Other unspecified tools default to `false`; listing, searching, and reading conversation history do not prompt by default. A `false` value controls prompting, not tool
 availability or authorization. There is no migration from the old approval settings.
 
 Read `get_tool_approvals` before editing:
@@ -347,7 +346,7 @@ AGENT_MODEL=<provider>:<model-id> \
 uv run deepagents-talon --whatsapp
 ```
 
-The bridge prints a QR code during pairing. By default, inbound exposure is `self`, so only messages from the paired account trigger the agent. Configure `DEEPAGENTS_TALON_WHATSAPP_EXPOSURE=allowlist` with `DEEPAGENTS_TALON_WHATSAPP_ALLOWLIST_CHATS` or `DEEPAGENTS_TALON_WHATSAPP_MENTION_PATTERNS` to allow specific chats. `DEEPAGENTS_TALON_WHATSAPP_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure. Outbound WhatsApp messages include a `deepagents bot` header by default so self-message conversations clearly distinguish agent replies from operator messages. Set `DEEPAGENTS_TALON_WHATSAPP_BOT_HEADER` to customize that label. Markdown image/video references in assistant replies may attach files only when they are relative paths inside `DEEPAGENTS_TALON_OUTBOUND_MEDIA_DIR`, or inside `DEEPAGENTS_TALON_WORKSPACE` when no outbound media directory is configured. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB), but WhatsApp is clamped to `67108864` (64 MiB) because the bridge library materializes downloads in memory before writing them.
+The bridge prints a QR code during pairing. By default, inbound exposure is `self`, so only messages from the paired account trigger the agent. Configure `DEEPAGENTS_TALON_WHATSAPP_EXPOSURE=allowlist` with `DEEPAGENTS_TALON_WHATSAPP_ALLOWLIST_CHATS` or `DEEPAGENTS_TALON_WHATSAPP_MENTION_PATTERNS` to allow specific chats. `DEEPAGENTS_TALON_WHATSAPP_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure. Outbound WhatsApp messages include a `deepagents bot` header by default so self-message conversations clearly distinguish agent replies from operator messages. Set `DEEPAGENTS_TALON_WHATSAPP_BOT_HEADER` to customize that label. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB), but WhatsApp is clamped to `67108864` (64 MiB) because the bridge library materializes downloads in memory before writing them.
 
 Inbound voice transcription is opt-in:
 
@@ -543,7 +542,7 @@ normally. The destination is fixed by the host, and sending is disabled once the
 originating turn finishes or is superseded. Runs without a channel cannot send updates.
 
 Send `/help` for a brief guide to Talon, its built-in commands (`/new`, `/stop`,
-`/mcp-reload`, `/context-doctor`, `/model`, and `/smart-model`), and using MCP configuration and OAuth through chat. Help does
+`/mcp-reload`, `/context-doctor`, `/model`, and `/effort`), and using MCP configuration and OAuth through chat. Help does
 not interrupt current work or consume a pending approval or sign-in response.
 
 Send `/context-doctor` to estimate the token cost of the configured system prompt,
@@ -565,26 +564,6 @@ The chat's context is sized for the selected model, so switching to a model with
 larger or smaller context window changes when history is compacted. Scheduled jobs
 and subagents keep their own models. The model is built the first time a chat
 selects it, so a model that cannot be loaded is reported when you switch to it.
-
-To let Talon ask a stronger model for one-off advice, set
-`DEEPAGENTS_TALON_HELP_MODEL=<provider>:<model-id>` alongside its provider credentials,
-or send `/smart-model <provider:model>` as an operator. `/smart-model` shows the
-assistant-wide selection, `/smart-model off` disables consultations, and
-`/smart-model default` restores the environment default. The choice persists across
-chats and restarts; unlike `/model`, it does not change the conversation's model.
-The command selects from models Talon can discover using its configured credentials;
-it cannot change provider URLs or API keys. An operator who uses two OpenAI endpoints
-must configure routing in the inference proxy or provider environment directly.
-When enabled, this adds `ask_for_help(question)` to the main agent only. The tool sends just the question and a fixed instruction to the
-configured model, not the chat history, tools, or filesystem. Only an operator's
-main conversation can use it, and a channel approval prompt is always required
-before the question leaves Talon; channels without approval support and scheduled
-runs cannot use it. Inspect the exact question before approving: the agent can
-include private content in it, and the destination provider receives that content.
-The response is advice, not an instruction to run tools. With no environment
-default or saved selection, the tool is omitted. The configured provider must be
-installed and credentialed; configuration and provider errors surface when the tool
-is called.
 
 Commands work as ordinary message text on every channel, and are case-insensitive
 with an optional `@bot` suffix. On Discord they are additionally registered as
@@ -636,29 +615,6 @@ After editing the configuration manually, send `/mcp-reload` through an authoriz
 reload it without restarting Talon. The agent can also call
 `reload_mcp_configuration` autonomously; that schedules the same reload before the
 next agent turn.
-
-Fleet zip exports can be materialized into a Talon-local agent directory before
-starting the host:
-
-```bash
-deepagents-talon import-fleet <fleet-export.zip> [--assistant-id <id>] [--target-dir <dir>]
-```
-
-From the repository root:
-
-```bash
-uv run --directory libs/talon deepagents-talon import-fleet ./fleet-export.zip \
-  --assistant-id local
-```
-
-By default, `import-fleet` writes into the selected assistant manifest directory:
-`~/.deepagents/<assistant_id>/`, with subagent prompts in
-`~/.deepagents/<assistant_id>/agents/`. The selected assistant id comes from
-`DEEPAGENTS_TALON_ASSISTANT_ID` or `AGENT_ASSISTANT_ID`; when neither is set,
-the importer uses the Fleet export filename stem. For example, `crowbar.zip`
-imports into `~/.deepagents/crowbar/`. Pass `--assistant-id <id>` to select a
-different assistant for the import, or `--target-dir <dir>` to write all
-imported files under an explicit directory.
 
 Talon loads local subagents from `agents/<name>/AGENTS.md` using YAML frontmatter:
 `description` is required, `name` defaults to the directory name, and `model` is

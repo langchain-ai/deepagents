@@ -44,7 +44,8 @@ function fakeGh() {
   } else if (args[1] === 'view') {
     const pr = state.prs.find(pr => pr.number === Number(args[2]));
     if (!pr) fail('PR not found');
-    process.stdout.write(pr.labels.join('\n'));
+    // viewLabels overrides what `view` reports, modeling a lagging list index.
+    process.stdout.write((state.viewLabels?.[pr.number] ?? pr.labels).join('\n'));
   } else if (args[1] === 'edit') {
     const pr = state.prs.find(pr => pr.number === Number(args[2]));
     for (const label of values('--add-label')) {
@@ -83,7 +84,8 @@ function runShell(t, script, state) {
 
 const publisherYaml = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
 const publisher = publisherYaml.split('      - name: Update release PR label\n')[1]
-  .split('        run: |\n')[1].split('\n  # Kick the Code SDK')[0]
+  // Up to the next job-level comment: the step is the job's last.
+  .split('        run: |\n')[1].split('\n\n  # ')[0]
   .split('\n').map(line => line.slice(10)).join('\n')
   .replaceAll('${{ github.repository }}', 'owner/repo');
 const guardYaml = fs.readFileSync(path.join(ROOT, '.github/workflows/release-please.yml'), 'utf8');
@@ -152,6 +154,18 @@ test('guard finds either pending name, deduplicates both, and ignores open PRs',
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).map(pr => pr.number), [1, 2, 3]);
+});
+
+test('guard drops a listed PR whose pending label is already gone', t => {
+  // `gh pr list --label` reads a search index that can lag a label flip; the
+  // guard re-reads each candidate with `gh pr view`. Simulate the stale hit
+  // by listing PR 1 as pending while its real labels say tagged.
+  const result = runShell(t, `${guard}\nlist_pending_json`, {
+    prs: [release(1, [PENDING]), release(2, [PENDING])],
+    viewLabels: { 1: [TAGGED] },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).map(pr => pr.number), [2]);
 });
 
 test('guard succeeds with no pending releases', t => {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:44c64d31a141fcabec8a485d472d14e0764b853c0b8f6419540b36cc5cbc542d",
+  "pageVersion": "sha256:d14ee63921b96ff3cdc54d804cf3bfe32ec7f73cb5ec9d8cd407fb965e1585ac",
   "claims": [
     {
       "id": "claim_5ef39897fd084ab1ab8be36de0d9b51e",
@@ -12,15 +12,15 @@
         },
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:cc28193f478d9a8c41e81a7db5fee05d236a305164e29a0334b1c0d645a9ceb5"
+          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:30ea0bbc420511c28c99c4b548fc0b41830fa9750ec2444b8a512e889ee94237"
+          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:8d3ab8b6b761bc6513ffed9d9ce1f774c80c3c7efb769760b0280af4d7845d52"
+          "version": "repo-file-v1:sha256:eb65c156550c41f20ddfae8c2d62c4c3af1d2d8dc05d81bc2a9637f7fce3848d"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -28,7 +28,7 @@
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
@@ -38,11 +38,11 @@
       "evidence": [
         {
           "resource": "repo://.github/RELEASING.md",
-          "version": "repo-file-v1:sha256:2f2eefb2ccb529147dc3959cdda030a99b59a843e53ae5dd17c48211c630b5ea"
+          "version": "repo-file-v1:sha256:164285452b79812a732bf71bf2bbf52658849aca2e28ada030a17471a8e3f97d"
         },
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:0ab7769ee9c3efa1434bc5eece2cd6ede2a63a2389f26f418af823475e59ecd3"
+          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
         },
         {
           "resource": "repo://release-please-config.json",
@@ -68,7 +68,7 @@
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
@@ -82,7 +82,7 @@
         },
         {
           "resource": "repo://libs/deepagents/deepagents/graph.py",
-          "version": "repo-file-v1:sha256:12b28893084e14972d00d1a5741c527c055b6070e1017a820e379fcc1720ddca"
+          "version": "repo-file-v1:sha256:537384e3872cdf646aa5a378865377206b1c9ba9f9c6418c19c5ebadf1638217"
         }
       ]
     },
@@ -106,11 +106,11 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/README.md",
-          "version": "repo-file-v1:sha256:0fcdb5038ea451f87cb2808add5645ca9875edf6d90433650a42e0013f8c9153"
+          "version": "repo-file-v1:sha256:7aeb3fdaf3be706e6c217c2440c9892707e05b0da56c6b47131defc61ff2de77"
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
@@ -120,51 +120,51 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/README.md",
-          "version": "repo-file-v1:sha256:0fcdb5038ea451f87cb2808add5645ca9875edf6d90433650a42e0013f8c9153"
+          "version": "repo-file-v1:sha256:7aeb3fdaf3be706e6c217c2440c9892707e05b0da56c6b47131defc61ff2de77"
         }
       ]
     },
     {
       "id": "claim_e0fb494d53cb488b92502cbb34dd77b6",
-      "statement": "The five partner distributions support Python >=3.11,<4.0, depend on deepagents >=0.7.41,<0.8.0, and use editable SDK sibling mappings during checkout development.",
+      "statement": "The five partner distributions support Python >=3.11,<4.0, depend on deepagents >=0.7.43,<0.8.0, and use editable SDK sibling mappings during checkout development.",
       "evidence": [
         {
           "resource": "repo://libs/partners/daytona/pyproject.toml",
-          "version": "repo-file-v1:sha256:c85399c7b12ed9bf7f5e2a6171eb3dfef8867d7609c3537290879d5efe476000"
+          "version": "repo-file-v1:sha256:3c4d2728cf18ee59a4b67c42b418461fb0024bada41f2d33e177e614aa77aae9"
         },
         {
           "resource": "repo://libs/partners/modal/pyproject.toml",
-          "version": "repo-file-v1:sha256:84a8ce87981a4d42d909ba4e68d91a990dbf539f6ca494337a49ed3977d7ad85"
+          "version": "repo-file-v1:sha256:3818bbcf52865cc15bbc3cbf1e490ec28300709e2277a1d2fee9ff1ba25f4f5b"
         },
         {
           "resource": "repo://libs/partners/quickjs/pyproject.toml",
-          "version": "repo-file-v1:sha256:929c7ec45839589ccd4f920278488a660514a9d1c9f8f539d79bc22d46c9d0a5"
+          "version": "repo-file-v1:sha256:b76e35f7ca51a7df042cf62f09faf08918bc584f9aa58f968041d24ced71ae98"
         },
         {
           "resource": "repo://libs/partners/runloop/pyproject.toml",
-          "version": "repo-file-v1:sha256:7b4dca5e76877de93f5d887490727945be75102301bf1d17ca3edbacb648436a"
+          "version": "repo-file-v1:sha256:27f848aa42501f7e1f0d346136db700b713f5399b669d7e74b780eaf205dd7ee"
         },
         {
           "resource": "repo://libs/partners/vercel/pyproject.toml",
-          "version": "repo-file-v1:sha256:6bd7514b6289c27b53547ad52a730fdc43ca4ecd405702803510587dd464d773"
+          "version": "repo-file-v1:sha256:e377b8a4147507714794903a74e05004162c7dc6482ab6fee9090e096cbc1989"
         }
       ]
     },
     {
       "id": "claim_b19104e3a5374437a0e4f3286632f896",
-      "statement": "The current source manifests declare deepagents 0.7.41, deepagents-acp 0.1.0, deepagents-code 0.2.13, deepagents-talon 0.1.1, and deepagents-evals 0.0.1; the SDK and ACP support Python >=3.11,<4.0, while dcode, Talon, and evals require Python >=3.14,<3.15.",
+      "statement": "The current source manifests declare deepagents 0.7.43, deepagents-acp 0.1.0, deepagents-code 0.2.16, deepagents-talon 0.1.2, and deepagents-evals 0.0.1; the SDK and ACP support Python >=3.11,<4.0, while dcode, Talon, and evals require Python >=3.14,<3.15.",
       "evidence": [
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:cc28193f478d9a8c41e81a7db5fee05d236a305164e29a0334b1c0d645a9ceb5"
+          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:30ea0bbc420511c28c99c4b548fc0b41830fa9750ec2444b8a512e889ee94237"
+          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:8d3ab8b6b761bc6513ffed9d9ce1f774c80c3c7efb769760b0280af4d7845d52"
+          "version": "repo-file-v1:sha256:eb65c156550c41f20ddfae8c2d62c4c3af1d2d8dc05d81bc2a9637f7fce3848d"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -172,31 +172,31 @@
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
     {
       "id": "claim_54b8fd1c3306453da98f7935943445f9",
-      "statement": "Dcode publishes an exact deepagents==0.7.41 compatibility pin alongside ACP >=0.0.13,<1.0.0 and QuickJS >=0.4.0,<0.5.0; Talon instead publishes lower-bound SDK and dcode requirements of >=0.7.41 and >=0.2.12,<1.0.0 while resolving both sibling packages editable in a checkout.",
+      "statement": "Dcode publishes an exact deepagents==0.7.43 compatibility pin alongside ACP >=0.1.0,<1.0.0 and QuickJS >=0.4.0,<0.5.0; Talon publishes lower-bound SDK and dcode requirements of >=0.7.43 and >=0.2.16,<1.0.0 while resolving both sibling packages editable in a checkout.",
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:30ea0bbc420511c28c99c4b548fc0b41830fa9750ec2444b8a512e889ee94237"
+          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
     {
       "id": "claim_b1a7b7a04cc64931a2ba60d754bd0c73",
-      "statement": "The release manifest records released-version baselines separately from package source metadata: it currently lists SDK 0.7.41, ACP 0.1.0, dcode 0.2.13, Talon 0.1.1, and five partner releases, whereas evals has no manifest entry or Release Please package configuration.",
+      "statement": "The release manifest records released-version baselines separately from package source metadata: it currently lists SDK 0.7.43, ACP 0.1.0, dcode 0.2.16, Talon 0.1.2, and five partner releases, whereas evals has no manifest entry or Release Please package configuration.",
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:0ab7769ee9c3efa1434bc5eece2cd6ede2a63a2389f26f418af823475e59ecd3"
+          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -214,7 +214,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
@@ -228,11 +228,11 @@
         },
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:cc28193f478d9a8c41e81a7db5fee05d236a305164e29a0334b1c0d645a9ceb5"
+          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:30ea0bbc420511c28c99c4b548fc0b41830fa9750ec2444b8a512e889ee94237"
+          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -240,27 +240,27 @@
         },
         {
           "resource": "repo://libs/partners/daytona/pyproject.toml",
-          "version": "repo-file-v1:sha256:c85399c7b12ed9bf7f5e2a6171eb3dfef8867d7609c3537290879d5efe476000"
+          "version": "repo-file-v1:sha256:3c4d2728cf18ee59a4b67c42b418461fb0024bada41f2d33e177e614aa77aae9"
         },
         {
           "resource": "repo://libs/partners/modal/pyproject.toml",
-          "version": "repo-file-v1:sha256:84a8ce87981a4d42d909ba4e68d91a990dbf539f6ca494337a49ed3977d7ad85"
+          "version": "repo-file-v1:sha256:3818bbcf52865cc15bbc3cbf1e490ec28300709e2277a1d2fee9ff1ba25f4f5b"
         },
         {
           "resource": "repo://libs/partners/quickjs/pyproject.toml",
-          "version": "repo-file-v1:sha256:929c7ec45839589ccd4f920278488a660514a9d1c9f8f539d79bc22d46c9d0a5"
+          "version": "repo-file-v1:sha256:b76e35f7ca51a7df042cf62f09faf08918bc584f9aa58f968041d24ced71ae98"
         },
         {
           "resource": "repo://libs/partners/runloop/pyproject.toml",
-          "version": "repo-file-v1:sha256:7b4dca5e76877de93f5d887490727945be75102301bf1d17ca3edbacb648436a"
+          "version": "repo-file-v1:sha256:27f848aa42501f7e1f0d346136db700b713f5399b669d7e74b780eaf205dd7ee"
         },
         {
           "resource": "repo://libs/partners/vercel/pyproject.toml",
-          "version": "repo-file-v1:sha256:6bd7514b6289c27b53547ad52a730fdc43ca4ecd405702803510587dd464d773"
+          "version": "repo-file-v1:sha256:e377b8a4147507714794903a74e05004162c7dc6482ab6fee9090e096cbc1989"
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e4b071b8ffaa9ea625e4e647a9a8b29542e7f40994828ba862b4b9526f4c2e1c"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
@@ -281,10 +281,88 @@
           "version": "repo-lines-v1:sha256:ae5a58e96b793996423b965021fd29c371adbc4f402b1e9918d4c279346e1e27:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGVhYjRlYzYzZGU1MTdkYTRjZDhlNWM4MzA3ZmIyYzc3MzdkMzkxOTBhYjY5ZjMyYTVlOWVmODFlYTQ0MTZkZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjEzNDIyOWZjOGYxYmUzYmQwN2I3NTcyNWQxZGM5M2EzNjUwOGE0YzM4Zjk5ZWM0ZTJhMTlhMmI1Y2FlZGJhMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzhhNTM5NGRkNTZmYmNhYzgxZWZlZTFjMGIyZDczNmJlMjQzNjM1ZDBmOWNlMTI5MTI4ODI0ZDlkM2Q2YjE2YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDg4MjZiYzE4OTJlOWUxMzljYzE5NzNmNzkxOTFjOTIxODY2MjNmMDhmN2YxODFjMjY1MWViY2JmZTZmYTRiZiJ9"
         }
       ]
+    },
+    {
+      "id": "claim_0764975c4ef046a4ad32af8f30b504ad",
+      "statement": "Release automation detects a managed release only when the commit has a `release(<component>): <version>` subject and the component changelog changed; the release workflow validates the explicit release SHA's declared version, builds from that SHA, and rejects an already-published PyPI version so the artifact and GitHub tag remain tied to one source tree.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/release-please.yml#L119-L229",
+          "version": "repo-lines-v1:sha256:9e95b4c2067745aa16fc4f1aa486ade4ea6fccb3b93629b2179871c6acba6e2e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZTIzOWY4OWFlYmMxZGI5MmE2Y2UyNDY2YmI3ZWE5OGQ5MTM1YzBiYmU4ZjU5ZTliNTZiZmQzNTM0YjRlNmJlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZjU1OTc5Y2U3MzAyMDMzZTZiMmZkN2Q4OGY1MzdhM2I4ZTA5MWVhMzA1YzgxMWZmYTEyNzRiZjU3NjRlYTVlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2MDIyMDhjMWQ3NjJkMTk4MGI5OTdmNzI0ZTAyNGI1ZDA2ZjAxNTI1MjlkZWZmZGI4MGUxYzE0NzlkNzNmMDE4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzMGY5MjFkZmU0ZGQ4Y2QyY2M2YThjYWQ2NTZmOTE2N2UzMjNlNDAxNjkxNzQyZWU4ZWM5N2I5YWUxNDQ4MjFkIn0"
+        },
+        {
+          "resource": "repo://.github/workflows/release.yml#L248-L337",
+          "version": "repo-lines-v1:sha256:0e3a3a1e13d95a080d60e36e2c316db638c0281ca374538299c5502674324771:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAyMDZmMzEwY2ZlYWY4ODJlODY4OThmMzI0OGRkZmZjZWMwNDk4Zjg1MDJkYzA5YmM1NjQ3YzE3Y2ZmMmI2NzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE0OTYxNmRkMTVmMmVjNTRkZTIwNzY3MDBlYmEyMTUyNjc2NTI2MjYwZWM1ODkwMGI0MTUyOWU3NjhlODhlODIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiNTc5ZmNiMTUxOTAzMGM5YzFhNGMxMzRhMzY0YThjODQ1YjU1MGYwNWU3YTQ2YWY1MDUxZjgyZDFiNDM4NDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3YzIyYzMwZWUzNWQyNzE2MWNlYWZjNmJjZTU3NTZiY2NjOTUzNmI3YWVmODFhMzY4ZTA1MjY4ZDJiMTZjZGQifQ"
+        },
+        {
+          "resource": "repo://.github/workflows/release.yml#L386-L489",
+          "version": "repo-lines-v1:sha256:6dcc31625c296db75084a6bdc09709531b51ed69a686ca2cc5e3d0e567278c1f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0YzcxOWVkNmQ1NWY1YzZlZGQzODU1MjFjMGFkNTE2NmZhZDRiYTQzMjhmOGUwZDI0ZjdkOWJjMmIxZjQxYTY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NWEwNWNiNzU4MzBiOTJlOWJlMGRiZjU0OGNlZGU3MTM2YTdmMzcyMThkODI0NWNjNjQ0OGFhYTc4MTk2ZTU3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5NzI5ZGZlMGI5OTc1MjU4ZTIzMGZiNjAyNjYwNjlkMmVmZWNhMGM1NTZkNmJmZGZlMzhiYmNiNDhkNjA4NWMwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2MDMyNDE3N2ZhOTA3MDRlOGU3MzNkM2NlYjMzMWY2MTMxZDRiYjNhZTRjZjk0YTEyNzZmODU0OWRjZjQyZTkyIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_30cc6746fd0e4789b7d91bc14186c6ba",
+      "statement": "The Talon CLI creates its environment-derived configuration and assistant state before host startup, then selects requested or enabled channel adapters; `--once` starts and stops that same host, while `mcp` and `pairing` are separate management subcommands.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L215-L275",
+          "version": "repo-lines-v1:sha256:238a53f337bd40e29a1cb98bef88701be59911d4852861ce88fc983be7a09378:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmYzkyMjNhY2Y4NmU1MDA5NmE0NDUzMzMzNDE4ODZkMTc0MWU1NTdhZDFmMDRhMjA2ZmFhOGJmOTg2MzdhOWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3M2ViNGQ3M2EwN2RhOWNmYzg5NTAyNDE1YTgzN2JmZGQwMzI5NjIwMDY2ZGUzZWQ3YmUyNzhjNjJhNGRiMTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIzMjFkNmM1Y2MxYTZmYzRlYmU4Mjc0NTI4YTdhYjlhNTU4NTczOTg5ODFmODhkMjg5YmYxZTBjOGIyZDdmYjUifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L66-L124",
+          "version": "repo-lines-v1:sha256:d051d4cc2eccd5415f5a6377f8c1af6694330af562d0a4ca7ebbff82e08e4c7c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwYmM1MTI2NWRhM2M0OTRiZGQyOTQwOGMwZTE3NzY2NWJmZWFkNmZkMjc5MzZmMDU5ZDJjNTU3YjE5YTNjZTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmYTIwODU4YWY2NDI0N2FhNDdmMzFkMWUwMDQ0ZjcxMDc1NmJkMjc0Y2Y1MmYwODk3ZjgxNTU3YzU1MjViZjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM2MDlmMWYzZGE4ZTliODUxMzE3ZTFhOTcxYWM5N2M1YTE2YmQ5NjYzYzZjNzMzMTIzMTk2ZjI5NTg0MTI5MjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiODhmYzQzM2Y2YTQ3MzdlMmFlNmZhNzgxZWE2ZWQ3MTdmZjQ4NjRmNWJjMmJjYTAxODJjZGNjODYzMzQxMjQifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L58-L134",
+          "version": "repo-lines-v1:sha256:5c81e502d976e8c1bb496482a2a2c695d5282bb6f8dc6e58ca78622dc33dd095:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyMGI0NTNmNWUwYzkyZDVmNmMyNTFhNWVhMTk2MGQ3MmYzYmQwNzk1NmFlODU3ZGEyMGUzMWE4OGM1NTk2OWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMDhmMzg4OWY5NDBmMTY5MmZkZjM2NjIwZTI0MmIzMjk0NTQ1MjE4MWUzZjAyZGUwMzQ3M2JhZWI3MWQyZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkZTdjNWIzNGI2ODI0ODc5ZDk3N2Y5YmJjNjUzYTJhOGUzZmQwNWRhMzU4OGI5NjRlYzRiYjQ0ZDQyZWY1ZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkM2ExMzgwNjBjNWU2YTZjMWM5NWEyYTE0ZjkwYjQyMDBjNDdlOGRiNGFkNjJiZmJmMDViMWUwZmQ0N2IwNWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1bb26b2027ec44609adfa85da405ce6e",
+      "statement": "Without `DEEPAGENTS_TALON_MODEL` or `AGENT_MODEL`, Talon uses `EchoAgentRuntime`; with a model it opens the sandbox, independent checkpoint and history contexts, wraps the checkpointer for conversation history, loads MCP tools, and builds `DeepAgentRuntime`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/README.md#L22-L30",
+          "version": "repo-lines-v1:sha256:6614a12d62fa64f71a66e28b460790d3b0ac38234611bdd27c8b117c77e93d20:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWRlMmY1MzI4ZWU2ZTgwNTBlOGFhZmQ4ZGM4NjlhMDY5Y2Q5NTg0ZWRhYWY1NGZlNTg5ZDczYzNiN2RjZDc5OSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWFjOTdlZTE1ZDZjZTZjYzJkMWIyZTVkZjUwNGNjYTZlNmY1MzgzOWYxMzlmYTlhY2Y4MDZkYTIwNTk1NzE0MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGM3NjA0Y2EwOGQyZmQxZDQzNjQzZGQ1YWViMTA2MmYwYzZmZjFhMGVlMTllZDA5MTkwMWIwODljZTVlYjcwMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjNhOGNmNTgzMmVmMmMzMjNjZjZlMDVmZTI3OWM1MGU0Y2VmN2FjZjg0ZmI1NjExZmQ2NjM0ZTQ3ZWYwMTdiNCJ9"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L215-L250",
+          "version": "repo-lines-v1:sha256:2b6a04eb998d705fbd0b3c0f771170a9b0b0bf1b12b7505327bd96d9f11dfbdc:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmYzkyMjNhY2Y4NmU1MDA5NmE0NDUzMzMzNDE4ODZkMTc0MWU1NTdhZDFmMDRhMjA2ZmFhOGJmOTg2MzdhOWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5YzVjZjJmMGZkYjM0YTEzOWJmMzBiYzhjYjM3YjYwOTlmODcxNjViOTJkMjlkYmJjYzA1ZjAyNWFiY2QxYTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlmZjNmMGI1MmVlOGQxMjZkMzc3NGYxMmI3MmM5YjY0NTRlMDEwYWE4OGM3ODFiZjc3MGY4OTEzY2VjZmI1ZjkifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L278-L313",
+          "version": "repo-lines-v1:sha256:5e6fc288685e902c2d8580da0eadfefed706ea47c359df72e01152aa77c4255d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhZDgzMDFjYzBmYjBjNjYwZWNhMjkyODY4ZTdkMjYwNzEwODk4YTgyMjU5MTBiNGMxZGQ5OWZlOTkyZjUwZWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzZjgyZWJlNTc4ZGU5YzkzZTdhNThkNzNjZDIyMWRkMzExNDNlNTA5NmVlNzA5ZTY0MTEyMWEwZGFiM2JiNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0NWRjY2NiN2JmYmEwYTZjNzI0MjNlYTE2NjdiMjMwNTBjNzY5MzM1MmEzOTU1YjZhNmNhYWRmMTVkZTA3NmUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3aa1fe8311084e898ea01f13da27410d",
+      "statement": "Talon namespaces persistent state under a validated assistant ID and defaults to `~/.deepagents/<assistant_id>/`; home bootstrap creates restrictive directories, preserves existing default Markdown files, and ensures the assistant-local approval policy file exists.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L288-L317",
+          "version": "repo-lines-v1:sha256:b4adda1f0ce91a1550afd54fb7d9ad9b2580be0b835446d8d67a05116b394fa3:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1NzBhODAyNjQ5NjQ4MDAwYTFiZjcyYTk2ZDQ4ODhkNjI1ZWUzZWYwMjlkOTY4NGQ5ZTJjYWMxNWJjNzQwMGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZhNTVjM2UyZDFkM2M5MTY4ODJkYTUxNzZiNTEwYTU2MDUyZjQ5OWRjZDZmMTcwNzQ3NDA3Mzc0NDI0ZDk0ZDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU5NDFkMGI2NjlmNTdlZjM5OGVlNTExMGM4ODZjNmYwMzEyZWYzMzkwZTE0MzBkNDA5MzMwNWVmMGUzMDlhMTEifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L58-L134",
+          "version": "repo-lines-v1:sha256:5c81e502d976e8c1bb496482a2a2c695d5282bb6f8dc6e58ca78622dc33dd095:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyMGI0NTNmNWUwYzkyZDVmNmMyNTFhNWVhMTk2MGQ3MmYzYmQwNzk1NmFlODU3ZGEyMGUzMWE4OGM1NTk2OWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMDhmMzg4OWY5NDBmMTY5MmZkZjM2NjIwZTI0MmIzMjk0NTQ1MjE4MWUzZjAyZGUwMzQ3M2JhZWI3MWQyZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkZTdjNWIzNGI2ODI0ODc5ZDk3N2Y5YmJjNjUzYTJhOGUzZmQwNWRhMzU4OGI5NjRlYzRiYjQ0ZDQyZWY1ZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkM2ExMzgwNjBjNWU2YTZjMWM5NWEyYTE0ZjkwYjQyMDBjNDdlOGRiNGFkNjJiZmJmMDViMWUwZmQ0N2IwNWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_830b596bab7d4ce884b057e62a3c623c",
+      "statement": "Talon's package Makefile runs WhatsApp bridge tests before socket-disabled Python tests, and its lint target runs Ruff checks and formatting verification followed by `ty` type checking.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/Makefile#L12-L34",
+          "version": "repo-lines-v1:sha256:ce6f9f577cf1a16c97e68da9edfbd8b4199151174ee77e1cb1e3445c7dce92ff:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzMjE4OWUyZGI5MzNiNmEyYWQ5NmI0ZGUwODc3ZDE1NTg5YzU4MmMzYjRjM2JlZGNkNDY1MDA0YzQ4OGI5ZDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiNjM1OTE0OGFkMzFhZjNlMzgwZWVhYTAzMDcyYjJlYzIyMjI2M2Y2YzA1OWY5YTg0MzUxN2Y1ODA5NTE2MGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY5NDE1MTdmMzYyOGJkNGVhMTdmZDUwYTJmYjc1YzVkMGIyZWM1YTJlZmY2MmY5YTE4ZTBjY2IxNmM4MTM5N2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZlOTZjZTZlYjIyOTY2Y2M2MDBmODg3ZmZmZDM1NWI1ZDNiYWZkMjZhNmQ5YzYxNTEyZWI1NGJmMDlhMDliNmEifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-21T08:04:00.255Z"
+    "at": "2026-12-01T08:05:31.416Z"
   }
 }

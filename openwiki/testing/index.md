@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Package-scoped guidance for testing dcode updates and installs, plus Talon history storage, host lifecycle, observability, runtime, and WhatsApp bridge seams.
+- [Testing Guide](testing-guide.md) - Package-local test routes and focused regression targets for Deep Agents SDK filesystem and media behavior, dcode launch and model flows, Talon host and MCP authentication, and release automation.

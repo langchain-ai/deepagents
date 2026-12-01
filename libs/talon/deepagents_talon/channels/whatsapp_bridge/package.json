@@ -13,6 +13,9 @@
     "whatsapp-web.js": "^1.34.7"
   },
   "overrides": {
-    "@puppeteer/browsers": "^3.2.6"
+    "@puppeteer/browsers": "^3.2.6",
+    "glob@>=9.0.0 <=14.0.1": "14.0.2",
+    "minimatch@>=7.0.0 <11.0.1": "11.0.1",
+    "zod": "^4.6.6"
   }
 }

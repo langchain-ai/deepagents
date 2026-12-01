@@ -1,135 +1,128 @@
 ---
-type: runtime integration
-title: Talon Runtime Integration
-description: How Talon turns admitted channel messages into scoped Deep Agents requests, including lifecycle, progress delivery, MCP reloads, sandbox routing, and observability. Describes the experimental security limits at the host-to-runtime boundary.
-tags: [talon, runtime, channels, sandbox, mcp, observability]
+type: "Reference"
+title: "Talon Runtime Integration"
+openwiki_generated: true
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-04T08:04:03.075Z
+    at: 2026-12-01T08:05:31.416Z
 sources:
   - id: openwiki-source-6a038e6e1a11f450bcafce54
     resource: repo://libs/talon/deepagents_talon/__main__.py
   - id: openwiki-source-81698d033a5726401d48b135
     resource: repo://libs/talon/deepagents_talon/config.py
+  - id: openwiki-source-88cbc494aafea029472ecfab
+    resource: repo://libs/talon/deepagents_talon/data_lifecycle.py
   - id: openwiki-source-6801a88de6305bc8cbdd259f
     resource: repo://libs/talon/deepagents_talon/host.py
-  - id: openwiki-source-cebe4ea270e21dce4de9b074
-    resource: repo://libs/talon/deepagents_talon/interfaces.py
-  - id: openwiki-source-111101dcd1462ff54277b1fc
-    resource: repo://libs/talon/deepagents_talon/mcp_config.py
-  - id: openwiki-source-82cac27adeecff8a900a40fa
-    resource: repo://libs/talon/deepagents_talon/mcp.py
-  - id: openwiki-source-5b9a69640ff3d94216c614ce
-    resource: repo://libs/talon/deepagents_talon/messaging.py
-  - id: openwiki-source-5c7840a55ecf6660d9f718f2
-    resource: repo://libs/talon/deepagents_talon/observability.py
+  - id: openwiki-source-31e40ff79779f51cafd03f01
+    resource: repo://libs/talon/deepagents_talon/mcp_auth.py
+  - id: openwiki-source-ccdb88feadbc25be2fc7b63b
+    resource: repo://libs/talon/deepagents_talon/media.py
+  - id: openwiki-source-ca1a2f0041cc7c11f4a22b63
+    resource: repo://libs/talon/deepagents_talon/memory.py
+  - id: openwiki-source-f04ce33d1db21a61b1e6e8b3
+    resource: repo://libs/talon/deepagents_talon/model_selection.py
   - id: openwiki-source-665a21e2fbd09a89d3f13ac0
     resource: repo://libs/talon/deepagents_talon/runtime.py
-  - id: openwiki-source-580d91c607e0a09e0659e565
-    resource: repo://libs/talon/deepagents_talon/sandbox.py
-  - id: openwiki-source-a69daa62c9a3eb9a49f09bf9
-    resource: repo://libs/talon/tests/test_host.py
-  - id: openwiki-source-b087777c8383ba81f7e2cb17
-    resource: repo://libs/talon/tests/test_observability.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-04T08:04:03.075Z" }
+  - id: openwiki-source-686a5e2ba1fe4ce0f98b9bf2
+    resource: repo://libs/talon/pyproject.toml
+  - id: openwiki-source-e0db085f967450f48196d999
+    resource: repo://libs/talon/tests/test_media.py
+  - id: openwiki-source-817808ec0e85107297729a56
+    resource: repo://libs/talon/tests/unit_tests/test_model_selection.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 ---
+
 
 # Talon Runtime Integration
 
-Talon is an **experimental** personal-agent runtime. `TalonHost` owns the boundary between an admitted channel event and an `AgentRequest`; `DeepAgentRuntime` owns graph invocation and the turn-local context used by the graph. This boundary provides routing, lifecycle management, and mediated features such as approvals and progress delivery. It is **not** tenant isolation, prompt-injection protection, or containment of a model, MCP server, or local shell.
+Talon is an experimental, alpha-status local host for long-running Deep Agents. It is a single-operator integration boundary, not a multi-tenant service: an admitted sender can cause use of the operator's configured model credentials, local resources, and MCP tools. See [Architecture overview](../architecture/overview.md), [Talon channel admission](../concepts/talon-channel-admission.md), [Talon history storage](../concepts/talon-history-storage.md), [Talon scheduling](../concepts/talon-scheduling.md), [MCP](mcp.md), and [Security](../operations/security.md).
 
-Channel adapters decide whether an event is admitted before it reaches the host. Admission is access to the configured assistant and its authority, not operator status or a sandbox. See [channel admission](../concepts/talon-channel-admission.md), [security](../operations/security.md), and [Talon scheduling](../concepts/talon-scheduling.md).
+## Bootstrap and lifecycle
 
-## From channel event to agent turn
-
-The host binds callbacks before starting each channel. It starts the runtime first, then channels, then the scheduler; a partial startup is unwound in reverse order. On shutdown it cancels work before stopping channels, scheduler, and runtime, while logging component-stop failures so one failure does not prevent the remaining cleanup.
-
-For an inbound message, the host handles `/help` immediately. For other messages it derives a provider-qualified conversation root, serializes access with history and conversation locks, and consumes host commands, pending approval replies, and bound OAuth callback messages before an agent request can be created. A normal message replaces the active turn for that conversation: the prior task is cancelled and recovered where possible; if cancellation reaches the timeout, the new request is refused rather than run concurrently.
-
-```mermaid
-sequenceDiagram
-    participant Sender
-    participant Channel
-    participant Host as TalonHost
-    participant Runtime as DeepAgentRuntime
-    participant Graph as Deep Agents graph
-    participant Tools
-
-    Sender->>Channel: admitted ChannelMessage
-    Channel->>Host: receive_message
-    Host->>Host: lock and handle command or callback
-    Host->>Host: cancel prior conversation turn
-    Host->>Runtime: AgentRequest with host metadata
-    Runtime->>Graph: invoke with thread id
-    Graph->>Tools: model and tool work
-    Tools-->>Graph: results
-    Graph-->>Runtime: final text
-    Runtime-->>Host: AgentResult
-    Host-->>Channel: deliver final reply
-```
-
-*The host, rather than channel metadata, establishes the agent conversation, host-set metadata, callbacks, and the reply destination.*
-
-Before invocation, the host can transcribe voice input, stage inbound documents when the runtime is using a remote sandbox, and create model content for media. It overlays host-owned metadata last, including channel, sender, message, history scope, trigger, and whether the sender is an approval operator. `AgentRequest` also carries optional approval, authorization, progress, and breakout callbacks. These are runtime capabilities scoped to the originating turn; channel-provided metadata cannot replace the host-set fields.
-
-A model selection and reasoning-effort override are captured when a turn begins and passed with that request. Consequently, `/model` or `/effort` changes affect later work, not a running turn. Effort settings are validated and installed in a turn-local context and reset in `finally`; model-selection middleware applies them to main-agent calls, not delegated subagents. See [profiles and models](../concepts/profiles-models.md) for the control details.
-
-## Runtime invocation and state
-
-`DeepAgentRuntime.invoke()` refreshes pending MCP tools, snapshots tool-approval policy, and rebuilds its graph if that policy changed. It then scopes approval authority, cron origin, authorization and breakout handlers, hooks, pending background results, progress delivery, conversation history, selected model, and effort settings around one graph invocation. Context variables and invocation-graph references are reset in `finally`, including when the graph fails or is cancelled.
-
-The graph uses the request conversation ID as its LangGraph `thread_id`. When the configured checkpointer is a `ConversationSaver`, the runtime protects that session while invoking and records a final reply in semantic history only after the host confirms delivery. Persistent conversation history and checkpoints have separate backend configuration; see [Talon history storage](../concepts/talon-history-storage.md).
-
-The runtime retries only classified transient provider, transport, parsing, and context-limit errors, with exponential delays capped at 10 seconds and `max_retries` attempts. If a graph yields no final text, it sends up to `max_continuations` continuation nudges and finally requests a tool-free summary. A non-cancellation failure is logged by the host and returns a generic channel failure rather than the upstream exception text.
-
-Background results are acknowledged when the runtime consumes them, but the result IDs remain on `AgentResult` until the host knows its final reply was delivered. If delivery is discarded or fails, the host can requeue those results for a later turn. Scheduled and background work has different approval/delivery semantics; consult [Talon scheduling](../concepts/talon-scheduling.md).
-
-## Progress updates
-
-`send_message` is a runtime tool whose destination is fixed by the host callback for the originating chat. `ProgressMessages` also forwards visible main-agent narration before tool execution when the assistant message contains tool calls. It excludes subagents and messages that call `send_message` itself, preventing delegated chatter and duplicate updates.
-
-`DEEPAGENTS_TALON_VERBOSITY` is validated as `1`, `2`, or `3` per assistant process:
-
-| Value | Interim updates |
-| --- | --- |
-| `1` (default) | Disabled |
-| `2` | At most two per invocation |
-| `3` | Unrestricted |
-
-The budget is shared by narration and explicit `send_message` calls for a turn. Blank text, absent originating channel, exhausted budget, transport exceptions, and unsuccessful delivery are returned to the model as a bounded status rather than propagated as transport details. Final replies and host-visible tool activity are not governed by this budget. The host additionally rejects stale progress: a cancelled/replaced generation, reset conversation, or terminal authorization flow cannot keep posting to the old chat.
-
-## MCP configuration and reload boundary
-
-At runtime construction, `MCPToolProvider` loads MCP tools and adds status, authorization, reload, and configuration-management tools. An update made through `update_mcp_server` is guarded by a revision token and a bounded sidecar lock, atomically writes the configuration, and schedules a refresh. It is available only after a successful reload; running turns retain their original graph and capabilities. A host `/mcp-reload` requests an explicit reload.
-
-The management view redacts stored strings except safe enums and literal `${ENV_VAR}` references, and preserves unmanaged fields during a managed edit. Auto-approved edits are rejected when they would introduce new code execution while reusing stored secrets. These are useful mediation controls, but **not a confidentiality boundary**: Talon's default execution-capable shell can read an absolute configuration path or overwrite it outside those tools. Put credentials in unexpanded environment references or, preferably, somewhere the agent process cannot read. See [MCP integration](mcp.md).
-
-## Sandbox selection and limits
-
-Set `DEEPAGENTS_TALON_SANDBOX` to select a `deepagents-code` sandbox provider. Optional `DEEPAGENTS_TALON_SANDBOX_ID`, `DEEPAGENTS_TALON_SANDBOX_SNAPSHOT`, and `DEEPAGENTS_TALON_SANDBOX_SETUP` select an existing sandbox, snapshot, and setup script. With no sandbox setting, Talon uses the runtime's default local-shell backend. When a sandbox is configured but cannot start, startup fails; Talon does not silently fall back to host execution.
-
-A sandbox created by Talon is closed at host exit, while an attached sandbox ID is retained. Cancellation during thread-based startup is handled so a sandbox that finishes starting after cancellation is still closed. The sandbox backend receives execution and most filesystem work. Talon routes only assistant `skills/`, `memory/`, and artifact blobs to host-backed virtual filesystems, so a sandboxed agent cannot rewrite assistant state such as `tools.json`; inbound documents are staged into the sandbox working directory.
-
-This routing is not complete containment. Host-side skills, memory, blobs, process configuration, MCP endpoints, provider credentials, sandbox identity, mounts, and egress each have their own trust boundary. A setup script and MCP definition can themselves introduce authority. Configure the sandbox provider's identity, networking, mounts, resource limits, and secrets independently. See [sandbox partners](sandbox-partners.md) and [security](../operations/security.md).
-
-## Observability and safe operations
-
-LangSmith tracing is opt-in: it requires both truthy `LANGSMITH_TRACING` and `LANGSMITH_API_KEY`. For each host invocation Talon supplies a context with the selected project (default `deepagents-talon`), stable Talon/assistant/trigger tags, and request metadata including assistant, conversation, channel, sender, and approval status. Treat external tracing as a data export and configure it accordingly.
-
-Structured local events are JSON records prefixed with `talon_event`. Logging redacts identifiers under known PII keys, secret-like keys, bearer strings, secret assignments, URL credentials, and query strings. `DEEPAGENTS_TALON_AGENT_ACTIVITY_LOGGING` separately opts into per-run model and tool lifecycle events. Its tool input/output previews are recursively bounded, redacted, and truncated to 1,000 characters, but redaction is heuristic—not a guarantee that arbitrary sensitive content is safe to log.
-
-Useful operational checks include:
-
-- Review channel exposure and operator IDs before connecting a channel; admission and command authority are distinct.
-- Configure a real sandbox for untrusted input rather than relying on redaction, MCP mediation, or HITL.
-- Check logs when an MCP reload remains inactive; the runtime intentionally keeps the previous graph after a refresh failure.
-- Set tracing and activity logging only after deciding where metadata and redacted previews may be retained.
-
-## Focused verification
-
-The host tests exercise lifecycle unwind, callback interception, cancellation/replacement behavior, metadata ownership, delivery, approvals, authorization binding, and failure sanitization. Observability tests verify trace opt-in/context metadata, JSON event structure, redaction of IDs and credentials, and bounded activity previews. From `libs/talon`, run:
+Run from `libs/talon`, or use `--directory libs/talon` from the repository root:
 
 ```bash
+cd libs/talon
 uv sync --group test
-uv run --group test pytest tests/test_host.py tests/test_observability.py
+AGENT_ASSISTANT_ID=local AGENT_MODEL=<provider>:<model-id> uv run deepagents-talon --once
 ```
+
+The `deepagents-talon` CLI accepts `--whatsapp`, `--telegram`, `--discord`, and `--slack`; the corresponding `DEEPAGENTS_TALON_<CHANNEL>_ENABLED` setting also enables an adapter when its value is `1`, `true`, or `yes`. It provides `mcp config`, `mcp login <server>`, and `pairing list|approve|revoke|pause-jobs` administration commands. `pause-jobs` must be run while Talon is stopped because the host is the cron store's sole writer.
+
+The CLI validates and namespaces the assistant ID, initializes its home and default approval policy, prunes retained cron/media state, constructs enabled channels, then builds the runtime. Without `AGENT_MODEL` or `DEEPAGENTS_TALON_MODEL`, it deliberately uses the echo runtime. With a model, it opens the configured sandbox, checkpointer, and history archive, loads MCP tools, and passes their refresh/reload hooks, assistant manifests, cron store, and sandbox backend into `DeepAgentRuntime`. A persistent scheduler is attached only if one or more channels were configured. A sandbox startup failure exits; it does not silently use host execution.
+
+```mermaid
+flowchart TD
+    Cli["deepagents-talon CLI"] --> Config["TalonConfig and assistant home"]
+    Config --> Cleanup["retention cleanup"]
+    Config --> Channels["enabled channel adapters"]
+    Config --> Runtime["echo or DeepAgentRuntime"]
+    Channels --> Host["TalonHost"]
+    Runtime --> Host
+    Host --> Scheduler["scheduler when channels exist"]
+    Channels --> Request["AgentRequest"]
+    Request --> Runtime
+    Runtime --> Result["AgentResult"]
+    Result --> Host
+    Host --> Channels
+```
+
+*The host translates provider events to runtime invocations and owns reply delivery; the runtime owns the agent graph.*
+
+`TalonHost.start()` ensures the home and starts the runtime, binds callbacks and starts channels, then starts the scheduler. It tracks a channel before starting it, so a partially started channel is stopped during reverse-order unwind. On shutdown it cancels background dispatch and active work before stopping channels in reverse order, then scheduler and runtime; individual stop errors are logged without preventing remaining cleanup. `AgentRequest` contains host-supplied metadata and optional channel handlers for approval, progress, questions, file sending, OAuth authorization, and breakout work. `AgentResult` returns acknowledged background-result IDs so the host can requeue work if it cannot deliver the reply.
+
+## Assistant home and state ownership
+
+The assistant ID is restricted to a safe, 128-character identifier and namespaces `~/.deepagents/<assistant_id>/` by default; `DEEPAGENTS_TALON_HOME` changes the parent. `ensure_home()` creates the home and key children with owner-only permissions, installs missing defaults without overwriting existing files, and creates `tools.json` if absent. Treat the home, MCP configuration, and credential state as operator-owned rather than agent-editable workspace content.
+
+| Domain | Owner and location | Meaning |
+| --- | --- | --- |
+| Checkpoints | LangGraph checkpointer; default `checkpoints.sqlite` in the assistant home | Graph/thread recovery; `DEEPAGENTS_TALON_CHECKPOINT_URI` selects it independently. |
+| Conversation archive | `ConversationSaver`; default archive or `DEEPAGENTS_TALON_HISTORY_URI` | Searchable delivered-reply history, scoped to trusted channel and chat. |
+| Interaction policy | `tools.json`, `pairing.json`, and `models.json` in the home | Approval prompts, paired senders, and the assistant-wide model selection. |
+| Operational files | `cron/`, `channels/`, inbound media, manifests, and agents | Scheduler data, adapter state, downloaded input, and local configuration. |
+
+History URI validation is independent of checkpoint selection. At startup, retention cleanup separately prunes completed cron records after `DEEPAGENTS_TALON_CRON_RETENTION_DAYS` (30 days by default) and inbound media after `DEEPAGENTS_TALON_INBOUND_MEDIA_RETENTION_HOURS` (24 hours by default). It does not imply deletion of checkpoints, archives, pairing state, or approval policy.
+
+### Memory, models, and graph snapshots
+
+When configured memory sources exist, `TalonMemoryMiddleware` reloads them before every turn instead of retaining `memory_contents` in checkpoint state. It also aligns the injected system-message cache breakpoint with Talon's one-hour prompt-cache TTL, avoiding invalid shorter-after-longer Anthropic cache ordering.
+
+`/model` lists models for any sender but only an operator can change the assistant-wide selection. A requested model is constructed before its selection is persisted to `models.json`; `default` clears the saved override. A turn captures its selected model before invocation, so a concurrent switch affects later turns only. The runtime resolves the selected model per invocation, falls back to the default if that selected model is no longer usable, and sizes its cached summarizer for that selected model; subagents retain the startup summarizer.
+
+## Approval and interaction boundaries
+
+On first initialization, `tools.json` has five exact-name defaults: `update_tool_approvals`, `delete_conversations`, `update_mcp_server`, `start_async_task`, and `send_message`. A `true` value requests a human approval interrupt; it does not grant authorization or make a tool available. Reads require a bounded no-follow regular file. Updates use an expected byte revision and atomic merge, so they take effect on the next invocation rather than mutate the active graph snapshot. Keep approval policy distinct from pairing: pairing admits a sender; approvals govern selected tool interrupts for an admitted request.
+
+The host supplies interaction callbacks only for the originating eligible turn. Accordingly, `send_file` is assembled into the main graph over the agent filesystem backend but rejects subagent or handlerless invocation. It enforces the configured byte limit, sanitizes recipient-facing names by neutralizing separators and control/format characters, rejects dot-only names, retains a useful extension, and does not expose channel failure details to the model. The host stages a private no-follow file in a per-send directory, uploads through the origin channel with retry while the turn remains eligible, and removes the directory in every outcome.
+
+Inbound media remains untrusted. Talon preserves user text, renders document paths as JSON-escaped untrusted notices and binary media as path notices, and attaches a base64 image block only for a readable image-classified file at most 5 MiB.
+
+## Channels and delivery
+
+Talon has WhatsApp, Telegram, Discord, and Slack adapters. Configure each adapter's credentials and exposure policy before enabling it. Sender pairing is available only for Discord, Slack, and Telegram. Its store atomically persists pending codes and approved channel-bound senders, fails closed if pairing state cannot be read, and gives a paired sender access without authority to pair others or change approvals.
+
+WhatsApp uses an authenticated HTTP loopback bridge. The Python adapter validates loopback URLs and sends a bearer token, may launch and health-check the Node process, and the bridge rejects unauthenticated calls or send operations before its WhatsApp client connects.
+
+Slack is enabled by `--slack` or `DEEPAGENTS_TALON_SLACK_ENABLED`; bot and app tokens are required for Socket Mode. It authenticates with `auth_test`, acknowledges envelopes before dispatch, deduplicates bounded recent event IDs, and reports an SDK reconnect closure as reconnecting. It accepts DMs and `app_mention` events only, discarding bot and unsupported subtype events. DMs use the channel as the conversation ID; channel work uses the thread root.
+
+Slack's inbound download sends the bot token only to exact HTTPS `files.slack.com` URLs, rejects redirects, applies declared and streamed size caps, writes owner-only no-follow files, and removes partial output on failure. Outbound text is conservatively formatted and chunked at 4,000 characters with mention restrictions. Outbound media is validated under the configured outbound root and streamed externally only to a Slack file host before upload completion.
+
+A new message for an active conversation cancels the prior turn and recovers persisted state before replacement work. History scope is supplied from trusted request metadata. Scheduled turns can look up that scope but do not archive or delete conversations; archive operations remain isolated by channel and chat.
+
+## MCP and OAuth
+
+MCP configuration is loaded by `MCPToolProvider` and should remain outside the agent workspace. The provider adds status, reload/configuration, and OAuth-authentication tools around loaded MCP tools; it serializes refreshes and rejects management-tool name collisions. A tool refresh is made visible only after the runtime successfully builds its replacement graph, so a failed reload leaves the previous graph usable. Running turns retain their graph snapshot.
+
+For OAuth MCP servers, authorization is channel-bound when invoked by a chat, and scheduled jobs or background subagents without an authorization handler fail with guidance to authorize from chat or run `deepagents-talon mcp login <server>`. File token storage is identity-derived from server URL and OAuth settings, uses owner-only directories/files and locked atomic updates, preserves a previous refresh token when a refresh response omits it, and does not persist an environment-configured client secret. OAuth endpoint discovery uses safe HTTPS URL validation and rejects unsafe endpoints or redirects.
+
+## Sandbox and package boundary
+
+Sandboxing is opt-in for agent shell and file tools through `DEEPAGENTS_TALON_SANDBOX`. Talon does not fall back to host execution after sandbox startup failure. MCP tools, web tools, and host-side channel/media processing still execute on the host; this is not a multi-tenant boundary. Run Talon under an OS account and with credentials appropriate to the most privileged enabled integration.
+
+Talon requires Python `>=3.14,<3.15`, declares `deepagents>=0.7.43` and `deepagents-code>=0.2.16,<1.0.0`, and keeps that `deepagents-code` floor in the `openshell`, `media`, and `media-cpu` extras.
+
+## Focused validation
+
+`tests/test_host.py` exercises lifecycle unwind, routing, interruption, delivery, approvals, and channel-bound OAuth callbacks. `tests/unit_tests/test_model_selection.py` covers operator-only persistent selection, unavailable-model fallback, selected-model caching/context budgets, and gateway validation. For channel/media boundaries, run `tests/channels/test_slack.py`, `tests/test_media.py`, and `tests/unit_tests/test_file_sending.py`; for scoped archives and policy updates, run the archive and tool-approval unit tests.

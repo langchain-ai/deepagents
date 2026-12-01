@@ -1,8 +1,11 @@
 ---
 type: scheduling and background-work model
 title: Talon Scheduling and Background Work
-description: How Talon persists and executes unattended cron jobs, routes results, and separates scheduled inline delegation from detached attended-chat subagents. Covers approval and hook boundaries, delivery acknowledgement, operational limits, and safe shutdown.
+description: How Talon persists unattended cron jobs, runs process-local chat-owned workers, and delivers their results. Covers lifecycle, revocation, unattended authority, and file-delivery boundaries.
 tags: [talon, scheduling, cron, background-work, subagents, delivery]
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-11-30T08:04:23.793Z
 sources:
   - id: openwiki-source-6a038e6e1a11f450bcafce54
     resource: repo://libs/talon/deepagents_talon/__main__.py
@@ -22,27 +25,40 @@ sources:
     resource: repo://libs/talon/deepagents_talon/host.py
   - id: openwiki-source-665a21e2fbd09a89d3f13ac0
     resource: repo://libs/talon/deepagents_talon/runtime.py
+  - id: openwiki-source-444dd041f0001b6042aeee4c
+    resource: repo://libs/talon/deepagents_talon/subagent_control.py
   - id: openwiki-source-2d1f686d24d8182f60108ae7
     resource: repo://libs/talon/deepagents_talon/subagents.py
+  - id: openwiki-source-8614e79d8a8371505c879e50
+    resource: repo://libs/talon/tests/unit_tests/test_pairing.py
+  - id: openwiki-source-a4cc4beb110c42a169caf195
+    resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
   - id: openwiki-source-f2859f71853cf2cbdb40aaa3
     resource: repo://libs/talon/tests/unit_tests/test_scheduled_history.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-04T08:04:03.075Z" }
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-04T08:04:03.075Z
+  - id: openwiki-source-cf14bb91e6251d6d6d4a9413
+    resource: repo://libs/talon/tests/unit_tests/test_subagent_control.py
+generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
 ---
 
 # Talon Scheduling and Background Work
 
-Talon has two deliberately different asynchronous models. `CronJobStore` persists assistant-scoped scheduled prompts in `jobs.json`; `PersistentCronScheduler` claims due records and calls the host to run and deliver them. `BackgroundSubagents`, in contrast, retains process-local worker handles for an attended conversation and injects completed work into a later main-agent turn. The CLI installs a persistent scheduler only when channels are configured, wiring it to `TalonHost.run_scheduled_job` and the cron delivery callback.
+Talon has three deliberately different forms of deferred or delegated work:
 
-> **Security boundary:** Talon is experimental. A cron fire is unattended delegated access to the installed assistant, not an attended conversation, an approval queue, or a sandbox. Protected actions that interrupt for approval are rejected. A normal channel turn may use its supplied approval handler; its detached workers cannot carry that handler beyond the turn.
+- **Durable cron work** is persisted in `jobs.json`, claimed by `PersistentCronScheduler`, run by the host, and delivered to its recorded origin.
+- **Attended-chat background work** is an in-memory, conversation-owned worker. Its result is injected into a later main-agent turn; workers and pending results do not survive a process restart.
+- **Scheduled delegation** is not detached work. A cron turn waits for `task` or `start_async_task` in the same turn and uses the returned result before completing.
 
-## Persistent scheduled jobs
+The CLI installs the persistent scheduler only when at least one channel is configured, wiring `CronJobStore` to `TalonHost.run_scheduled_job` and a delivery callback.
 
-A persisted job carries its prompt, parsed schedule, recurrence/end limits, enabled and next-run state, last outcome/error, trusted origin, delivery selection, claim timestamp, and optional pinned skills. Cron tools create, list, edit, and remove jobs **only in the current origin scope**. They support relative one-shot and recurring times, timezone-aware wall-clock times, and five-field cron expressions. Wall-clock and cron schedules retain local-time semantics across daylight-saving changes.
+> **Unattended authority boundary:** Talon is experimental. Cron fires and background-result delivery turns have no operator who can approve or complete interactive authorization. Cron approvals are automatically rejected, background delivery receives neither approval nor authorization handler, and detached workers clear the authorization handler inherited from their launch turn. Do not add an approval or authorization path that can outlive the party able to answer it.
+>
+> Cron execution calls the host without a file handler. A `background_delivery` follow-up currently receives the ordinary active-turn file handler and can therefore send a file to the chat while unattended. This is a boundary gap to remove, not supported authority or an extension point to preserve.
 
-The origin is host-derived metadata, not a destination chosen by the model. It scopes job management and identifies the provider/conversation eligible for delivery. `deliver_to` only selects a threaded result target—thread or top-level channel—and does not expand who can view or modify jobs.
+## Durable cron lifecycle
+
+A persisted job includes its prompt, schedule and recurrence/end state, next run, last status/error, trusted origin, delivery choice, claim timestamp, and optional pinned skills. Cron tools create, list, edit, and remove only jobs in the current origin scope. They support relative, timezone-aware wall-clock, and five-field or supported `@`-macro cron schedules. Repeat caps and `until` bounds apply only to recurring jobs, and `deliver_to` selects only the result target.
+
+Timezone-aware daily and cron schedules are calculated from local wall-clock candidates: a spring-forward gap moves to the first valid minute, while an ambiguous fall-back time uses the earlier occurrence and fires once.
 
 ```mermaid
 sequenceDiagram
@@ -51,80 +67,92 @@ sequenceDiagram
     participant Host as TalonHost
     participant Runtime as DeepAgentRuntime
     participant Channel as Channel adapter
-    Scheduler->>Store: discard finished records
-    Scheduler->>Store: find due jobs and persist claim
+    Scheduler->>Store: sweep finished records
+    Scheduler->>Store: claim due job and persist next run
     Scheduler->>Host: run claimed job
-    Host->>Runtime: invoke cron turn
-    Runtime-->>Host: text or error
-    Scheduler->>Store: record outcome
-    Scheduler->>Channel: deliver non-silent text
+    alt origin revoked
+        Host-->>Scheduler: revoked run error
+        Scheduler->>Store: record error
+    else active origin
+        Host->>Runtime: cron metadata and prompt
+        Runtime-->>Host: text or error
+        Scheduler->>Store: record outcome
+        alt non-silent text
+            Scheduler->>Channel: deliver to stored origin target
+            Channel-->>Scheduler: success or failure
+            Scheduler->>Store: replace ok with error on failure
+        else blank or SILENT text
+            Scheduler-->>Scheduler: suppress delivery
+        end
+    end
 ```
 
-*Scheduled lifecycle: claim/advance is durable before execution; delivery follows a successful non-silent run.*
+*Scheduled lifecycle: durable state advances before execution; revocation and delivery failures become failed runs.*
 
-Each tick sweeps finished records, then handles due jobs sequentially. `advance_next_run` rechecks that a job is enabled and due, advances or finishes its schedule, and persists the claim before host invocation. Consequently, an occurrence is effectively at-most-once: if the process fails after the claim write, that occurrence is not made due again. A job past `until` beyond its small tick-latency grace is finished rather than run after its requested window. Finished successful jobs can disappear during the sweep; failed or unresolved claimed jobs are retained for inspection and `prune_completed` is the retention cleanup path.
+Each tick sweeps finished records before finding due jobs, then processes them sequentially. `advance_next_run` rechecks eligibility and writes advanced or completed state before host invocation. This claim-before-run transition is effectively at-most-once per occurrence: a process failure after the claim is durable does not make that occurrence due again. A job past `until`, beyond a small tick-latency grace, is finished rather than delivered after its requested window. An unexpected ticker failure is logged and retried at the normal interval.
 
-The scheduler marks exceptions from execution as errors. For returned text it first records `ok`, suppresses blank output and output with `[SILENT]` at either trimmed end, then changes the outcome to an error if delivery raises. A failed tick is logged and retried at the normal tick interval instead of killing the ticker.
+An invocation exception is recorded as an error. After returned text, the scheduler records `ok`, suppresses empty text and text whose trimmed start or end is `[SILENT]`, and changes the outcome to error if delivery raises. The host resolves the recorded origin channel and uses `send_with_retry` for the selected target; a missing origin adapter is not rerouted elsewhere.
 
-## Cron invocation, authority, and delivery
+### Host execution, history, skills, and revocation
 
-For every fire, the host locks a stable root based on the job ID, but creates a unique run conversation ID. Thus fires of the same job serialize while each begins with fresh checkpointed history, rather than continuing a previous scheduled prompt. The host bounds a run to 30 minutes; on timeout, or when revocation of the paired DM sender cancels the run, it attempts checkpoint interruption recovery before reporting failure.
+For each fire, the host locks a stable per-job cron root but creates a unique run conversation ID. Fires of one job serialize, while each starts with a fresh checkpoint thread rather than continuing a prior scheduled prompt. A run is bounded to 30 minutes; timeout recovery interrupts its checkpoint thread before reporting failure.
 
-The host supplies `trigger: "cron"`, the durable origin metadata, and any pinned skills. If persistent history and the origin adapter are available, the run receives the origin chat's history scope read-only. The runtime does not archive the cron turn into that chat's history, although a final reply successfully delivered by the host may be recorded as delivery history.
+A paired sender's `/pair revoke` marks that origin revoked, cancels its in-flight scheduled runs, and pauses its persisted jobs. A run checks revocation before it starts; delivery checks it for every retry attempt, so an already-produced result is withheld. Re-approval clears the host's live revoked-sender mark, but does not itself re-enable a job that revocation paused.
 
-Cron receives no host approval or authorization handler. The runtime auto-rejects approval interrupts for `trigger: "cron"`, so cron cannot wait for a person to authorize a protected action. Its model is also told that delegation completes within the current turn; this avoids a scheduled answer ending while work is still pending.
+The host supplies `trigger: "cron"`, trusted origin metadata, and pinned skills. If persistent history and the origin adapter are available, a cron turn can read the origin chat history scope but does not archive its own execution transcript there. A final reply is archived only after host-confirmed delivery.
 
-For non-silent text, the CLI delivery callback resolves the stored origin's channel adapter; if none remains, it logs and drops the result rather than retrying through another provider. Otherwise `TalonHost` uses `send_with_retry` against the selected channel/thread target. A send failure reaches the scheduler and changes that run's recorded outcome to an error.
+A job may pin at most eight validated, order-preserving, de-duplicated skill names. The host forwards them as `pinned_skills`; the runtime accepts such metadata only for a cron request and injects it into the model payload.
 
-## Skills, hooks, and graph assembly
+## Attended-chat background subagents
 
-A job can pin at most eight lowercase skill names. Validation deduplicates without changing order and does not require a skill to be installed at creation time. The host forwards the names as `pinned_skills`; the runtime admits this metadata only on cron requests and includes it in the model payload. Channel metadata cannot force pinned skills into an ordinary turn.
+In an attended turn, `task` and `start_async_task` create in-memory workers owned by the conversation and immediately return a task ID. The table holds at most 128 entries. Running workers share a configurable cross-conversation limit—four by default via `DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS`—have a one-hour timeout, and clamp results to 64,000 characters. At capacity, an attended launch is refused rather than queued.
 
-At the start of every runtime invocation, Talon reloads a trusted assistant-home hook configuration if `hooks.json` exists; workspace hooks are explicitly excluded. The resulting per-turn snapshot records committed messages and resolves hook interrupts before remaining tool-approval interrupts. It validates hook snapshot, thread, and prompt identities, so a hook request cannot be resumed in a different turn. Fresh local subagents receive an isolated child hook identity, prompt, and transcript while retaining the parent snapshot; their hook decisions still do not bypass Talon's approval policy.
+Workers retain copied request context where needed but receive neither authorization handler nor approval operator. Failure, timeout, remote stream failure, or approval interrupt becomes safe result text rather than exposing arguments or credentials. Remote definitions load fail-closed from `[async_subagents]`: each requires a name, description, and graph ID; optional URL and string headers are validated. Remote streams use `on_disconnect="cancel"`.
 
-## Detached work for attended chat
-
-In an attended turn, `task` and `start_async_task` create in-memory conversation-owned workers and immediately return a task ID. The conversation can continue while work runs. When a worker has a result, the runtime inserts it as a keyed user-data message on a later main-agent turn; results and workers vanish on process restart.
-
-The job table stores at most 128 entries. Running workers share a configurable, cross-conversation limit (four by default), so excess launches are refused. A detached worker is limited to one hour and 64,000 result characters. It gets necessary copied context, but clears the authorization handler and disables operator status; no approval prompt can outlive the originating turn. Ownership checks restrict inspection and cancellation to the owning conversation, and cancelling that conversation discards its pending results.
+Only the owning conversation can list, inspect, message, or cancel its workers. Inspection returns final result plus bounded lifecycle/model/tool metadata and message receipt IDs/statuses; activity omits reasoning, arguments, tool outputs, and message text. Guidance is bounded, accepted only for Talon-built local workers, and injected at the worker's next model boundary without interrupting active work.
 
 ```mermaid
 flowchart TD
-    Start["Attended turn launches task"] --> Worker["In-memory worker"]
-    Worker --> Pending["Result pending for owner"]
-    Pending --> Dispatch["Host background dispatch"]
-    Dispatch --> Main["Follow-up turn receives keyed result data"]
-    Main --> Ack["Completed turn acknowledges result IDs"]
-    Ack --> Delivery{"Host delivers reply"}
-    Delivery -->|"yes"| Done["Keep acknowledged"]
-    Delivery -->|"no"| Requeue["Offer only those IDs again"]
-    Requeue --> Dispatch
+    Launch["Attended turn launches worker"] --> Pending["Worker stores completed result"]
+    Pending --> Scan["Host scans ready owner results"]
+    Scan --> Gate{"Conversation eligible"}
+    Gate -->|"no"| Scan
+    Gate -->|"yes"| Followup["Unattended background delivery turn"]
+    Followup --> Inject["Runtime injects keyed result data"]
+    Inject --> Completed{"Main turn completes"}
+    Completed -->|"no"| Retry["Count failed result delivery"]
+    Retry --> Scan
+    Completed -->|"yes"| Ack["Acknowledge consumed result IDs"]
+    Ack --> Sent{"Host sends reply"}
+    Sent -->|"yes"| Final["Result remains acknowledged"]
+    Sent -->|"no"| Requeue["Requeue returned IDs"]
+    Requeue --> Scan
 ```
 
-*The host initiates a follow-up turn for ready results; acknowledgement means that the main agent consumed the result, not that the user received the reply.*
+*Background-result delivery acknowledges main-turn consumption, then requeues work if its reply never reaches the conversation.*
 
-While the host is running, its background loop scans approximately once a second. It will not start a follow-up while the conversation or its history scope is locked, an agent turn is active, the conversation is blocked or superseded, or no result is ready. When it does start one, the host marks it `background_delivery` and removes both approval and authorization handlers: it is an unattended processing turn, not a way to reuse the authority of the original chat message. Failed or still-unconsumed follow-ups are retried with capped exponential backoff, while a successful consumption clears that retry state.
+While running, the host polls ready background-subagent results, skips conversations that are locked, active, blocked, superseded, or not ready, and starts an unattended `background_delivery` follow-up only after claiming a capped exponential-backoff retry slot. The runtime acknowledges results only after the main turn completes. Failed processing counts toward a three-attempt limit; if host delivery is discarded because a newer turn supersedes it or cancellation intervenes, the returned IDs are requeued instead.
 
-If the main turn fails while processing offered results, the runtime counts the failed delivery attempt and drops a result after three failures. Once a main turn completes, it acknowledges the consumed IDs and returns them with `AgentResult`; if the host later discards, supersedes, or is cancelled before sending that reply, it requeues only those IDs. This prevents silently losing delivered work without resurrecting cancelled, pruned, or unrelated results.
+## Scheduled delegation is inline
 
-### Scheduled delegation is inline
+A cron turn has no later user turn into which detached work could be delivered. For `trigger: "cron"`, delegation is inline: it returns work in the same turn, creates no background job, hides inspection, messaging, listing, and cancellation tools, and refuses nested delegation.
 
-A scheduled turn has no later user turn to receive detached work. Therefore `task` and `start_async_task` run inline to completion: no background job or later handoff is created. The runtime changes delegation guidance, hides `list_subagents` and `cancel_subagent`, and blocks nested delegation.
+Inline scheduled calls queue behind a separate four-slot limit rather than consuming the attended-worker limit. `DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT` configures the positive per-delegation timeout. Timeout or failure becomes a safe tool error. A cron turn has no approval operator or authorization handler, so protected action cannot be approved or authorized.
 
-Inline scheduled work uses a separate four-slot semaphore, so fan-out queues instead of consuming attended-worker capacity or returning a capacity refusal. Each call has a 10-minute default timeout and output is clamped to 64,000 characters. Timeout and failure become safe tool errors rather than escaping the graph and causing a retry that might relaunch sibling calls.
+Fresh local subagents retain the parent graph's applicable approval policy for explicitly attached tools. Foreground tasks can surface approvals to the parent, detached tasks safely report an unmet approval, and opaque precompiled subagents are refused when policy enforcement is required. Talon reloads only trusted assistant-home hooks for each runtime turn, validates hook interrupts against the turn snapshot, thread, and prompt, and gives fresh local subagents child hook identities and transcripts while retaining the parent snapshot.
 
-Remote async targets are read fail-closed from `[async_subagents]` in `~/.deepagents/config.toml` by default: each definition needs a name, description, and graph ID; optional URL and string headers are validated. A remote invocation streams with `on_disconnect="cancel"`; stream errors and approval interrupts become safe result text.
+## Operations and safe changes
 
-## Shutdown and operations
+`CronJobStore` locks coordinate complete reads and mutations only among store instances in the current process; they do not coordinate other processes, execution, or delivery. A `jobs.json` file therefore requires one owner process.
 
-Cron-store locks serialize whole reads and mutations among store instances in the **same process** only. They do not coordinate processes, execution, or delivery. Run one owner process for a `jobs.json` file.
+During shutdown, runtime cancels background workers before closing graph or checkpoint resources. If workers outlive the cancellation wait, shutdown raises and leaves those resources open; the host logs component-stop failures and continues its sequence.
 
-Host shutdown cancels its background dispatch loop and in-flight agent work, stops channels, then the scheduler, then the runtime. It logs a component stop failure and continues stopping later components. Runtime shutdown first cancels background workers; if one remains after the cancellation wait, it raises and deliberately leaves graph/checkpoint resources open so a live worker cannot write through a closed checkpointer.
-
-When changing this area, preserve the durable claim-before-run transition, trusted origin propagation, cron approval rejection, hook identity isolation, and the distinction between inline scheduled delegation and detached attended work.
+When changing this area, preserve the durable claim-before-run transition, trusted-origin propagation, revocation checks, unattended cron and delivery authority boundaries, worker ownership/privacy, and the distinction between detached attended work and inline scheduled delegation. Do not retain or expand the background-delivery file-handler gap.
 
 ## Focused tests
 
-`libs/talon/tests/cron/test_scheduler.py` covers claims, outcomes, silent output, delivery failure, ticker recovery, and sequential progress after a bounded stalled job. `libs/talon/tests/test_host.py` covers scheduled-run timeout recovery, per-job serialization, the unattended background-delivery turn, and scheduled delivery. `libs/talon/tests/unit_tests/test_scheduled_history.py` covers fresh scheduled conversation IDs, read-only origin history, and delivery-target choice. `libs/talon/tests/unit_tests/test_background.py` covers capacity, ownership, cancellation, acknowledgement/requeue, failed deliveries, remote cancellation, inline cron delegation, and shutdown. `libs/talon/tests/unit_tests/test_hooks.py` covers trusted hook loading, approval interaction, per-turn isolation, and child-subagent hook contexts. `libs/talon/tests/test_runtime.py` covers runtime graph wiring, origin capture for cron tools, approval rejection for cron, tool refresh/reload, and local/remote subagent assembly.
+`libs/talon/tests/cron/test_scheduler.py` covers claiming, outcomes, silent output, delivery failure, ticker recovery, and sequential execution. `libs/talon/tests/test_host.py` covers scheduled timeout recovery, serialization, unattended result delivery, and scheduled delivery. `libs/talon/tests/unit_tests/test_pairing.py` covers revocation cancelling a scheduled run, withholding finished output, and resuming delivery after re-approval.
 
-See also [state persistence](./state-persistence.md), [subagents and skills](./subagents-skills.md), [Talon channel admission](./talon-channel-admission.md), [Talon integration](../integrations/talon.md), and [security operations](../operations/security.md).
+`libs/talon/tests/unit_tests/test_background.py` covers worker capacity, ownership, cancellation, acknowledgement/requeue, failure limits, remote cancellation, inline cron delegation, and shutdown. `libs/talon/tests/test_runtime.py` and `libs/talon/tests/unit_tests/test_subagent_control.py` cover runtime boundaries and cooperative worker control.
+
+See also [subagents and skills](./subagents-skills.md), [Talon channel admission](./talon-channel-admission.md), [security](../operations/security.md), and [testing guide](../testing/testing-guide.md).

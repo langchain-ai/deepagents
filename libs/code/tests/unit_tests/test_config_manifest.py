@@ -25,6 +25,7 @@ from deepagents_code.client.commands.config import (
     _source_label,
     run_config_command,
 )
+from deepagents_code.config import _PROJECT_DOTENV_DENIED_ENV_KEYS
 from deepagents_code.config_manifest import (
     MCP_TOOL_TIMEOUT_CEILING,
     MCP_TOOL_TIMEOUT_FLOOR,
@@ -47,6 +48,39 @@ if TYPE_CHECKING:
 # config file, or built-in defaults; adding the env var here would hide the
 # config/default cases these tests are trying to verify.
 pytestmark = pytest.mark.self_managed_update_check
+
+
+@pytest.mark.parametrize(
+    ("env_value", "toml_value", "expected"),
+    [
+        ("12", None, (12.0, "env (DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT)")),
+        ("0", None, (30.0, "default")),
+        ("nan", None, (30.0, "default")),
+        (None, None, (30.0, "default")),
+        # `dcode config` reports the fallback, not a rejected value.
+        ("999", 45.0, (45.0, "config.toml")),
+    ],
+)
+def test_mcp_startup_timeout_resolves_env_and_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str | None,
+    toml_value: float | None,
+    expected: tuple[float, str],
+) -> None:
+    """Out-of-range discovery deadlines fall through to the next source."""
+    from deepagents_code.config_manifest import resolve_mcp_startup_timeout_with_source
+
+    if env_value is None:
+        monkeypatch.delenv(_env_vars.MCP_STARTUP_TIMEOUT, raising=False)
+    else:
+        monkeypatch.setenv(_env_vars.MCP_STARTUP_TIMEOUT, env_value)
+    toml = {"mcp": {"startup_timeout": toml_value}} if toml_value else {}
+
+    assert resolve_mcp_startup_timeout_with_source(toml_data=toml) == (
+        pytest.approx(expected[0]),
+        expected[1],
+    )
+    assert _env_vars.MCP_STARTUP_TIMEOUT in _PROJECT_DOTENV_DENIED_ENV_KEYS
 
 
 def test_mcp_tool_timeout_resolves_env_and_bounds(
@@ -175,6 +209,27 @@ def _resolve_manifest_option(
 
 
 # --- Drift / coverage -------------------------------------------------------
+
+
+def test_manifest_cli_flags_are_registered() -> None:
+    """Every advertised settings flag exists in the CLI parser."""
+    from deepagents_code.main import build_parser
+
+    parsers = [build_parser()]
+    flags: set[str] = set()
+    while parsers:
+        for action in parsers.pop()._actions:
+            flags.update(action.option_strings)
+            if isinstance(action, argparse._SubParsersAction):
+                for subparser in action.choices.values():
+                    assert isinstance(subparser, argparse.ArgumentParser)
+                    parsers.append(subparser)
+    missing = {
+        option.key: option.cli_flag
+        for option in get_config_options()
+        if option.cli_flag and option.cli_flag not in flags
+    }
+    assert not missing, f"Settings advertise unregistered CLI flags: {missing}"
 
 
 def test_manifest_covers_every_provider_credential() -> None:

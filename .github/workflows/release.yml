@@ -12,6 +12,7 @@
 # https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github
 #
 # Flow: build -> pre-release-checks -> test-pypi -> publish -> release
+#   -> refresh-release-prs (dispatches release-please.yml)
 
 name: "🚀 Package Release"
 run-name: "release(${{ inputs.package-override || inputs.package }}):${{
@@ -82,6 +83,13 @@ on:
           "Tolerate a ripgrep install failure in pre-release checks
           (danger!) - the rg-gated artifact tests will skip. Passed automatically
           when the merged release PR carries the ci:skip-ripgrep label"
+      full-unit-tests:
+        required: false
+        type: boolean
+        default: false
+        description:
+          "Run the full unit-test suite in pre-release checks even when CI on
+          the release PR already passed on identical code"
 
 env:
   UV_NO_SYNC: "true"
@@ -172,10 +180,13 @@ jobs:
       # SHA (resolve-sha validates that ${WORKING_DIR}/pyproject.toml at the
       # input SHA declares the version being released). The build below and
       # all downstream jobs use the resolved SHA so wheel bytes and tag tree
-      # agree.
+      # agree. File contents are left out of the clone: git fetches the few
+      # it reads (that pyproject.toml, then the release SHA's tree on
+      # checkout) on demand.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: "📝 Log dispatch inputs"
@@ -516,11 +527,14 @@ jobs:
       release-body: ${{ steps.finalize-release-body.outputs.release-body }}
       tag: ${{ steps.check-tags.outputs.tag }}
     steps:
+      # Release notes read tags, commit lists, and one CHANGELOG.md, so file
+      # contents are left out of the clone and fetched on demand.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build.outputs.release-sha }}
           fetch-depth: 0
           fetch-tags: true
+          filter: blob:none
           persist-credentials: false
 
       - name: Check tags
@@ -593,6 +607,10 @@ jobs:
 
   test-pypi-publish:
     name: 🧪 Publish to TestPyPI
+    # Trusted publishers on (Test)PyPI are bound to this environment, so an OIDC
+    # token minted outside it cannot publish. The environment only allows `main`
+    # and `v[0-9]*` maintenance branches.
+    environment: release
     needs:
       - build
       - pre-release-checks
@@ -660,6 +678,9 @@ jobs:
     environment: release
     permissions:
       contents: read
+      # Read the release PR's CI results; see "Reuse release PR test results".
+      checks: read
+      pull-requests: read
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -703,6 +724,62 @@ jobs:
         with:
           name: dist
           path: ${{ env.WORKING_DIR }}/dist/
+
+      # Helper scripts come from the workflow's own revision, not the release
+      # SHA, which may predate them (same pattern as the release-notes script).
+      - name: Check out release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: _workflow
+          sparse-checkout: |
+            .github/scripts/release/install_ripgrep.sh
+            .github/scripts/release/release_pr_test_evidence.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Skips the unit-test suite when CI on the release PR already ran it on
+      # exactly this code: the release commit matches a PR commit whose CI
+      # tests passed (curated changelog aside), main had not moved since, and
+      # the wheel ships the tested source files byte for byte. CI tests the
+      # source tree and this job tests the wheel, so the last check is what
+      # makes them the same code. Any missing or ambiguous evidence prints
+      # reuse=false and the full suite runs as before; the script never fails
+      # the job. See the script's docstring for the exact conditions.
+      #
+      # Not with `dangerous-skip-ripgrep-check`: that comes from the release
+      # PR's `ci:skip-ripgrep` label, under which CI passes with the rg-gated
+      # tests skipped. Reusing that result would publish with no real-binary
+      # grep coverage and no "Published without ripgrep coverage" record, so
+      # those releases run the full suite and their own ripgrep install.
+      - name: Reuse release PR test results
+        id: reuse
+        if: ${{ !inputs.full-unit-tests && !inputs.dangerous-skip-ripgrep-check }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ needs.build.outputs.release-sha }}
+          PKG_NAME: ${{ needs.build.outputs.pkg-name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: |
+          set -euo pipefail
+          result=$(python3 _workflow/.github/scripts/release/release_pr_test_evidence.py)
+          printf '%s\n' "$result" >> "$GITHUB_OUTPUT"
+          reason=$(sed -n 's/^reason=//p' <<< "$result")
+          commit=$(sed -n 's/^commit=//p' <<< "$result")
+          if grep -qx 'reuse=true' <<< "$result"; then
+            echo "::notice title=Unit tests reused from release PR CI::$reason"
+            {
+              echo "### Unit tests reused from release PR CI"
+              echo ""
+              echo "$reason. CI's results for this package on Python $PYTHON_VERSION: https://github.com/${REPO}/commit/${commit}/checks"
+              echo ""
+              echo "The wheel ships the tested source files byte for byte, so the unit-test suite was not repeated. Re-dispatch with \`full-unit-tests=true\` to run it anyway."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Running the full unit-test suite: $reason"
+          fi
 
       - name: Verify package pins SDK at or ahead of workspace version
         if: |
@@ -762,10 +839,6 @@ jobs:
         run: |
           uv venv
           INSTALL_ARGS=(dist/*.whl)
-          # Talon transitively requires a prerelease deepagents pin via deepagents-code.
-          if [ "$PKG_NAME" = "deepagents-talon" ]; then
-            INSTALL_ARGS=(--prerelease allow "${INSTALL_ARGS[@]}")
-          fi
           # setup-uv exports UV_PYTHON, which overrides VIRTUAL_ENV for
           # `uv pip`; unset it so the install targets the `.venv` above.
           env -u UV_PYTHON VIRTUAL_ENV=.venv uv pip install "${INSTALL_ARGS[@]}"
@@ -781,7 +854,7 @@ jobs:
         working-directory: ${{ env.WORKING_DIR }}
 
       - name: Install sandbox provider extras
-        if: needs.build.outputs.package == 'deepagents-code'
+        if: needs.build.outputs.package == 'deepagents-code' && steps.reuse.outputs.reuse != 'true'
         run: uv sync --group test --extra all-sandboxes
         working-directory: ${{ env.WORKING_DIR }}
 
@@ -794,25 +867,9 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           INSTALL_ARGS=(dist/*.whl)
-          # Talon transitively requires a prerelease deepagents pin via deepagents-code.
-          if [ "$PKG_NAME" = "deepagents-talon" ]; then
-            INSTALL_ARGS=(--prerelease allow "${INSTALL_ARGS[@]}")
-          fi
           # setup-uv exports UV_PYTHON, which overrides VIRTUAL_ENV for
           # `uv pip`; unset it so the install targets the existing `.venv`.
           env -u UV_PYTHON VIRTUAL_ENV=.venv uv pip install "${INSTALL_ARGS[@]}"
-
-      # The installer comes from the workflow's own revision, not the release
-      # SHA, which may predate it (same pattern as the release-notes script).
-      - name: Check out ripgrep installer
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: _workflow
-          sparse-checkout: |
-            .github/scripts/release/install_ripgrep.sh
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
 
       # The install itself has no timeout: release artifacts must be validated
       # with the real ripgrep path exercised. `DEEPAGENTS_RIPGREP_EXPECTED=1`
@@ -829,6 +886,7 @@ jobs:
       # the binary landed (or was already on the image) -- and this is the run
       # where losing the symlink containment check matters most.
       - name: Install ripgrep
+        if: steps.reuse.outputs.reuse != 'true'
         env:
           SKIP_RIPGREP_CHECK: ${{ inputs.dangerous-skip-ripgrep-check }}
         run: |
@@ -863,6 +921,7 @@ jobs:
           exit 0
 
       - name: Run unit tests
+        if: steps.reuse.outputs.reuse != 'true'
         run: make test COV_ARGS= PYTEST_EXTRA="-v"
         working-directory: ${{ env.WORKING_DIR }}
 
@@ -897,6 +956,10 @@ jobs:
   publish:
     name: 🚀 Publish to PyPI
     # Publishes the package to PyPI
+    # Trusted publishers on (Test)PyPI are bound to this environment, so an OIDC
+    # token minted outside it cannot publish. The environment only allows `main`
+    # and `v[0-9]*` maintenance branches.
+    environment: release
     needs:
       - build
       - test-pypi-publish
@@ -979,8 +1042,8 @@ jobs:
       # `mark_release_tagged` creates `auto:release-tagged` if it is missing.
       # Label creation is POST /repos/{o}/{r}/labels, which GitHub gates on
       # Issues, not Pull requests. Without this the publish succeeds but the
-      # PR keeps `auto:release-pending`, and `guard-pending-release` then
-      # blocks every later release-please run.
+      # PR keeps `auto:release-pending`, and release-please.yml's guard then
+      # defers every later release-please run.
       issues: write
     env:
       WORKING_DIR: ${{ needs.build.outputs.working-dir }}
@@ -1213,6 +1276,53 @@ jobs:
             fi
           fi
 
+  # Refresh the open release PRs now that this publish has tagged its release.
+  #
+  # release-please.yml's `guard` step defers any push that lands
+  # while a release PR is still `auto:release-pending`, instead of polling
+  # until the publish finishes. Completing a publish does not push to main, so
+  # this dispatch is what runs release-please for those deferred commits. It
+  # must come after `mark-release` flips the label: the guard treats any label
+  # it sees as covered by a later dispatch, and that only holds if the
+  # dispatch follows the flip. The dispatched run is maintenance only; it
+  # never re-detects a release commit or dispatches a publish.
+  #
+  # Redundant dispatches (several packages finishing together, a re-run of
+  # this job) are harmless: release-please's job-level concurrency group keeps
+  # one pending run, and every run recomputes all components.
+  #
+  # Only for `main`: maintenance-branch releases do not feed release-please.
+  refresh-release-prs:
+    name: 🔄 Refresh open release PRs
+    needs:
+      - mark-release
+    if: always() && needs.mark-release.result == 'success' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # required for `gh workflow run`
+    steps:
+      # The package is already published and tagged by now. A failure here
+      # only means the other release PRs are not refreshed until the next push
+      # to main, but it is still red so the stranded refresh gets noticed.
+      - name: Dispatch release-please.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          # `--repo` is required: this job has no checkout for `gh` to read.
+          for attempt in 1 2 3; do
+            if gh workflow run release-please.yml --repo "${GITHUB_REPOSITORY}" --ref main; then
+              echo "::notice::Dispatched release-please.yml to refresh the open release PRs."
+              exit 0
+            fi
+            echo "::warning::Dispatching release-please.yml failed (attempt $attempt of 3)."
+            sleep 10
+          done
+          echo "::error::This package published and was tagged, but release-please.yml could not be dispatched, so the open release PRs were not refreshed. Recover with: gh workflow run release-please.yml --repo ${GITHUB_REPOSITORY} --ref main"
+          exit 1
+
   # Kick the Code SDK pin auto-bump once the SDK is live on PyPI. Only the
   # `deepagents` package release triggers this: the pin-bump workflow itself
   # compares the workspace SDK version to the Code pin and exits cleanly
@@ -1236,7 +1346,7 @@ jobs:
     steps:
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           client-id: ${{ vars.ORG_MEMBERSHIP_APP_CLIENT_ID }}
           private-key: ${{ secrets.ORG_MEMBERSHIP_APP_PRIVATE_KEY }}

@@ -42,18 +42,54 @@ def _capture_model_call(middleware: FilesystemMiddleware, messages: list[Any]) -
     return list(captured[0].messages)
 
 
-def test_other_tools_are_not_offloaded(tmp_path: Path) -> None:
+def test_other_tools_are_offloaded(tmp_path: Path) -> None:
     middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
     message = _media_message().model_copy(update={"id": "custom_result", "name": "custom_tool"})
 
     result = middleware.wrap_tool_call(_request("custom_tool"), lambda _: message)
 
     assert isinstance(result, ToolMessage)
-    assert result.content[0]["base64"] == PNG_B64
+    assert result.content == [{"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: PNG_DIGEST}]
+    assert (tmp_path / "blobs" / PNG_DIGEST).read_bytes() == PNG
 
-    response = ModelResponse(result=[AIMessage(content="ok")])
-    model_result = middleware.wrap_model_call(ModelRequest(model=None, messages=[result], state={"messages": [result]}, tools=[]), lambda _: response)
-    assert model_result is response  # No state update offloads the custom tool's media.
+
+@pytest.mark.parametrize(
+    ("block", "stub"),
+    [
+        (
+            {"type": "image", "url": f"data:image/png;base64,{PNG_B64}"},
+            {"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: PNG_DIGEST},
+        ),
+        (
+            {"type": "image", "url": f"data:image/png;base64,{PNG_B64}", "mime_type": "image/webp", "id": "img"},
+            {"type": "image", "mime_type": "image/webp", "id": "img", _BLOB_REF_KEY: PNG_DIGEST},
+        ),
+        (
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{PNG_B64}"}},
+            {"type": "image", "mime_type": "image/jpeg", _BLOB_REF_KEY: PNG_DIGEST},
+        ),
+    ],
+)
+def test_data_url_media_is_offloaded(tmp_path: Path, block: dict[str, Any], stub: dict[str, Any]) -> None:
+    middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
+    message = ToolMessage(content=[{"type": "text", "text": "Screenshot."}, block], name="browser_screenshot", tool_call_id="call_1")
+
+    result = middleware.wrap_tool_call(_request("browser_screenshot"), lambda _: message)
+
+    assert isinstance(result, ToolMessage)
+    assert result.content == [{"type": "text", "text": "Screenshot."}, stub]
+    sent = _capture_model_call(middleware, [result])
+    assert sent[0].content[1] == {key: value for key, value in stub.items() if key != _BLOB_REF_KEY} | {"base64": PNG_B64}
+
+
+@pytest.mark.parametrize("url", ["https://example.com/a.png", "data:image/svg+xml,<svg/>", "data:image/png;base64,not base64!"])
+def test_non_inline_urls_stay(tmp_path: Path, url: str) -> None:
+    middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
+    message = ToolMessage(content=[{"type": "image", "url": url}], name="custom_tool", tool_call_id="call_1")
+
+    result = middleware.wrap_tool_call(_request("custom_tool"), lambda _: message)
+
+    assert result is message
 
 
 def test_command_results_offload_every_message(tmp_path: Path) -> None:

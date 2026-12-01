@@ -12,7 +12,7 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from contextlib import aclosing
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from deepagents_code.client.session_cost import SessionCostTracker
 
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
     from deepagents_code.client.session_cost import SessionCost
     from deepagents_code.cost_tracking import CostBreakdown
+    from deepagents_code.launch_status import LaunchStatusSnapshot
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.model_catalog import ModelCatalog
     from deepagents_code.model_metadata import ModelMetadata, ModelPurpose
@@ -421,6 +422,26 @@ class RemoteAgent:
             raise RuntimeError(msg) from exc
         return ModelMetadata.from_payload(response)
 
+    async def aget_launch_status(self) -> LaunchStatusSnapshot:
+        """Read launch runtime and MCP discovery progress from the server.
+
+        Returns:
+            The parsed status snapshot.
+
+        Raises:
+            RuntimeError: If the status request times out.
+        """
+        from deepagents_code.launch_status import LaunchStatusSnapshot
+
+        try:
+            response = await asyncio.wait_for(
+                self._get_graph().client.http.get("/dcode/mcp/status"), timeout=10
+            )
+        except TimeoutError as exc:
+            msg = "MCP status request timed out."
+            raise RuntimeError(msg) from exc
+        return LaunchStatusSnapshot.from_payload(response)
+
     async def aget_model_catalog(
         self,
         config: Mapping[str, Any],
@@ -612,6 +633,18 @@ class RemoteAgent:
         """
         return self._cost_tracker(_require_thread_id(config)).snapshot()
 
+    def get_cached_side_cost(self, config: Mapping[str, Any]) -> float:
+        """Read the side-question and thread-naming spend included in the total.
+
+        Args:
+            config: Config with `configurable.thread_id`.
+
+        Returns:
+            Last known side-request spend in USD, or `0.0` before any is reported.
+        """
+        side = self._cost_tracker(_require_thread_id(config)).side_breakdown
+        return side["total_cost_usd"] if side is not None else 0.0
+
     async def aget_session_cost(
         self,
         config: Mapping[str, Any],
@@ -705,6 +738,7 @@ class RemoteAgent:
         context: Mapping[str, Any],
         fulfill_hook: Callable[[object], Awaitable[dict[str, object]]],
         handoff: bool = False,
+        offload_trigger: Literal["manual", "idle"] = "manual",
     ) -> OffloadResult:
         """Request server-owned offload and fulfill its hook callbacks.
 
@@ -714,6 +748,8 @@ class RemoteAgent:
             fulfill_hook: Client hook executor for server requests.
             handoff: Summarize every message for a new thread without
                 compacting the source thread.
+            offload_trigger: Why this offload runs, recorded in the
+                summarizer's trace metadata as `dcode_offload_trigger`.
 
         Returns:
             Typed offload result from the server operation.
@@ -742,6 +778,7 @@ class RemoteAgent:
             self._ownership_headers(self._prepare_mutation(config))
         )
         operation_context["workspace"] = workspace
+        operation_context["offload_trigger"] = offload_trigger
         # The operation reads and writes thread state over HTTP, so the thread's
         # live row must exist first. Checkpoint persistence and registration are
         # separate on the dev server (see `aensure_thread`), so a resumed thread
@@ -1229,6 +1266,7 @@ class RemoteAgent:
                         error=item.get("error"),
                         pending_reconnect=item.get("pending_reconnect", False),
                         uses_oauth=item.get("uses_oauth", False),
+                        duration_ms=_optional_int(item.get("duration_ms")),
                     )
                     for item in raw_mcp
                 ]
@@ -1735,3 +1773,12 @@ def _convert_message_data(data: dict[str, Any]) -> Any:  # noqa: ANN401
         return converter(data)
     logger.warning("Unknown message type in stream: %s", msg_type)
     return None
+
+
+def _optional_int(value: object) -> int | None:
+    """Return `value` when it is a plain integer, otherwise `None`.
+
+    Returns:
+        The integer, or `None` for missing, boolean or non-integer values.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None

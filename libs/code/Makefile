@@ -1,4 +1,4 @@
-.PHONY: format lint type typecheck test tests integration_test integration_tests test_watch benchmark bench bench-memory help run lint_package lint_tests check_imports coverage commands-catalog commands-catalog-check check bootstrap update-snapshots
+.PHONY: format lint type typecheck test tests shard-weights integration_test integration_tests test_watch benchmark bench bench-memory help run lint_package lint_tests check_imports coverage commands-catalog commands-catalog-check check bootstrap update-snapshots
 
 .DEFAULT_GOAL := help
 
@@ -26,6 +26,11 @@ test: ## Run unit tests
 test tests:
 	uv run --group test pytest -n auto --benchmark-disable --disable-socket --allow-unix-socket $(PYTEST_EXTRA) $(TEST_FILE) \
 		$(COV_ARGS)
+
+shard-weights: ## Re-record per-file test times that balance CI shards
+	uv run --group test pytest -n auto --benchmark-disable --disable-socket --allow-unix-socket \
+		-q -p no:cacheprovider --durations=0 --durations-min=0 tests/unit_tests \
+		| uv run python scripts/update_shard_weights.py
 
 coverage: ## Run unit tests with coverage
 	uv run --group test pytest --cov \

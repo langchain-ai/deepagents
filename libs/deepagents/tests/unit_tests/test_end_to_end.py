@@ -1582,6 +1582,9 @@ class TestBinaryContentOffload:
         other = b"\x89PNG\r\n\x1a\n another image"
         (tmp_path / "a.png").write_bytes(_OFFLOAD_PNG)
         (tmp_path / "b.png").write_bytes(other)
+        # Pre-create `blobs/` so the concurrent uploads don't race on creating it. On Windows,
+        # `realpath` can keep the `\\?\` prefix when the parent appears mid-resolution (#6756).
+        (tmp_path / "blobs").mkdir()
         checkpointer = InMemorySaver()
         config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
         reads = [{"name": "read_file", "args": {"file_path": f"/{name}"}, "id": f"call_{name}", "type": "tool_call"} for name in ("a.png", "b.png")]
@@ -1708,6 +1711,44 @@ class TestBinaryContentOffload:
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "human")
         assert checkpointed.additional_kwargs.get("lc_evicted_to")
         assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_create_deep_agent_offloads_tool_screenshots_to_a_routed_backend(self, tmp_path: Path, *, use_async: bool) -> None:
+        @tool
+        def screenshot() -> list[dict[str, Any]]:
+            """Take a screenshot."""
+            return [{"type": "text", "text": "The page."}, {"type": "image", "url": f"data:image/png;base64,{_OFFLOAD_PNG_B64}"}]
+
+        model = FixedGenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[{"name": "screenshot", "args": {}, "id": "call_shot", "type": "tool_call"}]),
+                    AIMessage(content="I see the page."),
+                ]
+            )
+        )
+        # Blobs go to their own backend; the rest of the filesystem stays in state.
+        backend = CompositeBackend(default=StateBackend(), routes={"/blobs/": FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)})
+        agent = create_deep_agent(
+            model=model,
+            tools=[screenshot],
+            backend=backend,
+            checkpointer=InMemorySaver(),
+            middleware=[FilesystemMiddleware(backend=backend, offload_binary_content=True)],
+        )
+        config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
+        payload = {"messages": [HumanMessage(content="Look at the page")]}
+
+        if use_async:
+            await agent.ainvoke(payload, config)
+        else:
+            agent.invoke(payload, config)
+
+        assert (tmp_path / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
+        checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        sent = self._sent_tool_message(model, 1).content[1]
+        assert sent == {"type": "image", "mime_type": "image/png", "base64": _OFFLOAD_PNG_B64}
 
     def test_resumed_thread_with_missing_blob_sends_notice(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -4469,7 +4510,7 @@ def test_read_file_video_frames_attached_after_tool_message(monkeypatch: pytest.
     assert isinstance(media_message, HumanMessage)
     assert media_message.additional_kwargs["read_file_media_result"] is True
     assert media_message.content == [
-        {"type": "text", "text": "Reading first 100s of /clip.mp4 at 0.5 fps."},
+        {"type": "text", "text": "Reading first 1000s of /clip.mp4 at 0.5 fps."},
         {"type": "text", "text": "Frame at t=00:00:00.000"},
         {"type": "image", "base64": "AAAA", "mime_type": "image/jpeg"},
     ]

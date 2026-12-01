@@ -1019,6 +1019,8 @@ CODEX_MODELS: frozenset[str] = frozenset(
         "gpt-6-sol",
         "gpt-6.1-sol",
         "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
     }
 )
 """Curated lineup from https://developers.openai.com/codex/models.
@@ -1482,6 +1484,56 @@ OPENAI_MODEL_PROFILE_FALLBACKS: dict[str, dict[str, Any]] = {
 """Capability fallbacks from https://developers.openai.com/api/docs/models/gpt-6.1-terra."""
 
 
+GOOGLE_GENAI_MODEL_PROFILE_FALLBACKS: dict[str, dict[str, Any]] = {
+    "gemini-4-neon": {
+        "name": "Gemini 4 Neon",
+        "max_input_tokens": 1_048_576,
+        "max_output_tokens": 65_536,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": True,
+        "pdf_inputs": True,
+        "video_inputs": True,
+        "text_outputs": True,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "tool_choice": True,
+        "structured_output": True,
+        "temperature": False,
+        "image_url_inputs": True,
+        "image_tool_message": True,
+        "reasoning_effort_levels": ["low", "medium", "high"],
+        "reasoning_effort_default": "high",
+    },
+}
+"""Capability fallbacks matching the `langchain-google-genai` 4.5.1 profile.
+
+`xhigh` is omitted until `langchain-google-vertexai` allows `google-genai` 3.x,
+which `langchain-google-genai` 4.5+ requires to accept that level.
+"""
+
+
+OPENROUTER_MODEL_PROFILE_FALLBACKS: dict[str, dict[str, Any]] = {
+    "google/gemini-4-neon": {
+        "name": "Gemini 4 Neon",
+        "max_input_tokens": 1_048_576,
+        "max_output_tokens": 65_536,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": True,
+        "video_inputs": True,
+        "text_outputs": True,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "structured_output": True,
+        "attachment": True,
+        "temperature": True,
+        "tool_call_streaming": True,
+    },
+}
+"""Capability fallbacks until `langchain-openrouter` ships a Gemini 4 Neon profile."""
+
+
 def _load_provider_profiles(module_path: str) -> dict[str, Any]:
     """Load `_PROFILES` from a provider's data module.
 
@@ -1546,6 +1598,10 @@ def _load_provider_profiles(module_path: str) -> dict[str, Any]:
         fallbacks = {
             "langchain_anthropic.data._profiles": ANTHROPIC_MODEL_PROFILE_FALLBACKS,
             "langchain_openai.data._profiles": OPENAI_MODEL_PROFILE_FALLBACKS,
+            "langchain_google_genai.data._profiles": (
+                GOOGLE_GENAI_MODEL_PROFILE_FALLBACKS
+            ),
+            "langchain_openrouter.data._profiles": OPENROUTER_MODEL_PROFILE_FALLBACKS,
         }.get(module_path, {})
         if fallbacks:
             profiles = {
@@ -5181,6 +5237,50 @@ def normalize_mcp_project_root(project_root: str | Path | None) -> str | None:
     return scope.identity if scope is not None else None
 
 
+_MCP_LAUNCH_FIELDS = ("command", "args", "env", "url")
+"""Interpolated MCP fields that decide what runs or where a server connects.
+
+`env` is included because variables such as `LD_PRELOAD`, `NODE_OPTIONS`, or
+`PYTHONPATH` can change what a stdio command executes. `headers` and `oauth` are
+left out: they usually carry rotating credentials, and re-prompting on every
+token refresh would train users to approve without reading.
+"""
+
+_MCP_UNRESOLVABLE = "<unresolvable>"
+"""Effective-field marker for a definition that fails interpolation.
+
+Such a server cannot launch under this environment. The marker keeps its
+fingerprint distinct from any resolvable state, so an approval saved while a
+variable was unset never matches once that variable is later set.
+"""
+
+
+def _effective_mcp_launch_fields(server: JsonValue) -> JsonValue | None:
+    """Return interpolated launch fields when any of them reference the env.
+
+    Args:
+        server: Parsed MCP server definition.
+
+    Returns:
+        The interpolated `_MCP_LAUNCH_FIELDS` subset, `_MCP_UNRESOLVABLE` when
+            interpolation fails, or `None` when no launch field contains a
+            `${...}` reference (the raw definition already pins them).
+    """
+    if not isinstance(server, dict):
+        return None
+    launch = {name: server[name] for name in _MCP_LAUNCH_FIELDS if name in server}
+    if "${" not in json.dumps(launch, ensure_ascii=False):
+        return None
+
+    from deepagents_code.mcp_config import resolve_mcp_server_env
+
+    try:
+        resolved = resolve_mcp_server_env("fingerprint", launch)
+    except RuntimeError, TypeError, ValueError:
+        return _MCP_UNRESOLVABLE
+    return cast("JsonValue", resolved)
+
+
 def fingerprint_mcp_server_config(server: JsonValue) -> str:
     """Return a stable fingerprint for an MCP server definition.
 
@@ -5190,14 +5290,27 @@ def fingerprint_mcp_server_config(server: JsonValue) -> str:
     makes the digest independent of key order, so reordering fields in the config
     does not force a re-prompt.
 
+    When a launch-defining field (see `_MCP_LAUNCH_FIELDS`) contains a `${...}`
+    reference, the digest also covers those fields' values after interpolation
+    against the active environment. Otherwise an unchanged `.mcp.json` could
+    keep matching a saved approval while a project `.env` update points the same
+    `${VAR}` at a different executable, argument list, or endpoint. Callers
+    must therefore fingerprint under the same environment the loader activates
+    servers with. Definitions without such references hash exactly as before,
+    so their existing approvals keep matching.
+
     Args:
         server: Parsed MCP server config (a JSON-serializable value).
 
     Returns:
         A SHA-256 fingerprint over the canonical JSON representation.
     """
+    payload: JsonValue = server
+    effective = _effective_mcp_launch_fields(server)
+    if effective is not None:
+        payload = {"definition": server, "effective": effective}
     encoded = json.dumps(
-        server,
+        payload,
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,

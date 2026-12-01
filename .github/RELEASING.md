@@ -53,7 +53,7 @@ To release a package:
 
 After merging changes into `main`, including an SDK-pin bump, let release-please update the release PR. Do not manually rebase it, merge `main` into it, or edit its branch while the automation is queued or running. Release-please can replace those changes, invalidate reviewed notes, or move the branch while `@release-bot apply` is starting.
 
-Check the `release-please.yml` workflow run for the `main` commit you need included. Wait for its release-please job and the release PR's `Update lockfiles` job to finish. A new commit on the release branch alone does not mean the refresh is complete. Confirm the expected changes are present and no further refresh of that PR is queued or running before marking it ready for review or running `@release-bot draft` / `@release-bot apply`.
+Check the `release-please.yml` workflow run for the `main` commit you need included. If that run's step summary says release-please was deferred to a post-publish refresh, a publish was in flight: watch the next `workflow_dispatch` run of `release-please.yml` instead, which the publish starts once it has tagged its release. Wait for its release-please job and the release PR's `Update lockfiles` job to finish. A new commit on the release branch alone does not mean the refresh is complete. Confirm the expected changes are present and no further refresh of that PR is queued or running before marking it ready for review or running `@release-bot draft` / `@release-bot apply`.
 
 If automation fails, skips the update, or leaves the branch stale, inspect the run and diagnose why before making a manual update. Once the refresh finishes, follow the [curated release-notes process](#curated-release-notes), including any instructions to re-draft or re-apply existing notes.
 
@@ -68,7 +68,7 @@ Keep the release PR in draft while changes are still accumulating. When it is re
 3. After reviewing & finalizing, comment `@release-bot apply`. The bot updates that package's `CHANGELOG.md` (e.g. `libs/code/CHANGELOG.md` for `deepagents-code`) and mirrors the notes to the PR body.
 4. Merge normally after the `curated release notes` CI check passes.
 
-Drafts use a fixed section order matching `release-please`: `⚠ BREAKING CHANGES`, `Features`, `Bug Fixes`, `Performance Improvements`, and `Reverted Changes`. Empty sections are omitted, entries are bullets, and references include pull request links only—not commit hashes or other links. A draft must link every pull request in the generated changelog section and no link outside it; if the model drops a pull request or adds a link, the draft fails and nothing is posted. Links to issues that a commit closes are optional.
+Drafts use a fixed section order matching `release-please`: `⚠ BREAKING CHANGES`, `Features`, `Bug Fixes`, `Performance Improvements`, and `Reverted Changes`. The generated `### Dependencies` list is appended to drafts verbatim; the model never sees it, and `apply` fails if it was edited in the draft comment. Empty sections are omitted, entries are bullets, and references include pull request links only—not commit hashes or other links. A draft must link every pull request in the generated changelog section and no link outside it; if the model drops a pull request or adds a link, the draft fails and nothing is posted. Links to issues that a commit closes are optional.
 
 > [!NOTE]
 > When `@release-bot apply` adds a trusted commit that changes only the package's managed `CHANGELOG.md`, the main CI workflow intentionally skips its package lint and test jobs. The `✅ CI Success` gate reuses the result from the apply commit's parent, where the same release-PR contents already ran through normal CI. Skipped package jobs on the apply commit are therefore expected; inspect the parent's `✅ CI Success` check and linked workflow run to see the reused tests. If the parent did not pass CI, the apply commit does not pass the gate.
@@ -162,7 +162,8 @@ Breaking changes are additionally surfaced under a `⚠ BREAKING CHANGES` sectio
 A few rules of thumb for picking a type that respects what *should* end up in user-facing notes:
 
 - A change is **release-note-worthy** if a downstream user could observe it: new API, changed behavior, fixed bug, perceptible perf delta. Use `feat`, `fix`, or `perf`.
-- Internal-only work (refactors, test-only changes, CI tweaks, dependency bumps with no behavior change, comment/docstring updates) belongs in a hidden type. These still trigger a release PR rebase if one is open, but never appear in the changelog.
+- Internal-only work (refactors, test-only changes, CI tweaks, comment/docstring updates) belongs in a hidden type. These still trigger a release PR rebase if one is open, but never appear in the changelog.
+- Dependency changes appear under `### Dependencies` in the release's `CHANGELOG.md` entry, generated from the `pyproject.toml` diff, whatever the commit type. Only packages whose range changed are listed. Every first-party change (`deepagents*`, `langchain*`, `langgraph*`, `langsmith*`) is listed; a third-party change only when the package is added, removed, gets a new cap, or crosses a major version (minor on 0.x). Other third-party floor raises are named, with old and new minimums, in one closing line. The type only decides when they ship: use `fix(<pkg>)` if users need the change on PyPI now (e.g., lifting a cap that blocks installs); otherwise use `chore`, and it ships with the package's next release.
 - Don't smuggle user-visible changes into hidden types (e.g., a `chore:` that adds a feature). The change won't appear in release notes and users will be surprised by undocumented behavior.
 - The release PR description is a preview/control surface generated by release-please. The published GitHub release body comes from the merged package `CHANGELOG.md`, with contributor shoutouts appended by `release.yml`.
 - Use the bot-authored curated-notes comment and `apply` command rather than editing generated files directly. A later release-please run can regenerate both surfaces; reapply any curation after the PR syncs by running `draft` and then `apply` again.
@@ -222,7 +223,7 @@ PRs containing breaking changes should:
 
 ### `release-please-config.json`
 
-Defines release-please behavior for each package.
+Defines release-please behavior for each package. Each package's `exclude-paths` lists its `tests` directory and its `uv.lock`: a commit whose files under the package are all excluded does not release that package. Single-file entries like `uv.lock` rely on a patch in [`.github/release-please/`](./release-please/README.md). Keep both entries when adding a package.
 
 ### `.release-please-manifest.json`
 
@@ -249,6 +250,8 @@ User story: you are adding a first-party integration package, such as a new sand
 
 Do **not** add a new managed package to the manifest at `0.0.1` unless `0.0.1` has already been released outside release-please. If the new manifest baseline is `0.0.1`, release-please treats that as already released and opens the initial release PR for `0.0.2`. The `Release-please initial baseline check` workflow blocks PRs that add a new `0.0.1` managed package baseline.
 
+Register a trusted publisher for the package on both PyPI and TestPyPI with owner `langchain-ai`, repository `deepagents`, workflow `release.yml`, and environment `release`. The `test-pypi-publish` and `publish` jobs run in the `release` environment, which only allows deployments from `main`, `v[0-9]*`, and the admin-only pre-release branches (see [Manual Release](#manual-release)); a publisher without the environment would accept tokens from any branch.
+
 ## Release Workflow
 
 ### Detection Mechanism
@@ -262,22 +265,24 @@ Both must be true. release-please always satisfies both when merging a release P
 
 ### What Happens When You Merge a Release PR
 
-Publishing starts immediately. Housekeeping on the *other* open release PRs happens afterwards, in the same workflow run:
+Publishing starts immediately. Housekeeping on the *other* open release PRs happens after the publish tags its release:
 
 1. **Your package publishes first.** `trigger-releases` fires as soon as the release commit is detected and never waits on anything else. It comments on the merged PR with a direct link to each package's release run — that link is where you watch the actual publish.
-2. **The run waits for publishing to settle.** `guard-pending-release` polls until no merged release PR is still labeled `auto:release-pending`.
-3. **Then the remaining release PRs are refreshed.** release-please updates shared files (notably `.release-please-manifest.json`) on the still-open release PRs, and `update-lockfiles` regenerates their lockfiles.
+2. **The run skips maintenance while publishing is in flight.** Release commits skip the `release-please` job outright, since your PR stays `auto:release-pending` until its publish tags it. Any ordinary push that lands mid-publish defers too: the job's `guard` step sees a merged release PR still labeled `auto:release-pending` and skips release-please instead of waiting.
+3. **The publish then refreshes the remaining release PRs.** Once `release.yml` has tagged the release and flipped the label to `auto:release-tagged`, its `refresh-release-prs` job dispatches `release-please.yml`. That run updates shared files (notably `.release-please-manifest.json`) on the still-open release PRs, and `update-lockfiles` regenerates their lockfiles. It also picks up every push that deferred while the publish ran.
 
 In the normal case you do not need to think about any of this. Step 3 is the only part that can be quietly skipped — if the other release PRs look stale afterwards, expand *If the other release PRs were not refreshed* below.
 
 <details>
-<summary><b>Why publishing never waits, and why the wait covers the whole repo</b></summary>
+<summary><b>Why publishing never waits, and why the deferral covers the whole repo</b></summary>
 
 **Publishing goes first** so that a publish is never blocked behind housekeeping for some *other* package. Only step 3 is serialized (release-please mutates shared release branches, so two copies must not run at once); steps 1 and 2 are deliberately outside that serialization.
 
 **Step 3 requires an explicit all-clear.** The guard has to positively report "nothing in flight" (`skip=false`) for release-please to run. If the guard crashes, times out, or is skipped, release-please does *not* run — an unknown state is treated as unsafe rather than assumed fine.
 
-**The wait covers every pending release PR in the repo, not just the one you merged.** This looks over-broad but is required: release-please recomputes *all* components on every run, so any single component sitting between "version bumped" and "tag created" is enough to trigger a bootstrap downgrade — it sees no tag, concludes the package was never released, and proposes resetting it to `0.1.0` with the full history. Scoping the wait to your own PR would not be safe.
+**Deferring never strands commits.** Completing a publish does not push to `main`, so without step 3's dispatch nothing would re-run release-please after the tag appears. The dispatch happens only after the label flips, so every pending label a deferring run sees is followed by a refresh run.
+
+**The deferral covers every pending release PR in the repo, not just the one you merged.** This looks over-broad but is required: release-please recomputes *all* components on every run, so any single component sitting between "version bumped" and "tag created" is enough to trigger a bootstrap downgrade — it sees no tag, concludes the package was never released, and proposes resetting it to `0.1.0` with the full history. Scoping the check to your own PR would not be safe. Each pending publish dispatches its own refresh, so deferring on a sibling's publish loses nothing.
 
 </details>
 
@@ -288,9 +293,10 @@ Step 3 can be skipped in the situations below. Skipping it holds up only the ref
 
 | Situation | What you will see | What to do | When the refresh happens |
 | --- | --- | --- | --- |
-| A publish is still in flight after 45 min | `release-please.yml` green, with a `deferred` step summary | Nothing, unless the publish is genuinely stuck — then clear the label per [Release PR Stuck with "auto:release-pending"](#release-pr-stuck-with-autorelease-pending-label) | Next push to `main` |
-| A publish failed (yours, or a package left stuck earlier) | `release.yml` red; `release-please.yml` green, with a `deferred (release commit)` summary naming the failed run | Fix and re-dispatch the failed package release — this package has **not** published | Next push to `main`, once the failed release is recovered |
-| GitHub's release state is unreadable | `release-please.yml` **red** at `guard-pending-release` | Re-run the job. It refuses to guess whether a publish is in flight rather than recompute against unverified state | When the re-run succeeds |
+| A publish is in flight | `release-please.yml` green, with a `deferred to post-publish refresh` step summary | Nothing, unless the publish is genuinely stuck (no `release.yml` run in progress for it) — then clear the label per [Release PR Stuck with "auto:release-pending"](#release-pr-stuck-with-autorelease-pending-label) and dispatch `release-please.yml` | When that publish's `refresh-release-prs` job dispatches `release-please.yml` |
+| The post-publish dispatch failed | `release.yml` red at `refresh-release-prs` only; the package **did** publish and tag | Run `gh workflow run release-please.yml --ref main` | When you dispatch it, or the next push to `main` |
+| A publish failed (yours, or a package left stuck earlier) | `release.yml` red; on later pushes `release-please.yml` is red at the guard step, or green with a `deferred (hotfix recovery)` or `deferred (post-publish refresh)` summary naming the failed run | Fix and re-dispatch the failed package release — this package has **not** published | When the re-dispatched `release.yml` tags the release and its `refresh-release-prs` job dispatches `release-please.yml` |
+| GitHub's release state is unreadable | `release-please.yml` **red** at the `release-please` job's guard step | Re-run the job. It refuses to guess whether a publish is in flight rather than recompute against unverified state | When the re-run succeeds |
 | You merged several release PRs at once | Some `release-please` jobs show as **cancelled** | Nothing — this is expected. Only one job may queue per concurrency group | Already done: the surviving (newest) run recomputes every component, covering the cancelled jobs' work |
 
 </details>
@@ -305,7 +311,7 @@ The [release workflow (`.github/workflows/release.yml`)](https://github.com/lang
 
 1. **Setup** - Resolves package name to working directory
 2. **Build** - Creates distribution package
-3. **Release Notes** + **Pre-release Checks** - Run in parallel; release notes extracts the changelog, appends a collapsible package-scoped Git log (newest commit first, up to 100 commits, truncated further if the log grows large), collects contributor shoutouts, and adds a **Special thanks** section crediting the users who filed the issues the release's PRs closed; pre-release checks run tests against the built package
+3. **Release Notes** + **Pre-release Checks** - Run in parallel; release notes extracts the changelog, appends a collapsible package-scoped Git log (newest commit first, up to 100 commits, truncated further if the log grows large), collects contributor shoutouts, and adds a **Special thanks** section crediting the users who filed the issues the release's PRs closed; pre-release checks run tests against the built package. When CI on the release PR already passed this package's unit tests on identical code (curated changelog aside, and main unchanged since) and the wheel ships those source files byte for byte, the checks reuse that result instead of re-running the suite; the run's summary links the CI results it relied on. Dispatch with `full-unit-tests=true` to always run the suite
 4. **Test PyPI** - Publishes to test.pypi.org for validation (after pre-release checks pass)
 5. **Publish** - Publishes to PyPI (requires Test PyPI to succeed)
 6. **Mark Release** - Creates a published GitHub release with the built artifacts; updates PR labels. For the SDK (`libs/deepagents`), we set it as the repository's `latest` (unless it's a pre-release).
@@ -330,10 +336,10 @@ These workflows guard releases. Each one explains a failed check you may see on 
 - **PR title lint** (`pr_lint.yml`) — enforces Conventional Commits with a mandatory scope on PR titles; its allowed types and scopes are the canonical list.
 - **Release-please parse check** (`release_please_parse_check.yml`) — runs `@conventional-commits/parser` on the would-be squash-merge message (`<title> (#<num>)` + body) at PR time. Fails the check and posts a sticky comment with a paste-ready `BEGIN_COMMIT_OVERRIDE` block when the parser would reject the body, preventing silent changelog drops. The parser is exact-pinned and must stay in lock-step with the version release-please itself depends on, declared in its own `package.json` upstream in `googleapis/release-please`.
 - **Fan-out guards** — one workflow per row; see [Multi-component fan-out](#multi-component-fan-out).
-  - `release_please_scope_check.yml` — blocks a bump-worthy PR that touches real files in more than one managed component, or only lockfiles inside a managed package. Bypass label: `ci:allow-lockfile-release`.
+  - `release_please_scope_check.yml` — blocks a bump-worthy PR that changes release-relevant files (anything not under `exclude-paths`) in more than one managed component. Bypass label: `ci:allow-lockfile-release`.
   - `pr_scope_file_check.yml` — checks the PR scope against the files touched. Bypass label: `ci:allow-scope-mismatch`.
   - `release_fanout_bypass_warn.yml` — posts a loud sticky when either bypass label is applied.
-  - `release_please_fanout_watch.yml` — post-merge safety net; comments on open release PRs whose package delta is lockfile-only.
+  - `release_please_fanout_watch.yml` — post-merge safety net; comments on open release PRs whose package has no release-relevant changes since its last release.
 - **Auto-labeling** — `pr_labeler.yml` (unified PR labeler: size, file, title, external/internal, contributor tier) and `pr_labeler_backfill.yml` (manual backfill on open PRs). These apply labels for triage only; they do not gate releases (the guard workflows above honor their own bypass labels). Issue labeling is not release-gated; see [`LAYOUT.md`](./LAYOUT.md).
 
 ## Manual Release
@@ -345,7 +351,10 @@ For hotfixes or exceptional cases, you can trigger a release manually. Use the `
 3. Select the package to release
 4. **Provide `version`**: the version you want to publish (e.g. `0.0.35`). The workflow checks that the code you selected has the same version.
 5. **Provide `release-sha`**: the commit to publish. Usually this is the release-please PR's merge commit. Find it with `gh pr view <release-pr-number> --json mergeCommit --jq .mergeCommit.oid`. The commit must be reachable from `main`, or with `dangerous-nonmain-release` enabled, from the branch the workflow was dispatched from. If a release failed before anything reached PyPI, you can also use the hotfix commit you merged afterward. See [Hotfix Protocol > Case A](#case-a--release-failed-before-pypi-publish) for that recovery flow.
-6. (Optionally enable `dangerous-nonmain-release` for hotfix branches that are not `main`. When enabled, `release-sha` may be left empty and the workflow uses the branch's current commit.)
+6. (Optionally enable `dangerous-nonmain-release` to release from a branch that is not `main`. When enabled, `release-sha` may be left empty and the workflow uses the branch's current commit.)
+
+> [!IMPORTANT]
+> The `release` environment only accepts runs from `main`, `v[0-9]*` maintenance branches, and the `alpha/*`, `beta/*`, `rc/*`, and `dev/*` [pre-release branches](#how-to-publish-a-pre-release). PyPI and TestPyPI trusted publishers require that environment, so a run from any other branch cannot publish. Admin bypass is disabled. To release a hotfix from some other branch, cherry-pick it onto `main` or a `vX.Y` branch, or have an admin add the branch to the `release` environment's deployment branches for the duration of the release.
 
 > [!WARNING]
 > Manual releases should be rare. Prefer the normal release-please flow whenever possible. Use this workflow mainly for recovery, such as when the release workflow failed after the release PR was already merged!
@@ -377,6 +386,7 @@ Because nothing was published, you still get to decide what eventually goes out 
 1. **Figure out why the release failed.** Look at the workflow run logs.
 2. **Open a PR with the fix.** Use a `hotfix(<scope>): <description>` title so it doesn't trigger another release PR update. Merge it to `main`.
    - Important: leave `pyproject.toml`'s version exactly as the release-please PR set it. The hotfix should only fix the problem that broke the release.
+   - If `main` has picked up other unreleased commits since the release PR merged, releasing from `main` would ship them too. To ship only the release plus the fix, cut a `vX.Y` branch from the release-please merge commit, cherry-pick the fix onto it, and release from that branch with `dangerous-nonmain-release` instead (see [Maintenance branch](#maintenance-branch-patching-the-old-line-after-cutover)).
 3. **Manually re-dispatch the release workflow** ([Manual Release](#manual-release)). Pass `release-sha` = the SHA of your hotfix commit — the one that fixed the release *and* still declares the target version. Right after you merge it, that's the tip of `main`, but pin the explicit SHA rather than relying on `HEAD` (e.g. `gh pr view <hotfix-pr-number> --json mergeCommit --jq .mergeCommit.oid`), since `main` can advance if another PR lands first. The workflow checks out, builds, publishes, and tags that exact commit.
 4. **Confirm the label swap.** The `mark-release` job swaps the original release-please PR's `auto:release-pending` label to `auto:release-tagged` — it finds the right PR via a fallback label search, even though `release-sha` points at the hotfix commit, not the release-please commit. Double-check the original release-please PR in GitHub after the workflow succeeds. If the label didn't swap, fix it by hand — see [Release PR Stuck with "auto:release-pending" Label](#release-pr-stuck-with-autorelease-pending-label).
 
@@ -422,6 +432,9 @@ For that reason, never commit PEP 440 pre-release version bumps to `main` or a l
 ### How to publish a pre-release
 
 Every pre-release stage uses a **throwaway branch** + [manual release](#manual-release). This keeps `main`, the release-please manifest, and any pending release PR completely untouched.
+
+> [!NOTE]
+> Only repository admins can create, push, or delete `alpha/*`, `beta/*`, `rc/*`, and `dev/*` branches (the `pre-release branches` ruleset). Those prefixes are allowed to deploy to the `release` environment and can publish without the normal version checks, so the ruleset keeps pre-release publishing limited to admins.
 
 Choose these values before starting:
 
@@ -507,7 +520,7 @@ Use the exact `<VERSION>` everywhere except the branch name. For example, beta `
 
 6. **Verify the GitHub release** — the workflow automatically detects PEP 440 pre-release versions (`a`, `b`, `rc`, `.dev`) and marks the GitHub release as a **pre-release**. Pre-releases are never set as the repository's "Latest" release. The release body will contain a warning banner, a collapsible package-scoped Git log, contributor shoutouts (but no changelog), and — because the branch is not `main` — a "Released from" line linking the originating branch and the release commit.
 
-7. **Clean up** — delete the throwaway branch only after the workflow succeeds and the published release is verified:
+7. **Clean up** (admins only, like creating the branch) — delete the throwaway branch only after the workflow succeeds and the published release is verified:
 
    ```bash
    git checkout <BASE_BRANCH>
@@ -595,7 +608,7 @@ The config-file form below (`"release-as"` in `release-please-config.json`) does
 ```
 
 > [!IMPORTANT]
-> This is a temporary override, not permanent configuration. Let release-please open the release PR, then remove the `release-as` line in a follow-up `hotfix(code): remove release-as override` PR (so the next release-please run does not keep forcing `0.0.35`).
+> This is a temporary override, not permanent configuration. Keep it until `0.0.35` is published, then remove the `release-as` line in a follow-up `hotfix(code): remove release-as override` PR. release-please recomputes the version from config on every run, so removing it while the release PR is open drops the PR back to the computed version, and leaving it after the release keeps forcing `0.0.35`.
 
 ### Multiple pre-release iterations
 
@@ -678,7 +691,7 @@ When the new line is ready to become `main`:
        git commit -m "feat(sdk): release X.Y.Z" -m "Release-As: X.Y.Z"
        ```
 
-     - **`release-as` config key** — set `"release-as": "X.Y.Z"` on the package's entry in [`release-please-config.json`](https://github.com/langchain-ai/deepagents/blob/main/release-please-config.json). Same version override, but it lives in config rather than a commit message. Unlike the footer, it adds no changelog entry, so it only works when the package already has a visible (`feat`/`fix`/`perf`/`revert`) commit; on its own it will not open a release PR. It's a standing override, so **delete the key once the release PR is open!** — otherwise every later run keeps pinning that same version.
+     - **`release-as` config key** — set `"release-as": "X.Y.Z"` on the package's entry in [`release-please-config.json`](https://github.com/langchain-ai/deepagents/blob/main/release-please-config.json). Same version override, but it lives in config rather than a commit message. Unlike the footer, it adds no changelog entry, so it only works when the package already has a visible (`feat`/`fix`/`perf`/`revert`) commit; on its own it will not open a release PR. It's a standing override, so **delete the key once that release is published!** Removing it while the release PR is open drops the PR back to the computed version; leaving it afterward keeps every later run pinned to the same version.
 
    > [!CAUTION]
    > Don't put the `Release-As` footer on an `--allow-empty` commit on `main` — an empty commit touches no package paths and triggers the [empty-commit fan-out](#empty-commit-fan-out) guard, opening a release PR for *every* package. That's why the footer goes on a commit that actually edits the package's files; the `release-as` config key avoids the fan-out since editing the config file is itself a non-empty change (but see the visible-commit caveat above).
@@ -719,29 +732,39 @@ There is one narrow exception for history repair: an empty merge commit titled `
 
 ### Lockfile churn fan-out
 
-A subtler sibling of the empty-commit case. release-please scopes a commit to a package by the file *paths* it touches and has no notion of "this file is just a lockfile." When a bump-worthy commit (a `feat:`/`fix:` in one package) also regenerates the `uv.lock` of every package that depends on it, release-please attributes the bump-worthy commit to those dependents too and opens a release PR for each — even though their only change is a regenerated lockfile.
+Lockfile changes never release a package. Packages resolve siblings through local `[tool.uv.sources]` paths, so changing one package's dependencies means relocking every dependent's `uv.lock` in the same PR (`🔒 Check Lockfiles` requires it). Each package lists its own `uv.lock` in `exclude-paths`, so release-please ignores those relocks. A `feat`/`fix` that relocks dependents releases only the package whose published files changed.
 
-> [!NOTE]
-> Closing such a stray release PR does **not** make it stay closed. release-please decides what to release by comparing each component's last-released SHA in `.release-please-manifest.json` against `main`; the unreleased lockfile commit is still there, so the PR is regenerated on the next run. The only ways to stop it are to release the package (merge the PR) or to remove the unreleased bump from `main` — see [Reverting a Merged-but-Unreleased PR](#reverting-a-merged-but-unreleased-pr).
+A commit that changes a package's `pyproject.toml` or source still releases it, lockfile or not.
 
-**Avoid it** by landing lockfile regeneration in a separate `chore(deps):` commit/PR — `chore` is hidden and triggers no release, so only the package with real source changes is released.
-
-The `release_please_scope_check.yml` workflow ([`.github/scripts/release/check_lockfile_release_scope.py`](https://github.com/langchain-ai/deepagents/blob/main/.github/scripts/release/check_lockfile_release_scope.py)) catches this at PR time: when a bump-worthy PR changes only a lockfile inside a managed package, it posts a sticky comment naming the affected components and **fails the check**. Resolve it (route the lockfile churn through a `chore(deps):` commit), or — for an intentional lockfile-only release such as a leaf-package security bump — apply the `ci:allow-lockfile-release` label to acknowledge the fan-out and let the PR pass. Applying the label posts a loud bypass warning that lists every touched component — bypassing does **not** stop release-please from opening those release PRs. For the failure to actually gate merges, add the check to the branch's required status checks (repo settings).
-
-After merge, `release_please_fanout_watch.yml` is a safety net: if an open `release(<component>):` PR's package path only changed lockfiles on `main` since the last released SHA, it sticky-comments that release PR and fails an advisory check so the fan-out is noticed within minutes. Recovery still follows [Reverting a Merged-but-Unreleased PR](#reverting-a-merged-but-unreleased-pr).
+`release_please_fanout_watch.yml` is a post-merge safety net: if an open `release(<component>):` PR's package has no release-relevant changes on `main` since its last release tag, it sticky-comments that release PR and fails an advisory check. That should only happen after a revert, or if release-please stops honoring the exclusion. Recovery follows [Reverting a Merged-but-Unreleased PR](#reverting-a-merged-but-unreleased-pr).
 
 ### Multi-component fan-out
 
-Lockfile-only is a special case of a more general rule: **one bump-worthy PR should touch real files in at most one release-please component.**
+A package releases when what it publishes changes: source, or `pyproject.toml` metadata including dependency ranges. Files under `exclude-paths` (`tests/`, `uv.lock`) don't count. The rule: **a release-worthy PR changes published files in at most one package.**
 
-When a `feat`/`fix` (etc.) also edits non-lockfile files under other managed packages — commonly cross-package `pyproject.toml` lower-bound bumps that accompany a single-package feature — release-please opens a **separate release PR for every touched component**. That is usually not what the author intended.
+release-please assigns a commit to every package whose files it changes, regardless of the title scope. A `feat`/`fix` that also edits another package's `pyproject.toml` or source opens a **separate release PR for each package**, all with the same changelog entry (and, with `!`, the same breaking bump).
 
-**Canonical split:**
+When a change needs edits in two packages, land the other package's change first, in its own PR. It is a real change to that package and releases it. Then land the feature/fix. See [Dependency bump in a package with path dependents](#dependency-bump-in-a-package-with-path-dependents) for an example.
 
-1. One feature/fix PR scoped to the single package that owns the user-facing change (`feat(code): ...`).
-2. One `chore(deps): ...` PR for the cross-package dependency / lockfile churn (`chore` is hidden and does not open release PRs).
+`release_please_scope_check.yml` ([`check_lockfile_release_scope.py`](https://github.com/langchain-ai/deepagents/blob/main/.github/scripts/release/check_lockfile_release_scope.py)) enforces this at PR time. It reads package paths and `exclude-paths` from `release-please-config.json`, so it counts the same files release-please does. When a bump-worthy PR changes release-relevant files in more than one package, it posts a sticky comment naming them and **fails the check**. For a deliberate multi-package release, apply the `ci:allow-lockfile-release` label. The check then passes, and `release_fanout_bypass_warn.yml` posts a sticky listing every package that will release; the label does **not** stop those release PRs. `pr_scope_file_check.yml` separately checks the title scope against the package directories touched.
 
-`release_please_scope_check.yml` blocks bump-worthy multi-component real-file PRs the same way it blocks lockfile-only fan-out (same sticky / `ci:allow-lockfile-release` bypass). `pr_scope_file_check.yml` sticky copy also states this release-please consequence when title scope and package dirs disagree. See also [Lockfile churn fan-out](#lockfile-churn-fan-out).
+### Dependency bump in a package with path dependents
+
+Some packages are resolved from a local path by others: `libs/code` and `libs/evals` use `libs/partners/quickjs` through `[tool.uv.sources]`, and `libs/talon` gets it through `libs/code`. Changing that package's dependencies makes the dependents' `uv.lock` files stale, so they must be relocked in the same PR.
+
+Example: upgrading `langchain-quickjs` to quickjs-rs 0.3.0 ([#7777](https://github.com/langchain-ai/deepagents/pull/7777)), a breaking change that releases `langchain-quickjs` 0.4.0.
+
+1. **If a dependent's own `pyproject.toml` must change, land that first, in its own PR.** For example, raising `deepagents-code`'s cap to `langchain-quickjs<0.5.0`. That is a real change to `deepagents-code` and releases it.
+2. **Then open one PR for the bump**, titled `feat(quickjs)!: ...` (or `fix`). It contains the package's new pin and `uv.lock`, plus every dependent's relocked `uv.lock`. Squash-merge it. Only `langchain-quickjs` releases, and release-please writes the breaking-change note from the commit.
+
+<details>
+<summary><b>Why not relax 🔒 Check Lockfiles instead?</b></summary>
+
+- CI installs from lockfiles with `UV_FROZEN=true`. A stale dependent lockfile would test the new code against the old dependencies, a combination nobody ships.
+- Locally, `uv sync` rewrites the stale lockfiles, so everyone gets unrelated `uv.lock` diffs until someone relocks.
+- It still needs a follow-up relock PR, leaving `main` inconsistent in between.
+
+</details>
 
 ### Releasing a new line ahead of its dependents
 
@@ -888,6 +911,12 @@ gh pr edit <PR_NUMBER> --remove-label "auto:release-pending" --add-label "auto:r
 On the normal mainline publish path, a failed label swap fails `mark-release`
 after the tag and GitHub release already exist. Treat the package release as
 done and fix only the stuck label so later release-please maintenance can run.
+A failed `mark-release` also skips `refresh-release-prs`, so after fixing the
+label, refresh the open release PRs yourself:
+
+```bash
+gh workflow run release-please.yml --ref main
+```
 
 ### Release Notes Job Failed or GitHub Release Body Is Empty
 
@@ -998,7 +1027,7 @@ This is a **GitHub UI quirk** caused by force pushes/rebasing, not actual commit
 **The actual PR commits** are only:
 
 - The release commit (e.g., `release(deepagents): 0.5.1` or `release(deepagents-code): 0.1.61`)
-- The lockfile update commit (e.g., `chore: update lockfiles`)
+- The lockfile update commit (e.g., `chore: update lockfiles`), which also writes the `### Dependencies` list
 
 Other commits shown are just the base that the PR branch was rebased onto. This is normal behavior and doesn't indicate unauthorized access.
 

@@ -132,6 +132,7 @@ on:
           - bare-no-cat-hint
           - bare-no-shell
           - bare-code-fs
+          - bare-code-ptc
           - tau3
           - codex
           - claude-code

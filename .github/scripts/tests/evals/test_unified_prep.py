@@ -175,6 +175,7 @@ def test_module_impl_sets_match_registry():
         "bare-code-routed",
         "bare-code-only",
         "bare-code-fs",
+        "bare-code-ptc",
     }
     assert up.KNOWN_AGENT_IMPLS == {"bare", "dcode", "tau3", "codex", "claude-code", "pi", *code_mode}
     assert up.CODE_AGENT_IMPLS == {"bare", "dcode", "codex", "claude-code", "pi", *code_mode}

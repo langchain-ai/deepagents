@@ -370,11 +370,13 @@ def test_daily_schedule_advance_never_returns_current_instant(tmp_path) -> None:
     assert store.due_jobs(now=due) == []
 
 
-def test_one_shot_wall_clock_job_runs_once(tmp_path) -> None:
+@pytest.mark.parametrize("repeat_times", [None, 1])
+def test_one_shot_wall_clock_job_runs_once(tmp_path, repeat_times: int | None) -> None:
     store = _store(tmp_path)
     now = datetime(2026, 9, 3, 18, tzinfo=UTC)
     job = store.create_job(
         prompt="call the dentist",
+        repeat_times=repeat_times,
         schedule=CronSchedule.parse(f"at 2026-09-04 13:00 {NEW_YORK}"),
         origin=CronOrigin(conversation_id="chat"),
         now=now,
@@ -382,6 +384,8 @@ def test_one_shot_wall_clock_job_runs_once(tmp_path) -> None:
 
     claimed = store.advance_next_run(job.id, now=datetime(2026, 9, 4, 17, tzinfo=UTC))
 
+    assert job.repeat.times is None
+    assert store.list_jobs()[0].repeat.times is None
     assert job.next_run_at == datetime(2026, 9, 4, 17, tzinfo=UTC)
     assert claimed is not None
     assert claimed.enabled is False

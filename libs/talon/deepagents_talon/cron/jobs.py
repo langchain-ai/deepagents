@@ -900,6 +900,8 @@ class CronJobStore:
         pinned = pinned_skills(skills)
         with self._lock:
             current = _coerce_utc(now)
+            if schedule.kind == "one_shot" and repeat_times == 1:
+                repeat_times = None
             repeat = CronRepeat(times=repeat_times)
             if schedule.kind == "one_shot" and repeat_times is not None:
                 msg = "repeat cap is only valid for recurring jobs"
@@ -1032,7 +1034,9 @@ class CronJobStore:
                 new_schedule = schedule or job.schedule
                 new_repeat = job.repeat
                 if repeat_times is not None:
-                    if new_schedule.kind != "recurring":
+                    if new_schedule.kind == "one_shot" and repeat_times == 1:
+                        repeat_times = None
+                    elif new_schedule.kind != "recurring":
                         msg = "repeat cap is only valid for recurring jobs"
                         raise CronJobError(msg)
                     new_repeat = CronRepeat(times=repeat_times)

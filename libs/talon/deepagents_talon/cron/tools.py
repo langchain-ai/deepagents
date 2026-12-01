@@ -29,7 +29,8 @@ When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 
 UNTIL_HELP = """For recurring jobs, repeat_times caps runs and until sets an inclusive deadline
-(`YYYY-MM-DD HH:MM TZ`). After the deadline the job expires and missed runs are dropped."""
+(`YYYY-MM-DD HH:MM TZ`). After the deadline the job expires and missed runs are dropped.
+`in` and `at` schedules run once; leave repeat_times and until unset for them."""
 
 DELIVER_TO_HELP = """In Slack channel threads and public Discord threads, prefer channel delivery
 for later days and thread delivery for short follow-ups."""

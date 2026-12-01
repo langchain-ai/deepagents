@@ -32,6 +32,7 @@ from deepagents.backends.utils import (
     perform_string_replacement,
     slice_read_response,
     update_file_data,
+    validate_path,
 )
 
 
@@ -122,6 +123,18 @@ class StateBackend(BackendProtocol):
         """Convert FileData to the format used for state storage."""
         return {**file_data}
 
+    @staticmethod
+    def _validate_path(path: str) -> str:
+        """Validate and normalize a path before it is used as a state key.
+
+        Applies the same `validate_path` rules the filesystem middleware
+        enforces, so paths are checked even when a caller talks to the
+        backend directly (e.g. a custom tool), bypassing the middleware.
+        Raises `ValueError` for traversal sequences, `~` and Windows
+        absolute paths; returns the normalized canonical path otherwise.
+        """
+        return validate_path(path)
+
     def ls(self, path: str) -> LsResult:
         """List files and directories in the specified directory (non-recursive).
 
@@ -133,6 +146,11 @@ class StateBackend(BackendProtocol):
 
                 Directories have a trailing `/` in their path and `is_dir=True`.
         """
+        try:
+            path = self._validate_path(path)
+        except ValueError as exc:
+            return LsResult(error=str(exc))
+
         files = self._read_files()
         infos: list[FileInfo] = []
         subdirs: set[str] = set()
@@ -190,6 +208,11 @@ class StateBackend(BackendProtocol):
 
                 Line-number formatting is applied by the middleware.
         """
+        try:
+            file_path = self._validate_path(file_path)
+        except ValueError as exc:
+            return ReadResult(error=str(exc))
+
         files = self._read_files()
         file_data = files.get(file_path)
 
@@ -212,6 +235,11 @@ class StateBackend(BackendProtocol):
 
         The update is queued directly via `CONFIG_KEY_SEND`.
         """
+        try:
+            file_path = self._validate_path(file_path)
+        except ValueError as exc:
+            return WriteResult(error=str(exc))
+
         files = self._read_files()
 
         existing = files.get(file_path)
@@ -231,6 +259,11 @@ class StateBackend(BackendProtocol):
 
         The update is queued directly via `CONFIG_KEY_SEND`.
         """
+        try:
+            file_path = self._validate_path(file_path)
+        except ValueError as exc:
+            return EditResult(error=str(exc))
+
         files = self._read_files()
         file_data = files.get(file_path)
 
@@ -266,6 +299,11 @@ class StateBackend(BackendProtocol):
             `DeleteResult` with `file_path` on success, or an error if nothing is
                 stored at or under it.
         """
+        try:
+            file_path = self._validate_path(file_path)
+        except ValueError as exc:
+            return DeleteResult(error=str(exc))
+
         files = self._read_files()
 
         base = file_path.rstrip("/")
@@ -286,8 +324,14 @@ class StateBackend(BackendProtocol):
         max_count: int | None = None,
     ) -> GrepResult:
         """Search state files for a literal text pattern."""
+        resolved_path = path if path is not None else "/"
+        try:
+            resolved_path = self._validate_path(resolved_path)
+        except ValueError as exc:
+            return GrepResult(error=str(exc))
+
         files = self._read_files()
-        return grep_matches_from_files(files, pattern, path if path is not None else "/", glob, max_count=max_count)
+        return grep_matches_from_files(files, pattern, resolved_path, glob, max_count=max_count)
 
     def glob(self, pattern: str, path: str | None = None) -> GlobResult:
         """Get `FileInfo` for files matching glob pattern.
@@ -296,6 +340,12 @@ class StateBackend(BackendProtocol):
         A bare pattern is basename-at-any-depth, so `*.py` matches nested files.
         A refused pattern is returned as `GlobResult(error=...)`, not raised.
         """
+        if path is not None:
+            try:
+                path = self._validate_path(path)
+            except ValueError as exc:
+                return GlobResult(error=str(exc))
+
         files = self._read_files()
         try:
             result = _glob_search_files(files, pattern, path)
@@ -337,15 +387,21 @@ class StateBackend(BackendProtocol):
         update: dict[str, Any] = {}
         for path, content in files:
             try:
+                validated_path = self._validate_path(path)
+            except ValueError:
+                responses.append(FileUploadResponse(path=path, error="invalid_path"))
+                continue
+
+            try:
                 text = content.decode("utf-8")
                 encoding = "utf-8"
             except UnicodeDecodeError:
                 text = base64.b64encode(content).decode("ascii")
                 encoding = "base64"
 
-            created_at = (existing.get(path) or {}).get("created_at")
-            update[path] = {**create_file_data(text, created_at=created_at, encoding=encoding)}
-            responses.append(FileUploadResponse(path=path, error=None))
+            created_at = (existing.get(validated_path) or {}).get("created_at")
+            update[validated_path] = {**create_file_data(text, created_at=created_at, encoding=encoding)}
+            responses.append(FileUploadResponse(path=validated_path, error=None))
 
         if update:
             self._send_files_update(update)
@@ -364,7 +420,13 @@ class StateBackend(BackendProtocol):
         responses: list[FileDownloadResponse] = []
 
         for path in paths:
-            file_data = state_files.get(path)
+            try:
+                validated_path = self._validate_path(path)
+            except ValueError:
+                responses.append(FileDownloadResponse(path=path, content=None, error="invalid_path"))
+                continue
+
+            file_data = state_files.get(validated_path)
 
             if file_data is None:
                 responses.append(FileDownloadResponse(path=path, content=None, error="file_not_found"))

@@ -1929,6 +1929,74 @@ class TestFilesystemMiddleware:
         # No partial rendering of the wrapped line leaked through.
         assert "c" * 5000 not in result.content
 
+    def test_read_file_truncation_notice_omits_execute_when_no_execute_tool(self):
+        """The truncation notice must not suggest execute when it is not bound.
+
+        A StoreBackend cannot execute commands, so the execute tool is filtered
+        out and the notice points the model at read_file pagination / grep
+        instead of execute(command='jq ...'). Regression for #7951.
+        """
+        backend, _ = _make_backend()
+        read_result = ReadResult(
+            file_data=FileData(
+                content="\n".join(f"line {line}: " + "x" * 80 for line in range(1, 101)),
+                encoding="utf-8",
+            ),
+            total_lines=120,
+            start_line=1,
+            end_line=100,
+            next_offset=100,
+        )
+        middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=500)
+        read_file_tool = next(tool for tool in middleware.tools if tool.name == "read_file")
+
+        with patch.object(backend, "read", return_value=read_result):
+            result = read_file_tool.invoke({"runtime": _runtime(), "file_path": "/notes.txt", "offset": 0, "limit": 100})
+
+        assert isinstance(result, ToolMessage)
+        notice = result.content.split("\n", 1)[0]
+        assert notice.startswith("[Output was truncated due to size limits.")
+        assert "execute(command=" not in result.content
+        assert "jq" not in result.content
+        assert "read_file" in result.content
+        assert "grep" in result.content
+
+    def test_read_file_truncation_notice_suggests_execute_when_execute_tool_bound(self):
+        """When the execute tool is bound, the notice keeps the execute remedy.
+
+        A sandbox backend supports execution, so the notice offers
+        execute(command='jq ...') as it did before the #7951 split.
+        """
+        backend = _SandboxBackend()
+        read_result = ReadResult(
+            file_data=FileData(
+                content="\n".join(f"line {line}: " + "x" * 80 for line in range(1, 101)),
+                encoding="utf-8",
+            ),
+            total_lines=120,
+            start_line=1,
+            end_line=100,
+            next_offset=100,
+        )
+        middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=500)
+        read_file_tool = next(tool for tool in middleware.tools if tool.name == "read_file")
+
+        with patch.object(backend, "read", return_value=read_result):
+            result = read_file_tool.invoke({"runtime": _runtime(), "file_path": "/notes.txt", "offset": 0, "limit": 100})
+
+        assert isinstance(result, ToolMessage)
+        assert "execute(command='jq . /notes.txt')" in result.content
+
+    def test_read_file_truncation_msg_helper_picks_variant(self):
+        """_read_file_truncation_msg swaps the execute remedy for pagination."""
+        with_execute = filesystem_middleware._read_file_truncation_msg("/app.json", execution_active=True)
+        without_execute = filesystem_middleware._read_file_truncation_msg("/app.json", execution_active=False)
+        assert with_execute == filesystem_middleware.READ_FILE_TRUNCATION_MSG.format(file_path="/app.json")
+        assert without_execute == filesystem_middleware.READ_FILE_TRUNCATION_MSG_WITHOUT_EXECUTE.format(file_path="/app.json")
+        assert "execute(command=" in with_execute
+        assert "execute(command=" not in without_execute
+        assert "read_file" in without_execute
+
     def test_intercept_short_toolmessage(self):
         """Test that small ToolMessages pass through unchanged."""
         backend, _ = _make_backend()

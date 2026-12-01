@@ -1189,6 +1189,42 @@ READ_FILE_TRUNCATION_MSG = (
     "For example, if this is JSON, use execute(command='jq . {file_path}') to pretty-print it with line breaks. "
     "For other formats, you can use appropriate formatting tools to split long lines.]"
 )
+# Variant used when the execute tool is not bound: the
+# execute(command='jq ...') remedy is not actionable, so it points the model
+# at read_file pagination and grep instead. Mirrors the with/without-execute
+# split already applied to the grep tool description
+# (_GREP_TOOL_DESCRIPTION_WITHOUT_EXECUTE).
+READ_FILE_TRUNCATION_MSG_WITHOUT_EXECUTE = (
+    "\n\n[Output was truncated due to size limits. "
+    "The file content is very large. "
+    "Re-read it in smaller pages using the read_file tool with a smaller limit "
+    "and an advancing offset, or narrow what you need with the grep tool.]"
+)
+
+
+def _read_file_truncation_msg(file_path: str, *, execution_active: bool) -> str:
+    """Format the read_file truncation notice for the active tool set.
+
+    The default notice suggests `execute(command='jq ...')`, which is only
+    actionable when the execute tool is bound to the agent. When it is not,
+    fall back to the pagination/grep variant so the model is not steered toward
+    a tool it cannot call.
+
+    Args:
+        file_path: Path to interpolate into the execute-based remedy.
+        execution_active: Whether the execute tool is available on the agent.
+
+    Returns:
+        The formatted truncation notice. Retains its leading blank-line
+            separator; callers strip as needed.
+    """
+    template = (
+        READ_FILE_TRUNCATION_MSG
+        if execution_active
+        else READ_FILE_TRUNCATION_MSG_WITHOUT_EXECUTE
+    )
+    return template.format(file_path=file_path)
+
 
 # Approximate number of characters per token for truncation calculations.
 # Using 4 chars per token as a conservative approximation (actual ratio varies by content)
@@ -1239,6 +1275,7 @@ def _truncate_paginated_read(
     read_result: ReadResult,
     token_limit: int | None,
     *,
+    execution_active: bool = True,
     notices: Sequence[str] = (),
 ) -> str:
     """Truncate a paginated read without skipping undisplayed source lines.
@@ -1253,6 +1290,8 @@ def _truncate_paginated_read(
     Args:
         body: Verbatim source lines for the window, newline-joined.
         file_path: Path used to format the truncation message.
+        execution_active: Whether the execute tool is bound, selecting the
+            remedy the notice offers (execute vs. read_file/grep).
         read_result: Backend read result carrying the window metadata; the
             adjusted resume offset is derived from its 1-indexed line range.
         token_limit: Char budget is `NUM_CHARS_PER_TOKEN * token_limit`; when
@@ -1273,7 +1312,7 @@ def _truncate_paginated_read(
     if not token_limit or len(result) < NUM_CHARS_PER_TOKEN * token_limit:
         return result
 
-    truncation_msg = READ_FILE_TRUNCATION_MSG.format(file_path=file_path).strip()
+    truncation_msg = _read_file_truncation_msg(file_path, execution_active=execution_active).strip()
     threshold = NUM_CHARS_PER_TOKEN * token_limit
     if read_result.start_line is not None and read_result.end_line is not None:
         # Build the safe places where the body can be truncated: one per source
@@ -2269,6 +2308,12 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         tool_description = self._custom_tool_descriptions.get("read_file") or default_description
         args_schema = ReadVideoFileSchema if video_enabled else ReadFileSchema
         token_limit = self._tool_token_limit_before_evict
+        # Whether the execute tool is bound selects the truncation notice's
+        # remedy (execute(command='jq ...') vs. read_file/grep). Mirrors the
+        # request-time execution_active used to filter the grep description.
+        execution_active = supports_execution(self.backend) and (
+            self._enabled_tools is None or "execute" in self._enabled_tools
+        )
 
         def _truncate(content: str, file_path: str, *, line_limit: int | None = None) -> str:
             if line_limit is not None:
@@ -2277,7 +2322,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     content = "".join(lines[:line_limit])
 
             if token_limit and len(content) >= NUM_CHARS_PER_TOKEN * token_limit:
-                truncation_msg = READ_FILE_TRUNCATION_MSG.format(file_path=file_path)
+                truncation_msg = _read_file_truncation_msg(file_path, execution_active=execution_active)
                 max_content_length = NUM_CHARS_PER_TOKEN * token_limit - len(truncation_msg)
                 content = content[:max_content_length] + truncation_msg
 
@@ -2370,6 +2415,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     validated_path,
                     read_result,
                     token_limit,
+                    execution_active=execution_active,
                     notices=[clamp_notice] if clamp_notice else [],
                 ),
                 name="read_file",

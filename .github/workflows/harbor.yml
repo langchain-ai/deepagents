@@ -133,6 +133,7 @@ on:
           - bare-no-shell
           - bare-code-fs
           - bare-code-ptc
+          - bare-code-fs-mixed
           - tau3
           - codex
           - claude-code

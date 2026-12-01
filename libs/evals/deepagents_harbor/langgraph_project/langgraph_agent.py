@@ -62,7 +62,7 @@ Without `max_input_tokens`, summarization falls back to a fixed 170K-token
 trigger, far below these models' context windows.
 """
 
-CodeModeRouting = Literal["mixed", "routed", "code_only", "fs_only", "ptc_only"]
+CodeModeRouting = Literal["mixed", "routed", "code_only", "fs_only", "fs_mixed", "ptc_only"]
 """How a code mode graph splits tools between the model and scripts."""
 
 # Built-in file tools. Scripts in every code mode graph do file work through `fs`.
@@ -576,11 +576,15 @@ def _code_mode_routes(routing: CodeModeRouting, task_tools: list[str]) -> _Route
     - `code_only`: the model sees only `eval`, and scripts get every tool.
     - `fs_only`: no shell at all. The model sees `eval` and the task's tools,
       and scripts get `fs` and the task's tools.
+    - `fs_mixed`: `fs_only` with the file tools also direct, so the model
+      chooses between them and `eval`.
     - `ptc_only`: `fs_only` with the file tools in place of `fs`. Scripts call
       them as `tools.*` and get no `fs`.
     """
     if routing == "fs_only":
         return _Routes(_FILE_TOOLS | {"execute"}, [*task_tools] or None)
+    if routing == "fs_mixed":
+        return _Routes(frozenset({"execute"}), [*task_tools] or None)
     if routing == "ptc_only":
         return _Routes(_FILE_TOOLS | {"execute"}, [*sorted(_FILE_TOOLS), *task_tools])
     script_tools = ["execute", *task_tools]
@@ -716,6 +720,18 @@ async def make_code_fs_graph(config: dict[str, object] | None = None) -> object:
         A compiled LangGraph graph invokable by Harbor's LangGraph runner.
     """
     return await _make_code_mode_graph(config, "fs_only")
+
+
+async def make_code_fs_mixed_graph(config: dict[str, object] | None = None) -> object:
+    """Create `bare-code-fs` with the file tools also direct, beside `eval`.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    return await _make_code_mode_graph(config, "fs_mixed")
 
 
 async def make_code_ptc_graph(config: dict[str, object] | None = None) -> object:

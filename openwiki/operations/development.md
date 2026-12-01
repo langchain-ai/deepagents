@@ -32,6 +32,8 @@ sources:
     resource: repo://.github/scripts/tests/release/release-notes.test.js
   - id: openwiki-source-5f1576ab75e9b69811ec2f36
     resource: repo://.github/scripts/tests/release/release-please-history.test.mjs
+  - id: openwiki-source-1496fd17117e4ab18f9b8ca7
+    resource: repo://.github/scripts/tests/release/test_release_notes.py
   - id: openwiki-source-6e115e2c0860618907327d75
     resource: repo://.github/scripts/tests/release/test_release_please_workflow.py
   - id: openwiki-source-79c2270e5e8602cce058b8ee
@@ -52,10 +54,10 @@ sources:
     resource: repo://libs/DEVELOPMENT.md
   - id: openwiki-source-482fa4ca84f42b04ba025fc1
     resource: repo://release-please-config.json
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-29T08:04:04.517Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
+    at: 2026-12-01T08:05:31.416Z
 ---
 
 # Development and Release Operations
@@ -193,9 +195,14 @@ Once a version reaches PyPI, never move or recreate its tag. If publishing faile
 For package metadata work, run the package tests, refresh the reverse-consumer lock closure, and run the all-package lock check. For release-control changes, the focused workflow and evidence tests protect the failure boundaries:
 
 ```bash
+# Local history adapter
+node --test .github/scripts/tests/release/release-please-history.test.mjs
+
+# Workflow wiring, curated-note checks, and release-PR CI evidence
 uv run --no-project --with "pyyaml" pytest \
   .github/scripts/tests/release/test_release_please_workflow.py \
+  .github/scripts/tests/release/test_release_notes.py \
   .github/scripts/tests/release/test_release_pr_test_evidence.py
 ```
 
-The workflow tests assert independent dispatch and maintenance, empty-commit blocking, maintenance-only dispatches, bounded fail-closed pending-state reads, post-tag refresh wiring, and nonempty-PR gates. The evidence tests cover sharded CI completeness, changelog-only reuse, code-difference fallback, and byte-level wheel/source comparison.
+The history test exercises squash and merge PR reconstruction, rename attribution, override bodies, bounded iteration, and tag de-duplication. The workflow tests assert independent dispatch and maintenance, empty-commit blocking, maintenance-only dispatches, bounded fail-closed pending-state reads, post-tag refresh wiring, and nonempty-PR gates. The curated-notes shim runs its native Node tests and checks that every configured component resolves to a release branch and changelog, while its workflow checks keep untrusted PR content out of privileged checkouts. The evidence tests cover sharded CI completeness, changelog-only reuse, code-difference fallback, and byte-level wheel/source comparison.

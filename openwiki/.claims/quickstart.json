@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:33491176fa4292cfb6d2625c7fb130644b626839bccd90695ac0483eaf944e5d",
+  "pageVersion": "sha256:dc5d6d280da60f2fba0bc86622986c84c28967b155673a4fc7df15a9337894ac",
   "claims": [
     {
       "id": "claim_7da573d3acfd4e42a24d96f63c118dc3",
@@ -66,11 +66,11 @@
     },
     {
       "id": "claim_877ddb2adf2b4013aa3baed0790b81d2",
-      "statement": "Talon publishes direct requirements on `deepagents>=0.7.42` and `deepagents-code>=0.2.15,<1.0.0`, while history embedding adapters and MongoDB/PostgreSQL support are optional extras rather than base-host dependencies.",
+      "statement": "Talon publishes direct requirements on `deepagents>=0.7.43` and `deepagents-code>=0.2.16,<1.0.0`, while history embedding adapters and MongoDB/PostgreSQL support are optional extras rather than base-host dependencies.",
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e8938910cd4c0bdb9d2a7b716b4b7e23571d6b16dcce160b4c8bc9848890176e"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
@@ -118,11 +118,11 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:f0447d0642be2b44a47cdc06c0680f15577132a3bf8d73dd298a203dc34861e6"
+          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:b597317cae2515bcb3f446debf1ad3200b8c15cd58516a21aeebeed818dddf14"
+          "version": "repo-file-v1:sha256:eb65c156550c41f20ddfae8c2d62c4c3af1d2d8dc05d81bc2a9637f7fce3848d"
         }
       ]
     },
@@ -162,11 +162,11 @@
     },
     {
       "id": "claim_eed40dbb3aec4c5b9ca8675175b7187e",
-      "statement": "QuickJS supports Python `>=3.11,<4.0`, publishes `deepagents>=0.7.42,<0.8.0`, and uses an editable local SDK source mapping during checkout development.",
+      "statement": "QuickJS supports Python `>=3.11,<4.0`, publishes `deepagents>=0.7.43,<0.8.0`, and uses an editable local SDK source mapping during checkout development.",
       "evidence": [
         {
           "resource": "repo://libs/partners/quickjs/pyproject.toml",
-          "version": "repo-file-v1:sha256:58ede89023ee6d43e8582bebf6c365b0e8dac9a339174ed4767eac03d041139f"
+          "version": "repo-file-v1:sha256:b76e35f7ca51a7df042cf62f09faf08918bc584f9aa58f968041d24ced71ae98"
         }
       ]
     },
@@ -176,7 +176,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e8938910cd4c0bdb9d2a7b716b4b7e23571d6b16dcce160b4c8bc9848890176e"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
@@ -264,7 +264,7 @@
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:b597317cae2515bcb3f446debf1ad3200b8c15cd58516a21aeebeed818dddf14"
+          "version": "repo-file-v1:sha256:eb65c156550c41f20ddfae8c2d62c4c3af1d2d8dc05d81bc2a9637f7fce3848d"
         }
       ]
     },
@@ -274,7 +274,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:f0447d0642be2b44a47cdc06c0680f15577132a3bf8d73dd298a203dc34861e6"
+          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
         }
       ]
     },
@@ -288,35 +288,35 @@
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:e8938910cd4c0bdb9d2a7b716b4b7e23571d6b16dcce160b4c8bc9848890176e"
+          "version": "repo-file-v1:sha256:8cd97d3ea464b0f1cdcd19f41f039d17ad5eb3277102ef44c48e8d51e13b3384"
         }
       ]
     },
     {
       "id": "claim_4da738739dc94f86a784ef67656495f2",
-      "statement": "Daytona, Modal, Runloop, and Vercel partner distributions all support Python `>=3.11,<4.0` and publish `deepagents>=0.7.42,<0.8.0`.",
+      "statement": "Daytona, Modal, Runloop, and Vercel partner distributions all support Python `>=3.11,<4.0` and publish `deepagents>=0.7.43,<0.8.0`.",
       "evidence": [
         {
           "resource": "repo://libs/partners/daytona/pyproject.toml",
-          "version": "repo-file-v1:sha256:18eebd3a45ec9c911f4531eabeb69c453ffd7c37a2fd1dd0673aa25099ca09ce"
+          "version": "repo-file-v1:sha256:3c4d2728cf18ee59a4b67c42b418461fb0024bada41f2d33e177e614aa77aae9"
         },
         {
           "resource": "repo://libs/partners/modal/pyproject.toml",
-          "version": "repo-file-v1:sha256:dd13c1bc87892d55a70368f77b3d5687626dc519973d2f32902bc5343187bdb1"
+          "version": "repo-file-v1:sha256:3818bbcf52865cc15bbc3cbf1e490ec28300709e2277a1d2fee9ff1ba25f4f5b"
         },
         {
           "resource": "repo://libs/partners/runloop/pyproject.toml",
-          "version": "repo-file-v1:sha256:af2e2d8b66e541e93346e9d6cc9e91b6fdb89dbc710ed6e979beabd8ca6f8e75"
+          "version": "repo-file-v1:sha256:27f848aa42501f7e1f0d346136db700b713f5399b669d7e74b780eaf205dd7ee"
         },
         {
           "resource": "repo://libs/partners/vercel/pyproject.toml",
-          "version": "repo-file-v1:sha256:354f237a3afe35ccc36115074ef3cde53bdec4faf45c942b6546e5b4e9760337"
+          "version": "repo-file-v1:sha256:e377b8a4147507714794903a74e05004162c7dc6482ab6fee9090e096cbc1989"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-29T08:04:04.517Z"
+    "at": "2026-12-01T08:05:31.416Z"
   }
 }

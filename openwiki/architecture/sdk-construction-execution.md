@@ -1,37 +1,31 @@
 ---
 type: architecture
 title: SDK Construction and Execution
-description: How Deep Agents assembles LangChain agents, defines its default state schema, and delegates execution to LangChain and LangGraph. Covers local task delegation, remote Agent Protocol tasks, middleware ordering, and state-transfer boundaries.
+description: How Deep Agents assembles a LangChain agent, defines state and middleware boundaries, and delegates local or remote subagent work. Covers state transfer, filesystem permissions, sandbox capabilities, skills, and execution ownership.
 tags: [deepagents, sdk-construction, middleware, subagents, agent-protocol, langgraph]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-20T08:04:05.944Z
 sources:
-  - id: openwiki-source-e483ff4cfd25918c8107d575
-    resource: repo://libs/deepagents/deepagents/backends/filesystem.py
+  - id: openwiki-source-d4463137befa776cd47750d4
+    resource: repo://libs/deepagents/deepagents/backends/sandbox.py
   - id: openwiki-source-0fc0e47059e4d07e23e50be2
     resource: repo://libs/deepagents/deepagents/graph.py
   - id: openwiki-source-0fb4155c19dd248acd3ffe4f
     resource: repo://libs/deepagents/deepagents/middleware/_fs_interrupt.py
-  - id: openwiki-source-7a16b9a53a07e882b7305459
-    resource: repo://libs/deepagents/deepagents/middleware/_prompt_caching.py
   - id: openwiki-source-e51c4102234507d1529a2440
     resource: repo://libs/deepagents/deepagents/middleware/async_subagents.py
   - id: openwiki-source-fed4b84a38685f37e58018c5
     resource: repo://libs/deepagents/deepagents/middleware/filesystem.py
+  - id: openwiki-source-66cf9d0832d3cb55bec2b5ed
+    resource: repo://libs/deepagents/deepagents/middleware/skills.py
   - id: openwiki-source-114a1c7a58992fa867a94ef0
     resource: repo://libs/deepagents/deepagents/middleware/subagents.py
-  - id: openwiki-source-e370a5c066ded4e19606e62b
-    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_fork_payload.py
-  - id: openwiki-source-454da083c2cc29febd156c7e
-    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py
   - id: openwiki-source-6ce85b02eabe462f99e0c912
     resource: repo://libs/deepagents/tests/unit_tests/test_async_subagents.py
-  - id: openwiki-source-6d183faf1a4bc5a5ba451aba
-    resource: repo://libs/deepagents/tests/unit_tests/test_graph.py
-  - id: openwiki-source-ca8183c87e6002c442ee2d62
-    resource: repo://libs/deepagents/tests/unit_tests/test_subagents.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-20T08:04:05.944Z" }
+  - id: openwiki-source-10e4084b6aa57e5cc82620b3
+    resource: repo://libs/deepagents/tests/unit_tests/test_end_to_end.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-01T08:05:31.416Z
 ---
 
 # SDK Construction and Execution
@@ -142,20 +136,33 @@ Automatic polling is asynchronous only. `abefore_agent` records launch notificat
 
 ## Permissions and operational limits
 
-Filesystem permissions are ordered first-match policy for filesystem read/write tools. `FilesystemMiddleware` enforces deny rules. Interrupt rules generate scoped `HumanInTheLoopMiddleware` predicates, and an explicit user `interrupt_on` setting wins for the same tool. Declarative children inherit top-level permissions unless they specify their own; compiled and remote children must enforce their own policy.
+Filesystem permissions are ordered, first-match policy for filesystem read/write tools. `FilesystemMiddleware` enforces a deny both on the requested path and, for real filesystem routes, its symlink-resolved target. Interrupt rules generate scoped `HumanInTheLoopMiddleware` predicates, and an explicit user `interrupt_on` setting wins for the same tool. Declarative children inherit top-level permissions unless they specify their own; compiled and remote children must enforce their own policy.
 
 `FilesystemBackend` virtual mode anchors paths under `root_dir` and rejects traversal and resolved escapes. Non-virtual mode permits absolute paths and traversal outside that root. Virtual mode is a path guardrail rather than process isolation, and permissions apply at filesystem-tool level rather than to arbitrary direct backend calls.
 
+### Sandboxes, execution, and output handling
+
+`FilesystemMiddleware` always supplies filesystem tools—`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, and `grep`—subject to its enabled-tools configuration. It adds `execute` only when the backend implements `SandboxBackendProtocol`; execution results carry artifact metadata. Large results may be evicted to backend storage to bound context growth.
+
+`BaseSandbox` is a convenience implementation, not a security boundary. A concrete sandbox supplies command execution, upload/download, and an ID; its derived filesystem operations use that execution primitive or file transfer. In particular, anyone allowed to use the backend has the shell-execution trust already provided by the concrete backend. Capture-at-source output offload is opt-in because it assumes compatible shell and coreutils behavior; otherwise output returns normally and middleware-level eviction remains available.
+
+### Skills on the assembly path
+
+Passing `skills` adds `SkillsMiddleware` after core/profile middleware and before provider prompt caching. The middleware uses the configured backend rather than direct host filesystem access, lists skill metadata in the system prompt, and relies on `read_file` for progressive disclosure of the full `SKILL.md`. Sources are evaluated in order, with later same-name skills overriding earlier ones. Metadata is cached in state once per thread; setting `skills_metadata` to `None` requests a reload, while `pinned_skills` injects named skill instructions before the next model call.
+
+A skill can declare `metadata.include_tools`. Those tools are not generally registered as middleware tools: they are disclosed only after the corresponding skill is read or pinned and remain available only while that disclosure is in context. This is why `SkillsMiddleware` must share the agent backend and be placed after summarization/fallback routing but before prompt caching. A declarative non-fork child gets skills only from its own `skills` setting; a fork inherits the parent skills, and the autogenerated general-purpose child receives top-level skills.
+
 ## Change-focused tests
 
-Construction tests cover default/custom state-schema wiring, private-key registration, profile prompt construction, backend binding, default-child insertion, middleware replacement/order, child isolation, caching, and refusal behavior. State-schema tests explicitly treat custom-field round-trip execution as LangChain `create_agent` behavior and verify only Deep Agents wiring.
+End-to-end tests use fake chat models to create and invoke an assembled agent, exercise filesystem and ordinary tool calls, inspect the default graph metadata in tool runtime configuration, and verify permission denial with an asynchronous invocation. Construction tests cover default/custom state-schema wiring, private-key registration, profile prompt construction, backend binding, default-child insertion, middleware replacement/order, child isolation, caching, skills placement, and refusal behavior. State-schema tests explicitly treat custom-field round-trip execution as LangChain `create_agent` behavior and verify only Deep Agents wiring.
 
-Subagent tests cover mode validation, fork prompt placement, inherited memory, recursion protection, tool-order parity, state-transfer filtering, and checkpoint namespace artifacts. Async tests cover validation, five-tool registration, launch records, remote-only message payloads, fork snapshots, status transitions, notifications, and async-only polling. Treat these as separate change gates: local forks inherit selected parent state into a local graph, while remote forks export a one-time messages snapshot to a graph with independent ownership.
+Subagent tests cover mode validation, fork prompt placement, inherited memory, recursion protection, tool-order parity, state-transfer filtering, and checkpoint namespace artifacts. Async tests cover validation, five-tool registration, launch records, remote-only message payloads, fork snapshots, status transitions, notifications, and async-only polling. Sandbox backend tests separately cover the derived filesystem-operation contract and capture-offload behavior. Treat these as separate change gates: local forks inherit selected parent state into a local graph, while remote forks export a one-time messages snapshot to a graph with independent ownership.
 
 ## Related pages
 
+- [Architecture overview](overview.md) — package-level component boundaries.
 - [Middleware stack](middleware-stack.md) — middleware hooks and ordering.
-- [Runtime behavior](runtime-behavior.md) — graph invocation and runtime effects.
-- [State persistence](../concepts/state-persistence.md) — checkpoint and state concepts.
-- [Subagents and skills](../concepts/subagents-skills.md) — delegation configuration.
-- [Testing guide](../testing/testing-guide.md) — repository test conventions.
+- [Backends](../concepts/backends.md) — storage, routes, and backend selection.
+- [Permissions and human approval](../concepts/permissions-hitl.md) — access rules and approval behavior.
+- [Subagents and skills](../concepts/subagents-skills.md) — delegation and skill configuration.
+- [Build a Deep Agent](../workflows/build-a-deep-agent.md) — application-facing construction workflow.

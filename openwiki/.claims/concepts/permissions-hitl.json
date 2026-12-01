@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:db382b4886db5530e65de52f8e24ab9f3b252d595f2862a52c50dffe25ba0c1f",
+  "pageVersion": "sha256:caf4199328f33e26bcd57c8c9211348fd7988237b7f6e63185c34be62a992f1a",
   "claims": [
     {
       "id": "claim_9a6a90cd63aa429db705187a810725d2",
@@ -17,16 +17,16 @@
       "statement": "FilesystemPermission uses ordered first-match rules over absolute paths, defaults unmatched accesses to allow, and supports allow, deny, and interrupt modes; deny is enforced by FilesystemMiddleware at built-in tool execution rather than as a universal backend access-control layer.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L374-L426",
-          "version": "repo-lines-v1:sha256:1deee89ea7a3b54e30cf028a5c309935319004f85844adb9f5af346ee1859cdb:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2ZmJhZTBiOTFkNDRmYzBkNDlmNWRlNjkxZGE2ZmM0MzFmMjYwMTM0YmY3MzFlMGUyMWY3NjQ4MDk0MzM0Y2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgxZDZhMTlkY2YzM2M4NmI0NTI1YWMwMjU0YmNjZjgyZjhjZWM5YzYyNzQ4NzA1NWQwYWZjOTNhZmI0YmVhYzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjZDU5ZGEwMjljZTNhNWIxNjI4MDdlNzc4M2FkYjY2ZWNiZDkzYzEzZjc3ZTM3OTY5YmVmOTEyMWI5NzI1ZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ5MjU1M2NhMTY5MTNlZTE4ODU3YzhhOTc3Yjk4NTcxM2I1NjhhMzBjYmQzOWM3ZTBkMDlmMzRhZGZkNzQwNmEifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L1923-L1958",
+          "version": "repo-lines-v1:sha256:8bbff2a1c08c9c159e8d1a2fc98c0bc8c195b679593966355389c2c3dbdb26e5:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyNDg2MGU4ZjEyMTM1NzQ1YmY4Y2JmNjUwZmZmYjhjYzFlNGE1MDhmNjJmMDYxYThmZWYwMDg4MjIxNjkwYzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZmOTdiZjBlMzkyYWNmNWFjNDkwNDk4OGIwZTI0ZWY5MzU5YTg2NzQ0ODEwMmEyZmJhNzJlMzk3MTM4NGU0NWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjczN2M5YmViOTZlY2Y4YTcxNTc1Y2Q1NjAzNjAzNzYxZDJlYjZmYmI1NWNmZGE0MzA1NWE2Zjk4MTg0MmZiOGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE2YzI5NTIyN2FkN2I3OWIzMjQwNjY3MGEwMzM4OTg3ZWUyMzE4M2I5MTg0ZTAxYjk5OTMzYzI2NTJkYzM2NzQifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L707-L727",
-          "version": "repo-lines-v1:sha256:7e1331335d1323888698357ab689766fc2ba122565593483e7d2276379c6eaa6:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMzFkMmIyZjY0MWE4MWQzOTdkMThlMmQ4NWM4NDMwODk5MDNkNzBkODkzNWZlNDI0ZDdmMDU5MzQ3ODAwNDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIyYjIyYTRkMmFhODBlNWYzODc2MzAyYWExN2JiMTAwMmIyODcwMDQ4Mjg2MTI2ZTNkMTNhNDM4MjZmODFlYTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI5ZWM2NmQ4YmFhNzhjNTI3YTg0MDA1MmM2NGY1NTYxMzllNmE0NDc3ODA5YWJkNGE2NGE0MjAzZmNkZmQ2NjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI3OWE0MTY4NmI0NTU2YjgxM2ZkOWVhZGEwYmJhNzE4YThiMzVlMzE2OTA5YjdjZGI4MmVjMDc1ZTk3ZDBkNTkifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L409-L447",
+          "version": "repo-lines-v1:sha256:bd346c02a086f77529879f88a4147a09ec809db0ca2bf1bcfffad9ffb67208fd:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmZTQ3NzMwMTdjZTIzMzI5YmVmZmFjY2NmMGY5ZGFjZWE1NmE2YmYwNmYxNmIyNzdmNGJkZjE1NzNiOGMxYjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgxZDZhMTlkY2YzM2M4NmI0NTI1YWMwMjU0YmNjZjgyZjhjZWM5YzYyNzQ4NzA1NWQwYWZjOTNhZmI0YmVhYzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI3OTFhZDI4YzVlNjk5ZmU3M2UyMTE4ODg5ZTk1Y2U1NWE4Njg2Y2YzMjQ0NjExMmM2ZTVjODU4MTY5OTlhOGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ5MjU1M2NhMTY5MTNlZTE4ODU3YzhhOTc3Yjk4NTcxM2I1NjhhMzBjYmQzOWM3ZTBkMDlmMzRhZGZkNzQwNmEifQ"
         },
         {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_permissions.py#L604-L636",
-          "version": "repo-lines-v1:sha256:cf23c2e2ff9f5101515a547206b9d98d63500a93b70586d2e815e25f8bdb6fb4:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ0YzUwNzYwNGY3M2NkMjkyY2M4ZjlmMmFiZmEzYzdlY2Y3MTYxZjZhMzg2ZjFhZDZlN2I5MDI5ODY5MDFiNTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1MGUwNWI3ZGZlZDc4ZmQ5NDJkYzdhNTIyMzYxNDgyMzZjYWUzMWU0ODAzYTk3NWZkOThlNmE1ZDlkOWUxYWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU4ZTZiNmE0YjQyYzlkNzIxOGRhN2VkN2EyOTRkNDRhOWZkYjkyNjRkYzg2N2Q5MzUwZmVmZDE4OTJiOWE2YmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ5OTI5YjY0MGFjNjFmNTNjNThmMzVjMzlkODFlZTM0NzY4MzUxYjE3Y2QzMGIyNThkOTA4NjlkYzlhNjg5YjUifQ"
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_permissions.py#L623-L641",
+          "version": "repo-lines-v1:sha256:8dfe5a34426499c895cece08ca65df7f7513eaf609885fc0cd77f1e8d0a6f644:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ0YzUwNzYwNGY3M2NkMjkyY2M4ZjlmMmFiZmEzYzdlY2Y3MTYxZjZhMzg2ZjFhZDZlN2I5MDI5ODY5MDFiNTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlYTBmYmUzNzEzYjI3NmNlNGE0MzY3NDc4ODA0NmRkYjhjM2I1YWQyYjY5ZWVlMTEzZTVlMTc5OWU5MTJmNGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU4ZTZiNmE0YjQyYzlkNzIxOGRhN2VkN2EyOTRkNDRhOWZkYjkyNjRkYzg2N2Q5MzUwZmVmZDE4OTJiOWE2YmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUwMWMwNmEzNmJmZjc1OWY0YzVlZDkzMGM3Mzk3YWNmZmZjNTM0OGE3ZTNkODdhMGRjOWU4ZTgzMTlmNWJlOTIifQ"
         }
       ]
     },
@@ -245,10 +245,38 @@
           "version": "repo-lines-v1:sha256:603b229b2167a925aadb9d4878a597eec16ff5d53ad7f455347ad1ea7eea9578:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiNTY2MWQxMjkxYmI1Mjg3NzI4MzVlM2EzYzI0YTRlN2RkMGVjNzg5YWZjNDI4MGIyYjc0MzczNmRiY2ZkYzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUwNTE0MTA1NjdkZThmNmI3MTgxNjRlYTQ0ZWFjZDg0ZGZjZDI4NWNhMmZmNzZmNzc5MDJhMGUzMzU5NWE5NWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRlNzU3NWMzYjc3NzZjZjJmOWMyYmZiY2E0NGYyMTQ4MTNhNzgyN2VhYTljMzg0NTRjNzAzYjY4OWE3NDQzODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU3NDE5ZjQ5ZTdjN2YwY2Y1YTQ5ZWQxZWQ0YmVlMDQ1ZmRmNTMyNjFkMWRmY2U4Y2ViYTJmNzQ3MGU2YWJjNzMifQ"
         }
       ]
+    },
+    {
+      "id": "claim_3ac6def50f38413aa7cfd39cfe052631",
+      "statement": "Deep Agents Code defines Manual, Auto, and YOLO approval modes; invalid values fail closed to Manual, mode cycling can omit ineligible Auto or disabled YOLO, and a policy-versioned acknowledgement is required for unrestricted YOLO mode.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/approval_mode.py#L26-L114",
+          "version": "repo-lines-v1:sha256:cacf3df06a264e50bd9ddb3b851a21d74dba0a18d90c33ac45e52c15f7ca8244:eyJzZWxlY3RlZExpbmVDb3VudCI6ODksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4OGJjYmM5MzhhYTc3NjA2NzMyNTQwN2JlYjBjZjNjY2EyMGYyOWMwNDE0Yzc4NTY0ZDkxODAyNjJkMzVlYzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkyYzVlNjc2Njk5YWM4Y2VhYmQ4MTE3N2Y1MWVhZjJlNTEzNjEwNmFjZDM2NGQ4ZGU1MTMyNjRlOGFmYzg0NzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUwZTVjNjliNTI3NTIwY2UwMzFiNTg1MDIwNTFjNTZhYmRiMDNhMGQxOGUxZjViYTE5NTY5NTk0MzJlN2E4MzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4ODYyZDU0YTUyNjkyNjUzMTczOTUyN2I3NTIxMjM5YmI5OTlkYjhlN2Y0NjMxOGZiOGM0YzQ3M2Q0MTk5NzUifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/approval_mode.py#L514-L552",
+          "version": "repo-lines-v1:sha256:41911ca0b463bea73141c464c29770df35322cde63aa6cf71da1c00e347b6cb9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5NjhjNGRkMGZiMmM0MmExYWE1ZmU1NDY0M2E4NWYwM2RmNzlmMTJjNGRkNTUxMThhNzBlNjVhYzdlZThlZTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY5OWVmZWRmZDJkOTcwNmQ4OTFjN2JhOTgzZTdmODRlMDVhZDBlMDE5MWMxMzI3OThiZTVlM2MxY2M1MzA0MjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0YTNiMWM0MTUwMmVkZGM2OWJlODgzNzI1MGZlNDExMGM3ZGFkMGE5ZWEwM2ZlYmRlOWI0NzRjMzM3MzY0ZWYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8bdae6ec21ea46aab1b98133a908eb62",
+      "statement": "For gated Deep Agents Code tools, YOLO bypasses the approval interrupt, while Auto bypasses it only in an Auto-eligible graph; the async HITL middleware resolves the live mode after a model response before delegating to stock HITL routing.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/agent.py#L2155-L2190",
+          "version": "repo-lines-v1:sha256:8028bb94892bc240c6893f65ee575b306d4351e6c965ef87a35877a6f9f7b8d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMxNzdjNDQzYmQ0NTg5ODE1NGEyYjRkMzk5YWRiNjlmNWU4YjAwNDk0N2U1MTVhM2YxZjY3NTBjZWM4M2M5MDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwZTJhNDY1MDA5NWZhOTVkMGUyYmI0MWIyZGIyOTA5NGQzNDA0ZDI4Y2UxMjMzOWVjODhiYjRiNWM1YmU4ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3MDE0OWUwNjlhZDY3ZWNjZjQ3MzY0NmZmMWM3NTAwNTBkMzI5ZDExMDAxOGRjNTc2Njg3OGVhZmExZDYwN2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNlYjI4ZWJmZDM1YjBhM2NlMjAzNTEwZjQ5MWExNWU5NTQ5NjE0ODYzOWRlODkyZmMzZDhmMTU1NGViZDA5MWMifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/agent.py#L2193-L2243",
+          "version": "repo-lines-v1:sha256:6b48de4f87401a11c326988ddf5edd770f832da706ef7eccf87fa3ee2b75b08d:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViNGVlOTllY2ZlZTI5MTcxNWViNmJhZjQ2Nzg0ODJiODlmN2U2NDYwY2ZiMjVlYjMzYTlhNTkwZGE0NzAyZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjOWYyM2JhYmY0MTU2OTkyOTA1MjUxYjY1NWEwODBkYzJlMThkMGYzYmU4NGE2MTE4MDM3M2M1ZmJmZWQ1OGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRlNzU3NWMzYjc3NzZjZjJmOWMyYmZiY2E0NGYyMTQ4MTNhNzgyN2VhYTljMzg0NTRjNzAzYjY4OWE3NDQzODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5YjVmZjBkZDAzYzg0OTk4YzViZjM3ZmRhYjY4OWVlNGRjYTk1ODkxODY5Yjc4YjJiODY2YmViNTZhNmViYTcifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-14T08:03:44.053Z"
+    "at": "2026-12-01T08:05:31.416Z"
   }
 }

@@ -16,6 +16,10 @@
 * **sdk:** reject invalid `FilesystemPermission` values ([#8078](https://github.com/langchain-ai/deepagents/issues/8078)) ([73b75ea](https://github.com/langchain-ai/deepagents/commit/73b75ea41f8ab34e0bf1cdc4999c669f8141f192))
 * **sdk:** stop logging `BaseSandbox.glob` errors at ERROR ([#8079](https://github.com/langchain-ai/deepagents/issues/8079)) ([bafde66](https://github.com/langchain-ai/deepagents/commit/bafde66478554f97fe7723d82396c3103ae3346b))
 
+### Dependencies
+
+- `langsmith`: `>=0.16.2` → `>=0.16.3`
+
 ## [0.7.43](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.42...deepagents==0.7.43) (2026-11-28)
 
 ### Bug Fixes

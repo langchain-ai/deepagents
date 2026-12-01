@@ -120,32 +120,9 @@ def test_general_purpose_subagent_searches_the_tools_it_inherits(tmp_path: Path,
     _, first, found, ran, _ = stub.bodies
     assert "tool_search" in _tool_names(first)
     assert not {"refund_order", "get_compensation"} & set(_tool_names(first))
-    assert _inline_tools(found) == [(_tool_result_index(found, "s1") + 1, ["refund_order"])]
+    assert _tool_names(found) == [*_tool_names(first), "refund_order"]
     assert "refunded 42" in json.dumps(ran["messages"])
     assert "defer_loading" not in json.dumps(stub.bodies)
-
-
-def test_general_purpose_subagent_binds_a_found_tool_where_tools_cannot_go_inline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
-    model, stub = stub_anthropic(
-        monkeypatch,
-        [
-            [call("task", "t1", description="refund order 42", subagent_type="general-purpose")],
-            [call("tool_search", "s1", query="refund")],
-            "refunded",
-            "done",
-        ],
-        model=_NO_INLINE_TOOLS_MODEL,
-    )
-
-    invoke(_agent(tmp_path, model), {"messages": [HumanMessage("delegate the refund")]}, mode)
-
-    parent, first, found, resumed = (_tool_names(body) for body in stub.bodies)
-    assert "tool_search" in first
-    assert not {"refund_order", "get_compensation"} & set(first)
-    assert sorted(found) == sorted([*first, "refund_order"])
-    assert resumed == parent
-    assert "defer_loading" not in json.dumps(stub.bodies)
-    assert "tool_addition" not in json.dumps(stub.bodies)
 
 
 def test_isolated_subagent_neither_takes_nor_returns_loaded_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
@@ -163,10 +140,10 @@ def test_isolated_subagent_neither_takes_nor_returns_loaded_tools(tmp_path: Path
     invoke(_agent(tmp_path, model), {"messages": [HumanMessage("refund, then delegate pay")]}, mode)
 
     _, delegating, started, found, resumed = stub.bodies
-    assert _inline_tools(delegating) == [(_tool_result_index(delegating, "s1") + 1, ["refund_order"])]
-    assert _inline_tools(started) == []
-    assert _inline_tools(found) == [(_tool_result_index(found, "s2") + 1, ["get_compensation"])]
-    assert _inline_tools(resumed) == _inline_tools(delegating)
+    assert "refund_order" in _tool_names(delegating)
+    assert not {"refund_order", "get_compensation"} & set(_tool_names(started))
+    assert _tool_names(found) == [*_tool_names(started), "get_compensation"]
+    assert _tool_names(resumed) == _tool_names(delegating)
     assert resumed["messages"][: len(delegating["messages"])] == delegating["messages"]
 
 
@@ -243,7 +220,7 @@ def test_skill_naming_a_searchable_tool_binds_it_where_tools_cannot_go_inline(tm
     assert tool_messages(result, "refund_order")[0].content == "refunded 42"
 
 
-def test_a_skill_read_and_a_search_in_one_turn_both_disclose_after_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+def test_a_skill_read_and_a_search_in_one_turn_both_reach_the_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     path = write_skill(tmp_path, "billing", "refund_order")
     model, stub = stub_anthropic(
         monkeypatch,
@@ -253,9 +230,8 @@ def test_a_skill_read_and_a_search_in_one_turn_both_disclose_after_it(tmp_path: 
     result = invoke(_agent(tmp_path, model, skills=[SKILLS_SOURCE]), {"messages": [HumanMessage("go")]}, mode)
 
     _, disclosed, later = stub.bodies
-    system_turns = _inline_tools(disclosed)
-    assert system_turns[0][0] == _tool_result_index(disclosed, "s1") + 1
-    assert sorted(name for _, names in system_turns for name in names) == ["get_compensation", "refund_order"]
+    assert _inline_tools(disclosed) == [(_tool_result_index(disclosed, "r1") + 1, ["refund_order"])]
+    assert "get_compensation" in _tool_names(disclosed)
     assert later["messages"][: len(disclosed["messages"])] == disclosed["messages"]
     assert tool_messages(result, "get_compensation")[0].content == "pay for 7"
 

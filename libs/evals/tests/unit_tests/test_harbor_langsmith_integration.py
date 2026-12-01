@@ -126,7 +126,7 @@ def test_harbor_run_step_validates_dispatch_inputs_before_use() -> None:
     # rollouts must be a positive integer; dataset and resolved task names must
     # match a conservative allowlist before reaching the shell / harbor CLI.
     assert '[[ "$HARBOR_ROLLOUTS_PER_TASK" =~ ^[1-9][0-9]*$ ]]' in run_step
-    assert '[[ "$HARBOR_DATASET" =~ ^[A-Za-z0-9._/-]+$ ]]' in run_step
+    assert '[[ "$HARBOR_DATASET" =~ ^[A-Za-z0-9._/-]+(@[A-Za-z0-9.:-]+)?$ ]]' in run_step
     assert '[[ "$t" =~ ^[A-Za-z0-9._/?*-]+$ ]]' in run_step
 
 

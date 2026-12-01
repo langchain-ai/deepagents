@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Package-scoped guidance for running and extending dcode, QuickJS, and Talon tests around startup, configuration, OAuth, plugins, hooks, tracing, and runtime lifecycle contracts.
+- [Testing Guide](testing-guide.md) - Package-local test routes and focused regression targets for Deep Agents SDK filesystem and media behavior, dcode launch and model flows, Talon host and MCP authentication, and release automation.

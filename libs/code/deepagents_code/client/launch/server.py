@@ -312,6 +312,10 @@ def _scoped_env_overrides(
 # ---------------------------------------------------------------------------
 
 
+class ServerStartupTimeoutError(RuntimeError):
+    """The server did not finish starting before the health-check deadline."""
+
+
 async def wait_for_server_healthy(
     url: str,
     *,
@@ -329,7 +333,7 @@ async def wait_for_server_healthy(
             we fail fast instead of waiting for the timeout.
         read_log: Optional callable returning log file contents (for
             error messages on early exit).
-        local: Use a shorter poll interval for local servers.
+        local: Connect directly and use a shorter poll interval for local servers.
 
     Raises:
         ModelConfigError: If startup reports missing credentials or a provider package.
@@ -345,7 +349,7 @@ async def wait_for_server_healthy(
     last_status: int | None = None
     last_exc: Exception | None = None
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=not local) as client:
         while time.monotonic() < deadline:
             if process and process.poll() is not None:
                 output = read_log() if read_log else ""
@@ -376,7 +380,16 @@ async def wait_for_server_healthy(
         msg += f" (last status: {last_status})"
     elif last_exc is not None:
         msg += f" (last error: {last_exc})"
-    raise RuntimeError(msg)
+    output = read_log() if read_log else ""
+    summary = _extract_startup_error_marker(output)
+    if summary:
+        msg = f"{msg}: {summary}"
+    if output:
+        msg += f"\n{output[-_LOG_TAIL_CHARS:]}"
+    error = startup_error_from_output(output, msg)
+    if type(error) is RuntimeError:
+        error = ServerStartupTimeoutError(msg)
+    raise error
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +445,9 @@ def _build_server_env() -> dict[str, str]:
     # dcode pins `langgraph-api`, so the PyPI upgrade check only costs a network
     # fetch at startup and logs a `pip install -U` hint users cannot act on.
     env["LANGGRAPH_NO_VERSION_CHECK"] = "1"
+    # Server output only goes to the log file, and colored logs on Windows need
+    # colorama, which a fresh install no longer pulls in.
+    env["LOG_COLOR"] = "false"
     env[INVOKED_AS] = invoked_name()
 
     # Capture a launch-time PYTHONPATH before stripping it. Never trust inherited
@@ -1117,16 +1133,64 @@ class ServerProcess:
             RuntimeError: If the server process exits or the graph endpoint
                 does not return a successful response.
         """  # noqa: DOC502  # recovery errors are reconstructed from subprocess output
+        await self._wait_for_ready_endpoint(
+            f"/assistants/{quote(graph_name, safe='')}/graph",
+            label=f"Server graph '{graph_name}'",
+            timeout=timeout,
+        )
+
+    async def wait_for_model_ready(
+        self,
+        *,
+        timeout: float = _HEALTH_TIMEOUT,  # noqa: ASYNC109
+    ) -> None:
+        """Wait until the server has resolved the launch model.
+
+        Unlike `wait_for_graph_ready`, this does not wait for MCP discovery or
+        graph assembly. Failures up to model resolution still exit the server
+        with a startup marker and are reported the same way.
+
+        Args:
+            timeout: Max seconds to wait for the model readiness request.
+
+        Raises:
+            ModelConfigError: If startup reports missing credentials or a
+                provider package.
+            RuntimeError: If the server process exits or the model endpoint
+                does not return a successful response.
+        """  # noqa: DOC502  # recovery errors are reconstructed from subprocess output
+        await self._wait_for_ready_endpoint(
+            "/dcode/model", label="Server model", timeout=timeout
+        )
+
+    async def _wait_for_ready_endpoint(
+        self,
+        path: str,
+        *,
+        label: str,
+        timeout: float,  # noqa: ASYNC109
+    ) -> None:
+        """Poll one readiness endpoint, reporting startup markers on failure.
+
+        Args:
+            path: Endpoint path on the server.
+            label: Subject used in error messages.
+            timeout: Max seconds to wait.
+
+        Raises:
+            RuntimeError: If the process exits, the request fails, or the
+                endpoint does not answer successfully in time.
+        """
         import httpx
 
         if self._process is None:
             msg = "Server process is not running"
             raise RuntimeError(msg)
 
-        graph_url = f"{self.url}/assistants/{quote(graph_name, safe='')}/graph"
+        url = f"{self.url}{path}"
         deadline = time.monotonic() + timeout
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(trust_env=False) as client:
             while time.monotonic() < deadline:
                 if self._process.poll() is not None:
                     msg = f"Server process exited with code {self._process.returncode}"
@@ -1141,7 +1205,7 @@ class ServerProcess:
 
                 remaining = max(0.1, deadline - time.monotonic())
                 try:
-                    resp = await client.get(graph_url, timeout=remaining)
+                    resp = await client.get(url, timeout=remaining)
                 except (httpx.TransportError, httpx.TimeoutException, OSError) as exc:
                     output = self._read_log_file()
                     summary = _extract_startup_error_marker(output)
@@ -1151,10 +1215,7 @@ class ServerProcess:
                             f"{self._process.returncode}"
                         )
                     else:
-                        msg = (
-                            f"Server graph '{graph_name}' did not initialize within "
-                            f"{timeout}s"
-                        )
+                        msg = f"{label} did not initialize within {timeout}s"
                     if summary:
                         msg += f": {summary}"
                     if output:
@@ -1163,14 +1224,11 @@ class ServerProcess:
                     raise error from exc
 
                 if resp.status_code == 200:  # noqa: PLR2004
-                    logger.info("Server graph %s is ready at %s", graph_name, self.url)
+                    logger.info("%s is ready at %s", label, self.url)
                     return
 
                 output = self._read_log_file()
-                msg = (
-                    f"Server graph '{graph_name}' failed readiness check "
-                    f"(status: {resp.status_code})"
-                )
+                msg = f"{label} failed readiness check (status: {resp.status_code})"
                 summary = _extract_startup_error_marker(output)
                 if summary:
                     msg += f": {summary}"
@@ -1179,7 +1237,7 @@ class ServerProcess:
                 error = startup_error_from_output(output, msg)
                 raise error
 
-        msg = f"Server graph '{graph_name}' did not initialize within {timeout}s"
+        msg = f"{label} did not initialize within {timeout}s"
         raise RuntimeError(msg)
 
     def _stop_process(self) -> None:

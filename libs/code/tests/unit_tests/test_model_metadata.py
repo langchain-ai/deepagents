@@ -12,6 +12,7 @@ from starlette.requests import Request
 from deepagents_code.app import DeepAgentsApp
 from deepagents_code.client.remote_client import RemoteAgent
 from deepagents_code.config import runtime_state
+from deepagents_code.launch_status import RuntimeBuildError
 from deepagents_code.model_api import model_metadata
 from deepagents_code.model_config import ModelConfigError
 from deepagents_code.model_metadata import ModelMetadata, ModelPurpose
@@ -95,8 +96,8 @@ async def test_startup_metadata_works_despite_thread_workspace_conflicts() -> No
     metadata = ModelMetadata("test", "custom", 4096, frozenset({"video"}))
     with (
         patch(
-            "deepagents_code.server_graph.get_server_runtime",
-            AsyncMock(return_value=SimpleNamespace(model_metadata=metadata)),
+            "deepagents_code.server_graph.startup_model_metadata",
+            AsyncMock(return_value=metadata),
         ),
         patch(
             "deepagents_code.model_api.require_thread_workspace",
@@ -119,13 +120,16 @@ async def test_startup_metadata_works_despite_thread_workspace_conflicts() -> No
     create.assert_not_called()
 
 
-@pytest.mark.parametrize("error", [None, RuntimeError("unavailable"), SystemExit(1)])
-async def test_startup_metadata_unavailable(error: BaseException | None) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeBuildError("unavailable"), RuntimeError("unavailable"), SystemExit(1)],
+)
+async def test_startup_metadata_unavailable(error: BaseException) -> None:
     from deepagents_code.model_api import startup_model_metadata
 
     with patch(
-        "deepagents_code.server_graph.get_server_runtime",
-        AsyncMock(return_value=SimpleNamespace(model_metadata=None), side_effect=error),
+        "deepagents_code.server_graph.startup_model_metadata",
+        AsyncMock(side_effect=error),
     ):
         response = await startup_model_metadata(_request({}))
     assert response.status_code == 503
@@ -546,8 +550,8 @@ async def test_connecting_model_choices_report_queue_and_startup_failure(
 
         assert app._startup_failure_widget is not None
         failure = str(app._startup_failure_widget._content)
-        assert "Queued changes were not applied" in failure
-        assert "Reissue those commands to try again" in failure
+        assert "Commands you ran while the server was starting" in failure
+        assert "Run them again once it is up" in failure
         assert app._model_override == "custom:old"
         assert app._summarization_model_override == "custom:old"
         assert app._auto_classifier_model == "custom:old"

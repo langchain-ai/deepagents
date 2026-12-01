@@ -1,162 +1,18 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:1fc3214233219a06868f9ab26e1f306b92eca3ebf82e4b85ddd29d9756e5168b",
+  "pageVersion": "sha256:5083d95a026b1756c3de56a6ff21937e1e676d6c96fc5a22eaa3f7eed5952be1",
   "claims": [
-    {
-      "id": "claim_7ce7ccaf2fa6412faab4fe07f8d3609b",
-      "statement": "The default DeepAgentState messages channel uses DeltaChannel with the message-delta reducer; the reducer coerces raw inputs, updates or removes messages by ID, honors remove-all, and handles absent replay state as empty.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/_messages_reducer.py",
-          "version": "repo-file-v1:sha256:4539763f8d47a4894fac9998d68b3fe0aa7eb369425f8dab08fc7cf9650aa681"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/graph.py",
-          "version": "repo-file-v1:sha256:5964f538571f415331870230b86eae1833f11e52c0d91b38e3c37e6e0c609569"
-        }
-      ]
-    },
-    {
-      "id": "claim_a4b04d002e4a48a69af465e6fce52633",
-      "statement": "RubricMiddleware is a public opt-in completion-review middleware: it activates only when invocation state supplies a rubric, then grades at natural after_agent completion and can return control to the main model.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/__init__.py",
-          "version": "repo-file-v1:sha256:b8473628ecfa213979f63abe8c4b6b82315368fd98f6e95180f6fe19dd86c7eb"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/graph.py",
-          "version": "repo-file-v1:sha256:5964f538571f415331870230b86eae1833f11e52c0d91b38e3c37e6e0c609569"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L490-L496",
-          "version": "repo-lines-v1:sha256:0177a12b390480ede03b5ed47375f74c37e051e1e0080d03395b3392ffc8ef19:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZGUzZWI0MjkzYTFmNDhhZWE0OTVmNjg3ZWIwNjM0MmZkMzRlOGQ0YmIzNGUzOTU0NTRiMGZiOTdjNGQ5YzJjZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTAxMjAwYjhjNTY3ZjdhYjgxMmU4MmI2MzdjMTNjODUzMzM4NmY1MzJiMzAwNWU0YWU3MDYzMmEwNzAzMjFkZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmVmZTU0YzE3OTVjNjdhYTVkODg0ODJjMWI5NDczODdkNjYzODBhOTEzNTkwNzQ5YmZiYzAxNzBiMWViNWE0YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTQ2MTQyYjFjMWFlOGQ5NGU0NTkyM2U5MGJmOTgxNDRmZGZjOWVkOWY1NDIyYzljOWJmYzc2ZjUxNWIxMzdmNyJ9"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L658-L719",
-          "version": "repo-lines-v1:sha256:b58416f87ffdc40e8c1211e7b12d97fe3c06a7233ee1eab218afe66b6198fb0b:eyJzZWxlY3RlZExpbmVDb3VudCI6NjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxNTkwNTNlMzFlZTlhYTEwOWFjOGYyZjZmMDU4YzBkNTZjYjVkZGMwZmIzNTQxYTQyNGM0MWVmYzRlMWU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiM2ZmZWQzMmY5MmZlY2UxZTNkYTY5NGEyMTY3MDVkNzY4YjVkODQyNWEzZTg2Y2FkNGZjNzA4MmExZmU0OWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxZmNhOTEwYjk5MWIyODRhNTNmNjM0MzJiMjI1ZTk2YmVmODJmMjJhYTVhOTM2ZmVlMTBkODNmMDNhYzkyZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwMDg3OTY2NzgwODJiMmI2YTA3NzNiOWNjYmUwMmIwMjNmNmQyZDU0NjNmNjc1ZTJjNjkyZGUyZjUwMTc1ZTkifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_93457220bd4246a281a6df965d56dad6",
-      "statement": "The middleware lazily creates a distinct structured-output grader agent, supports custom grader tools, middleware, schemas, transcript preparation, and extra state, and prevents custom state from replacing its messages payload.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L513-L605",
-          "version": "repo-lines-v1:sha256:9e6addd7ae0d0fb0c941c49b07f287705c0f12169c11cc51fbb458c83bf36631:eyJzZWxlY3RlZExpbmVDb3VudCI6OTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkODBlMjQ5NGI5OGFlY2UyNjlkYjE5M2NlYjRjYTdjNzhkZTA3NTM5ZjM3MWZiNTY5MzMxY2MwMTk1MWQ3ODQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzNTJmOWM1YTgyNWRjZjU2ZjU0ZjU4NzE4NWE4YzU3MDRhMjcxODZmNTk2M2JlYjdlYjU3NjEwNWIzMzQ4MDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhODNlMTk5OGJmZmFhODQ4OWQxM2IzZGI5YjUxYzAwYzQ3ZmIyMTc3YmY4MDQwNjcwM2E2NTE4MzdlNmY3ZWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk1NGRlZGFlZjNkNTE5YjNmMWU1Mjg0NmIwMWE0ZWNmMGY1MzM5NTQ3NDlmZjNiYTM5Y2ZjZTk0MmVhODc0ZWMifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L809-L830",
-          "version": "repo-lines-v1:sha256:0d0f2fab116e8d6c7dfd07ad5a2f2cc71988fa726ed709956a7479e453706adb:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxNzIxOGQ3MDYxZWIxYjY4YWI3NzkwNDk4OGZhM2NiMTYyNzZiMTJhOTQwOGVmMmI1NjUyN2RkZGMyOWU3YzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjOWFmMmJkMWUxOTYyNDBmNWY5MDI5NTMwMzc2MjVhZDk3NWY0NzVhYjRkNDRhNjc4ZmExMjg0ZjA5YjlhODAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkwMTM3NTY0MjZmMGM3ZjRmZWYyMTRmZjcwNmVhZjJkMTNmZjY0ZjZlNjBiNGFmNmNhYzgzZjYxNTEzMmQwYWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBlMjhhNjI1YzZjMTZmNTAxYWU5NDQ1ZDdhMjYzNmJkZWIyNDE1ZTQzNjZkOTE1NjIxYzg2MmQ2NWNmMThhYzcifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L983-L1070",
-          "version": "repo-lines-v1:sha256:fce7be971260cdce198987c2acd8ff3beeadc28d8f6b3f7bdee9390498dd0593:eyJzZWxlY3RlZExpbmVDb3VudCI6ODgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2YmU3YzBhNmYyM2RiZGJjNTY2YWFmOTlmNDdmODhmZTg1OWQ0ZDI4ZjQ0NTI1NzUxYjExZWRlNmQ3N2M4MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEyNmIwYmZiYTE1MjIyZGJkYTNkMWExODFkMTllNWIwN2EwN2E4ZTRkYjI2MDAwMzhjMWQ4YTQ4ZjVmOWE0ZGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU0MzQ4ZjYxNTQ4ZGFjMzhlOTZjNjkwMDc5YzlkYTllZGRmYzcxMzJkNjI3Mzc1Y2FiY2Q2MzU3MDM1MzhmZDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdkNzA5NDQzODUxZTQ2Mjc4ZDBlMmRkODY3ZTJkNDc0Y2I2ZTAwZWRkNTgwOTQyMjQ0NjI0ZTYyYTIxOTk2OWMifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_bed170a20263408787540e906215464c",
-      "statement": "Only needs_revision below max_iterations injects a tagged revision HumanMessage and jumps back to the main model; satisfied, failed, grader_error, and max_iterations_reached terminate review without changing the last main response.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L1163-L1273",
-          "version": "repo-lines-v1:sha256:ac666108afb4abd78e8f5b5cd9cf04c1190c0dd0566238bf36fb4c5d7ac41ae7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MWFiY2QwY2M2OTEzZDRmNTFlYjIxZTRmNWFmYzJlOTBmODZkMzZhNDUwYmI0MmNiMDVjNmYzZTBkNzA2ZjhjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiM2NjODlmY2MwNjc3MzMxOThlNWI5OTZmODg1NzViYzRjYmEwNjYwYWU0NzNjYWZkNWNkYzk0NDM2ZDgzNzAwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2YWVhNWQ2YjNjOWQ4MTkxZGMxZjY5YzkzMTFhMjY2ZjNhN2FmODVmMzk1ZDQxZmZjNjY2MTQ1MDY2MDAxZWY0In0"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L65-L96",
-          "version": "repo-lines-v1:sha256:250ce4227dc98494fbdac52fa114be94271a985485a0e81951833c8b8dd4bb79:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhlM2IzMGZhNzA2NzQ5Y2ZlNzZkMGIzNTQ1ZWQ3MWEwNzdkNjdlMGYyZjcxYjIzY2E2Y2FhMDc1OTcxNzUzYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiZTVlYWFkMGNmMjE0ZjlkZDFhYmQzY2M0OGUzMDNkMGViZDBlZWM3MDQ5ZWJlMGNiNWUzMTkxMGRhNDBlYjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1YzFjNDYyZTJhMzlkNzQ3NTlmNWUxYjEyNmY3NjgzYTJiNzMwMTE4ZTE4ZjUxMjJiMDhjZWRlZWI2NTBlMjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYxOTlkOTJhNDc5ZDMzODdiZTZiMDExNzk1NmNmYzgyZDBlZGVmY2Y3YmIzMmJlNmVjM2M3Yjc4ODBhMTE1NjEifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L738-L807",
-          "version": "repo-lines-v1:sha256:ff104632e5e49a510f51fe0b8c447ec52bfd84082ce5c219c17fde3c55707478:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhOTdkNTRhM2YwZDI2NGU4YWQ5MjQ1YTk5MGQ2NGM1OTgwNTIxNGFhZWY4YjI1MzQ0NWYyYWI2ODVlMzIzMjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3YjFhZWQ0NDYzOTg3YTQyMDBkNDkxZTI5OWZjZTAxNzVhNmZiMWQ3NGZiMDFhNDdjMzc5ODQ2ZGQ4ZTAyZWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkOGI2YmQyOTNiOGFhOWMwYTU5ODBiOTAyYzM2N2FjOWQ2N2M3MzU2NzI2ZWMyZTNkODIzZTE2MThhODMzMWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRkNGE5YzNjMDI3NDcwZjk3NjA0NjE1ZmNhMzEzNjZjMDk5ZDE5YmQwNjYzMjgzNzE1NTJiYWNmOWRhNTlmYjIifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_5f5ce159bd674dd2a7934122ed8a7944",
-      "statement": "RubricState keeps only rubric public; its status, count, history, run identity, active rubric, and frozen criteria are PrivateStateAttr bookkeeping observable in checkpoint state, stream events, or the observational callback.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L1328-L1355",
-          "version": "repo-lines-v1:sha256:fc5f438a7cb548a12190cfe4780140c51629e11194a152346c5bcf4fe770c94d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkOTcyOTFlMzBjODcwODgxNjU1ODlmYTUxM2JkMGVmMGU1YzY0NjExYjE3NmZkYzYzMThjNDU0ZTBlYmVkYzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjNzI2MjIzOWVkYjAyZDAzMzFiNTMwZmE2YzUxMjc2ZTBlN2ExMTU1OTljNjRkMzMxYWZmMTgyYTZmMzA2NmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMzYWQ0MGExNGY5NjAxZjczMTZiNDgwYzQ0NjBiOTgxYjZiZWE5MjEwMjJlZmM1NWI5MWZhNGRkNDI4MmRhOTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhZTAxMDBkZGI4MDUzNjNmMmE4ZjU2OWY2Zjg3MWVjOGEyMTU0ZmU1MWM5YmE5ZWEyNjBjMGYxNTY1YWE5ZWEifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L259-L305",
-          "version": "repo-lines-v1:sha256:9332452282e45ac9b7a74478d3dfd0f0676ba3db38a762060ed93d32aba5b148:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5MzQyZGVkMWU0YmZmYWI5ZTc5YWYyNjVkYzI3OWIzY2RjOTlhYzk2OTM1ZTQzZGQzODI0N2E0NDVhNTI0ZmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2YTcxNTI1NzJlZTg0ZjEwOTA2Yzc0YjlmMmE5MjQzNGRkYWIwZTNjNDI4MTNiMDRlNTk3ZWZjZWM5NTFiMjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAyYjI1NzhkODVmMDU0N2ZhOTE3ZGE3YjE4ZDIwNzg5OTE4MjlhNTM4MmM3OTEyOGJlMTZmNmYxMDg4ZjdhYjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY2M2IwZmY2MDhiMDhiNjRiYTc0ZDM5Y2VkYzU1MzViNzgwMDFjZTM5OTI1MmI2MjE3ZTkwNDk5MjE0OTcxY2IifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L4701-L4714",
-          "version": "repo-lines-v1:sha256:899fe4278e5838745a1f4c305bdd47c6e575ddfbbb56586c36de82bce5aa416f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYzYzExMDg2MjE0ZmQ5NWRmYzc0N2Y0ZTljNjM5NThiZjE1NzAyZTI3Y2M3YzRhNDRjN2RlNzVmZmYzNjlhYmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViZDZhOTcxNzhhNzM2NTQ4Yzk4OGUyMzQyZGI2MzFlODBmZWIxMmQwYWJmMGM2MTM0ZDc2ZDVlNWMwMmVlYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdkOTVkM2U5NDM2MzkzNWM2Y2I3MWVlN2NkYzU2ZWE4MzUyZGEwZTJmZDk2ZTUzMGY3MmNlZjE3NWQ2MGFiODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhNWVlYzE5ZDFlYzUyOGU1OWZjOGVjNTdlNzFjM2Y3YTYwM2U4NGIzMDhmZWFhMzBmOGJhMjc3Zjk3YjM1OTcifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_d478fb907b344147b9da84d049ab82b2",
-      "statement": "The grader receives a bounded role-labelled transcript with the original non-synthetic user message retained, nonce-delimited sanitized payload blocks, and instructions to treat transcript content as untrusted.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L1089-L1161",
-          "version": "repo-lines-v1:sha256:c720d531cb48899286c0cd749645884f4d2fd3b9d34ff7d89d4eb25f48fa06b3:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkYzU2ZjhjMmRmNWZiMGE1NDcyOTQ4YTk5N2VlNTg4ZDg1ZjI0MWEyNmZjYzFjZTU1YTc1NmY0NWJkMWEwNmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ3ZWZkNWY4ZDEzZTAyODgzN2Y4YWYzNjk2ZmM4ZDFjMmNkYzMwNzUxY2Q0YjA5YjgwZDVkYWRiOGFjM2E1ZDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA1MmM3NWVkYWVlNzE3NmI0NGFiMGU4MGY2NjUyNzFkNjkwNjhjYzNiN2UwZmIxY2U2NGY1MjUyOTViNDg0YmYifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L1363-L1439",
-          "version": "repo-lines-v1:sha256:17135b571fc8461dbfb38b8b7d090195b10c8cd3056cded59199e6843f6f100d:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUwMmNkYTc3MTc0OGY1NjAwZTExMWJjNDcwMzZjYWMxM2E4MmVlMGI4YTY3Yjk5NTg1Nzk3OGFjZGZlMzBiYTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQxODcxZWM0ODZjMzk3ODI1YTA5NDcxNGVhNGFiOGMwZTg3YTJjMTE4N2M0YTFmMzdjYzIyYjRmMTM0N2NkYTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEyMGZiZGM4MTM0ZmUwM2ZjYmYzODEwYjIwNGI2ZjlkMzk2NThkODk3MDE4NzE0ZWQzYjNjODZkNTdmNjM0ZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L143-L163",
-          "version": "repo-lines-v1:sha256:c7ae074d5d9ea26d3613a098b7a264cb1092985bb80d4eb232ec1910fe343c81:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk2NWJlMWFhYTRjMWRlNjM0YmMxOGE3NzQ3YmZiMGUxOTA0NTAzOTAyZTM0MjljY2RkMWVhNDNlNzY2YTE0MGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEzMDNlY2RkNGE0ZDEwZjE5YzczZmQ0MmZkMTI0MzdmZDMzNTRhODI2ODE2MDVkYTUyNTVhOTdhMzkwNjhkYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM4YWU2MGEwOWE3ODRiNDdlYTA4NTMxNmJmZjkyYzY4MDExZGQ2NzBkODlmMjhkYWY1ZGE5YmI2YWU0MWJjNDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMzZWZiMjA3NDRmZmM5NzhhNjM1MjVkMzhjOTY0ZWVlYjg0NjRmZDEwOTZjZDIzMzUyMDBjYjZlNWEwMjBlMzkifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_8294f18f9a144b8a94f879332776a27a",
-      "statement": "RubricMiddleware freezes the first non-failed criterion list, retries empty or under-covered grading once, and downgrades an under-covered satisfied result to unverified needs_revision.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L1212-L1259",
-          "version": "repo-lines-v1:sha256:cf3601effbd67ddc8d4196ce38dd51fad4e13453f5a6425b2ba80b71de2ba558:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxMmM1ODk1ZjA1ZjU3NmYwYzQzMjY3MjE3ZjZmYmNiNjkyOTYyNDZlMWFkYWZmNGYzNjNjYTMyMTZjMmU0NTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRhZjIyNzQ0ZDg4NmZkM2YzNmQwMzkzYzljMDdhZWNiMmQ3MzI3YjAxM2Y5NDI1MTUzNmViMDJmYTdlMDY0MWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjZjViYzFiNWU0NzhiZWE4NjI1NWE0MWIyZmFhMmRiZmQ3MGU4YmEwZWI0NjU0NDIxODJhMjg0YmJmMTg1YzkifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L869-L960",
-          "version": "repo-lines-v1:sha256:22d917c5a0cb416b5baaa67a74a75c7ac95646787f51768abb926e8827510450:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxYWJjZDBjYzY5MTNkNGY1MWViMjFlNGY1YWZjMmU5MGY4NmQzNmE0NTBiYjQyY2IwNWM2ZjNlMGQ3MDZmOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjZWFlYTA3YWY5NDk5MDE5MDgwN2JkYWNlODhhYWRlMWFiYzJlMGRjMzFjMGJlMTZmMmJkYTY0MWIwMGM1ZTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjViYzk0NzE1ZDg5NWI2M2U4YmJhYTkwNjgxNjVlYjExYmJhNWU4NzNjZGQ1YTY5ZGM0ZWEwMDAzZjAxZmIxOWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3ODQzODBjNDgwZjcwNWM1ODM4Mjk3YWU1ZTU4ZjRjOWQ4NmJlZjljNDJhNzRlY2Y4MzgxMDg0YWRhMTkzMzYifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L4888-L4990",
-          "version": "repo-lines-v1:sha256:87bbb594793f380a26e25fac28e1af29631d4c74fa8e660d97c1ce2a4e6a3d1e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlZGI2YWJhMjA2NWZkYmJlMGZjMGE4YjJmNDcwNWE4NjIyYzA5YjcwYWUxYjRjMWQyZWM1MjhlOTcwZDg0OWE3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhNzg5YmE3ZjNiOTY5MjNiMDIyNDRhYTY0MTAxNWY2ZmIyNGQwZDFjMGZhMTA1Nzk1ZTEzYmMzODJlY2ZmNjgxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0MTAwMzJiZmY3ODdjZmUwNTgwNzFmM2Q0NGYyNDY0YTk3Mjg2YWRkMmJhYWI3NmE4ODZjYmFjNGQxNTQzN2VlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5ZTkzZjRhMDhkYzdhOTNlMjYyODFmMDQwMDE3N2MxN2I1M2JiMThmOGQ4ZmMwZTc2OGE5OTlhNGRiZmMwNGNlIn0"
-        }
-      ]
-    },
-    {
-      "id": "claim_badb2dceb7794212a7361cb7693031bc",
-      "statement": "Grader exceptions record grader_error rather than failed; GraphBubbleUp and BaseException-derived cancellation or KeyboardInterrupt propagate.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L1275-L1326",
-          "version": "repo-lines-v1:sha256:60dc3e22065d783bb5be8db3c50b7469e670c9464b5be7fb1ddbece67fc91511:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhNTdhMzdlMzk2MThhNTdkNjlmMjA4NGZmOTY5NGM3YjlhZDkwNzRkYTg1ZDI4MDg5NmQ5NTU1ZGQ2YWU5OTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzMTZkM2U0NzU0YmMxYWEwZjAxZmQ3MTE1OTFiM2IzOWEzMjFiNTJhMmU4Y2FmYTc4ZTQ2MjlkMmIzZDIwNTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkwNjNiMmY3MTEwMjMzZjg0MTBlYjNlZGM2OGYwMjUwNGRkNGFiN2Q0NzI1Y2UwOGQ4NDI4NjA0NzY5NjljODEifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L679-L719",
-          "version": "repo-lines-v1:sha256:5d958a0c7ce86153703591da979d2c2187a1112e67a177370ca0006605bc9601:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2YzllOTJhNmUxMWZjNWE2NGZhNTUxZmMxMmQ2ZTNkZGIwYzczNTM0MDg4MzI4MzVjODk1MjhhZjc1YmY2ZGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiM2ZmZWQzMmY5MmZlY2UxZTNkYTY5NGEyMTY3MDVkNzY4YjVkODQyNWEzZTg2Y2FkNGZjNzA4MmExZmU0OWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjViZGM2YTUyZGMwNjlkMDRjODkwZGNiZTA0ZTAzNWU4ZGRjNjMxZjc4MzU1YzZjZjI4NDk1NjIzYjJlZGRlNzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwMDg3OTY2NzgwODJiMmI2YTA3NzNiOWNjYmUwMmIwMjNmNmQyZDU0NjNmNjc1ZTJjNjkyZGUyZjUwMTc1ZTkifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L5016-L5043",
-          "version": "repo-lines-v1:sha256:c051b4947de64bb9fb80c3696f157a9c0f546ce509ff57ee25bbb681306ec802:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2YjI0OGYzZGQ1ZjJjYWVkYTNiNjI1MWNmOGM3YWI3MDBlNDA0Mjk3MDFjMGQzZjc2MWU1NzFmNDFhZmI5NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MDMyZTk2NGQwOTMyMzUxZTVkMTg1MjY5MjgxYjE3MWEzYTA5YjA4YjI4NmU2NjFlYTQ3MDMyM2M4MmViNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM4M2U5M2MwMzJiYjRmOWU3OGJlNzQ3YzczMWIwYTFjMmFlYjA2NjM1NmM3MmUyZDlhZGI4YzNkODJiNjhhMTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNmMzczOWUxOGVmNzUxMjNiOWNhYTZkY2IwYTdlMTE0YjBhY2QwNGE3NWI4MmZiZWM3ZjdkZjY0ZTkzYzk5ZGUifQ"
-        }
-      ]
-    },
     {
       "id": "claim_76f2c7ae26d7429a96ffe3e316b07f53",
       "statement": "create_deep_agent resolves the model and harness profile, selects a default StateBackend, partitions inline and graph_id-based remote subagents, and delegates the final assembled graph to LangChain create_agent with execution dependencies and Deep Agents metadata.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/graph.py#L1008-L1030",
-          "version": "repo-lines-v1:sha256:ce72cae51d4840037c22060ea712300d889c9e91699926dc2fbc48e24202fa58:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkYTYzNGI1MDQwYzhkN2IyM2M0NGUxZWZmMDdmYmU4Nzk2MThmMzA1ODhkOTAzYzM2NDMxZTZiYmZkOGY5ZDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI0N2MyNWZhNDZiODg0MzJlNDI0NGQ5MjM4MTk0ODg5Mjc1Y2VjZDZiOGIzNzQyMmFmODM2NGIyNTE3MjJmYWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L641-L684",
+          "version": "repo-lines-v1:sha256:0d9fc491928944a5059eecbd983702f7992b71b0009ff232788301c852b05059:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4ZDA2NzcyMWIxNTQzMTI0N2ZhODc1OWI2MmU5MWJmOWExMWM2NTRkNmFhMmI5NmZiNGE4MmM2NzBjZjI3ZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlZmUxZjA5OTc0MGQxN2IzYjM5MGJiYTNiYzE5MDM1OTA4YTg2MDkzNDYyNGJkNTA0OTFmYTFjNDM3YzAyMDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY0ZmFlYTc4YjJjZDEyNTgyZTEzMzFmNTQ5ZWMwNzA2MWMwZjdjYzY5NGNkNjgwZDM0YmMwNjdhOTg0NjhkMmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhNDYyODE5YTU3NTkzNmYwNWM3MjkzMmJhNTVkOTA0NjIzNmZmNzg0M2YzYjEwZmFiMjM5ZDliYjBhNTZhMWUifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/graph.py#L628-L705",
-          "version": "repo-lines-v1:sha256:7a55a5469bae30ccdcefd59bdf7fe4aca6050c61b6bfb4a462e9f479dcfd7e46:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4ZDA2NzcyMWIxNTQzMTI0N2ZhODc1OWI2MmU5MWJmOWExMWM2NTRkNmFhMmI5NmZiNGE4MmM2NzBjZjI3ZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZlOTc2Y2Y2ZDM0NDFjZGFkM2ZhZDNkZDhlMzRkMTA0ZGYwMWM3OWU5MjU0Y2MzNDkzNjNiYzU2ZTYxYzAwNjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY0ZmFlYTc4YjJjZDEyNTgyZTEzMzFmNTQ5ZWMwNzA2MWMwZjdjYzY5NGNkNjgwZDM0YmMwNjdhOTg0NjhkMmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5MWFmYzk5OTNkYWNkZWVlYTI3YjY4ZGRlNmExM2Y5YzI2YzVjMWZjZTNlM2RkY2QwMmNmNGM3YTMzZTM0ZTUifQ"
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L717-L1045",
+          "version": "repo-lines-v1:sha256:434b686c8640381d7c8090a6d6a91a925d3e0a5e5087382b8565c168985f2c62:eyJzZWxlY3RlZExpbmVDb3VudCI6MzI5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3NWMxNzU5ODg2MjU0YThiYWYxNmFiNWY0ZDRkZWVmMmI5MGNlMDVlNGMxNDU3OWY2YWZiOWQzNWZlYTU1ZmViIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjN2RjN2M4ZmVmMjc5YTI5ZjkzOTBiNTlhNWUxMTMwYzc5ZTJjMzA0ZmY4OTgyZWY2NTJjMzBjZDNjZGM1MmFiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MSwiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzMGMxZjE4OGYxNDJlZDdhODI0NjgwYjIwNzE3MmM1NTE5YmM2MTRhNDhmZGE3Y2YxNjdlZGI4ZGRmNzk5NTZjIn0"
         }
       ]
     },
@@ -165,86 +21,156 @@
       "statement": "The main middleware stack has protected filesystem and optional inline-subagent scaffolding, parent notification, summarization, patching, and optional remote-subagent support; caller middleware is merged between two profile-exclusion passes, and excluded-tool filtering is last.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/graph.py#L906-L1006",
-          "version": "repo-lines-v1:sha256:f06760d54c6f8ce33401ce9f241b6e65daef7f1f35a255da64a8b266655998a2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3M2Q0MjdkODM3YzNjOTU2YTcwNjZkOTU0N2NmZDczZWFhYjViYmYzNTA5YTcyNTkyYzExNTk4OTZhYTljYzgwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzMGMxZjE4OGYxNDJlZDdhODI0NjgwYjIwNzE3MmM1NTE5YmM2MTRhNDhmZGE3Y2YxNjdlZGI4ZGRmNzk5NTZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMTY0OWFkMTllNzQ0NWFmMGY2NDQwNGUwZDA1YmRmNTljOTE3YTg1ODgzMzE1OGRjOGI1MDgzNGYzN2Y5ZTdiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZTZlNGUwMGRhY2Q3MmNkMjU4OWZmYmQ3NGMwMDVkZmJmNmJhNjg2MjM3ZjExNjQ2OWU3YjgxZWI4MWQ4MzZjIn0"
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L920-L1022",
+          "version": "repo-lines-v1:sha256:a7caf36dc52c75c703c083d467673a409fb495175269806eb341b529a06ad953:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3M2Q0MjdkODM3YzNjOTU2YTcwNjZkOTU0N2NmZDczZWFhYjViYmYzNTA5YTcyNTkyYzExNTk4OTZhYTljYzgwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzMGMxZjE4OGYxNDJlZDdhODI0NjgwYjIwNzE3MmM1NTE5YmM2MTRhNDhmZGE3Y2YxNjdlZGI4ZGRmNzk5NTZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMTY0OWFkMTllNzQ0NWFmMGY2NDQwNGUwZDA1YmRmNTljOTE3YTg1ODgzMzE1OGRjOGI1MDgzNGYzN2Y5ZTdiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZTZlNGUwMGRhY2Q3MmNkMjU4OWZmYmQ3NGMwMDVkZmJmNmJhNjg2MjM3ZjExNjQ2OWU3YjgxZWI4MWQ4MzZjIn0"
         }
       ]
     },
     {
-      "id": "claim_05cd0493af6b4be2830da675783b3283",
-      "statement": "A custom main state schema is forwarded to declarative inline subagents, while private schema fields are registered with installed SubAgentMiddleware instances so those keys are not returned across task delegation.",
+      "id": "claim_27b8430ae3af462eadf740a79b9cbf76",
+      "statement": "Task delegation excludes special and registered private state for isolated and compiled child transfer, while declarative forks retain compatible private state to rebuild the parent stack; returns contain only changed non-excluded updates plus a ToolMessage, and concurrent child writers need reducers for custom fields.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/graph.py#L914-L926",
-          "version": "repo-lines-v1:sha256:4fdfc1c066a477aa1075484d66e7fcea39293cd24e49ea58dd1d6d34d7fbc434:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3YmMwYTI2ZGVhMTMxNzg5MjJmZDkwN2FiOWE3MjgxZDI1NzcwNWY2MTY1ZWJjNDFhYTg2NTEwZDgyOWE0NjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkxZTkwNDY4ODhjNjM5OTBmYWU0ZmVlMjUzMmIzMjhjNTdiNTlkZjI1MmYzNDdlZjdjMzA0ODgxYzk5ODMxYTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhYWFhOWQzMGYzNDhlZjFkODFiY2JlMTU4YWQ5YjFmMmFlYWI2OTVjZmU1ZjUxN2U3ZGQ3MTYwZjRjZThkM2IifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/graph.py#L989-L995",
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L1005-L1011",
           "version": "repo-lines-v1:sha256:c18753aaffb525fa889a43a09d6b63e6aafc7124c833325e0850e86cccba51e6:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTgxMmE1MmUwYzhmOWRjNzk3YjBlMWNiNWM4MjgyOGUxYTcxMTIzNGFkZjRiNTNlZTAzMjlkMjdkNGQ4MDAyOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTRjYWMzZTk2NjM2YTY5NDI3ZmQwYTUzMzQ0Nzk3NGQ0NzU0ZDlmMjQzYjNiNGFkNjc3ZmE2M2I3OGU1Yjk2MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmI3YjQwMTNmMDdkYTdkZDVhZjhmMzc4NWNmMTU2Y2E3MzA5NDQ1ODZiOGU2Y2U3MzFiOTkwMjc1N2Y1MGQ0YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGU5NGYzMDgyNzgxNjQ0ODY5ODFmYzUyYTdjYjdjMjg5ODg0NTI4MGUxZWZiODI3ZDI2YTA1MTVhMDNkODc1ZiJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py#L447-L491",
+          "version": "repo-lines-v1:sha256:f629eefa3ba21e5b4c551b56e33f04448be3a1caf711910c109ab7793a2ee1d4:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2NmM4ZGFiZGM1ZGMwZmM1NDYzYjE0Zjg5YjcyMGM1M2NhZjU3NWQ2NzcyYWM3OWQyZmEzMmY5ZmQ1MThlZjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2NmIxMTQwZTA3ZjY5Zjk0MDgxN2RjMWNiNjU5NDk3YzFmMjAxNmJlZWNhOTBkZDNjOWQ3ODBhYzVmOThkNTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ4Mzk2NDVmZTk3NDA3NTYzNjcxZWIxNDE0MWYzOWQ1NTllMmJmZjVmYmM5NGNkOWU1ZTBiMWVmZWYyOWJjMjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU4MGNlZGVkMjM5NmIxMDRlOWQwMTkyYmQ5YjhjMWQwM2JjOTM3ODMzODE3ODk5NTlhOTRiMmQwNzU0ZTI3ZjEifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py#L836-L881",
+          "version": "repo-lines-v1:sha256:22e088b324927c9689e5edf3ebc85c572431ecb58d6fd60ad49516f6b0ae9ae0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2NzFiOTg0ZWYyNWRjNWRiMGU1NTdmNzQ3YWY1NjE4M2Q1MzdlY2JiOTlhZGE3ZDZlNjU2MjQxZmJhZTlkYzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg0MzU3ODM5MWEwMzFkMjdmNmQzNjllNDk3MWNmZDMzMzhmYjI3MjUwMzZlMjRmY2IwN2I5ZmU1MTg4MmY2YmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRlOTBlM2NlMDM5OGM0NWU4ZWViNmQwMjQxMGI5MjJkM2I1NzgyYjhkNDdmMWJkYmQyZjNmOTJhNjZjYjhlMzEifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py#L907-L931",
+          "version": "repo-lines-v1:sha256:e727f5e07374c9695deb5e98e921a0b2fc7020c2829b49430a74045da7024c84:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdlMDA3NmI3YTI3NzJmODIwYjg5YTNiOGYwZTM1ZjYzMjM2NWY1ZDA2YmI5NmYwOGNhMmJhMmVjYzYxMjlmYTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlZDE3NWE1YTg0YmNjMDAwNGUxZjkwZWVmZDNhMDBkZmQ4NWY1NWE0MjFlNjk1NGI5YzQwYTA2MWY1MTllYzQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIyZjRkNWEwZDJkN2UxN2IwNzI1ODZlOWQ1MGQ1OTE4NzAwMjFmOTI1ZWE2ZDZjMmQzMDBiZTI0YmJhNzgzMGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhYzIzOTY0NmJlODczNjA2OTA1MzJlM2I0YWJiODg2ZTc0OTJlNTFjYmZiYmRjMjEzMmQxM2EzOThiY2IxMWMifQ"
         }
       ]
     },
     {
-      "id": "claim_d8e202e2c99e40c6aa479a4ee888685e",
-      "statement": "AsyncSubAgentMiddleware is independent of synchronous task delegation: it validates remote subagent names, mode, and update strategy, exposes background-task tools, and persists task identifiers in async_tasks; polling hooks run only on the asynchronous path.",
+      "id": "claim_de356c3f00ab4278b1e70db0061e9b0c",
+      "statement": "Filesystem permissions are ordered first-match rules for read and write calls; FilesystemMiddleware enforces deny rules on requested and resolved paths, interrupt rules are synthesized into scoped HumanInTheLoopMiddleware predicates, and user interrupt settings override generated settings per tool.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1541-L1562",
-          "version": "repo-lines-v1:sha256:0622c0584ac348c487473ee90527c47babe15018a3bd013a7adea35000f5a28a:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA0Y2UxNTI1NTJlYzMzYjE2OThjNmI3YzY0MTZhZTM5MGVjOGQ3ZjI2NmM4ZDMwYTNhMzU4ODU0YTgyNjM2NGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlMDM2ZjJiOTJlNDAyMmNjYmZmZWNkYWI5ZGIwMzk4OWE2OTM0NTE5YmM2MTljNTcwZjlmZDY0NDQ5MTk4NGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIyMTNmYzgzNzFiNGI1ZWFlNzM5Nzc3YzFhMjgyMWJiZWQ3MzA3NWU3YWNlZmVhYWI3NTk1NzRmMjAyYjc0ZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5NWYyODE1ZmY5MmNhYzgwZWM0NjVjMTMzMTY3ODRjMjUxMDc1NzIzYmFmNDJlZDZkYWRiNTA3Y2E5ODc3ZjgifQ"
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L192-L208",
+          "version": "repo-lines-v1:sha256:4785c9faa60ec6338bdeca4e201b0b5ef354f5045a4c55c8b6063ba31532fbf6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxOGVkMzM5YmViYzE1OGIwOThlZWZkYzhiODc4YzRkNDNlNjVlYWZlYTg3NjlkZDFlNWU3NmI0ZDlhNTFkYTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3MjE1ODE2NDg3YTEwNGMyOGM0NTM0ZDY2Nzg4OTU2NDYxMGM0MTQwZTFiMjFkMWUwZDUyMjFkOTdmMjExMDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA3MDZjOGI3YzA2ZTExNzAwNDI1ZjllMWJjNzE1MGVkYTc1NTBjMjgxZTFiM2Q2ZDljMzJiOTcwOGNiMDIwYzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUzNGRkY2U1MWRmMzA0MDU2ZjJlY2U3Yzk5MDExNDhhNGY1ZWEyN2JlN2YwNTBjNzdhNWMyZWU2YzY2ODY4ZGEifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1592-L1625",
-          "version": "repo-lines-v1:sha256:dd216967520c50d181fb4a3d7610f1ca511b23b3a23138aa092d43e77246db19:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjODNlYzg4MmI1ZTJlYWUwYzZiYzMxZjY1NGYxYmNmNjY2MzBjMzI4Y2JiZDQwMDhiNDJlMzQyNjg4ZjNmMjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4MDk4YTk3OTk1NjMwNjc4OTU3ZGY0NmQ0Y2VkOWNiYWI0YjRlODY2ZjI5ZTVhZDNlYWY5YjE5NmFhYzVmMTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg0MWU4MWY4N2QyZjY2MjZiZDA0YTViOTI0NTVlYzE1NDMwOTlmM2ViYTBjYmU2MWZkYmVhODQ4NWQzNjdlMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1NzJmNmI0ZGE5ZWQ0ODJhZmQzYjA3OWVkMThhNDAwOWIyZjY3ODM1YWJhNDRhMDBjYjQ2MjliMWE2MDcyZWIifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/_fs_interrupt.py#L174-L203",
+          "version": "repo-lines-v1:sha256:cf6616ed2fa503d16f84158f779cf68c631325984339537e4a60a33d535fc723:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1NjE1MmEzZmRkNDM5MDUyMmFjNjc4ZjI3MWZmMGNhNjgwZGQ4MThkYTlhMzEzY2NlYmJjNWNjNGNiZDAxOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhMTFjMDU2N2QwYTVmOWU5YjEzNWY2NWNkMjUzNzJkZmQ2Mjg3NzVmN2MxZWQyNTNmOGJhZDQyZGQyZDY2NjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViZDJjMDc3ZmNmMjIwNmNiOGFjMWUwMzQ0MDRiZDhiNTM5ZTgxMmQ1MjAyNGY3YTQyOTU1YzAxNWZjNGMwZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1633-L1674",
-          "version": "repo-lines-v1:sha256:7a7c850d0d934f403b0642b8124ad2de8dc08063b04d526d9537144fef08e770:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiMmZlNmU0YzkxYTAzMmYyODIxMzVkNDA4MWNiNjM3NWZiMmU2OWQ4OGIwNTk1NDk5NjgwMDkyN2UxNTlmYTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4NGFkODEzYWU1MmU1NjgyNWQ2MTNiOTJjY2JlM2ZhN2RkNDQyM2E0OGExMThiOWJhNTY4NmY4YzE2MWE0ZjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFiMDMzMzZjMmYzYTkxMTg3Njk0NDFkM2Q5NTY5OTVjMDIxNGVmNDY4YmFkYWEwYTk2Yjk3ZWFjNGJlMzdlZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJhYTRiZWVhODU3Yjk2MmZhN2RhYTM0YWRiZTMxYTMzMmJhNDlhZGViYTEyMTU2ZjkyOGRhYjczY2JmMWMyMjEifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L437-L491",
+          "version": "repo-lines-v1:sha256:8b5a6d4c9de9bf779a958ba4cfe7610bb88e7c46bab263f9cd5d35a1ab85c5c4:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3ZDQxZjM2MDQ5YTgwODk5Njg0MDdkY2ZiY2VhNDdkNzhkNjQ4MTkyMzkyMDFlOTlhOTlhZjVkYmU3MDk3NWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTYwMGE3M2QyZTAyZjM1MmI5MGZlZjFkOGQ2MzgxMWJhNGE4ZWUwYzFiZWFhN2FlNDY1OGYzNmFhMmUxOTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY1YmJmMTQxZmFhYTY5Yjc3OThiODFlZjk5NGJmZDliNzFiNWQ1ZmI1NTQyYjc0YjUxNjMyYmU3OTZiNzBiY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYzMjg0YjJhZWM4ZGFlZDU5ZGRjMjgyMWMxOTJhNWQ0NDdiMTM5NGVjOGE0MjEwYzY5NWFiOWZmMzMxMTVkZDIifQ"
         }
       ]
     },
     {
-      "id": "claim_5d2a976c05d84df1bf8fc30e9124207d",
-      "statement": "SkillsMiddleware caches metadata per thread with later configured sources winning duplicate names, and pinning known readable skills appends ordered tagged HumanMessage snapshots before the model call while clearing pinned_skills; unknown or unreadable names are skipped.",
+      "id": "claim_d71b02d64b934277af201d52e10ec217",
+      "statement": "Async remote launches create an Agent Protocol thread and run, persist a task record keyed by the thread ID, and expose start, check, update, cancel, and list tools rather than using the synchronous local task runnable.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L1166-L1210",
-          "version": "repo-lines-v1:sha256:fb22d93753a643b5a8fdee11c64088274f8c3d94507be7dd33505cb03680c271:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkyODNmMGM2MjhmMDk1NzNlNTlhZWE0NzU1MGQzNjg2Njg5NTg2YWU1NjY4NjRhMDYzZWI5YjJjOTMxYzE5NDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkZmU2ZDIxMzgxMDIzNWExZDAyMmNkMmNkODNkMmJlZjNmMzRlYTM1MmRlZDZkMDg2YjgyYWE4YTI3ZTc5ZmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMxZWNkZDNjZGJiMDdmM2NkZmM2MDgwMWYwYzU5MjVhMzEzOThmZTU0NGQxMDZiYTAyMGEyYjA2NTkwYzdkMmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZhNzFiNWRhYTU1OGIzY2RjNDI1Nzk4YWNkZmRjNzc5MjlhNmEwZDI1ZmY2YjFmNTQ5NTUyZjgyOGUwMGI4NzYifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1501-L1517",
+          "version": "repo-lines-v1:sha256:8a515081a308481acae2d0063c7df0949cf1e4c2eaaaacd7e6beb1c71e92865e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2OWYzYjc1NjJkNjAwNjVmNDc5MTljYTljNDgyZTAxYTEyY2Y0NmVjYTQ5NjBjNGI2ZDZiODI5NThlODUxODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkZDI0NDU4MmI2ZmIwM2QyM2I4NDE1YWJlY2QzNDZiMGM5ZjQ2NmI2Zjc1MmIwNjgxODljZTdlOWEyZGMzNTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3NjhiMjY0MTg3YjJmMGYyYjdjODZlODBjNDc3NmQ0YjAzYWI1YzJiNzM4NjVlODlhM2IxMGIxY2EwMjZmOGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI1MjdhYjk4OWMxZjQ1ZTcyZDNiM2YyZTg0ZjM1M2I5ZjhlMzNmMjk3OTJhNTQyZDgxOTRkODhiZmExM2ZjMjQifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L1258-L1300",
-          "version": "repo-lines-v1:sha256:07769964475ef1bdef6a17164bb7f786fa297fe7d4adb01b43df17feec28c2e0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0MjVlYTdmMWUyYTc0MzYzZDYyZDc4YzkzNjVkY2JhNTU4M2E1M2YzM2FlMzdhZjE0NTM2MjlmYWQxMDVhMmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlN2U3YmRjZGU2NzBhNjZlMmZmMmM0ZjZmZWRlMjE3MmM1NTJmMzcyNjFmODU4ZTlhYzA5YTIxNDJiYzZkNWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdkYjAxYmM4ODdmZWYyYjVjZmMwMzc4MTE2MGFjNjA5ZmU4ZWVmMTljZDQ1OTQ3YmI0OWQ3NTI5NGUyMDc4NDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3OTMzMjk2ZWM1Mjc3MzQ5NmIxZjljMzlhZDVlOTVhN2EyNDE5YWNiOGNlY2YyMjM3YmQwMTM3ZmRkNmVlOTcifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1560-L1645",
+          "version": "repo-lines-v1:sha256:ac6f733acbf5d4261dc2c8ac8124c169adb7422502bb8bab11548a441917b225:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiMjVlMjljMjJlMDQzYjY5NGRjZWZlZDk0MjEwNWE3ZWNlODU3YThiMWM3MDRmNjViODJhNDhkY2Q1ODc0NGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4MDk4YTk3OTk1NjMwNjc4OTU3ZGY0NmQ0Y2VkOWNiYWI0YjRlODY2ZjI5ZTVhZDNlYWY5YjE5NmFhYzVmMTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmYmQwMDkzMTRiYzI3MDg0MTY3MzRhMDJhZTVmZjM5YTFlNDhhMDUwYmU5MWY0M2IyZmFhOTIwMDJjNjJiZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1NzJmNmI0ZGE5ZWQ0ODJhZmQzYjA3OWVkMThhNDAwOWIyZjY3ODM1YWJhNDRhMDBjYjQ2MjliMWE2MDcyZWIifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L915-L987",
-          "version": "repo-lines-v1:sha256:1e23605a6ff1f3c059e131cb6a45f4798b1634301bee92a209fd0dd788d6b2af:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyNDlmYjQ3YmMyNWM3NjUxNWIwNmFkM2MxNmYwMGFhNjI4NWU5MmY0NDZlMjI2YzA0YzdkMGEzZjlkYzE1MGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlZmVjYzgzMWM5Y2RiNTI1ODczMDZkMmRjMTg0N2I0ZWI0Mzc3NTQ2MTQyZjlmNDdhMTBlYmYxYzMzYTcyZWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY3YjNmZjdlMTg1YjU3MWVjNzVhZjg2NmJmMjk3MDQ5NTg4YzNlY2FhMzJlZjI0NmFiODE2NDdmZWRiMzM2ODUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxMWZmZTRhYjQwMjUzYTg0MjM0MTYzOTkyYmEyNjQ0NTY5MzYxNGMwMzYwOTdlMjE1Njg3ZTljMmRkMWQ1MTUifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_pinned_skills.py#L75-L197",
-          "version": "repo-lines-v1:sha256:7238e26f3abfb0ffca81b8a4926a7f9d23e39af0a1132792b495b0305eda79c1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MjNkNjNhMDBmYTRhNzdkNmY2ODg4YTc2Y2QxODM2NDlmZDI1MGRkOGFhYzU2MDhiNzY3ZWQ3NWM4MmZhZDNhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NzAzNzY5NzdkZTNhNTAxNmRlYzExODU4MDIzYmE4NTE0YmM0ZTk0NDkwOWQ5ZmZmZjBjNDc5NjRhNGNjYTY0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmOTkzNWIxOTBhZmU2ZjJiZDdmMWYyZDZjOTQ2MTY2MDMyNWQ4ZTRhZjU1YTEwY2M2MDViZTRmZDg1OTE4NDFkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1ZGZjMWJhZjc4ZTU4Nzc5YWUxMTY5ZTU2MGViZDliY2M4MzkwMTcwNzQxMzUyNjliMTYxZmE1Y2YxZDEyMmVkIn0"
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_async_subagents.py#L261-L303",
+          "version": "repo-lines-v1:sha256:d3cd27fa431525da23ab56495c614a85721d4c78c447ade46557590dd8d31464:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2ODZlZmE0ZTJmYWE5MzIwYWFlMTE2NjMwNTMzNGZjYTcyNTMxNjM5ZDM1ZTFlYjg3NmRlZDJiNWFiYmQyOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFmNGZjYmIyM2I2OTAyODA5OWEwYTYzZDk0YzNmZWZiYTFiMWVmOGY4YzM0NTA1YmFkNTFhNzI4ZWNlYzJiZDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRkZjBjZGJlMzM2YzVkOWVlYTBkOTFkN2I3MjVmNDk5OGMzZjViZWZjYzI3NjQ4YTA3OWMzNWNjODZhNGMyMDMifQ"
         }
       ]
     },
     {
-      "id": "claim_3f5aacc0f1064f17b6e14b2ac8b88899",
-      "statement": "Unverified rubric feedback is explicitly distinguished from confirmed defects: when a satisfied result remains under-covered after its retry, the middleware records unverified needs_revision and tells the main agent that the result is a verification gap.",
+      "id": "claim_b5e78ff9684c473195c98b10f87739fe",
+      "statement": "Automatic remote-task polling is implemented only by asynchronous hooks: it updates unfinished task records, emits new outcome notifications, retries failed observations later, and after a final answer jumps to the model only when a new notification exists.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L1164-L1211",
-          "version": "repo-lines-v1:sha256:439b88ebb700ac8b264f2df764b7835a654ad0030289cc8df5626f1898ec1818:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxYWJjZDBjYzY5MTNkNGY1MWViMjFlNGY1YWZjMmU5MGY4NmQzNmE0NTBiYjQyY2IwNWM2ZjNlMGQ3MDZmOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0OWU5OWI5N2VlNGVmMWJmN2FkNjhkYWE1NmUzODVjNjUxZmExZGVlY2M2Mjk4ODVlYjQ4Y2FkMDcwYjFlNzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIzY2M4OWZjYzA2NzczMzE5OGU1Yjk5NmY4ODU3NWJjNGNiYTA2NjBhZTQ3M2NhZmQ1Y2RjOTQ0MzZkODM3MDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0YWMxNjJlOTNkZmRhZDY3ZGI0Mzk3NjkyZDVkNGViODMzMjdiZjlhNDRjNWQyMDhhMjAxMzkxNTZkZmI0N2IifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1653-L1727",
+          "version": "repo-lines-v1:sha256:edae4cee0e1728d550918b304b7ec281b4b3167f5b0aa5b304c66d8f5e3742cc:eyJzZWxlY3RlZExpbmVDb3VudCI6NzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiMmZlNmU0YzkxYTAzMmYyODIxMzVkNDA4MWNiNjM3NWZiMmU2OWQ4OGIwNTk1NDk5NjgwMDkyN2UxNTlmYTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMDc4MzkyZmZlOTM1MTNhNGNlYzA2MjQ2ODZhOTcyM2Y4MzgxYjM4YTNjNjBmYWQ0NmYzYjEwYTc2NjVlN2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFiMDMzMzZjMmYzYTkxMTg3Njk0NDFkM2Q5NTY5OTVjMDIxNGVmNDY4YmFkYWEwYTk2Yjk3ZWFjNGJlMzdlZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUxOWFjMTc5YTdiZDcwZmFhMDIxNmFhNTZmMTgxNjFjYTcyYzhkMzY0YmVlMTJkZjhjNmQ1YjEwZGFhNDQyNzAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_223f6c73ea164efab458c03f1776c196",
+      "statement": "FilesystemMiddleware supplies filesystem tools and adds execute only for SandboxBackendProtocol backends; execute results carry artifacts and large tool results can be evicted to backend storage.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L1923-L1965",
+          "version": "repo-lines-v1:sha256:51d21830e3485d65ba2490da6bffe25b7cc9aada42d0de4711234eca0da50ad0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyNDg2MGU4ZjEyMTM1NzQ1YmY4Y2JmNjUwZmZmYjhjYzFlNGE1MDhmNjJmMDYxYThmZWYwMDg4MjIxNjkwYzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhYTFlMTQxMDgyNTY0M2JmZTQyNDI3NzU1MmM1OThiYjMzMDQwNmVhNjA1YTVkZjM5ZWQxOGM3MDIyZDg4OWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjczN2M5YmViOTZlY2Y4YTcxNTc1Y2Q1NjAzNjAzNzYxZDJlYjZmYmI1NWNmZGE0MzA1NWE2Zjk4MTg0MmZiOGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1MzU1YTdlZWI1N2MyMWIxNjdjYzc0YzViMTVmMTI3ODQ0MGZlODFmY2E5N2Q0OGI0NzhhMjY1ZGU1ZGQ0YjEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_7a8fb69ad76d4b448b306265c0828aa3",
+      "statement": "BaseSandbox derives filesystem operations from subclass-provided execution and file-transfer primitives, does not create an execution security boundary, and uses capture-at-source output offload only when the concrete sandbox opts in.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/backends/sandbox.py#L1586-L1605",
+          "version": "repo-lines-v1:sha256:1a9ee91060c98d5fd81bdcb1dd9ba0c7d031077bdf4b48f6f697e8861b08f7c4:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3MTZkMTY0YjUxOTAzYTc2Mzc5N2UyYzFhMGQ4MGU2OTUwODRjYWZlYzA1Zjk2Mzc3MTE0ZjZkMGE5Mzk2MjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjMmExZDBmMmQ3OTFmYmM2NGVjNWFjNjFhMTkyYjgwYjQ2NTBmOGExYjQ1M2I2YzBjYzYzZmZjMTkxOGEzYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlmNDQ3MjFlMTRiNDY1OTAwMjJjNWUzZjdhNjc5NjIxMDY1NjE1YTJhOTg1NDgzOTQ2Y2ZhNjc0Y2Y1ZmY2OGMifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/rubric.py#L739-L808",
-          "version": "repo-lines-v1:sha256:ff104632e5e49a510f51fe0b8c447ec52bfd84082ce5c219c17fde3c55707478:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhOTdkNTRhM2YwZDI2NGU4YWQ5MjQ1YTk5MGQ2NGM1OTgwNTIxNGFhZWY4YjI1MzQ0NWYyYWI2ODVlMzIzMjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3YjFhZWQ0NDYzOTg3YTQyMDBkNDkxZTI5OWZjZTAxNzVhNmZiMWQ3NGZiMDFhNDdjMzc5ODQ2ZGQ4ZTAyZWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkOGI2YmQyOTNiOGFhOWMwYTU5ODBiOTAyYzM2N2FjOWQ2N2M3MzU2NzI2ZWMyZTNkODIzZTE2MThhODMzMWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRkNGE5YzNjMDI3NDcwZjk3NjA0NjE1ZmNhMzEzNjZjMDk5ZDE5YmQwNjYzMjgzNzE1NTJiYWNmOWRhNTlmYjIifQ"
+          "resource": "repo://libs/deepagents/deepagents/backends/sandbox.py#L1618-L1682",
+          "version": "repo-lines-v1:sha256:d9bef51fc2e68c3719166c5c9cfef4734eedbe4970dad60c43e608fe5a3aa961:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiN2VjYWMxNTA3NzY3NDM1OWE0NTM4NjI3MTQwZTY5YzBmMmRkNjBmM2M4NDRhZTMxNTM1Zjc2MTBiOTE1MmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiYTJmY2U3MGNhYTAyMzQ2YTEzOTU4OWFiMDYxNDg1ZmFlYTFhZTczZDQyYmU3MzU3YjAyMGM1OWU4ZTQ3ODYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQyMzM0NDZjM2M3N2M1NzdmYzRkOWM0MjNkNmQ3ZGM5NWIwYWJjYjk0NDA3MTc4MmVkNGYyYWZiOTZhNWU2MGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRjZjRmYzQyNmU4ZGFlYTI0NTRjN2JkMWY4ZjliNmVkYjY2NDY2OWJhYmVjZTE2MTRjNTcxOTdmZTUwNDhiY2EifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_81b133e4a46e4ccc8de57a2ce5a4dbaf",
+      "statement": "SkillsMiddleware loads skill metadata through the configured backend for progressive disclosure, resolves same-name skills by later-source precedence, caches metadata in state per thread, and supports reload and pinned-skill instruction injection.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L1023-L1081",
+          "version": "repo-lines-v1:sha256:07265989de3eb14653fa7beb5f62a8b04e7150600856815338d14c0eca7dbf45:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmZDdhMDdhODNkZDE5OTZmYjUxNjg0YjQyYWVjYWY0ZTkwZmI3OGJhNzIzMGU1NDJlZDdiZDAxZDQyMzAxYmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5MDZjYzIwZGExZmRiZmJjYTBiYWIyZTQxNjAxMDJkNGU4NTRiNDcxMGI2ZmE4Mzc0NjNjMTc2NmM5ZjdmNmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUzMjYwYjA4NWRiYTAzY2I2OTY5NDA5ZTg4NmNhMTdkM2Q1MzlmNmE1NzY2ZmE3NWJiMjZhNjExNzI2YWI4ODAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI1MGIxZTczYWY3MDczOTY0ODk4NGY0MmRkMzk5OWI5M2I5ZTY4Y2JlNDJhYTA2MDBmYzhkZTlmNjE2NzQ3NTgifQ"
         },
         {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L4889-L4991",
-          "version": "repo-lines-v1:sha256:87bbb594793f380a26e25fac28e1af29631d4c74fa8e660d97c1ce2a4e6a3d1e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlZGI2YWJhMjA2NWZkYmJlMGZjMGE4YjJmNDcwNWE4NjIyYzA5YjcwYWUxYjRjMWQyZWM1MjhlOTcwZDg0OWE3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhNzg5YmE3ZjNiOTY5MjNiMDIyNDRhYTY0MTAxNWY2ZmIyNGQwZDFjMGZhMTA1Nzk1ZTEzYmMzODJlY2ZmNjgxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0MTAwMzJiZmY3ODdjZmUwNTgwNzFmM2Q0NGYyNDY0YTk3Mjg2YWRkMmJhYWI3NmE4ODZjYmFjNGQxNTQzN2VlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5ZTkzZjRhMDhkYzdhOTNlMjYyODFmMDQwMDE3N2MxN2I1M2JiMThmOGQ4ZmMwZTc2OGE5OTlhNGRiZmMwNGNlIn0"
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L911-L945",
+          "version": "repo-lines-v1:sha256:6ef135a30ad4be1b86240213bdc658954b0f5983cc812ef1d27dca1e4b303894:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjZGMwNDYzMmJhMmZhNzVjMTcwNmQ2N2VjMDgwODVjZDhhNDdjMTMwMGIwZjI5OWNmZDM1ZDAxN2M2ZmVkNjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2NjY1ODNhOGE1NzQ0ZjhkYWRlNDVjM2VlMWM3MmRlNDlhOGIzYTUwMmRiYTBiOWZkNDllOTU0MzRhNjQ2ZjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYxMzVjNzRhYzEyMjhiNGVmZTYwZWIyNmJjZGQ2NmFkZmQ1MDQyNWYyYzBmNTU3ODY2Njg5YTFmMTgyNzI1MTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1MzU1YTdlZWI1N2MyMWIxNjdjYzc0YzViMTVmMTI3ODQ0MGZlODFmY2E5N2Q0OGI0NzhhMjY1ZGU1ZGQ0YjEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_50c21c2631194d16b494bc5cd1d4f5c9",
+      "statement": "Skill-declared tools are disclosed only after the corresponding skill is read or pinned, and the SDK positions SkillsMiddleware after core middleware but before prompt caching; declarative forks inherit top-level skills while non-fork children use their own skill configuration.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L742-L773",
+          "version": "repo-lines-v1:sha256:466d7934ad9bf39ea5bd37ed6edb2cab12134bbe4b92bb8fc70d50c4d5f9d55b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjNDUyMjI3ZWExNmVhNDY4YTg1MGJlY2M1MTk3NzdjMDg0NjBiYWUyZDMzN2RiNWI4YTZhOWFmMjZhZTJmM2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2MGY4NjI5MzFjNzE2YTNjM2RhOTIzY2ZlMTc1YzRmNzc1ZTY4OTFhOGQzZWJkNDFkYzAwMjFiYWVlNDZhZDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE0OWE3YzFiMGIwMDdlMDQ1ZDNkYTRkZTg3MjlhNjc1NDQzODBlZTUyZmFmN2UzNDdjODIyMGI2ZjZhMGZmZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhOWIwMjNmNDFiZWRmOGRmNTdkMGYyMGEwYzA0Nzk1ZjVjODA2MGMzNTlkMWJlYWM2MGNiNTQ4MWM1ZGEwODkifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L961-L971",
+          "version": "repo-lines-v1:sha256:6d89963b71d4ef5a9a64ac950a595269f8d83a92d1eb73e125e3167817aaa04b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhZjFiYmQxYThhYThjYzYwN2VmMmRmY2I5ODVhMDlkMTlkMTllNTlkNWEwYzJlM2ZmZTViMjc5ZTZlYmYzOTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MTQxNDAwZDY0MjhlYzkwZWNkOWJhZjYzNmMzNWM2YjVhMGEyNjFmNTgzYjM1YjM2NWRkYWIxZTA1ZjMxODgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRmMjY4YTNmMDBkMGQyMGUzODJhZGFlNjY3MDJjODA1MGU1ODM0ZThjZTUwMGNjNmU0NmIyZTVkMmI2YzkwOWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjOTY0ZTcyNzJlOGEwNjYxOTk4NjBiZDMzZmQwMzBhOWU5ZWVhYjI5Zjc0ODgxNzE3YmRjMTY3Y2NhZjE0ZDcifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L965-L1007",
+          "version": "repo-lines-v1:sha256:00cbb137879893cc8126b8b758e1a76d6424ff9a29bfd16ab1399b65c9816418:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwYjk1ZThmMzhiNTk3ZmM2YTc3MzA3MjE3OWJiZDdkNTBjMWJmZTg0OWI0ZmU5MDcwNmU5MjdiYWVhYzYwY2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2NjY1ODNhOGE1NzQ0ZjhkYWRlNDVjM2VlMWM3MmRlNDlhOGIzYTUwMmRiYTBiOWZkNDllOTU0MzRhNjQ2ZjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU0OTRlMTUwZjJhYmVmYzE4ODI2ZDM0MTBjZGQwNDFhYTY0MzI5MzUwZmVkOGY2MmUxNDIxNGI1ZjRmNmQ3YmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY3NTlkNDRjOTU2OWRkMjk1NzliMzA1YjU3ZTI3MzE4NTJjNjkzYzVjZWQ0NzZhNjBmNmRjOTNlY2UzYzRlZTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5d362d093164427196c8b2c3ba6963c2",
+      "statement": "End-to-end tests use fake chat models to invoke assembled agents, verify filesystem and ordinary tool calls, inspect default graph metadata in tool runtime configuration, and exercise asynchronous filesystem permission denial.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L2101-L2131",
+          "version": "repo-lines-v1:sha256:11fcc6eda0048f428f05f9c68862d5de51d36c87aa83b4e5b1e6cd7972aa6da7:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlYzNlN2Q4MTBlNWRlZjgzNGJhNDE5MzNhNGU5MDFiOTc4NjZkMmJiOWVhMTY4NWYyN2RmNjI4ZTkyZGVmYjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MGIyMjViMzI3ZTYzY2I1NGE1NTU2ZWFiNjc2ZjQ1OTdiYzhlNDEwODBmYzI1ZGExMDRkNmU4ZWU1NGJmOGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMxMTIzYjllNDZmYTNiMjM4OWMwODMzMzE1ODU5ODFlNzM0MWU5NzU1MjIxMzFlMzRjNjA0OWRiNjUxZWFjZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkxYjU5NzE4OTQ0YTU1MzYzOWQxNzdjZDQ1YWYwOTIxM2FkZDJlYTRmN2VlZWQzYzA1NjMwZGYxN2U1YWIwMTUifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L222-L355",
+          "version": "repo-lines-v1:sha256:1a9fda3c2c5564f8c221ba461a210d5c184dba9e488b0376f96602775bfbce62:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzMjIyM2EzMGI0ZTJmMjRhOTM2NjNiMjIzMjFiZjY3MjViYjU2NmEyMjQ0OWY2ZjE3YTZhNmExMzI2OGVjYzczIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NTlmZGY4MDczMDIxMjhiYWE0MzI1MDVlOTNiMGUzNTk3MzEwMzZiNDNmZmFlZWIxNjQxMWVmMDRmZDk4MjY5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NTQxMjczMDlmZGUyYmVlMTlkMzg2NTFkZDllOWZiYmZkMzNhOTBjNmI3NTg5ODY2ODMzNzdlNWJjYzc1MjllIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiYmNkZjYwMjMxMmQ4YmRjZjkyYmY2YzUxMWY2NmYxNzYwOWI1NzM1Yzk3YmFjNjhhODM5ZjQxYmVlZTNkYzk5In0"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L357-L440",
+          "version": "repo-lines-v1:sha256:73924b4d095bf55e3b92b669ee6d43b17bda4c419e7a2652f76e3b6efed07a9f:eyJzZWxlY3RlZExpbmVDb3VudCI6ODQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3MzljOGE2OGY5NWI5N2NmNWNjYjViZDE4MjNiY2RjZmM2Y2ZlNDMzZDE4NmQ4ODUxZDE5ZDIxNjdmYjFkOTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE0YThiYTQzNWU4NzUxMjM4MjRkZmViOWNmYzVhODY4NDY4MDdmODViZGEzMzZhZDExYmEyMzBkYmFmODMwZTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY0NmMzZDJjM2FiNDk2ZTZiOGVmMTA2MTMzNzE5ZGUwZjMzMTVmYzg2NDBhMWZhNzhmOTc5ZTdjMmI1MTMxOGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5ZjI2YmFiOTgzZDY0YWVhMjc1ZWFjNTZhYWM3MWUyM2FjZmU1ZjZjNTIzZGUzZTk5OTZjYmMzNjVmYTAzOWIifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-10-30T08:04:27.172Z"
+    "at": "2026-12-01T08:05:31.416Z"
   }
 }

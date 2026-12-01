@@ -1,5 +1,5 @@
 # Files
 
-- [Build a Deep Agent](build-a-deep-agent.md) - Assemble and safely customize a Deep Agents graph with skills, context compaction, rubric completion, synchronous delegation, and durable remote async task follow-ups.
-- [Run a dcode Session](run-dcode-session.md) - Run dcode through its interactive, headless, or ACP surface, with the local runtime handoff, server-authoritative workspace binding, safe resume, streaming, cancellation, and shutdown behavior.
-- [Run Evals](run-evals.md) - Choose and operate deterministic pytest checks, traced behavioral evals, local or CI Harbor benchmarks, and unified multi-model evaluation campaigns without conflating their signals.
+- [Build a Deep Agent](build-a-deep-agent.md) - Assemble a Deep Agents graph from SDK options through backend, profile, skills, middleware, permission, and subagent boundaries, then validate its observable behavior with focused tests.
+- [Run a dcode Session](run-dcode-session.md) - Run dcode through ACP, the interactive TUI, or a bounded headless session, including server readiness, durable workspace binding, MCP status, interrupt handling, cancellation, and cleanup.
+- [Run Evals](run-evals.md) - Choose and operate deterministic checks, traced behavioral evals, Harbor task verification, and unified multi-model comparison campaigns as distinct evaluation signals.

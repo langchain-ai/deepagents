@@ -1,135 +1,154 @@
 ---
 type: testing guide
 title: Testing Guide
-description: Package-scoped guidance for running and extending dcode, QuickJS, and Talon tests around startup, configuration, OAuth, plugins, hooks, tracing, and runtime lifecycle contracts.
-tags: [testing, pytest, dcode, quickjs, talon, mcp, hooks]
+description: Package-local test routes and focused regression targets for Deep Agents SDK filesystem and media behavior, dcode launch and model flows, Talon host and MCP authentication, and release automation.
+tags: [testing, deepagents, dcode, talon, release-automation, regression-tests]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-03T08:04:09.572Z
+    at: 2026-12-01T08:05:31.416Z
 sources:
-  - id: openwiki-source-8037e2358a2c4f9b2c722a11
-    resource: repo://AGENTS.md
+  - id: openwiki-source-a5116e7a92fd114b50b38c00
+    resource: repo://.github/scripts/release/release_pr_test_evidence.py
+  - id: openwiki-source-6e115e2c0860618907327d75
+    resource: repo://.github/scripts/tests/release/test_release_please_workflow.py
+  - id: openwiki-source-79c2270e5e8602cce058b8ee
+    resource: repo://.github/scripts/tests/release/test_release_pr_test_evidence.py
+  - id: openwiki-source-39d54136e46ddcf03c3b97f8
+    resource: repo://.github/workflows/refresh_shard_weights.yml
   - id: openwiki-source-006b62af9993da1b48c11de8
     resource: repo://libs/code/Makefile
-  - id: openwiki-source-599fbd14ff0c0636bf987169
-    resource: repo://libs/code/tests/unit_tests/hooks/test_engine.py
-  - id: openwiki-source-3a86b75aef82efb4e1c2e384
-    resource: repo://libs/code/tests/unit_tests/plugins/test_plugin_updates.py
-  - id: openwiki-source-11d6c59d85493653aee76558
-    resource: repo://libs/code/tests/unit_tests/test_app.py
-  - id: openwiki-source-2843d86bbaef4173c77ca3e1
-    resource: repo://libs/code/tests/unit_tests/test_config.py
-  - id: openwiki-source-8d8895b61321bf752c322cd7
-    resource: repo://libs/code/tests/unit_tests/test_git_trace_integration.py
-  - id: openwiki-source-751c5d5cc88fba59d93e7cc1
-    resource: repo://libs/code/tests/unit_tests/test_headless_resume.py
-  - id: openwiki-source-26017a12b2a7ce9851b888a4
-    resource: repo://libs/code/tests/unit_tests/test_mcp_auth.py
-  - id: openwiki-source-d8ac92b7d01d6c8ed92689c6
-    resource: repo://libs/code/tests/unit_tests/test_turn_trace.py
-  - id: openwiki-source-fb60ee46c55b974b8341651c
-    resource: repo://libs/DEVELOPMENT.md
-  - id: openwiki-source-224af38a099019bb2a44f0a7
-    resource: repo://libs/partners/quickjs/Makefile
-  - id: openwiki-source-c61950428962577991516f6b
-    resource: repo://libs/partners/quickjs/tests/unit_tests/smoke_tests/test_system_prompt.py
+  - id: openwiki-source-e414fe29f1096412fb230036
+    resource: repo://libs/code/scripts/update_shard_weights.py
+  - id: openwiki-source-ab97e56cec03fa0232d357a1
+    resource: repo://libs/code/tests/unit_tests/_sharding.py
+  - id: openwiki-source-669a6d1361755f2deb4515d2
+    resource: repo://libs/code/tests/unit_tests/test_model_metadata.py
+  - id: openwiki-source-f598809da8d8fbff2d7ae090
+    resource: repo://libs/code/tests/unit_tests/test_server_manager.py
+  - id: openwiki-source-506bc86bf648cf0f5371e3c4
+    resource: repo://libs/code/tests/unit_tests/test_sharding.py
+  - id: openwiki-source-0f308f1610986e2f3ed6d53c
+    resource: repo://libs/deepagents/Makefile
   - id: openwiki-source-ba53b2ab73965694b2510a58
     resource: repo://libs/talon/Makefile
+  - id: openwiki-source-a69daa62c9a3eb9a49f09bf9
+    resource: repo://libs/talon/tests/test_host.py
+  - id: openwiki-source-df8e616d4a20b5878bc1a05e
+    resource: repo://libs/talon/tests/test_mcp_auth.py
   - id: openwiki-source-4d6726e17c8a0c78539a7d33
     resource: repo://libs/talon/tests/test_runtime.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-03T08:04:09.572Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 ---
 
 # Testing Guide
 
-Put a network-free regression in the owning package's `tests/unit_tests/` tree; reserve `tests/integration_tests/` for a real network boundary. Test an observable contract—persisted state, visible message, wire payload, filesystem result, or safe failure—not helper ordering. Packages use automatic asyncio handling, so do not add `@pytest.mark.asyncio`; unaccepted pytest warnings fail the suite. See [Development](../operations/development.md), [MCP](../integrations/mcp.md), [Plugins](../concepts/plugins.md), and [trace attribution](../concepts/trace-attribution.md).
+Run the narrowest package-owned route that reaches the changed observable boundary. Product tests exercise an SDK graph, dcode client/server boundary, or Talon host boundary; sharding and release workflow tests validate the control plane that schedules or releases those products. They complement, rather than replace, a focused behavior test.
 
-## Run the narrow package target
+## Package routes
 
-Use the owning Makefile so the dependency group, coverage, socket policy, timeout, and package hooks match CI.
+Each library is independently developed under `libs/`. Use `uv sync --all-groups` in the package being changed, and prefer its `Makefile`; warnings are errors under the packages' pytest configuration.
 
-```bash
-make -C libs/code test TEST_FILE=tests/unit_tests/test_app.py
-make -C libs/code test TEST_FILE=tests/unit_tests/test_config.py
-make -C libs/code test TEST_FILE=tests/unit_tests/test_headless_resume.py
-make -C libs/code test TEST_FILE=tests/unit_tests/test_mcp_auth.py
-make -C libs/code test TEST_FILE=tests/unit_tests/plugins/test_plugin_updates.py
-make -C libs/code test TEST_FILE=tests/unit_tests/hooks/test_engine.py
-make -C libs/code test TEST_FILE=tests/unit_tests/test_git_trace_integration.py
-make -C libs/code test TEST_FILE=tests/unit_tests/test_turn_trace.py
-make -C libs/partners/quickjs test TEST_FILE=tests/unit_tests/smoke_tests/test_system_prompt.py
-make -C libs/partners/quickjs update_snapshots
-make -C libs/talon test TEST_FILE=tests/test_runtime.py
+| Change area | Directory | Focused route |
+| --- | --- | --- |
+| Deep Agents SDK filesystem, media, or graph behavior | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_end_to_end.py` |
+| dcode configuration, server launch, or workspace handoff | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_config.py` or `make test TEST_FILE=tests/unit_tests/test_server_manager.py` |
+| dcode model endpoint and switching behavior | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_model_metadata.py` |
+| dcode scheduler policy | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_sharding.py` |
+| Talon host, runtime, model, media, or MCP behavior | `libs/talon` | `make test TEST_FILE=tests/<path>.py` |
+| Talon MCP OAuth credentials and discovery | `libs/talon` | `make test TEST_FILE=tests/test_mcp_auth.py` |
+| Release-please workflow assertions | repository root | `python -m pytest .github/scripts/tests/release/test_release_please_workflow.py -v` |
+| Release test-evidence decision | repository root | `python -m pytest .github/scripts/tests/release/test_release_pr_test_evidence.py -v` |
+
+`make test` in `deepagents` and dcode runs pytest with xdist, disables non-Unix sockets while allowing Unix sockets, disables benchmarks, and collects coverage. dcode's `make integration_test` is a separate network-capable integration route with a 30-second timeout. Talon's `make test` first runs its WhatsApp bridge JavaScript tests, then runs pytest with xdist, the socket policy, a ten-second timeout, and coverage. Do not replace these commands with an ad hoc `pytest` invocation when validating the package contract.
+
+## Deep Agents SDK: filesystem and media regressions
+
+The SDK test should exercise the compiled agent with a fake model and a real test backend, not only a helper. `test_end_to_end.py` covers the baseline agent/tool loop and filesystem integration across filesystem, state, and store backends. When a filesystem permission change affects denial, enumeration, inheritance, or asynchronous execution, run this end-to-end target and add the more surgical permissions or middleware target as appropriate.
+
+For media behavior, keep the test at the point where a `read_file` result becomes model input. The regression suite verifies that media is emitted after the corresponding tool result and that an invalid or unsupported file becomes a bounded fallback message without discarding media that was already accepted. Video-specific changes belong in `tests/unit_tests/middleware/test_filesystem_video.py`; compaction or durable inline-media representation belongs in the summarization middleware tests.
+
+```mermaid
+flowchart TD
+    Request["agent request"] --> Tool["filesystem tool result"]
+    Tool --> Media["bounded media result"]
+    Media --> Model["next model call"]
+    Tool --> Fallback["invalid media fallback"]
+    Fallback --> Model
 ```
 
-`libs/code` defaults to `tests/unit_tests/`, uses xdist, and disables sockets except Unix sockets; its integration target selects `tests/integration_tests/` with a 30-second timeout. QuickJS also defaults to unit tests with sockets disabled, while Talon's target runs its WhatsApp bridge tests before socket-disabled pytest with a 10-second timeout. Run `make lint` in the changed package after focused tests pass.
+*Filesystem media is supplementary model input after tool results; failures are represented safely rather than silently changing the rest of the turn.*
 
-## Startup, reload, and resume: test ordering at the UI boundary
+## dcode: launch, configuration, and model ownership
 
-`DeepAgentsApp` has asynchronous startup, history restoration, model adoption, and queue draining. A regression test should use Textual's local test harness and controlled server/session doubles, then assert what the user can observe: an initial prompt remains queued until `ServerReady`; restored history arrives before a startup command; a resumed model is adopted before the first submission; and failure to adopt it blocks that submission. On reconnect, ensure history is not loaded again and queued work drains only when the session is usable.
+dcode is client/server software: the client prepares a session and the server owns model construction and the graph. Focused test selection should follow that boundary.
+
+- Use `test_config.py` for dotenv reload, precedence and provenance, redaction, and configuration state that crosses a restart or server handoff. In particular, test project changes that must restore the user's LangSmith environment rather than retain agent-owned overrides.
+- Use `test_server_manager.py` for `ServerConfig` serialization and child-server lifecycle. It protects the fail-closed filesystem-tool allowlist, normalization of a project-relative MCP path before the process boundary, ownership of session versus project policy, readiness selection, and cleanup after cancelled or failed startup.
+- Use `test_model_metadata.py` for private model metadata/catalog endpoints and client model selection. Requests are validated before model construction; workspace conflict, validation, and unavailable-runtime failures remain distinguishable; a failed switch must leave the app's active selection and metadata unchanged. Auxiliary selectors resolve in the server's saved environment without retargeting the main model.
 
 ```mermaid
 sequenceDiagram
-    participant App
-    participant Session
+    participant Client
+    participant Launcher
     participant Server
-    App->>Server: begin startup
-    App->>Session: restore resumed history
-    Session-->>App: history and saved model
-    App->>Server: server ready
-    App->>App: adopt model then submit queued input
+    Client->>Launcher: build ServerConfig
+    Launcher->>Server: export config and start
+    Client->>Server: request metadata or switch
+    Server-->>Client: validated metadata or status failure
 ```
 
-*The startup tests protect user-visible ordering rather than implementation task scheduling.*
+*The focused dcode targets test the process and ownership boundary rather than reconstructing provider state in the client.*
 
-Use `test_config.py` for configuration transitions that cross process and environment boundaries. In particular, a project-directory switch must refresh managed `.env` values while retaining shell-supplied values, and reloading must restore the user's LangSmith environment over an in-process agent override. Exercise malformed carrier data as a safe refusal: report it without replacing it with a newly trusted value.
+### dcode scheduling is control-plane coverage
 
-For `dcode -r`, isolate the session store in `test_headless_resume.py`. A valid target supplies its saved agent and cwd; missing IDs offer similar IDs, policy-blocked threads fail, and a different or missing original cwd reports a conflict. The launch model prefers the checkpoint's valid stored model, then the configured default, and raises when neither exists. This is the focused seam for [running a dcode session](../workflows/run-dcode-session.md), not the TUI.
+`test_sharding.py` validates the deterministic planner, not dcode feature behavior. Whole test files are assigned using recorded durations; unknown files use the median weight; a file exceeding half the ideal shard budget is collected by every shard and split by node-ID hash. Stale weights may hurt balance but may not skip or execute a test twice. `make shard-weights` reruns the unit suite with durations and rewrites the weights file; the weekly workflow accepts an update only when fresh weights reduce predicted slowest-shard time by at least 10 percent.
 
-## Plugins: discovery is not installation
+## Talon: host, model, filesystem, and MCP boundaries
 
-Use a temporary marketplace and state/config directories in `test_plugin_updates.py`. A discovered remote version is recorded as available and announced once, but it must not change the installed version. A refresh failure preserves that saved update and does not re-notify it; an opt-in manifest can install the update. Test the command/UI boundary too: `plugin update --check` reports availability, the actual update requests `/reload`, and the manager exposes the update action. These tests make [plugin](../concepts/plugins.md) update checks safe despite intermittently unavailable marketplaces.
+Talon is a local host that turns admitted channel events into runtime invocations and delivers replies. The following focused routes protect the state and security boundaries most likely to regress.
 
-## MCP OAuth: test local persistence and hostile input
+| Boundary | Focused target | What to preserve |
+| --- | --- | --- |
+| Host lifecycle and commands | `tests/test_host.py` | startup unwind, shutdown completion, conversation/thread separation, `/mcp-reload`, and safe user-facing failures |
+| Runtime graph replacement | `tests/test_runtime.py` | transactional tool/MCP replacement, approval-resume ownership, invocation-scoped authorization, and stable thread IDs |
+| Model selection | `tests/unit_tests/test_model_selection.py` | operator-only persistence, unavailable fallback, selected-model context budget, and summarizer ownership |
+| Assistant home | `tests/test_config.py` | safe initialization, existing approval-policy preservation, malformed-policy refusal, and symlink resistance |
+| Media and file delivery | `tests/test_media.py`, `tests/unit_tests/test_file_sending.py` | untrusted inbound paths, bounded model image input, outbound-root containment, staging cleanup, and main-turn-only delivery |
+| Channel admission | `tests/channels/test_slack.py`, `tests/channels/test_telegram.py`, `tests/channels/test_whatsapp.py` | exposure policy, sender authentication, conversation identity, and reply/media destination |
+| MCP loading and auth | `tests/test_mcp.py`, `tests/test_mcp_auth.py` | sanitized status, partial availability, credential isolation, callback validation, and SSRF-resistant discovery |
 
-`FileTokenStorage` is a security boundary. Test tokens and OAuth client metadata together through its async API using a fake home, never a real credential file. The intended invariants are server isolation—including same server names at different URLs—private `0600` files on POSIX, absolute expiry recorded when tokens are accepted, and per-file synchronization that preserves independent concurrent mutations without serializing unrelated servers. Reject path-like or otherwise unsafe server names; a corrupt file must fail with remediation guidance rather than silently becoming empty.
+Host startup starts the agent and channels before the scheduler. If a channel fails—including after partial acquisition—the host unwinds started components and does not start scheduling; shutdown continues after individual stop failures. The provider conversation ID used for replies is distinct from the namespaced runtime thread ID.
 
-Use local `httpx`/`httpx2` fixtures for challenge, metadata, refresh, and login failures. Preserve the public header resolver's interpolation behavior and input immutability. Do not use a real OAuth endpoint in the unit suite. See [MCP integration](../integrations/mcp.md) for the user-facing configuration boundary.
+Talon model-selection tests require operator-only changes, persist an available choice across reset and restart, clear it on default selection, and use the selected model's context budget and summarizer while subagents retain the startup summarizer. A persisted but unavailable choice is flagged and falls back to the startup model.
 
-## Hooks: assert the wire contract and reduction policy
+Runtime replacement is transactional: a failed MCP/tool replacement leaves the working graph in place. An invocation interrupted for approval resumes against the graph that raised the interrupt, even when a later replacement has been built; authorization handlers remain scoped to the invocation, and a request conversation ID remains the graph thread ID across turns. `/mcp-reload` does not invoke the agent and gives generic success, unavailable, or failure results.
 
-A hook snapshot selects handlers by event and supported matcher. `test_engine.py` projects domain events into the command-hook wire input: it carries a session ID and event-specific fields such as prompts, tool IDs, notification type, failure details, compact trigger, or subagent identity. Add coverage by constructing a `HookInvocation`, serializing with the wire adapter, and asserting the external payload—not a private projection helper sequence.
+Talon media tests treat documents as untrusted path notices without reading their contents, permit only bounded image blocks for model input, and reject outbound paths outside the trusted root. Send-file tests verify backend bytes, safe displayed names and captions, reject unreadable or oversized files before delivery, prohibit subagent delivery, and remove privately staged files after success or failure. Discord attachment coverage likewise requires local paths, images before documents, preservation of good attachments when peers fail, and no attachment delivery for an unadmitted sender.
 
-The command runner and reducer are the decision boundary. Cover exit/error and timeout behavior with local commands, then assert the reduced permission or block result. The reducer applies results in configuration order even when commands finish in another order; permission precedence is deny, then ask, then allow. A captured snapshot must remain the one used for an in-flight invocation. For a graph-level transport or resume change, use the dedicated hook server-lifecycle tests: assert that the stable invocation identity permits the intended response and that malformed or mismatched resumes fail safely.
+### Channel, archive, and pairing state
 
-## Git attribution and turn traces: backfill metadata, not runs
+Open exposure accepts all messages only after explicit acknowledgement. Self exposure accepts only self-originated or configured operator input; allowlist exposure accepts configured conversations or mention patterns. Telegram rejects group and untrusted private messages. WhatsApp requires a boolean self marker plus self-chat context, and must not dispatch the bot's outbound message to another chat. Slack requires both tokens without rendering them, filters unsafe event classes before dispatch, uses channel-thread identity for mentions, preserves reply/upload thread destinations, and escapes unauthorized controls and mentions.
 
-Use real temporary Git repositories, fake models, `InMemorySaver`, and a recording `LangChainTracer` in `test_git_trace_integration.py`. The integration assertion is retrospective attribution: after an approved tool changes repository/branch, the turn's root, model, tool, and nested runs receive observed `ls_git_repo` and `ls_git_branch`; caller-supplied `git_*` metadata and unrelated metadata remain intact. A later turn must not inherit observed attribution. Probe or telemetry failures are optional-observability failures: agent output and tool work still complete.
+Archive tests keep retrieval and clear operations scoped to channel and chat, retain bounded paginated transcript access, cancel active work before a reset deletes applicable history, and keep failed deletion registration for retry. History-profile coverage refuses unsafe/malformed embedding configuration without credentials, requires an explicit reindex when vector-space identity changes while retaining transcripts, and verifies a timed-out search releases capacity.
 
-`test_turn_trace.py` supplies the lower-level regression seam. A captured trace spans interrupted/resumed graph roots and updates completed runs without resending inputs, outputs, errors, events, tags, or attachments; live runs are not ended. Updates preserve trace destination and timing, including replica destinations, and only traces with enabled tracing plus a turn scope are captured.
+Pairing tests cover provider-bound, expiring one-use codes and fail-closed storage. Administration stays operator-only. Revocation cancels active work, pauses the sender's jobs, rejects or withholds their scheduled runs until reapproval, and does not revoke environment-configured senders.
 
-## QuickJS prompt snapshots
+### MCP authentication
 
-QuickJS smoke tests render a real `create_deep_agent` graph with `CodeInterpreterMiddleware` and a deterministic fake model, then snapshot the first system message. Keep the matrix representative: no tools, mixed PTC tools, each `thread`, `turn`, and `call` persistence mode, no timeout, and nested tool schemas. The no-timeout case also has a semantic assertion that timeout language is absent; retain such assertions because snapshots are drift detectors, not the behavioral specification.
+Use `test_mcp_auth.py` for token persistence, OAuth redirects/discovery, device flow, and client-registration changes. Token files are private, server URL contributes to their identity, expiry persists as an absolute value, malformed credential contents do not leak, and forced authorization preserves existing credentials until replacement succeeds. Callback URLs must be registered and safe; discovery rejects private DNS, unsafe metadata, and redirects before credentials are sent. Device-flow output may show the user code and verification URL but not the device secret.
 
-When prompt text intentionally changes, review the captured text and semantic expectations first, then update only this suite:
+MCP loading has a separate availability contract: unauthenticated OAuth servers and connection failures become safe status results without loaded tools or transport details, while another healthy configured server may still load.
 
-```bash
-make -C libs/partners/quickjs update_snapshots
-```
+## Release automation
 
-Normal execution compares committed snapshots; a missing one is created only to fail and request a rerun. The suite exists to catch SDK prompt drift even when QuickJS itself is unchanged.
+Run `test_release_please_workflow.py` whenever release-please job dependencies, conditions, permissions, pending-release deferral, dispatch, or package wiring changes. These tests evaluate condition structure rather than merely searching YAML strings: downstream jobs must declare every referenced `needs` job and run only after a successful release-please result with a nonempty PR list. The workflow keeps maintenance serialized inside the release-please concurrency group, skips release commits before they enter it, defers rather than polls when a release is pending, and uses a post-publish dispatch to resume maintenance.
 
-## Talon runtime assembly
-
-`DeepAgentRuntime` is the Talon assembly boundary. In `tests/test_runtime.py`, replace `create_deep_agent` with a recording graph and assert assembled inputs and behavior: backend/checkpointer ownership, assistant instructions, skills and memory paths, built-in and custom tools, and local plus declarative async subagents. Refreshing tools affects a subsequent graph; MCP reload is transactional, so a failed replacement leaves the prior graph and tool set in service. Bind an authorization handler only for the active invocation and verify it is cleared afterward.
-
-Use the same seam for lifecycle safety: repeated conversation IDs retain their thread; a recovery repairs a dangling tool call before an interruption marker; and a graph stays stable while approval is outstanding. These tests should exercise runtime-visible state and messages, not the internal construction order. For partner and sandbox changes, also consult [sandbox partners](../integrations/sandbox-partners.md).
+Run `test_release_pr_test_evidence.py` for evidence reuse or release workflow test gates. Reuse is fail-closed: it requires a matching squash release PR, complete successful package/Python CI legs, package code differing only by its changelog, correct ancestry, and byte-equivalent tracked wheel import files except known generated files. Otherwise it reports `reuse=false` and the caller runs the full suite. Reuse gates selected setup and unit-test steps only; wheel import checks always run, and the release package-to-CI-job mapping must remain aligned.
 
 ## Completion checklist
 
-1. Select the package and narrowest test file above; use a fake model, temporary directory, mock transport, or recording tracer.
-2. Assert ordering at the startup/resume boundary, durable state at the plugin/OAuth boundary, and serialization at the hook/trace boundary.
-3. Preserve failure semantics: failed observation does not break an agent turn; failed graph replacement does not replace the working graph; corrupt credential state does not silently reset.
-4. Review QuickJS prompt semantics before regenerating snapshots.
-5. Avoid sleeps, provider calls, real credentials, and internal-call-order assertions; then run the owning `make lint`.
+1. Run the owning package's focused route, then `make lint` when the package exposes it.
+2. Run the SDK end-to-end target for filesystem or media behavior, adding its narrower middleware test when the representation/order is the change.
+3. For dcode, pair launch/configuration edits with `test_config.py` or `test_server_manager.py`; pair server-owned model changes with `test_model_metadata.py`.
+4. For Talon, pair host/runtime/MCP changes with the matching target above; OAuth changes require `test_mcp_auth.py` as well as MCP loading tests when availability changes.
+5. For release changes, run both release-focused Python files, then `python -m pytest .github/scripts/tests -v` when shared automation assumptions changed.

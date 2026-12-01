@@ -718,6 +718,8 @@ class StatusBar(Vertical):
         self._spinner = Spinner()
         self._spinner_timer: Timer | None = None
         self._busy_message = ""
+        self._mcp_settled = 0
+        self._mcp_total = 0
         self.context_limit: int | None = None
         self.cache_input_tokens = 0
         self.cache_read_tokens = 0
@@ -887,7 +889,19 @@ class StatusBar(Vertical):
         Returns:
             `True` when a connection state or a busy message is active.
         """
-        return bool(self.connection_state) or bool(self._busy_message)
+        return (
+            bool(self.connection_state)
+            or bool(self._busy_message)
+            or self._mcp_pending()
+        )
+
+    def _mcp_pending(self) -> bool:
+        """Whether MCP servers are still connecting in the background.
+
+        Returns:
+            `True` while some of the reported servers have not settled.
+        """
+        return 0 <= self._mcp_settled < self._mcp_total
 
     def _sync_spinner(self) -> None:
         """Start or stop the shared spinner to match connection/busy state."""
@@ -935,6 +949,11 @@ class StatusBar(Vertical):
             parts.append(f"{self._spinner.current_frame()} Resuming")
         elif self.connection_state == "connecting":
             parts.append(f"{self._spinner.current_frame()} Connecting")
+        if not self.connection_state and self._mcp_pending():
+            parts.append(
+                f"{self._spinner.current_frame()} MCP "
+                f"{self._mcp_settled}/{self._mcp_total}"
+            )
         if self.queued_count > 0:
             label = "message" if self.queued_count == 1 else "messages"
             parts.append(f"{self.queued_count} {label} queued")
@@ -988,6 +1007,18 @@ class StatusBar(Vertical):
             msg = f"Unknown connection state: {state!r}"
             raise ValueError(msg)
         self.connection_state = state
+
+    def set_mcp_progress(self, settled: int, total: int) -> None:
+        """Show how many MCP servers have finished connecting.
+
+        Args:
+            settled: Servers whose discovery has finished.
+            total: Servers being discovered; `0` hides the indicator.
+        """
+        self._mcp_total = max(total, 0)
+        self._mcp_settled = min(max(settled, 0), self._mcp_total)
+        self._sync_spinner()
+        self._render_connection()
 
     def set_queued(self, count: int) -> None:
         """Set the number of messages waiting in the queue.
@@ -1060,6 +1091,9 @@ class StatusBar(Vertical):
     """
     _has_token_count: bool = False
     """Whether the status bar has displayed a real token count this session."""
+
+    _cost_partial: bool = False
+    """Whether the displayed cost omits usage that could not be priced."""
 
     _tokens_pending: bool = False
     """Whether the accurate token count for the current turn is still pending.
@@ -1222,6 +1256,22 @@ class StatusBar(Vertical):
         """
         return format_cost(self.cost_usd)
 
+    def _cost_segment(self) -> Content:
+        """Build the clickable cost span, flagged when the total is partial.
+
+        Returns:
+            Styled cost content that opens the breakdown when clicked.
+        """
+        cost = self._cost_text()
+        if not cost:
+            return Content("")
+        segment = Content(cost)
+        if self._cost_partial:
+            warning = theme.get_theme_colors(self).warning
+            marker = Content(f" {get_glyphs().warning}").stylize(warning)
+            segment += marker
+        return segment.stylize(Style.from_meta({"status-cost-target": True}))
+
     def _render_tokens(self, count: int, *, approximate: bool = False) -> None:
         """Render cache left and context/cost right on the metrics line."""
         try:
@@ -1230,14 +1280,11 @@ class StatusBar(Vertical):
         except NoMatches:
             return
 
-        cost = self._cost_text()
         context_segments = tuple(
             segment
             for segment in (
                 self._context_segment(count, approximate=approximate),
-                Content.styled(cost, Style.from_meta({"status-cost-target": True}))
-                if cost
-                else Content(""),
+                self._cost_segment(),
             )
             if segment.plain
         )
@@ -1345,12 +1392,16 @@ class StatusBar(Vertical):
             self._cache_timer = self.set_interval(1.0, self._tick_cache_timer)
         self._refresh_metrics()
 
-    def set_cost(self, cost_usd: float) -> None:
+    def set_cost(self, cost_usd: float, *, partial: bool = False) -> None:
         """Set the cumulative thread cost shown beside context tokens.
 
         Args:
             cost_usd: Cumulative estimated cost in US dollars.
+            partial: Whether the total omits usage that could not be priced.
+                The footer then shows a warning marker, so a sub-cent or zero
+                total is not read as the full thread cost.
         """
+        self._cost_partial = partial
         if self.cost_usd == cost_usd:
             self._refresh_metrics()
         else:

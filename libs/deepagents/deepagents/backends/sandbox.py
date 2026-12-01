@@ -1168,7 +1168,7 @@ def _glob_output_shortcut(result: ExecuteResponse, output: str, search_path: str
     """
     if result.exit_code is not None and result.exit_code != 0:
         detail = output[:200] if output else f"exit code {result.exit_code}"
-        logger.error("Sandbox glob helper failed for path %r: %s", search_path, detail)
+        logger.warning("Sandbox glob helper failed for path %r: %s", search_path, detail)
         return GlobResult(matches=None, error=f"Path '{search_path}': glob helper failed: {detail}")
     if not output:
         return GlobResult(
@@ -1263,10 +1263,9 @@ def _parse_glob_output(result: ExecuteResponse, search_path: str) -> GlobResult:
                 payload[:200],
             )
     if error is not None:
-        logger.error("Sandbox glob returned error %r for path %r", error, search_path)
         return GlobResult(matches=None, error=f"Path '{search_path}': {error}")
     if unparsed:
-        logger.error(
+        logger.warning(
             "Sandbox glob emitted %d unparseable line(s) for path %r; first: %s",
             len(unparsed),
             search_path,

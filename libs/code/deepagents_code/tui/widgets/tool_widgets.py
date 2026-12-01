@@ -11,13 +11,26 @@ from textual.widgets import Markdown, Static
 
 from deepagents_code import theme
 from deepagents_code.diff_utils import DiffStats, count_diff_change_lines
-from deepagents_code.file_ops import is_sensitive_file_path
+from deepagents_code.file_ops import (
+    is_dotenv_file_path,
+    is_sensitive_file_path,
+    redact_dotenv_content,
+    redact_dotenv_line,
+)
 from deepagents_code.tui.widgets.diff import compose_diff_lines, format_diff_stats
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
 
 _CREDENTIAL_NOTICE = "Contents hidden — file may contain credentials"
+_DOTENV_NOTICE = "Values hidden — keys, flags, and URL hosts shown"
+"""Shown above a redacted `.env` preview.
+
+A `.env` decides where credentials are sent (`OPENAI_BASE_URL`,
+`LANGSMITH_ENDPOINT`), so hiding it entirely would ask the user to approve a
+write whose effect they cannot see. Keys and URL hosts stay visible; secret
+values do not.
+"""
 
 # Constants for display limits
 _MAX_VALUE_LEN = 200
@@ -100,6 +113,29 @@ def _count_diff_stats(
     )
 
 
+def _redact_diff_lines(diff_lines: list[str]) -> list[str]:
+    """Redact the content of a dotenv file's unified diff.
+
+    File headers (`---`/`+++`, only as the leading pair, so a removed `--x`
+    line is not mistaken for one) and hunk headers pass through. Body lines
+    keep their `+`/`-`/` ` marker and have the rest passed through
+    `redact_dotenv_line`.
+
+    Returns:
+        The redacted lines, one per input line.
+    """
+    redacted: list[str] = []
+    for index, line in enumerate(diff_lines):
+        is_file_header = index < 2 and line.startswith(("--- ", "+++ "))  # noqa: PLR2004  # the leading header pair
+        if is_file_header or line.startswith(("@@", "\\")):
+            redacted.append(line)
+        elif line[:1] in {"+", "-", " "}:
+            redacted.append(line[0] + redact_dotenv_line(line[1:]))
+        else:
+            redacted.append(redact_dotenv_line(line))
+    return redacted
+
+
 class ToolApprovalWidget(Vertical):
     """Base class for tool approval widgets."""
 
@@ -151,8 +187,20 @@ class WriteFileApprovalWidget(ToolApprovalWidget):
         content = format_display_content(self.data.get("content", ""))
         file_extension = self.data.get("file_extension", "text")
 
-        # Never render the contents of credential files (e.g. `.env`).
-        if is_sensitive_file_path(file_path):
+        if is_dotenv_file_path(file_path):
+            # Show keys and destinations, never secret values.
+            lines = redact_dotenv_content(content).split("\n")
+            yield from _file_header(
+                file_path,
+                DiffStats(additions=len(lines) if content else 0, deletions=0),
+            )
+            yield Static(Content.styled(_DOTENV_NOTICE, "dim"))
+            shown = "\n".join(lines[:_MAX_LINES])
+            if len(lines) > _MAX_LINES:
+                shown += f"\n... ({len(lines) - _MAX_LINES} more lines)"
+            yield Static(shown, markup=False, classes="approval-description")
+        # Never render the contents of other credential files (e.g. keys).
+        elif is_sensitive_file_path(file_path):
             yield from _file_header(file_path)
             yield Static(Content.styled(_CREDENTIAL_NOTICE, "dim"))
         else:
@@ -197,9 +245,18 @@ class EditFileApprovalWidget(ToolApprovalWidget):
         )
         yield from _file_header(file_path, stats)
 
-        # Never render the diff of credential files (e.g. `.env`); the stats
+        dotenv = is_dotenv_file_path(file_path)
+        if dotenv:
+            # Redact line by line so the diff keeps its shape (and its alignment
+            # with `before`/`after`) while secret values stay hidden.
+            diff_lines = _redact_diff_lines(list(diff_lines))
+            old_string = redact_dotenv_content(old_string)
+            new_string = redact_dotenv_content(new_string)
+            yield Static(Content.styled(_DOTENV_NOTICE, "dim"))
+
+        # Never render the diff of other credential files (e.g. keys); the stats
         # above still convey that a change happened without exposing content.
-        if is_sensitive_file_path(file_path):
+        if not dotenv and is_sensitive_file_path(file_path):
             yield Static(Content.styled(_CREDENTIAL_NOTICE, "dim"))
         elif not diff_lines and not old_string and not new_string:
             yield Static("No changes to display", classes="approval-description")

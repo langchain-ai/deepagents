@@ -2446,6 +2446,60 @@ class TestCreateCliAgentMemorySources:
         assert sources == [str(agent_dir / "AGENTS.md")]
 
 
+class TestCreateCliAgentGitAttribution:
+    """`tracing.git_attribution` controls whether git probing middleware runs."""
+
+    @pytest.mark.parametrize(
+        ("value", "expected"), [(None, True), ("false", False), ("", False)]
+    )
+    def test_opt_out_omits_git_trace_middleware(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        value: str | None,
+        expected: bool,
+    ) -> None:
+        from deepagents_code import _env_vars
+        from deepagents_code.git_trace import GitTraceMiddleware
+
+        if value is None:
+            monkeypatch.delenv(_env_vars.GIT_ATTRIBUTION, raising=False)
+        else:
+            monkeypatch.setenv(_env_vars.GIT_ATTRIBUTION, value)
+        mock_agent = Mock()
+        mock_agent.with_config.return_value = mock_agent
+        with (
+            patch(
+                "deepagents_code.agent.credentials",
+                TestCreateCliAgentMemoryAutoSave._mock_settings(tmp_path),
+            ),
+            patch("deepagents_code.agent.PluginSkillsMiddleware"),
+            patch(
+                "deepagents_code.agent.create_deep_agent", return_value=mock_agent
+            ) as create,
+            patch(
+                "deepagents._models.init_chat_model",
+                return_value=_make_fake_chat_model(),
+            ),
+        ):
+            create_cli_agent(
+                model="fake-model",
+                assistant_id="test",
+                enable_memory=False,
+                enable_skills=False,
+                enable_shell=False,
+            )
+        kwargs = create.call_args.kwargs
+        stacks = [kwargs["middleware"]] + [
+            subagent.get("middleware", []) for subagent in kwargs["subagents"] or []
+        ]
+        assert stacks
+        assert all(
+            any(isinstance(item, GitTraceMiddleware) for item in stack) is expected
+            for stack in stacks
+        )
+
+
 class TestCreateCliAgentMemoryAutoSave:
     """Test that `memory_auto_save` selects the memory prompt variant."""
 
@@ -2866,6 +2920,22 @@ class TestCreateCliAgentProjectContext:
 
         assert mock_shell.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
 
+    @pytest.mark.parametrize("user_value", [None, "0"])
+    def test_local_shell_marks_commands_as_dcode(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, user_value: str | None
+    ) -> None:
+        """Shell commands carry `DEEPAGENTS_CODE=1` so tools can detect dcode."""
+        if user_value is None:
+            monkeypatch.delenv("DEEPAGENTS_CODE", raising=False)
+        else:
+            monkeypatch.setenv("DEEPAGENTS_CODE", user_value)
+
+        mock_shell, _, _ = self._build_shell_agent(
+            monkeypatch, tmp_path, user_langchain_project=None
+        )
+
+        assert mock_shell.call_args.kwargs["env"]["DEEPAGENTS_CODE"] == "1"
+
     @pytest.mark.parametrize("user_project", ["user-project", ""])
     def test_project_context_restores_user_shell_langchain_project(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, user_project: str
@@ -2919,14 +2989,18 @@ class TestCreateCliAgentProjectContext:
         # Give the two mechanisms different values, so neither one alone can
         # satisfy the assertions below. `LANGSMITH_PROFILE` comes from the
         # launch shell and must win over the project `.env`;
-        # `LANGSMITH_CONFIG_FILE` is set only in the project `.env`.
+        # `LANGSMITH_WORKSPACE_ID` is set only in the project `.env`.
+        # `LANGSMITH_CONFIG_FILE` is denied from a project `.env`, so it must not
+        # reach the shell from there.
         monkeypatch.setattr(
             config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
         )
         launch = dict.fromkeys(config_mod._USER_LANGSMITH_ENV_VARS)
         launch["LANGSMITH_PROFILE"] = "oauth"
         (tmp_path / ".env").write_text(
-            "LANGSMITH_PROFILE=from-dotenv\nLANGSMITH_CONFIG_FILE=/tmp/langsmith.json\n"
+            "LANGSMITH_PROFILE=from-dotenv\n"
+            "LANGSMITH_WORKSPACE_ID=ws-from-dotenv\n"
+            "LANGSMITH_CONFIG_FILE=/tmp/langsmith.json\n"
         )
         monkeypatch.setenv(
             config_mod._USER_LANGSMITH_ENV_CARRIER,
@@ -2947,7 +3021,8 @@ class TestCreateCliAgentProjectContext:
         assert "DEEPAGENTS_CODE_LANGSMITH_API_KEY" not in env
         assert config_mod._USER_LANGSMITH_ENV_CARRIER not in env
         assert env["LANGSMITH_PROFILE"] == "oauth"
-        assert env["LANGSMITH_CONFIG_FILE"] == "/tmp/langsmith.json"
+        assert env["LANGSMITH_WORKSPACE_ID"] == "ws-from-dotenv"
+        assert "LANGSMITH_CONFIG_FILE" not in env
 
     def test_cwd_sets_local_filesystem_root_dir_without_shell(
         self, tmp_path: Path

@@ -2,6 +2,22 @@
 
 # Deep Agents Changelog
 
+## [0.7.44](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.43...deepagents==0.7.44) (2026-12-01)
+
+### Features
+
+- Offload media from all tools and from `data:` URLs ([#8094](https://github.com/langchain-ai/deepagents/pull/8094)).
+
+### Bug Fixes
+
+- Increase the default `read_file` limit to 1,000 lines ([#8081](https://github.com/langchain-ai/deepagents/pull/8081)).
+- Reject invalid `FilesystemPermission` values ([#8078](https://github.com/langchain-ai/deepagents/pull/8078)).
+- Stop logging `BaseSandbox.glob` errors at the ERROR level ([#8079](https://github.com/langchain-ai/deepagents/pull/8079)).
+
+### Dependencies
+
+- `langsmith`: `>=0.16.2` → `>=0.16.3`
+
 ## [0.7.43](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.42...deepagents==0.7.43) (2026-11-28)
 
 ### Bug Fixes

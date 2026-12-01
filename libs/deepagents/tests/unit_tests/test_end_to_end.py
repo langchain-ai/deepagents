@@ -39,6 +39,7 @@ from deepagents.backends.state import StateBackend
 from deepagents.backends.store import StoreBackend
 from deepagents.backends.utils import TOOL_RESULT_TOKEN_LIMIT, create_file_data
 from deepagents.graph import create_deep_agent
+from deepagents.middleware import BlobStore
 from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN, FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.rubric import RUBRIC_GRADER_MESSAGE_SOURCE, RubricMiddleware
 from deepagents.middleware.subagents import SubAgent, create_sub_agent
@@ -1711,6 +1712,48 @@ class TestBinaryContentOffload:
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "human")
         assert checkpointed.additional_kwargs.get("lc_evicted_to")
         assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_create_deep_agent_offloads_tool_screenshots_to_blob_store(self, *, use_async: bool) -> None:
+        class MemoryBlobStore(BlobStore):
+            def __init__(self) -> None:
+                self.blobs: dict[str, bytes] = {}
+
+            def put(self, blobs: Sequence[tuple[str, bytes]]) -> list[str | None]:
+                self.blobs.update(blobs)
+                return [None] * len(blobs)
+
+            def get(self, digests: Sequence[str]) -> list[bytes | None]:
+                return [self.blobs.get(digest) for digest in digests]
+
+        @tool
+        def screenshot() -> list[dict[str, Any]]:
+            """Take a screenshot."""
+            return [{"type": "text", "text": "The page."}, {"type": "image", "url": f"data:image/png;base64,{_OFFLOAD_PNG_B64}"}]
+
+        model = FixedGenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[{"name": "screenshot", "args": {}, "id": "call_shot", "type": "tool_call"}]),
+                    AIMessage(content="I see the page."),
+                ]
+            )
+        )
+        store = MemoryBlobStore()
+        agent = create_deep_agent(model=model, tools=[screenshot], checkpointer=InMemorySaver(), offload_binary_content=store)
+        config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
+        payload = {"messages": [HumanMessage(content="Look at the page")]}
+
+        if use_async:
+            await agent.ainvoke(payload, config)
+        else:
+            agent.invoke(payload, config)
+
+        assert store.blobs == {_OFFLOAD_PNG_DIGEST: _OFFLOAD_PNG}
+        checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        sent = self._sent_tool_message(model, 1).content[1]
+        assert sent == {"type": "image", "mime_type": "image/png", "base64": _OFFLOAD_PNG_B64}
 
     def test_resumed_thread_with_missing_blob_sends_notice(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)

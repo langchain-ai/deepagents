@@ -89,6 +89,8 @@ from deepagents.backends.utils import (
 )
 from deepagents.middleware._blob_offload import (
     _BLOB_PAYLOADS_KEY,
+    BackendBlobStore,
+    BlobStore,
     _ahydrate_messages,
     _aoffload_history_messages,
     _aoffload_tool_result,
@@ -1433,6 +1435,20 @@ def _routes_to_state_backend(backend: BackendProtocol, path: str) -> bool:
     return isinstance(backend, StateBackend)
 
 
+def _resolve_blob_store(*, offload: bool | BlobStore, backend: BackendProtocol, prefix: str) -> BlobStore | None:
+    """Return where `offload_binary_content` keeps blobs, or `None` when offload is off."""
+    if isinstance(offload, BlobStore):
+        return offload
+    if not offload:
+        return None
+    if _routes_to_state_backend(backend, f"{prefix}/"):
+        msg = f"`offload_binary_content` has no effect: `{prefix}/` routes to a `StateBackend`, which keeps files in checkpointed state."
+        # Two frames up: past this helper and `FilesystemMiddleware.__init__`, to its caller.
+        warnings.warn(msg, stacklevel=3)
+        return None
+    return BackendBlobStore(backend, prefix)
+
+
 def _command_messages(command: Command | None) -> list[Any]:
     update = command.update if command is not None else None
     return list(update.get("messages", [])) if isinstance(update, dict) else []
@@ -2003,7 +2019,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         max_execute_timeout: int = 3600,
         grep_max_count: int | None = 1000,
         tools: list[FsToolName] | Literal["all"] | None = None,
-        offload_binary_content: bool = False,
+        offload_binary_content: bool | BlobStore = False,
         permissions: list[FilesystemPermission] | None = None,
         _permissions: list[FilesystemPermission] | None = None,
     ) -> None:
@@ -2038,17 +2054,19 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 in any list. Backend capability checks for `execute` and
                 `delete` still apply; listing them when the backend does not
                 support them is a no-op.
-            offload_binary_content: Keep binary `read_file` content and inline
-                `HumanMessage` media out of message history.
+            offload_binary_content: Keep inline media in human messages and
+                tool results out of message history.
 
-                Payloads are written to `blobs/` under the artifacts root and
-                state keeps a content-addressed reference; model requests are
-                rehydrated from the backend. Inline `HumanMessage` media and
-                `read_file` results anywhere in the history, including imported
-                conversations, are replaced at the next model call. The original
-                input write stays in checkpoint history.
-                Useful with sandbox backends. Has no effect when `blobs/`
-                routes to a `StateBackend`.
+                `True` writes payloads to `blobs/` under the artifacts root of
+                `backend`; pass a `BlobStore` to keep them elsewhere. State keeps
+                a content-addressed reference and model requests are rehydrated
+                from the store. Tool results are offloaded as they are returned;
+                inline media in human and tool messages anywhere in the history,
+                including imported conversations, is replaced at the next model
+                call. Media is inline when a block carries `base64` or a base64
+                `data:` URL. The original input write stays in checkpoint history.
+                `True` is useful with sandbox backends and has no effect when
+                `blobs/` routes to a `StateBackend`.
             permissions: Filesystem rules enforced by this middleware's tools.
                 `create_deep_agent` supplies its rules when this list is empty;
                 conflicting non-empty rule lists raise `ValueError`.
@@ -2098,11 +2116,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         self._large_tool_results_prefix = f"{_root}/large_tool_results"
         self._conversation_history_prefix = f"{_root}/conversation_history"
         self._blobs_prefix = f"{_root}/blobs"
-        if offload_binary_content and _routes_to_state_backend(self.backend, f"{self._blobs_prefix}/"):
-            msg = f"`offload_binary_content` has no effect: `{self._blobs_prefix}/` routes to a `StateBackend`, which keeps files in checkpointed state."
-            warnings.warn(msg, stacklevel=2)
-            offload_binary_content = False
-        self._offload_binary_content = offload_binary_content
+        self._blob_store = _resolve_blob_store(offload=offload_binary_content, backend=self.backend, prefix=self._blobs_prefix)
 
         # Store configuration (private - internal implementation details)
         self._custom_system_prompt = system_prompt
@@ -3560,13 +3574,11 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         if eviction_result is not None:
             messages, state_command = eviction_result
             request = request.override(messages=messages)
-        if self._offload_binary_content:
+        if self._blob_store is not None:
             cached = request.state.get(_BLOB_PAYLOADS_KEY) or {}
             payloads = dict(cached)
-            offloaded = _offload_history_messages(
-                request.state.get("messages", []), _command_messages(state_command), self.backend, self._blobs_prefix, payloads
-            )
-            request = request.override(messages=_hydrate_messages(request.messages, self.backend, self._blobs_prefix, payloads))
+            offloaded = _offload_history_messages(request.state.get("messages", []), _command_messages(state_command), self._blob_store, payloads)
+            request = request.override(messages=_hydrate_messages(request.messages, self._blob_store, payloads))
             updates: dict[str, Any] = {"messages": offloaded} if offloaded else {}
             if payloads.keys() != cached.keys():
                 updates[_BLOB_PAYLOADS_KEY] = payloads
@@ -3615,13 +3627,13 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         if eviction_result is not None:
             messages, state_command = eviction_result
             request = request.override(messages=messages)
-        if self._offload_binary_content:
+        if self._blob_store is not None:
             cached = request.state.get(_BLOB_PAYLOADS_KEY) or {}
             payloads = dict(cached)
             offloaded = await _aoffload_history_messages(
-                request.state.get("messages", []), _command_messages(state_command), self.backend, self._blobs_prefix, payloads
+                request.state.get("messages", []), _command_messages(state_command), self._blob_store, payloads
             )
-            request = request.override(messages=await _ahydrate_messages(request.messages, self.backend, self._blobs_prefix, payloads))
+            request = request.override(messages=await _ahydrate_messages(request.messages, self._blob_store, payloads))
             updates: dict[str, Any] = {"messages": offloaded} if offloaded else {}
             if payloads.keys() != cached.keys():
                 updates[_BLOB_PAYLOADS_KEY] = payloads
@@ -3985,10 +3997,10 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         """
         if error := _parallel_file_mutation_error(request):
             return error
-        with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
+        with _tool_blob_store(self._blob_store):
             tool_result = handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
-            tool_result = _offload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
+        if self._blob_store is not None:
+            tool_result = _offload_tool_result(tool_result, self._blob_store, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:
             return tool_result
@@ -4015,10 +4027,10 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         """
         if error := _parallel_file_mutation_error(request):
             return error
-        with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
+        with _tool_blob_store(self._blob_store):
             tool_result = await handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
-            tool_result = await _aoffload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
+        if self._blob_store is not None:
+            tool_result = await _aoffload_tool_result(tool_result, self._blob_store, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:
             return tool_result

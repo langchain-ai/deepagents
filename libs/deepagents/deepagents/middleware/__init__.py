@@ -47,6 +47,7 @@ Use a **plain tool** when:
 * The tool is specific to a single consumer (e.g. CLI-only)
 """
 
+from deepagents.middleware._blob_offload import BackendBlobStore, BlobStore
 from deepagents.middleware.async_subagents import (
     AsyncSubAgent,
     AsyncSubAgentMiddleware,
@@ -87,6 +88,8 @@ __all__ = [
     "RUBRIC_GRADER_MESSAGE_SOURCE",
     "AsyncSubAgent",
     "AsyncSubAgentMiddleware",
+    "BackendBlobStore",
+    "BlobStore",
     "CompiledSubAgent",
     "CriterionEval",
     "CriterionFail",

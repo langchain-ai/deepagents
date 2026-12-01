@@ -1,15 +1,15 @@
 """Content-addressed offload of inline media in human messages and tool results.
 
-Binary blocks are written to a `BlobStore` under the SHA-256 digest of their
-bytes and replaced in state with a `deepagents_blob` reference. Model requests
-are rehydrated from the store. Initial input checkpoints can still carry inline
-payloads.
+Binary blocks are written to `{artifacts_root}/blobs/<sha256>` and replaced in
+state with a `deepagents_blob` reference. Model requests are rehydrated from the
+backend. Initial input checkpoints can still carry inline payloads.
+
+To keep blobs somewhere other than the agent's default backend, route the
+`blobs/` prefix to another backend with `CompositeBackend`.
 """
 
 from __future__ import annotations
 
-import abc
-import asyncio
 import base64
 import binascii
 import hashlib
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
     from langgraph.types import Command
 
-    from deepagents.backends.protocol import BackendProtocol
+    from deepagents.backends.protocol import BackendProtocol, FileDownloadResponse
 
 logger = logging.getLogger(__name__)
 
@@ -46,102 +46,23 @@ _DIGEST_RE: Final = re.compile(r"[0-9a-f]{64}")
 _DATA_URL_RE: Final = re.compile(r"data:([\w.+-]+/[\w.+-]+);base64,(.*)", re.DOTALL)
 """A base64 `data:` URL, capturing its MIME type and payload."""
 
-
-class BlobStore(abc.ABC):
-    """Where offloaded binary content is kept, addressed by the SHA-256 digest of its bytes.
-
-    A store must keep each blob for as long as a thread references it. Callers verify
-    every payload a store returns against its digest, so a store need not.
-    Exceptions a store raises are handled by the caller: a failed `put` keeps the
-    content inline, and a failed `get` tells the model the content is unavailable.
-    """
-
-    @abc.abstractmethod
-    def put(self, blobs: Sequence[tuple[str, bytes]]) -> list[str | None]:
-        """Store each `(digest, data)` pair.
-
-        Args:
-            blobs: Pairs of a payload's SHA-256 hex digest and its bytes.
-
-        Returns:
-            One entry per pair, in order: `None` when the blob was stored, or an error.
-        """
-
-    @abc.abstractmethod
-    def get(self, digests: Sequence[str]) -> list[bytes | None]:
-        """Load the bytes of each digest.
-
-        Args:
-            digests: SHA-256 hex digests of stored payloads.
-
-        Returns:
-            One entry per digest, in order: its bytes, or `None` when the store lacks it.
-        """
-
-    async def aput(self, blobs: Sequence[tuple[str, bytes]]) -> list[str | None]:
-        """Async version of `put`."""
-        return await asyncio.to_thread(self.put, blobs)
-
-    async def aget(self, digests: Sequence[str]) -> list[bytes | None]:
-        """Async version of `get`."""
-        return await asyncio.to_thread(self.get, digests)
-
-
-class BackendBlobStore(BlobStore):
-    """Keeps blobs as files named by their digest under `prefix` on a backend."""
-
-    def __init__(self, backend: BackendProtocol, prefix: str = "/blobs") -> None:
-        """Store blobs on `backend` at `{prefix}/<sha256>`.
-
-        Args:
-            backend: Backend the blobs are uploaded to and downloaded from.
-            prefix: Directory the blobs are written under.
-        """
-        self.backend = backend
-        self.prefix = prefix.rstrip("/")
-
-    def _path(self, digest: str) -> str:
-        return f"{self.prefix}/{digest}"
-
-    def put(self, blobs: Sequence[tuple[str, bytes]]) -> list[str | None]:
-        responses = self.backend.upload_files([(self._path(digest), data) for digest, data in blobs])
-        return _upload_errors(responses, len(blobs))
-
-    async def aput(self, blobs: Sequence[tuple[str, bytes]]) -> list[str | None]:
-        responses = await self.backend.aupload_files([(self._path(digest), data) for digest, data in blobs])
-        return _upload_errors(responses, len(blobs))
-
-    def get(self, digests: Sequence[str]) -> list[bytes | None]:
-        responses = self.backend.download_files([self._path(digest) for digest in digests])
-        return _downloaded(responses, len(digests))
-
-    async def aget(self, digests: Sequence[str]) -> list[bytes | None]:
-        responses = await self.backend.adownload_files([self._path(digest) for digest in digests])
-        return _downloaded(responses, len(digests))
-
-
-def _upload_errors(responses: Sequence[Any], count: int) -> list[str | None]:
-    errors: list[str | None] = [None if response.error is None else str(response.error) for response in responses[:count]]
-    return errors + ["missing_upload_response"] * (count - len(errors))
-
-
-def _downloaded(responses: Sequence[Any], count: int) -> list[bytes | None]:
-    contents: list[bytes | None] = [response.content if response.error is None else None for response in responses[:count]]
-    return contents + [None] * (count - len(contents))
-
-
-_TOOL_BLOB_STORE: ContextVar[BlobStore | None] = ContextVar("_tool_blob_store", default=None)
+_TOOL_BLOB_STORE: ContextVar[tuple[BackendProtocol, str] | None] = ContextVar("_tool_blob_store", default=None)
 """Request-scoped blob storage for tools that explicitly need portable media."""
 
 
 @contextmanager
-def _tool_blob_store(store: BlobStore | None) -> Iterator[None]:
+def _tool_blob_store(backend: BackendProtocol | None, prefix: str) -> Iterator[None]:
     """Expose blob storage during tool execution without putting it in graph state."""
-    token = _TOOL_BLOB_STORE.set(store)
+    token = _TOOL_BLOB_STORE.set((backend, prefix) if backend is not None else None)
     try:
         yield
     finally:
         _TOOL_BLOB_STORE.reset(token)
+
+
+def _blob_path(prefix: str, digest: str) -> str:
+    """Return the backend path for `digest` under `prefix`."""
+    return f"{prefix}/{digest}"
 
 
 def _inline_payload(block: Any) -> tuple[str, str | None] | None:  # noqa: ANN401
@@ -223,50 +144,50 @@ def _stored_digests(pending: dict[str, tuple[str, bytes]], errors: Sequence[str 
     return stored
 
 
-def _offload_messages(messages: Sequence[Any], store: BlobStore, cache: dict[str, str]) -> list[Any]:
-    """Store inline binary payloads and return messages carrying blob references.
+def _offload_messages(messages: Sequence[Any], backend: BackendProtocol, prefix: str, cache: dict[str, str]) -> list[Any]:
+    """Upload inline binary payloads and return messages carrying blob references.
 
-    Payloads that fail to store stay inline.
+    Payloads that fail to upload stay inline.
     """
     pending = _pending_blobs(messages)
     if not pending:
         return list(messages)
     try:
-        errors = store.put(list(pending.values()))
+        responses = backend.upload_files([(_blob_path(prefix, digest), raw) for digest, raw in pending.values()])
     except Exception:  # noqa: BLE001 -- offload is best-effort; the payload stays inline
         logger.warning("Failed to offload binary content; keeping it inline", exc_info=True)
         return list(messages)
-    return _stub_messages(messages, _stored_digests(pending, errors, cache))
+    return _stub_messages(messages, _stored_digests(pending, [r.error for r in responses], cache))
 
 
-async def _aoffload_messages(messages: Sequence[Any], store: BlobStore, cache: dict[str, str]) -> list[Any]:
+async def _aoffload_messages(messages: Sequence[Any], backend: BackendProtocol, prefix: str, cache: dict[str, str]) -> list[Any]:
     """Async version of `_offload_messages`."""
     pending = _pending_blobs(messages)
     if not pending:
         return list(messages)
     try:
-        errors = await store.aput(list(pending.values()))
+        responses = await backend.aupload_files([(_blob_path(prefix, digest), raw) for digest, raw in pending.values()])
     except Exception:  # noqa: BLE001 -- offload is best-effort; the payload stays inline
         logger.warning("Failed to offload binary content; keeping it inline", exc_info=True)
         return list(messages)
-    return _stub_messages(messages, _stored_digests(pending, errors, cache))
+    return _stub_messages(messages, _stored_digests(pending, [r.error for r in responses], cache))
 
 
-def _offload_tool_result(result: ToolMessage | Command, store: BlobStore, cache: dict[str, str]) -> ToolMessage | Command:
+def _offload_tool_result(result: ToolMessage | Command, backend: BackendProtocol, prefix: str, cache: dict[str, str]) -> ToolMessage | Command:
     """Apply `_offload_messages` to a tool result."""
     if isinstance(result, ToolMessage):
-        return _offload_messages([result], store, cache)[0]
+        return _offload_messages([result], backend, prefix, cache)[0]
     if isinstance(result.update, dict) and isinstance(result.update.get("messages"), list):
-        return replace(result, update={**result.update, "messages": _offload_messages(result.update["messages"], store, cache)})
+        return replace(result, update={**result.update, "messages": _offload_messages(result.update["messages"], backend, prefix, cache)})
     return result
 
 
-async def _aoffload_tool_result(result: ToolMessage | Command, store: BlobStore, cache: dict[str, str]) -> ToolMessage | Command:
+async def _aoffload_tool_result(result: ToolMessage | Command, backend: BackendProtocol, prefix: str, cache: dict[str, str]) -> ToolMessage | Command:
     """Async version of `_offload_tool_result`."""
     if isinstance(result, ToolMessage):
-        return (await _aoffload_messages([result], store, cache))[0]
+        return (await _aoffload_messages([result], backend, prefix, cache))[0]
     if isinstance(result.update, dict) and isinstance(result.update.get("messages"), list):
-        messages = await _aoffload_messages(result.update["messages"], store, cache)
+        messages = await _aoffload_messages(result.update["messages"], backend, prefix, cache)
         return replace(result, update={**result.update, "messages": messages})
     return result
 
@@ -284,16 +205,20 @@ def _merge_replacements(pending: Sequence[Any], offloaded: Sequence[Any], candid
     return [*(m for m in pending if getattr(m, "id", None) not in replaced_ids), *replaced]
 
 
-def _offload_history_messages(state_messages: Sequence[Any], pending: Sequence[Any], store: BlobStore, cache: dict[str, str]) -> list[Any]:
+def _offload_history_messages(
+    state_messages: Sequence[Any], pending: Sequence[Any], backend: BackendProtocol, prefix: str, cache: dict[str, str]
+) -> list[Any]:
     """Return `pending` plus stubbed replacements for human and tool media in state."""
     candidates = _history_candidates(state_messages, pending)
-    return _merge_replacements(pending, _offload_messages(candidates, store, cache), candidates)
+    return _merge_replacements(pending, _offload_messages(candidates, backend, prefix, cache), candidates)
 
 
-async def _aoffload_history_messages(state_messages: Sequence[Any], pending: Sequence[Any], store: BlobStore, cache: dict[str, str]) -> list[Any]:
+async def _aoffload_history_messages(
+    state_messages: Sequence[Any], pending: Sequence[Any], backend: BackendProtocol, prefix: str, cache: dict[str, str]
+) -> list[Any]:
     """Async version of `_offload_history_messages`."""
     candidates = _history_candidates(state_messages, pending)
-    return _merge_replacements(pending, await _aoffload_messages(candidates, store, cache), candidates)
+    return _merge_replacements(pending, await _aoffload_messages(candidates, backend, prefix, cache), candidates)
 
 
 def _referenced_digests(messages: Sequence[BaseMessage]) -> list[str]:
@@ -313,12 +238,12 @@ def _cached_payloads(digests: list[str], cache: dict[str, str]) -> tuple[dict[st
     return payloads, [digest for digest in digests if digest not in payloads]
 
 
-def _accept_downloads(missing: list[str], contents: Sequence[bytes | None], payloads: dict[str, str], cache: dict[str, str]) -> None:
-    for digest, content in zip(missing, contents, strict=False):
-        # A store may be agent-writable (a sandbox filesystem), so verify before trusting it.
-        if content is None or hashlib.sha256(content).hexdigest() != digest:
+def _accept_downloads(missing: list[str], responses: Sequence[FileDownloadResponse], payloads: dict[str, str], cache: dict[str, str]) -> None:
+    for digest, response in zip(missing, responses, strict=False):
+        # Blobs live on an agent-writable filesystem, so verify before trusting them.
+        if response.error is not None or response.content is None or hashlib.sha256(response.content).hexdigest() != digest:
             continue
-        payload = base64.b64encode(content).decode("ascii")
+        payload = base64.b64encode(response.content).decode("ascii")
         cache[digest] = payload
         payloads[digest] = payload
 
@@ -350,7 +275,8 @@ def _hydrate_tool_messages(messages: Sequence[AnyMessage], cache: dict[str, str]
     store = _TOOL_BLOB_STORE.get()
     if store is None:
         return _restore_payloads(messages, cache)
-    return _hydrate_messages(messages, store, dict(cache))
+    backend, prefix = store
+    return _hydrate_messages(messages, backend, prefix, dict(cache))
 
 
 async def _ahydrate_tool_messages(messages: Sequence[AnyMessage], cache: dict[str, str]) -> list[AnyMessage]:
@@ -358,34 +284,35 @@ async def _ahydrate_tool_messages(messages: Sequence[AnyMessage], cache: dict[st
     store = _TOOL_BLOB_STORE.get()
     if store is None:
         return _restore_payloads(messages, cache)
-    return await _ahydrate_messages(messages, store, dict(cache))
+    backend, prefix = store
+    return await _ahydrate_messages(messages, backend, prefix, dict(cache))
 
 
-def _hydrate_messages(messages: Sequence[AnyMessage], store: BlobStore, cache: dict[str, str]) -> list[AnyMessage]:
+def _hydrate_messages(messages: Sequence[AnyMessage], backend: BackendProtocol, prefix: str, cache: dict[str, str]) -> list[AnyMessage]:
     """Restore base64 payloads for blob references; unavailable blobs become a text notice."""
     if not any(_message_has_refs(message) for message in messages):
         return list(messages)
     payloads, missing = _cached_payloads(_referenced_digests(messages), cache)
     if missing:
         try:
-            contents = store.get(missing)
+            responses = backend.download_files([_blob_path(prefix, digest) for digest in missing])
         except Exception:  # noqa: BLE001 -- unavailable blobs degrade to a text notice
             logger.warning("Failed to load offloaded binary content", exc_info=True)
-            contents = []
-        _accept_downloads(missing, contents, payloads, cache)
+            responses = []
+        _accept_downloads(missing, responses, payloads, cache)
     return _restore_payloads(messages, payloads)
 
 
-async def _ahydrate_messages(messages: Sequence[AnyMessage], store: BlobStore, cache: dict[str, str]) -> list[AnyMessage]:
+async def _ahydrate_messages(messages: Sequence[AnyMessage], backend: BackendProtocol, prefix: str, cache: dict[str, str]) -> list[AnyMessage]:
     """Async version of `_hydrate_messages`."""
     if not any(_message_has_refs(message) for message in messages):
         return list(messages)
     payloads, missing = _cached_payloads(_referenced_digests(messages), cache)
     if missing:
         try:
-            contents = await store.aget(missing)
+            responses = await backend.adownload_files([_blob_path(prefix, digest) for digest in missing])
         except Exception:  # noqa: BLE001 -- unavailable blobs degrade to a text notice
             logger.warning("Failed to load offloaded binary content", exc_info=True)
-            contents = []
-        _accept_downloads(missing, contents, payloads, cache)
+            responses = []
+        _accept_downloads(missing, responses, payloads, cache)
     return _restore_payloads(messages, payloads)

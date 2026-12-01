@@ -39,7 +39,6 @@ from deepagents.backends.state import StateBackend
 from deepagents.backends.store import StoreBackend
 from deepagents.backends.utils import TOOL_RESULT_TOKEN_LIMIT, create_file_data
 from deepagents.graph import create_deep_agent
-from deepagents.middleware import BlobStore
 from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN, FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.rubric import RUBRIC_GRADER_MESSAGE_SOURCE, RubricMiddleware
 from deepagents.middleware.subagents import SubAgent, create_sub_agent
@@ -1714,18 +1713,7 @@ class TestBinaryContentOffload:
         assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
 
     @pytest.mark.parametrize("use_async", [False, True])
-    async def test_create_deep_agent_offloads_tool_screenshots_to_blob_store(self, *, use_async: bool) -> None:
-        class MemoryBlobStore(BlobStore):
-            def __init__(self) -> None:
-                self.blobs: dict[str, bytes] = {}
-
-            def put(self, blobs: Sequence[tuple[str, bytes]]) -> list[str | None]:
-                self.blobs.update(blobs)
-                return [None] * len(blobs)
-
-            def get(self, digests: Sequence[str]) -> list[bytes | None]:
-                return [self.blobs.get(digest) for digest in digests]
-
+    async def test_create_deep_agent_offloads_tool_screenshots_to_a_routed_backend(self, tmp_path: Path, *, use_async: bool) -> None:
         @tool
         def screenshot() -> list[dict[str, Any]]:
             """Take a screenshot."""
@@ -1739,8 +1727,9 @@ class TestBinaryContentOffload:
                 ]
             )
         )
-        store = MemoryBlobStore()
-        agent = create_deep_agent(model=model, tools=[screenshot], checkpointer=InMemorySaver(), offload_binary_content=store)
+        # Blobs go to their own backend; the rest of the filesystem stays in state.
+        backend = CompositeBackend(default=StateBackend(), routes={"/blobs/": FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)})
+        agent = create_deep_agent(model=model, tools=[screenshot], backend=backend, checkpointer=InMemorySaver(), offload_binary_content=True)
         config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
         payload = {"messages": [HumanMessage(content="Look at the page")]}
 
@@ -1749,7 +1738,7 @@ class TestBinaryContentOffload:
         else:
             agent.invoke(payload, config)
 
-        assert store.blobs == {_OFFLOAD_PNG_DIGEST: _OFFLOAD_PNG}
+        assert (tmp_path / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
         assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
         sent = self._sent_tool_message(model, 1).content[1]

@@ -1,17 +1,15 @@
 import base64
 import hashlib
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
-from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest, ModelResponse, ToolCallRequest
+from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from deepagents.backends import FilesystemBackend, StateBackend
-from deepagents.middleware import BackendBlobStore, BlobStore
+from deepagents.backends import FilesystemBackend
 from deepagents.middleware._blob_offload import _BLOB_REF_KEY, _MISSING_BLOB_TEXT
 from deepagents.middleware.filesystem import FilesystemMiddleware
 
@@ -42,18 +40,6 @@ def _capture_model_call(middleware: FilesystemMiddleware, messages: list[Any]) -
 
     middleware.wrap_model_call(ModelRequest(model=None, messages=messages, tools=[]), handler)
     return list(captured[0].messages)
-
-
-class _MemoryBlobStore(BlobStore):
-    def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
-
-    def put(self, blobs: Sequence[tuple[str, bytes]]) -> list[str | None]:
-        self.blobs.update(blobs)
-        return [None] * len(blobs)
-
-    def get(self, digests: Sequence[str]) -> list[bytes | None]:
-        return [self.blobs.get(digest) for digest in digests]
 
 
 def test_other_tools_are_offloaded(tmp_path: Path) -> None:
@@ -104,47 +90,6 @@ def test_non_inline_urls_stay(tmp_path: Path, url: str) -> None:
     result = middleware.wrap_tool_call(_request("custom_tool"), lambda _: message)
 
     assert result is message
-
-
-@pytest.mark.parametrize("use_async", [False, True])
-async def test_custom_blob_store_offloads_and_rehydrates(*, use_async: bool) -> None:
-    store = _MemoryBlobStore()
-    middleware = FilesystemMiddleware(backend=StateBackend(), offload_binary_content=store)
-    human = HumanMessage(id="human_1", content=[{"type": "text", "text": "Look"}, {"type": "image", "base64": PNG_B64, "mime_type": "image/png"}])
-    captured: list[ModelRequest] = []
-
-    def handler(request: ModelRequest) -> ModelResponse:
-        captured.append(request)
-        return ModelResponse(result=[AIMessage(content="ok")])
-
-    async def ahandler(request: ModelRequest) -> ModelResponse:
-        return handler(request)
-
-    request = ModelRequest(model=None, messages=[human], state={"messages": [human]}, tools=[])
-    result = await middleware.awrap_model_call(request, ahandler) if use_async else middleware.wrap_model_call(request, handler)
-
-    assert store.blobs == {PNG_DIGEST: PNG}
-    assert isinstance(result, ExtendedModelResponse)
-    [stubbed] = result.command.update["messages"]
-    assert stubbed.content[1] == {"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: PNG_DIGEST}
-    assert captured[0].messages[0].content[1]["base64"] == PNG_B64
-
-    fresh = FilesystemMiddleware(backend=StateBackend(), offload_binary_content=store)
-    assert _capture_model_call(fresh, [stubbed])[0].content[1]["base64"] == PNG_B64
-
-
-def test_state_backend_with_custom_store_does_not_warn(recwarn: pytest.WarningsRecorder) -> None:
-    FilesystemMiddleware(backend=StateBackend(), offload_binary_content=_MemoryBlobStore())
-
-    assert not [warning for warning in recwarn if "offload_binary_content" in str(warning.message)]
-
-
-def test_backend_blob_store_reports_each_upload_error(tmp_path: Path) -> None:
-    store = BackendBlobStore(FilesystemBackend(root_dir=tmp_path, virtual_mode=True), prefix="/blobs/")
-
-    assert store.put([(PNG_DIGEST, PNG)]) == [None]
-    assert store.get([PNG_DIGEST, "0" * 64]) == [PNG, None]
-    assert (tmp_path / "blobs" / PNG_DIGEST).read_bytes() == PNG
 
 
 def test_command_results_offload_every_message(tmp_path: Path) -> None:

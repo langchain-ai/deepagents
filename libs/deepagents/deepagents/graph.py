@@ -41,7 +41,6 @@ from deepagents._tools import _apply_tool_description_overrides
 from deepagents._version import _lc_version
 from deepagents.backends import StateBackend
 from deepagents.backends.protocol import BackendConsumer, BackendProtocol
-from deepagents.middleware._blob_offload import BlobStore
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
 from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
 from deepagents.middleware._prompt_caching import append_prompt_caching_middleware
@@ -314,7 +313,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     debug: bool = False,
     name: str | None = None,
     cache: BaseCache | None = None,
-    offload_binary_content: bool | BlobStore = False,
+    offload_binary_content: bool = False,
 ) -> CompiledStateGraph[AgentState[ResponseT], ContextT, InputAgentState, OutputAgentState[ResponseT]]:  # ty: ignore[invalid-type-arguments]  # ty can't verify generic TypedDicts satisfy StateLike bound
     r"""Create a deep agent.
 
@@ -624,10 +623,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             Passed through to [`create_agent`][langchain.agents.create_agent].
         offload_binary_content: Keep inline media in human messages and tool
             results out of message history, for the main agent and its inline
-            subagents.
+            subagents, by storing payloads on `backend`.
 
-            `True` stores payloads on `backend`; pass a `BlobStore` to keep them
-            elsewhere. See `FilesystemMiddleware(offload_binary_content=...)`.
+            See `FilesystemMiddleware(offload_binary_content=...)`.
 
     Returns:
         A configured deep agent.

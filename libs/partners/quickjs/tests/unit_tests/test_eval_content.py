@@ -168,6 +168,14 @@ def test_data_that_is_not_an_image_stays_text(tmp_path: Path) -> None:
     assert "not a PNG, JPEG, GIF, or WebP image" in message.text
 
 
+@pytest.mark.parametrize("data", ["é", "not base64!"])
+def test_invalid_base64_stays_text(data: str, tmp_path: Path) -> None:
+    message = _run(f'({{type: "image", base64: "{data}"}})', tmp_path)
+
+    assert isinstance(message.content, str)
+    assert "Image not shown" in message.content
+
+
 def test_a_model_without_tool_message_images_gets_a_placeholder(
     tmp_path: Path,
 ) -> None:

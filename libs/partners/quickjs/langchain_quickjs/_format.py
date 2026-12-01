@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -116,7 +115,7 @@ def _content_block(item: str | dict[str, Any]) -> dict[str, Any] | None:
         return {"type": "text", "text": item}
     try:
         mime_type = _image_mime_type(base64.b64decode(item["base64"], validate=True))
-    except binascii.Error:
+    except ValueError:  # binascii.Error, or non-ASCII text
         return None
     if mime_type is None:
         return None

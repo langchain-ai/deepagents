@@ -1,11 +1,11 @@
 ---
 type: maintainer routing guide
 title: Repository Quickstart
-description: Route a Deep Agents monorepo change to the package that owns its public contract, validation, dependency metadata, lockfile closure, and release handoff. Use package-local uv and Make workflows, and keep published requirements distinct from checkout wiring and generated locks.
+description: Route a Deep Agents monorepo change to the independently versioned package that owns its contract, validation, dependency metadata, lockfile closure, and release handoff. Use package-local uv and Make workflows, and distinguish published requirements from checkout wiring and generated locks.
 tags: [deepagents, dcode, talon, maintenance, dependencies, lockfiles, testing]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-29T08:04:04.517Z
+    at: 2026-12-01T08:05:31.416Z
 sources:
   - id: openwiki-source-9a1c436646ef8c4f6dde787a
     resource: repo://.github/RELEASING.md
@@ -51,7 +51,7 @@ sources:
     resource: repo://libs/talon/pyproject.toml
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 ---
 
 # Repository Quickstart
@@ -94,10 +94,10 @@ This table is **published package metadata**—the constraints an installer sees
 | SDK: `libs/deepagents/` | `deepagents` 0.7.43; application code constructs agents with `create_deep_agent` | Python `>=3.11,<4.0` |
 | dcode: `libs/code/` | `deepagents-code` 0.2.16; `dcode` and `deepagents-code` invoke `deepagents_code:cli_main` | Python `>=3.14,<3.15`; exact `deepagents==0.7.43` |
 | ACP: `libs/acp/` | `deepagents-acp` 0.1.0 | Python `>=3.11,<4.0`; depends on `deepagents` and Agent Client Protocol `>=1.0.0,<2.0.0` |
-| Talon: `libs/talon/` | `deepagents-talon` 0.1.2; `deepagents-talon` invokes `deepagents_talon.__main__:main` | Python `>=3.14,<3.15`; `deepagents>=0.7.42`, `deepagents-code>=0.2.15,<1.0.0` |
+| Talon: `libs/talon/` | `deepagents-talon` 0.1.2; `deepagents-talon` invokes `deepagents_talon.__main__:main` | Python `>=3.14,<3.15`; `deepagents>=0.7.43`, `deepagents-code>=0.2.16,<1.0.0` |
 | Evals: `libs/evals/` | `deepagents-evals` 0.0.1; `deepagents-evals` invokes `deepagents_evals.cli:main` | Python `>=3.14,<3.15`; published requirements include `deepagents>=0.7.32` and `deepagents-code>=0.2.1` |
-| Partners: `libs/partners/{daytona,modal,runloop,vercel}/` | Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2 | Python `>=3.11,<4.0`; each publishes `deepagents>=0.7.42,<0.8.0` |
-| QuickJS: `libs/partners/quickjs/` | `langchain-quickjs` 0.4.0 | Python `>=3.11,<4.0`; `deepagents>=0.7.42,<0.8.0` |
+| Partners: `libs/partners/{daytona,modal,runloop,vercel}/` | Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2 | Python `>=3.11,<4.0`; each publishes `deepagents>=0.7.43,<0.8.0` |
+| QuickJS: `libs/partners/quickjs/` | `langchain-quickjs` 0.4.0 | Python `>=3.11,<4.0`; `deepagents>=0.7.43,<0.8.0` |
 
 If dcode needs new SDK functionality, raise its exact `deepagents==` pin in the feature PR; do not defer it to release time. Talon maps SDK and dcode siblings as editable sources, partners map the SDK, and evals maps dcode, SDK, and QuickJS. Those mappings make sibling changes visible in a checkout but do not change wheel metadata, so a green checkout resolution does not prove a released installation will resolve.
 
@@ -131,7 +131,7 @@ For focused validation, ACP and Talon `make test` disable network sockets while 
 
 The release manifest tracks separate latest-released baselines for managed packages: `deepagents` 0.7.43, `deepagents-acp` 0.1.0, `deepagents-code` 0.2.16, `deepagents-talon` 0.1.2, Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0. `deepagents-evals` is independently versioned but is not a release-manifest component. These baselines are not installer requirements; package manifests are.
 
-Release Please analyzes conventional commits on `main` and creates or updates a separate draft release PR for each managed package. Wait for its refresh and lockfile update; review the generated changelog and curated notes; then merge only after required checks pass. The merge runs pre-release checks, publishes to PyPI, and creates the GitHub release. Use [Development and Release Operations](./operations/development.md) and `.github/RELEASING.md` for release gates, fan-out, recovery, and note curation.
+Release Please analyzes conventional commits on `main` and creates or updates a separate draft release PR for each managed package. Wait for its refresh and lockfile update; review the generated changelog and curated notes; then merge only after required checks pass. The merge triggers the release workflow, which performs pre-release checks, publishes to PyPI, and creates the GitHub release. Use [Development and Release Operations](./operations/development.md) and `.github/RELEASING.md` for release gates, fan-out, recovery, and note curation.
 
 Before submitting a focused change:
 

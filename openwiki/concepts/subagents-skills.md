@@ -3,6 +3,9 @@ type: delegation and progressive-disclosure concept
 title: Subagents and Skills
 description: Talon compiles local delegation as fresh, explicitly attached roles and delivers conversational work through owner-scoped background jobs. Skills progressively disclose instructions and selected tool schemas without granting access, approval, credentials, or authority.
 tags: [deepagents, subagents, delegation, skills, talon, permissions]
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-01T08:05:31.416Z
 sources:
   - id: openwiki-source-05106e66a949150d557266a2
     resource: repo://libs/code/deepagents_code/agent.py
@@ -28,6 +31,8 @@ sources:
     resource: repo://libs/deepagents/tests/unit_tests/test_subagent_refusal.py
   - id: openwiki-source-ca8183c87e6002c442ee2d62
     resource: repo://libs/deepagents/tests/unit_tests/test_subagents.py
+  - id: openwiki-source-ef66a16bd57d322614dc349d
+    resource: repo://libs/talon/deepagents_talon/async_subagents.py
   - id: openwiki-source-cd45145a8c3a51b52eab3c2b
     resource: repo://libs/talon/deepagents_talon/background.py
   - id: openwiki-source-e43cd05ff7cded1349c705eb
@@ -46,10 +51,7 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_configuration_hardening.py
   - id: openwiki-source-a4cc4beb110c42a169caf195
     resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-30T08:04:23.793Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 ---
 
 # Subagents and Skills
@@ -124,6 +126,8 @@ Dcode orders skill sources from built-in and plugin sources through user and pro
 
 Talon deliberately does not treat a configured local role as a normal SDK declarative child. When the runtime builds its graph, it resolves each local role's named attachments from the current tool catalog, prepares it as a fresh runnable, and gives `TaskTools` the prepared non-remote children. `TaskTools` replaces the SDK middleware of the same name, then binds its extended `task` schema to the completed main tool node. If the graph has no usable tool node or no `task`, per-task selection is disabled rather than inferred. Talon rejects fork mode and compiles a local `LocalSubAgent` into a fresh runnable. The fresh graph receives only the task message, its explicit attached tools, a research-oriented system contract, summarization, MCP middleware, and Talon subagent controls. There is no implicit parent history, memory, or skill inheritance.
 
+Talon loads remote definitions from `[async_subagents]` in `~/.deepagents/config.toml` (or a supplied path). Each named entry needs non-blank `description` and `graph_id`; optional `url` must be non-blank and `headers` must be a string-to-string map. Loading is fail-closed: an unreadable or malformed file, a non-table section, or one invalid definition rejects the configuration instead of silently running a partial remote-role set.
+
 Talon removes MCP tools marked skill-only from the ordinary main tool list and supplies them to skill middleware for gated disclosure. That separation does not attach a disclosed tool to a fresh role: a local role must receive it through its configured attachments or a valid one-task selection.
 
 Talon can attach extra tools for one local task call. The requested names must be unique and present in the current non-delegation tool catalog; the added tools supplement rather than replace the role's configured tools. This is a per-task compilation choice, not a persistent mutation of the role. Talon's `get_agent_tools` inventory reports known tools for fresh roles, but treats compiled and remote roles as opaque.
@@ -182,7 +186,9 @@ The companion hardening model distinguishes three layers: explicit fresh-context
 
 ## Skills: disclosure is not permission, approval, or authority
 
-`SkillsMiddleware` indexes configured sources before an agent run. The model sees the skill name, description, optional annotations, and path in the system prompt; it must read `SKILL.md` to obtain the full instructions. The index is checkpointed: any list, including an empty list, is reused, while setting `skills_metadata` to `None` requests a reload. Sources are processed in order and later same-named skills replace earlier metadata. Pinning named skills appends their bodies without frontmatter as one-time messages before the next model call; unknown or unreadable names are skipped.
+`SkillsMiddleware` indexes configured sources through the configured backend before an agent run; it does not require direct filesystem access. The model sees the skill name, description, optional annotations, and path in the system prompt; it must read `SKILL.md` to obtain the full instructions. The index is checkpointed: any list, including an empty list, is reused, while setting `skills_metadata` to `None` requests a reload. Sources are processed in order and later same-named skills replace earlier metadata. Pinning named skills appends their bodies without frontmatter as one-time messages before the next model call; unknown or unreadable names are skipped.
+
+A source-level listing failure does not prevent the remaining sources from loading. The middleware records load errors in private state, logs them, and—when its prompt fragment is enabled—renders a bounded, escaped warning section that explicitly labels the diagnostic text as untrusted. Invalid, inaccessible, oversized, non-UTF-8, or malformed individual `SKILL.md` files are skipped with warnings rather than becoming usable skills. A custom skill-system prompt must retain the locations, warnings, and listing placeholders; set it to `None` only when the application deliberately wants loading without the prompt fragment.
 
 A skill can declare `metadata.include_tools`. Tools supplied to `SkillsMiddleware` for this purpose are deliberately kept out of ordinary middleware tool registration, so merely listing a skill does not make them callable. A successful `read_file` result for the named `SKILL.md`—including a partial or later-truncated result—or a pinned-skill message counts as a read. For every model call, the middleware finds those reads still present in the request, resolves each unclaimed include name, and records the gated tools actually disclosed by that call. At tool time it admits an otherwise-unregistered tool only when that latest record maps its name to the include name; it resolves again and leaves the request unchanged (therefore invalid) if the resolver no longer returns it.
 

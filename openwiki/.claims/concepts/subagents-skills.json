@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:957c62832c54365bf80a69522605813d19de4da053d779fff055c7d6e98c8ee5",
+  "pageVersion": "sha256:c62e88093ebbd5a7ed471fa1ee7155b3da215f466a3782657e14975e958a133d",
   "claims": [
     {
       "id": "claim_6bdfb8742f1343cf8ba28d8db535656f",
@@ -108,7 +108,7 @@
       "evidence": [
         {
           "resource": "repo://libs/deepagents/deepagents/middleware/skills.py",
-          "version": "repo-file-v1:sha256:fb910cc5a2587201378c082308dd06ead35a6b5a56def79445aa98bf98615a8d"
+          "version": "repo-file-v1:sha256:d1b78c27d1efd2446e89ee97698cbfa070778734be0db695957d41a2ddaf560c"
         }
       ]
     },
@@ -122,7 +122,7 @@
         },
         {
           "resource": "repo://libs/deepagents/deepagents/middleware/skills.py",
-          "version": "repo-file-v1:sha256:fb910cc5a2587201378c082308dd06ead35a6b5a56def79445aa98bf98615a8d"
+          "version": "repo-file-v1:sha256:d1b78c27d1efd2446e89ee97698cbfa070778734be0db695957d41a2ddaf560c"
         }
       ]
     },
@@ -206,7 +206,7 @@
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/runtime.py",
-          "version": "repo-file-v1:sha256:45da922467d5930a6aa7b830842d87978ccc490d99878d7f9afd0da26de42713"
+          "version": "repo-file-v1:sha256:1df0f166df611e72d2e372e89ee39c15769446f23cda004a0611955a09ae2ae5"
         },
         {
           "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
@@ -284,7 +284,7 @@
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/runtime.py#L547-L624",
-          "version": "repo-lines-v1:sha256:4a818127d290c09aa379f4bb55f96859c5e43b9f2bdb9f8e95e213ca0c52eac7:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzZGI1MGM5NmM4ZDczZmMxZGM3YTRlODNjNjQxM2E4NTQzMjU2ZDFkNDAzODdmNmY4YjNjYmM4NDM4Mzc5MjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlMDU1Y2Q2MjU1OTIzNzBhNjVjNjExZWUzYWE4ZGRhNDkyZDZhNmNhYTNkMjFmMTJkNGVjOTQ4NTA5MjEyZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyYzQyYzIzZWRkMmU5ODM5MWZjMzA3NjcyNjVkNzYwNDU3YTc2NTVjZGM2YWQwOTc3OTliYzMzMzkyNjg2YmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA2NmQ5MjkwYWY4MTFiYzIwZjRmMmViMjE0YTA4NjI4YmQzZTA2NGNjZjJiNTgwMGViMGJmMzJiYTczMGRiNTgifQ"
+          "version": "repo-lines-v1:sha256:097d0eaa06b3577d118b41d4385564846ce114d0583bab0fd88a3585120a7d2c:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzZGI1MGM5NmM4ZDczZmMxZGM3YTRlODNjNjQxM2E4NTQzMjU2ZDFkNDAzODdmNmY4YjNjYmM4NDM4Mzc5MjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlMDU1Y2Q2MjU1OTIzNzBhNjVjNjExZWUzYWE4ZGRhNDkyZDZhNmNhYTNkMjFmMTJkNGVjOTQ4NTA5MjEyZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyYzQyYzIzZWRkMmU5ODM5MWZjMzA3NjcyNjVkNzYwNDU3YTc2NTVjZGM2YWQwOTc3OTliYzMzMzkyNjg2YmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA2NmQ5MjkwYWY4MTFiYzIwZjRmMmViMjE0YTA4NjI4YmQzZTA2NGNjZjJiNTgwMGViMGJmMzJiYTczMGRiNTgifQ"
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/subagents.py#L102-L245",
@@ -323,10 +323,34 @@
           "version": "repo-lines-v1:sha256:fffe0e9ec9e5e3b7d0e4a47b236260c533b2ee48db623e721ff1cf38b9d5b67a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliZTA1ODc3MjNlOGFiOGZhYzlhNGJhNGM2NDViNTViNTkxMjA0OGNlZmRlMzIzYmE4ZGY3M2I1ODA0ZjFkZjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MDAzYjVmMmM5MzI0MmQzY2I3YTU4OGM1MDllZTU0YWU0M2ZmODhjNjcwN2EzNjczNmZlY2E5MmM5NmI0YzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3OWFhNjlhNDZiZjg0MDg1ZjczMGRmNzc2YWY0YmNmM2U1OGI5Y2ZjMDY2ZDNhZDA0MzExZmE4NTgyOTNjMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1YmY2ODYwZTBkZjdjYmQ5MzM4OWYzOTE3MjBmZjRiNjYwY2NjZjNhYWFjZjk3OWRkMzgwZjZmNmFhYTE3NmMifQ"
         }
       ]
+    },
+    {
+      "id": "claim_0e729be15d52443980daecec3cd8854a",
+      "statement": "`SkillsMiddleware` loads through its backend and can continue after a source-level listing failure: it records and logs bounded load errors, renders them as escaped diagnostics explicitly marked untrusted when its prompt fragment is enabled, and skips malformed or unreadable individual skill files.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L1113-L1253",
+          "version": "repo-lines-v1:sha256:1bf599641bfd9b8dbde8419783fcd976ae816020d8479e99596d1553eaf4d805:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxYTc3NWYxN2VmZDE3NGU0ZWRiNTA5NDgwM2QxZDViOTdkNGEwZjRlMmU3MTJmY2JiODRlMGVhYzNhOTA2Mzc1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZGZlNmQyMTM4MTAyMzVhMWQwMjJjZDJjZDgzZDJiZWYzZjM0ZWEzNTJkZWQ2ZDA4NmI4MmFhOGEyN2U3OWZhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1N2JkZDRhYjcwYjFiYmZkOTRhNmRlZDZkZDBkMDgxMGRjZjJhYTA1M2I5NTNhMWY5YzI2YzdiMTlkM2Y0M2Y0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3NDIwYWJmOGMxYTY5ZDAyNzQwY2UyYzE3Y2EyN2UxMzI0NTAxZjA1M2QxZDkyZTc4MzRkYjAzYTU5MDkyMzljIn0"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L617-L741",
+          "version": "repo-lines-v1:sha256:a01292bcae3fd7c549209866b1ae6924b8736bb07e33355f744e30de90945ad9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkM2NhMjhhZmJjNjM1ZWE3YTcyMGNjYWYwNmEyNTQ4Y2E0MDBlN2I3MTAxOGJmYWRhZGI2Yjc2ZDFmMmVlNTUwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NTQ0YzlkMGUzYThkYjU5ZTFlOTg5OTQzZTI1MDNmYmE4ZTViMTFiZmYyMDBlODI3MjA3Y2QxMDgzMGFhOGJhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3YjUwMzM1MGJhYjZiMjczNmZhODY2ZDM5NWViODhkZGM2NTQ2YmRiMWU5MDQwOWNiNDgzNzkzODQ5ZmZjMzlmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjZWUwNjg4MTUzZjExMzA4Nzg1NGMxZjc4MDA4ODZkYjQ4MGExZTE1Y2JmMDdlZWVmN2Y4YWU5Y2U3ODU5MDBmIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_8ef3abceab154d02a9d1f03e8bf401c8",
+      "statement": "Talon parses remote roles from `[async_subagents]` configuration with required non-blank `description` and `graph_id` and validated optional connection fields; loading is fail-closed, so malformed input or any invalid definition rejects the configuration rather than silently using a partial role set.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/async_subagents.py#L19-L127",
+          "version": "repo-lines-v1:sha256:5f36f5f3a6b3fd354fe9c6059e24c6c77d3700da255ec04c8587ab1d54df677d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2YWZjMmNmOGVkYzkxMzc2Y2Q3NzhmMzZlN2E3ZTdkMzNmOWEzZTQ2OTg4NjQ5YWVjZjYwMzYxNDdmNDhkODk5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzMGUyYTQ2NTAwOTVmYTk1ZDBlMmJiNDFiMmRiMjkwOTRkMzQwNGQyOGNlMTIzMzllYzg4YmI0YjVjNWJlOGY2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2MjAwOTdlNGFhNTAwNjhiYTE1N2Y5YTI3MzlmYWQ4Njk5NWUxZTBjZGNjZGFkYzU4OTdjMjAzNGM3NGQzZWZhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-30T08:04:23.793Z"
+    "at": "2026-12-01T08:05:31.416Z"
   }
 }

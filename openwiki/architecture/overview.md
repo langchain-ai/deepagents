@@ -5,7 +5,7 @@ description: Package ownership, published compatibility contracts, checkout-only
 tags: [architecture, monorepo, python, dependencies, releases, talon]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-30T08:04:23.793Z
+    at: 2026-12-01T08:05:31.416Z
 sources:
   - id: openwiki-source-9a1c436646ef8c4f6dde787a
     resource: repo://.github/RELEASING.md
@@ -57,7 +57,7 @@ sources:
     resource: repo://libs/talon/README.md
   - id: openwiki-source-482fa4ca84f42b04ba025fc1
     resource: repo://release-please-config.json
-generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 ---
 
 # Repository Architecture Overview
@@ -82,7 +82,7 @@ Deep Agents is an opinionated harness over LangChain `create_agent()` and the La
 
 ACP can serve either a compiled graph or a session-context graph factory and keeps protocol session state local. Dcode adds product policy above generic ACP translation: its Auto mode supplies trusted approval state and prompt metadata separately from the protocol bridge.
 
-The five partner distributions support Python `>=3.11,<4.0`, publish `deepagents>=0.7.42,<0.8.0`, and map the SDK sibling editable only for checkout development.
+The five partner distributions support Python `>=3.11,<4.0`, publish `deepagents>=0.7.43,<0.8.0`, and map the SDK sibling editable only for checkout development.
 
 ```mermaid
 flowchart TD
@@ -126,7 +126,7 @@ flowchart TD
 
 ### Published metadata versus checkout wiring
 
-Dcode publishes `deepagents==0.7.43`, `deepagents-acp>=0.1.0,<1.0.0`, and `langchain-quickjs>=0.4.0,<0.5.0`. Its exact SDK pin is a compatibility assertion: raise it in the change that first needs newer SDK behavior, because an editable checkout can conceal an inadequate PyPI requirement. Talon publishes lower bounds of `deepagents>=0.7.42` and `deepagents-code>=0.2.15,<1.0.0`; those are not exact compatibility pins and must be maintained as release-facing metadata.
+Dcode publishes `deepagents==0.7.43`, `deepagents-acp>=0.1.0,<1.0.0`, and `langchain-quickjs>=0.4.0,<0.5.0`. Its exact SDK pin is a compatibility assertion: raise it in the change that first needs newer SDK behavior, because an editable checkout can conceal an inadequate PyPI requirement. Talon publishes lower bounds of `deepagents>=0.7.43` and `deepagents-code>=0.2.16,<1.0.0`; those are not exact compatibility pins and must be maintained as release-facing metadata.
 
 Talon's checkout maps only its direct SDK and dcode siblings, both editable. This lets a Talon developer exercise local source, but it does not alter the dependencies installed by `pip` or `uv` from a Talon wheel. Evals intentionally uses a non-editable local dcode source; it is still a reverse local-source consumer for lock refresh. Partners map the SDK sibling editable during checkout development.
 

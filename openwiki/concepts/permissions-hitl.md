@@ -1,14 +1,13 @@
 ---
 type: access-control concept
-title: Permissions and Human Approval
-description: Explains filesystem deny rules, symlink-resolved targets, bulk-result filtering, and path-sensitive human approval in Deep Agents. It distinguishes middleware policy checks and review routing from the authority of the configured backend and CLI approval modes.
+title: Permissions and Human-in-the-Loop
+description: Explains Deep Agents filesystem allow, deny, and interrupt rules; symlink-aware enforcement; graph-level human review; and product approval policies. It distinguishes visible review and middleware checks from the authority and containment provided by the configured backend.
 tags: [permissions, human-in-the-loop, filesystem, backends, subagents, security]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-14T08:03:44.053Z
 sources:
   - id: openwiki-source-05106e66a949150d557266a2
     resource: repo://libs/code/deepagents_code/agent.py
+  - id: openwiki-source-a9143c1c174362216a1cfa2c
+    resource: repo://libs/code/deepagents_code/approval_mode.py
   - id: openwiki-source-ecf20e7a2684ba0d2ae7d701
     resource: repo://libs/code/deepagents_code/client/non_interactive.py
   - id: openwiki-source-b93533cac55718d75277d1cf
@@ -31,10 +30,13 @@ sources:
     resource: repo://libs/talon/deepagents_talon/runtime.py
   - id: openwiki-source-267468fe937003d4716fe6c2
     resource: repo://libs/talon/deepagents_talon/tool_approvals.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-14T08:03:44.053Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-01T08:05:31.416Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 ---
 
-# Permissions and Human Approval
+# Permissions and Human-in-the-Loop
 
 Deep Agents deliberately separates **denial**, **review**, and **backend authority**. `FilesystemMiddleware` applies configured filesystem policy to its built-in tools. A `deny` stops that tool call before the backend operation; an `interrupt` is compiled into a `HumanInTheLoopMiddleware` predicate that pauses the graph for a human decision. The backend remains the component that actually reads, writes, searches, or executes. Consequently, filesystem permissions are not a universal ACL for direct backend callers or unrelated tools, and approving a call does not override a later deny check.
 
@@ -86,7 +88,9 @@ Harness-profile exclusions run after stack assembly. `FilesystemMiddleware` and 
 
 ## CLI and headless approval handling
 
-Deep Agents Code has an additional graph-level approval layer for its gated tools. Its approval mode is resolved from trusted run context and, for typed autonomous modes, a validated per-thread Store key. Missing, malformed, mismatched, or unreadable live-mode data fails closed to manual approval. The async HITL middleware reads that mode after the model response and passes its decision through a transient, process-local marker rather than checkpointed graph state, so serialized state cannot forge autonomous routing.
+Deep Agents Code has an additional product-level approval layer for its gated tools. Its interactive policy has `manual`, classifier-backed `auto`, and unrestricted `yolo` modes. Invalid values normalize to `manual`; the mode cycle can omit Auto when it is ineligible (for example, a remote sandbox) and omit YOLO when the organization or user disables its switcher. Entering YOLO still requires an explicit acknowledgement of the current warning policy, even if the recurring notification is suppressed.
+
+At graph routing time, the approval mode is resolved from trusted run context and, for typed autonomous modes, a validated per-thread Store key (a SHA-256-derived key, not the raw thread ID). Missing, malformed, mismatched, or unreadable live-mode data fails closed to manual approval. `AsyncApprovalHITLMiddleware` rereads that mode after the model response and passes its decision through a transient, process-local marker rather than checkpointed graph state, so serialized state cannot forge autonomous routing. YOLO bypasses the gated-tool interrupt; Auto bypasses it only where that graph is eligible, while manual continues to interrupt.
 
 In headless non-interactive execution, the client records validated HITL requests by interrupt ID, builds decisions, and resumes the graph with `Command(resume=...)`. Malformed approval payloads are rejected. The resume loop is bounded (50 turns by default, or `--max-turns`) to prevent repeated rejected calls from running indefinitely. By default, non-interactive operation auto-approves when shell use is disabled or unrestricted; with a restrictive shell allow-list it gates shell execution, and permission hooks can force calls through the client approval path.
 

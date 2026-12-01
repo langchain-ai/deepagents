@@ -118,7 +118,7 @@ on:
           - docker
           - langsmith
       agent_impl:
-        description: "Harness: a Deep Agents graph run through Harbor's LangGraph agent (dcode, bare, tau3, or bare-no-task and the bare-code-* code mode variants), or Harbor's built-in codex, claude-code, or pi."
+        description: "Harness: a Deep Agents graph run through Harbor's LangGraph agent (dcode, bare, tau3, or bare-no-task, its bare-no-cat-hint and bare-no-shell variants, and the bare-code-* code mode variants), or Harbor's built-in codex, claude-code, or pi."
         required: true
         default: "dcode"
         type: choice
@@ -129,6 +129,9 @@ on:
           - bare-code-mixed
           - bare-code-routed
           - bare-code-only
+          - bare-no-cat-hint
+          - bare-no-shell
+          - bare-code-fs
           - tau3
           - codex
           - claude-code

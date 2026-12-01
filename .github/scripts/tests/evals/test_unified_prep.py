@@ -167,7 +167,15 @@ def test_claude_code_rejects_minimal_reasoning_effort(tmp_path, monkeypatch):
 
 
 def test_module_impl_sets_match_registry():
-    code_mode = {"bare-no-task", "bare-code-mixed", "bare-code-routed", "bare-code-only"}
+    code_mode = {
+        "bare-no-task",
+        "bare-no-cat-hint",
+        "bare-no-shell",
+        "bare-code-mixed",
+        "bare-code-routed",
+        "bare-code-only",
+        "bare-code-fs",
+    }
     assert up.KNOWN_AGENT_IMPLS == {"bare", "dcode", "tau3", "codex", "claude-code", "pi", *code_mode}
     assert up.CODE_AGENT_IMPLS == {"bare", "dcode", "codex", "claude-code", "pi", *code_mode}
 

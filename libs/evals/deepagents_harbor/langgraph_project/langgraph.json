@@ -21,9 +21,12 @@
     "dcode": "./langgraph_agent.py:make_graph",
     "bare": "./langgraph_agent.py:make_bare_graph",
     "bare-no-task": "./langgraph_agent.py:make_bare_no_task_graph",
+    "bare-no-cat-hint": "./langgraph_agent.py:make_bare_no_cat_hint_graph",
+    "bare-no-shell": "./langgraph_agent.py:make_bare_no_shell_graph",
     "tau3": "./langgraph_agent.py:make_tau3_graph",
     "bare-code-mixed": "./langgraph_agent.py:make_code_mixed_graph",
     "bare-code-routed": "./langgraph_agent.py:make_code_routed_graph",
-    "bare-code-only": "./langgraph_agent.py:make_code_only_graph"
+    "bare-code-only": "./langgraph_agent.py:make_code_only_graph",
+    "bare-code-fs": "./langgraph_agent.py:make_code_fs_graph"
   }
 }

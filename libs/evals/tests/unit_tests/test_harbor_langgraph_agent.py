@@ -62,9 +62,12 @@ def test_langgraph_config_points_to_deepagent_factory() -> None:
         "bare": "./langgraph_agent.py:make_bare_graph",
         "tau3": "./langgraph_agent.py:make_tau3_graph",
         "bare-no-task": "./langgraph_agent.py:make_bare_no_task_graph",
+        "bare-no-cat-hint": "./langgraph_agent.py:make_bare_no_cat_hint_graph",
+        "bare-no-shell": "./langgraph_agent.py:make_bare_no_shell_graph",
         "bare-code-mixed": "./langgraph_agent.py:make_code_mixed_graph",
         "bare-code-routed": "./langgraph_agent.py:make_code_routed_graph",
         "bare-code-only": "./langgraph_agent.py:make_code_only_graph",
+        "bare-code-fs": "./langgraph_agent.py:make_code_fs_graph",
     }
     assert not (project_path / "langsmith.py").exists()
 
@@ -1114,6 +1117,47 @@ async def test_bare_no_task_graph_drops_only_the_task_tool(
     )
 
     assert set(seen) == {"execute", *_FILE_TOOLS}
+
+
+async def test_bare_no_cat_hint_graph_drops_only_the_read_file_sentence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen, _ = await _tools_model_sees(
+        monkeypatch, tmp_path, langgraph_agent.make_bare_no_cat_hint_graph
+    )
+
+    assert set(seen) == {"execute", *_FILE_TOOLS}
+    assert "cat/head/tail" not in seen["execute"]
+    assert "Instead use the grep, glob tools" in seen["execute"]
+
+
+async def test_bare_no_shell_graph_keeps_file_tools_without_execute(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen, _ = await _tools_model_sees(
+        monkeypatch, tmp_path, langgraph_agent.make_bare_no_shell_graph
+    )
+
+    assert set(seen) == _FILE_TOOLS
+
+
+@pytest.mark.filterwarnings("ignore:The class `CodeInterpreterMiddleware` is in beta")
+async def test_code_fs_graph_does_file_work_in_code_without_a_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "in.txt").write_text("hello")
+    script = (
+        f"const text = await fs.readFile({str(tmp_path / 'in.txt')!r});"
+        "[text, typeof tools === 'undefined' ? 'no-tools' : Object.keys(tools).join(',')]"
+    )
+
+    seen, results = await _tools_model_sees(
+        monkeypatch, tmp_path, langgraph_agent.make_code_fs_graph, script
+    )
+
+    assert set(seen) == {"eval"}
+    assert "hello" in results[0].content
+    assert "execute" not in results[0].content
 
 
 @pytest.mark.filterwarnings("ignore:The class `CodeInterpreterMiddleware` is in beta")

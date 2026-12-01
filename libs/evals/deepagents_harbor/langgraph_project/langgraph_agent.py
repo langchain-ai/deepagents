@@ -19,6 +19,7 @@ from deepagents import (
     register_harness_profile,
 )
 from deepagents.backends import LocalShellBackend
+from deepagents.middleware.filesystem import EXECUTE_TOOL_DESCRIPTION
 from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
 from deepagents_code.config import detect_provider, runtime_state
@@ -61,7 +62,7 @@ Without `max_input_tokens`, summarization falls back to a fixed 170K-token
 trigger, far below these models' context windows.
 """
 
-CodeModeRouting = Literal["mixed", "routed", "code_only"]
+CodeModeRouting = Literal["mixed", "routed", "code_only", "fs_only"]
 """How a code mode graph splits tools between the model and scripts."""
 
 # Built-in file tools. Scripts in every code mode graph do file work through `fs`.
@@ -76,6 +77,12 @@ Usage:
 - Quote paths containing spaces (e.g. cd "/path/with spaces").
 - Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); do not use newlines except inside quoted strings.
 - Use absolute paths and avoid `cd` so the working directory stays stable; use the optional timeout to override the default."""
+
+# The default `execute` description with only its `read_file` sentence removed,
+# for measuring what that sentence costs in turns.
+_NO_CAT_HINT_EXECUTE_DESCRIPTION = EXECUTE_TOOL_DESCRIPTION.replace(
+    "Use read_file rather than cat/head/tail.", ""
+)
 
 # Above the 4,000-character default, so one test or build log fits in an eval result.
 _CODE_MODE_MAX_RESULT_CHARS = 20_000
@@ -567,7 +574,11 @@ def _code_mode_routes(routing: CodeModeRouting, task_tools: list[str]) -> _Route
     - `routed`: each tool goes one way. File tools move into `fs`; `execute`
       and the task's tools stay direct only.
     - `code_only`: the model sees only `eval`, and scripts get every tool.
+    - `fs_only`: no shell at all. The model sees `eval` and the task's tools,
+      and scripts get `fs` and the task's tools.
     """
+    if routing == "fs_only":
+        return _Routes(_FILE_TOOLS | {"execute"}, [*task_tools] or None)
     script_tools = ["execute", *task_tools]
     if routing == "mixed":
         return _Routes(frozenset(), [*script_tools])
@@ -576,8 +587,14 @@ def _code_mode_routes(routing: CodeModeRouting, task_tools: list[str]) -> _Route
     return _Routes(_FILE_TOOLS | set(script_tools), [*script_tools])
 
 
-def _register_no_task_profile(configurable: dict[str, object], hidden: frozenset[str]) -> None:
+def _register_no_task_profile(
+    configurable: dict[str, object],
+    hidden: frozenset[str],
+    execute_description: str | None = None,
+) -> None:
     """Drop the `task` subagent and hide `hidden` from the model, for this graph's model.
+
+    `execute_description` replaces the default `execute` description when given.
 
     No code mode graph has `task`: hiding tools through a profile also hides them
     from the subagent, which never gets `eval`, and `task()` in scripts turns a
@@ -589,8 +606,8 @@ def _register_no_task_profile(configurable: dict[str, object], hidden: frozenset
         _model_name(configurable),
         HarnessProfile(
             excluded_tools=hidden,
-            tool_description_overrides={"execute": _CODE_MODE_EXECUTE_DESCRIPTION}
-            if hidden
+            tool_description_overrides={"execute": execute_description}
+            if execute_description
             else {},
             general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
         ),
@@ -605,7 +622,9 @@ async def _make_code_mode_graph(
     model = _build_model(configurable)
     tools = await _task_tools(configurable)
     routes = _code_mode_routes(routing, [tool.name for tool in tools])
-    _register_no_task_profile(configurable, routes.hidden)
+    _register_no_task_profile(
+        configurable, routes.hidden, _CODE_MODE_EXECUTE_DESCRIPTION if routes.hidden else None
+    )
     interpreter = CodeInterpreterMiddleware(
         fs=True,
         ptc=routes.script_tools,
@@ -633,6 +652,32 @@ async def make_bare_no_task_graph(config: dict[str, object] | None = None) -> ob
     return await make_bare_graph(config)
 
 
+async def make_bare_no_cat_hint_graph(config: dict[str, object] | None = None) -> object:
+    """Create `bare-no-task` without the sentence preferring `read_file` over `cat`.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    _register_no_task_profile(_configurable(config), frozenset(), _NO_CAT_HINT_EXECUTE_DESCRIPTION)
+    return await make_bare_graph(config)
+
+
+async def make_bare_no_shell_graph(config: dict[str, object] | None = None) -> object:
+    """Create `bare-no-task` without `execute`, so file tools are the only way in.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    _register_no_task_profile(_configurable(config), frozenset({"execute"}))
+    return await make_bare_graph(config)
+
+
 async def make_code_mixed_graph(config: dict[str, object] | None = None) -> object:
     """Create the bare graph plus `eval`, with every tool both direct and in code.
 
@@ -655,6 +700,18 @@ async def make_code_routed_graph(config: dict[str, object] | None = None) -> obj
         A compiled LangGraph graph invokable by Harbor's LangGraph runner.
     """
     return await _make_code_mode_graph(config, "routed")
+
+
+async def make_code_fs_graph(config: dict[str, object] | None = None) -> object:
+    """Create the bare graph with `eval` and `fs` and no shell, direct or in code.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    return await _make_code_mode_graph(config, "fs_only")
 
 
 async def make_code_only_graph(config: dict[str, object] | None = None) -> object:

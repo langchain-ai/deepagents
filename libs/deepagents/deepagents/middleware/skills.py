@@ -681,6 +681,13 @@ def _format_skills_source_error(source_path: str, error: str) -> str:
     return f"Cannot load skills from '{source_path}': {error}"
 
 
+def _skills_source_failure(source_path: str, exc: Exception) -> tuple[list[SkillMetadata], str]:
+    """Turn an exception from a skill source into a recoverable loading error."""
+    msg = _format_skills_source_error(source_path, str(exc) or type(exc).__name__)
+    logger.warning("%s", msg, exc_info=exc)
+    return [], msg
+
+
 def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tuple[list[SkillMetadata], str | None]:
     """List all skills from a backend source.
 
@@ -705,7 +712,10 @@ def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tupl
     """
     skills: list[SkillMetadata] = []
     source_error: str | None = None
-    ls_result = backend.ls(source_path)
+    try:
+        ls_result = backend.ls(source_path)
+    except Exception as exc:  # noqa: BLE001 - one failing source must not stop the others from loading
+        return _skills_source_failure(source_path, exc)
     if isinstance(ls_result, LsResult) and ls_result.error:
         msg = _format_skills_source_error(source_path, ls_result.error)
         logger.warning("%s", msg)
@@ -731,7 +741,10 @@ def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tupl
         skill_md_paths.append((skill_dir_path, skill_md_path))
 
     paths_to_download = [skill_md_path for _, skill_md_path in skill_md_paths]
-    responses = backend.download_files(paths_to_download)
+    try:
+        responses = backend.download_files(paths_to_download)
+    except Exception as exc:  # noqa: BLE001 - one failing source must not stop the others from loading
+        return _skills_source_failure(source_path, exc)
 
     for (skill_dir_path, skill_md_path), response in zip(skill_md_paths, responses, strict=True):
         skill_metadata = _skill_metadata_from_response(response, skill_dir_path, skill_md_path)
@@ -771,7 +784,10 @@ async def _alist_skills_with_errors(backend: BackendProtocol, source_path: str) 
     """
     skills: list[SkillMetadata] = []
     source_error: str | None = None
-    ls_result = await backend.als(source_path)
+    try:
+        ls_result = await backend.als(source_path)
+    except Exception as exc:  # noqa: BLE001 - one failing source must not stop the others from loading
+        return _skills_source_failure(source_path, exc)
     if isinstance(ls_result, LsResult) and ls_result.error:
         msg = _format_skills_source_error(source_path, ls_result.error)
         logger.warning("%s", msg)
@@ -797,7 +813,10 @@ async def _alist_skills_with_errors(backend: BackendProtocol, source_path: str) 
         skill_md_paths.append((skill_dir_path, skill_md_path))
 
     paths_to_download = [skill_md_path for _, skill_md_path in skill_md_paths]
-    responses = await backend.adownload_files(paths_to_download)
+    try:
+        responses = await backend.adownload_files(paths_to_download)
+    except Exception as exc:  # noqa: BLE001 - one failing source must not stop the others from loading
+        return _skills_source_failure(source_path, exc)
 
     for (skill_dir_path, skill_md_path), response in zip(skill_md_paths, responses, strict=True):
         skill_metadata = _skill_metadata_from_response(response, skill_dir_path, skill_md_path)

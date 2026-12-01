@@ -384,6 +384,31 @@ async def test_abefore_agent_partial_load_across_sources() -> None:
     assert result["skills_load_errors"] == ["Cannot load skills from '/bad': Cannot list '/bad': denied"]
 
 
+async def test_abefore_agent_records_raising_source_as_load_error() -> None:
+    """A source whose listing raises, such as a timeout, becomes a load error (async)."""
+    skill_md_path = "/good/good-skill/SKILL.md"
+
+    async def als_side_effect(path: str) -> LsResult:
+        if path == "/good":
+            return LsResult(entries=[FileInfo(path="/good/good-skill/", is_dir=True)])
+        msg = "read timed out"
+        raise TimeoutError(msg)
+
+    backend = SimpleNamespace(
+        als=AsyncMock(side_effect=als_side_effect),
+        adownload_files=AsyncMock(
+            return_value=[FileDownloadResponse(path=skill_md_path, content=make_skill_content("good-skill", "Works").encode("utf-8"), error=None)]
+        ),
+    )
+    middleware = SkillsMiddleware(backend=backend, sources=["/bad", "/good"])
+
+    result = await middleware.abefore_agent({}, None, {})  # type: ignore[arg-type]
+
+    assert result is not None
+    assert [skill["name"] for skill in result["skills_metadata"]] == ["good-skill"]
+    assert result["skills_load_errors"] == ["Cannot load skills from '/bad': read timed out"]
+
+
 async def test_abefore_agent_skips_loading_if_metadata_present(tmp_path: Path) -> None:
     """Test that abefore_agent skips loading if skills_metadata is already in state."""
     backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)

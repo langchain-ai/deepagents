@@ -48,6 +48,11 @@ from deepagents.middleware._state import private_state_field_names
 from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 from deepagents.middleware.async_subagents import AsyncSubAgent, AsyncSubAgentMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
+from deepagents.middleware.mcp import (
+    DEFAULT_MCP_TOOL_TIMEOUT,
+    MCPToolErrorMiddleware,
+    MCPToolTimeoutMiddleware,
+)
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
@@ -220,6 +225,16 @@ def _bind_backend(middleware: Sequence[AgentMiddleware[Any, Any, Any]], backend:
             m.bind_backend(backend)
 
 
+def _mcp_error_middleware(timeout: float | None) -> list[AgentMiddleware[Any, Any, Any]]:
+    """Return the MCP error middleware for the core stack, or none when disabled."""
+    return [] if timeout is None else [MCPToolErrorMiddleware()]
+
+
+def _mcp_timeout_middleware(timeout: float | None) -> list[AgentMiddleware[Any, Any, Any]]:
+    """Return the MCP timeout middleware for the tail of the stack, or none when disabled."""
+    return [] if timeout is None else [MCPToolTimeoutMiddleware(timeout)]
+
+
 def _apply_custom_middleware(
     base: list[AgentMiddleware[Any, Any, Any]],
     custom: Sequence[AgentMiddleware[Any, Any, Any]],
@@ -313,6 +328,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     debug: bool = False,
     name: str | None = None,
     cache: BaseCache | None = None,
+    mcp_tool_timeout: float | None = DEFAULT_MCP_TOOL_TIMEOUT,
 ) -> CompiledStateGraph[AgentState[ResponseT], ContextT, InputAgentState, OutputAgentState[ResponseT]]:  # ty: ignore[invalid-type-arguments]  # ty can't verify generic TypedDicts satisfy StateLike bound
     r"""Create a deep agent.
 
@@ -403,6 +419,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 — are available)
             - [`SummarizationMiddleware`][langchain.agents.middleware.SummarizationMiddleware]
             - [`PatchToolCallsMiddleware`][deepagents.middleware.patch_tool_calls.PatchToolCallsMiddleware]
+            - [`MCPToolErrorMiddleware`][deepagents.middleware.mcp.MCPToolErrorMiddleware]
+                (unless `mcp_tool_timeout=None`)
             - [`AsyncSubAgentMiddleware`][deepagents.middleware.async_subagents.AsyncSubAgentMiddleware] (if async `subagents` are provided)
 
             *User middleware is inserted here.*
@@ -421,6 +439,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             - [`HumanInTheLoopMiddleware`][langchain.agents.middleware.HumanInTheLoopMiddleware] (if `interrupt_on` is provided)
             - [`UnsupportedContentMiddleware`][deepagents.middleware.unsupported_content.UnsupportedContentMiddleware]
             - [`ModelRefusalMiddleware`][langchain.agents.middleware.ModelRefusalMiddleware]
+            - [`MCPToolTimeoutMiddleware`][deepagents.middleware.mcp.MCPToolTimeoutMiddleware]
+                (unless `mcp_tool_timeout=None`)
             - `_ToolExclusionMiddleware` (if profile has `excluded_tools`)
 
             `SkillsMiddleware` sits after user and profile middleware so that
@@ -617,6 +637,13 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         cache: The cache to use for the agent.
 
             Passed through to [`create_agent`][langchain.agents.create_agent].
+        mcp_tool_timeout: Seconds an MCP tool call may run before it is stopped.
+
+            Applies to tools built by `langchain.mcp`, and to any tool whose
+            metadata has an `mcp` entry, in the main agent and its subagents.
+            A call that times out or raises returns an error `ToolMessage` to
+            the model instead of ending the run; other tools are unaffected.
+            `None` turns off both the limit and that error handling.
 
     Returns:
         A configured deep agent.
@@ -755,6 +782,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 ),
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
+                *_mcp_error_middleware(mcp_tool_timeout),
             ]
             # Core names captured before the tail so new spec middleware (and a
             # fork's inherited parent middleware) splices in ahead of it,
@@ -769,6 +797,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             if is_forked and memory is not None:
                 subagent_middleware.append(MemoryMiddleware(backend=backend, sources=memory, add_cache_control=True))
             subagent_middleware.append(ModelRefusalMiddleware())
+            subagent_middleware.extend(_mcp_timeout_middleware(mcp_tool_timeout))
 
             _subagent_matched_classes: set[type[AgentMiddleware[Any, Any, Any]]] = set()
             _subagent_matched_names: set[str] = set()
@@ -860,6 +889,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             ),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
+            *_mcp_error_middleware(mcp_tool_timeout),
         ]
 
         # Add harness-profile middleware, if any
@@ -869,6 +899,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
 
         append_prompt_caching_middleware(gp_middleware)
         gp_middleware.append(ModelRefusalMiddleware())
+        gp_middleware.extend(_mcp_timeout_middleware(mcp_tool_timeout))
         _gp_original_name_to_index = {m.name: i for i, m in enumerate(gp_middleware)}
         gp_middleware = _apply_excluded_middleware(
             gp_middleware,
@@ -944,6 +975,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             _ParentNotifierMiddleware(),
             create_summarization_middleware(model, backend),
             PatchToolCallsMiddleware(),
+            *_mcp_error_middleware(mcp_tool_timeout),
         ]
     )
 
@@ -985,6 +1017,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     deepagent_middleware.append(UnsupportedContentMiddleware())
     # In the tail, so a caller's `ModelFallbackMiddleware` catches refusals first.
     deepagent_middleware.append(ModelRefusalMiddleware())
+    # Innermost, so each attempt under a caller's retry middleware gets its own limit.
+    deepagent_middleware.extend(_mcp_timeout_middleware(mcp_tool_timeout))
     deepagent_middleware = _apply_excluded_middleware(
         deepagent_middleware,
         _profile,

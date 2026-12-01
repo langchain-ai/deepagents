@@ -4,17 +4,15 @@
 
 ## [0.7.44](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.43...deepagents==0.7.44) (2026-12-01)
 
-
 ### Features
 
-* **sdk:** offload media from every tool and from `data:` URLs ([#8094](https://github.com/langchain-ai/deepagents/issues/8094)) ([a62fd1d](https://github.com/langchain-ai/deepagents/commit/a62fd1d1af4266c0102e207841851d9a75767854))
-
+- Offload media from all tools and from `data:` URLs ([#8094](https://github.com/langchain-ai/deepagents/pull/8094)).
 
 ### Bug Fixes
 
-* **sdk:** raise the default `read_file` limit to 1000 lines ([#8081](https://github.com/langchain-ai/deepagents/issues/8081)) ([1d47be4](https://github.com/langchain-ai/deepagents/commit/1d47be4cbc6095dde5103968dd337f355f7e9a81))
-* **sdk:** reject invalid `FilesystemPermission` values ([#8078](https://github.com/langchain-ai/deepagents/issues/8078)) ([73b75ea](https://github.com/langchain-ai/deepagents/commit/73b75ea41f8ab34e0bf1cdc4999c669f8141f192))
-* **sdk:** stop logging `BaseSandbox.glob` errors at ERROR ([#8079](https://github.com/langchain-ai/deepagents/issues/8079)) ([bafde66](https://github.com/langchain-ai/deepagents/commit/bafde66478554f97fe7723d82396c3103ae3346b))
+- Increase the default `read_file` limit to 1,000 lines ([#8081](https://github.com/langchain-ai/deepagents/pull/8081)).
+- Reject invalid `FilesystemPermission` values ([#8078](https://github.com/langchain-ai/deepagents/pull/8078)).
+- Stop logging `BaseSandbox.glob` errors at the ERROR level ([#8079](https://github.com/langchain-ai/deepagents/pull/8079)).
 
 ### Dependencies
 

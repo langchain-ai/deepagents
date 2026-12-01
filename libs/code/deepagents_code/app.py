@@ -6043,12 +6043,23 @@ class DeepAgentsApp(App):
             cause,
             model=runtime_state.model_name or None,
         )
-        if outcome.ok:
-            return True
-        await self._mount_message(
-            AppMessage(outcome.stop_reason or "Session start was stopped by a hook.")
-        )
-        return False
+        if not outcome.ok:
+            await self._mount_message(
+                AppMessage(
+                    outcome.stop_reason or "Session start was stopped by a hook."
+                )
+            )
+            return False
+        if (
+            cause in {"startup", "clear"}
+            and self._sandbox_type is None
+            and (self._server_kwargs is not None or self._remote_agent() is None)
+        ):
+            from deepagents_code.project_backlog import startup_backlog
+
+            if notice := await asyncio.to_thread(startup_backlog, Path(self._cwd)):
+                await self._mount_message(AppMessage(notice))
+        return True
 
     async def _ensure_managed_ripgrep(self) -> bool:
         """Install the managed `rg` and prepend it to `PATH`, exactly once.

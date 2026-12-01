@@ -3201,7 +3201,11 @@ def create_cli_agent(
     artifacts_root: str | None = None
     if sandbox is None:
         # ========== LOCAL MODE ==========
+        from deepagents_code.project_backlog import configured_backlog
+
         root_dir = effective_cwd if effective_cwd is not None else Path.cwd()
+        if (backlog := configured_backlog(root_dir)) is not None:
+            tools.extend(backlog.tools())
         if enable_shell:
             # Restore launch and project-dotenv LangSmith settings instead of
             # agent-only credentials in the workspace environment.

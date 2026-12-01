@@ -2813,6 +2813,14 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         toml_keys=("models", "openai_prompt_cache_key"),
     ),
     ConfigOption(
+        key="backlog.enabled",
+        group="Tools",
+        summary="Share project tasks across local sessions and show them at startup.",
+        kind=OptionKind.BOOL,
+        default=False,
+        toml_keys=("backlog", "enabled"),
+    ),
+    ConfigOption(
         key="memory.auto_save",
         group="Tools",
         summary=(

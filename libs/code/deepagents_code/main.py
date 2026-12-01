@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from deepagents_code.configuration.resolver import ConfigResolver
     from deepagents_code.configuration.types import ProviderStatus
     from deepagents_code.hooks.trust import WorkspaceTrust
-    from deepagents_code.mcp_tools import MCPServerInfo, ProjectServerSummary
+    from deepagents_code.mcp_tools import ProjectServerSummary
     from deepagents_code.notifications import PendingNotification
     from deepagents_code.program_status import ProgramStatusReporter
     from deepagents_code.thread_ownership import ThreadLease
@@ -2183,65 +2183,6 @@ def format_tool_warning_cli(tool: str) -> str:
             f"{suppress}\n"
         )
     return f"{tool} is not installed."
-
-
-async def _preload_session_mcp_server_info(
-    *,
-    mcp_config_path: str | None,
-    no_mcp: bool,
-    trust_project_mcp: bool | None,
-) -> list[MCPServerInfo] | None:
-    """Load MCP metadata for the interactive TUI in server mode.
-
-    In server mode the actual MCP tools are created inside the LangGraph server
-    process, but the local Textual app still needs MCP metadata for the welcome
-    banner and `/mcp` viewer. This preloads the metadata in the app process and
-    immediately cleans up any temporary MCP sessions it opened.
-
-    Args:
-        mcp_config_path: Optional explicit MCP config path.
-        no_mcp: Whether MCP loading is disabled.
-        trust_project_mcp: Project-level MCP trust decision.
-
-    Returns:
-        MCP server metadata for the TUI, or `None` when MCP is disabled.
-    """
-    if no_mcp:
-        return None
-
-    from deepagents_code.mcp_tools import resolve_and_load_mcp_tools
-    from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
-    from deepagents_code.project_utils import ProjectContext
-
-    session_manager = None
-    try:
-        try:
-            project_context = ProjectContext.from_user_cwd(Path.cwd())
-        except OSError:
-            logger.warning("Could not determine working directory for MCP preload")
-            project_context = None
-        project_dir = (
-            project_context.project_root or project_context.user_cwd
-            if project_context is not None
-            else None
-        )
-        _tools, session_manager, server_info = await resolve_and_load_mcp_tools(
-            explicit_config_path=mcp_config_path,
-            no_mcp=no_mcp,
-            trust_project_mcp=trust_project_mcp,
-            project_context=project_context,
-            additional_configs=discover_plugin_mcp_configs(project_dir=project_dir),
-        )
-        return server_info
-    finally:
-        if session_manager is not None:
-            try:
-                await session_manager.cleanup()
-            except Exception:
-                logger.warning(
-                    "MCP metadata preload cleanup failed",
-                    exc_info=True,
-                )
 
 
 _HELP_SPECS: dict[str, tuple[str | None, str]] = {

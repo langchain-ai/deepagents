@@ -405,6 +405,19 @@ class TestServerProcess:
 
         assert client.urls == ["http://127.0.0.1:2024/assistants/agent/graph"]
 
+    async def test_wait_for_model_ready_resolves_model_endpoint(self) -> None:
+        """Model readiness asks only for the launch model, not the graph."""
+        client = _FakeAsyncClient(SimpleNamespace(status_code=200))
+        process = MagicMock()
+        process.poll.return_value = None
+        server = ServerProcess(host="127.0.0.1", port=2024)
+        server._process = process
+
+        with patch("httpx.AsyncClient", return_value=client):
+            await server.wait_for_model_ready()
+
+        assert client.urls == ["http://127.0.0.1:2024/dcode/model"]
+
     async def test_wait_for_graph_ready_surfaces_startup_marker(
         self, tmp_path: Path
     ) -> None:

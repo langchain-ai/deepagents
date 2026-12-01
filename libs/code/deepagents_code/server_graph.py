@@ -34,6 +34,12 @@ from deepagents_code._startup_error import (
 )
 from deepagents_code.configuration.interpreter import InterpreterConfig
 from deepagents_code.configuration.resolver import get_config_resolver
+from deepagents_code.launch_status import (
+    CURRENT_LAUNCH_STATUS,
+    LAUNCH_STATUS,
+    LaunchStatus,
+    RuntimeBuildError,
+)
 from deepagents_code.model_metadata import ModelMetadata
 from deepagents_code.project_utils import ProjectContext, get_server_project_context
 from deepagents_code.workspace import (
@@ -250,6 +256,7 @@ async def _build_tools(
         plugin_mcp_configs = await asyncio.to_thread(
             discover_plugin_mcp_configs, project_dir=project_dir
         )
+        launch_status = CURRENT_LAUNCH_STATUS.get()
         try:
             mcp_tools, _, mcp_server_info = await resolve_and_load_mcp_tools(
                 explicit_config_path=config.mcp_config_path,
@@ -259,19 +266,31 @@ async def _build_tools(
                 additional_configs=plugin_mcp_configs,
                 stateless=True,
                 session_manager=_get_mcp_session_manager(),
+                progress=launch_status,
             )
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
             logger.exception("MCP config file not found: %s", config.mcp_config_path)
+            if launch_status is not None:
+                launch_status.mcp_failed(f"MCP config file not found: {exc}")
             raise
-        except RuntimeError:
+        except RuntimeError as exc:
             logger.exception(
                 "Failed to load MCP tools (config: %s)", config.mcp_config_path
             )
+            if launch_status is not None:
+                launch_status.mcp_failed(
+                    next(iter(str(exc).splitlines()), "Invalid MCP configuration")
+                )
             raise
+        if launch_status is not None:
+            launch_status.mcp_finished(mcp_server_info or [])
 
         tools.extend(mcp_tools)
         if mcp_tools:
             logger.info("Loaded %d MCP tool(s)", len(mcp_tools))
+
+    elif (launch_status := CURRENT_LAUNCH_STATUS.get()) is not None:
+        launch_status.mcp_disabled()
 
     return tools, mcp_server_info, mcp_tools, read_only_builtins
 
@@ -480,6 +499,20 @@ async def _make_graphs_in_environment(
         cli_max_retries=config.cli_max_retries,
     )
     result.apply_to_runtime_state()
+    model_metadata = ModelMetadata(
+        result.model_name,
+        result.provider,
+        result.context_limit,
+        result.unsupported_modalities,
+    )
+    if (launch_status := CURRENT_LAUNCH_STATUS.get()) is not None:
+        # Readiness only needs the model. Interactive local sessions report any
+        # later build failure through the status route instead of exiting, so
+        # the client can stop waiting for MCP discovery and graph assembly.
+        launch_status.publish_model(
+            model_metadata,
+            deferred_failures=config.interactive and not config.sandbox_type,
+        )
 
     tools, mcp_server_info, mcp_tools, read_only_builtins = await _build_tools(
         config,
@@ -614,12 +647,7 @@ async def _make_graphs_in_environment(
             backend=composite_backend,
             offload=offload,
             mcp_server_info=mcp_server_info,
-            model_metadata=ModelMetadata(
-                result.model_name,
-                result.provider,
-                result.context_limit,
-                result.unsupported_modalities,
-            ),
+            model_metadata=model_metadata,
             model_environment=workspace_env,
         )
 
@@ -667,6 +695,8 @@ async def _make_graphs_in_environment(
 
 def _build_runtime_factory(
     builder: Callable[[], Awaitable[ServerRuntime]] | None = None,
+    *,
+    status: LaunchStatus | None = None,
 ) -> Callable[[], Awaitable[ServerRuntime]]:
     """Build the cached factory for all server-owned runtime resources.
 
@@ -683,21 +713,35 @@ def _build_runtime_factory(
     single process-wide instance is created explicitly at the bottom of the
     module.
 
+    A failure normally exits the process with a startup marker for the client.
+    When `status` shows the model was already reported to an interactive local
+    client, the failure is recorded there instead and every later call raises
+    `RuntimeBuildError`, so the client can show it without losing the server.
+
     Args:
         builder: Optional alternate builder used by unit tests.
+        status: Launch status the build reports progress into.
 
     Returns:
         Async runtime factory shared by the graph and custom operation API.
     """
     runtime: ServerRuntime | None = None
+    failure: str | None = None
     lock = asyncio.Lock()
 
     async def get_runtime() -> ServerRuntime:
-        """Return the cached interactive graph and operation resources."""
-        nonlocal runtime
+        """Return the cached interactive graph and operation resources.
+
+        Raises:
+            RuntimeBuildError: If the build failed after readiness was reported.
+        """
+        nonlocal runtime, failure
         if runtime is None:
             async with lock:
+                if failure is not None:
+                    raise RuntimeBuildError(failure)
                 if runtime is None:
+                    token = CURRENT_LAUNCH_STATUS.set(status)
                     try:
                         from deepagents_code.configuration.service import (
                             require_healthy_managed_config,
@@ -708,9 +752,21 @@ def _build_runtime_factory(
                             refresh=True,
                         )
                         runtime = await (builder or _make_graphs)()
-                    except Exception as exc:  # noqa: BLE001  # startup barrier
+                        if status is not None:
+                            status.runtime_ready()
+                    except Exception as exc:  # startup barrier
                         emit_startup_failure(exc)
-                        sys.exit(1)
+                        if status is None or not status.deferred_failures:
+                            sys.exit(1)
+                        lines = str(exc).splitlines()
+                        failure = (
+                            f"{type(exc).__name__}: "
+                            f"{lines[0] if lines else '<no message>'}"
+                        )
+                        status.runtime_failed(failure)
+                        raise RuntimeBuildError(failure) from exc
+                    finally:
+                        CURRENT_LAUNCH_STATUS.reset(token)
         return runtime
 
     return get_runtime
@@ -744,9 +800,79 @@ def _build_graph_factory(
     return make_graph
 
 
-_get_runtime = _build_runtime_factory()
+_get_runtime = _build_runtime_factory(status=LAUNCH_STATUS)
+_launch_build: asyncio.Task[ServerRuntime] | None = None
+
+
+def ensure_launch_build() -> asyncio.Task[ServerRuntime]:
+    """Start the launch runtime build once and return its task.
+
+    Returns:
+        The single background task building the launch runtime.
+    """
+    global _launch_build  # noqa: PLW0603
+
+    loop = asyncio.get_running_loop()
+    if (
+        _launch_build is None
+        or _launch_build.get_loop() is not loop
+        or _launch_build.cancelled()
+    ):
+        _launch_build = loop.create_task(
+            get_server_runtime(), name="dcode-runtime-prebuild"
+        )
+        # Failures surface through the launch status or the caller's request;
+        # retrieving them here keeps asyncio from logging them as unretrieved.
+        _launch_build.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return _launch_build
+
+
+async def _await_launch_build() -> None:
+    """Wait for an in-flight launch build on this loop, whatever its outcome."""
+    build = _launch_build
+    if (
+        build is not None
+        and not build.done()
+        and build.get_loop() is asyncio.get_running_loop()
+        and build is not asyncio.current_task()
+    ):
+        await asyncio.wait({build})
+
+
+async def startup_model_metadata() -> ModelMetadata:
+    """Return the launch model's metadata as soon as the model is resolved.
+
+    Unlike `get_server_runtime`, this does not wait for MCP discovery or graph
+    assembly, so the interactive client can report readiness early.
+
+    Returns:
+        The resolved launch model metadata.
+
+    Raises:
+        RuntimeBuildError: If the launch build failed before resolving a model.
+    """
+    status = LAUNCH_STATUS
+    if status.model_metadata is None and status.runtime_state != "failed":
+        build = ensure_launch_build()
+        model_ready = asyncio.ensure_future(status.wait_for_model())
+        try:
+            # A build that is cancelled or fails before publishing the model
+            # never sets the event, so wake on whichever finishes first.
+            await asyncio.wait(
+                {model_ready, build}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            model_ready.cancel()
+    if status.model_metadata is None:
+        msg = status.runtime_error or "The launch runtime failed to start."
+        raise RuntimeBuildError(msg)
+    return status.model_metadata
+
+
 _MAX_WORKSPACE_RUNTIMES = 32
 _workspace_runtimes: OrderedDict[str, ServerRuntime] = OrderedDict()
+_failed_workspace_runtimes: dict[str, str] = {}
+"""Launch runtimes that failed after readiness, keyed like `_workspace_runtimes`."""
 _workspace_runtime_lock = asyncio.Lock()
 _sandbox_workspace_id: str | None = None
 
@@ -1034,18 +1160,29 @@ async def _workspace_runtime(binding: WorkspaceBinding) -> ServerRuntime:
         The runtime selected by the binding's workspace identity and the
             current full runtime fingerprint (so a model change rebuilds while
             the binding and its checkpoints are preserved).
+
+    Raises:
+        RuntimeBuildError: If the launch build already failed for this runtime.
     """
     current_config = await _resolve_bound_workspace_config(binding)
     runtime_fp = current_config.runtime_fingerprint()
     cached = _cached_workspace_runtime(binding, current_config_fingerprint=runtime_fp)
     if cached is not None:
         return cached
+    # Join the launch build first: it may be building this very runtime, and
+    # building it again here would repeat MCP discovery.
+    await _await_launch_build()
     async with _workspace_runtime_lock:
         cached = _cached_workspace_runtime(
             binding, current_config_fingerprint=runtime_fp
         )
         if cached is not None:
             return cached
+        key = _runtime_cache_key(binding, current_config_fingerprint=runtime_fp)
+        if (failure := _failed_workspace_runtimes.get(key)) is not None:
+            # The launch build already failed for this runtime; `/reload` is
+            # the retry path, not a silent rebuild on every request.
+            raise RuntimeBuildError(failure)
         _claim_sandbox_workspace(current_config.sandbox_type, binding)
         project_context = ProjectContext(
             user_cwd=Path(binding.cwd),
@@ -1076,10 +1213,15 @@ async def get_server_runtime() -> ServerRuntime:
     `sys.exit(1)`, which is right for the `langgraph.json` graph factory at
     startup. Callers in request scope must contain that exit -- `SystemExit` is a
     `BaseException` -- as `offload_api._execute_offload` does, mapping it to a 503
-    rather than killing the server mid-request.
+    rather than killing the server mid-request. When an interactive local client
+    was already told the model is ready, a construction failure is instead
+    recorded in the launch status and raised as `RuntimeBuildError`.
 
     Returns:
         The cached server runtime.
+
+    Raises:
+        RuntimeBuildError: If the launch build failed after readiness.
     """
     # Resolving the launch binding touches the filesystem and can raise, and
     # claiming the sandbox can refuse. Both run before `_get_runtime`, so they
@@ -1096,11 +1238,36 @@ async def get_server_runtime() -> ServerRuntime:
             return await _get_runtime()
         cached = _cached_workspace_runtime(binding)
         if cached is not None:
+            _adopt_cached_launch_runtime(cached)
             return cached
         _claim_sandbox_workspace(config.sandbox_type, binding)
-        runtime = await _get_runtime()
+        try:
+            runtime = await _get_runtime()
+        except RuntimeBuildError as exc:
+            _failed_workspace_runtimes[_runtime_cache_key(binding)] = str(exc)
+            raise
         _remember_workspace_runtime(binding, runtime)
         return runtime
+
+
+def _adopt_cached_launch_runtime(runtime: ServerRuntime) -> None:
+    """Settle the launch status from an equivalent runtime built elsewhere.
+
+    A matching workspace runtime can exist before the launch build ran, in
+    which case readiness would otherwise wait for a model that is never
+    published.
+    """
+    status = LAUNCH_STATUS
+    if status.runtime_state != "building" or runtime.model_metadata is None:
+        return
+    if status.model_metadata is None:
+        status.publish_model(runtime.model_metadata, deferred_failures=False)
+    if status.mcp_state == "pending":
+        if runtime.mcp_server_info is None:
+            status.mcp_disabled()
+        else:
+            status.mcp_finished(list(runtime.mcp_server_info))
+    status.runtime_ready()
 
 
 async def make_graph(

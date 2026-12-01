@@ -1712,6 +1712,44 @@ class TestBinaryContentOffload:
         assert checkpointed.additional_kwargs.get("lc_evicted_to")
         assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
 
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_create_deep_agent_offloads_tool_screenshots_to_a_routed_backend(self, tmp_path: Path, *, use_async: bool) -> None:
+        @tool
+        def screenshot() -> list[dict[str, Any]]:
+            """Take a screenshot."""
+            return [{"type": "text", "text": "The page."}, {"type": "image", "url": f"data:image/png;base64,{_OFFLOAD_PNG_B64}"}]
+
+        model = FixedGenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[{"name": "screenshot", "args": {}, "id": "call_shot", "type": "tool_call"}]),
+                    AIMessage(content="I see the page."),
+                ]
+            )
+        )
+        # Blobs go to their own backend; the rest of the filesystem stays in state.
+        backend = CompositeBackend(default=StateBackend(), routes={"/blobs/": FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)})
+        agent = create_deep_agent(
+            model=model,
+            tools=[screenshot],
+            backend=backend,
+            checkpointer=InMemorySaver(),
+            middleware=[FilesystemMiddleware(backend=backend, offload_binary_content=True)],
+        )
+        config: dict[str, Any] = {"configurable": {"thread_id": "t"}}
+        payload = {"messages": [HumanMessage(content="Look at the page")]}
+
+        if use_async:
+            await agent.ainvoke(payload, config)
+        else:
+            agent.invoke(payload, config)
+
+        assert (tmp_path / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
+        checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        sent = self._sent_tool_message(model, 1).content[1]
+        assert sent == {"type": "image", "mime_type": "image/png", "base64": _OFFLOAD_PNG_B64}
+
     def test_resumed_thread_with_missing_blob_sends_notice(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
         (tmp_path / "photo.png").write_bytes(_OFFLOAD_PNG)

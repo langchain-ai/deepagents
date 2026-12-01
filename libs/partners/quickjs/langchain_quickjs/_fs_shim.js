@@ -10,10 +10,12 @@ const pathArg = (p) => {
   if (typeof p === "string") return p;
   throw argError("ERR_INVALID_ARG_TYPE", 'The "path" argument must be of type string');
 };
-const textOnly = (options) => {
+const encodingOf = (options, allowBase64 = false) => {
   const encoding = typeof options === "string" ? options : options?.encoding;
-  if (encoding == null || /^utf-?8$/i.test(encoding)) return;
-  throw argError("ERR_INVALID_ARG_VALUE", `fs reads and writes UTF-8 text only. Received encoding '${encoding}'`);
+  if (encoding == null || /^utf-?8$/i.test(encoding)) return undefined;
+  if (allowBase64 && /^base64$/i.test(encoding)) return "base64";
+  const supported = allowBase64 ? "UTF-8 text or base64" : "UTF-8 text only";
+  throw argError("ERR_INVALID_ARG_VALUE", `This fs function supports ${supported}. Received encoding '${encoding}'`);
 };
 const promised = (fn) => async (...args) => {
   if (typeof args[args.length - 1] === "function") {
@@ -24,17 +26,17 @@ const promised = (fn) => async (...args) => {
 
 const api = {
   readFile: promised(async (p, options) => {
-    textOnly(options);
-    return call("readFile", { path: pathArg(p) });
+    const encoding = encodingOf(options, true);
+    return call("readFile", { path: pathArg(p), ...(encoding && { encoding }) });
   }),
   writeFile: promised(async (p, data, options) => {
-    textOnly(options);
+    encodingOf(options);
     if (![undefined, "w"].includes(options?.flag)) throw argError("ERR_INVALID_ARG_VALUE", `fs.writeFile creates or replaces a file only. Received flag '${options.flag}'`);
     if (typeof data !== "string") throw argError("ERR_INVALID_ARG_TYPE", 'The "data" argument must be of type string; fs writes text only');
     await call("writeFile", { path: pathArg(p), data });
   }),
   readdir: promised(async (p, options) => {
-    textOnly(options);
+    encodingOf(options);
     if (options?.withFileTypes || options?.recursive) throw argError("ERR_INVALID_ARG_VALUE", "fs.readdir lists the names in one directory only; withFileTypes and recursive are not supported");
     return call("readdir", { path: pathArg(p) });
   }),
@@ -76,7 +78,7 @@ const instead = {
 };
 for (const [name, use] of Object.entries(instead)) {
   api[name] = () => {
-    const message = `fs.${name} is not supported here, where fs is async and text-only. Use ${use}.`;
+    const message = `fs.${name} is not supported here, where fs is async. Use ${use}.`;
     throw Object.assign(new Error(message), { code: "ERR_METHOD_NOT_IMPLEMENTED" });
   };
 }

@@ -5339,7 +5339,7 @@ async def test_read_file_invalid_request_fallback(
         result = await invoke()
         assert result["messages"][-1].content == "done"
         persisted = next(message for message in result["messages"] if isinstance(message, ToolMessage))
-        assert persisted.content == "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+        assert persisted.content == "Unsupported content. The media may be invalid, too large, or of an unsupported mime-type."
         checkpoint = await agent.aget_state(config) if async_mode else agent.get_state(config)
         assert [message for message in checkpoint.values["messages"] if isinstance(message, ToolMessage)] == [persisted]
     else:
@@ -5349,7 +5349,7 @@ async def test_read_file_invalid_request_fallback(
     if calls == 3:
         original = _second_call_tool_message(model)
         retried = next(message for message in model.captured_messages[2] if isinstance(message, ToolMessage))
-        assert retried.content == "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+        assert retried.content == "Unsupported content. The media may be invalid, too large, or of an unsupported mime-type."
         assert retried.tool_call_id == original.tool_call_id
         assert retried.id == original.id
         assert isinstance(original.content, list)
@@ -5413,7 +5413,7 @@ async def test_read_file_fallback_preserves_previously_accepted_media(*, async_m
         assert results["accepted"] == accepted
         assert isinstance(results["accepted"].content, list)
         for call_id in ["invalid", "sibling"]:
-            assert results[call_id].content == "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+            assert results[call_id].content == "Unsupported content. The media may be invalid, too large, or of an unsupported mime-type."
     followup = {"messages": [HumanMessage(content="What next?")]}
     result = await agent.ainvoke(followup, config) if async_mode else agent.invoke(followup, config)
     assert result["messages"][-1].content == "followup"
@@ -5468,7 +5468,7 @@ async def test_read_file_fallback_replaces_rejected_video_frames(*, async_mode: 
     for messages in [model.captured_messages[2], checkpoint.values["messages"]]:
         media = next(message for message in messages if message.additional_kwargs.get("read_file_media_result"))
         assert media.id == rejected.id
-        assert media.content == "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+        assert media.content == "Unsupported content. The media may be invalid, too large, or of an unsupported mime-type."
     followup = {"messages": [HumanMessage(content="What next?")]}
     result = await agent.ainvoke(followup, config) if async_mode else agent.invoke(followup, config)
     assert result["messages"][-1].content == "followup"
@@ -5498,10 +5498,32 @@ async def test_rejected_media_from_any_tool_is_replaced(*, async_mode: bool) -> 
     result = await agent.ainvoke(inputs, config) if async_mode else agent.invoke(inputs, config)
     assert result["messages"][-1].content == "done"
     shot = next(message for message in result["messages"] if isinstance(message, ToolMessage))
-    assert shot.content == "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+    assert shot.content == "Unsupported content. The media may be invalid, too large, or of an unsupported mime-type."
     followup = {"messages": [HumanMessage(content="What next?")]}
     result = await agent.ainvoke(followup, config) if async_mode else agent.invoke(followup, config)
     assert result["messages"][-1].content == "followup"
+
+
+@tool
+def screenshot_with_logs() -> list[dict[str, str]]:
+    """Take a screenshot and report the console."""
+    return [{"type": "text", "text": "console: ready"}, {"type": "image", "base64": "AAAA", "mime_type": "image/png"}]
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_rejected_media_keeps_the_tool_results_text(*, async_mode: bool) -> None:
+    model = ImageRejectingChatModel(
+        messages=iter([AIMessage(content="", tool_calls=[{"name": "screenshot_with_logs", "args": {}, "id": "shot"}]), AIMessage(content="done")])
+    )
+    agent = create_deep_agent(model=model, tools=[screenshot_with_logs], checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "mixed-media-fallback"}}
+    inputs = {"messages": [HumanMessage(content="Look at the screen")]}
+    result = await agent.ainvoke(inputs, config) if async_mode else agent.invoke(inputs, config)
+    assert result["messages"][-1].content == "done"
+    shot = next(message for message in result["messages"] if isinstance(message, ToolMessage))
+    assert [block["type"] for block in shot.content_blocks] == ["text", "text"]
+    assert shot.content_blocks[0]["text"] == "console: ready"
+    assert shot.content_blocks[1]["text"].startswith("Unsupported content.")
 
 
 class TestMultimodalProfileScrubNoProfile:

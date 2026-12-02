@@ -10,7 +10,8 @@ from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.chat_models import init_chat_model
 from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
 from langchain_core.messages import AIMessage, ToolMessage
@@ -109,6 +110,8 @@ class TaskTools(AgentMiddleware):
     `task` description, so both are dropped: Talon passes neither today, but a
     harness profile registered for Talon's model would lose its override here.
     """
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     name = "SubAgentMiddleware"
 

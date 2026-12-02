@@ -34,7 +34,7 @@ from deepagents.middleware.summarization import (
     SummarizationState,
     create_summarization_middleware,
 )
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 
 from deepagents_code.model_config import (
     get_available_models,
@@ -243,6 +243,8 @@ class ModelSelectionMiddleware(AgentMiddleware[Any, Any, Any]):
     included — sees the selected model rather than the one the graph was built
     with.
     """
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     def wrap_model_call(
         self,

@@ -6,7 +6,6 @@ import asyncio
 import logging
 import re
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from functools import partial
 from importlib.metadata import EntryPoint, entry_points
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
@@ -57,17 +56,15 @@ async def open_history(config: TalonConfig) -> AsyncGenerator[StoreConversationA
         config: Host configuration containing the optional history URI.
     """
     uri = config.history_uri or config.checkpoint_path.as_uri()
-    scheme = urlsplit(uri).scheme
+    scheme = _backend_scheme(uri)
     if (
         config.history_vector_search
         and config.history_embedding_profile.adapter == "atlas"
-        and scheme not in {"mongodb", "mongodb+srv"}
+        and scheme != "mongodb"
     ):
         msg = "Atlas server-side embeddings require a MongoDB history backend"
         raise TalonConfigError(msg)
-    factory = _store_factory(scheme)
-
-    async with factory(uri) as metadata, AsyncExitStack() as stack:
+    async with _history_store(config, uri, scheme) as metadata, AsyncExitStack() as stack:
         archive = StoreConversationArchive(metadata, namespace=("talon", config.assistant_id))
         try:
             generation = await prepare_generation(config, archive)
@@ -88,9 +85,7 @@ async def open_history(config: TalonConfig) -> AsyncGenerator[StoreConversationA
             vector_store=vectors,
             vector_search=config.history_vector_search,
             embedding_profile=profile,
-            search_visibility="unknown"
-            if urlsplit(uri).scheme.startswith("mongodb")
-            else "immediate",
+            search_visibility="unknown" if scheme.startswith("mongodb") else "immediate",
         )
         try:
             async with asyncio.timeout(_STARTUP_TIMEOUT):
@@ -101,12 +96,10 @@ async def open_history(config: TalonConfig) -> AsyncGenerator[StoreConversationA
         yield archive
 
 
-def _store_factory(scheme: str) -> StoreFactory:
-    if factory := _BUILTIN_STORES.get(scheme):
-        return factory
+def _metadata_plugin(uri: str, scheme: str) -> AbstractAsyncContextManager[BaseStore]:
     plugins = entry_points(group="deepagents_talon.history_backends", name=scheme)
     if len(plugins) == 1:
-        return partial(_plugin_store, next(iter(plugins)))
+        return _plugin_store(next(iter(plugins)), uri)
     msg = (
         "DEEPAGENTS_TALON_HISTORY_URI requires a built-in backend or exactly one "
         "installed deepagents_talon.history_backends entry point for its scheme"
@@ -251,14 +244,38 @@ async def _mongodb_store(
         yield cast("BaseStore", store)
 
 
-_BUILTIN_STORES: dict[str, StoreFactory] = {
-    "sqlite": _sqlite_store,
-    "file": _sqlite_store,
-    "mongodb": _mongodb_store,
-    "mongodb+srv": _mongodb_store,
-    "postgres": _postgres_store,
-    "postgresql": _postgres_store,
-}
+_SCHEME_ALIASES = {"file": "sqlite", "mongodb+srv": "mongodb", "postgres": "postgresql"}
+
+
+def _backend_scheme(uri: str) -> str:
+    scheme = urlsplit(uri).scheme
+    return _SCHEME_ALIASES.get(scheme, scheme)
+
+
+def _history_store(
+    config: TalonConfig,
+    uri: str,
+    scheme: str,
+    *,
+    generation: str | None = None,
+    profile: EmbeddingProfile | None = None,
+) -> AbstractAsyncContextManager[BaseStore]:
+    """Select the metadata store for `None` or the vector store for a generation."""
+    index = profile.index if profile is not None else None
+    if scheme == "sqlite":
+        if generation is None:
+            return _sqlite_store(uri)
+        return sqlite_store(config, profile=profile, generation=generation)
+    if scheme == "postgresql":
+        return _postgres_store(uri, index=index, generation=generation or "")
+    if scheme == "mongodb":
+        collection = "talon_history" if generation is None else "talon_history_vectors"
+        if generation:
+            collection += f"_{generation}"
+        return _mongodb_store(uri, index=index, collection=collection, profile=profile)
+    if generation is None:
+        return _metadata_plugin(uri, scheme)
+    return _plugin_vectors(uri, index, generation)
 
 
 async def prepare_generation(config: TalonConfig, archive: StoreConversationArchive) -> str | None:
@@ -358,23 +375,11 @@ async def vector_backend(
 ) -> AsyncGenerator[BaseStore]:
     """Open vectors separately from metadata, preserving the metadata plugin contract."""
     uri = config.history_uri or config.checkpoint_path.as_uri()
-    scheme = urlsplit(uri).scheme
-    if profile is not None and not profile.client_side and scheme not in {"mongodb", "mongodb+srv"}:
+    scheme = _backend_scheme(uri)
+    if profile is not None and not profile.client_side and scheme != "mongodb":
         msg = "Atlas server-side embeddings require a MongoDB history backend"
         raise TalonConfigError(msg)
-    index = profile.index if profile is not None else None
-    if scheme in {"sqlite", "file"}:
-        manager = sqlite_store(config, profile=profile, generation=generation)
-    elif scheme in {"mongodb", "mongodb+srv"}:
-        suffix = f"_{generation}" if generation else ""
-        manager = _mongodb_store(
-            uri, index=index, collection=f"talon_history_vectors{suffix}", profile=profile
-        )
-    elif scheme in {"postgres", "postgresql"}:
-        manager = _postgres_store(uri, index=index, generation=generation)
-    else:
-        manager = _plugin_vectors(uri, index, generation)
-    async with manager as store:
+    async with _history_store(config, uri, scheme, generation=generation, profile=profile) as store:
         if profile is not None and profile.client_side and profile.embed is not None:
             yield PreparedVectorStore(store, profile.embed)
         else:

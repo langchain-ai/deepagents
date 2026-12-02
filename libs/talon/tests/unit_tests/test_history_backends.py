@@ -366,7 +366,7 @@ async def test_installed_backend_reports_its_own_import_failure(
     assert "uv sync" not in str(error.value)
 
 
-@pytest.mark.parametrize("scheme", ["mongodb", "postgresql"])
+@pytest.mark.parametrize("scheme", ["mongodb", "mongodb+srv", "postgres", "postgresql"])
 async def test_env_hybrid_search_and_reset_after_disabling_vectors(tmp_path, monkeypatch, scheme):
     from tests.store_archive_contract import StaticEmbeddings  # noqa: PLC0415
 
@@ -393,7 +393,7 @@ async def test_env_hybrid_search_and_reset_after_disabling_vectors(tmp_path, mon
                 await asyncio.sleep(0)
         assert page["semantic_status"] == "completed"
         assert page["results"][0]["text"] == "car repairs"
-        assert page["indexing_status"] == ("unknown" if scheme == "mongodb" else "ready")
+        assert page["indexing_status"] == ("unknown" if scheme.startswith("mongodb") else "ready")
     disabled = TalonConfig.from_env({URI_KEY: env[URI_KEY]}, base_home=tmp_path)
     async with open_history(disabled) as archive:
         await archive.delete_session("session")

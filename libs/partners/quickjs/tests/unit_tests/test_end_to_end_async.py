@@ -220,6 +220,102 @@ async def test_quickjs_async_host_call_budget_exceeded() -> None:
     assert "limit=1" in tool_message.content
 
 
+def _stalled_tool(cancelled: list[str]) -> Any:
+    """Build a tool that never returns and records when it is cancelled."""
+
+    @tool("stalled")
+    async def stalled(value: str) -> str:
+        """Wait forever, like a tool whose server never answers."""
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(value)
+            raise
+        return value
+
+    return stalled
+
+
+async def test_quickjs_async_stalled_tool_call_times_out() -> None:
+    """A `tools.*` call that never returns fails the eval after `ptc_timeout`."""
+    cancelled: list[str] = []
+    result = await _make_agent(
+        "await tools.stalled({value: 'x'})",
+        CodeInterpreterMiddleware(ptc=[_stalled_tool(cancelled)], ptc_timeout=0.2),
+        final_message="recovered",
+    ).ainvoke({"messages": [HumanMessage(content="Use eval and call stalled.")]})
+
+    tool_message = _eval_tool_message(result)
+    assert '<error type="PTCCallTimeout">' in tool_message.content
+    assert "tools.stalled did not finish within 0.2s" in tool_message.content
+    assert result["messages"][-1].content == "recovered"
+    assert cancelled == ["x"]
+
+
+async def test_quickjs_async_caught_tool_timeout_is_opaque_to_the_script() -> None:
+    """A script that catches a timed-out call cannot see why it failed."""
+    code = (
+        "try { await tools.stalled({value: 'x'}); 'no error' }"
+        " catch (e) { `${e.name}:${e.message}` }"
+    )
+    result = await _make_agent(
+        code,
+        CodeInterpreterMiddleware(ptc=[_stalled_tool([])], ptc_timeout=0.2),
+    ).ainvoke({"messages": [HumanMessage(content="Use eval and catch the error.")]})
+
+    tool_message = _eval_tool_message(result)
+    _assert_result_contains(tool_message.content, "HostError:Host function failed")
+    assert "0.2s" not in tool_message.content
+
+
+async def test_quickjs_async_eval_after_tool_timeout_still_runs() -> None:
+    """The REPL stays usable for the next eval after a tool call times out."""
+    model = FakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "eval",
+                            "args": {"code": "await tools.stalled({value: 'x'})"},
+                            "id": "call_1",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "eval",
+                            "args": {"code": "await tools.syncLabel({value: 'y'})"},
+                            "id": "call_2",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                AIMessage(content="done"),
+            ]
+        )
+    )
+    middleware = CodeInterpreterMiddleware(
+        ptc=[_stalled_tool([]), sync_label_tool], ptc_timeout=0.2
+    )
+    agent = create_deep_agent(model=model, middleware=[middleware])
+
+    result = await agent.ainvoke({"messages": [HumanMessage(content="go")]})
+
+    contents = {
+        m.tool_call_id: m.content
+        for m in result["messages"]
+        if isinstance(m, ToolMessage) and m.name == "eval"
+    }
+    assert '<error type="PTCCallTimeout">' in contents["call_1"]
+    _assert_result_contains(contents["call_2"], "sync:y")
+    assert result["messages"][-1].content == "done"
+
+
 async def test_quickjs_async_toolruntime_configurable_foreign_function() -> None:
     """Verify async PTC tool calls see configurable runtime data."""
     result = await _make_agent(

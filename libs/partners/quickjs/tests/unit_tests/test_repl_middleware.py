@@ -132,6 +132,11 @@ def test_rejects_invalid_max_ptc_calls() -> None:
         CodeInterpreterMiddleware(max_ptc_calls=0)
 
 
+def test_rejects_invalid_ptc_timeout() -> None:
+    with pytest.raises(ValueError, match="`ptc_timeout` must be > 0 or None"):
+        CodeInterpreterMiddleware(ptc_timeout=0)
+
+
 def test_rejects_invalid_max_snapshot_bytes() -> None:
     with pytest.raises(ValueError, match="must be >= 1 or None"):
         CodeInterpreterMiddleware(max_snapshot_bytes=0)

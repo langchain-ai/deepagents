@@ -49,8 +49,8 @@ paths resolve from `/`.
 - `await fs.readFile(path)` returns the whole file as a string, without line \
 numbers or headers, as in `JSON.parse(await fs.readFile("/a.json"))`. \
 `await fs.readFile(path, "base64")` returns any file, such as an image, as base64.
-- To look at a PNG, JPEG, GIF, or WebP image, make it the final value: \
-`({type: "image", base64: await fs.readFile("/chart.png", "base64")})`. An array \
+- To look at an image, make it the final value: `({type: "image", base64: \
+await fs.readFile("/chart.png", "base64"), mime_type: "image/png"})`. An array \
 of images and strings shows each in order.
 - `await fs.writeFile(path, text)` creates or replaces a file, creating parent \
 directories.

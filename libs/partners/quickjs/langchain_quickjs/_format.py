@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -15,18 +14,6 @@ if TYPE_CHECKING:
     from langchain_quickjs._repl import EvalOutcome
 
 _TRUNCATE_MARKER = "… [truncated {n} chars]"
-
-MAX_CONTENT_BLOCK_BYTES = 8 * 1024 * 1024
-"""Cap on the total base64 size of the images an eval may return."""
-
-# Leading bytes of the image formats providers accept in tool messages; WebP
-# is matched separately because its signature has a gap.
-_IMAGE_SIGNATURES = (
-    (b"\x89PNG\r\n\x1a\n", "image/png"),
-    (b"\xff\xd8\xff", "image/jpeg"),
-    (b"GIF87a", "image/gif"),
-    (b"GIF89a", "image/gif"),
-)
 
 
 def format_handle(handle: Any) -> str:
@@ -75,28 +62,21 @@ def _format_jsvalue(value: Any) -> str:
 def render_result(value: Any) -> tuple[str, list[dict[str, Any]] | None]:
     """Render an eval's final value as summary text plus optional image blocks.
 
-    A final value that is an image (`{type: "image", base64}`), or an array of
-    images and strings with at least one image, becomes content blocks and a
-    summary such as `[image/png]`. Each image's `mime_type` comes from its
-    bytes, since providers reject an image whose declared type is wrong. Data
-    that is not a PNG, JPEG, GIF, or WebP image, or images over
-    `MAX_CONTENT_BLOCK_BYTES` of base64 in total, give a text message and no
-    blocks. Any other value is stringified.
+    A final value that is an image (`{type: "image", base64, mime_type}`), or
+    an array of images and strings with at least one image, becomes content
+    blocks and a summary such as `[image/png]`. Any other value is stringified.
     """
     items = value if isinstance(value, list) else [value]
-    images = [item for item in items if _is_image(item)]
-    if not images or any(not isinstance(i, str) and not _is_image(i) for i in items):
+    if not any(map(_is_image, items)) or not all(
+        isinstance(item, str) or _is_image(item) for item in items
+    ):
         return stringify(value), None
-    size = sum(len(image["base64"]) for image in images)
-    if size > MAX_CONTENT_BLOCK_BYTES:
-        msg = (
-            f"Images not shown: {size} bytes of base64 exceeds the "
-            f"{MAX_CONTENT_BLOCK_BYTES}-byte limit."
-        )
-        return msg, None
-    blocks = [block for item in items if (block := _content_block(item)) is not None]
-    if len(blocks) < len(items):
-        return "Image not shown: the data is not a PNG, JPEG, GIF, or WebP image.", None
+    blocks = [
+        {"type": "text", "text": item}
+        if isinstance(item, str)
+        else {"type": "image", "base64": item["base64"], "mime_type": item["mime_type"]}
+        for item in items
+    ]
     summary = " ".join(f"[{block.get('mime_type', 'text')}]" for block in blocks)
     return summary, blocks
 
@@ -106,26 +86,8 @@ def _is_image(item: Any) -> bool:
         isinstance(item, dict)
         and item.get("type") == "image"
         and isinstance(item.get("base64"), str)
+        and isinstance(item.get("mime_type"), str)
     )
-
-
-def _content_block(item: str | dict[str, Any]) -> dict[str, Any] | None:
-    """Return the block for a string or image, or `None` for non-image data."""
-    if isinstance(item, str):
-        return {"type": "text", "text": item}
-    try:
-        mime_type = _image_mime_type(base64.b64decode(item["base64"], validate=True))
-    except ValueError:  # binascii.Error, or non-ASCII text
-        return None
-    if mime_type is None:
-        return None
-    return {"type": "image", "base64": item["base64"], "mime_type": mime_type}
-
-
-def _image_mime_type(data: bytes) -> str | None:
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return next((m for sig, m in _IMAGE_SIGNATURES if data.startswith(sig)), None)
 
 
 def _format_nested(value: Any) -> str:

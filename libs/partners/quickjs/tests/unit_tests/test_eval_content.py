@@ -18,7 +18,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import Field
 
-from langchain_quickjs import CodeInterpreterMiddleware, _format as format_module
+from langchain_quickjs import CodeInterpreterMiddleware
 from tests._common import FakeChatModel
 
 if TYPE_CHECKING:
@@ -88,10 +88,6 @@ def _image(message: ToolMessage) -> dict[str, Any]:
     return image
 
 
-# The first bytes of a JPEG; the format is all `eval` checks.
-_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(8)
-
-
 def _png_of_size(size: int) -> bytes:
     """An uncompressed RGB PNG of about `size` bytes, like a real screenshot."""
     width = 512
@@ -118,8 +114,6 @@ def _model_sees(
     """Run `code` with `fs`; return the eval message the model's next request holds."""
     (tmp_path / "a.png").write_bytes(_PNG)
     (tmp_path / "screenshot.png").write_bytes(_png_of_size(300_000))
-    (tmp_path / "photo.png").write_bytes(_JPEG)
-    (tmp_path / "notes.png").write_text("not an image")
     model = _script(code)
     for name, value in model_fields.items():
         setattr(model, name, value)
@@ -137,7 +131,11 @@ def _model_sees(
 
 def test_image_read_through_fs_reaches_the_next_model_request(tmp_path: Path) -> None:
     message, [image] = _model_sees(
-        '({type: "image", base64: await fs.readFile("/screenshot.png", "base64")})',
+        """({
+          type: "image",
+          base64: await fs.readFile("/screenshot.png", "base64"),
+          mime_type: "image/png",
+        })""",
         tmp_path,
     )
 
@@ -146,41 +144,15 @@ def test_image_read_through_fs_reaches_the_next_model_request(tmp_path: Path) ->
     assert "<result>[image/png]</result>" in message.text
 
 
-def test_image_mime_type_comes_from_the_bytes(tmp_path: Path) -> None:
-    code = """({
-      type: "image",
-      base64: await fs.readFile("/photo.png", "base64"),
-      mime_type: "image/png",
-    })"""
-
-    _, [image] = _model_sees(code, tmp_path)
-
-    assert image["mime_type"] == "image/jpeg"
-
-
-def test_data_that_is_not_an_image_stays_text(tmp_path: Path) -> None:
-    message, blocks = _model_sees(
-        '({type: "image", base64: await fs.readFile("/notes.png", "base64")})',
-        tmp_path,
-    )
-
-    assert blocks == []
-    assert "not a PNG, JPEG, GIF, or WebP image" in message.text
-
-
-@pytest.mark.parametrize("data", ["é", "not base64!"])
-def test_invalid_base64_stays_text(data: str, tmp_path: Path) -> None:
-    message = _run(f'({{type: "image", base64: "{data}"}})', tmp_path)
-
-    assert isinstance(message.content, str)
-    assert "Image not shown" in message.content
-
-
 def test_a_model_without_tool_message_images_gets_a_placeholder(
     tmp_path: Path,
 ) -> None:
     message, blocks = _model_sees(
-        '({type: "image", base64: await fs.readFile("/a.png", "base64")})',
+        """({
+          type: "image",
+          base64: await fs.readFile("/a.png", "base64"),
+          mime_type: "image/png",
+        })""",
         tmp_path,
         profile={"image_tool_message": False},
     )
@@ -236,6 +208,7 @@ def test_mixed_caption_and_block_keeps_order(tmp_path: Path) -> None:
     [
         '({type: "image", mime_type: "image/png"})',
         '({type: "image", base64: 42})',
+        '({type: "image", base64: "AAAA"})',
         '["a", "b"]',
         "[]",
         '[{type: "image", base64: "AAAA"}, 1]',
@@ -246,21 +219,6 @@ def test_non_content_value_stays_text(code: str, tmp_path: Path) -> None:
 
     assert isinstance(message.content, str)
     assert "<result>" in message.content
-
-
-def test_oversized_images_fall_back_to_text_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(format_module, "MAX_CONTENT_BLOCK_BYTES", 100)
-
-    message = _run(
-        '[{type: "image", base64: "A".repeat(500), mime_type: "image/png"}]',
-        tmp_path,
-    )
-
-    assert isinstance(message.content, str)
-    assert "Images not shown: 500 bytes" in message.content
-    assert "AAAA" not in message.content
 
 
 def _approval_subagent() -> CompiledSubAgent:

@@ -211,10 +211,23 @@ def test_anthropic_serializes_effort_to_output_config() -> None:
     assert "reasoning_effort" not in payload
 
 
-def test_openai_profile_efforts_come_from_deepagents_code() -> None:
-    assert effort_levels("openai:gpt-5.6") == ("none", "low", "medium", "high", "xhigh", "max")
-    assert effort_levels("openai:openai/gpt-5.6") == effort_levels("openai:gpt-5.6")
-    assert effort_levels("openai:gpt-6-astra") == ("low", "medium", "high", "xhigh", "max")
+@pytest.mark.parametrize("prefix", ["openai:", "openai:openai/"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5.6",
+        "gpt-5.6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-6-luna",
+        "gpt-6-sol",
+        "gpt-6-astra",
+    ],
+)
+def test_openai_efforts_without_native_profiles(prefix, model, monkeypatch) -> None:
+    monkeypatch.setattr("deepagents_talon.effort.supported_efforts_for_model", lambda _spec: ())
+    levels = ("none", "low", "medium", "high", "xhigh", "max")
+    assert effort_levels(prefix + model) == (levels[1:] if model == "gpt-6-astra" else levels)
 
 
 def test_documented_levels_survive_missing_profile_metadata(monkeypatch) -> None:

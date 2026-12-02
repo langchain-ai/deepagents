@@ -16,12 +16,25 @@ ACTIVE_EFFORT: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Conte
 QWEN_BUDGETS = {"low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384, "max": None}
 
 # Provider profiles can omit effort metadata even for reasoning-capable models.
+# Gateway models remain selectable when native provider discovery is disabled.
+# https://developers.openai.com/api/docs/models/gpt-5.6
 # https://developers.openai.com/api/docs/models/gpt-6.1-sol
 # https://docs.baseten.co/development/model-apis/reasoning
 _FULL_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 _BASIC_EFFORTS = ("none", "low", "high", "max")
 _DOCUMENTED_EFFORTS = {
-    "openai:gpt-6.1-sol": _FULL_EFFORTS[1:],
+    **dict.fromkeys(
+        (
+            "openai:gpt-5.6",
+            "openai:gpt-5.6-luna",
+            "openai:gpt-5.6-sol",
+            "openai:gpt-5.6-terra",
+            "openai:gpt-6-luna",
+            "openai:gpt-6-sol",
+        ),
+        _FULL_EFFORTS,
+    ),
+    **dict.fromkeys(("openai:gpt-6-astra", "openai:gpt-6.1-sol"), _FULL_EFFORTS[1:]),
     **dict.fromkeys(
         (
             "baseten:zai-org/glm-5.2",

@@ -1733,7 +1733,7 @@ def _resolve_model_from_env(
     *,
     context_size: int | None = None,
 ) -> str | BaseChatModel:
-    is_openai = model.startswith("openai:")
+    is_openai = isinstance(model, str) and model.startswith("openai:")
     base_url = env.get("OPENAI_BASE_URL") if is_openai else None
     unified_gateway = gateway_connection(env) if is_openai and "/" in model else None
     if context_size is None and not base_url and not unified_gateway:

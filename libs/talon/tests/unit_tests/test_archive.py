@@ -24,7 +24,7 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.store_archive import StoreConversationArchive
 from tests.archive_helpers import make_runtime, make_saver
-from tests.conftest import RecordingChannel
+from tests.channel_helpers import RecordingChannel
 
 WHATSAPP = ArchiveScope(talon_history_channel="whatsapp", talon_history_chat="chat")
 TELEGRAM = ArchiveScope(talon_history_channel="telegram", talon_history_chat="chat")

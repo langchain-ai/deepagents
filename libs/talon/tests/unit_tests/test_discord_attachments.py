@@ -13,7 +13,7 @@ from deepagents_talon.channels.discord import (
 )
 from deepagents_talon.host import _prepare_inbound_message
 from deepagents_talon.media import _document_paths, build_model_content
-from tests.channels.test_discord import RecordingGateway, _make_config
+from tests.unit_tests.channels.test_discord import RecordingGateway, _make_config
 
 if TYPE_CHECKING:
     import pytest

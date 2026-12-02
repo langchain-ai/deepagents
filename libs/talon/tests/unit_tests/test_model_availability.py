@@ -10,8 +10,8 @@ import pytest
 
 from deepagents_talon.host import TalonHost, _is_model_unavailable
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -58,7 +58,9 @@ async def test_turn_reports_model_availability(tmp_path: Path) -> None:
     error = RuntimeError("wrapped failure")
     error.__cause__ = _error(openai.NotFoundError, {"code": "model_not_found"})
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=UnavailableAgent(error), channels=[channel])
+    host = TalonHost(
+        config=host_config(tmp_path), agent=UnavailableAgent(error), channels=[channel]
+    )
     await host.start()
     host._model_selections["__default__"] = "provider:selected-model"
     try:

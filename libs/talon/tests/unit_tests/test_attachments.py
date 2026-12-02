@@ -12,8 +12,8 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost, _prepare_inbound_message
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent
 
 if TYPE_CHECKING:
     from pathlib import Path

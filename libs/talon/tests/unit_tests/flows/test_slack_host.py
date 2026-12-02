@@ -15,29 +15,10 @@ from deepagents_talon.channels.slack import (
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ToolApprovalRequest
+from tests.unit_tests.flows.helpers import EchoAgent
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-
-class EchoAgent:
-    """Minimal runtime: echoes request text so replies are identifiable."""
-
-    def __init__(self) -> None:
-        self.requests: list[AgentRequest] = []
-
-    async def start(self) -> None:
-        pass
-
-    async def stop(self) -> None:
-        pass
-
-    async def invoke(self, request: AgentRequest) -> AgentResult:
-        self.requests.append(request)
-        return AgentResult(text=f"echo:{request.text}")
-
-    async def recover_interrupted(self, conversation_id: str) -> None:
-        del conversation_id
 
 
 class ApprovalAgent(EchoAgent):

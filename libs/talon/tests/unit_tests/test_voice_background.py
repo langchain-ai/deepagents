@@ -8,8 +8,8 @@ import pytest
 
 from deepagents_talon.host import _BACKGROUND_FOLLOW_UP, TalonHost
 from deepagents_talon.interfaces import ChannelMessage
-from tests.conftest import RecordingChannel
-from tests.test_host import RoutedAgent, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import RoutedAgent, host_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -24,7 +24,7 @@ async def test_background_follow_up_does_not_transcribe_previous_voice(
     transcriber = AsyncMock()
     transcriber.transcribe.return_value = transcript
     host = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=agent,
         channels=[channel],
         voice_transcriber=transcriber,

@@ -13,8 +13,8 @@ from deepagents_talon.commands import (
 )
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -44,7 +44,7 @@ async def test_registered_commands_reply_without_invoking_agent(
 ) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(

@@ -4,8 +4,10 @@ At the moment these tests are written against the state backend, but we will nee
 to extend them to other backends as well.
 """
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 from deepagents.backends.state import StateBackend
 from deepagents.graph import create_deep_agent
@@ -613,3 +615,32 @@ def test_parallel_write_and_edit_same_file_rejects_later_call() -> None:
     statuses = {message.tool_call_id: message.status for message in result["messages"] if isinstance(message, ToolMessage)}
     assert statuses == {"call_write": "success", "call_edit": "error"}
     assert result["files"]["/f.txt"]["content"] == "one"
+
+
+@pytest.mark.parametrize(
+    ("decisions", "expected"),
+    [
+        (["approve", "reject"], "a = 10\nb = 2\n"),
+        (["reject", "approve"], "a = 1\nb = 20\n"),
+    ],
+)
+def test_parallel_edits_skip_calls_rejected_by_human(decisions: list[str], expected: str) -> None:
+    """Only the edits a human approved are applied when same-file edits are interrupted."""
+    edits = [
+        {"name": "edit_file", "args": {"file_path": "/f.py", "old_string": old, "new_string": new}, "id": f"e{i}", "type": "tool_call"}
+        for i, (old, new) in enumerate([("a = 1", "a = 10"), ("b = 2", "b = 20")])
+    ]
+    write = {"name": "write_file", "args": {"file_path": "/f.py", "content": "a = 1\nb = 2\n"}, "id": "w", "type": "tool_call"}
+    fake_model = GenericFakeChatModel(
+        messages=iter([AIMessage(content="", tool_calls=[write]), AIMessage(content="", tool_calls=edits), AIMessage(content="Done.")])
+    )
+    agent = create_deep_agent(model=fake_model, checkpointer=InMemorySaver(), interrupt_on={"edit_file": True})
+    config = {"configurable": {"thread_id": "test_thread_hitl_parallel_edits"}}
+    agent.invoke({"messages": [HumanMessage(content="Edit")]}, config)
+
+    result = agent.invoke(
+        Command(resume={"decisions": [{"type": "approve"} if d == "approve" else {"type": "reject", "message": "no"} for d in decisions]}),
+        config,
+    )
+
+    assert result["files"]["/f.py"]["content"] == expected

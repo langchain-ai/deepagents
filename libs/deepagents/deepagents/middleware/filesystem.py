@@ -212,8 +212,9 @@ def _tool_error(name: str, tool_call_id: str | None, content: str) -> ToolMessag
 class _SameFileMutations:
     """How a file mutation relates to other mutations of the same path in one model response.
 
-    Same-path `edit_file` calls are applied in order by the first of them (`lead`), which
-    reports every result; the rest (`follower`) only point to it. Any other mix of
+    Same-path `edit_file` calls still awaiting a result are applied in order by the first
+    of them (`lead`), which reports every result; the rest (`follower`) only point to it.
+    Calls already answered, such as ones a human rejected, are left out. Any other mix of
     same-path mutations is unsafe to reorder, so all but the first are `rejected`.
     """
 
@@ -229,7 +230,8 @@ def _same_file_mutations(request: ToolCallRequest) -> _SameFileMutations:
         return _SameFileMutations("solo")
     messages = request.state.get("messages") if isinstance(request.state, Mapping) else None
     ai_message = next((message for message in reversed(messages or []) if isinstance(message, AIMessage)), None)
-    siblings = [call for call in (ai_message.tool_calls if ai_message else []) if _mutation_path(call) == file_path]
+    answered = {message.tool_call_id for message in messages or [] if isinstance(message, ToolMessage)}
+    siblings = [call for call in (ai_message.tool_calls if ai_message else []) if call["id"] not in answered and _mutation_path(call) == file_path]
     if len(siblings) <= 1:
         return _SameFileMutations("solo")
     first = siblings[0]

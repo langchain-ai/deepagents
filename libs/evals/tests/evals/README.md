@@ -23,9 +23,13 @@ The variant is recorded as `agent_factory` in the LangSmith experiment metadata.
 Tests built on bare `create_agent` (`test_langchain_middleware_todo`, `test_goal_tools`) and
 `test_auto_mode_authorization` are unaffected by the harness.
 
+Harness comparisons skip the external MemoryAgentBench and tau2 airline benchmarks and run
+only the local eval suites:
+
 ```sh
 for f in default early-return; do
   LANGSMITH_TRACING=true LANGSMITH_PROJECT=deep-agents uv run --group test python -m pytest tests/evals \
+     --ignore=tests/evals/memory_agent_bench --ignore=tests/evals/tau2_airline \
      -q --model openrouter:deepseek/deepseek-v4-flash --agent-factory "$f"
 done
 ```

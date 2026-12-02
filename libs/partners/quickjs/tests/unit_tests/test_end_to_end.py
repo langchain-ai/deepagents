@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import pytest
 from deepagents import create_deep_agent
+from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import (
     ToolRuntime,  # noqa: TC002  # tool decorator resolves type hints at import time
 )
@@ -246,6 +247,65 @@ def test_deepagent_with_quickjs_interpreter_sync() -> None:
     tool_message = _eval_tool_message(result)
     _assert_result_contains(tool_message.content, "42")
     assert result["messages"][-1].content == "The answer is 42."
+
+
+class _TimeoutMiddleware(AgentMiddleware):
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        try:
+            async with asyncio.timeout(0.2):
+                return await handler(request)
+        except TimeoutError:
+            return ToolMessage(
+                content="tool timed out",
+                tool_call_id=request.tool_call["id"],
+                status="error",
+            )
+
+
+def test_ptc_middleware_runs_under_sync_invoke() -> None:
+    """Sync `invoke` runs `ptc_middleware` too, and a later eval still works."""
+    cancelled: list[str] = []
+
+    @tool("stalled")
+    async def stalled(value: str) -> str:
+        """Wait forever, like a tool whose server never answers."""
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(value)
+            raise
+        return value
+
+    messages = iter(
+        [
+            *(
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "eval", "args": {"code": c}, "id": i}],
+                )
+                for i, c in [
+                    ("call_1", "await tools.stalled({value: 'x'})"),
+                    ("call_2", "await tools.syncLabel({value: 'y'})"),
+                ]
+            ),
+            AIMessage(content="Done."),
+        ]
+    )
+    middleware = CodeInterpreterMiddleware(
+        ptc=[stalled, sync_label_tool], ptc_middleware=[_TimeoutMiddleware()]
+    )
+    result = _make_agent_with_messages(messages, middleware).invoke(
+        {"messages": [HumanMessage(content="go")]}
+    )
+
+    contents = [
+        m.content
+        for m in result["messages"]
+        if isinstance(m, ToolMessage) and m.name == "eval"
+    ]
+    _assert_result_contains(contents[0], "tool timed out")
+    _assert_result_contains(contents[1], "sync:y")
+    assert cancelled == ["x"]
 
 
 def test_deepagent_with_quickjs_list_returning_foreign_function_sync() -> None:

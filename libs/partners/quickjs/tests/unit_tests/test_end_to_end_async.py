@@ -17,7 +17,12 @@ import pytest
 from deepagents import create_deep_agent
 from deepagents.middleware import FilesystemMiddleware
 from langchain.agents import AgentState, create_agent
-from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    TodoListMiddleware,
+    ToolCallRequest,
+    ToolErrorMiddleware,
+)
 from langchain.tools import (
     ToolRuntime,  # noqa: TC002  # tool decorator resolves type hints at import time
 )
@@ -425,14 +430,19 @@ _CLAIM_TOOLS = [
 ]
 
 
-def _claim_agent(code: str, **kwargs: Any) -> Any:
+def _claim_agent(
+    code: str, *, ptc_middleware: tuple[AgentMiddleware, ...] = (), **kwargs: Any
+) -> Any:
     return create_agent(
         model=FakeChatModel(messages=_script(code)),
         middleware=[
             TodoListMiddleware(),
             FilesystemMiddleware(),
             _ClaimMiddleware(),
-            CodeInterpreterMiddleware(ptc=["write_todos", "write_file", *_CLAIM_TOOLS]),
+            CodeInterpreterMiddleware(
+                ptc=["write_todos", "write_file", *_CLAIM_TOOLS],
+                ptc_middleware=ptc_middleware,
+            ),
         ],
         **kwargs,
     )
@@ -554,3 +564,184 @@ async def test_quickjs_mode_call_overlapping_eval_fails_loudly() -> None:
     assert len(failed) == 1
     assert sum("done" in c for c in contents.values()) == 1
     assert result["messages"][-1].content == "finished"
+
+
+def _error_message(request: ToolCallRequest, content: str) -> ToolMessage:
+    return ToolMessage(
+        content=content, tool_call_id=request.tool_call["id"], status="error"
+    )
+
+
+class _TimeoutMiddleware(AgentMiddleware):
+    def __init__(self, limit: float = 0.2) -> None:
+        super().__init__()
+        self.limit = limit
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        try:
+            async with asyncio.timeout(self.limit):
+                return await handler(request)
+        except TimeoutError:
+            return _error_message(request, "tool timed out")
+
+
+class _AsyncErrorMiddleware(AgentMiddleware):
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        try:
+            return await handler(request)
+        except RuntimeError:
+            return _error_message(request, "tool failed")
+
+
+class _RecordingMiddleware(AgentMiddleware):
+    def __init__(self, label: str, calls: list[str]) -> None:
+        super().__init__()
+        self.label = label
+        self.calls = calls
+
+    @property
+    def name(self) -> str:
+        return self.label
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        self.calls.append(f"{self.label}:in")
+        result = await handler(request)
+        self.calls.append(f"{self.label}:out")
+        return result
+
+
+class _CommandMiddleware(AgentMiddleware):
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        await handler(request)
+        return Command(update={"claims": {"middleware": "x"}})
+
+
+class _InterruptMiddleware(AgentMiddleware):
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        interrupt("approve?")
+        return await handler(request)
+
+
+async def test_ptc_middleware_timeout_ends_stalled_tool_call() -> None:
+    """A timeout middleware ends a stalled `tools.*` call with its own result."""
+    cancelled: list[str] = []
+    middleware = CodeInterpreterMiddleware(
+        ptc=[_stalled_tool(cancelled)], ptc_middleware=[_TimeoutMiddleware(0.2)]
+    )
+    code = "await tools.stalled({value: 'x'})"
+    result = await _make_agent(code, middleware).ainvoke(_GO)
+
+    _assert_result_contains(_eval_tool_message(result).content, "tool timed out")
+    assert cancelled == ["x"]
+    assert result["messages"][-1].content == "done"
+
+
+async def test_ptc_timeout_bounds_the_whole_middleware_chain() -> None:
+    """`ptc_timeout` still ends a call when a middleware's own limit is longer."""
+    cancelled: list[str] = []
+    middleware = CodeInterpreterMiddleware(
+        ptc=[_stalled_tool(cancelled)],
+        ptc_middleware=[_TimeoutMiddleware(30)],
+        ptc_timeout=0.2,
+    )
+    code = "await tools.stalled({value: 'x'})"
+    result = await _make_agent(code, middleware).ainvoke(_GO)
+
+    assert '<error type="PTCCallTimeout">' in _eval_tool_message(result).content
+    assert cancelled == ["x"]
+
+
+@pytest.mark.parametrize(
+    "error_middleware",
+    [
+        _AsyncErrorMiddleware(),
+        ToolErrorMiddleware(lambda _exc, _request: "tool failed"),
+    ],
+    ids=["async-hook", "ToolErrorMiddleware"],
+)
+async def test_ptc_middleware_turns_tool_exception_into_result(
+    error_middleware: AgentMiddleware,
+) -> None:
+    """An error middleware keeps a raising `tools.*` call from crashing the run."""
+    middleware = CodeInterpreterMiddleware(
+        ptc=[always_fails], ptc_middleware=[error_middleware]
+    )
+    result = await _make_agent(
+        "await tools.alwaysFails({value: 'x'})", middleware
+    ).ainvoke(_GO)
+
+    content = _eval_tool_message(result).content
+    _assert_result_contains(content, "tool failed")
+    assert "boom" not in content
+    assert result["messages"][-1].content == "done"
+
+
+async def test_ptc_middleware_first_is_outermost() -> None:
+    calls: list[str] = []
+    middleware = CodeInterpreterMiddleware(
+        ptc=[list_user_ids],
+        ptc_middleware=[
+            _RecordingMiddleware("outer", calls),
+            _RecordingMiddleware("inner", calls),
+        ],
+    )
+    result = await _make_agent(
+        "(await tools.listUserIds({})).join('|')", middleware
+    ).ainvoke(_GO)
+
+    # A native JS Array reached the script, not the ToolMessage's JSON text.
+    _assert_result_contains(_eval_tool_message(result).content, "user_1|user_2|user_3")
+    assert calls == ["outer:in", "inner:in", "inner:out", "outer:out"]
+
+
+async def test_ptc_middleware_passes_tool_commands_through() -> None:
+    """A tool's own `Command` keeps today's state-update handling."""
+    calls: list[str] = []
+    code = _WRITE_C1 + "await tools.readClaim({claim_id: 'c1'})"
+    agent = _claim_agent(code, ptc_middleware=(_RecordingMiddleware("seen", calls),))
+    result = await agent.ainvoke(_GO)
+
+    _assert_result_contains(_eval_tool_message(result).content, "v1")
+    assert result["claims"] == {"c1": "v1"}
+    assert calls == ["seen:in", "seen:out"] * 2
+
+
+async def test_ptc_middleware_passes_tool_interrupt_through() -> None:
+    """A tool's own interrupt still pauses the run and resumes with the answer."""
+    calls: list[str] = []
+    agent = _claim_agent(
+        "await tools.askHuman({})",
+        ptc_middleware=(_RecordingMiddleware("seen", calls),),
+        checkpointer=InMemorySaver(),
+    )
+    config = {"configurable": {"thread_id": "t"}}
+
+    await agent.ainvoke(_GO, config=config)
+    result = await agent.ainvoke(Command(resume="yes"), config=config)
+
+    _assert_result_contains(_eval_tool_message(result).content, "yes")
+    assert calls[-1] == "seen:out"
+
+
+@pytest.mark.parametrize(
+    ("hook", "expected"),
+    [
+        (_CommandMiddleware(), "middleware returned Command for tools.readClaim"),
+        (_InterruptMiddleware(), "middleware interrupted tools.readClaim"),
+    ],
+    ids=["command", "interrupt"],
+)
+async def test_ptc_middleware_command_or_interrupt_is_refused(
+    hook: AgentMiddleware, expected: str
+) -> None:
+    agent = _claim_agent(
+        "await tools.readClaim({claim_id: 'c1'})",
+        ptc_middleware=(hook,),
+        checkpointer=InMemorySaver(),
+    )
+    result = await agent.ainvoke(_GO, config={"configurable": {"thread_id": "t"}})
+
+    content = _eval_tool_message(result).content
+    assert '<error type="UnsupportedCommand">' in content, content
+    assert expected in content
+    assert "claims" not in result

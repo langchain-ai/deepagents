@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Annotated, Any, NotRequired
 
@@ -273,6 +273,14 @@ class CodeInterpreterMiddleware(
                 where the checkpointer is not fully trusted. Use the same key across
                 all processes that share a thread, and rotate it by starting fresh
                 threads.
+        ptc_middleware: Middleware whose `awrap_tool_call` hooks wrap each
+            `tools.*` call, first in the list outermost, as in `create_agent`.
+            Each entry must implement `awrap_tool_call`, since the bridge
+            always runs tools on the async path. Hooks see the agent state
+            from when the `eval` started. A `ToolMessage` a hook returns in
+            place of the tool's result reaches the script as its content. A
+            hook that interrupts or returns a `Command` fails the eval with
+            `UnsupportedCommand`.
 
     Example:
         ```python
@@ -307,6 +315,7 @@ class CodeInterpreterMiddleware(
         mode: PersistenceMode | None = None,
         max_snapshot_bytes: int | None = None,
         snapshot_signing_key: str | bytes | None = None,
+        ptc_middleware: Sequence[AgentMiddleware] = (),
     ) -> None:
         """Initialize REPL middleware state and build the exposed eval tool."""
         super().__init__()
@@ -319,6 +328,10 @@ class CodeInterpreterMiddleware(
         if ptc_timeout is not None and not ptc_timeout > 0:
             msg = "`ptc_timeout` must be > 0 or None"
             raise ValueError(msg)
+        for m in ptc_middleware:
+            if type(m).awrap_tool_call is AgentMiddleware.awrap_tool_call:
+                msg = f"`ptc_middleware` entry {m.name!r} needs `awrap_tool_call`"
+                raise ValueError(msg)
         if max_snapshot_bytes is not None and max_snapshot_bytes < 1:
             msg = "`max_snapshot_bytes` must be >= 1 or None"
             raise ValueError(msg)
@@ -354,6 +367,7 @@ class CodeInterpreterMiddleware(
             ptc_timeout=ptc_timeout,
             subagents_enabled=subagents,
             max_subagent_concurrency=max_subagent_concurrency,
+            ptc_middleware=tuple(ptc_middleware),
         )
         self._registry = _REGISTRY
         self._memory_limit_mb = memory_limit // (1024 * 1024)

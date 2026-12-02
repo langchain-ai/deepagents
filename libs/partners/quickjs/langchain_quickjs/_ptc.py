@@ -26,9 +26,12 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, get_type_hints
 
+from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
+from langchain_core.messages import ToolCall, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_core.tools.base import (
     InjectedToolCallId,
@@ -36,6 +39,7 @@ from langchain_core.tools.base import (
     get_all_basemodel_annotations,
 )
 from langgraph._internal._constants import CONF, CONFIG_KEY_READ, CONFIG_KEY_SEND
+from langgraph.errors import GraphInterrupt
 from langgraph.prebuilt.tool_node import _get_all_injected_args
 from langgraph.types import Command
 from quickjs_rs import Undefined
@@ -51,6 +55,10 @@ if TYPE_CHECKING:
 
 
 PTCOption = list[str | BaseTool]
+
+_ToolResult = ToolMessage | Command
+_ToolHandler = Callable[[ToolCallRequest], Awaitable[_ToolResult]]
+_ToolWrapper = Callable[[ToolCallRequest, _ToolHandler], Awaitable[_ToolResult]]
 
 _RESERVED_SUBAGENT_TASK_NAME = "task"
 
@@ -464,3 +472,88 @@ def render_tools_namespace() -> str:
         " configurable: true, writable: false } : undefined; },"
         " }); } undefined"
     )
+
+
+def _bind(hook: _ToolWrapper, inner: _ToolHandler) -> _ToolHandler:
+    async def call(request: ToolCallRequest) -> _ToolResult:
+        return await hook(request, inner)
+
+    return call
+
+
+def _as_message(value: Any, tool_call: ToolCall) -> _ToolResult:
+    """Wrap a tool's return value in the `ToolMessage` hooks expect."""
+    if isinstance(value, ToolMessage | Command):
+        return value
+    content = value if isinstance(value, str) else json.dumps(value, default=str)
+    return ToolMessage(
+        content=content, name=tool_call["name"], tool_call_id=tool_call["id"]
+    )
+
+
+def _script_value(
+    result: _ToolResult,
+    produced: list[tuple[_ToolResult, Any]],
+    function_name: str,
+) -> Any:
+    """Return what the script receives for the hook chain's `result`.
+
+    The tool's own value when the hooks passed its message through; otherwise
+    the `ToolMessage` a hook built.
+
+    Raises:
+        UnsupportedCommandError: A hook returned anything but a `ToolMessage`.
+    """
+    for message, value in produced:
+        if result is message:
+            return value
+    if not isinstance(result, ToolMessage):
+        msg = (
+            f"middleware returned {type(result).__name__} for {function_name}; "
+            "only a ToolMessage is supported inside eval."
+        )
+        raise UnsupportedCommandError(msg)
+    return result
+
+
+async def arun_with_tool_middleware(
+    middleware: Sequence[AgentMiddleware],
+    request: ToolCallRequest,
+    run_tool: Callable[[ToolCallRequest], Awaitable[Any]],
+    *,
+    function_name: str,
+) -> Any:
+    """Run one `tools.*` call inside the tool-call hooks of `middleware`.
+
+    Hooks compose as in `create_agent`: the first middleware is outermost.
+    The result is the tool's own value when the hooks pass it through, so
+    scripts keep native values; a `ToolMessage` a hook builds is returned as-is.
+
+    Raises:
+        UnsupportedCommandError: A hook interrupted, or returned a `Command`
+            or anything else that is not a `ToolMessage`.
+    """
+    produced: list[tuple[_ToolResult, Any]] = []
+    tool_interrupts: list[GraphInterrupt] = []
+
+    async def innermost(req: ToolCallRequest) -> _ToolResult:
+        try:
+            value = await run_tool(req)
+        except GraphInterrupt as e:
+            tool_interrupts.append(e)
+            raise
+        message = _as_message(value, req.tool_call)
+        produced.append((message, value))
+        return message
+
+    handler: _ToolHandler = innermost
+    for m in reversed(middleware):
+        handler = _bind(m.awrap_tool_call, handler)
+    try:
+        result = await handler(request)
+    except GraphInterrupt as e:
+        if any(e is seen for seen in tool_interrupts):
+            raise
+        msg = f"middleware interrupted {function_name}; not supported inside eval."
+        raise UnsupportedCommandError(msg) from None
+    return _script_value(result, produced, function_name)

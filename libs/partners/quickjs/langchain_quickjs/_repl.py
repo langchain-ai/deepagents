@@ -14,6 +14,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from langchain.agents.middleware import ToolCallRequest
 from langchain_core.runnables import RunnableLambda
 from langgraph.errors import GraphInterrupt
 from quickjs_rs import (
@@ -44,6 +45,7 @@ from langchain_quickjs._ptc import (
     PTCCallTimeoutError,
     PTCState,
     UnsupportedCommandError,
+    arun_with_tool_middleware,
     inject_tool_args,
     is_valid_js_identifier,
     normalize_tool_input,
@@ -62,6 +64,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Sequence
 
     from deepagents.backends.protocol import BackendProtocol
+    from langchain.agents.middleware import AgentMiddleware
+    from langchain_core.messages import ToolCall
     from langchain_core.tools import BaseTool
     from langgraph.prebuilt import ToolRuntime
 
@@ -204,6 +208,7 @@ class _SlotConfig:
     ptc_timeout: float | None = 300.0
     subagents_enabled: bool = True
     max_subagent_concurrency: int = _DEFAULT_MAX_SUBAGENT_CONCURRENCY
+    ptc_middleware: tuple[AgentMiddleware, ...] = ()
 
 
 class _Slot:
@@ -479,6 +484,66 @@ class _Slot:
 
         return await _on_outer_loop(_call, outer_loop)
 
+    async def _ainvoke_injected(
+        self,
+        tool: BaseTool,
+        tool_call: ToolCall,
+        runtime: ToolRuntime | None,
+        state: PTCState,
+    ) -> Any:
+        """Inject runtime/state/store into the args and run the tool.
+
+        The bridge uses `arun` rather than the tool-call envelope path so the
+        result can be unwrapped back to native JS-visible values after the
+        standard tool lifecycle callbacks have fired.
+        """
+        call_id = str(tool_call["id"])
+        args = inject_tool_args(tool, tool_call["args"], runtime, call_id)
+        return await self._ainvoke_tool_on_outer_loop(
+            tool,
+            {**tool_call, "args": args},
+            outer_runtime=state.outer_runtime,
+            outer_loop=state.outer_loop,
+        )
+
+    async def _ainvoke_tool_with_middleware(
+        self,
+        tool: BaseTool,
+        tool_call: ToolCall,
+        state: PTCState,
+        *,
+        function_name: str,
+    ) -> Any:
+        """Run one `tools.*` call through `ptc_middleware` on the agent's loop."""
+        runtime = state.outer_runtime
+        if runtime is None:
+            msg = "`ptc_middleware` requires an active ToolRuntime"
+            raise RuntimeError(msg)
+        request = ToolCallRequest(
+            tool_call=tool_call,
+            tool=tool,
+            state=runtime.state,
+            runtime=replace(runtime, tool_call_id=tool_call["id"]),
+        )
+
+        async def run_tool(req: ToolCallRequest) -> Any:
+            if req.tool is None:
+                msg = f"{function_name}: middleware removed the tool"
+                raise UnsupportedCommandError(msg)
+            return await self._ainvoke_injected(
+                req.tool, req.tool_call, req.runtime, state
+            )
+
+        return await _on_outer_loop(
+            lambda: arun_with_tool_middleware(
+                self._config.ptc_middleware,
+                request,
+                run_tool,
+                function_name=function_name,
+            ),
+            state.outer_loop,
+        )
+
     def _register_tools_bridge(self) -> None:
         """Install the host functions behind the guest's `tools` proxy.
 
@@ -508,17 +573,20 @@ class _Slot:
             self._ptc_state = state
             payload = normalize_tool_input(raw_input)
             call_id = synth_tool_call_id(tool.name)
-            # Inject runtime/state/store ourselves. The bridge uses `arun`
-            # rather than the tool-call envelope path so the result can be
-            # unwrapped back to native JS-visible values after the standard
-            # tool lifecycle callbacks have fired.
-            args = inject_tool_args(tool, payload, state.outer_runtime, call_id)
-            call = self._ainvoke_tool_on_outer_loop(
-                tool,
-                {"name": tool.name, "args": args, "id": call_id, "type": "tool_call"},
-                outer_runtime=state.outer_runtime,
-                outer_loop=state.outer_loop,
-            )
+            tool_call: ToolCall = {
+                "name": tool.name,
+                "args": payload,
+                "id": call_id,
+                "type": "tool_call",
+            }
+            if self._config.ptc_middleware:
+                call = self._ainvoke_tool_with_middleware(
+                    tool, tool_call, state, function_name=f"tools.{camel}"
+                )
+            else:
+                call = self._ainvoke_injected(
+                    tool, tool_call, state.outer_runtime, state
+                )
             result = await _await_ptc_call(
                 call, timeout=self._config.ptc_timeout, function_name=f"tools.{camel}"
             )

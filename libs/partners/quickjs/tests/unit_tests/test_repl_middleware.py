@@ -15,7 +15,7 @@ from deepagents.middleware.subagents import (
     _build_task_tool,
 )
 from langchain.agents import create_agent
-from langchain.agents.middleware.types import ModelRequest
+from langchain.agents.middleware.types import AgentMiddleware, ModelRequest
 from langchain.agents.structured_output import AutoStrategy
 from langchain.tools import ToolRuntime
 from langchain_core.callbacks import AsyncCallbackManager
@@ -135,6 +135,16 @@ def test_rejects_invalid_max_ptc_calls() -> None:
 def test_rejects_invalid_ptc_timeout() -> None:
     with pytest.raises(ValueError, match="`ptc_timeout` must be > 0 or None"):
         CodeInterpreterMiddleware(ptc_timeout=0)
+
+
+class _SyncOnlyToolHook(AgentMiddleware):
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return handler(request)
+
+
+def test_rejects_ptc_middleware_without_async_tool_hook() -> None:
+    with pytest.raises(ValueError, match="needs `awrap_tool_call`"):
+        CodeInterpreterMiddleware(ptc_middleware=[_SyncOnlyToolHook()])
 
 
 def test_rejects_invalid_max_snapshot_bytes() -> None:

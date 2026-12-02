@@ -273,12 +273,8 @@ def _move_media_results_after_tool_results(messages: list[AnyMessage]) -> list[A
     return reordered
 
 
-_REJECTED_MEDIA_NOTICE: Final = "Unsupported content. The media may be invalid, too large, or of an unsupported mime-type."
-"""Text that replaces media the provider rejected."""
-
-
 def _replace_rejected_media(messages: list[AnyMessage]) -> list[AnyMessage]:
-    """Replace media in tool results since the latest model response."""
+    """Replace multimodal tool results since the latest model response."""
     last_response = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), -1)
     return [
         _without_media(message)
@@ -291,10 +287,10 @@ def _replace_rejected_media(messages: list[AnyMessage]) -> list[AnyMessage]:
 
 
 def _without_media(message: AnyMessage) -> AnyMessage:
-    """Swap a message's media for the notice, keeping a tool result's other blocks."""
+    """Replace media with a notice, keeping a tool result's other blocks."""
+    notice = "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
     kept = [block for block in message.content_blocks if block["type"] not in _MULTIMODAL_BLOCK_TYPES] if isinstance(message, ToolMessage) else []
-    content = [*kept, {"type": "text", "text": _REJECTED_MEDIA_NOTICE}] if kept else _REJECTED_MEDIA_NOTICE
-    return message.model_copy(update={"content": content})
+    return message.model_copy(update={"content": [*kept, {"type": "text", "text": notice}] if kept else notice})
 
 
 def _handle_video_read(

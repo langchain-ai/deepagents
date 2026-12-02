@@ -10,16 +10,29 @@ import fnmatch
 import logging
 import mimetypes
 import re
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import IO, TYPE_CHECKING, Literal
 
-from deepagents_talon.interfaces import ChannelMedia, ChannelMessage, MessageHandler, SendResult
+import httpx
+
+from deepagents_talon.interfaces import (
+    ChannelMedia,
+    ChannelMessage,
+    ChannelReaction,
+    MessageHandler,
+    SendResult,
+)
 from deepagents_talon.media import resolve_bounded_media_path
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+
+    from deepagents_talon.config import TalonConfig
+    from deepagents_talon.pairing import SenderPairing
 
 MAX_TEXT_CHARS = 4096
 DEFAULT_MAX_MEDIA_BYTES = 1024 * 1024 * 1024
@@ -135,6 +148,49 @@ async def dispatch_message(
         logger.warning("Dropping %s message because no handler is registered", provider)
         return
     await handler(message)
+
+
+def admits_operator_reaction(
+    reaction: ChannelReaction,
+    exposure: ChannelExposure,
+    allowed_user_ids: frozenset[str],
+    pairing: SenderPairing | None,
+) -> bool:
+    """Check reaction sender authorization independently of message exposure.
+
+    Args:
+        reaction: Inbound reaction to authorize.
+        exposure: Policy carrying explicit operator identities.
+        allowed_user_ids: Additional explicitly trusted senders.
+        pairing: Optional sender pairing policy.
+
+    Returns:
+        Whether the sender is explicitly trusted or paired.
+    """
+    sender = reaction.sender_id
+    return (
+        sender in exposure.operator_ids
+        or sender in allowed_user_ids
+        or (pairing is not None and pairing.admits_reaction(reaction))
+    )
+
+
+def inbound_media_dir_from_config(config: TalonConfig, *, provider: str) -> Path:
+    """Resolve the media directory from a provider override or the Talon default.
+
+    Args:
+        config: Talon process configuration.
+        provider: Lowercase channel provider name.
+
+    Returns:
+        Inbound media directory for the provider.
+    """
+    return Path(
+        config.env.get(
+            f"DEEPAGENTS_TALON_{provider.upper()}_MEDIA_DIR",
+            str(config.inbound_media_dir / provider),
+        ),
+    )
 
 
 def format_markdown_for_channel(text: str) -> str:
@@ -364,6 +420,88 @@ def parse_content_length(value: str) -> int | None:
         return int(value)
     except ValueError:
         return None
+
+
+async def download_bounded_media(
+    client: httpx.AsyncClient,
+    url: str | httpx.URL,
+    destination: Path,
+    *,
+    max_bytes: int,
+    headers: Mapping[str, str] | None = None,
+) -> None:
+    """Stream media to a private file and publish it only after a complete download.
+
+    Args:
+        client: HTTP client with a bounded request timeout.
+        url: Source URL already validated for the provider.
+        destination: Path under the configured media directory with a sanitized filename.
+        max_bytes: Maximum number of bytes to accept.
+        headers: Additional headers to send only to the validated URL.
+
+    Raises:
+        ChannelMediaError: If the request fails, redirects, or returns excessive or incomplete data.
+        OSError: If the destination cannot be written safely.
+    """
+    try:
+        async with client.stream(
+            "GET",
+            url,
+            headers={"Accept-Encoding": "identity", **(headers or {})},
+            follow_redirects=False,
+        ) as response:
+            expected = _check_media_response(response, max_bytes=max_bytes)
+            with _staged_download(destination) as file:
+                await _copy_download(response, file, max_bytes=max_bytes, expected=expected)
+    except httpx.HTTPError, httpx.InvalidURL:
+        msg = "media download request failed"
+        raise ChannelMediaError(msg) from None
+
+
+def _check_media_response(response: httpx.Response, *, max_bytes: int) -> int | None:
+    if response.is_redirect:
+        msg = "media download redirected; refusing to follow"
+        raise ChannelMediaError(msg)
+    if not response.is_success:
+        msg = f"media download failed with HTTP {response.status_code}"
+        raise ChannelMediaError(msg)
+    expected = parse_content_length(response.headers.get("content-length", ""))
+    if expected is not None and expected > max_bytes:
+        msg = f"media file is too large: {expected} bytes exceeds {max_bytes}"
+        raise ChannelMediaError(msg)
+    return expected
+
+
+@contextmanager
+def _staged_download(destination: Path) -> Generator[IO[bytes]]:
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if destination.is_symlink():
+        msg = "refusing to overwrite a media destination that is a symbolic link"
+        raise OSError(msg)
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as file:
+            staged = Path(file.name)
+            yield file
+        staged.replace(destination)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
+async def _copy_download(
+    response: httpx.Response, file: IO[bytes], *, max_bytes: int, expected: int | None
+) -> None:
+    total = 0
+    async for chunk in response.aiter_raw():
+        total += len(chunk)
+        if total > max_bytes:
+            msg = f"media file is too large: more than {max_bytes} bytes"
+            raise ChannelMediaError(msg)
+        file.write(chunk)
+    if expected is not None and total != expected:
+        msg = f"media download was incomplete: {total} of {expected} bytes"
+        raise ChannelMediaError(msg)
 
 
 def validate_media_size(path: Path, *, max_bytes: int) -> None:

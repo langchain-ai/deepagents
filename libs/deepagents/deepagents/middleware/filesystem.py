@@ -200,7 +200,7 @@ _VIDEO_SAMPLING_RATE: Final = 0.5
 """Seconds between sampled frames when extracting stills from a video."""
 
 _MULTIMODAL_BLOCK_TYPES: Final = frozenset(_EXTENSION_TO_FILE_TYPE.values())
-"""Content block types `read_file` may emit that require multimodal model support."""
+"""Content block types that require multimodal model support."""
 
 
 def _tool_error(name: str, tool_call_id: str | None, content: str) -> ToolMessage:
@@ -273,13 +273,13 @@ def _move_media_results_after_tool_results(messages: list[AnyMessage]) -> list[A
     return reordered
 
 
-def _replace_rejected_file_content(messages: list[AnyMessage]) -> list[AnyMessage]:
-    """Replace only multimodal reads since the latest model response."""
+def _replace_rejected_media(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Replace multimodal tool results since the latest model response."""
     last_response = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), -1)
     return [
         message.model_copy(update={"content": "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."})
         if index > last_response
-        and (_is_read_file_media_result(message) or (isinstance(message, ToolMessage) and message.name == "read_file"))
+        and (_is_read_file_media_result(message) or isinstance(message, ToolMessage))
         and any(block["type"] in _MULTIMODAL_BLOCK_TYPES for block in message.content_blocks)
         else message
         for index, message in enumerate(messages)
@@ -3576,7 +3576,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         try:
             response = handler(request)
         except ModelInvalidRequestError:
-            messages = _replace_rejected_file_content(request.messages)
+            messages = _replace_rejected_media(request.messages)
             if messages == request.messages:
                 raise
             response = handler(request.override(messages=messages))
@@ -3631,7 +3631,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         try:
             response = await handler(request)
         except ModelInvalidRequestError:
-            messages = _replace_rejected_file_content(request.messages)
+            messages = _replace_rejected_media(request.messages)
             if messages == request.messages:
                 raise
             response = await handler(request.override(messages=messages))

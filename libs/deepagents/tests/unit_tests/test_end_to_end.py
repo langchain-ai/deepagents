@@ -5475,6 +5475,35 @@ async def test_read_file_fallback_replaces_rejected_video_frames(*, async_mode: 
     assert len(model.captured_messages) == 4
 
 
+@tool
+def screenshot() -> list[dict[str, str]]:
+    """Take a screenshot."""
+    return [{"type": "image", "base64": "AAAA", "mime_type": "image/png"}]
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_rejected_media_from_any_tool_is_replaced(*, async_mode: bool) -> None:
+    model = ImageRejectingChatModel(
+        messages=iter(
+            [
+                AIMessage(content="", tool_calls=[{"name": "screenshot", "args": {}, "id": "shot"}]),
+                AIMessage(content="done"),
+                AIMessage(content="followup"),
+            ]
+        )
+    )
+    agent = create_deep_agent(model=model, tools=[screenshot], checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "tool-media-fallback"}}
+    inputs = {"messages": [HumanMessage(content="Look at the screen")]}
+    result = await agent.ainvoke(inputs, config) if async_mode else agent.invoke(inputs, config)
+    assert result["messages"][-1].content == "done"
+    shot = next(message for message in result["messages"] if isinstance(message, ToolMessage))
+    assert shot.content == "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+    followup = {"messages": [HumanMessage(content="What next?")]}
+    result = await agent.ainvoke(followup, config) if async_mode else agent.invoke(followup, config)
+    assert result["messages"][-1].content == "followup"
+
+
 class TestMultimodalProfileScrubNoProfile:
     """No `model.profile` set defaults every block type to supported."""
 

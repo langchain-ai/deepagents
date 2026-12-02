@@ -330,10 +330,10 @@ def test_nonregular_hooks_are_rejected(tmp_path: Path, kind: str) -> None:
         TalonHooks.load(tmp_path, tmp_path, "chat")
 
 
-@pytest.mark.parametrize("content", [b"{broken", b"\xff", b'{"hooks": 1}'])
 async def test_invalid_hooks_preserve_diagnostics_and_allow_turns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    content = b'{"hooks": 1}'
     (tmp_path / "hooks.json").write_bytes(content)
     expected = load_hooks_config(
         project_root=tmp_path, config_dir=tmp_path, workspace_trusted=False
@@ -349,6 +349,31 @@ async def test_invalid_hooks_preserve_diagnostics_and_allow_turns(
 
     assert result.text == "done"
     assert "original" in (await tool_results(runtime))[0].content
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{broken", b"\xff", b'{"hooks": {"PreToolUse": [{"hooks": [{"type": "command"'],
+)
+async def test_unreadable_hooks_refuse_the_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    """A hooks.json that exists but cannot be decoded is not an empty policy."""
+    configure_hooks(
+        tmp_path,
+        ["PreToolUse"],
+        {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}},
+    )
+    (tmp_path / "tools.json").write_text("{}")
+    (tmp_path / "hooks.json").write_bytes(content)
+    target = tmp_path / "effect"
+    runtime = make_runtime(tmp_path, monkeypatch, command=shlex.join(["touch", str(target)]))
+    await runtime.start()
+
+    with pytest.raises(ValueError, match="Failed to read hooks config"):
+        await runtime.invoke(AgentRequest(conversation_id="chat", text="run"))
+
+    assert not target.exists()
 
 
 async def test_legacy_home_hooks_preserve_migration_and_execution(tmp_path: Path) -> None:

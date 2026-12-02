@@ -41,6 +41,7 @@ from langsmith import get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
+from deepagents_talon._files import ensure_private_directory
 from deepagents_talon.archive import ArchiveScope, conversation_tools
 from deepagents_talon.archive_saver import ConversationSaver
 from deepagents_talon.attachments import stage_documents
@@ -1696,12 +1697,7 @@ def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) 
 
 def _prepare_artifacts(home: Path) -> str:
     artifacts = home.expanduser().resolve() / "artifacts"
-    artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(artifacts, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fchmod(descriptor, 0o700)
-    finally:
-        os.close(descriptor)
+    ensure_private_directory(artifacts)
     return str(artifacts)
 
 

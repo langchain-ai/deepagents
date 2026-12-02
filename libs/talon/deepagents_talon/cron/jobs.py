@@ -10,15 +10,15 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import uuid
 import weakref
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
-from pathlib import Path
+from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
 
+from deepagents_talon._files import atomic_write, fsync_directory
 from deepagents_talon.cron.errors import CronJobError
 from deepagents_talon.cron.expression import iter_local_matches, parse_expression
 from deepagents_talon.timezones import TimeZoneError, resolve_zone
@@ -1298,26 +1298,13 @@ class CronJobStore:
             "jobs": [job.to_dict() for job in jobs],
         }
         payload = json.dumps(store, indent=2, sort_keys=True)
-        fd, name = tempfile.mkstemp(
-            dir=self.cron_dir,
+        atomic_write(
+            self.path,
+            lambda file: file.write(payload + "\n"),
             prefix=".jobs.",
             suffix=".tmp",
-            text=True,
+            publish=_publish_jobs,
         )
-        tmp_path = Path(name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                file.write(payload)
-                file.write("\n")
-                file.flush()
-                os.fsync(file.fileno())
-            tmp_path.chmod(0o600)
-            tmp_path.replace(self.path)
-            self.path.chmod(0o600)
-            _fsync_dir(self.cron_dir)
-        finally:
-            if tmp_path.exists():
-                tmp_path.unlink()
         # Seed the cache from what was just written; no reparse on the next read.
         # This trusts that no other process replaced the file between the rename
         # above and this stat. The caller holds the shared path lock, but external
@@ -1922,12 +1909,8 @@ def _optional_date_fields(record: _Record) -> date | None:
         raise CronJobError(msg) from exc
 
 
-def _fsync_dir(path: Path) -> None:
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+def _publish_jobs(temporary: Path, path: Path) -> None:
+    temporary.chmod(0o600)
+    temporary.replace(path)
+    path.chmod(0o600)
+    fsync_directory(path.parent)

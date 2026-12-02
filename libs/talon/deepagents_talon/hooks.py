@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict
@@ -23,6 +21,7 @@ from deepagents_code.hooks.presenter import HookPresenter
 from deepagents_code.hooks.runtime import HooksRuntime
 from deepagents_code.hooks.server_middleware import hook_permission_behavior
 from deepagents_code.hooks.snapshot import HooksSnapshot
+from deepagents_talon._files import open_regular
 from deepagents_talon.hook_transcripts import TRANSCRIPT_LOCK, ConversationTranscripts
 
 if TYPE_CHECKING:
@@ -40,13 +39,10 @@ ACTIVE_HOOKS: ContextVar[TalonHooks | None] = ContextVar("talon_hooks", default=
 def _load_snapshot(home: Path) -> HooksSnapshot | None:
     path = home.resolve() / "hooks.json"
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stream = open_regular(path, ValueError("Hooks configuration must be a regular file"))
     except FileNotFoundError:
         return None
-    with os.fdopen(descriptor, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            msg = "Hooks configuration must be a regular file"
-            raise ValueError(msg)
+    with stream:
         try:
             document = json.loads(stream.read().decode("utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:

@@ -65,6 +65,8 @@ def configuration(tmp_path, **settings: str):
         {"BASE_URL": "https://0177.0.0.1/v1"},
         {"BASE_URL": "https://0x7f000001/v1"},
         {"SEND_DIMENSIONS": "maybe"},
+        {"SEND_DIMENSIONS": "on"},
+        {"SEND_DIMENSIONS": " "},
         {"ADAPTER": "atlas", "DIMS": "1024", "MAX_INPUT_TOKENS": "512"},
     ],
 )

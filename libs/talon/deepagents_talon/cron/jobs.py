@@ -15,6 +15,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
 
 from deepagents_talon._files import atomic_write, fsync_directory
@@ -24,7 +25,6 @@ from deepagents_talon.timezones import TimeZoneError, resolve_zone
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
-    from pathlib import Path
     from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)

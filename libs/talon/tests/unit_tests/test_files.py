@@ -1,8 +1,25 @@
 """Boundary checks for Talon's shared file primitives."""
 
+from typing import TYPE_CHECKING
+
 import pytest
 
-from deepagents_talon._files import open_regular, read_bounded
+from deepagents_talon._files import open_private_writer, open_regular, read_bounded
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_overwrite_keeps_new_content_private(tmp_path: Path) -> None:
+    path = tmp_path / "media"
+    path.write_bytes(b"old")
+    path.chmod(0o644)
+    with path.open("rb") as old_reader:
+        with open_private_writer(path, exclusive=False) as stream:
+            stream.write(b"new")
+        assert old_reader.read() == b"old"
+    assert path.read_bytes() == b"new"
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize("grow", [False, True])

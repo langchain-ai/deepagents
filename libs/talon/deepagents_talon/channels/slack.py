@@ -1278,7 +1278,7 @@ def _write_capped(
     expected: int | None,
 ) -> None:
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open_private_writer(destination, exclusive=False, unlink_on_error=True) as file:
+    with open_private_writer(destination, exclusive=False) as file:
         _copy_capped(response, file, max_bytes=max_bytes, expected=expected)
 
 

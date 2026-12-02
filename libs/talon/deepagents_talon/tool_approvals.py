@@ -11,6 +11,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -25,8 +26,6 @@ from deepagents_talon._files import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from langchain.agents.middleware import InterruptOnConfig
     from langchain_core.tools import BaseTool
 

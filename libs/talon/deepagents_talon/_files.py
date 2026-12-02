@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -43,19 +44,31 @@ def read_bounded(stream: BinaryIO, limit: int, error: ValueError) -> bytes:
 
 
 @contextmanager
-def open_private_writer(
-    path: Path, *, exclusive: bool, unlink_on_error: bool = False
-) -> Generator[BinaryIO]:
-    """Open a private output without following a symlink at the target."""
-    disposition = os.O_EXCL if exclusive else os.O_TRUNC
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | disposition
-    descriptor = os.open(path, flags, 0o600)
+def open_private_writer(path: Path, *, exclusive: bool) -> Generator[BinaryIO]:
+    """Create a private output or atomically replace an existing regular file."""
+    if exclusive:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with _open_binary(descriptor, "wb") as stream:
+            yield stream
+        return
+
+    # Readers may still hold the old inode open. Write new content to a private sibling.
+    descriptor, name = tempfile.mkstemp(dir=path.parent)
+    temporary = Path(name)
     try:
         with _open_binary(descriptor, "wb") as stream:
             yield stream
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(mode):
+                code = errno.ELOOP if stat.S_ISLNK(mode) else errno.EINVAL
+                raise OSError(code, os.strerror(code), path)
+        temporary.replace(path)
     except BaseException:
-        if unlink_on_error:
-            path.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
         raise
 
 

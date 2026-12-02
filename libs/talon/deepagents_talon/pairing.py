@@ -25,6 +25,7 @@ import secrets
 import time
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from typing import TYPE_CHECKING
 
 from deepagents_talon._files import atomic_write, locked_path, open_regular, read_bounded
@@ -33,7 +34,6 @@ from deepagents_talon.observability import log_debug_event
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
-    from pathlib import Path
 
     from deepagents_talon.cron.jobs import CronJob, CronJobStore
     from deepagents_talon.interfaces import ChannelMessage, ChannelReaction, SendResult

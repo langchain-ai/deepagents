@@ -39,6 +39,7 @@ from langchain_quickjs._format import (
 )
 from langchain_quickjs._ptc import (
     TOOLS_CALL,
+    TOOLS_HAS,
     TOOLS_NAMES,
     PTCCallBudgetExceededError,
     PTCState,
@@ -251,6 +252,8 @@ class _Slot:
         # PTC tools by camel-case name. `install_tools` swaps this map; the
         # guest reaches it through `__tools_call` / `__tools_names`.
         self._tools: dict[str, BaseTool] = {}
+        # A tool's own name to its camel-case name, where the two differ.
+        self._tool_aliases: dict[str, str] = {}
         # Whether `globalThis.tools` has been defined. Without PTC it stays
         # undefined.
         self._tools_installed = False
@@ -312,6 +315,13 @@ class _Slot:
                 continue
             name_to_tool[camel] = tool
         self._tools = name_to_tool
+        # Search results and tool errors show a tool's own name, so code may
+        # call it by that name too. A camel-case name wins a clash.
+        self._tool_aliases = {
+            tool.name: camel
+            for camel, tool in name_to_tool.items()
+            if tool.name not in name_to_tool
+        }
         if not self._tools_installed:
             self._require_context().eval(render_tools_namespace())
             self._tools_installed = True
@@ -469,12 +479,16 @@ class _Slot:
         def _names() -> list[str]:
             return list(self._tools)
 
-        async def _call(camel: str, raw_input: Any = None) -> Any:
+        def _has(name: str) -> bool:
+            return name in self._tools or name in self._tool_aliases
+
+        async def _call(name: str, raw_input: Any = None) -> Any:
+            camel = self._tool_aliases.get(name, name)
             tool = self._tools.get(camel)
             if tool is None:
                 # A function captured before `install_tools` dropped it. Fail
                 # the eval as calling a missing `tools.*` would, not the run.
-                msg = f"tools.{camel} is no longer available"
+                msg = f"tools.{name} is no longer available"
                 raise _TaskBridgeError(TypeError(msg))
             if self._ptc_state is None:
                 msg = "PTC bridge called outside active eval"
@@ -501,6 +515,7 @@ class _Slot:
             return coerce_tool_output_for_ptc(result)
 
         ctx.register(TOOLS_NAMES, _names)
+        ctx.register(TOOLS_HAS, _has)
         ctx.register(TOOLS_CALL, _call, is_async=True)
 
     def _register_fs_bridge(self) -> None:

@@ -54,6 +54,7 @@ from deepagents.backends.protocol import (
     ExecuteOffloadResult,
     ExecuteResponse,
     FileData as FileData,  # Re-export for backwards compatibility
+    FileDownloadResponse,
     FileInfo,
     GlobResult,
     GlobTruncationReason,
@@ -96,6 +97,16 @@ from deepagents.middleware._blob_offload import (
     _offload_history_messages,
     _offload_tool_result,
     _tool_blob_store,
+)
+from deepagents.middleware._hashline import (
+    AppliedEdit,
+    EditFormat,
+    HashlineEdit,
+    HashlineError,
+    HashlineFormat,
+    apply_edits,
+    file_tag,
+    render_lines,
 )
 from deepagents.middleware._message_eviction import (
     _TOO_LARGE_TOOL_MSG,
@@ -1039,6 +1050,65 @@ def _window_fields(read_result: ReadResult) -> list[str]:
     return fields
 
 
+def _needs_tag(edit_format: EditFormat, read_result: ReadResult, path: str, *, video_enabled: bool) -> bool:
+    """Whether a read must carry the whole-file `hashline_file` tag."""
+    return edit_format == "hashline_file" and not read_result.error and _get_read_file_type(path, video_enabled=video_enabled) == "text"
+
+
+def _anchor_read_body(edit_format: EditFormat, body: str, read_result: ReadResult) -> str:
+    """Prefix each source row of a read window with its `edit_file` anchor."""
+    if edit_format == "replace" or read_result.start_line is None or read_result.end_line is None:
+        return body
+    rows = body.split("\n")
+    count = read_result.end_line - read_result.start_line + 1
+    return "\n".join([*render_lines(edit_format, rows[:count], read_result.start_line), *rows[count:]])
+
+
+def _decode_text(response: FileDownloadResponse) -> str | None:
+    """Decode a downloaded file as UTF-8 text, or `None` if it is missing or binary."""
+    if response.content is None:
+        return None
+    try:
+        return response.content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _tag_of(response: FileDownloadResponse) -> str | None:
+    """Compute the `hashline_file` tag of a downloaded file, if it is text."""
+    text = _decode_text(response)
+    return None if text is None else file_tag(text)
+
+
+def _hashline_target(file_path: str, permissions: list[FilesystemPermission], backend: BackendProtocol) -> str:
+    """Validate a hashline edit's path and write permission.
+
+    Raises:
+        HashlineError: With the model-facing message when either check fails.
+    """
+    try:
+        validated_path = validate_path(file_path)
+    except ValueError as e:
+        msg = f"Error: {e}"
+        raise HashlineError(msg) from e
+    if (error := _permission_error(permissions, "write", backend, validated_path)) is not None:
+        raise HashlineError(error)
+    return validated_path
+
+
+def _apply_hashline(fmt: HashlineFormat, path: str, response: FileDownloadResponse, edits: list[HashlineEdit], tag: str | None) -> AppliedEdit:
+    """Apply hashline edits to a downloaded file.
+
+    Raises:
+        HashlineError: If the file is not text or the edits cannot be applied.
+    """
+    content = _decode_text(response)
+    if content is None:
+        msg = f"Error: cannot edit '{path}': {response.error or 'not a UTF-8 text file'}"
+        raise HashlineError(msg)
+    return apply_edits(fmt, content, edits, tag)
+
+
 def _prepare_read_window(read_result: ReadResult, content: str, offset: int) -> tuple[ReadResult, str]:
     """Normalize a read window into a header range and a verbatim source body.
 
@@ -1527,6 +1597,19 @@ class EditFileSchema(BaseModel):
     )
 
 
+class HashlineEditFileSchema(BaseModel):
+    """Input schema for the `edit_file` tool with `edit_format="hashline"`."""
+
+    file_path: str = Field(description="Absolute path to the file to edit. Must be absolute, not relative.")
+    edits: list[HashlineEdit] = Field(min_length=1, description="Operations on this file, all anchored to the file as last read.")
+
+
+class HashlineFileEditFileSchema(HashlineEditFileSchema):
+    """Input schema for the `edit_file` tool with `edit_format="hashline_file"`."""
+
+    tag: str = Field(description="The file's tag from the latest read_file or edit_file result.")
+
+
 class DeleteSchema(BaseModel):
     """Input schema for the `delete` tool."""
 
@@ -1632,6 +1715,41 @@ Usage:
 - Preserve the exact source indentation from the read output, and never include the read status header in old_string or new_string.
 - Prefer editing an existing file over creating a new one.
 - Only use emojis if the user explicitly requests it."""
+
+_HASHLINE_EDIT_OPERATIONS = """\
+Each operation has `op`, `pos`, and `lines`; a range replace also has `end`:
+- `{{"op": "replace", "pos": {a12}, "lines": ["..."]}}` replaces line 12.
+- `{{"op": "replace", "pos": {a12}, "end": {a15}, "lines": ["..."]}}` replaces lines 12-15; `"lines": []` deletes them.
+- `{{"op": "append", "pos": {a12}, "lines": ["..."]}}` inserts after line 12; without `pos`, at the end of the file.
+- `{{"op": "prepend", "pos": {a12}, "lines": ["..."]}}` inserts before line 12; without `pos`, at the start of the file.
+
+Rules:
+- `lines` holds the new source lines verbatim, with their indentation and without anchors.
+- Keep each operation to the lines that change; use separate operations for separate places in the file.
+- Every anchor refers to the file as last read, not as changed by earlier operations in the same call. Put all changes to one file in one call.
+- The result shows the changed lines with fresh anchors. Use those, or read the file again, before editing it again.
+- Use write_file to create a file or replace it entirely."""
+
+_HASHLINE_READ_NOTES: Mapping[EditFormat, str] = {
+    "replace": "",
+    "hashline": "\n- Each line after the header starts with its edit_file anchor, `LINE#HASH:` (e.g. `12#QX:`), which is not part of the file.",
+    "hashline_file": (
+        "\n- Each line after the header starts with its line number, `LINE:` (e.g. `12:`), which is not part of the file."
+        " The `[tag XXXX]` line above the header is the file's edit_file tag."
+    ),
+}
+
+HASHLINE_EDIT_FILE_TOOL_DESCRIPTION = """Edits a file by line anchors.
+
+Every line read_file shows starts with an anchor, `LINE#HASH:`, as in `12#QX:    return x`. Address lines by copying their anchors (`12#QX`); never retype the old text. If a line changed since you read it, its anchor no longer matches and the edit is rejected with the current anchors.
+
+""" + _HASHLINE_EDIT_OPERATIONS.format(a12='"12#QX"', a15='"15#MV"')
+
+HASHLINE_FILE_EDIT_FILE_TOOL_DESCRIPTION = """Edits a file by line numbers.
+
+read_file shows each line as `LINE:TEXT`, as in `12:    return x`, and puts the file's tag above the lines. Pass that tag as `tag` and address lines by their numbers; never retype the old text. If the file changed since the tag was issued, the edit is rejected and you must read the file again.
+
+""" + _HASHLINE_EDIT_OPERATIONS.format(a12='"12"', a15='"15"')
 
 
 WRITE_FILE_TOOL_DESCRIPTION = """Writes content to a file. Creates the file if it does not exist; replaces it entirely if it does.
@@ -2006,6 +2124,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         offload_binary_content: bool = False,
         permissions: list[FilesystemPermission] | None = None,
         _permissions: list[FilesystemPermission] | None = None,
+        edit_format: EditFormat = "replace",
     ) -> None:
         """Initialize the filesystem middleware.
 
@@ -2058,6 +2177,16 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 to configure human-in-the-loop approval.
             _permissions: Deprecated since `0.7.31`; scheduled for removal in
                 `0.9.0`. Use `permissions` instead; do not pass both.
+            edit_format: How `read_file` shows lines and `edit_file` addresses them.
+
+                `"replace"` (default) edits by exact string replacement.
+                `"hashline"` tags each line read with a short content hash
+                (`12#QX:`) and edits by those anchors. `"hashline_file"` numbers
+                lines (`12:`) and guards edits with one tag for the whole file.
+
+                !!! warning "Experimental"
+
+                    The hashline formats are experimental and may change.
         """
         if permissions is not None and _permissions is not None:
             msg = "Pass only permissions, not both permissions and _permissions."
@@ -2113,6 +2242,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         self._human_message_token_limit_before_evict = human_message_token_limit_before_evict
         self._max_execute_timeout = max_execute_timeout
         self._grep_max_count = grep_max_count
+        self._edit_format: EditFormat = edit_format
         if isinstance(tools, list):
             self._enabled_tools: frozenset[str] | None = frozenset(tools)
         elif tools == "all":
@@ -2137,7 +2267,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             ("ls", self._create_ls_tool),
             ("read_file", self._create_read_file_tool),
             ("write_file", self._create_write_file_tool),
-            ("edit_file", self._create_edit_file_tool),
+            ("edit_file", self._create_edit_file_tool if self._edit_format == "replace" else self._create_hashline_edit_file_tool),
             ("delete", self._create_delete_tool),
             ("glob", self._create_glob_tool),
             ("grep", self._create_grep_tool),
@@ -2266,7 +2396,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         """Create the read_file tool."""
         video_enabled = video_dependencies_available()
         default_description = READ_FILE_VIDEO_TOOL_DESCRIPTION if video_enabled else READ_FILE_TOOL_DESCRIPTION
-        tool_description = self._custom_tool_descriptions.get("read_file") or default_description
+        tool_description = (self._custom_tool_descriptions.get("read_file") or default_description) + _HASHLINE_READ_NOTES[self._edit_format]
         args_schema = ReadVideoFileSchema if video_enabled else ReadFileSchema
         token_limit = self._tool_token_limit_before_evict
 
@@ -2289,6 +2419,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             tool_call_id: str | None,
             offset: int,
             limit: int,
+            tag: str | None = None,
         ) -> ToolMessage | Command:
             if read_result.error:
                 return ToolMessage(
@@ -2359,6 +2490,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 )
 
             read_result, body = _prepare_read_window(read_result, content, offset)
+            body = _anchor_read_body(self._edit_format, body, read_result)
             # `limit` already bounded raw source lines at the backend; do not
             # re-truncate by row count here, or real source lines would be
             # pushed off the end of the page (#2453).
@@ -2370,7 +2502,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     validated_path,
                     read_result,
                     token_limit,
-                    notices=[clamp_notice] if clamp_notice else [],
+                    notices=[notice for notice in (clamp_notice, f"[tag {tag}]" if tag else "") if notice],
                 ),
                 name="read_file",
                 tool_call_id=tool_call_id,
@@ -2402,7 +2534,16 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     status="error",
                 )
             read_result = resolved_backend.read(validated_path, offset=offset, limit=limit)
-            return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit)
+            return _handle_read_result(
+                read_result,
+                validated_path,
+                runtime.tool_call_id,
+                offset,
+                limit,
+                _tag_of(resolved_backend.download_files([validated_path])[0])
+                if _needs_tag(self._edit_format, read_result, validated_path, video_enabled=video_enabled)
+                else None,
+            )
 
         async def async_read_file(
             file_path: str,
@@ -2429,7 +2570,16 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     status="error",
                 )
             read_result = await resolved_backend.aread(validated_path, offset=offset, limit=limit)
-            return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit)
+            return _handle_read_result(
+                read_result,
+                validated_path,
+                runtime.tool_call_id,
+                offset,
+                limit,
+                _tag_of((await resolved_backend.adownload_files([validated_path]))[0])
+                if _needs_tag(self._edit_format, read_result, validated_path, video_enabled=video_enabled)
+                else None,
+            )
 
         return StructuredTool.from_function(
             name="read_file",
@@ -2626,6 +2776,57 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             coroutine=async_edit_file,
             infer_schema=False,
             args_schema=EditFileSchema,
+        )
+
+    def _create_hashline_edit_file_tool(self) -> BaseTool:
+        """Create the `edit_file` tool for the hashline edit formats."""
+        fmt: HashlineFormat = "hashline_file" if self._edit_format == "hashline_file" else "hashline"
+        description = HASHLINE_FILE_EDIT_FILE_TOOL_DESCRIPTION if fmt == "hashline_file" else HASHLINE_EDIT_FILE_TOOL_DESCRIPTION
+
+        def _message(content: str, tool_call_id: str | None, *, error: bool) -> ToolMessage:
+            return ToolMessage(content=content, name="edit_file", tool_call_id=tool_call_id, status="error" if error else "success")
+
+        def sync_edit_file(
+            file_path: str,
+            edits: list[HashlineEdit],
+            runtime: ToolRuntime[None, FilesystemState],
+            tag: str | None = None,
+        ) -> ToolMessage:
+            """Synchronous wrapper for the hashline edit_file tool."""
+            try:
+                path = _hashline_target(file_path, self._permissions, self.backend)
+                applied = _apply_hashline(fmt, path, self.backend.download_files([path])[0], edits, tag)
+            except HashlineError as e:
+                return _message(str(e), runtime.tool_call_id, error=True)
+            res = self.backend.write(path, applied.content)
+            if res.error:
+                return _message(res.error, runtime.tool_call_id, error=True)
+            return _message(applied.summary, runtime.tool_call_id, error=False)
+
+        async def async_edit_file(
+            file_path: str,
+            edits: list[HashlineEdit],
+            runtime: ToolRuntime[None, FilesystemState],
+            tag: str | None = None,
+        ) -> ToolMessage:
+            """Asynchronous wrapper for the hashline edit_file tool."""
+            try:
+                path = _hashline_target(file_path, self._permissions, self.backend)
+                applied = _apply_hashline(fmt, path, (await self.backend.adownload_files([path]))[0], edits, tag)
+            except HashlineError as e:
+                return _message(str(e), runtime.tool_call_id, error=True)
+            res = await self.backend.awrite(path, applied.content)
+            if res.error:
+                return _message(res.error, runtime.tool_call_id, error=True)
+            return _message(applied.summary, runtime.tool_call_id, error=False)
+
+        return StructuredTool.from_function(
+            name="edit_file",
+            description=description,
+            func=sync_edit_file,
+            coroutine=async_edit_file,
+            infer_schema=False,
+            args_schema=HashlineFileEditFileSchema if fmt == "hashline_file" else HashlineEditFileSchema,
         )
 
     def _create_delete_tool(self) -> BaseTool:  # Tool wiring + permission/support handling

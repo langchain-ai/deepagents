@@ -3,9 +3,6 @@ type: integration
 title: Agent Client Protocol Integration
 description: How the generic Deep Agents ACP adapter maps editor sessions to LangGraph, and how dcode supplies policy, tools, MCP authority, and fenced durable persistence.
 tags: [acp, dcode, langgraph, persistence, mcp]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
 sources:
   - id: openwiki-source-ffc41789c892ca61e2829a4c
     resource: repo://libs/acp/deepagents_acp/server.py
@@ -27,7 +24,10 @@ sources:
     resource: repo://libs/code/tests/integration_tests/test_acp_mode.py
   - id: openwiki-source-e0e6f6b6ce0dbf7a671d682f
     resource: repo://libs/code/tests/unit_tests/test_main_acp_mode.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-02T08:05:04.744Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 ---
 
 # Agent Client Protocol Integration
@@ -38,7 +38,7 @@ generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
 
 ## Compatibility and responsibility boundary
 
-`deepagents-acp` 0.1.0 requires Python `>=3.11,<4.0`, depends on `agent-client-protocol>=1.0.0,<2.0.0`, and leaves `deepagents` unpinned. `deepagents-code` 0.2.16 requires Python `>=3.14,<3.15`, pins `deepagents==0.7.43`, and requires `deepagents-acp>=0.1.0,<1.0.0`. A dcode ACP installation therefore follows dcode's stricter Python and Deep Agents constraints rather than the generic adapter's standalone Python floor.
+`deepagents-acp` 0.1.0 requires Python `>=3.11,<4.0`, depends on `agent-client-protocol>=1.0.0,<2.0.0`, and leaves `deepagents` unpinned. `deepagents-code` 0.2.16 requires Python `>=3.14,<3.15`, pins `deepagents==0.7.44`, and requires `deepagents-acp>=0.1.0,<1.0.0`. A dcode ACP installation therefore follows dcode's stricter Python and Deep Agents constraints rather than the generic adapter's standalone Python floor.
 
 The generic server accepts either a compiled graph or a factory taking `AgentSessionContext(cwd, mode, model)`. Mode and model selectors require the factory form and are rejected for a directly supplied compiled graph. The adapter dynamically resolves ACP's `SessionConfigOption` wrapper, allowing selector construction with both the 0.8.x wrapped shape and the 0.9+ bare-option shape despite its ACP 1.x dependency declaration.
 
@@ -147,7 +147,7 @@ uv tool install -U deepagents-code
 }
 ```
 
-The process inherits provider credentials such as `ANTHROPIC_API_KEY`. A manually assembled environment must satisfy dcode's Python `>=3.14,<3.15`, pinned `deepagents==0.7.43`, and ACP-adapter constraints; the generic adapter's Python 3.11 floor alone is insufficient.
+The process inherits provider credentials such as `ANTHROPIC_API_KEY`. A manually assembled environment must satisfy dcode's Python `>=3.14,<3.15`, pinned `deepagents==0.7.44`, and ACP-adapter constraints; the generic adapter's Python 3.11 floor alone is insufficient.
 
 ## Focused verification
 

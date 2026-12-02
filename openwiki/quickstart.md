@@ -1,11 +1,11 @@
 ---
 type: maintainer routing guide
 title: Repository Quickstart
-description: Route a Deep Agents monorepo change to the independently versioned package that owns its contract, validation, dependency metadata, lockfile closure, and release handoff. Use package-local uv and Make workflows, and distinguish published requirements from checkout wiring and generated locks.
+description: Route a Deep Agents monorepo change to the package that owns its contract, validation, dependency metadata, lockfile closure, and release handoff. Use package-local uv and Make workflows, and distinguish published requirements from checkout wiring and generated locks.
 tags: [deepagents, dcode, talon, maintenance, dependencies, lockfiles, testing]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
+    at: 2026-12-02T08:05:04.744Z
 sources:
   - id: openwiki-source-9a1c436646ef8c4f6dde787a
     resource: repo://.github/RELEASING.md
@@ -51,7 +51,7 @@ sources:
     resource: repo://libs/talon/pyproject.toml
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 ---
 
 # Repository Quickstart
@@ -73,12 +73,12 @@ Run `make help` before assuming a target exists. Install dependencies explicitly
 
 | Change concerns… | Start in | Read next | First focused validation |
 | --- | --- | --- | --- |
-| SDK graph construction, middleware, backends, filesystem tools, permissions, or subagents | `libs/deepagents/` | [Architecture overview](./architecture/overview.md) and [source map](./architecture/source-map.md) | Nearest unit test, then `make lint` |
-| dcode CLI/TUI, server, approvals, workspace policy, model configuration, MCP, sessions, or cost tracking | `libs/code/` | [Development and Release Operations](./operations/development.md) | `make test TEST_FILE=tests/unit_tests/<nearest test>.py`, then `make lint` |
+| SDK graph construction, middleware, backends, filesystem tools, permissions, or subagents | `libs/deepagents/` | [Architecture overview](./architecture/overview.md), [source map](./architecture/source-map.md), and [Tools and Filesystem](./concepts/tools-filesystem.md) | Nearest unit test, then `make lint` |
+| dcode CLI/TUI, server, approvals, workspace policy, model configuration, MCP, sessions, or cost tracking | `libs/code/` | [dcode session workflow](./workflows/run-dcode-session.md) and [Development and Release Operations](./operations/development.md) | `make test TEST_FILE=tests/unit_tests/<nearest test>.py`, then `make lint` |
 | ACP graph-to-protocol translation or dcode ACP mode | `libs/acp/`; inspect dcode when it launches or configures ACP | [Agent Client Protocol Integration](./integrations/acp.md) | `make test TEST_FILE=tests/<nearest test>.py`, then `make lint` |
 | Talon channels, host lifecycle, approvals, schedules, detached work, history, or media | `libs/talon/` | [Talon Runtime Integration](./integrations/talon.md) | `make test TEST_FILE=tests/<nearest test>.py`, then `make lint` |
-| Evaluation definitions, behavioral evals, Harbor graphs/tasks, or reports | `libs/evals/` | [Testing Guide](./testing/testing-guide.md) | Package-owned focused test or eval target |
-| Daytona, Modal, Runloop, Vercel, or QuickJS integration behavior | `libs/partners/<provider>/`; inspect dcode when it loads the integration | Package README and [Architecture overview](./architecture/overview.md) | `make help`, then the owning package target |
+| Evaluation definitions, behavioral evals, Harbor graphs/tasks, or reports | `libs/evals/` | [run evals workflow](./workflows/run-evals.md) and [Testing Guide](./testing/testing-guide.md) | Package-owned focused test or eval target |
+| Daytona, Modal, Runloop, Vercel, or QuickJS integration behavior | `libs/partners/<provider>/`; inspect dcode when it loads the integration | [Sandbox partners](./integrations/sandbox-partners.md) | `make help`, then the owning package target |
 | Dependency floors, Python ranges, extras, local sources, locks, or releases | Changed package manifest, then its local-source consumers | [Development and Release Operations](./operations/development.md) | Refresh lock closure, check locks, test a direct consumer |
 
 Repository convention puts deterministic, network-free tests in `tests/unit_tests/` and networked contracts in `tests/integration_tests/`; unaccepted pytest warnings fail the suite. Follow the owning package's actual test layout and targets. See the [Testing Guide](./testing/testing-guide.md) for focused routes.
@@ -91,8 +91,8 @@ This table is **published package metadata**—the constraints an installer sees
 
 | Distribution / owner | Manifest version and entrypoint | Published compatibility important to routing |
 | --- | --- | --- |
-| SDK: `libs/deepagents/` | `deepagents` 0.7.43; application code constructs agents with `create_deep_agent` | Python `>=3.11,<4.0` |
-| dcode: `libs/code/` | `deepagents-code` 0.2.16; `dcode` and `deepagents-code` invoke `deepagents_code:cli_main` | Python `>=3.14,<3.15`; exact `deepagents==0.7.43` |
+| SDK: `libs/deepagents/` | `deepagents` 0.7.44; application code constructs agents with `create_deep_agent` | Python `>=3.11,<4.0` |
+| dcode: `libs/code/` | `deepagents-code` 0.2.16; `dcode` and `deepagents-code` invoke `deepagents_code:cli_main` | Python `>=3.14,<3.15`; exact `deepagents==0.7.44` |
 | ACP: `libs/acp/` | `deepagents-acp` 0.1.0 | Python `>=3.11,<4.0`; depends on `deepagents` and Agent Client Protocol `>=1.0.0,<2.0.0` |
 | Talon: `libs/talon/` | `deepagents-talon` 0.1.2; `deepagents-talon` invokes `deepagents_talon.__main__:main` | Python `>=3.14,<3.15`; `deepagents>=0.7.43`, `deepagents-code>=0.2.16,<1.0.0` |
 | Evals: `libs/evals/` | `deepagents-evals` 0.0.1; `deepagents-evals` invokes `deepagents_evals.cli:main` | Python `>=3.14,<3.15`; published requirements include `deepagents>=0.7.32` and `deepagents-code>=0.2.1` |
@@ -129,7 +129,7 @@ For focused validation, ACP and Talon `make test` disable network sockets while 
 
 ## Release handoff
 
-The release manifest tracks separate latest-released baselines for managed packages: `deepagents` 0.7.43, `deepagents-acp` 0.1.0, `deepagents-code` 0.2.16, `deepagents-talon` 0.1.2, Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0. `deepagents-evals` is independently versioned but is not a release-manifest component. These baselines are not installer requirements; package manifests are.
+The release manifest tracks separate latest-released baselines for managed packages: `deepagents` 0.7.44, `deepagents-acp` 0.1.0, `deepagents-code` 0.2.16, `deepagents-talon` 0.1.2, Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0. `deepagents-evals` is independently versioned but is not a release-manifest component. These baselines are not installer requirements; package manifests are.
 
 Release Please analyzes conventional commits on `main` and creates or updates a separate draft release PR for each managed package. Wait for its refresh and lockfile update; review the generated changelog and curated notes; then merge only after required checks pass. The merge triggers the release workflow, which performs pre-release checks, publishes to PyPI, and creates the GitHub release. Use [Development and Release Operations](./operations/development.md) and `.github/RELEASING.md` for release gates, fan-out, recovery, and note curation.
 
@@ -138,4 +138,4 @@ Before submitting a focused change:
 1. Inspect the owner package's instructions, manifest, Makefile, source, and nearest regression test.
 2. Run `uv sync --all-groups`, make the narrowest ownership-boundary change, and run the package target plus `make lint`.
 3. For a manifest change, review wheel requirements separately from `uv` source wiring, refresh the complete reverse-consumer lock closure, and test an immediate compatibility consumer.
-4. Follow the linked architecture, integration, operations, or testing page rather than broadening the patch by guesswork.
+4. Follow the linked architecture, concept, workflow, integration, operations, or testing page rather than broadening the patch by guesswork.

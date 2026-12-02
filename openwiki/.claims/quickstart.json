@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:dc5d6d280da60f2fba0bc86622986c84c28967b155673a4fc7df15a9337894ac",
+  "pageVersion": "sha256:d6fa602869c10aa9b56982f4bb082546afae4168e704bc94ca453c31e16781cf",
   "claims": [
     {
       "id": "claim_7da573d3acfd4e42a24d96f63c118dc3",
@@ -114,15 +114,15 @@
     },
     {
       "id": "claim_5be19fac17ee4ea0b5a078eb4f901d39",
-      "statement": "The `deepagents` SDK supports Python `>=3.11,<4.0`, while dcode (`deepagents-code`) requires Python `>=3.14,<3.15` and pins its SDK dependency to `deepagents==0.7.43`.",
+      "statement": "The `deepagents` SDK supports Python `>=3.11,<4.0`, while dcode (`deepagents-code`) requires Python `>=3.14,<3.15` and pins its SDK dependency to `deepagents==0.7.44`.",
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
+          "version": "repo-file-v1:sha256:c7d31a56e03e6ed2816c66ca4e23fb1a115359fa454ce0a7355ffd9c519d6cd0"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:eb65c156550c41f20ddfae8c2d62c4c3af1d2d8dc05d81bc2a9637f7fce3848d"
+          "version": "repo-file-v1:sha256:d7810f9bdaf79aa2c903eb002a415eab9777065577648da1ffa9634a10e791c2"
         }
       ]
     },
@@ -146,7 +146,7 @@
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
+          "version": "repo-file-v1:sha256:6bbd4dcc7145cf0cd47175edd32f6332e63084fcc3c7fca08c8149d90514564b"
         }
       ]
     },
@@ -182,11 +182,11 @@
     },
     {
       "id": "claim_be8d91fb2a5442fcabac908448ccf8ed",
-      "statement": "The release manifest baselines are deepagents 0.7.43, ACP 0.1.0, dcode 0.2.16, Talon 0.1.2, and partner packages Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0.",
+      "statement": "The release manifest baselines are deepagents 0.7.44, ACP 0.1.0, dcode 0.2.16, Talon 0.1.2, and partner packages Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0.",
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
+          "version": "repo-file-v1:sha256:6bbd4dcc7145cf0cd47175edd32f6332e63084fcc3c7fca08c8149d90514564b"
         }
       ]
     },
@@ -246,7 +246,7 @@
       "evidence": [
         {
           "resource": "repo://.release-please-manifest.json",
-          "version": "repo-file-v1:sha256:f2ad973c48c758b729d94a412cadf992ff02eeaba5f3e1ca52035c09fa14c51a"
+          "version": "repo-file-v1:sha256:6bbd4dcc7145cf0cd47175edd32f6332e63084fcc3c7fca08c8149d90514564b"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -256,7 +256,7 @@
     },
     {
       "id": "claim_2f8360554ba9453c96bd2e0271db85f3",
-      "statement": "The SDK manifest identifies `deepagents` 0.7.43, while the repository README uses `create_deep_agent` as the application construction entrypoint.",
+      "statement": "The SDK manifest identifies `deepagents` 0.7.44, while the repository README uses `create_deep_agent` as the application construction entrypoint.",
       "evidence": [
         {
           "resource": "repo://README.md",
@@ -264,7 +264,7 @@
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:eb65c156550c41f20ddfae8c2d62c4c3af1d2d8dc05d81bc2a9637f7fce3848d"
+          "version": "repo-file-v1:sha256:d7810f9bdaf79aa2c903eb002a415eab9777065577648da1ffa9634a10e791c2"
         }
       ]
     },
@@ -274,7 +274,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
+          "version": "repo-file-v1:sha256:c7d31a56e03e6ed2816c66ca4e23fb1a115359fa454ce0a7355ffd9c519d6cd0"
         }
       ]
     },
@@ -317,6 +317,6 @@
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-01T08:05:31.416Z"
+    "at": "2026-12-02T08:05:04.744Z"
   }
 }

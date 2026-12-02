@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:ebbe9cd2dc809edbef9b594f260b6234386a56ea5d9ffcf94b74b1c669a6477b",
+  "pageVersion": "sha256:102550a652496825bc3546c23b701ee6f7a05a78d32a70c974b4ceb2008ae36e",
   "claims": [
     {
       "id": "claim_6c704a584c4b44e6af7764dc09bad035",
@@ -258,12 +258,8 @@
     },
     {
       "id": "claim_c74cd934378d46bca038b26afe2d4980",
-      "statement": "The published `deepagents-code` 0.2.16 distribution exposes both `dcode` and `deepagents-code` console scripts, pins `deepagents==0.7.43`, and declares bounded compatibility ranges for its framework, client/server, and built-in provider dependencies.",
+      "statement": "The current `deepagents-code` 0.2.16 package metadata exposes both `dcode` and `deepagents-code` console scripts, pins `deepagents==0.7.44`, and declares bounded compatibility ranges for its framework, client/server, and built-in provider dependencies.",
       "evidence": [
-        {
-          "resource": "repo://libs/code/CHANGELOG.md#L5-L21",
-          "version": "repo-lines-v1:sha256:185b9f00270c59553414c14413d512fd0d5361a5dcc137c1f1348cd0b09c675f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlYjRkYjY4N2I2YmFiYTg3YWExZjU4NjJjZGM1ZDE2N2IxZTdhYTcwNzQ1ODFhZmIzM2JkZWU1N2IyMTdlMmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1NzBmZmZmNDNlMjQ1Mjc1YWQzZTVlNGQ4ZjA2ZTQ0MGVlMzg4MmExZjM5OGNkNzZmZDlmMTIxMDQxNDY5N2YiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk2MTEwMTczNjQ1YmExZDZkNzk3YTFhYTUyNGY2ZTdmNmEzNjBiM2JmZDUzZmRiOTgwODJhMThkYjNmZThlNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc2ODkzMmNlNjllMzE1OWIwOTQ5M2NkMGI4Yzc3NzAyYzYxNjNjNzA1ZmY0MjQ2OTE5YmNmOTUxYTY1OTVkZDcifQ"
-        },
         {
           "resource": "repo://libs/code/deepagents_code/_version.py#L1-L18",
           "version": "repo-lines-v1:sha256:e0958f1d52af6dc2f5b9c0eaa1a2abb79f3540b224b4f076db2af669a9fd5ce7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0NmJiNzU0NDg4ZTlmN2Q1ODdkMmI4ODcyZDdlNzAyMmVjNDExZWM0MmMyZTNkYjM2YzQwZWE1MmJhOGIzZDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEzMDNlY2RkNGE0ZDEwZjE5YzczZmQ0MmZkMTI0MzdmZDMzNTRhODI2ODE2MDVkYTUyNTVhOTdhMzkwNjhkYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyODMzM2U4M2ViYTFmZDlmODMyOTZmODQ1ZGM2YWFjM2NkNTU1ODNkNGQ0N2Q5YzQ2ZjkxMjRlYzZiY2M1ZDEifQ"
@@ -274,7 +270,7 @@
         },
         {
           "resource": "repo://libs/code/pyproject.toml#L5-L46",
-          "version": "repo-lines-v1:sha256:7a971f907465a2205cdd4de5c63b569b2817473707b241cd04a979a63bd91b4d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMmE4MWMzODM2ZWRlZjJkMGJhMTFkMjM1M2ZiNmRhYmM3NzcxNTBhN2NhODNlYTBkOWU5YTcwMzEzZmVhYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzMTFjZGZkMzcwY2U1YzA2YTZmZjQwYTgzYzUzZTAwZmU1MTZiMjkzNDFlNWM4OWJlNjNmOWUwMDU0ODIwMWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMzdhYWFhYzhhZjRmMGNiYjA4YTcxZjZlNTRjMjhmYjBhNDgxYjdlYWRlZWExMjEzNGM0NzM4NzUzNGU3ZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNkNDBhMWU0ODA1OTA1Mzc1YTc5Yjg0MTczNDAxMWZkNTkxYjRmN2M1MmIxOTk5NDUwMDZiNzcwZmU1NTAxODkifQ"
+          "version": "repo-lines-v1:sha256:fdc2e63bd8b46890c69c746b59cbcc21c3c5baf2737e03b204d6dc2cf78470b0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMmE4MWMzODM2ZWRlZjJkMGJhMTFkMjM1M2ZiNmRhYmM3NzcxNTBhN2NhODNlYTBkOWU5YTcwMzEzZmVhYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzMTFjZGZkMzcwY2U1YzA2YTZmZjQwYTgzYzUzZTAwZmU1MTZiMjkzNDFlNWM4OWJlNjNmOWUwMDU0ODIwMWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMzdhYWFhYzhhZjRmMGNiYjA4YTcxZjZlNTRjMjhmYjBhNDgxYjdlYWRlZWExMjEzNGM0NzM4NzUzNGU3ZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNkNDBhMWU0ODA1OTA1Mzc1YTc5Yjg0MTczNDAxMWZkNTkxYjRmN2M1MmIxOTk5NDUwMDZiNzcwZmU1NTAxODkifQ"
         }
       ]
     },
@@ -355,6 +351,6 @@
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-01T08:05:31.416Z"
+    "at": "2026-12-02T08:05:04.744Z"
   }
 }

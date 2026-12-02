@@ -10,7 +10,6 @@ Talon is an experimental runtime and is subject to change or removal at any time
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
 import tempfile
 import unicodedata
@@ -21,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from langchain_core.tools import BaseTool, tool
 
+from deepagents_talon._files import open_private_writer
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import (
     media_type_for_path,
@@ -198,7 +198,6 @@ def _staging_directory(root: Path) -> Path:
 
 
 def _write_private(path: Path, data: bytes) -> Path:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
+    with open_private_writer(path, exclusive=True) as stream:
         stream.write(data)
     return path

@@ -25,7 +25,7 @@ classifiers = [
 ]
 dependencies = [
     # Framework
-    "deepagents==0.7.43",
+    "deepagents==0.7.44",
     "langchain>=1.5.2,<2.0.0",
     # TODO: Remove this temporary floor once the pinned deepagents release
     # requires langchain-core>=1.7.2 for add_notification_metadata.
@@ -34,7 +34,7 @@ dependencies = [
 
     # Client-server architecture
     "langgraph-sdk>=0.4.14,<1.0.0",
-    "langgraph-cli[inmem]>=0.4.44,<1.0.0",
+    "langgraph-cli[inmem]>=0.4.45,<1.0.0",
     "langgraph-runtime-inmem>=0.39.0,<1.0.0",
     "httpx>=0.28.1",
 
@@ -60,7 +60,7 @@ dependencies = [
     "markdownify>=1.2.3",
 
     # Sandbox integrations
-    "langsmith[sandbox]>=0.16.3",
+    "langsmith[sandbox]>=0.16.4",
 
     # Tools
     "tavily-python>=0.7.26",

@@ -1,16 +1,22 @@
 ---
 type: testing guide
 title: Testing Guide
-description: Package-owned focused test routes for dcode, Talon, and release automation. Use this guide to distinguish product-boundary regression tests from CI balancing and release-evidence policy tests.
-tags: [testing, dcode, talon, release-automation, regression-tests, ci]
+description: Focused, CI-equivalent test commands for Deep Agents filesystem and binary-media behavior, dcode shard planning, and package and release regression boundaries.
+tags: [testing, deepagents, filesystem, media, sharding, ci]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-30T08:04:23.793Z
+    at: 2026-12-02T08:05:04.744Z
 sources:
   - id: openwiki-source-a5116e7a92fd114b50b38c00
     resource: repo://.github/scripts/release/release_pr_test_evidence.py
+  - id: openwiki-source-6e115e2c0860618907327d75
+    resource: repo://.github/scripts/tests/release/test_release_please_workflow.py
   - id: openwiki-source-79c2270e5e8602cce058b8ee
     resource: repo://.github/scripts/tests/release/test_release_pr_test_evidence.py
+  - id: openwiki-source-896a86077424a743b6627f69
+    resource: repo://.github/workflows/_benchmark.yml
+  - id: openwiki-source-164e2da859b5277df81c7d94
+    resource: repo://.github/workflows/ci.yml
   - id: openwiki-source-39d54136e46ddcf03c3b97f8
     resource: repo://.github/workflows/refresh_shard_weights.yml
   - id: openwiki-source-006b62af9993da1b48c11de8
@@ -19,196 +25,128 @@ sources:
     resource: repo://libs/code/scripts/update_shard_weights.py
   - id: openwiki-source-ab97e56cec03fa0232d357a1
     resource: repo://libs/code/tests/unit_tests/_sharding.py
+  - id: openwiki-source-669a6d1361755f2deb4515d2
+    resource: repo://libs/code/tests/unit_tests/test_model_metadata.py
+  - id: openwiki-source-f598809da8d8fbff2d7ae090
+    resource: repo://libs/code/tests/unit_tests/test_server_manager.py
   - id: openwiki-source-506bc86bf648cf0f5371e3c4
     resource: repo://libs/code/tests/unit_tests/test_sharding.py
-  - id: openwiki-source-0ad7ce4799b63dc215741642
-    resource: repo://libs/talon/deepagents_talon/channels/base.py
-  - id: openwiki-source-81698d033a5726401d48b135
-    resource: repo://libs/talon/deepagents_talon/config.py
-  - id: openwiki-source-fd3cc27f279ed4fb8aaca360
-    resource: repo://libs/talon/deepagents_talon/file_sending.py
-  - id: openwiki-source-267468fe937003d4716fe6c2
-    resource: repo://libs/talon/deepagents_talon/tool_approvals.py
+  - id: openwiki-source-303a7196a0e1a36cc078621b
+    resource: repo://libs/deepagents/deepagents/middleware/_blob_offload.py
+  - id: openwiki-source-fed4b84a38685f37e58018c5
+    resource: repo://libs/deepagents/deepagents/middleware/filesystem.py
+  - id: openwiki-source-0f308f1610986e2f3ed6d53c
+    resource: repo://libs/deepagents/Makefile
+  - id: openwiki-source-58bc0b41ad72708cee0fee6e
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_blob_offload.py
+  - id: openwiki-source-10e4084b6aa57e5cc82620b3
+    resource: repo://libs/deepagents/tests/unit_tests/test_end_to_end.py
   - id: openwiki-source-ba53b2ab73965694b2510a58
     resource: repo://libs/talon/Makefile
-  - id: openwiki-source-266f810628c26d9ced8dfceb
-    resource: repo://libs/talon/tests/channels/test_slack.py
-  - id: openwiki-source-c26c53a83cb32401584c1b77
-    resource: repo://libs/talon/tests/channels/test_telegram.py
-  - id: openwiki-source-5579730ec125bd0d3b15931a
-    resource: repo://libs/talon/tests/channels/test_whatsapp.py
-  - id: openwiki-source-8ff0443530eb892bd6b121d5
-    resource: repo://libs/talon/tests/test_config.py
   - id: openwiki-source-a69daa62c9a3eb9a49f09bf9
     resource: repo://libs/talon/tests/test_host.py
-  - id: openwiki-source-9b2c01939550b673ef6b4bed
-    resource: repo://libs/talon/tests/test_mcp.py
-  - id: openwiki-source-e0db085f967450f48196d999
-    resource: repo://libs/talon/tests/test_media.py
+  - id: openwiki-source-df8e616d4a20b5878bc1a05e
+    resource: repo://libs/talon/tests/test_mcp_auth.py
   - id: openwiki-source-4d6726e17c8a0c78539a7d33
     resource: repo://libs/talon/tests/test_runtime.py
-  - id: openwiki-source-68bbcf211edb7fd6a363bdf7
-    resource: repo://libs/talon/tests/unit_tests/test_archive.py
-  - id: openwiki-source-54e71837eba2502331d41e03
-    resource: repo://libs/talon/tests/unit_tests/test_discord_attachments.py
-  - id: openwiki-source-412987bb51db9ba8f655d511
-    resource: repo://libs/talon/tests/unit_tests/test_file_sending.py
-  - id: openwiki-source-882b145e301dbdb106dc8adc
-    resource: repo://libs/talon/tests/unit_tests/test_history_profiles.py
-  - id: openwiki-source-817808ec0e85107297729a56
-    resource: repo://libs/talon/tests/unit_tests/test_model_selection.py
-  - id: openwiki-source-8614e79d8a8371505c879e50
-    resource: repo://libs/talon/tests/unit_tests/test_pairing.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 ---
 
 # Testing Guide
 
-Choose the narrowest package-owned route that reaches the changed observable boundary. Product tests prove behavior delivered to an agent, channel, archive, or user. The dcode sharding and release-script tests instead prove CI scheduling and release safety policy; they do not execute the product behavior that their automation selects or permits.
+Run the narrowest package-owned route that crosses the behavior changed. For Deep Agents binary media, that normally means a middleware representation/integrity test and, when checkpointing, resumption, routing, or the agent/tool loop changed, an end-to-end agent test. Control-plane tests for sharding validate scheduling rather than product behavior.
 
-## Focused routes
+## Package routes
 
-| Change boundary | Run from | Focused route | Test kind and outcome |
-| --- | --- | --- | --- |
-| dcode unit behavior | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_sharding.py` | Planner policy: deterministic ownership, exactly-once execution, large-file hash splitting, and stale-weight fallback. |
-| dcode integration behavior | `libs/code` | `make integration_test TEST_FILE=tests/integration_tests/<file>.py` | Product/integration behavior; the integration target has its own 30-second timeout route. |
-| dcode shard timing data | `libs/code` | `make shard-weights` | Operations data refresh, not a product test. Records unit-suite durations and rewrites `tests/unit_tests/shard_weights.json`. |
-| release evidence or release-please workflow assertions | repository root | `python -m pytest .github/scripts/tests/release/test_release_pr_test_evidence.py .github/scripts/tests/release/test_release_please_workflow.py -v` | Automation-policy tests for workflows, check naming, conservative reuse, and release orchestration. |
-| Talon channel, runtime, archive, or history profile | `libs/talon` | `make test TEST_FILE=tests/<path>.py` | Package test route with bridge prerequisite and Talon pytest constraints. |
+From the package directory, install the test group with `uv sync --group test`, then use the package `Makefile`. These commands preserve the socket, parallelism, benchmark, and coverage policy used by the package rather than silently changing the test environment with an ad hoc `pytest` command.
 
-On pull requests, CI selects package jobs from changed paths; changes under `.github/**` and the release configuration inputs select the helper-script suite. The CI helper-script job runs `python -m pytest .github/scripts/tests -v`. Run the focused release files while iterating, then use that full route when a changed workflow or script can affect another helper-script assertion.
-
-## dcode: test behavior separately from shard policy
-
-`make test` defaults to dcode unit tests and runs pytest with xdist, disabled network sockets except Unix sockets, benchmarks disabled, and coverage. Override `TEST_FILE` with a test file or directory. `make integration_test` instead defaults to integration tests and uses a 30-second timeout; do not infer unit-test socket or coverage flags from that target.
-
-CI runs dcode's unit suite on Python 3.14 in six shards. The test conftest's planner assigns complete matching files before collection so a runner avoids importing other shards' tests. The planner uses the recorded per-file durations in `tests/unit_tests/shard_weights.json`: unknown files receive the median known weight, files larger than half of the ideal shard budget are collected by every shard and node-ID hash split, and the remainder are greedily packed by descending weight with a stable path tie-breaker. Thus the same inputs yield the same plan on every worker, and stale weights can degrade balance but must not skip or duplicate a test.
-
-```mermaid
-flowchart TD
-    Files["discovered unit test files"] --> Weights["recorded weights or median fallback"]
-    Weights --> Plan["deterministic greedy shard plan"]
-    Plan --> Owned["one owner collects ordinary file"]
-    Plan --> Large["large file collected by all shards"]
-    Large --> Hash["node ID hash keeps one share"]
-```
-
-*The dcode plan assigns ordinary files once and splits an oversized file by node ID while preserving exactly-once execution.*
-
-Test `test_sharding.py` when changing planner mechanics, shard parsing, discovery, or the weights-file coverage guard. It is policy coverage—not proof that a particular dcode feature works. Conversely, a feature change should run its owning product test as well as the planner test only when it changes collection, timing infrastructure, or test layout.
-
-### Weights refresh policy
-
-`make shard-weights` runs the entire dcode unit suite with durations enabled, no pytest cache, and the same socket and xdist shape as the normal unit target; `scripts/update_shard_weights.py` sums setup, call, and teardown time by file and writes the JSON weights. Durations are environment-sensitive, particularly for subprocess-heavy tests, so a laptop refresh is useful for local diagnosis but is not interchangeable with CI measurements.
-
-The scheduled `refresh_shard_weights.yml` workflow runs weekly on the CI runner type and also permits manual dispatch. It captures durations even when tests fail, derives the shard count from `ci.yml`, and compares current versus fresh plans against the same fresh timings. It opens or updates the automation PR only if fresh weights reduce the predicted slowest shard by at least 10%; otherwise it leaves the weights unchanged. Its PR changes balance only, and must retain the exactly-once invariant. Treat `shard_weights.json` as measured scheduling input, not a hand-tuned feature configuration.
-
-## Release automation: evidence reuse is opt-in and fail-closed
-
-The release evidence script decides whether a pre-release package unit-test step may reuse CI results from the matching release PR. `reuse=true` requires all of the following: a single squash-merged PR titled `release(<package>): <version>`; a tested PR commit descended from the release commit's parent; identical release code apart from that package's `CHANGELOG.md`; successful Ubuntu CI legs for the package and Python version, including every expected shard; and a built wheel whose import-package files byte-match tracked source except known generated files. A curated-notes commit whose tests were skipped may be walked past to the earlier qualifying tested commit.
-
-```mermaid
-flowchart TD
-    Start["built release wheel"] --> Merge{"matching squash release PR"}
-    Merge -->|no or ambiguous| Full["reuse false and run full suite"]
-    Merge -->|yes| CI{"complete successful matching CI legs"}
-    CI -->|no| Full
-    CI -->|yes| Tree{"only package changelog differs"}
-    Tree -->|no| Full
-    Tree -->|yes| Wheel{"wheel import files match source"}
-    Wheel -->|no| Full
-    Wheel -->|yes| Reuse["reuse true for unit-test step"]
-```
-
-*Reuse is allowed only after release ancestry, CI evidence, source equivalence, and wheel contents all qualify; every uncertainty selects the full suite.*
-
-The script reports `reuse=false` rather than failing the release on missing, ambiguous, or unreadable evidence, so the caller conservatively runs the full suite. CI reuse is **not** an unconditional substitute for wheel validation or full release tests: wheel comparison is a prerequisite to reuse, forced full-unit-test dispatch bypasses reuse, and release import checks still run even when reuse is true. Update `test_release_pr_test_evidence.py` alongside changes to job names, matrix/shard naming, release workflow gates, package mappings, or this decision logic. Update `test_release_please_workflow.py` for release-please dependency, condition, permissions, dispatch, or pending-release guard behavior.
-
-## Talon focused boundaries
-
-Run Talon's package route from `libs/talon`:
-
-```bash
-cd libs/talon
-make test TEST_FILE=tests/channels/test_slack.py
-```
-
-`make test TEST_FILE=...` first runs WhatsApp bridge JavaScript tests, then pytest with xdist, disabled non-Unix sockets, Unix sockets allowed, a ten-second timeout, and coverage. A direct pytest command bypasses that package contract.
-
-| Boundary | Focused route | Observe at the boundary |
+| Change area | Directory | Focused route |
 | --- | --- | --- |
-| Slack configuration, event conversion, admission, threads, outbound formatting, media, reactions | `make test TEST_FILE=tests/channels/test_slack.py` | Only eligible events reach handlers; DMs and mentioned-channel threads use correct conversation IDs; replies/uploads target the correct thread; unauthorized Slack control sequences and mentions are escaped. |
-| Telegram or WhatsApp admission | `make test TEST_FILE=tests/channels/test_telegram.py` or `tests/channels/test_whatsapp.py` | Rejected senders and group/outbound-loop cases do not dispatch. |
-| Archive persistence, retrieval, reset, scope, and pagination | `make test TEST_FILE=tests/unit_tests/test_archive.py` | Archive content survives resets where intended, remains scoped to its channel/chat, and deletion/reset isolates other scopes. |
-| Embedding profile and vector-history configuration | `make test TEST_FILE=tests/unit_tests/test_history_profiles.py` | Unsafe/malformed profiles fail without secrets, vector-space changes require explicit reindex, and timeout/indexing behavior releases capacity and preserves transcripts. |
-| Model selection | `make test TEST_FILE=tests/unit_tests/test_model_selection.py` | Operator selection, persistence, context budgets, and unavailable-model fallback. |
-| Assistant-home initialization and default approval policy | `make test TEST_FILE=tests/test_config.py` | Per-assistant home permissions and paths; first-run `tools.json` defaults; preservation and rejection behavior for an existing policy. |
-| Runtime graph and invocation boundaries | `make test TEST_FILE=tests/test_runtime.py` | Tool refresh/reload, graph replacement and approval-resume behavior, request-scoped authorization, persisted thread use, and runtime configuration. |
-| Sender pairing and revoked scheduled work | `make test TEST_FILE=tests/unit_tests/test_pairing.py` | Pairing-store safety and code lifecycle; adapter admission; operator-only controls; cancellation, job pausing, and withholding after revocation. |
-| Host lifecycle and scheduler boundary | `make test TEST_FILE=tests/test_host.py` | Startup/unwind and shutdown ordering, channel-to-thread/reply separation, commands, and host-managed channel/scheduler interactions. |
-| MCP reload and status | `make test TEST_FILE=tests/test_mcp.py` and `make test TEST_FILE=tests/test_host.py` | User-visible reload/status behavior and transactional runtime replacement. |
-| Files and prompt media | `make test TEST_FILE=tests/unit_tests/test_file_sending.py` and `make test TEST_FILE=tests/test_media.py` | Correct recipient delivery, staging cleanup, bounded media input, and outbound path containment. |
+| Deep Agents blob encoding, hydration, or failure behavior | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/middleware/test_blob_offload.py` |
+| Deep Agents agent-level blob/checkpoint behavior | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_end_to_end.py` |
+| Deep Agents video/media ordering | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/middleware/test_filesystem_video.py` |
+| dcode configuration or server handoff | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_config.py` or `make test TEST_FILE=tests/unit_tests/test_server_manager.py` |
+| dcode model switching | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_model_metadata.py` |
+| dcode shard planner and parser | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_sharding.py` |
+| Talon behavior | `libs/talon` | `make test TEST_FILE=tests/<path>.py` |
+| Release workflow assertions | repository root | `python -m pytest .github/scripts/tests/release/test_release_please_workflow.py -v` |
+| Release evidence-reuse decision | repository root | `python -m pytest .github/scripts/tests/release/test_release_pr_test_evidence.py -v` |
 
-### Assistant home, runtime graph, and host lifecycle
+Deep Agents' focused unit route is `make test TEST_FILE=...`: it uses pytest xdist, disables non-Unix sockets while allowing Unix sockets, disables benchmarks, and collects coverage. Its separate `make integration_test` route uses a 30-second timeout. dcode applies the same focused unit-test socket and benchmark policy and has its own 30-second integration route. Talon's focused route first runs WhatsApp bridge tests, then pytest with xdist, the socket policy, a ten-second timeout, and coverage.
 
-Use `tests/test_config.py` when changing first-run state or filesystem layout. `TalonConfig.ensure_home()` creates a private assistant home and its state directories, and initializes `tools.json` only when it is absent. The default policy requests approve/reject decisions for `update_tool_approvals`, `delete_conversations`, `update_mcp_server`, `start_async_task`, and `send_message`. Existing policy bytes must survive repeated initialization unchanged; malformed policy must fail rather than be replaced. The test also guards assistant-ID validation and rejects a symlinked assistant home when resolving the checkpoint database.
+For performance changes, use `make bench` (or `make bench-memory` where applicable). The reusable benchmark workflow installs the package test group and invokes those targets under CodSpeed wall-time or memory instrumentation; it is not the ordinary correctness-test route.
 
-Use `tests/test_runtime.py` for changes that affect the graph a turn actually invokes. Tool refresh can rebuild the graph between turns, while MCP reload must construct a replacement before committing the new tools and graph; a construction failure leaves the prior usable graph in place. An invocation retains its graph while awaiting a tool-approval decision even if a later replacement is installed. The runtime also binds an authorization handler only for that invocation and clears it afterward, and uses the request conversation ID as the graph thread ID across turns. These are concurrency and ownership tests, not merely tool-list tests.
+## Deep Agents filesystem and binary media
+
+`FilesystemMiddleware(..., offload_binary_content=True)` is an optional persistence boundary for inline binary content. It content-addresses valid inline base64 payloads by SHA-256, uploads bytes beneath `blobs/`, and replaces the checkpointed block with a `deepagents_blob` reference. Before a model call, referenced content is downloaded and verified against that digest, then restored as base64. A missing, malformed, unreadable, or digest-mismatched reference becomes a text notice rather than unverified model input. Offloading is best-effort: an upload failure leaves the original payload inline.
+
+A `CompositeBackend` may route `blobs/` to a backend distinct from the rest of the agent filesystem. Conversely, enabling offload when that prefix routes to a `StateBackend` warns and has no effect, because the bytes would still live in checkpointed state.
 
 ```mermaid
-sequenceDiagram
-    participant Host
-    participant Runtime
-    participant Active as Active graph
-    participant Approval
-    participant Next as Replacement graph
-    Host->>Runtime: invoke request with approval handler
-    Runtime->>Active: invoke graph
-    Active-->>Runtime: interrupt
-    Runtime->>Approval: request operator decision
-    Runtime->>Next: build replacement for a later reload
-    Approval-->>Runtime: approve or reject
-    Runtime->>Active: resume original interrupt
-    Runtime->>Runtime: commit replacement for future turns
+flowchart TD
+    Tool["tool or human inline media"] --> Offload["upload bytes by SHA-256"]
+    Offload --> Stub["checkpoint blob reference"]
+    Stub --> Hydrate["download and verify before model call"]
+    Hydrate --> Model["model receives base64 media"]
+    Hydrate --> Notice["missing or invalid blob notice"]
+    Notice --> Model
 ```
 
-*An approval-resume continues on the graph that created its interrupt; a replacement becomes the graph for later work only.*
+*Offload keeps binary bytes out of persisted messages while hydration preserves the model-facing media boundary and rejects untrusted stored bytes.*
 
-`tests/test_host.py` covers the host rather than provider-specific admission. It starts the runtime and channels before the scheduler; if channel startup fails, it stops channels that started or partially started and the agent, does not start the scheduler, and leaves the host non-running. On shutdown it continues stopping remaining components even if one stop raises. It also protects the separation between the host's namespaced agent thread and the provider conversation ID used for replies and cron origins.
+### Select tests by observable boundary
 
-### Sender pairing and revoked scheduling
+Use `tests/unit_tests/middleware/test_blob_offload.py` when changing how a message is represented at the middleware boundary. It covers arbitrary tool results, standard and OpenAI-style data URLs, `Command` message updates, passthrough of non-inline URLs, upload failure fallback, malformed references, and tamper detection. Add a focused case there for a new block representation or integrity/failure rule.
 
-Run `tests/unit_tests/test_pairing.py` for any change to pairing, host `/pair` handling, or the scheduling effect of revocation. The store issues a provider-bound, eight-character code for an unknown eligible direct-message sender; codes are single-use, expire, and cannot approve another sender or provider. Pending requests are bounded per provider and repeated live requests do not send another code. Pairing state is private, rejects symlinked files, and fails closed when corrupt.
+Use `tests/unit_tests/test_end_to_end.py` when the behavior depends on the compiled agent rather than merely block rewriting: filesystem reads and human images must checkpoint as references while the model gets bytes; resumed threads rehydrate from the blob snapshot even if the source file changes; blobs are downloaded once per run and may batch; and a routed blob backend supports tool screenshots. The same suite tests state-backed disablement and the user-visible missing-blob notice. Cover both sync and async paths where the changed boundary is shared by `invoke` and `ainvoke`.
 
-A paired sender may be admitted where the adapter can see them, but does not become a pairing administrator. The tests require `/pair` administration to remain operator-only and restrict listing/revocation to a DM; an operator can approve a code from either a DM or a guild/chat context. Pairing is opt-in and cannot coexist with open exposure.
+Keep other media tests at their distinct boundary. Video sampling and the ordering of synthetic media after a tool-result batch belong in `test_filesystem_video.py`; summarization's durable inline-media behavior belongs in summarization middleware tests. Run an end-to-end agent test in addition to a narrow middleware test only when the change affects graph state, checkpoint/resume lifecycle, backend routing, tool execution, or what the model actually receives.
 
-Revocation is an end-to-end host/scheduler boundary. It blocks subsequent sender input, cancels the sender's current and background work, pauses only cron jobs created by that sender, and turns an in-progress revoked scheduled run into `ScheduledRunRevokedError`. It must also withhold a completed scheduled result after revocation until the sender is re-approved. Environment-configured senders remain authoritative and cannot be revoked through the pairing mechanism.
+## dcode scheduling and shard-weight refresh
 
-### Channel admission and Slack
+The dcode planner assigns whole discovered test files to one CI shard using deterministic greedy packing of recorded per-file weights. An unknown file receives the median known weight. A file whose weight exceeds half the ideal per-shard budget is collected on every shard and node IDs are hash-partitioned, retaining exactly-once execution even when weights are stale. Stale data therefore harms balance, not correctness.
 
-Channel exposure is the first boundary: open accepts messages, self accepts configured operators or explicit self-originated signals, and allowlist accepts configured conversations or mention patterns; open configuration requires explicit acknowledgement. Telegram must reject group input and untrusted private senders. WhatsApp accepts self-originated input only with a boolean self marker and self-chat context, and does not dispatch the bot's outbound messages to other chats.
+`make shard-weights` is a local regeneration aid: it runs the full dcode unit suite with the CI-like socket and benchmark flags and emits all setup, call, and teardown durations to `scripts/update_shard_weights.py`. It writes per-file totals. Do not treat laptop measurements as an equivalent replacement for the scheduled refresh.
 
-Slack tests add provider-specific boundaries. Both bot and app tokens are required and must not leak through configuration representation; self exposure requires an operator. Slack drops bot/self, edited, bot-message, senderless, and plain public-channel message events before the agent, while a channel `app_mention` starts or continues the thread conversation. Allowlisted channels admit their threads and allowlisted users may DM. Outbound replies and media preserve the Slack thread destination; mention allowlists apply to posts, edits, command replies, and captions, and formatting escapes non-allowed Slack control sequences.
+The `refresh_shard_weights.yml` workflow runs weekly (and on manual dispatch) on `ubuntu-latest`, installs the dcode test group, and records the whole unit suite once with CI's test flags plus `--durations=0 --durations-min=0`. It deliberately retains duration output when tests fail, warning rather than aborting the measurement step. It derives the shard count from the `test-code` matrix in `ci.yml`, currently six, so the comparison cannot drift from CI's configured parallelism.
 
-### Archive and history profiles
+```mermaid
+flowchart TD
+    Suite["whole dcode unit suite on CI runner"] --> Durations["setup call teardown durations"]
+    Durations --> Fresh["fresh per-file weights"]
+    Current["current weights"] --> Compare["plan both at CI shard count"]
+    Fresh --> Compare
+    Compare --> Gate{"slowest shard improves by 10 percent"}
+    Gate -->|"yes"| Write["write weights and open or update PR"]
+    Gate -->|"no"| Skip["leave weights unchanged and create no PR"]
+```
 
-Archive tests protect data lifecycle rather than model behavior: resets preserve accessible archive history until an explicit scoped clear, searches and tools cannot cross channel/chat scope, transcripts are bounded and paginated, and `/reset-all-history` cancels active work before deleting the applicable history. When a deletion fails, retained registration supports retry instead of silently treating data as gone.
+*The refresh evaluates current and fresh packing against the same fresh durations and creates automation work only when the configured balance threshold is met.*
 
-History-profile tests are configuration and resilience coverage. They reject unsafe adapters and private/local base URLs without exposing credentials; a profile fingerprint represents vector-space compatibility rather than API keys or throughput settings. A model/vector-space change is refused until `DEEPAGENTS_TALON_HISTORY_REINDEX=1` explicitly rebuilds the vectors while retaining transcripts. Test remote embedding timeouts and indexing concurrency when altering that boundary: a timed-out search must free its slot, and search must not queue behind indexing at minimum concurrency.
+The comparison predicts each plan's slowest shard using those fresh test durations, then rewrites `shard_weights.json` only if fresh packing improves it by at least `MIN_IMPROVEMENT` (10%). When changed, the workflow uses an app token to force-push its automation branch and create or update the PR; otherwise it reports `changed=false` and creates no PR. Test planner or duration-parser changes with `test_sharding.py`, and use the workflow's exact duration command and CI-derived shard count when validating refresh behavior.
 
-### Retained Talon regression boundaries
+## Other focused regression boundaries
 
-Talon model-selection tests restrict changes to operators, persist an available selection across reset and restart, clear it on default selection, and apply the selected model's own context budget and summarizer while subagents retain the startup summarizer. An unavailable persisted choice is flagged and falls back to the startup model.
+### dcode launch and model ownership
 
-Talon media tests represent documents as untrusted path notices without reading contents, allow only bounded image blocks for model input, and reject outbound paths outside a trusted root. Discord attachment tests require local paths, images before documents, retained valid peers when another attachment fails or exceeds the cap, and no attachment dispatch from an unadmitted sender. Send-file tests cover backend bytes, safe recipient filenames, captions, rejection before sending for unreadable/oversized files, subagent exclusion, and staged-file cleanup after success or failure.
+dcode is client/server software: the client prepares a session while the server owns model construction and the graph. Use `test_server_manager.py` for serialized filesystem-tool allowlists, relative MCP path normalization, policy ownership, and server lifecycle. Use `test_model_metadata.py` for validation before model construction, distinguishable workspace/metadata failures, rollback after a failed switch, and auxiliary selection in the server runtime environment.
 
-`/mcp-reload` reloads without agent invocation and returns generic success, unavailable, or failure responses. Runtime replacement is transactional, preserving working tools and graph after a failed replacement. MCP loading reports unauthenticated OAuth and connection failures through safe status results without tools or transport detail, while a healthy server can still load when another fails.
+### Talon lifecycle and MCP authentication
 
-## Before finishing
+Talon runtime tests require tool and MCP graph replacement to be transactional, preserve the graph that raised an approval interrupt until that approval resumes, scope authorization handlers to an invocation, and retain a request conversation ID as the graph thread ID across turns. Host lifecycle tests require failed channel startup to unwind started and partially started channels and the agent without starting the scheduler, require shutdown to continue after a component stop error, and preserve the provider conversation ID separately from the namespaced agent thread used for a reply.
 
-1. Run the focused product route for changed behavior; run planner or automation-policy tests in addition only when that control plane changed.
-2. For dcode timing changes, use `make shard-weights` deliberately and review the JSON diff as scheduling data; do not claim it validates product behavior.
-3. For release changes, run both focused release test files, then the complete `.github/scripts/tests` route when shared workflow assumptions changed.
-4. For Talon configuration, runtime, pairing, or host changes, add the applicable focused route: `tests/test_config.py`, `tests/test_runtime.py`, `tests/unit_tests/test_pairing.py`, or `tests/test_host.py`. Pairing changes that can affect cron delivery require the pairing route even when no scheduler file changed.
-5. For Talon, use fake gateways, temporary storage, and fake providers; assert dispatch, persisted/archive state, status, scheduled result, or delivered output rather than helper ordering.
-6. Run the package lint route after focused tests where the package Makefile provides one.
+Use `tests/test_mcp_auth.py` for token persistence, callback registration, OAuth discovery, device flow, and client registration. Its security boundary includes private credential storage, safe callback handling, and refusal of unsafe resource metadata, private DNS targets, and discovered redirects before credentials are sent.
+
+### Release automation
+
+Run `test_release_please_workflow.py` when release-please dependencies, conditions, pending-release deferral, dispatch, or package wiring changes. Release maintenance fails closed on missing release-PR output, defers rather than polls while a release is pending inside serialized maintenance, and a post-publish dispatch resumes deferred work.
+
+Run `test_release_pr_test_evidence.py` for reuse gates. Reuse is fail-closed: it requires the matching squash release PR, successful complete package and Python CI legs, only the package changelog differing in release code, merge-parent ancestry, and byte-equivalent tracked import-package wheel files except known generated files. Failure yields `reuse=false` and a full suite. The tests also ensure gates apply only to selected setup and unit steps, wheel import checks always run, and the release package-to-CI-job mapping stays aligned.
+
+## Completion checklist
+
+1. Run the owner package's focused `make test TEST_FILE=...` command and its lint target when applicable.
+2. For Deep Agents binary media, run `test_blob_offload.py` for representation or integrity changes; also run `test_end_to_end.py` for graph, state, routing, resume, or model-observable behavior.
+3. For dcode sharding, run `test_sharding.py`; only use the weekly workflow's full-suite CI-run duration capture to decide an automated refresh.
+4. Pair Talon host, runtime, or MCP changes with the corresponding focused target.
+5. Pair release automation edits with both release-focused Python test files, and run `python -m pytest .github/scripts/tests -v` when shared assumptions change.

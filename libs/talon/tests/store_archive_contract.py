@@ -8,10 +8,10 @@ import pytest
 from langchain_core.embeddings import Embeddings
 from langchain_core.messages import HumanMessage
 
-from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.config import TalonConfig
-from deepagents_talon.history_backends import open_history
-from deepagents_talon.store_archive import StoreConversationArchive
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.backends import open_history
+from deepagents_talon.history.records import ArchiveScope
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -148,7 +148,7 @@ async def _assert_content_reuse(
 async def _wait_for_content_vectors(archive: StoreConversationArchive) -> None:
     async with asyncio.timeout(60):
         while True:
-            pending = await archive.vectors.archive.pending(SCOPE)
+            pending = await archive.index_pending(SCOPE)
             vectors = await archive.vectors.store.asearch(
                 archive.vectors.namespace("test", "one"), limit=20
             )

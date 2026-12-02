@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:2744709efded2b47aa645725db22167b7eb59a52a78225b1555354c9329401c3",
+  "pageVersion": "sha256:1de652f3b78192f62acfa3746bf5f5f68152a87e31c6f988d10fd6faea2a80dd",
   "claims": [
     {
       "id": "claim_fbd29786919e418c9820b9d34e35ada3",
@@ -8,7 +8,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/deepagents_talon/runtime.py#L465-L626",
-          "version": "repo-lines-v1:sha256:96da154a132a345eecea26270b96ca6b0e80026507d217c81c57090eca04066d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhYzZkZmJiNzZjNWZjYzRiY2QzNzI1ODk1MzU4Y2U4YmNlYWI1Y2I1ZWIxMjYzMDc2ZWM5Y2FhMTY3ZWVjMDM0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2ODQ0ZDU0NzdjODA3OWU5OGQ4YjYwY2Y0NzYzYjUzZTYwMjNlZTlhMzRkNmU1ZDA4Mzg2YTFlNDcyNTFlYzkxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwNjA0NjFiMGJjNmUxMWExMWUxOGY1YTg0ODkwMmU2YzQ0NWEyNzkyNjQwMmZhY2I4OGI3MGZhMmVlMTNiODJhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzMjIwNWIyNGY3YjliMTY0ZDNjMTA4MThlMWRiOTJlYjJkNGE4ZTdiNzhkMDk2ZTMzNzU2NjIxMDFhMWQ3M2ZhIn0"
+          "version": "repo-lines-v1:sha256:71267a5439c05678b2031b93aeaf49695efddc73ef85e6f20139499e439f60e3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhYzZkZmJiNzZjNWZjYzRiY2QzNzI1ODk1MzU4Y2U4YmNlYWI1Y2I1ZWIxMjYzMDc2ZWM5Y2FhMTY3ZWVjMDM0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2ODQ0ZDU0NzdjODA3OWU5OGQ4YjYwY2Y0NzYzYjUzZTYwMjNlZTlhMzRkNmU1ZDA4Mzg2YTFlNDcyNTFlYzkxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwNjA0NjFiMGJjNmUxMWExMWUxOGY1YTg0ODkwMmU2YzQ0NWEyNzkyNjQwMmZhY2I4OGI3MGZhMmVlMTNiODJhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzMjIwNWIyNGY3YjliMTY0ZDNjMTA4MThlMWRiOTJlYjJkNGE4ZTdiNzhkMDk2ZTMzNzU2NjIxMDFhMWQ3M2ZhIn0"
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/runtime.py#L831-L919",
@@ -38,7 +38,7 @@
         },
         {
           "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py",
-          "version": "repo-file-v1:sha256:2c296af1fbf24abdf6b6ef5c6c02e38ccabddb6c974df762a521226250a83b50"
+          "version": "repo-file-v1:sha256:6956bce1ad35a4a37c578ade262206123053ef9ffe908a6d49de2af34cb943ff"
         }
       ]
     },
@@ -56,7 +56,7 @@
         },
         {
           "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py",
-          "version": "repo-file-v1:sha256:2c296af1fbf24abdf6b6ef5c6c02e38ccabddb6c974df762a521226250a83b50"
+          "version": "repo-file-v1:sha256:6956bce1ad35a4a37c578ade262206123053ef9ffe908a6d49de2af34cb943ff"
         }
       ]
     },
@@ -179,10 +179,84 @@
           "version": "repo-lines-v1:sha256:4bad9a29738fd384e42270c83ebc95c4025a1b946f47d5e07c23c031b4277679:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzMzNhYjcwM2MwZTFlMmNjYWRhYTViNzRhNDZlYjNiMTk1OTkzNDIwODI2NTM2ZjFkMmZkMTk2NzMxNjVlODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVjNDIyZGUyM2YzYzZiNzQ4NGE4ZTcyNGExMWUyYTI1MWZmMWRhOGI4ZDUyY2Q4NDc4OWM0NDExYzdiM2FmODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJkM2JjZDdlN2YxOGE2MzNlMzg0OTNhODEzMjE2OGM3NTY5OTM4NjlhNmYzODQ3MzUyYjI0MmI0NDE0MWEyZWMifQ"
         }
       ]
+    },
+    {
+      "id": "claim_8143298a894c489ea7c31381126d7422",
+      "statement": "The public deepagents package re-exports create_deep_agent and its principal agent, middleware, subagent, and profile types; create_deep_agent assembles the configured middleware-backed graph and delegates compilation to LangChain create_agent with persistence and state options.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/__init__.py#L3-L47",
+          "version": "repo-lines-v1:sha256:4f590219499c0d5235304e7114996a559f61d97c363465ce238dca38c134e929:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhZWQ5MTY4MTRlZjhjYjcwYWFkYjA4ZTliNWQwNGVlMDI5MTMxMWE2YjE0YjVkZTUyNTExZDRkMjBmZTNmOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1MzQwNGY1N2YwZjAxNDBlMTY2ZGRkOTI0N2EwNzE2NDM0ZTQzOGM4NDNiMzkyNTY5MjE0NmJlYzA0MGNjZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBlYzM5YTRlNjc2NGIxMTM4YzYyNzNjZjJmMjRjNmJmZmEyMmJjMWM0NDAwM2Q2ZDQzZGU4NDU4Zjk1MzA4NTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY5NDE2ZTA5Zjc4YmEzMTZjMDMyNTY4MjEzYjg1NWVlNzU2ZTQxNTY1ZDkxOGYwOTUxOWM4MWZkNjIwZjQwNjAifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L296-L316",
+          "version": "repo-lines-v1:sha256:5718e37b6d2ffd360857192886ac185407b24a475e95f554a848ff2ae366c8e4:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmOWZhMDZhOWI2ZGViYmQ4NzFiNjllMzI3ZjNhNjE4OTg3N2Q2YTg1OGI5OThjZTBkOWU3MDU1NTFiMDJkMjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjNWE4MjViOGYyY2YxYzNhYzc1OWYwNmUzMDVkMWQzYTExN2FhNzFmOWZhNTZkMmMyNzNhNWFiNjdhMWQ2ZDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM4YWU2MGEwOWE3ODRiNDdlYTA4NTMxNmJmZjkyYzY4MDExZGQ2NzBkODlmMjhkYWY1ZGE5YmI2YWU0MWJjNDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZkZDhkNjZjMGFmZDQyZWU3YjlkZWI0OWYwZTgwZWFmNmFmZDgxNjE3MzU3MTQ4Njg0NWExNThlNzNjYWNkNTYifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L923-L1045",
+          "version": "repo-lines-v1:sha256:641cfdb55075a48c8ef54bdb68c7e7629bef12d2e73257f45af300b7f3e68989:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3M2Q0MjdkODM3YzNjOTU2YTcwNjZkOTU0N2NmZDczZWFhYjViYmYzNTA5YTcyNTkyYzExNTk4OTZhYTljYzgwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZjQ5ZWI5NWQxNjAxOWNkNTFiZTQ0ZDM2MTFiZjQ3YWYyYzM3ZTgwMjk1NGQyZjc1MWE1ZmFjMTM2YjBhMWRiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMTY0OWFkMTllNzQ0NWFmMGY2NDQwNGUwZDA1YmRmNTljOTE3YTg1ODgzMzE1OGRjOGI1MDgzNGYzN2Y5ZTdiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNGVmOWZiN2UxOGE4NTE1MTk2YTU0ZTgzYWNjMGVmZDI5MmM0MDZiOTQ5NjAxMjM1NTA5ODg4N2JjMWE1MjZmIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_f71f99f71d274f29bdfe47b45390e31c",
+      "statement": "dcode's cli_main handles encoding and version fast paths, dispatches diagnostic commands before managed-policy enforcement, and installs termination-signal handling before the stateful application path so cleanup can run during signal-driven exit.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/main.py#L5577-L5688",
+          "version": "repo-lines-v1:sha256:5cdca5993503e468264290886028b2d50c6cddef4f33214ac3e412380292a26f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNTM3MWRmZGY3MWI4NjE1ZTY2NTExZGFkMTc0YjM1ZWI2YjAzNTQwMjUwYjRjZmRmN2U4MDYzMjM1NjhmZmI5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZDY4ZjZlNzlmYTI1ODU0ODg2MjhjZjJhMDRhY2Y2NjllZTFkNGY1NmUyNjZjYmE5N2I1YWFiY2Q1OWFjZWRiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMjgyNDE5NzBkZjI1ZTk1OTI3NjRlYTZlNjFiMDgxYzU0ZDcyYWZkZWU4MDdlMjU0NDhjNzYzM2Y5ZjM2ZmUzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMDM5NDQxMDg5YTdhZjhmODk1NjQ4ZjZkODc1YTQ5OGNkOTU2MWQ2YWQ4YmQxZjM5N2MxNTZhOGQyNWZlZmNjIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_8d4791c192664b79970378f4bf2d7645",
+      "statement": "The dcode server graph factory builds a workspace-bound runtime from environment, credentials, tracing, model, tools, optional sandbox, and agent factory; its cached runtime is load-bearing because MCP discovery, sandbox creation, and cleanup must occur once, and make_graph requires a thread ID plus workspace context for server executions.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/server_graph.py#L1273-L1293",
+          "version": "repo-lines-v1:sha256:61fe1f2ab8e41d2ec36909ec456da58537c10cedeb17025a90e28a9bf0f2809d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEyNWY1YWQzNjU2YzhmYzJmNjgxNTllOTVjMmQ4YjM2Yjk0NjM1YjIxMTdkZDc5YTE4NWNiODRiOGU1ZGYwZWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxNjNkZjE0MzFkYjFhNmQ3MGMyYjM3OWM2OWJkYzg1NjdmZTVhZTY3ZmRiZjcwZDEyMjcyOTBmYTYxNmU3NDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE0OTE4YmY5ZmM2N2NlM2U2OGFlYTdjZWNkZmM4NmFlOGVkMzcxZTk0YzdlYTc4YzA4YTlmMzE2MGQ1N2M4YmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/server_graph.py#L361-L375",
+          "version": "repo-lines-v1:sha256:fbef770fd3c6779cdce43d8538a505a1f470a6328371b6b656d81cdde45e33bb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2ODQwMDMzNGNiODYyMGJhNjgxNDUxODFiNmE2YmE4YmIyMzNiMmY5N2UxYTA3NGZkNTJlMWYxZTk5YWU2OGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkNDM0Njc2OTI3NDYwNTA0MmFjZGYyNTg5NjQ3NjcwNmYzYmEwMjkwYWVlODExMjk4MThlNGE3NjhiMTUxNmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFmZTJiZTA0OTYyMzNiZGE3NTA1YWNiZTZhMWM5NTU3YWFiNzdiZjI3YWY2ZGExNDllNGZiNjY5MTEwYTMxOTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUwODdiY2JiNTg3OTBlNjhmMzQ2YjM3YWM2MzZkYzhmMjA3MDlmMmNkMWY5YThkN2JkYzQzYzAyMjhhYTM0MDQifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/server_graph.py#L696-L770",
+          "version": "repo-lines-v1:sha256:dc59a02c5b6c1f9974762087fa2405dd755c03b74567c76717d1f2a483573180:eyJzZWxlY3RlZExpbmVDb3VudCI6NzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlY2ExN2U4MGFiOThiMGU1YTY5YjBjNGNlMTk0YTgxYWJiNGM2MTVkNDNlMDIzZTlhZjk0MjMyZmU0ZjA5MDQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5OTQ1NGM3NWZkMGQ5ODY2MjA0NmZlODFiMTg5ZDY1NjczNDUzY2YwM2IxZjk0NjZkNTYzZDA1MmNkM2QyNmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM5ZWZkOWUxNzJlNTE2NDhjYzY1N2RiZWEwNDYxM2ZiNzc5M2Q2ZjZjYmViOTIyZjE2YWVkYTZmZDRhMTlmNTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyZjU3MGEyOGFhOWFiODYxNTU3MDdjYWI2MjJhMzM5YWJkNTkyYzdhYTU3ZTZmZTQ3NTgyMjQ1MmMwM2E1MDQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e9b26e5133ad41f398616cfd0b9b7dc7",
+      "statement": "The Talon executable owns process assembly: it validates/materializes configuration, selects enabled channel adapters, opens sandbox/checkpoint/history contexts for model-backed operation, loads MCP tools into DeepAgentRuntime, and gives the runtime plus channels to TalonHost.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L215-L313",
+          "version": "repo-lines-v1:sha256:05f65931607b5f9cd6401db02edc5a0b9718b3e5a5f188881409e4bd281cc235:eyJzZWxlY3RlZExpbmVDb3VudCI6OTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmYzkyMjNhY2Y4NmU1MDA5NmE0NDUzMzMzNDE4ODZkMTc0MWU1NTdhZDFmMDRhMjA2ZmFhOGJmOTg2MzdhOWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0NWRjY2NiN2JmYmEwYTZjNzI0MjNlYTE2NjdiMjMwNTBjNzY5MzM1MmEzOTU1YjZhNmNhYWRmMTVkZTA3NmUifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L331-L348",
+          "version": "repo-lines-v1:sha256:af4764df0025b56db176b26adc4bb49a5f5f167f0f5feaf2536cdb159a0df573:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE1YzZiZmJjNDA0NjhkZWM3YjI1ODUzZjBlNDhiMDU0YmE5MjE3OWU5NDEyNGQ3YTBjMjIwZDgxMWQ5MWMxMTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5ZjAzOTcyZDY1ZGNmZTVhN2Y5NjhkMzVkYmJlMzJjNzk3MWQ0MzM4ZWI4MzAxZjk5ZWEwYWFjYmI5NWM0NjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5MWY4NGM1NGExOGI1YmZkZjg0YmJmNjMxZjI1OTQyNTMxZTg1NWE3MTk1ODFlZjg1YTM4N2NjODM2YWUwYjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjNjU5NWNhYTNjN2I2MDczN2MwZjRhYzIyYjlhMzJkZDk3ZjYwMGM5ZDdkNDRhODNmYjU3MzUwMmE0MTNmMjQifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L66-L124",
+          "version": "repo-lines-v1:sha256:d051d4cc2eccd5415f5a6377f8c1af6694330af562d0a4ca7ebbff82e08e4c7c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwYmM1MTI2NWRhM2M0OTRiZGQyOTQwOGMwZTE3NzY2NWJmZWFkNmZkMjc5MzZmMDU5ZDJjNTU3YjE5YTNjZTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmYTIwODU4YWY2NDI0N2FhNDdmMzFkMWUwMDQ0ZjcxMDc1NmJkMjc0Y2Y1MmYwODk3ZjgxNTU3YzU1MjViZjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM2MDlmMWYzZGE4ZTliODUxMzE3ZTFhOTcxYWM5N2M1YTE2YmQ5NjYzYzZjNzMzMTIzMTk2ZjI5NTg0MTI5MjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiODhmYzQzM2Y2YTQ3MzdlMmFlNmZhNzgxZWE2ZWQ3MTdmZjQ4NjRmNWJjMmJjYTAxODJjZGNjODYzMzQxMjQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_ff97520cc5ab41b8bcc33d3971575170",
+      "statement": "Partner sandbox packages are provider-specific adapters: for example, the Daytona integration depends on the Daytona SDK while implementing Deep Agents sandbox protocol response types atop BaseSandbox, keeping provider transport concerns outside shared graph construction.",
+      "evidence": [
+        {
+          "resource": "repo://libs/partners/daytona/langchain_daytona/sandbox.py#L12-L20",
+          "version": "repo-lines-v1:sha256:0c4a308da870c24c896a6bffa631d2ed04a5f1b4cdd80f2855126eec74b18076:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmFjODc1YjA4YTczMzg1MDg1MmMzMzBiNThiM2FkNjkyODJjZDE3NjJmMjQ0YjJhMWJmNzg1OTVlZWM1ZTc1MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjE0ZWRjMDQxYWQxYzQ1OTI0ODMxMWU1Y2I2NTRlNDlkMDlhNDYwY2U3OWNjYjYyMDBkYmIzZmM5M2UzODk1ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTNkNjFmZWU3ZjFlYWIxOWNlZTMwY2QzMWE1NjRhNGY5ODJjZWNiYzVkMzM3YTRjOWQwMDQ4YzRlNTlhYzMzNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2QwNDg0M2Y4ZDAyZTZiMjExMjUxOWQ2Mjk5MjAwYmMxZGVlZTJjODNhNmM4YmQzZmZjZDE5YmE1MzFmZTlkOCJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-30T08:04:23.793Z"
+    "at": "2026-12-01T08:05:31.416Z"
   }
 }

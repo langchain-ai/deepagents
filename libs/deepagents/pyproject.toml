@@ -1,6 +1,6 @@
 [project]
 name = "deepagents"
-version = "0.7.43"
+version = "0.7.44"
 
 description = "Production-ready, extensible agent harness with a built-in filesystem and context management, sub-agent delegation, skills, and long-term memory."
 readme = "README.md"
@@ -24,8 +24,8 @@ dependencies = [
     "langchain-core>=1.8.5,<2.0.0",
     "langchain-anthropic>=1.7.13,<2.0.0",
     "langchain-google-genai>=4.4.3,<5.0.0",
-    "langgraph>=1.2.24,<2.0.0",
-    "langsmith>=0.16.3",
+    "langgraph>=1.2.25,<2.0.0",
+    "langsmith>=0.16.4",
     "packaging>=23.2",
     "wcmatch>=11.0",
 ]

@@ -1,7 +1,7 @@
 # Files
 
-- [Agent Client Protocol Integration](acp.md)
+- [Agent Client Protocol Integration](acp.md) - How the generic Deep Agents ACP adapter maps editor sessions to LangGraph, and how dcode supplies policy, tools, MCP authority, and fenced durable persistence.
 - [GitHub Action Integration](github-action.md) - Run one bounded, headless dcode task from a GitHub Actions job. Covers the composite action contract, published deepagents-code runtime boundary, safety controls, state lifecycle, and verification.
-- [MCP Integration](mcp.md) - Configure, trust, load, authenticate, and operate MCP servers in dcode and Talon. Covers configuration provenance, remote and stdio safety, OAuth credential lifecycle, call deadlines, and reload behavior.
-- [Sandbox and Partner Integrations](sandbox-partners.md) - Optional partner packages provide remote sandbox backends or an in-process QuickJS interpreter for Deep Agents. This page distinguishes provider selection from a complete security boundary and documents QuickJS lifecycle, authority bridges, persistence, and cost transport.
-- [Talon Runtime Integration](talon.md) - Operator guide for the experimental Deep Agents Talon host, its CLI composition, assistant-home state, channel admission, approvals, persistence, and sandbox boundaries.
+- [MCP Integration](mcp.md) - Configure, trust, load, authenticate, and operate MCP servers in dcode and Talon. Covers configuration provenance, server status, OAuth lifetime, timeouts, private status APIs, and isolated failures.
+- [Sandbox Partner Integrations](sandbox-partners.md) - Optional dcode sandbox packages adapt provider resources to the Deep Agents sandbox backend contract. This page documents the shared execution and file-transfer behavior, provider-specific lifecycle semantics, and the distinct in-process QuickJS integration.
+- [Talon Runtime Integration](talon.md)

@@ -53,17 +53,11 @@ def _load_snapshot(home: Path) -> HooksSnapshot | None:
         try:
             document = json.loads(stream.read().decode("utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            return HooksSnapshot.from_config(
-                HooksConfig(hooks={}),
-                diagnostics=(
-                    HookDiagnostic(
-                        code="config_read_failed",
-                        severity="warning",
-                        message=f"Failed to read hooks config at {path}: {exc}",
-                        field=str(path),
-                    ),
-                ),
-            )
+            # The operator has a policy file, but its contents are unknown. Treating
+            # that as "no hooks configured" would silently drop every rule in it, so
+            # refuse the turn the way an unreadable tools.json already does.
+            msg = f"Failed to read hooks config at {path}: {exc}"
+            raise ValueError(msg) from exc
     config, diagnostics = _parse_hooks_document(document, path)
     config = config if config is not None else HooksConfig(hooks={})
     source = FileHooksSource(location=str(path))

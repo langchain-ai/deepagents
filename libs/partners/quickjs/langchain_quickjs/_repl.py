@@ -483,7 +483,13 @@ class _Slot:
         ctx = self._require_context()
 
         def _names() -> list[str]:
-            return list(self._tools)
+            # A deferred tool stays callable but unlisted, so code can't read
+            # the names of tools that tool search has not shown the model.
+            return [
+                camel
+                for camel, tool in self._tools.items()
+                if (tool.extras or {}).get("defer_loading") is not True
+            ]
 
         def _has(name: str) -> bool:
             return name in self._tools or name in self._tool_aliases

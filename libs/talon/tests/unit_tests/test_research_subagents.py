@@ -288,7 +288,7 @@ async def test_local_subagents_retain_mcp_protections(
         assert received == [("", "default")]
         message = child._seen[-1][-1]
         assert message.status == ("error" if fail else "success")
-        assert message.content == ("MCP protocol error -32602: Invalid query" if fail else "found")
+        assert message.content == ("MCP protocol error -32602." if fail else "found")
         assert "hidden-error-data" not in str(child._seen)
         assert current_authorization_invocation() is None
         assert current_authorization_attempt() is None

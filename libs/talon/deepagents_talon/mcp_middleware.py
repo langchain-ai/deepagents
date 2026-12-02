@@ -37,7 +37,7 @@ def _format_mcp_leaf_error(leaf: BaseException, seen: set[int]) -> str | None:
         return None
     seen.add(id(leaf))
     if isinstance(leaf, MCPError):
-        message: str | None = f"MCP protocol error {leaf.code}: {leaf.message}"
+        message: str | None = f"MCP protocol error {leaf.code}."
     elif isinstance(leaf, (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException)):
         message = "MCP tool call timed out."
     elif isinstance(leaf, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):

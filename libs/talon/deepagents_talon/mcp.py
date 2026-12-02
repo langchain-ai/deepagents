@@ -39,7 +39,7 @@ from deepagents_talon.authorization import (
     set_authorization_attempt,
     set_authorization_invocation,
 )
-from deepagents_talon.deadlines import run_with_utc_deadline
+from deepagents_talon.deadlines import Deadline, run_with_utc_deadline
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
     FileTokenStorage,
@@ -650,12 +650,8 @@ async def _run_authorized[AuthorizedResult](
         if timeout_seconds is None:
             result = await operation()
         else:
-            result = await run_with_utc_deadline(
-                operation,
-                timeout_seconds=timeout_seconds,
-                timeout_message="MCP tool call timed out",
-                suspend_while=lambda: attempt.binding is not None and not attempt.completed,
-            )
+            attempt.deadline = Deadline(timeout_seconds, "MCP tool call timed out")
+            result = await attempt.deadline.run(operation)
     except asyncio.CancelledError:
         await _finish_authorization(
             attempt,
@@ -675,6 +671,7 @@ async def _run_authorized[AuthorizedResult](
         await _finish_authorization(attempt)
         return result
     finally:
+        attempt.deadline = None
         reset_authorization_attempt(attempt_token)
         reset_authorization_invocation(invocation_token)
 

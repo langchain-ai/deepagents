@@ -14,7 +14,11 @@ from mcp.client.auth import OAuthFlowError
 from mcp.shared.exceptions import MCPError
 
 from deepagents_talon import deadlines
-from deepagents_talon.authorization import current_authorization_invocation
+from deepagents_talon.authorization import (
+    AuthorizationBinding,
+    current_authorization_attempt,
+    current_authorization_invocation,
+)
 from deepagents_talon.mcp_auth import MCPAuthorizationError
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY, talon_mcp_middleware
 
@@ -82,13 +86,15 @@ async def test_protocol_error_reaches_model_without_error_data() -> None:
     request = Request(tool, {"id": "call-8", "name": "remote_search", "args": {}})
 
     async def handler(_request: Request) -> ToolMessage:
-        raise MCPError(-32602, "Invalid query", data={"private": "response-body"})
+        raise MCPError(
+            -32602, "Invalid query: token=private-marker", data={"private": "response-body"}
+        )
 
     message = await talon_mcp_middleware().awrap_tool_call(request, handler)
 
     assert message.status == "error"
     assert message.tool_call_id == "call-8"
-    assert message.content == "MCP protocol error -32602: Invalid query"
+    assert message.content == "MCP protocol error -32602."
     assert message.artifact is None
     assert current_authorization_invocation() is None
 
@@ -161,9 +167,13 @@ def _http_status_error() -> httpx2.HTTPStatusError:
         (
             ExceptionGroup(
                 "task group",
-                [MCPError(-32602, "Invalid query", data={"private": "secret"})],
+                [
+                    MCPError(
+                        -32602, "Invalid query: token=private-marker", data={"private": "secret"}
+                    )
+                ],
             ),
-            "MCP protocol error -32602: Invalid query",
+            "MCP protocol error -32602.",
         ),
         (
             _connect_runtime_wrapper(),
@@ -263,3 +273,42 @@ async def test_mcp_invocation_times_out_across_simulated_sleep_jump(
     assert message.status == "error"
     assert message.content == "MCP tool call timed out."
     assert current_authorization_invocation() is None
+
+
+async def test_authorization_started_before_expiry_suspends_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("deepagents_talon.mcp.MCP_CALL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(deadlines, "WALL_CLOCK_CHECK_INTERVAL_SECONDS", 10.0)
+
+    async def handler(_request: Request) -> ToolMessage:
+        await asyncio.sleep(0)
+        attempt = current_authorization_attempt()
+        assert attempt is not None
+        attempt.bind(AuthorizationBinding("remote", "call-8", float("inf")))
+        await asyncio.sleep(0.1)
+        attempt.complete()
+        return ToolMessage(content="authorized", tool_call_id="call-8")
+
+    message = await talon_mcp_middleware().awrap_tool_call(_mcp_request(), handler)
+    assert message.content == "authorized"
+
+
+async def test_mcp_timeout_restarts_at_credential_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    monkeypatch.setattr(deadlines, "utc_now", lambda: now)
+
+    async def handler(_request: Request) -> ToolMessage:
+        nonlocal now
+        attempt = current_authorization_attempt()
+        assert attempt is not None
+        attempt.bind(AuthorizationBinding("remote", "call-8", float("inf")))
+        now += timedelta(hours=1)
+        attempt.complete()
+        now += timedelta(hours=1)
+        return ToolMessage(content="stale", tool_call_id="call-8")
+
+    message = await talon_mcp_middleware().awrap_tool_call(_mcp_request(), handler)
+    assert message.content == "MCP tool call timed out."

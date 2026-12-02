@@ -1051,12 +1051,15 @@ def _cron_job(tmp_path: Path, *, prompt: str = "scan the market", channel: str |
     )
 
 
+@pytest.mark.parametrize("ready_on_wake", [False, True])
 async def test_scheduled_run_times_out_across_simulated_sleep_jump(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, ready_on_wake: bool
 ) -> None:
     """A scheduled run waking past its UTC deadline times out without waiting on monotonic time."""
     monkeypatch.setattr("deepagents_talon.host._SCHEDULED_RUN_TIMEOUT_SECONDS", 1800.0)
-    monkeypatch.setattr(deadlines, "WALL_CLOCK_CHECK_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(
+        deadlines, "WALL_CLOCK_CHECK_INTERVAL_SECONDS", 60 if ready_on_wake else 0.01
+    )
     now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(deadlines, "utc_now", lambda: now)
 
@@ -1069,6 +1072,8 @@ async def test_scheduled_run_times_out_across_simulated_sleep_jump(
         run = asyncio.create_task(host.run_scheduled_job(job))
         await _wait_for_request(agent, "block")
         now += timedelta(minutes=31)
+        if ready_on_wake:
+            agent.released.set()
         with pytest.raises(TimeoutError, match="wall-clock timeout"):
             await asyncio.wait_for(run, 2)
 
@@ -1089,7 +1094,7 @@ async def test_scheduled_run_timeout_repairs_the_job_thread(
     job = _cron_job(tmp_path, prompt="block")
     await host.start()
     try:
-        with pytest.raises(TimeoutError):
+        with pytest.raises(TimeoutError, match="wall-clock timeout"):
             await asyncio.wait_for(host.run_scheduled_job(job), 2)
 
         assert agent.recoveries == [agent.requests[0].conversation_id]

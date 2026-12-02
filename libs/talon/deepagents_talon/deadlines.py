@@ -20,29 +20,63 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-async def _watch_utc_deadline(
-    deadline: datetime,
-    timeout_seconds: float,
-    *,
-    monotonic_timeout: asyncio.Timeout,
-    suspend_while: Callable[[], bool] | None,
-) -> None:
-    suspended = False
-    while True:
-        interval = WALL_CLOCK_CHECK_INTERVAL_SECONDS
-        if suspend_while is not None and suspend_while():
-            suspended = True
-            monotonic_timeout.reschedule(asyncio.get_running_loop().time() + timeout_seconds)
-            await asyncio.sleep(interval)
-            continue
-        if suspended:
-            suspended = False
-            deadline = utc_now() + timedelta(seconds=timeout_seconds)
-            monotonic_timeout.reschedule(asyncio.get_running_loop().time() + timeout_seconds)
-        remaining = (deadline - utc_now()).total_seconds()
+class Deadline:
+    """A UTC and monotonic deadline that can pause while awaiting authorization."""
+
+    def __init__(self, seconds: float, message: str) -> None:
+        """Start both clocks with the given timeout and expiry diagnostic."""
+        self._seconds = seconds
+        self._message = message
+        self._loop = asyncio.get_running_loop()
+        self._paused = True
+        self.resume()
+
+    def pause(self) -> None:
+        """Pause a live deadline before presenting an authorization prompt."""
+        self._remaining()
+        self._paused = True
+
+    def resume(self) -> None:
+        """Start a fresh timeout when authorization completes."""
+        if self._paused:
+            self._utc_end = utc_now() + timedelta(seconds=self._seconds)
+            self._monotonic_end = self._loop.time() + self._seconds
+            self._paused = False
+
+    def _remaining(self, suspend_while: Callable[[], bool] | None = None) -> float:
+        if suspend_while is not None:
+            if suspend_while():
+                self._paused = True
+            else:
+                self.resume()
+        if self._paused:
+            return WALL_CLOCK_CHECK_INTERVAL_SECONDS
+        remaining = min(
+            (self._utc_end - utc_now()).total_seconds(), self._monotonic_end - self._loop.time()
+        )
         if remaining <= 0:
-            return
-        await asyncio.sleep(min(interval, remaining))
+            raise TimeoutError(self._message)
+        return min(remaining, WALL_CLOCK_CHECK_INTERVAL_SECONDS)
+
+    async def run[ResultT](
+        self,
+        operation: Callable[[], Awaitable[ResultT]],
+        *,
+        suspend_while: Callable[[], bool] | None = None,
+    ) -> ResultT:
+        """Wait for work, checking both clocks again before accepting a result."""
+        self._remaining()
+        work = asyncio.ensure_future(operation())
+        try:
+            while not work.done():
+                await asyncio.wait({work}, timeout=self._remaining(suspend_while))
+        finally:
+            if not work.done():
+                work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        result = work.result()
+        self._remaining(suspend_while)
+        return result
 
 
 async def run_with_utc_deadline[ResultT](
@@ -52,40 +86,24 @@ async def run_with_utc_deadline[ResultT](
     timeout_message: str = "Operation timed out",
     suspend_while: Callable[[], bool] | None = None,
 ) -> ResultT:
-    """Run an operation under both a UTC wall-clock deadline and monotonic timeout."""
-    if timeout_seconds <= 0:
-        raise TimeoutError(timeout_message)
-    deadline = utc_now() + timedelta(seconds=timeout_seconds)
+    """Run work under UTC and monotonic deadlines, cancelling it on expiry.
 
-    async def _run() -> ResultT:
-        return await operation()
+    Args:
+        operation: Async work to start.
+        timeout_seconds: Time allowed for the operation.
+        timeout_message: Diagnostic raised when this deadline expires.
+        suspend_while: Pause expiry while this predicate holds. When work resumes,
+            give it a fresh timeout.
 
-    async with asyncio.timeout(timeout_seconds) as monotonic_timeout:
-        work = asyncio.create_task(_run())
-        watchdog = asyncio.create_task(
-            _watch_utc_deadline(
-                deadline,
-                timeout_seconds,
-                monotonic_timeout=monotonic_timeout,
-                suspend_while=suspend_while,
-            )
-        )
-        try:
-            done, _ = await asyncio.wait(
-                {work, watchdog},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if work in done:
-                return work.result()
-            if watchdog in done and not watchdog.cancelled():
-                watchdog.result()
-        finally:
-            for task in (work, watchdog):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(work, watchdog, return_exceptions=True)
+    Returns:
+        The operation's result.
 
-        raise TimeoutError(timeout_message)
+    Raises:
+        TimeoutError: If either clock reaches the deadline.
+    """
+    return await Deadline(timeout_seconds, timeout_message).run(
+        operation, suspend_while=suspend_while
+    )
 
 
-__all__ = ["WALL_CLOCK_CHECK_INTERVAL_SECONDS", "run_with_utc_deadline", "utc_now"]
+__all__ = ["WALL_CLOCK_CHECK_INTERVAL_SECONDS", "Deadline", "run_with_utc_deadline", "utc_now"]

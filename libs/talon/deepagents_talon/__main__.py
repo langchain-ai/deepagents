@@ -233,9 +233,11 @@ async def _run_model_host(
     *,
     sandbox: SandboxSession | None,
 ) -> None:
-    from deepagents_talon.archive_saver import ConversationSaver  # noqa: PLC0415
-    from deepagents_talon.checkpoint_backends import open_checkpointer  # noqa: PLC0415
-    from deepagents_talon.history_backends import open_history  # noqa: PLC0415
+    from deepagents_talon.history.backends import open_history  # noqa: PLC0415
+    from deepagents_talon.history.checkpoints import (  # noqa: PLC0415
+        ConversationSaver,
+        open_checkpointer,
+    )
 
     async with (
         open_checkpointer(config) as checkpointer,

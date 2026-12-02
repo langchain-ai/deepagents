@@ -15,7 +15,6 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.types import Command
 
-from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.authorization import (
     current_authorization_handler,
     reset_authorization_handler,
@@ -35,6 +34,7 @@ from deepagents_talon.background import (
     _track_consumed_results,
 )
 from deepagents_talon.cron import CronOrigin
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.runtime import _CRON_ORIGIN, _HISTORY_SCOPE, DeepAgentRuntime

@@ -17,12 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from deepagents_talon._errors import TalonConfigError
 from deepagents_talon._flags import parse_flag
+from deepagents_talon.history.profiles import EmbeddingProfile, parse_profile
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from deepagents_talon.history_profiles import EmbeddingProfile
     from deepagents_talon.sandbox import SandboxSettings
 
 _ASSISTANT_ID_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -35,10 +36,6 @@ _RUNTIME_ENV_KEYS = frozenset(
         "OPENROUTER_API_KEY",
     }
 )
-
-
-class TalonConfigError(ValueError):
-    """Raised when Talon runtime configuration is invalid."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,8 +228,6 @@ class TalonConfig:
     @property
     def history_embedding_profile(self) -> EmbeddingProfile:
         """Validated embedding settings without importing optional provider packages."""
-        from deepagents_talon.history_profiles import parse_profile  # noqa: PLC0415
-
         return parse_profile(self.env)
 
     @property

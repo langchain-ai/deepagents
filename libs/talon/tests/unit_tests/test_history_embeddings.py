@@ -8,11 +8,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from deepagents_talon import history_adapters, history_embeddings, speech
+from deepagents_talon import speech
 from deepagents_talon.config import TalonConfig
-from deepagents_talon.history_adapters import BoundedEmbeddings, open_profile
-from deepagents_talon.history_embeddings import HistoryEmbeddings
-from deepagents_talon.history_profiles import EmbeddingProfile
+from deepagents_talon.history import embeddings as embedding_module
+from deepagents_talon.history.embeddings import BoundedEmbeddings, HistoryEmbeddings, open_profile
+from deepagents_talon.history.profiles import EmbeddingProfile
 from deepagents_talon.speech import DEFAULT_LOCAL_VOICE_TRANSCRIPTION_MODEL
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ async def test_local_models_share_cache(tmp_path: Path, monkeypatch, assistant_i
         "huggingface_hub": SimpleNamespace(snapshot_download=download),
         "transformers": SimpleNamespace(pipeline=Mock(), AutoModel=Mock(), AutoProcessor=Mock()),
     }
-    monkeypatch.setattr(history_embeddings.importlib, "import_module", modules.__getitem__)
+    monkeypatch.setattr(embedding_module.importlib, "import_module", modules.__getitem__)
     monkeypatch.setattr(speech, "_local_pipelines", {})
 
     async with open_profile(config) as profile:
@@ -57,7 +57,7 @@ def test_embeddings_default_to_environment_cache(tmp_path: Path, monkeypatch) ->
     constructor = Mock()
     constructor.return_value.encode.return_value.tolist.return_value = [[1.0]]
     monkeypatch.setattr(
-        history_embeddings.importlib,
+        embedding_module.importlib,
         "import_module",
         lambda _: SimpleNamespace(SentenceTransformer=constructor),
     )
@@ -122,7 +122,7 @@ async def test_document_deadline_depends_on_adapter(monkeypatch, adapter: str) -
 
     embeddings = HistoryEmbeddings()
     monkeypatch.setattr(embeddings, "aembed_documents", encode)
-    monkeypatch.setattr(history_adapters, "_REQUEST_TIMEOUT", 0)
+    monkeypatch.setattr(embedding_module, "_REQUEST_TIMEOUT", 0)
     bounded = BoundedEmbeddings(embeddings, EmbeddingProfile(adapter=adapter, dims=1))
     if adapter == "local":
         assert await bounded.aembed_documents(["hello"]) == [[1.0]]

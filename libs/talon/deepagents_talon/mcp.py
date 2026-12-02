@@ -350,6 +350,7 @@ class MCPToolProvider:
                     force_authorization=reauthenticate,
                 ),
                 attempt=attempt,
+                timeout_seconds=None,
             )
             if not opened:
                 return {"status": "failed", "server_name": server_name}
@@ -641,7 +642,7 @@ async def _run_authorized[AuthorizedResult](
     operation: Callable[[], Awaitable[AuthorizedResult]],
     *,
     attempt: AuthorizationAttempt | None = None,
-    timeout_seconds: float | None = None,
+    timeout_seconds: float | None = MCP_CALL_TIMEOUT_SECONDS,
 ) -> AuthorizedResult:
     attempt = attempt or AuthorizationAttempt()
     invocation_token = set_authorization_invocation(invocation_id)

@@ -84,7 +84,6 @@ from deepagents_talon.interfaces import (
     AgentResult,
     ChannelMessage,
     ToolApprovalDecision,
-    ToolApprovalHandler,
     ToolApprovalRequest,
 )
 from deepagents_talon.mcp import _cancel_mcp_elicitation
@@ -117,10 +116,10 @@ from deepagents_talon.subagents import (
     Attachment,
     LocalSubAgent,
     TaskTools,
+    _load_local_subagents,
+    _resolve_local_tools,
     _tool_map,
-    load_local_subagents,
     prepare_subagents,
-    resolve_local_tools,
 )
 from deepagents_talon.tool_approvals import (
     ACTIVE_APPROVALS,
@@ -491,7 +490,7 @@ class DeepAgentRuntime:
         tools = [item for item in tools if id(item) not in skill_tool_ids]
         tools.extend(self.approval_store.tools(snapshot))
         interrupt_on = self._interrupt_on(snapshot)
-        context_size = _context_size_from_env(self.env)
+        context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
         for spec in resolved:
             if (
@@ -513,7 +512,7 @@ class DeepAgentRuntime:
         if self.include_web_tools and tavily_key:
             web_tools["web_search"] = create_web_search_tool(tavily_key)
         for spec in local_subagents:
-            resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
+            _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
             resolved, model, interrupt_on, backend=self.backend
@@ -555,8 +554,9 @@ class DeepAgentRuntime:
         )
         middleware.append(task_tools)
         middleware.append(background)
-        if context_size is not None and not _has_summarization_tool_middleware(
-            [*middleware, *self.middleware]
+        if context_size is not None and not any(
+            isinstance(item, SummarizationToolMiddleware)
+            for item in (*middleware, *self.middleware)
         ):
             middleware.append(create_summarization_tool_middleware(model, self.backend))
         diagnostics = ContextDoctor(
@@ -1054,7 +1054,7 @@ class DeepAgentRuntime:
 
     def _build_model(self, spec: str) -> BaseChatModel:
         resolved = _resolve_model_from_env(
-            spec, self.env, context_size=_context_size_from_env(self.env)
+            spec, self.env, context_size=_positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         )
         if isinstance(resolved, str):
             return init_chat_model(resolved, **apply_provider_profile(resolved))
@@ -1451,7 +1451,7 @@ class DeepAgentRuntime:
     def _resolve_subagents(self) -> list[SubAgent | CompiledSubAgent | AsyncSubAgent]:
         resolved: list[SubAgent | CompiledSubAgent | AsyncSubAgent] = []
         if self.assistant_dir is not None:
-            resolved.extend(load_local_subagents(self.assistant_dir))
+            resolved.extend(_load_local_subagents(self.assistant_dir))
         if self.subagents is not None:
             resolved.extend(self.subagents)
         if self.load_subagents is not None:
@@ -1583,7 +1583,7 @@ async def _approval_decision(
         )
         return "reject", _CRON_AUTO_DENY_MESSAGE, "cron_auto_deny"
 
-    handler = _approval_handler_from_request(request)
+    handler = request.approval_handler
     if handler is None or request.metadata.get("background_delivery") is True:
         logger.warning(
             "Auto-denying %d tool approval request(s) for conversation %s without approval handler",
@@ -1661,10 +1661,6 @@ def _approval_action_names(
     return tuple(names)
 
 
-def _approval_handler_from_request(request: AgentRequest) -> ToolApprovalHandler | None:
-    return request.approval_handler
-
-
 def _question_handler_from_request(request: AgentRequest) -> QuestionHandler | None:
     if request.metadata.get("trigger") == "cron" or request.metadata.get("background_delivery"):
         return None
@@ -1737,35 +1733,23 @@ def _resolve_model_from_env(
     *,
     context_size: int | None = None,
 ) -> str | BaseChatModel:
-    base_url = env.get("OPENAI_BASE_URL")
-    unified_gateway = (
-        isinstance(model, str)
-        and _is_openai_model(model)
-        and "/" in model
-        and gateway_connection(env)
-    )
-    if (
-        context_size is None
-        and (not base_url or not _is_openai_model(model))
-        and not unified_gateway
-    ):
+    is_openai = model.startswith("openai:")
+    base_url = env.get("OPENAI_BASE_URL") if is_openai else None
+    unified_gateway = gateway_connection(env) if is_openai and "/" in model else None
+    if context_size is None and not base_url and not unified_gateway:
         return model
 
     init_kwargs = apply_provider_profile(model)
     if unified_gateway:
         init_kwargs["base_url"], init_kwargs["api_key"] = unified_gateway
         init_kwargs["use_responses_api"] = False
-    elif base_url and _is_openai_model(model):
+    elif base_url:
         init_kwargs["base_url"] = base_url
 
     resolved = init_chat_model(model, **init_kwargs)
     if context_size is not None:
         _apply_context_size(resolved, context_size)
     return resolved
-
-
-def _context_size_from_env(env: Mapping[str, str]) -> int | None:
-    return _positive_int_from_env(env, CONTEXT_SIZE_ENV_KEY)
 
 
 def _recursion_limit_from_env(env: Mapping[str, str], fallback: int) -> int:
@@ -1812,12 +1796,6 @@ def _positive_int_from_env(env: Mapping[str, str], key: str) -> int | None:
     return value
 
 
-def _has_summarization_tool_middleware(
-    middleware: Sequence[AgentMiddleware[Any, Any, Any]],
-) -> bool:
-    return any(isinstance(item, SummarizationToolMiddleware) for item in middleware)
-
-
 def _apply_context_size(model: BaseChatModel, context_size: int) -> None:
     profile = getattr(model, "profile", None)
     merged = (
@@ -1830,10 +1808,6 @@ def _apply_context_size(model: BaseChatModel, context_size: int) -> None:
     except (AttributeError, TypeError, ValueError) as exc:
         msg = f"Could not apply {CONTEXT_SIZE_ENV_KEY} to model profile"
         raise ValueError(msg) from exc
-
-
-def _is_openai_model(model: str) -> bool:
-    return model.startswith("openai:")
 
 
 def _current_cron_origin() -> CronOrigin:

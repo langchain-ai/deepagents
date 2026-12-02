@@ -19,6 +19,7 @@ QWEN_BUDGETS = {"low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384, "max"
 # https://developers.openai.com/api/docs/models/gpt-6.1-sol
 # https://docs.baseten.co/development/model-apis/reasoning
 _FULL_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+_BASIC_EFFORTS = ("none", "low", "high", "max")
 _DOCUMENTED_EFFORTS = {
     "openai:gpt-6.1-sol": _FULL_EFFORTS[1:],
     **dict.fromkeys(
@@ -31,7 +32,7 @@ _DOCUMENTED_EFFORTS = {
             "baseten:deepseek-ai/deepseek-v4-pro",
             "baseten:deepseek-ai/deepseek-v4.1-flash-fast",
         ),
-        ("none", "low", "high", "max"),
+        _BASIC_EFFORTS,
     ),
     "baseten:deepseek-ai/deepseek-v4.1-flash-1017": _FULL_EFFORTS,
 }
@@ -55,13 +56,14 @@ def _family(spec: str) -> str:
         "deepseek-v4-flash-vision-exp",
     }:
         return "deepseek"
-    if provider == "openai":
-        if name.startswith(("qwen3", "qwen-plus", "qwen-flash")):
-            if any(part in name for part in ("instruct", "coder", "omni")):
-                return ""
-            return "qwen"
-        if name.startswith(("glm-4.5", "glm-4.6", "glm-4.7", "glm-5")):
-            return "glm"
+    if provider != "openai":
+        return ""
+    if name.startswith(("qwen3", "qwen-plus", "qwen-flash")) and not any(
+        part in name for part in ("instruct", "coder", "omni")
+    ):
+        return "qwen"
+    if name.startswith(("glm-4.5", "glm-4.6", "glm-4.7", "glm-5")):
+        return "glm"
     return ""
 
 
@@ -77,12 +79,10 @@ def effort_levels(spec: str) -> tuple[str, ...]:
     spec = _native_spec(spec)
     family = _family(spec)
     if family == "deepseek":
-        return ("none", "low", "high", "max")
+        return _BASIC_EFFORTS
     if family == "qwen":
         return tuple(QWEN_BUDGETS)
     if family == "glm":
-        # GLM-5.3 uses forced thinking; earlier GLM models allow toggling it.
-        # https://docs.z.ai/guides/capabilities/thinking-mode
         return ("on",) if "glm-5.3" in spec.lower() else ("off", "on")
     provider, _, name = spec.partition(":")
     if provider == "openai" and "/" in name:

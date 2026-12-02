@@ -11,7 +11,6 @@ import yaml
 from deepagents.backends import StateBackend
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
-from deepagents.middleware.summarization import create_summarization_middleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
 from langchain.chat_models import init_chat_model
@@ -26,7 +25,7 @@ from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
 from deepagents_talon.hooks import ACTIVE_HOOKS
 from deepagents_talon.mcp_middleware import mcp_tool_search, talon_mcp_middleware
-from deepagents_talon.model_selection import _summary_trim_limit
+from deepagents_talon.model_selection import _summarization_middleware
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 
@@ -301,12 +300,9 @@ def _compile_fresh(
         if isinstance(effective_model, str):
             effective_model = init_chat_model(effective_model)
         storage = backend if backend is not None else StateBackend()
-        summarization = create_summarization_middleware(
-            effective_model,
-            storage,
-            trim_tokens_to_summarize=_summary_trim_limit(effective_model),
-        )
-        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [summarization]
+        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [
+            _summarization_middleware(effective_model, storage)
+        ]
         if available and not isinstance(storage, StateBackend):
             fresh_middleware.append(ToolResultPaging(storage, has_reader="read_file" in available))
         graph = create_agent(
@@ -401,18 +397,7 @@ def prepare_subagents(
     return prepared, inventory
 
 
-def load_local_subagents(assistant_dir: Path) -> list[SubAgent]:
-    """Load local subagent definitions from `assistant_dir/agents/*/AGENTS.md`.
-
-    Args:
-        assistant_dir: Assistant directory containing the optional `agents/` folder.
-
-    Returns:
-        Validated local subagent specs sorted by directory name.
-
-    Raises:
-        ValueError: When any subagent definition is invalid or duplicates a name.
-    """
+def _load_local_subagents(assistant_dir: Path) -> list[SubAgent]:
     agents_dir = assistant_dir / "agents"
     if not agents_dir.is_dir():
         return []
@@ -453,18 +438,23 @@ def _subagent_from_frontmatter(
     if not isinstance(frontmatter, dict):
         logger.warning("Skipping Talon subagent %s: frontmatter must be a mapping", path)
         return None
-    metadata = _normalize_subagent_metadata(
+    name, description, model = (
         frontmatter.get("name", fallback_name),
         frontmatter.get("description"),
         frontmatter.get("model"),
     )
-    if metadata is None:
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not isinstance(description, str)
+        or not description.strip()
+        or (model is not None and not isinstance(model, str))
+    ):
         logger.warning("Skipping Talon subagent %s: invalid name, description, or model", path)
         return None
-    name, description, model = metadata
     subagent: SubAgent = {
-        "name": name,
-        "description": description,
+        "name": name.strip(),
+        "description": description.strip(),
         "system_prompt": prompt.strip(),
     }
     if model:
@@ -494,21 +484,11 @@ def _local_subagent_options(spec: LocalSubAgent, frontmatter: dict[str, object])
         spec["web"] = True
 
 
-def resolve_local_tools(
+def _resolve_local_tools(
     spec: LocalSubAgent,
     catalog: Mapping[str, BaseTool],
     web_tools: Mapping[str, BaseTool],
 ) -> None:
-    """Resolve frontmatter `tools` and `web` attachments against available tools.
-
-    Args:
-        spec: Local subagent spec to mutate in place.
-        catalog: Available non-web tool attachments keyed by tool name.
-        web_tools: Available web tool attachments keyed by tool name.
-
-    Raises:
-        ValueError: When a requested tool name is unavailable in the catalog.
-    """
     web = bool(spec.pop("web", False))
     available = {**catalog, **web_tools} if web else catalog
     if "tool_names" in spec:
@@ -522,18 +502,6 @@ def resolve_local_tools(
         spec["tools"] = [available[name] for name in names]
     if web:
         spec["tools"] = list({**_tool_map(spec.get("tools", [])), **web_tools}.values())
-
-
-def _normalize_subagent_metadata(
-    name: object, description: object, model: object
-) -> tuple[str, str, str | None] | None:
-    if not isinstance(name, str) or not name.strip():
-        return None
-    if not isinstance(description, str) or not description.strip():
-        return None
-    if model is not None and not isinstance(model, str):
-        return None
-    return name.strip(), description.strip(), model
 
 
 def _tool_map(tools: Sequence[BaseTool | Callable[..., object]]) -> dict[str, BaseTool]:

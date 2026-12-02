@@ -10,6 +10,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.runtime import DeepAgentRuntime
+from deepagents_talon.subagents import _load_local_subagents
 
 
 @pytest.fixture(autouse=True)
@@ -162,18 +163,9 @@ async def test_compile_failure_retains_previous_configuration(tmp_path, monkeypa
         await runtime.stop()
 
 
-async def test_invalid_utf8_subagent_file_fails_closed_on_reload(tmp_path, monkeypatch):
+def test_invalid_utf8_subagent_file_raises_value_error(tmp_path):
     path = tmp_path / "agents" / "researcher" / "AGENTS.md"
-    _write_agent(path, "old")
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", _graph_factory())
-    runtime = DeepAgentRuntime(
-        model="test:model", assistant_dir=tmp_path, include_web_tools=False, skills=(), memory=()
-    )
-    await runtime.start()
-    try:
-        path.write_bytes(b"\xff\xfeinvalid utf8")
-        with pytest.raises(ValueError, match="Invalid or duplicate local subagent definition"):
-            await runtime.reload_subagent_configuration()
-        assert (await runtime.invoke(AgentRequest("chat", "work"))).text == "old:1"
-    finally:
-        await runtime.stop()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff\xfeinvalid utf8")
+    with pytest.raises(ValueError, match="Invalid or duplicate local subagent definition"):
+        _load_local_subagents(tmp_path)

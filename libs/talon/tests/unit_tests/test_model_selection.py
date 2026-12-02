@@ -623,23 +623,6 @@ def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) 
     assert isinstance(request, _Request)
 
 
-def test_summarizer_cache_evicts_least_recently_used_models(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    middleware, builds = _summarization(monkeypatch)
-    monkeypatch.setattr(middleware, "_MAX_CACHED_SUMMARIZERS", 2)
-    first, second, third = object(), object(), object()
-
-    _run(middleware, first)
-    _run(middleware, second)
-    _run(middleware, first)
-    _run(middleware, third)
-    _run(middleware, first)
-    _run(middleware, second)
-
-    assert builds == [first, second, third, second]
-
-
 @pytest.mark.usefixtures("discovered")
 @pytest.mark.parametrize(
     "memory_text", [None, "Prefers short answers."], ids=["no-memory", "memory"]

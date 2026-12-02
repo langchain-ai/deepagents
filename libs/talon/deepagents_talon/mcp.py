@@ -76,8 +76,6 @@ logger = logging.getLogger(__name__)
 _MCP_CONFIG_ENV = "DEEPAGENTS_TALON_MCP_CONFIG"
 _MCP_LOAD_TIMEOUT_SECONDS = 30
 _MCP_CONNECT_TIMEOUT_SECONDS = 15.0
-_MCP_READ_TIMEOUT_SECONDS = 60.0
-_MCP_SSE_READ_TIMEOUT_SECONDS = 60.0
 MCP_CALL_TIMEOUT_SECONDS = 90.0
 _DEFAULT_MCP_CONFIG = Path(".deepagents/.mcp.json")
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^{}]*))?\}")
@@ -944,19 +942,13 @@ async def _remote_connection(  # noqa: PLR0913  # keeps distinct OAuth modes exp
             "url": url,
             "transport": "sse" if transport == "sse" else "http",
             "headers": headers or {},
-            "timeout": int(MCP_CALL_TIMEOUT_SECONDS),
-            "sse_read_timeout": _MCP_SSE_READ_TIMEOUT_SECONDS,
+            "sse_read_timeout": MCP_CALL_TIMEOUT_SECONDS,
         }
     )
     remote.auth = auth
     client_transport = remote.to_transport()
     if isinstance(client_transport, (StreamableHttpTransport, SSETransport)):
-        read_timeout = (
-            _MCP_SSE_READ_TIMEOUT_SECONDS
-            if isinstance(client_transport, SSETransport)
-            else _MCP_READ_TIMEOUT_SECONDS
-        )
-        client_transport.httpx_client_factory = _mcp_http_client_factory(read_timeout=read_timeout)
+        client_transport.httpx_client_factory = _mcp_http_client
     return client_transport
 
 
@@ -964,39 +956,27 @@ def _clamp_timeout(value: float | None, limit: float) -> float:
     return limit if value is None else min(value, limit)
 
 
-def _mcp_http_client_factory(*, read_timeout: float) -> Callable[..., httpx2.AsyncClient]:
-    """Build an httpx2 client factory with bounded connect/read timeouts."""
-    default_timeout = httpx2.Timeout(
-        connect=_MCP_CONNECT_TIMEOUT_SECONDS,
-        read=read_timeout,
-        write=_MCP_CONNECT_TIMEOUT_SECONDS,
-        pool=_MCP_CONNECT_TIMEOUT_SECONDS,
+def _mcp_http_client(
+    headers: dict[str, str] | None = None,
+    timeout: httpx2.Timeout | None = None,
+    auth: httpx2.Auth | None = None,
+    **_kwargs: object,
+) -> httpx2.AsyncClient:
+    """Build an httpx2 client with bounded connect/read timeouts."""
+    connect = _MCP_CONNECT_TIMEOUT_SECONDS
+    read = MCP_CALL_TIMEOUT_SECONDS
+    bounded = httpx2.Timeout(
+        connect=_clamp_timeout(None if timeout is None else timeout.connect, connect),
+        read=_clamp_timeout(None if timeout is None else timeout.read, read),
+        write=_clamp_timeout(None if timeout is None else timeout.write, connect),
+        pool=_clamp_timeout(None if timeout is None else timeout.pool, connect),
     )
-
-    def factory(
-        headers: dict[str, str] | None = None,
-        timeout: httpx2.Timeout | None = None,
-        auth: httpx2.Auth | None = None,
-        **_kwargs: object,
-    ) -> httpx2.AsyncClient:
-        bounded = (
-            default_timeout
-            if timeout is None
-            else httpx2.Timeout(
-                connect=_clamp_timeout(timeout.connect, _MCP_CONNECT_TIMEOUT_SECONDS),
-                read=_clamp_timeout(timeout.read, read_timeout),
-                write=_clamp_timeout(timeout.write, _MCP_CONNECT_TIMEOUT_SECONDS),
-                pool=_clamp_timeout(timeout.pool, _MCP_CONNECT_TIMEOUT_SECONDS),
-            )
-        )
-        return httpx2.AsyncClient(
-            headers=headers,
-            timeout=bounded,
-            auth=auth,
-            follow_redirects=False,
-        )
-
-    return factory
+    return httpx2.AsyncClient(
+        headers=headers,
+        timeout=bounded,
+        auth=auth,
+        follow_redirects=False,
+    )
 
 
 def _filter_tools(

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, cast
 
+from deepagents_talon._flags import basic_flag_enabled
 from deepagents_talon.channels.base import ASR_ELIGIBLE_MEDIA_TYPES
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import ChannelMessage
@@ -140,8 +141,8 @@ def build_voice_transcriber(config: TalonConfig) -> VoiceTranscriber | None:
         config,
         "DEEPAGENTS_TALON_VOICE_TRANSCRIPTION_ENABLED",
         "SPEECH_ENABLED",
-    ).lower()
-    if enabled not in {"1", "true", "yes"}:
+    )
+    if not basic_flag_enabled(enabled):
         return None
     model = _first_config_value(config, "DEEPAGENTS_TALON_VOICE_TRANSCRIPTION_MODEL")
     if not model or _is_local_voice_model(model):

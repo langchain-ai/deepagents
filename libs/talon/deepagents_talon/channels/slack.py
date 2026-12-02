@@ -9,7 +9,6 @@ import asyncio
 import contextlib
 import logging
 import mimetypes
-import os
 import re
 import urllib.error
 import urllib.parse
@@ -29,6 +28,7 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.webhook.async_client import AsyncWebhookClient
 
+from deepagents_talon._files import open_private_writer
 from deepagents_talon.channels.base import (
     ChannelExposure,
     ChannelExposureEnv,
@@ -1278,17 +1278,8 @@ def _write_capped(
     expected: int | None,
 ) -> None:
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # `O_NOFOLLOW` stops a planted symlink from redirecting the write elsewhere.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-    descriptor = os.open(destination, flags, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            _copy_capped(response, file, max_bytes=max_bytes, expected=expected)
-    except BaseException:
-        # Any failure, including a timeout or reset mid-body, must not leave a
-        # partial private file behind.
-        destination.unlink(missing_ok=True)
-        raise
+    with open_private_writer(destination, exclusive=False, unlink_on_error=True) as file:
+        _copy_capped(response, file, max_bytes=max_bytes, expected=expected)
 
 
 def _copy_capped(

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from deepagents_talon._flags import BASIC_FLAGS, parse_flag
 from deepagents_talon.archive import CHUNK_SIZE
 from deepagents_talon.config import TalonConfigError
 
@@ -136,11 +137,10 @@ def _default_prompt(adapter: str, model: str) -> str:
 
 
 def _flag(env: Mapping[str, str], name: str, *, default: bool) -> bool:
-    value = env.get(_PREFIX + name, "1" if default else "0").strip().lower()
-    if value in {"1", "true", "yes"}:
-        return True
-    if value in {"0", "false", "no"}:
-        return False
+    value = env.get(_PREFIX + name, "1" if default else "0")
+    parsed = parse_flag(value, tokens=BASIC_FLAGS)
+    if parsed is not None:
+        return parsed
     msg = f"{_PREFIX}{name} must be a boolean"
     raise TalonConfigError(msg)
 

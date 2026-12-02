@@ -9,15 +9,19 @@ import logging
 import os
 import re
 import secrets
-import stat
-import tempfile
-import time
-from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from langchain_core.tools import tool
 
+from deepagents_talon._files import (
+    atomic_write,
+    locked_path,
+    open_regular,
+    replace_non_symlink,
+    require_posix,
+)
 from deepagents_talon.mcp_oauth import (
     MCPOAuthConfigError,
     parse_oauth_config,
@@ -25,7 +29,8 @@ from deepagents_talon.mcp_oauth import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Callable, Mapping
+    from typing import TextIO
 
     from langchain_core.tools import BaseTool
 
@@ -62,8 +67,6 @@ _ENUMS = {
 }
 # Everything else in `_FIELDS` decides where a credential is sent or what runs.
 _TOOL_FILTER_FIELDS = frozenset({"allowedTools", "disabledTools"})
-_LOCK_TIMEOUT_SECONDS = 5.0
-_LOCK_POLL_SECONDS = 0.05
 
 
 class _UnsafeUpdateError(ValueError):
@@ -208,15 +211,14 @@ class MCPConfigStore:
         ).hexdigest()
 
     def _read(self) -> tuple[bytes | None, dict[str, object]]:
-        _require_posix()
+        require_posix()
         try:
-            descriptor = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stream = open_regular(
+                self._path, ValueError("MCP configuration must be a regular file")
+            )
         except FileNotFoundError:
             return None, {"mcpServers": {}}
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                msg = "MCP configuration must be a regular file"
-                raise ValueError(msg)
+        with stream:
             raw = stream.read()
         document = json.loads(raw)
         if not isinstance(document, dict) or not isinstance(document.get("mcpServers"), dict):
@@ -272,52 +274,6 @@ class MCPConfigStore:
         # Settings Talon does not manage are invisible to the model, so an edit
         # must put them back rather than drop them.
         servers[name] = replacement | _unmanaged_fields(previous)
-
-
-@contextmanager
-def locked_path(path: Path, *, timeout: float | None = None) -> Generator[None]:
-    """Hold an exclusive lock for `path` while the block runs.
-
-    The lock is a sidecar `.lock` file beside `path`, so readers that only open
-    the target are unaffected. Acquisition is non-blocking with a bounded retry:
-    a stale holder surfaces as a timeout the caller can report, rather than
-    wedging a tool call or a worker thread with nothing shown to anyone.
-
-    Args:
-        path: File the lock protects.
-        timeout: Seconds to keep retrying before giving up. Defaults to
-            `_LOCK_TIMEOUT_SECONDS`, read at call time.
-
-    Yields:
-        None, with the lock held.
-
-    Raises:
-        TimeoutError: Another holder still had the lock when `timeout` elapsed.
-    """
-    _require_posix()
-    import fcntl  # noqa: PLC0415  # Keep Talon importable on non-POSIX hosts.
-
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(
-        path.with_name(path.name + ".lock"),
-        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
-        0o600,
-    )
-    with os.fdopen(descriptor, "rb") as lock:
-        deadline = time.monotonic() + (_LOCK_TIMEOUT_SECONDS if timeout is None else timeout)
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    msg = f"Timed out waiting for the lock on {path}"
-                    raise TimeoutError(msg) from None
-                time.sleep(_LOCK_POLL_SECONDS)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _unapproved_update() -> bool:
@@ -396,12 +352,6 @@ def _restores_redacted(value: object) -> bool:
 
 def _derived_transport(server: dict[str, object]) -> object:
     return server.get("transport", server.get("type", "stdio" if "command" in server else "http"))
-
-
-def _require_posix() -> None:
-    if os.name != "posix":
-        msg = "MCP configuration management requires POSIX file locking"
-        raise OSError(msg)
 
 
 def _redact_server(server: object) -> object:
@@ -515,16 +465,15 @@ def _validate_remote(server: dict[str, object]) -> None:
 
 
 def _atomic_write(path: Path, document: dict[str, object]) -> None:
-    descriptor, temporary = tempfile.mkstemp(prefix=".mcp-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(document, stream, indent=2, allow_nan=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        if path.is_symlink():
-            msg = "MCP configuration must not be a symlink"
-            raise ValueError(msg)
-        Path(temporary).replace(path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    def write(stream: TextIO) -> None:
+        json.dump(document, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+
+    atomic_write(
+        path,
+        write,
+        prefix=".mcp-",
+        publish=partial(
+            replace_non_symlink, error=ValueError("MCP configuration must not be a symlink")
+        ),
+    )

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from deepagents_talon._flags import parse_flag
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -211,11 +213,11 @@ class TalonConfig:
     @property
     def history_vector_search(self) -> bool:
         """Whether optional semantic history indexing is enabled."""
-        value = self.env.get("DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH", "false").strip().lower()
-        if value not in {"", "0", "false", "no", "off", "1", "true", "yes", "on"}:
+        parsed = parse_flag(self.env.get("DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH"), blank=False)
+        if parsed is None:
             msg = "DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH must be a boolean"
             raise TalonConfigError(msg)
-        return value in {"1", "true", "yes", "on"}
+        return parsed
 
     @property
     def history_reindex(self) -> bool:

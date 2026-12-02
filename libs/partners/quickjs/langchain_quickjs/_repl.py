@@ -42,7 +42,6 @@ from langchain_quickjs._ptc import (
     TOOLS_CALL,
     TOOLS_NAMES,
     PTCCallBudgetExceededError,
-    PTCCallTimeoutError,
     PTCState,
     UnsupportedCommandError,
     arun_with_tool_middleware,
@@ -61,7 +60,7 @@ from langchain_quickjs._subagent import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Sequence
+    from collections.abc import Callable, Coroutine, Sequence
 
     from deepagents.backends.protocol import BackendProtocol
     from langchain.agents.middleware import AgentMiddleware
@@ -176,26 +175,6 @@ async def _on_outer_loop(
         raise
 
 
-async def _await_ptc_call(
-    call: Awaitable[Any], *, timeout: float | None, function_name: str
-) -> Any:
-    """Await one `tools.*` call, failing if it runs past `timeout` seconds.
-
-    Only the deadline's own expiry becomes `PTCCallTimeoutError`; a
-    `TimeoutError` raised by the tool itself passes through unchanged.
-    """
-    if timeout is None:
-        return await call
-    deadline = asyncio.timeout(timeout)
-    try:
-        async with deadline:
-            return await call
-    except TimeoutError as e:
-        if not deadline.expired():
-            raise
-        raise PTCCallTimeoutError(timeout=timeout, function_name=function_name) from e
-
-
 @dataclass(frozen=True)
 class _SlotConfig:
     """Settings for the interpreters one middleware creates."""
@@ -205,7 +184,6 @@ class _SlotConfig:
     capture_console: bool = True
     max_stdout_chars: int = 4000
     max_ptc_calls: int | None = 256
-    ptc_timeout: float | None = 300.0
     subagents_enabled: bool = True
     max_subagent_concurrency: int = _DEFAULT_MAX_SUBAGENT_CONCURRENCY
     ptc_middleware: tuple[AgentMiddleware, ...] = ()
@@ -580,16 +558,13 @@ class _Slot:
                 "type": "tool_call",
             }
             if self._config.ptc_middleware:
-                call = self._ainvoke_tool_with_middleware(
+                result = await self._ainvoke_tool_with_middleware(
                     tool, tool_call, state, function_name=f"tools.{camel}"
                 )
             else:
-                call = self._ainvoke_injected(
+                result = await self._ainvoke_injected(
                     tool, tool_call, state.outer_runtime, state
                 )
-            result = await _await_ptc_call(
-                call, timeout=self._config.ptc_timeout, function_name=f"tools.{camel}"
-            )
             send_state_updates(state.outer_runtime, f"tools.{camel}", result)
             return coerce_tool_output_for_ptc(result)
 
@@ -715,10 +690,6 @@ class _Slot:
             # agent can shorten its script rather than crash.
             outcome.error_type = "PTCCallBudgetExceeded"
             outcome.error_message = e.render_message()
-            _clear_exception_references(e)
-        except PTCCallTimeoutError as e:
-            outcome.error_type = "PTCCallTimeout"
-            outcome.error_message = str(e)
             _clear_exception_references(e)
         except UnsupportedCommandError as e:
             outcome.error_type = "UnsupportedCommand"

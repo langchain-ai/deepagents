@@ -205,15 +205,6 @@ class PTCCallBudgetExceededError(RuntimeError):
         )
 
 
-class PTCCallTimeoutError(RuntimeError):
-    """Raised when one PTC bridge call exceeds its wall-clock limit."""
-
-    def __init__(self, *, timeout: float, function_name: str) -> None:
-        self.timeout = timeout
-        self.function_name = function_name
-        super().__init__(f"{function_name} did not finish within {timeout:g}s")
-
-
 @dataclass(frozen=True, slots=True)
 class PTCState:
     """Per-eval PTC state (reset on each eval call)."""

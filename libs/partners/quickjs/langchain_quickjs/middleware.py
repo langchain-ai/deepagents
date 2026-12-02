@@ -70,7 +70,6 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MEMORY_LIMIT = 64 * 1024 * 1024
 _DEFAULT_TIMEOUT = 5.0
 _DEFAULT_MAX_PTC_CALLS = 256
-_DEFAULT_PTC_TIMEOUT = 300.0
 _DEFAULT_MAX_RESULT_CHARS = 4_000
 _DEFAULT_TOOL_NAME = "eval"
 
@@ -154,8 +153,9 @@ class CodeInterpreterMiddleware(
                 awaiting `tools.*` host calls which run as Python coroutines)
                 is not counted against it. A slow or blocking host call can
                 therefore stall an `eval` for longer than `timeout` seconds, so
-                do not rely on it to bound total wall-clock duration. Use
-                `ptc_timeout` to bound each `tools.*` call.
+                do not rely on it to bound total wall-clock duration. Pass a
+                timeout middleware in `ptc_middleware` to bound each `tools.*`
+                call.
 
             !!! warning
 
@@ -176,10 +176,6 @@ class CodeInterpreterMiddleware(
                 unbounded PTC host-call loops (DoS risk). Only disable in trusted
                 environments.
 
-        ptc_timeout: Wall-clock seconds each `tools.*` call may take before it
-            is cancelled. Uncaught timeouts surface as `PTCCallTimeout`.
-            `None` disables the limit. Raise it when scripts call a slow tool,
-            such as `execute`. Default 300.
         tool_name: Name of the tool exposed to the model. Default `eval`.
         max_result_chars: Result and stdout blocks are independently
             truncated to this many characters before being sent back to
@@ -304,7 +300,6 @@ class CodeInterpreterMiddleware(
         memory_limit: int = _DEFAULT_MEMORY_LIMIT,
         timeout: float | None = _DEFAULT_TIMEOUT,
         max_ptc_calls: int | None = _DEFAULT_MAX_PTC_CALLS,
-        ptc_timeout: float | None = _DEFAULT_PTC_TIMEOUT,
         tool_name: str = _DEFAULT_TOOL_NAME,
         max_result_chars: int = _DEFAULT_MAX_RESULT_CHARS,
         capture_console: bool = True,
@@ -324,9 +319,6 @@ class CodeInterpreterMiddleware(
             raise ValueError(msg)
         if max_ptc_calls is not None and max_ptc_calls < 1:
             msg = "`max_ptc_calls` must be >= 1 or None"
-            raise ValueError(msg)
-        if ptc_timeout is not None and not ptc_timeout > 0:
-            msg = "`ptc_timeout` must be > 0 or None"
             raise ValueError(msg)
         for m in ptc_middleware:
             if type(m).awrap_tool_call is AgentMiddleware.awrap_tool_call:
@@ -364,7 +356,6 @@ class CodeInterpreterMiddleware(
             capture_console=capture_console,
             max_stdout_chars=max_result_chars,
             max_ptc_calls=max_ptc_calls,
-            ptc_timeout=ptc_timeout,
             subagents_enabled=subagents,
             max_subagent_concurrency=max_subagent_concurrency,
             ptc_middleware=tuple(ptc_middleware),

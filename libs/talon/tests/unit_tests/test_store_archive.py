@@ -103,8 +103,7 @@ async def test_legacy_scope_compatibility_rejects_other_scopes_and_deleting_sess
     scope = {**legacy, "talon_history_chat": requested}
     await archive.append(legacy, "session", "before", [HumanMessage("private")])
     if deleting:
-        async with archive.records.access():
-            await archive.mark_deleted("session")
+        await archive.mark_deleted("session")
     with pytest.raises(ValueError, match="another scope or is being deleted"):
         await archive.append(scope, "session", "after", [HumanMessage("rejected")])
     assert await archive.entries(scope) == []

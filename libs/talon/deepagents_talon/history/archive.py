@@ -705,11 +705,15 @@ class StoreConversationArchive:
                 if (await self.records.root())["vectors"]:
                     msg = "Reopen the archive with its vector Store to complete history deletion"
                     raise RuntimeError(msg)
-                await self.mark_deleted(session_id)
-                await self.delete_text(session_id)
+                await self._mark_deleted_locked(session_id)
+                await self._delete_text_locked(session_id)
 
     async def mark_deleted(self, session_id: str) -> None:
-        """Persist deletion state while holding the records lock."""
+        """Persist deletion intent before vector removal."""
+        async with self.records.access():
+            await self._mark_deleted_locked(session_id)
+
+    async def _mark_deleted_locked(self, session_id: str) -> None:
         session = await self.session(session_id)
         if session is None or session.get("deleting"):
             return
@@ -751,7 +755,11 @@ class StoreConversationArchive:
         await self.records.commit(writes)
 
     async def delete_text(self, session_id: str) -> None:
-        """Erase text and dedup records after vector deletion, under the records lock."""
+        """Remove text and registrations after all vectors have been acknowledged."""
+        async with self.records.access():
+            await self._delete_text_locked(session_id)
+
+    async def _delete_text_locked(self, session_id: str) -> None:
         session = await self.session(session_id)
         if session is None:
             return
@@ -852,7 +860,7 @@ class StoreConversationArchive:
             if session is not None and session.get("kind") == "session" and session.get("deleting"):
                 if number(session, "delete_cursor"):
                     return session
-                await self.delete_text(str(session["session_id"]))
+                await self._delete_text_locked(str(session["session_id"]))
         return None
 
     async def index_rows(self, session: str, *, indexing: bool, limit: int) -> list[Row]:

@@ -14,15 +14,14 @@ import aiosqlite
 from langgraph.store.base import BaseStore, PutOp, SearchOp
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 
-from deepagents_talon.config import TalonConfigError
+from deepagents_talon._errors import TalonConfigError
 from deepagents_talon.history.archive import StoreConversationArchive
 from deepagents_talon.history.embeddings import (
     EMBEDDING_CACHE,
     QUERY_EMBEDDING,
-    load_driver,
     open_profile,
 )
-from deepagents_talon.history.records import finish, number
+from deepagents_talon.history.records import finish, load_driver, number
 from deepagents_talon.history.vectors import HistoryVectorIndex
 
 if TYPE_CHECKING:
@@ -85,7 +84,7 @@ async def open_history(config: TalonConfig) -> AsyncGenerator[StoreConversationA
             vector_store=vectors,
             vector_search=config.history_vector_search,
             embedding_profile=profile,
-            search_visibility="unknown" if scheme.startswith("mongodb") else "immediate",
+            search_visibility="unknown" if scheme == "mongodb" else "immediate",
         )
         try:
             async with asyncio.timeout(_STARTUP_TIMEOUT):

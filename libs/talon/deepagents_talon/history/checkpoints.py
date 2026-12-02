@@ -16,9 +16,8 @@ from langchain_core.messages import BaseMessage, HumanMessage, convert_to_messag
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
-from deepagents_talon.config import TalonConfigError
-from deepagents_talon.history.embeddings import load_driver
-from deepagents_talon.history.records import ArchiveScope, finish
+from deepagents_talon._errors import TalonConfigError
+from deepagents_talon.history.records import ArchiveScope, finish, load_driver
 from deepagents_talon.hook_transcripts import erase_hook_transcripts
 
 if TYPE_CHECKING:

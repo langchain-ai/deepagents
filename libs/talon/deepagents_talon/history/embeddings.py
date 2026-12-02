@@ -18,13 +18,15 @@ from urllib.parse import urlsplit
 from langchain_core.embeddings import Embeddings
 from pydantic import SecretStr
 
-from deepagents_talon.config import TalonConfig, TalonConfigError
+from deepagents_talon._errors import TalonConfigError
 from deepagents_talon.history.profiles import LOCAL_MODEL, LOCAL_PROMPT
+from deepagents_talon.history.records import load_driver
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Coroutine
     from types import ModuleType
 
+    from deepagents_talon.config import TalonConfig
     from deepagents_talon.history.profiles import EmbeddingProfile
 
 _PREFIX = "DEEPAGENTS_TALON_HISTORY_EMBED_"
@@ -366,7 +368,11 @@ class HistoryEmbeddings(Embeddings):
             query_prompt: Optional prefix applied to retrieval queries.
             config: Talon home configuration; defaults to the process environment.
         """
-        self.config = config if config is not None else TalonConfig.from_env()
+        if config is None:
+            from deepagents_talon.config import TalonConfig  # noqa: PLC0415
+
+            config = TalonConfig.from_env()
+        self.config = config
         self.model = model
         self.max_input_tokens = max_input_tokens
         self.batch_size = batch_size
@@ -458,30 +464,3 @@ class HistoryEmbeddings(Embeddings):
 def _consume_exception(task: asyncio.Task[list[list[float]]]) -> None:
     if not task.cancelled():
         task.exception()
-
-
-def load_driver(module: str, extra: str, subject: str) -> ModuleType:
-    """Import an optional provider, naming the extra only when that extra is missing.
-
-    Args:
-        module: Importable module supplied by the extra.
-        extra: Project extra that installs it.
-        subject: Sentence lead-in ending in its verb, e.g. `History backend requires`.
-
-    Raises:
-        ImportError: The extra is absent, or the module itself failed to import. An
-            installed extra that fails for its own reason (a broken native
-            dependency, a missing system library) re-raises unchanged, because
-            telling the user to install what they already have hides the cause.
-    """
-    try:
-        return importlib.import_module(module)
-    except ImportError as error:
-        if (
-            error.name is not None
-            and module != error.name
-            and not module.startswith(error.name + ".")
-        ):
-            raise
-        msg = f"{subject} deepagents-talon[{extra}]: uv sync --extra {extra}"
-        raise ImportError(msg) from error

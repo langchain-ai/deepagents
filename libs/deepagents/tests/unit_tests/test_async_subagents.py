@@ -698,6 +698,17 @@ class TestCheckTool:
         assert tasks["thread_abc"]["status"] == "success"
         assert tasks["thread_abc"]["last_updated_at"] != "2024-01-15T10:30:00Z"
 
+    def test_check_completed_task_reads_the_last_message_not_the_whole_thread(self) -> None:
+        client = MagicMock()
+        client.runs.get.return_value = {"run_id": "run_xyz", "status": "success"}
+        last = {"role": "assistant", "content": "Analysis complete: found 3 issues."}
+        client.threads.search.return_value = [{"thread_id": "thread_abc", "status": "idle", "extracted": {"last_message": last}}]
+
+        parsed = json.loads(self._check(client).update["messages"][0].content)
+
+        assert parsed["result"] == "Analysis complete: found 3 issues."
+        client.threads.get.assert_not_called()
+
     def _check(self, mock_client: MagicMock, status: str = "running") -> Command:
         check = _build_async_subagent_tools([_make_spec()])[1]
         with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=mock_client):

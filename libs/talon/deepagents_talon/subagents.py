@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
+import yaml
 from deepagents.backends import StateBackend
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
@@ -29,6 +32,7 @@ from deepagents_talon.subagent_control import SubagentControlMiddleware
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from pathlib import Path
 
     from deepagents.backends.protocol import BackendProtocol
     from deepagents.middleware.async_subagents import AsyncSubAgent
@@ -39,6 +43,8 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import RunnableConfig
     from langgraph.graph.state import CompiledStateGraph
+
+logger = logging.getLogger(__name__)
 
 
 class LocalSubAgent(SubAgent):
@@ -393,6 +399,141 @@ def prepare_subagents(
                 original if opaque else _compile_fresh(spec, model, interrupt_on, backend)
             )
     return prepared, inventory
+
+
+def load_local_subagents(assistant_dir: Path) -> list[SubAgent]:
+    """Load local subagent definitions from `assistant_dir/agents/*/AGENTS.md`.
+
+    Args:
+        assistant_dir: Assistant directory containing the optional `agents/` folder.
+
+    Returns:
+        Validated local subagent specs sorted by directory name.
+
+    Raises:
+        ValueError: When any subagent definition is invalid or duplicates a name.
+    """
+    agents_dir = assistant_dir / "agents"
+    if not agents_dir.is_dir():
+        return []
+    subagents: dict[str, SubAgent] = {}
+    for directory in sorted(agents_dir.iterdir(), key=lambda path: path.name):
+        path = directory / "AGENTS.md"
+        if not directory.is_dir() or not path.is_file():
+            continue
+        subagent = _parse_local_subagent(path, fallback_name=directory.name)
+        if subagent is None or subagent["name"] in subagents:
+            msg = "Invalid or duplicate local subagent definition"
+            raise ValueError(msg)
+        subagents[subagent["name"]] = subagent
+    return list(subagents.values())
+
+
+def _parse_local_subagent(path: Path, *, fallback_name: str) -> SubAgent | None:
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Skipping Talon subagent %s: could not read file (%s)", path, exc)
+        return None
+    match = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", content, re.DOTALL)
+    if match is None:
+        logger.warning("Skipping Talon subagent %s: missing YAML frontmatter", path)
+        return None
+    try:
+        frontmatter = yaml.safe_load(match.group(1))
+    except yaml.YAMLError:
+        logger.warning("Skipping Talon subagent %s: invalid YAML frontmatter", path)
+        return None
+    return _subagent_from_frontmatter(path, frontmatter, match.group(2), fallback_name)
+
+
+def _subagent_from_frontmatter(
+    path: Path, frontmatter: object, prompt: str, fallback_name: str
+) -> SubAgent | None:
+    if not isinstance(frontmatter, dict):
+        logger.warning("Skipping Talon subagent %s: frontmatter must be a mapping", path)
+        return None
+    metadata = _normalize_subagent_metadata(
+        frontmatter.get("name", fallback_name),
+        frontmatter.get("description"),
+        frontmatter.get("model"),
+    )
+    if metadata is None:
+        logger.warning("Skipping Talon subagent %s: invalid name, description, or model", path)
+        return None
+    name, description, model = metadata
+    subagent: SubAgent = {
+        "name": name,
+        "description": description,
+        "system_prompt": prompt.strip(),
+    }
+    if model:
+        subagent["model"] = model
+    _local_subagent_options(cast("LocalSubAgent", subagent), cast("dict[str, object]", frontmatter))
+    return subagent
+
+
+def _local_subagent_options(spec: LocalSubAgent, frontmatter: dict[str, object]) -> None:
+    if frontmatter.get("mode", "fresh") != "fresh":
+        msg = "Talon subagents use fresh context; remove the mode setting"
+        raise ValueError(msg)
+    names = frontmatter.get("tools", [])
+    if (
+        not isinstance(names, list)
+        or any(not isinstance(name, str) or not name.strip() for name in names)
+        or len(names) != len(set(names))
+    ):
+        msg = "Local subagent tools must be unique, nonempty exact names"
+        raise ValueError(msg)
+    spec["tool_names"] = cast("list[str]", names)
+    web = frontmatter.get("web", False)
+    if not isinstance(web, bool):
+        msg = "Local subagent web must be true or false"
+        raise ValueError(msg)  # noqa: TRY004  # invalid frontmatter is one ValueError contract
+    if web:
+        spec["web"] = True
+
+
+def resolve_local_tools(
+    spec: LocalSubAgent,
+    catalog: Mapping[str, BaseTool],
+    web_tools: Mapping[str, BaseTool],
+) -> None:
+    """Resolve frontmatter `tools` and `web` attachments against available tools.
+
+    Args:
+        spec: Local subagent spec to mutate in place.
+        catalog: Available non-web tool attachments keyed by tool name.
+        web_tools: Available web tool attachments keyed by tool name.
+
+    Raises:
+        ValueError: When a requested tool name is unavailable in the catalog.
+    """
+    web = bool(spec.pop("web", False))
+    available = {**catalog, **web_tools} if web else catalog
+    if "tool_names" in spec:
+        names = spec.pop("tool_names")
+        if any(name not in available for name in names):
+            msg = (
+                "Subagent attachment is unavailable in the configuration catalog; "
+                "previous configuration retained"
+            )
+            raise ValueError(msg)
+        spec["tools"] = [available[name] for name in names]
+    if web:
+        spec["tools"] = list({**_tool_map(spec.get("tools", [])), **web_tools}.values())
+
+
+def _normalize_subagent_metadata(
+    name: object, description: object, model: object
+) -> tuple[str, str, str | None] | None:
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if not isinstance(description, str) or not description.strip():
+        return None
+    if model is not None and not isinstance(model, str):
+        return None
+    return name.strip(), description.strip(), model
 
 
 def _tool_map(tools: Sequence[BaseTool | Callable[..., object]]) -> dict[str, BaseTool]:

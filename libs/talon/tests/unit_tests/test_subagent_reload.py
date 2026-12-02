@@ -160,3 +160,20 @@ async def test_compile_failure_retains_previous_configuration(tmp_path, monkeypa
         assert (await runtime.invoke(AgentRequest("chat", "work"))).text == "old:1"
     finally:
         await runtime.stop()
+
+
+async def test_invalid_utf8_subagent_file_fails_closed_on_reload(tmp_path, monkeypatch):
+    path = tmp_path / "agents" / "researcher" / "AGENTS.md"
+    _write_agent(path, "old")
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", _graph_factory())
+    runtime = DeepAgentRuntime(
+        model="test:model", assistant_dir=tmp_path, include_web_tools=False, skills=(), memory=()
+    )
+    await runtime.start()
+    try:
+        path.write_bytes(b"\xff\xfeinvalid utf8")
+        with pytest.raises(ValueError, match="Invalid or duplicate local subagent definition"):
+            await runtime.reload_subagent_configuration()
+        assert (await runtime.invoke(AgentRequest("chat", "work"))).text == "old:1"
+    finally:
+        await runtime.stop()

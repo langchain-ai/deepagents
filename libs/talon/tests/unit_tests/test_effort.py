@@ -211,9 +211,14 @@ def test_anthropic_serializes_effort_to_output_config() -> None:
     assert "reasoning_effort" not in payload
 
 
+def test_openai_profile_efforts_come_from_deepagents_code() -> None:
+    assert effort_levels("openai:gpt-5.6") == ("none", "low", "medium", "high", "xhigh", "max")
+    assert effort_levels("openai:openai/gpt-5.6") == effort_levels("openai:gpt-5.6")
+    assert effort_levels("openai:gpt-6-astra") == ("low", "medium", "high", "xhigh", "max")
+
+
 def test_documented_levels_survive_missing_profile_metadata(monkeypatch) -> None:
     monkeypatch.setattr("deepagents_talon.effort.supported_efforts_for_model", lambda _spec: ())
-    assert effort_levels("openai:gpt-5.6") == ("none", "low", "medium", "high", "xhigh", "max")
     assert effort_levels("openai:gpt-6.1-sol") == ("low", "medium", "high", "xhigh", "max")
     assert effort_levels("openai:openai/gpt-6.1-sol") == effort_levels("openai:gpt-6.1-sol")
     assert effort_levels("baseten:zai-org/GLM-5.3-Flash") == ("none", "low", "high", "max")

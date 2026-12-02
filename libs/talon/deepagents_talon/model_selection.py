@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextvars
 import re
 import threading
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -37,6 +38,8 @@ from deepagents.middleware.summarization import (
 from langchain.agents.middleware.types import AgentMiddleware
 
 from deepagents_code.model_config import (
+    LANGSMITH_GATEWAY_API_KEY_ENV,
+    LANGSMITH_GATEWAY_ENV,
     get_available_models,
     get_credential_env_var,
     is_langsmith_gateway_host,
@@ -71,11 +74,11 @@ _GATEWAY_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 
 def gateway_connection(env: Mapping[str, str]) -> tuple[str, str] | None:
     """Return the authenticated unified gateway endpoint, if configured."""
-    gateway = env.get("LANGSMITH_GATEWAY", "")
+    gateway = env.get(LANGSMITH_GATEWAY_ENV, "")
     if base_url := env.get("OPENAI_BASE_URL"):
         key = env.get("OPENAI_API_KEY", "")
         if not key and gateway and gateway.lower() not in {"false", "0", "no"}:
-            key = env.get("LANGSMITH_GATEWAY_API_KEY", "")
+            key = env.get(LANGSMITH_GATEWAY_API_KEY_ENV, "")
     elif gateway and gateway.lower() not in {"false", "0", "no"}:
         base = (
             "https://gateway.smith.langchain.com"
@@ -83,7 +86,7 @@ def gateway_connection(env: Mapping[str, str]) -> tuple[str, str] | None:
             else gateway.rstrip("/")
         )
         base_url = f"{base}/v1"
-        key = env.get("LANGSMITH_GATEWAY_API_KEY") or env.get("LANGSMITH_API_KEY", "")
+        key = env.get(LANGSMITH_GATEWAY_API_KEY_ENV) or env.get("LANGSMITH_API_KEY", "")
     else:
         return None
     try:
@@ -322,13 +325,16 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
 
     state_schema = SummarizationState
     trace_policy = SummarizationMiddleware.trace_policy
+    _MAX_CACHED_SUMMARIZERS = 32
 
     def __init__(self, startup: Callable[[], BaseChatModel], backend: BackendProtocol) -> None:
         """Keep what summarizers need; each is built the first time a turn needs it."""
         self._startup = startup
         self._backend = backend
         self._default: SummarizationMiddleware | None = None
-        self._summarizers: dict[int, tuple[BaseChatModel, SummarizationMiddleware]] = {}
+        self._summarizers: OrderedDict[int, tuple[BaseChatModel, SummarizationMiddleware]] = (
+            OrderedDict()
+        )
         self._lock = threading.Lock()
 
     @property
@@ -368,16 +374,22 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         model = ACTIVE_MODEL.get()
         if model is None or _IN_SUBAGENT.get():
             return self._startup_summarizer(), request
+        key = id(model)
         with self._lock:
-            cached = self._summarizers.get(id(model))
-            if cached is None or cached[0] is not model:
+            cached = self._summarizers.get(key)
+            if cached is not None and cached[0] is model:
+                self._summarizers.move_to_end(key)
+            else:
                 cached = (
                     model,
                     create_summarization_middleware(
                         model, self._backend, trim_tokens_to_summarize=_summary_trim_limit(model)
                     ),
                 )
-                self._summarizers[id(model)] = cached
+                self._summarizers[key] = cached
+                self._summarizers.move_to_end(key)
+                while len(self._summarizers) > self._MAX_CACHED_SUMMARIZERS:
+                    self._summarizers.popitem(last=False)
         return cached[1], request.override(model=model)
 
     def _startup_summarizer(self) -> SummarizationMiddleware:

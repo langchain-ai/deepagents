@@ -1,11 +1,11 @@
 ---
 type: architecture overview
 title: Repository Architecture Overview
-description: Package ownership, published compatibility contracts, checkout-only dependency substitutions, and release and lockfile control flow for the Deep Agents monorepo. It situates Talon as an experimental local host built on the SDK and dcode rather than a production containment boundary.
+description: Package ownership, published compatibility contracts, checkout-only dependency substitutions, and release and lockfile control flow for the Deep Agents monorepo. It distinguishes wheel metadata, generated locks, and released-version baselines, including the automated dcode SDK-pin update.
 tags: [architecture, monorepo, python, dependencies, releases, talon]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
+    at: 2026-12-02T08:05:04.744Z
 sources:
   - id: openwiki-source-9a1c436646ef8c4f6dde787a
     resource: repo://.github/RELEASING.md
@@ -13,6 +13,8 @@ sources:
     resource: repo://.github/scripts/checks/check_lockfiles_pre_commit.py
   - id: openwiki-source-3cf9b023d0ac578794148a01
     resource: repo://.github/scripts/checks/refresh_lockfiles.py
+  - id: openwiki-source-0e2f8f3ef1c6d8452a906e09
+    resource: repo://.github/workflows/bump_code_sdk_pin.yml
   - id: openwiki-source-46fa34397e41ebf7491c7359
     resource: repo://.github/workflows/release-please.yml
   - id: openwiki-source-4d1d392666be6dfdd7a91a2e
@@ -57,20 +59,20 @@ sources:
     resource: repo://libs/talon/README.md
   - id: openwiki-source-482fa4ca84f42b04ba025fc1
     resource: repo://release-please-config.json
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 ---
 
 # Repository Architecture Overview
 
 This is an independently versioned Python monorepo, not a single deployable service. The reusable `deepagents` SDK is the center; ACP is the protocol bridge, dcode is the terminal product, Talon is an experimental local host, evals is the evaluation suite, and partner distributions are optional integrations. A package's `[project]` dependencies and extras are the downstream installer contract. `[tool.uv.sources]` is checkout-resolution wiring only: in particular, `editable = true` is not a promise made by a published wheel.
 
-Related: [source map](./source-map.md), [Talon](../integrations/talon.md), [security](../operations/security.md), and [quickstart](../quickstart.md).
+Related: [source map](./source-map.md), [ACP](../integrations/acp.md), [GitHub Action](../integrations/github-action.md), [development](../operations/development.md), and [quickstart](../quickstart.md).
 
 ## Package roles and compatibility contracts
 
 | Distribution | Source version | Python contract | Role and entry point |
 | --- | --- | --- | --- |
-| `deepagents` | `0.7.43` | `>=3.11,<4.0` | Reusable agent harness; `create_deep_agent()` is the public assembly boundary. |
+| `deepagents` | `0.7.44` | `>=3.11,<4.0` | Reusable agent harness; `create_deep_agent()` is the public assembly boundary. |
 | `deepagents-acp` | `0.1.0` | `>=3.11,<4.0` | Agent Client Protocol bridge. |
 | `deepagents-code` / `dcode` | `0.2.16` | `>=3.14,<3.15` | Terminal coding-agent product; both script names invoke `deepagents_code:cli_main`. |
 | `deepagents-talon` | `0.1.2` | `>=3.14,<3.15` | Experimental local host for channels, schedules, and agent lifecycle; `deepagents-talon` starts it. |
@@ -126,11 +128,17 @@ flowchart TD
 
 ### Published metadata versus checkout wiring
 
-Dcode publishes `deepagents==0.7.43`, `deepagents-acp>=0.1.0,<1.0.0`, and `langchain-quickjs>=0.4.0,<0.5.0`. Its exact SDK pin is a compatibility assertion: raise it in the change that first needs newer SDK behavior, because an editable checkout can conceal an inadequate PyPI requirement. Talon publishes lower bounds of `deepagents>=0.7.43` and `deepagents-code>=0.2.16,<1.0.0`; those are not exact compatibility pins and must be maintained as release-facing metadata.
+Dcode publishes `deepagents==0.7.44`, `deepagents-acp>=0.1.0,<1.0.0`, and `langchain-quickjs>=0.4.0,<0.5.0`. Its exact SDK pin is a compatibility assertion: raise it in the change that first needs newer SDK behavior, because an editable checkout can conceal an inadequate PyPI requirement. Talon publishes lower bounds of `deepagents>=0.7.43` and `deepagents-code>=0.2.16,<1.0.0`; those are not exact compatibility pins and must be maintained as release-facing metadata.
 
 Talon's checkout maps only its direct SDK and dcode siblings, both editable. This lets a Talon developer exercise local source, but it does not alter the dependencies installed by `pip` or `uv` from a Talon wheel. Evals intentionally uses a non-editable local dcode source; it is still a reverse local-source consumer for lock refresh. Partners map the SDK sibling editable during checkout development.
 
 Dcode sandbox extras select Daytona, Modal, Runloop, and Vercel packages; its `quickjs` extra is empty for compatible install commands because QuickJS is a normal dependency. Talon's extras select semantic history, remote persistence, OpenShell, and media implementations. `media` and `media-cpu` conflict; on Linux the latter routes `torch` and `torchaudio` to the explicit `pytorch-cpu` index.
+
+### Dcode's SDK-pin lifecycle
+
+A `deepagents-code` release normally cannot carry a pin older than the SDK version in its release checkout: the release workflow compares the exact dcode pin with `libs/deepagents/pyproject.toml` and fails if it is behind. The dangerous skip input is an explicit exception for intentionally releasing against an older SDK.
+
+After a successful `deepagents` PyPI publication, `release.yml` dispatches `bump_code_sdk_pin.yml` as a post-publish convenience. The bump workflow only acts when the dcode pin is behind the workspace SDK; it leaves an ahead pin intact, changes only the quoted exact dependency, regenerates `libs/code/uv.lock` with Python 3.14, and creates or updates one marker-identified `chore(deps):` pull request. It authenticates the PR as the Org Membership App so ordinary `pull_request` checks run. Because `chore` changes do not independently cause a Release Please release, the pin ships in a later dcode feature or fix release.
 
 ## Talon: local host above the SDK and dcode
 
@@ -174,7 +182,7 @@ Talon selects SQLite, PostgreSQL, MongoDB, or trusted entry-point checkpoint bac
 
 Release Please manages separate draft release PRs for the SDK, ACP, dcode, Talon, and five partner distributions. Evals is not Release Please-managed, although it is an available manual release target. Release Please is configured not to create GitHub releases itself; merging a managed release PR triggers the repository release workflow, which publishes PyPI artifacts and creates the GitHub release.
 
-The release manifest is a released-version baseline, not dependency metadata. It records SDK `0.7.43`, ACP `0.1.0`, dcode `0.2.16`, Talon `0.1.2`, Daytona `0.0.9`, Modal `0.0.8`, Runloop `0.0.7`, Vercel `0.0.2`, and QuickJS `0.4.0`. Adding a managed distribution requires both a Release Please package configuration and a manifest baseline; evals has neither.
+The release manifest is a released-version baseline, not dependency metadata. It records SDK `0.7.44`, ACP `0.1.0`, dcode `0.2.16`, Talon `0.1.2`, Daytona `0.0.9`, Modal `0.0.8`, Runloop `0.0.7`, Vercel `0.0.2`, and QuickJS `0.4.0`. Adding a managed distribution requires both a Release Please package configuration and a manifest baseline; evals has neither.
 
 Release detection requires a `release(<component>): <version>` commit message and that component's changed `CHANGELOG.md`. The release workflow resolves a package directory and a specific release SHA, verifies that its `pyproject.toml` declares the requested version, then builds from that SHA. It rejects an already-published package version, preserving the invariant that PyPI artifact bytes and the resulting GitHub tag describe the same source tree.
 
@@ -205,7 +213,7 @@ For a dcode-only manifest change, pass `libs/code/pyproject.toml`. The helper lo
 ## Safe change checklist
 
 - Treat a requirement range or exact pin as a public compatibility contract, never as an inference from local editable resolution.
-- When dcode begins to rely on newer SDK behavior, update its exact `deepagents==` pin in the same change.
+- When dcode begins to rely on newer SDK behavior, update its exact `deepagents==` pin in the same change; after SDK publication, review the automated pin-bump PR if it is still behind.
 - When changing any manifest, refresh the complete reverse-local-source closure with the selected lock interpreter and commit every changed `uv.lock`.
 - Treat Talon's no-model echo path as a bootstrap smoke path; test a model-backed path when changing runtime construction, stores, MCP, or sandbox wiring.
 - Keep Talon's assistant home and MCP configuration out of the execution workspace; do not present sandboxing, pairing, or approvals as tenant isolation.

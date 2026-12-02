@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:c14ded4da92b33be7761cf4a75b22aab2a207a0210a3e04c6d58d59521b8289b",
+  "pageVersion": "sha256:c6d29d65b88f2cb1c797acb98f10d0b5c7844609988bbeb869e4d38c264928db",
   "claims": [
     {
       "id": "claim_9a0be6d87caa4172afc11791036fa8bf",
@@ -50,8 +50,12 @@
     },
     {
       "id": "claim_5f52b32721d34da5992ff6fdedef3471",
-      "statement": "dcode's shard-weight refresh records per-file pytest setup, call, and teardown durations, and the weekly CI workflow updates weights only when fresh weights reduce the predicted slowest shard by at least 10 percent on the CI runner shape.",
+      "statement": "The weekly dcode shard-weight refresh captures setup, call, and teardown durations for the whole unit suite on the CI runner, compares current and fresh whole-file packing against those fresh durations at the shard count read from the `test-code` CI matrix, and opens or updates a PR only when fresh weights reduce the predicted slowest shard by at least 10 percent.",
       "evidence": [
+        {
+          "resource": "repo://.github/workflows/ci.yml#L409-L421",
+          "version": "repo-lines-v1:sha256:ff697507d8da96733c885ebec168a93253eb7f94b87f7929ff6f6f01b9342e20:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIxMjliMDNiNGI5YjBmNmJhMTU2N2YwNzUyMGZhMGQ4ODAzODEzZmQ1MjI3NmY5YTkzZTlhYzAzMDY4NGE1ODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5NDgxZTMyNTEzYTNhMjYyNWQ4NDU2ZjRhNGFiYzU5Mzg1OGU0Y2E2OGM1OGI1OGM2MzZlZDkwZWZjNjNiZjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3ODg5MjliOGE5NGZhODc3YjkyMDkxODNkMTc4ZmQzMDg3NTY3MmE0NzJmOTk0YTYxZjgwZTE1M2RmM2EzZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5ZWQ3ODVkZmI1MTQyZjdkYmFjNDhiMzMzNTBmMWJiNzkzYjVmZmFlNGNlMzMyNWYwNDdhMjE2MTM2NzlmNDMifQ"
+        },
         {
           "resource": "repo://.github/workflows/refresh_shard_weights.yml#L1-L17",
           "version": "repo-lines-v1:sha256:a230e7a20091db2f933ed98350e4744b397b81981b5cf0f22e1e1ca352795e18:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAzNDk3Mjg0OWY0MDM3MzE3MDk5YTg0ZWJmNGRjYjBiOTZhNjMxYTUxN2MxNTg4YTc3ZWY5ZmVjZGFjZTViMmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzZmE2MWM0N2FiMThhMzcxM2NjMmU4YmMyNjM0OWM2NzA3ZmU4NmQzNGYxNmVmZTkzYzBkNDQ1Yjg0ZTQzMzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3YmRlYmFiMzkwNDRkOTdjMWZkNDIwY2Y2YzI5ZGVhZmJkNDViMmY1ODA3ZTcwNjE4OTRmZDhmM2E5MTRlMzcifQ"
@@ -62,7 +66,7 @@
         },
         {
           "resource": "repo://.github/workflows/refresh_shard_weights.yml#L99-L131",
-          "version": "repo-lines-v1:sha256:e10f8d9e021b6dc1e9ae6b86ba588986e38e1dbd57652453a4f3d4564015c6f2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMTI3Y2ZhOTIyZTgyZTg1MTNlMGE0ZDEzYzE4NGY0NjljMDUxNDYxNGZhNDFmYmZmODY0NWJjMTU5ZDhlMmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzOTNmMTk2NDNjYmJiZTk0Yjg1ODQxNTVhYzVmM2NjOThmZGM4N2NiOWJlNDIzNTY5NTcyNDhhMjczOTQyMGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0ZjRjODQwNTRmZTMyNDMzMTc1OGI5YWVhN2U3NjBmNmExZGQyOTc3MzJlZWMwNDc1ZjBmYjlmNDc4OTk1MjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcxM2JmNGYxNWNkY2JkMzI4ZjlmYjdhMTIxZTE5OWZhNWFkZWFjNzM0YTNiNGE5MGMyM2NjYTQ3YWE5NGNhODEifQ"
+          "version": "repo-lines-v1:sha256:9c11015bb816d2bbc9a152628a5ad87573fbac9e79148cf84ab1b7b17270df87:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMTI3Y2ZhOTIyZTgyZTg1MTNlMGE0ZDEzYzE4NGY0NjljMDUxNDYxNGZhNDFmYmZmODY0NWJjMTU5ZDhlMmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzOTNmMTk2NDNjYmJiZTk0Yjg1ODQxNTVhYzVmM2NjOThmZGM4N2NiOWJlNDIzNTY5NTcyNDhhMjczOTQyMGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0ZjRjODQwNTRmZTMyNDMzMTc1OGI5YWVhN2U3NjBmNmExZGQyOTc3MzJlZWMwNDc1ZjBmYjlmNDc4OTk1MjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcxM2JmNGYxNWNkY2JkMzI4ZjlmYjdhMTIxZTE5OWZhNWFkZWFjNzM0YTNiNGE5MGMyM2NjYTQ3YWE5NGNhODEifQ"
         },
         {
           "resource": "repo://libs/code/scripts/update_shard_weights.py#L1-L13",
@@ -223,10 +227,82 @@
           "version": "repo-lines-v1:sha256:3d7cdda6cb0aed9091495d80a35ef515e5824b1c3032a03e8917ffa71e2cac36:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNjlkMjY1ZWY5ZmE0OWQwZjU0OTIzM2ZjYTc5MTdjYTMwM2EzNDU0NzI2ZDRiMTcyZjFhNzk5NDg2ZjcyY2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ4ZmZmYTA0ZDcyYmE2YzY3MzNiNjE4NjlhYjE2OGU4MGIwNWFiNzY1YWVmYmM0NmE5MDE5NWNjZjAzYzJjM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhYjViYmJkZDJlYmQ1ZTRmZTMyY2Q1OGNmMzJjMDE4ZDhjZjJhN2RlZDliZTY3YTI2NzExMDA3NWNhMjcwMWQifQ"
         }
       ]
+    },
+    {
+      "id": "claim_448b3a42e79a477a9f2f0620e9159bc8",
+      "statement": "With `offload_binary_content=True`, Deep Agents content-addresses valid inline binary media in human and tool messages into backend blobs and checkpoints references; it verifies blobs before rehydrating model input, uses a text notice for unavailable or invalid references, and retains inline media when upload fails.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/_blob_offload.py#L1-L9",
+          "version": "repo-lines-v1:sha256:e639112d645dafe46cfe3492b037ac0198787b4467bd290e13206bb65f90ecbc:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMWRmZjlhMmM2NjcyMTY4ZjU4YjZlMDUwNmY0ZDgyYzVlMGY4ZjlkZWRhY2Y0YmE2NTg1MWZhNGQxYzZjZTY2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTMwM2VjZGQ0YTRkMTBmMTljNzNmZDQyZmQxMjQzN2ZkMzM1NGE4MjY4MTYwNWRhNTI1NWE5N2EzOTA2OGRiYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTViNmU4NzA2YjQzMDQ3ZjJhNmRiNjdmMTMyNjM4NTk1NjA0ZTY3ZjM2OTY2ODc2Y2UwMTU4ZjAwNTNlNmJkMSJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/_blob_offload.py#L241-L303",
+          "version": "repo-lines-v1:sha256:d7dfa903cc4d5c8fcc9570674285850360b43259f3c06e2ac359e3f2a096c32c:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiNTBkMGU1YWU5ZmZhODllMDBjNzBjNDA4YzAzODg4YzQ3Yjg2YzExMGU3OWUwNjA0ZTQ5MjQ2Nzg5OTVmOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmMTgyZmIzYzgyNTk0YTQ2ZGQ0NzBlYjEwMmY4N2I3NWRkYWYyM2ViN2MzMGJjMjJiMTE2YjIwZjRiZjFiODgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxN2UzMTBhZTc1YTI2YmFkMDg3NTIxMzZhYTFmNzY0NTI4ZjAxNDM2NTE3NmNjZDg5NmQ4YjEyOTI5MDk2MGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUzN2ZmZTAzOGM1YTQ2MmNjMGNhZjI1NDkzZTliNGI4MmZiMjEyYzY0ZTdlYTNjZWU5NTA4ODhjODBiZTE5YTEifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/_blob_offload.py#L99-L160",
+          "version": "repo-lines-v1:sha256:59aff5d965450fb4f5125bf939cf554b15218513da95d011cfc29f1b8b939d68:eyJzZWxlY3RlZExpbmVDb3VudCI6NjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkOTU2NThkMDY1MjU0ZDkyZDFlZWQ2ODdmMDMyNzFmOGIwZDI0MGQxNjk3YTUyMGRlZjJlYzYzZTkwNjNiMzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkZGRjODQyMmVmZTZiODcwMjM3YjQ0ZTQ4M2I0YzMzNGIyODVjODBiNGYxOTE0M2UxZDg5NjNiYWE2MzZhNWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdiNmU5MTdiY2U0NmNlN2I2ZGUwMTUzZWMxYmIwZGU4OTQ3MDFjZjRmNzkxMjkxYjgxZTJhMDBhM2E4ODQ4ZjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY0MzRhODU1MTdkOTU4YWQ1ZmRhZmFiOGNiMzUyZDdjYmQ4ZjNiYjk1ZGI3ZWUzYjBkMzEyMmI1MTI2ZWRjMDkifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_blob_offload.py#L45-L156",
+          "version": "repo-lines-v1:sha256:ff4261c934dc72b997c11c934717ce97b7d14a90f258c318393bab5359127145:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZmEyODRjMzlkYmQ3ZjdkYTMzNzA1OWIxMTZmNTZkZGZmMGVkY2VmNzNiYzljM2FiNGUyNGE4MWVlOWEyODQ5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2NTlmYjliZjY0ZmIwMDBlMzkzMjcxMjY3ZmU4ZDg2YmYyMzc2MjRkZTc3NGRjNjhkN2ExNTRiNjZlN2QwZDcwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1MjQ1ZDVlM2Q0NjUxOTZjZjk0M2MwMTYyMGM1NWNhMmRkNWNjZmU2ZjMzOGExOWQ3MmY4YWE1MTAxYWFlNzM3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_f174506e789841baa6de27532105838f",
+      "statement": "Deep Agents end-to-end blob-offload tests verify that filesystem tool media is checkpointed as a blob reference while model calls receive bytes, resumed threads rehydrate the snapshot and batch or cache downloads, and routed blob storage can remain outside a state-backed primary filesystem.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L1497-L1601",
+          "version": "repo-lines-v1:sha256:fca91f17dafdf949e077d86c19c013981000ca7174e06c8d5585b84852464ec7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMGZkMzNlOWY5MTJjNjI4MDY4YzIwZDkxNjEzYzljNWNmMDEwNjdkZjlmYzBhZTVjYzk3YWNlZjZmOTMyZmQ4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhM2UzODRkMWFhMTRhZmRjMDUzNzM1NGNhYTJhMGQ1YTQ5OTEzMTVlZTk3MmFhNzIzNzY2MmJiYjQyY2RlOGJiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmMGE5MGU5YzA0MTUxNWJjYTNhY2U2N2ZhZDA2ZWNjMjcyMmRiNTljZGY2MjU5ZjA4YTQwYmYxZDU3ZjhlY2I4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1MTUzZDhjMjhlYTBiMWUwMzA0YWI0YzIzZjU5NGFiZDJjNmU1NDQ0M2JjNWQ2ZWMwZTk2Mzk3NDM1OWJmOTY5In0"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L1603-L1633",
+          "version": "repo-lines-v1:sha256:270ec3269030e65e1328d55e98163a955157c031e6ae581fe0492c63f4d44c75:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxZWUxZGJhMjBhMjIwZDhkZTg2Njk5YTUxMDAxYmMxNTFlODY0ZDNiNDc4ZTQ0ODFmODkyYzBjZDhhNTIzMWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0YTdlYTM5N2Y1YTUwZGU3OWE1NTFiMGVlZTQ3NWVjNDJjNGVkYzQ1YjNmYzNhMjE1ZWQ2NzcyZmMzMzFiNTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1ZjlmNmRiYWY5MTBkYjUwMjQ5Njc0ZTBmODBiZmVjY2E3ODY0OTUwMDZmNDNjZjFiMDRmYmFhZWVhNzRhMWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk0ODI0ZjI3NTc3NGVkYWZjYzlkNWNhODBlMTg3NGUxNDE0MzEzYTZjNDQ0NmJjNTlmYzk2NjgzMDdjZDI4NTQifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L1715-L1767",
+          "version": "repo-lines-v1:sha256:f2ec05e8843889129969302a2f98d3aa01248aafae42dcfd6472fb6c3e58cb5e:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAwZmQzM2U5ZjkxMmM2MjgwNjhjMjBkOTE2MTNjOWM1Y2YwMTA2N2RmOWZjMGFlNWNjOTdhY2VmNmY5MzJmZDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4N2YyNzdhMDdjOGI1YjZkNGVlYWZmYzdlMTRhNTliYzg3MmI5ZTY4MWM4YzVmNGIzZTU4ODgzMGQ3OWVlZmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY4MWQ5YTlkMTdlNjc2YzhjOTFmYzEwZTFkZGU4ODgzOGMwNWFlMTlhNmEwMDFlOGFlNTc0YTc3ZDUxYTFhYzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY5N2M4OTk1NGU1YTQzODhlOWM0ZGVmZTdkZmJjYjgxNTg0Yjk0MmI4YjAyZTc4OGQ1OGU3YTQwYjkzYzc3M2UifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0eea7f125bd24f839a0b306a32525110",
+      "statement": "Deep Agents disables binary offload with a warning when the blob prefix is routed to `StateBackend`, because that would keep binary payloads in checkpointed state.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L2006-L2107",
+          "version": "repo-lines-v1:sha256:eb18f49f9472e96964d0cf83f850ae465733debfd6e189484899e043bbf5ff1b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZWU5NmQ4MDk3MDNhMGZmYzM2MjQ0OTE4NjliMGEyZDVjMjk4ODhlODBlNTIyMGQ3MWJhMTQ4MjdhODI4OGY3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4ZjdlY2JmZGJmYmMzZDdiODFmNmMzNjBiMzYwOWQ5MzMxYmY5NWIzNTU1MTc4NTNmZTk1OTE5NzVjNzFmMGE5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlOWQwZWFkZmUyZmM3NDFlMjVlZDYzODVkNTFjNTA0NmNiNGY2ZmFiNjBkZTA2ZmQyY2ExNmI3YjQxMjlkYWIxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NTJmNGZlZGI3YTNjNjU5MWJmMTI1MWU4YmVlMTBjODJiYTc3ZGJmMDRhYmZjOTU2MTllMzVkMDRlYzgyNjUzIn0"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_end_to_end.py#L1603-L1621",
+          "version": "repo-lines-v1:sha256:83b680778206b9041ba57091fcc9a324ff9fa2d2166ba61b546d99b58e5fb79b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxZWUxZGJhMjBhMjIwZDhkZTg2Njk5YTUxMDAxYmMxNTFlODY0ZDNiNDc4ZTQ0ODFmODkyYzBjZDhhNTIzMWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlZmU4MmQ5N2YyZjdkNzg4ZmFkYzdjODQxYWYyYjUxNTY5MzhiNzc4YzhiNDA0NWY1NDcyN2VlYjE3M2U4MzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1ZjlmNmRiYWY5MTBkYjUwMjQ5Njc0ZTBmODBiZmVjY2E3ODY0OTUwMDZmNDNjZjFiMDRmYmFhZWVhNzRhMWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZkYzRiMzYxYTE0NGEwNTdmMjEyNTFmN2I1MGUzNTA3OTA5ZWE2NjYyYTBlZmFhZmMxYmY3MjkwZmU5ODU1NDQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0cc616b964544368bfd06d5cd44da321",
+      "statement": "The reusable benchmark workflow runs a package's `make bench` target under CodSpeed wall-time instrumentation and optionally runs `make bench-memory` in memory mode.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/_benchmark.yml#L34-L72",
+          "version": "repo-lines-v1:sha256:91537b95127f9b46403f038e9e4dd1b6a85792e09ccd7e3086f4fb120ffd8826:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5ZDgwMTU0ZWQ0MmZjNWM3NzliMTMzMTU3OGI1OGI4OWM4MDFlYWNlNzRmMjRjZDQ4ZWI0YTIzNTc5NDBhOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzODc5OGFiNzMwMDdjNWQ3YTdmODI2NTJhNzA4ZTg2OTNjMjE0ZmFlNDYwOWY1MzY5N2M0MjE0MTc0NzNkODkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiNjUzNTk1OTcwZDhiYWVkNmIzMTAxMmYxOTdhYzdkM2M2M2E2NWRlNjY1ZWYzNjNmZjkxNTNiZmIzYjM2ZjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://libs/code/Makefile#L49-L56",
+          "version": "repo-lines-v1:sha256:37f4d43a843fcc92808894c4e5b81b33ba55e67d252157029b8c2ccb1cb15913:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNmYjhkNWE5MmM0YzkyMWQ2ODkyNmVkZTFlNTY3MzYxMzExYTMzZDg0MmQ1MGRjZDU1OThhZmI5NzVjMGEzMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODQzNDJkM2Q4ZDI4Nzc0NjdmNmQ0OGEzOWJkMDMzZjMwOWQ5YjE1MTFiMDkyYzhjZGUwZDY1YTYyOTBmMjk4ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzFlOWM1N2M1YzcyZDY1Mzc4MWZlNGEzYTk5OTZmZGE0NmZhM2Y3ZjBkMzQ3NmJiNzU3ODY2YTdmZjMzYWEzMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGQ0MWU5NDFiODE2NGZlYmUzZjBkZTk3ZWIzMmEzOWQwOGY2MmJiZDYwZGI2MjhkYzc0YjU4ZjFmOGZkMjIxMiJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/Makefile#L44-L51",
+          "version": "repo-lines-v1:sha256:e855bcdcab5b78d0e79b930cb51d1123fc25691b0a48e75caf1bbfea8973ee3d:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNmYjhkNWE5MmM0YzkyMWQ2ODkyNmVkZTFlNTY3MzYxMzExYTMzZDg0MmQ1MGRjZDU1OThhZmI5NzVjMGEzMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzNkYzM5NDRjMzY3OWFjYzM4NGZmOTI3MzA4NWE4MTQ1NDFjMDUzZjYyYTcyNDlmYzc0NTBlOTk1YzEzOTU1NiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzFlOWM1N2M1YzcyZDY1Mzc4MWZlNGEzYTk5OTZmZGE0NmZhM2Y3ZjBkMzQ3NmJiNzU3ODY2YTdmZjMzYWEzMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGQ0MWU5NDFiODE2NGZlYmUzZjBkZTk3ZWIzMmEzOWQwOGY2MmJiZDYwZGI2MjhkYzc0YjU4ZjFmOGZkMjIxMiJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-01T08:05:31.416Z"
+    "at": "2026-12-02T08:05:04.744Z"
   }
 }

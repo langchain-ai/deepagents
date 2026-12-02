@@ -1,6 +1,6 @@
 # Files
 
-- [CI Gates and Labels](ci-labeling.md) - How the CI Success aggregate gate, inherited curated-apply results, Talon waiver, and README acknowledgement check determine merge-facing CI outcomes. Covers strict failure handling, trusted policy inputs, and label-scoped exceptions.
+- [CI Gates and Labels](ci-labeling.md) - Operational map of merge CI, trusted GitHub label automation, issue hygiene, Dependabot lock repair, OpenWiki updates, PR title linting, and curated release-note workflows. Explains which checks can block a merge and how privileged automation keeps untrusted pull-request content outside its execution boundary.
 - [dcode Costs, Traces, and Session Operations](cost-and-sessions.md) - How dcode calculates and persists best-effort model-cost estimates, exposes priced versus unpriced completeness, and presents checkpoint-owned session totals in the TUI. Covers pricing catalog operations, nested subagent receipts, and safe settlement and verification practices.
 - [dcode Installation and Update Operations](dcode-install-and-update.md) - Install, update, diagnose, and safely rebuild the published dcode tool environment. Covers package compatibility, optional extras, update discovery, startup behavior, and editable-development dependency floors.
 - [Development and Release Operations](development.md) - Package-local development, lockfile maintenance, release-please orchestration, and safe PyPI publication for independently versioned libraries. Explains release deferral, CI-evidence reuse, curation, and outcome observability.

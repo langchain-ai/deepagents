@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Package-local test routes and focused regression targets for Deep Agents SDK filesystem and media behavior, dcode launch and model flows, Talon host and MCP authentication, and release automation.
+- [Testing Guide](testing-guide.md) - Focused, CI-equivalent test commands for Deep Agents filesystem and binary-media behavior, dcode shard planning, and package and release regression boundaries.

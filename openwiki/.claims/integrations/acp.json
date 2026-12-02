@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:8ed9abbf35a3f3d3f5286dfacd9891a82f45ec260a89b078d04ab42819d14017",
+  "pageVersion": "sha256:e642c857dbfa092e0f07233dfea4ad4efd8fc0feb0e4a453e1ef409be21bca09",
   "claims": [
     {
       "id": "claim_c99866f7307a4171a2332376a9dd8ed4",
-      "statement": "deepagents-code 0.2.16 pins deepagents to 0.7.43, requires Python 3.14 (below 3.15), and depends on deepagents-acp version 0.1.0 or later below 1.0.0, so dcode ACP deployments follow dcode's stricter Python requirement and selected SDK release rather than deepagents-acp's standalone Python 3.11 floor.",
+      "statement": "deepagents-code 0.2.16 pins deepagents to 0.7.44, requires Python 3.14 (below 3.15), and depends on deepagents-acp version 0.1.0 or later below 1.0.0, so dcode ACP deployments follow dcode's stricter Python requirement and selected SDK release rather than deepagents-acp's standalone Python 3.11 floor.",
       "evidence": [
         {
           "resource": "repo://libs/acp/pyproject.toml",
@@ -12,7 +12,7 @@
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:195aba62edf9ad6933456cc329533dd6306933793cd9dd820b62a9157461abc6"
+          "version": "repo-file-v1:sha256:c7d31a56e03e6ed2816c66ca4e23fb1a115359fa454ce0a7355ffd9c519d6cd0"
         }
       ]
     },
@@ -221,6 +221,6 @@
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-01T08:05:31.416Z"
+    "at": "2026-12-02T08:05:04.744Z"
   }
 }

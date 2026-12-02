@@ -2,25 +2,75 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import TYPE_CHECKING
 
+import httpx
+import httpx2
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai.chat_models.base import BaseChatOpenAI
+from mcp.client.streamable_http import StreamableHTTPError
 from mcp.shared.exceptions import MCPError
 
 from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
-from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
+from deepagents_talon.mcp import _exception_leaves, _normalize_mcp_arguments, _run_authorized
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
     from langchain.agents.middleware.types import ToolCallRequest
 
+logger = logging.getLogger(__name__)
+
 MCP_TOOL_METADATA_KEY = "_deepagents_talon_mcp"
 MCP_SKILL_ONLY_METADATA_KEY = "_deepagents_talon_skill_only"
+_ANYIO_STREAM_ERRORS = frozenset({"BrokenResourceError", "ClosedResourceError", "EndOfStream"})
+
+
+def _format_mcp_leaf_error(leaf: BaseException, seen: set[int]) -> str | None:
+    if id(leaf) in seen:
+        return None
+    seen.add(id(leaf))
+    if isinstance(leaf, MCPError):
+        message: str | None = f"MCP protocol error {leaf.code}."
+    elif isinstance(leaf, (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException)):
+        message = "MCP tool call timed out."
+    elif isinstance(leaf, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
+        message = f"MCP server returned HTTP {leaf.response.status_code}."
+    elif isinstance(
+        leaf, (httpx.HTTPError, httpx2.HTTPError, StreamableHTTPError, ConnectionError)
+    ) or (
+        type(leaf).__module__.startswith("anyio") and type(leaf).__name__ in _ANYIO_STREAM_ERRORS
+    ):
+        message = f"MCP transport error ({type(leaf).__name__})."
+    elif isinstance(leaf, RuntimeError) and leaf.__cause__ is not None:
+        message = _format_mcp_tool_error(leaf.__cause__, seen)
+    else:
+        message = None
+    return message
+
+
+def _format_mcp_tool_error(
+    exc: BaseException,
+    seen: set[int] | None = None,
+) -> str | None:
+    if isinstance(exc, asyncio.CancelledError) or not isinstance(exc, Exception):
+        return None
+    visited = set() if seen is None else seen
+    leaves = tuple(_exception_leaves(exc))
+    if not leaves:
+        return None
+    formatted: list[str] = []
+    for leaf in leaves:
+        message = _format_mcp_leaf_error(leaf, visited)
+        if message is None:
+            return None
+        formatted.append(message)
+    return formatted[0]
 
 
 def mcp_tool_search(tools: Iterable[object]) -> MCPProviderToolSearchMiddleware:
@@ -92,9 +142,17 @@ class TalonMCPMiddleware(AgentMiddleware):
                 request.tool_call["id"],
                 lambda: handler(request),
             )
-        except MCPError as exc:
+        except Exception as exc:
+            error_message = _format_mcp_tool_error(exc)
+            if error_message is None:
+                raise
+            logger.warning(
+                "MCP tool %s failed (%s)",
+                request.tool_call["name"],
+                type(exc).__name__,
+            )
             return ToolMessage(
-                content=f"MCP protocol error {exc.code}: {exc.message}",
+                content=error_message,
                 name=request.tool_call["name"],
                 tool_call_id=request.tool_call["id"],
                 status="error",

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.tools import ToolRuntime  # noqa: TC002  # tools inspect injected annotations
 from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage, convert_to_messages
 from langchain_core.tools import tool
@@ -191,6 +191,8 @@ class _Job:
 
 class BackgroundSubagents(AgentMiddleware):
     """Keep SDK task invocations alive independently of the main conversation turn."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     def __init__(
         self, inline_timeout: float = _INLINE_TIMEOUT_SECONDS, *, max_running: int = _MAX_RUNNING

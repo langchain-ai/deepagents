@@ -672,17 +672,38 @@ def _final_content(values: Mapping[str, Any]) -> list[ContentBlock]:
 _DELIVERABLE_THREAD_STATUSES = frozenset({"idle", "error"})
 """Parent thread statuses a notification run can start on: neither running nor waiting for a human."""
 
+_PARENT_WAKE_INITIAL_DELAY_SECONDS = 0.5
+_PARENT_WAKE_TIMEOUT_SECONDS = 60.0
+_MAX_PENDING_WAKE_TASKS = 1000
+_PENDING_WAKE_TASKS: set[asyncio.Task[None]] = set()
 
-async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUpdate, context: dict[str, Any] | None = None) -> None:
-    """Start a notification run on the parent's thread only while it's idle (or its last run failed).
 
-    A new run on a thread waiting for a human would cancel that approval; `reject` covers a thread that just became busy.
-    A busy parent picks the update up itself, before its next model call or after its final answer. Never raises.
-    """
-    client = get_client()
+def _already_observed(thread: Mapping[str, Any], event: _TaskUpdate) -> bool:
+    """Whether the parent's latest state already recorded this run's terminal outcome."""
+    values = thread.get("values")
+    tasks = values.get("async_tasks") if isinstance(values, Mapping) else None
+    task = tasks.get(event["task_id"]) if isinstance(tasks, Mapping) else None
+    if not isinstance(task, Mapping) or task.get("status") in _UNFINISHED_STATUSES:
+        return False
+    run_id = event.get("run_id")
+    return run_id is None or task.get("run_id") == run_id or run_id in (task.get("superseded_run_ids") or ())
+
+
+async def _try_awake_parent(
+    client: LangGraphClient,
+    parent_thread_id: str,
+    assistant_id: str,
+    event: _TaskUpdate,
+    context: dict[str, Any] | None,
+) -> bool:
+    """Attempt one parent wake-up run; return `True` only when the parent is busy."""
     try:
-        if (await client.threads.get(thread_id=parent_thread_id)).get("status") not in _DELIVERABLE_THREAD_STATUSES:
-            return
+        thread = await client.threads.get(thread_id=parent_thread_id)
+        status = thread.get("status")
+        if status == "busy":
+            return True
+        if status not in _DELIVERABLE_THREAD_STATUSES or _already_observed(thread, event):
+            return False
         await client.runs.create(
             thread_id=parent_thread_id,
             assistant_id=assistant_id,
@@ -692,9 +713,44 @@ async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUp
             **({"context": context} if context is not None else {}),
         )
     except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
-        status = getattr(getattr(e, "response", None), "status_code", None)
-        log = logger.debug if status in {404, 409} else logger.warning  # 404: parent gone; 409: became busy
+        status_code = getattr(getattr(e, "response", None), "status_code", None)
+        if status_code == 409:  # noqa: PLR2004  # HTTP 409 Conflict: parent became busy
+            return True
+        log = logger.debug if status_code == 404 else logger.warning  # noqa: PLR2004  # HTTP 404: parent gone
         log("Didn't deliver the notification for task %s", event["task_id"], exc_info=True)
+    return False
+
+
+async def _retry_awake_parent(
+    client: LangGraphClient,
+    parent_thread_id: str,
+    assistant_id: str,
+    event: _TaskUpdate,
+    context: dict[str, Any] | None,
+) -> None:
+    """Retry waking a busy parent in the background until it idles, observes the result, or times out."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PARENT_WAKE_TIMEOUT_SECONDS
+    delay = _PARENT_WAKE_INITIAL_DELAY_SECONDS
+    while (remaining := deadline - loop.time()) > 0:
+        await asyncio.sleep(min(delay, remaining))
+        delay *= 2
+        if not await _try_awake_parent(client, parent_thread_id, assistant_id, event, context):
+            return
+    logger.debug("Parent thread %s stayed busy; skipping notification for task %s", parent_thread_id, event["task_id"])
+
+
+async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUpdate, context: dict[str, Any] | None = None) -> None:
+    """Start a notification run on the parent's thread, retrying in the background if the parent is busy."""
+    client = get_client()
+    if not await _try_awake_parent(client, parent_thread_id, assistant_id, event, context):
+        return
+    if len(_PENDING_WAKE_TASKS) >= _MAX_PENDING_WAKE_TASKS:
+        logger.debug("Too many pending parent wake retries; skipping notification for task %s", event["task_id"])
+        return
+    task = asyncio.create_task(_retry_awake_parent(client, parent_thread_id, assistant_id, event, context))
+    _PENDING_WAKE_TASKS.add(task)
+    task.add_done_callback(_PENDING_WAKE_TASKS.discard)
 
 
 async def _notify_parent(config: RunnableConfig, event: _TaskUpdate, context: object = None) -> None:

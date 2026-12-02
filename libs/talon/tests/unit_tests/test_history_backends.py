@@ -15,7 +15,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.store.memory import InMemoryStore
 
 from deepagents_talon.config import TalonConfig, TalonConfigError
-from deepagents_talon.history import backends, embeddings
+from deepagents_talon.history import backends, embeddings, records
 from deepagents_talon.history.backends import open_history
 from deepagents_talon.history.records import ArchiveScope
 
@@ -147,6 +147,66 @@ async def test_installed_backend_accepts_custom_uri_and_closes(tmp_path, monkeyp
         await archive.append(SCOPE, "session", "time", [HumanMessage("retained")])
         assert [entry["text"] for entry in await archive.entries(SCOPE)] == ["retained"]
     assert closed == [True]
+
+
+async def test_mongodb_prefixed_plugin_keeps_immediate_search_visibility(tmp_path, monkeypatch):
+    from tests.store_archive_contract import StaticEmbeddings  # noqa: PLC0415
+
+    embed = StaticEmbeddings()
+    metadata = InMemoryStore()
+    vectors = InMemoryStore(index={"dims": 2, "embed": embed, "fields": ["text"]})
+
+    @asynccontextmanager
+    async def metadata_factory(_uri):
+        yield metadata
+
+    @asynccontextmanager
+    async def vector_factory(_uri, *, index, generation):
+        assert index is not None
+        assert generation
+        yield vectors
+
+    async def adapter(*_args: object):
+        return embed
+
+    plugins = EntryPoints(
+        [
+            EntryPoint(
+                name="mongodb-custom",
+                value="example_history:open_store",
+                group="deepagents_talon.history_backends",
+            ),
+            EntryPoint(
+                name="mongodb-custom",
+                value="example_history:open_vectors",
+                group="deepagents_talon.history_vector_backends",
+            ),
+        ]
+    )
+    monkeypatch.setattr(backends, "entry_points", plugins.select)
+    monkeypatch.setattr(
+        EntryPoint,
+        "load",
+        lambda self: metadata_factory if self.value.endswith("open_store") else vector_factory,
+    )
+    monkeypatch.setattr(embeddings, "_adapter", adapter)
+    config = TalonConfig.from_env(
+        {
+            URI_KEY: "mongodb-custom://localhost/talon",
+            "DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH": "1",
+            "DEEPAGENTS_TALON_HISTORY_EMBED_DIMS": "2",
+        },
+        base_home=tmp_path,
+    )
+    async with open_history(config) as archive:
+        await archive.append(SCOPE, "session", "time", [HumanMessage("car repairs")])
+        async with asyncio.timeout(2):
+            while True:
+                page = await archive.search_page(SCOPE, query="automobile")
+                if not page["indexing_pending"]:
+                    break
+                await asyncio.sleep(0)
+        assert page["indexing_status"] == "ready"
 
 
 async def test_plugin_startup_errors_redact_uri(tmp_path, monkeypatch):
@@ -338,7 +398,7 @@ async def test_missing_backend_extra_has_install_guidance(tmp_path, monkeypatch,
         msg = "missing optional driver"
         raise ModuleNotFoundError(msg)
 
-    monkeypatch.setattr(embeddings.importlib, "import_module", missing)
+    monkeypatch.setattr(records.importlib, "import_module", missing)
     config = TalonConfig.from_env({URI_KEY: f"{scheme}://localhost/talon"}, base_home=tmp_path)
     with pytest.raises(ImportError, match=f"uv sync --extra {extra}"):
         async with open_history(config):
@@ -357,7 +417,7 @@ async def test_installed_backend_reports_its_own_import_failure(
             raise ImportError(msg, name="psycopg_binary")
         return real(name)
 
-    monkeypatch.setattr(embeddings.importlib, "import_module", broken)
+    monkeypatch.setattr(records.importlib, "import_module", broken)
     config = TalonConfig.from_env({URI_KEY: f"{scheme}://localhost/talon"}, base_home=tmp_path)
     with pytest.raises(ImportError, match="libpq") as error:
         async with open_history(config):

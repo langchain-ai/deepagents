@@ -277,12 +277,10 @@ class HistoryVectorIndex:
             session: Trusted session identifier to erase.
         """
         async with self.lock:
-            async with self.archive.records.access():
-                await self.archive.mark_deleted(session)
+            await self.archive.mark_deleted(session)
             while rows := await self._rows(session):
                 await self._process(rows)
-            async with self.archive.records.access():
-                await self.archive.delete_text(session)
+            await self.archive.delete_text(session)
 
     async def search_page(
         self, scope: ArchiveScope, query: str, after: str, limit: int

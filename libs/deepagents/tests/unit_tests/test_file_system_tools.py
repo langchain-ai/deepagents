@@ -352,7 +352,7 @@ def test_grep_finds_written_file() -> None:
 
 
 def test_parallel_edit_file_calls() -> None:
-    """Reject the second parallel edit to the same file."""
+    """Apply parallel edits to the same file in order instead of dropping any."""
     fake_model = GenericFakeChatModel(
         messages=iter(
             [
@@ -411,8 +411,8 @@ def test_parallel_edit_file_calls() -> None:
     )
 
     edits = [message for message in result["messages"] if isinstance(message, ToolMessage) and message.name == "edit_file"]
-    assert [message.status for message in edits] == ["success", "error"]
-    assert result["files"]["/multi.txt"]["content"] == "line 1\nline two\nline three"
+    assert [message.status for message in edits] == ["success", "success"]
+    assert result["files"]["/multi.txt"]["content"] == "line 1\nline 2\nline three"
 
 
 def test_path_traversal_returns_error_message() -> None:
@@ -583,3 +583,33 @@ def test_ls_with_invalid_path_returns_error_message() -> None:
 
     error_message = tool_messages[0].content
     assert error_message == "Error: Path traversal not allowed: ../../../etc"
+
+
+def test_parallel_write_and_edit_same_file_rejects_later_call() -> None:
+    """A `write_file` and an `edit_file` on one file in the same response keep the first and reject the rest."""
+    fake_model = GenericFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "write_file", "args": {"file_path": "/f.txt", "content": "one"}, "id": "call_write", "type": "tool_call"},
+                        {
+                            "name": "edit_file",
+                            "args": {"file_path": "/f.txt", "old_string": "one", "new_string": "1"},
+                            "id": "call_edit",
+                            "type": "tool_call",
+                        },
+                    ],
+                ),
+                AIMessage(content="Done."),
+            ]
+        )
+    )
+    agent = create_deep_agent(model=fake_model, checkpointer=InMemorySaver())
+
+    result = agent.invoke({"messages": [HumanMessage(content="Write then edit")]}, config={"configurable": {"thread_id": "test_thread_write_edit"}})
+
+    statuses = {message.tool_call_id: message.status for message in result["messages"] if isinstance(message, ToolMessage)}
+    assert statuses == {"call_write": "success", "call_edit": "error"}
+    assert result["files"]["/f.txt"]["content"] == "one"

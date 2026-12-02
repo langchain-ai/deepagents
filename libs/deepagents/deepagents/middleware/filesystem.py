@@ -33,7 +33,7 @@ from langchain.agents.middleware.types import (
 from langchain.tools import ToolRuntime
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.exceptions import ModelInvalidRequestError
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolMessage, add_notification_metadata
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolCall, ToolMessage, add_notification_metadata
 from langchain_core.messages.content import ContentBlock
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.channels.delta import DeltaChannel
@@ -208,33 +208,74 @@ def _tool_error(name: str, tool_call_id: str | None, content: str) -> ToolMessag
     return ToolMessage(content=content, name=name, tool_call_id=tool_call_id, status="error")
 
 
-def _parallel_file_mutation_error(request: ToolCallRequest) -> ToolMessage | None:
-    """Reject later same-path file mutations in one model response."""
+@dataclass(frozen=True)
+class _SameFileMutations:
+    """How a file mutation relates to other mutations of the same path in one model response.
+
+    Same-path `edit_file` calls are applied in order by the first of them (`lead`), which
+    reports every result; the rest (`follower`) only point to it. Any other mix of
+    same-path mutations is unsafe to reorder, so all but the first are `rejected`.
+    """
+
+    role: Literal["solo", "lead", "follower", "rejected"]
+    calls: tuple[ToolCall, ...] = ()
+
+
+def _same_file_mutations(request: ToolCallRequest) -> _SameFileMutations:
+    """Classify a tool call against sibling mutations of the same file."""
     tool_call = request.tool_call
-    if tool_call["name"] not in _FILE_MUTATION_TOOLS:
-        return None
-    path = tool_call["args"].get("file_path")
-    if not isinstance(path, str):
-        return None
-    try:
-        file_path = validate_path(path)
-    except ValueError:
-        return None
+    file_path = _mutation_path(tool_call)
+    if file_path is None:
+        return _SameFileMutations("solo")
     messages = request.state.get("messages") if isinstance(request.state, Mapping) else None
     ai_message = next((message for message in reversed(messages or []) if isinstance(message, AIMessage)), None)
-    for call in ai_message.tool_calls if ai_message else []:
-        if call["id"] == tool_call["id"]:
-            return None
-        path = call["args"].get("file_path")
-        if call["name"] not in _FILE_MUTATION_TOOLS or not isinstance(path, str):
-            continue
-        try:
-            duplicate = validate_path(path) == file_path
-        except ValueError:
-            continue
-        if duplicate:
-            return _tool_error(tool_call["name"], tool_call["id"], "Error: parallel file mutations to the same path are not allowed.")
-    return None
+    siblings = [call for call in (ai_message.tool_calls if ai_message else []) if _mutation_path(call) == file_path]
+    if len(siblings) <= 1:
+        return _SameFileMutations("solo")
+    first = siblings[0]
+    if any(call["name"] != "edit_file" for call in siblings):
+        return _SameFileMutations("solo" if first["id"] == tool_call["id"] else "rejected")
+    if first["id"] == tool_call["id"]:
+        return _SameFileMutations("lead", tuple(siblings[1:]))
+    return _SameFileMutations("follower", (first,))
+
+
+def _mutation_path(call: ToolCall) -> str | None:
+    """Return the validated path a file-mutation call targets, or `None` for any other call."""
+    path = call["args"].get("file_path")
+    if call["name"] not in _FILE_MUTATION_TOOLS or not isinstance(path, str):
+        return None
+    try:
+        return validate_path(path)
+    except ValueError:
+        return None
+
+
+def _rejected_mutation(request: ToolCallRequest) -> ToolMessage:
+    return _tool_error(request.tool_call["name"], request.tool_call["id"], "Error: parallel file mutations to the same path are not allowed.")
+
+
+def _follower_edit(request: ToolCallRequest, lead: ToolCall) -> ToolMessage:
+    return ToolMessage(
+        content=f"Applied in order with the other edit_file calls on this file; see the result of call {lead['id']}.",
+        name="edit_file",
+        tool_call_id=request.tool_call["id"],
+    )
+
+
+def _combined_edits(results: Sequence[ToolMessage | Command]) -> ToolMessage | Command:
+    """Merge the results of same-file edits, applied in order, into the lead call's result."""
+    lead = results[0]
+    if not isinstance(lead, ToolMessage):
+        return lead
+    lines = [f"{index}. {result.content if isinstance(result, ToolMessage) else 'Applied.'}" for index, result in enumerate(results, start=1)]
+    failed = any(isinstance(result, ToolMessage) and result.status == "error" for result in results)
+    return lead.model_copy(
+        update={
+            "content": "\n".join([f"Applied {len(results)} edit_file calls on this file in order:", *lines]),
+            "status": "error" if failed else "success",
+        }
+    )
 
 
 def _is_read_file_media_result(message: AnyMessage) -> bool:
@@ -3985,10 +4026,15 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             Tool-execution exceptions (including `ToolException`) propagate
             through this wrapper unhandled by design.
         """
-        if error := _parallel_file_mutation_error(request):
-            return error
+        mutations = _same_file_mutations(request)
+        if mutations.role == "rejected":
+            return _rejected_mutation(request)
+        if mutations.role == "follower":
+            return _follower_edit(request, mutations.calls[0])
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = handler(request)
+            if mutations.role == "lead":
+                tool_result = _combined_edits([tool_result, *(handler(request.override(tool_call=call)) for call in mutations.calls)])
         if self._offload_binary_content:
             tool_result = _offload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 
@@ -4015,10 +4061,15 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             Tool-execution exceptions (including `ToolException`) propagate
                 through this wrapper unhandled by design.
         """
-        if error := _parallel_file_mutation_error(request):
-            return error
+        mutations = _same_file_mutations(request)
+        if mutations.role == "rejected":
+            return _rejected_mutation(request)
+        if mutations.role == "follower":
+            return _follower_edit(request, mutations.calls[0])
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = await handler(request)
+            if mutations.role == "lead":
+                tool_result = _combined_edits([tool_result, *[await handler(request.override(tool_call=call)) for call in mutations.calls]])
         if self._offload_binary_content:
             tool_result = await _aoffload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock
 from uuid import uuid4
@@ -13,6 +14,7 @@ from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 
+from deepagents_talon import deadlines
 from deepagents_talon.background import BackgroundSubagents
 from deepagents_talon.channels.slack import _convert_event
 from deepagents_talon.config import TalonConfig
@@ -1047,6 +1049,33 @@ def _cron_job(tmp_path: Path, *, prompt: str = "scan the market", channel: str |
         schedule=CronSchedule.parse("in 5m"),
         origin=CronOrigin(conversation_id="chat", channel=channel),
     )
+
+
+async def test_scheduled_run_times_out_across_simulated_sleep_jump(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scheduled run waking past its UTC deadline times out without waiting on monotonic time."""
+    monkeypatch.setattr("deepagents_talon.host._SCHEDULED_RUN_TIMEOUT_SECONDS", 1800.0)
+    monkeypatch.setattr(deadlines, "WALL_CLOCK_CHECK_INTERVAL_SECONDS", 0.01)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(deadlines, "utc_now", lambda: now)
+
+    channel = RecordingChannel()
+    agent = BlockingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    job = _cron_job(tmp_path, prompt="block")
+    await host.start()
+    try:
+        run = asyncio.create_task(host.run_scheduled_job(job))
+        await _wait_for_request(agent, "block")
+        now += timedelta(minutes=31)
+        with pytest.raises(TimeoutError, match="wall-clock timeout"):
+            await asyncio.wait_for(run, 2)
+
+        assert agent.recoveries == [agent.requests[0].conversation_id]
+        assert job.id not in host._scheduled_runs
+    finally:
+        await host.stop()
 
 
 async def test_scheduled_run_timeout_repairs_the_job_thread(

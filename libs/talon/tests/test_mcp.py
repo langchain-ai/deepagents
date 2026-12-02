@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Self
 from unittest.mock import MagicMock
 
 import anyio
+import httpx2
 import pytest
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from httpx2 import ConnectError
@@ -1392,3 +1394,44 @@ async def test_authentication_tool_returns_safe_oauth_failure_remedy(
     assert "scopes" in response["message"]
     assert "retry" in response["message"]
     assert await provider.refresh_if_needed() is None
+
+
+@pytest.mark.parametrize(
+    ("transport_type", "expected_cls", "expected_read"),
+    [
+        ("http", StreamableHttpTransport, mcp._MCP_READ_TIMEOUT_SECONDS),
+        ("sse", SSETransport, mcp._MCP_SSE_READ_TIMEOUT_SECONDS),
+    ],
+)
+async def test_remote_connection_configures_bounded_transport_timeouts(
+    transport_type: str,
+    expected_cls: type[StreamableHttpTransport | SSETransport],
+    expected_read: float,
+) -> None:
+    transport, _ = await _connection(
+        "remote",
+        {"type": transport_type, "url": "https://example.com/mcp"},
+    )
+    assert isinstance(transport, expected_cls)
+    if isinstance(transport, SSETransport):
+        assert transport.sse_read_timeout == timedelta(seconds=mcp._MCP_SSE_READ_TIMEOUT_SECONDS)
+
+    factory = transport.httpx_client_factory
+    assert factory is not None
+
+    default_client = factory(headers={"X-Test": "1"}, follow_redirects=True)
+    clamped_client = factory(timeout=httpx2.Timeout(30.0, read=300.0))
+    tighter_client = factory(timeout=httpx2.Timeout(5.0, read=20.0))
+    unbounded_client = factory(timeout=httpx2.Timeout(None))
+    try:
+        for client in (default_client, clamped_client, unbounded_client):
+            assert client.timeout.connect == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.timeout.read == expected_read
+            assert client.timeout.write == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.timeout.pool == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.follow_redirects is False
+        assert tighter_client.timeout.connect == 5.0
+        assert tighter_client.timeout.read == 20.0
+    finally:
+        for client in (default_client, clamped_client, tighter_client, unbounded_client):
+            await client.aclose()

@@ -91,6 +91,12 @@ def _clear_exception_references(exc: BaseException) -> None:
     exc.__cause__ = None
 
 
+_TOP_LEVEL_RETURN_HINT = (
+    " Code runs at the top level, not in a function: remove `return` and end "
+    "with the expression whose value you want."
+)
+
+
 @dataclass
 class EvalOutcome:
     """Normalized result of a single REPL eval.
@@ -695,6 +701,8 @@ class _Slot:
     def _record_js_error(self, outcome: EvalOutcome, e: JSError) -> None:
         outcome.error_type = e.name
         outcome.error_message = e.message
+        if e.name == "SyntaxError" and "'return' statement" in e.message:
+            outcome.error_message += _TOP_LEVEL_RETURN_HINT
         outcome.error_stack = e.stack
 
     def _dispose_context(self) -> None:

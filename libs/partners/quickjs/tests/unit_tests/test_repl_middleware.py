@@ -453,6 +453,16 @@ def test_syntax_error_surfaces(repl: _Slot) -> None:
     assert outcome.error_type == "SyntaxError"
 
 
+async def test_top_level_return_error_says_how_to_return_a_value(
+    repl: _Slot,
+) -> None:
+    outcome = await repl.eval_async("return 1 + 1")
+    assert outcome.error_type == "SyntaxError"
+    assert "remove `return`" in outcome.error_message
+    fixed = await repl.eval_async("1 + 1")
+    assert fixed.result == "2"
+
+
 def test_timeout(make_repl: Callable[..., _Slot]) -> None:
     tight = make_repl(
         timeout=0.1,

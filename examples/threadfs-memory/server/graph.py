@@ -1,4 +1,4 @@
-"""A graph that only holds messages: the harness writes LongMemEval sessions with `update_state`."""
+"""A graph that only holds messages: `seed.py` writes LongMemEval sessions with `update_state`."""
 
 from langgraph.graph import START, MessagesState, StateGraph
 

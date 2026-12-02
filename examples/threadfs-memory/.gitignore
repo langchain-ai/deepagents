@@ -1,4 +1,5 @@
 data/
-results/
-.langgraph_api/
+tasks/
+jobs/
 __pycache__/
+.langgraph_api/

@@ -1,7 +1,6 @@
 """LongMemEval-S questions and their haystack sessions."""
 
 import json
-import sqlite3
 from pathlib import Path
 
 import httpx
@@ -38,15 +37,3 @@ def sessions(question: dict) -> list[tuple[str, str, list[dict]]]:
         (sid, date, [{"role": t["role"], "content": t["content"]} for t in turns])
         for sid, date, turns in zip(question["haystack_session_ids"], question["haystack_dates"], question["haystack_sessions"], strict=True)
     ]
-
-
-def write_sqlite(question: dict, path: Path) -> None:
-    """Write the question's sessions to a read-only SQLite file with one `messages` table."""
-    with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE messages (session_id TEXT, session_date TEXT, role TEXT, content TEXT, idx INTEGER)")
-        db.executemany(
-            "INSERT INTO messages VALUES (?, ?, ?, ?, ?)",
-            [(sid, date, turn["role"], turn["content"], idx) for sid, date, turns in sessions(question) for idx, turn in enumerate(turns)],
-        )
-    db.close()
-    path.chmod(0o444)

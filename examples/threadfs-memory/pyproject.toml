@@ -1,25 +1,22 @@
 [project]
 name = "threadfs-memory-experiment"
 version = "0.1.0"
-description = "LongMemEval-S over Agent Server threads: a grep-only deep agent on threadfs vs SQL vs full context"
-requires-python = ">=3.11,<4.0"
+description = "LongMemEval-S on Harbor + LangSmith sandboxes: an execute-only deep agent over threadfs vs SQL vs full context"
+requires-python = ">=3.12,<4.0"
 dependencies = [
-    "deepagents>=0.7.44",
+    # Same Harbor build as libs/evals: LangSmith sandbox env (`--env langsmith`) and experiments plugin.
+    "harbor[langsmith]==0.26.1.dev202611190735",
+    "harbor-langsmith>=0.3.0,<0.4.0",
     "httpx>=0.28.1",
-    "langchain-anthropic>=1.7.13",
-    "langchain-openai>=1.8.5",
-    "langgraph-cli[inmem]>=0.4.45",
     "langgraph-sdk>=0.4.14",
+    "langsmith>=0.16.4",
 ]
 
 [tool.uv]
 package = false
 
-[tool.uv.sources]
-deepagents = { path = "../../libs/deepagents", editable = true }
-
 [tool.ruff]
 line-length = 150
 
 [tool.ruff.lint.per-file-ignores]
-"judge.py" = ["E501"]  # LongMemEval's judge prompts, copied verbatim
+"judge/judge.py" = ["E501"]  # LongMemEval's judge prompts, copied verbatim

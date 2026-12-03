@@ -301,7 +301,7 @@ CodeInterpreterMiddleware(
 | `PTCCallBudgetExceeded` | Uncaught `tools.*` call-budget overflow in one eval (`max_ptc_calls=`). |
 | `UnsupportedCommand` | A `tools.*` call returned a `Command` that sets `goto`, `graph`, or `resume`, or whose update is not a dict. Nothing from that result is written. |
 | `Deadlock` | Top-level promise never resolved with no async host work in flight. |
-| `ConcurrentEval` | Shouldn't happen under locks; defensive mapping for QuickJS `ConcurrentEvalError`. |
+| `ConcurrentEval` | Another eval was still running on the same REPL; the rejected code did not run. |
 
 `asyncio.CancelledError` propagates out cleanly when JS declines to catch a `HostCancellationError` — so LangGraph cancellation semantics work end-to-end.
 

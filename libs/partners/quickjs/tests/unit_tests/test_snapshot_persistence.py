@@ -15,7 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from langchain_quickjs import CodeInterpreterMiddleware, _repl
 from tests._common import FakeChatModel
-from tests.unit_tests._slots import slot_of, slots_of
+from tests.unit_tests._slots import drop_slots, slot_of, slots_of
 
 InvokeMode = Literal["invoke", "ainvoke"]
 
@@ -248,14 +248,14 @@ async def test_repl_snapshot_persists_top_level_await_binding_between_turns(
 async def test_repl_top_level_const_let_persist_across_evals_same_turn(
     invoke_mode: InvokeMode,
 ) -> None:
-    """Top-level ``const``/``let`` bindings persist between evals.
+    """Top-level `const`/`let` bindings persist between evals.
 
     Top-level `const` is rewritten to `var` and lands on the global object;
     top-level `let` stays a global lexical binding, which also outlives the
     eval that declared it.
 
     This exercises the in-turn path (two evals, one context, no snapshot
-    round-trip in between), which is what the bare-``const`` REPL
+    round-trip in between), which is what the bare-`const` REPL
     persistence model promises.
     """
     script = [
@@ -336,6 +336,7 @@ def _results(result: dict[str, Any]) -> list[str]:
 # same name in a later eval throws `redeclaration of`.
 _NOT_REWRITTEN = pytest.mark.xfail(
     reason="quickjs-rs rewrites only top-level `const` to `var`",
+    raises=AssertionError,
     strict=True,
 )
 
@@ -358,14 +359,15 @@ _NOT_REWRITTEN = pytest.mark.xfail(
         ),
     ],
 )
-@pytest.mark.parametrize("mode", ["turn", "thread"])
+@pytest.mark.parametrize("mode", ["turn", "thread", "thread-restored"])
 async def test_later_eval_can_redeclare_top_level_name(
-    mode: Literal["turn", "thread"], first: str, second: str
+    mode: Literal["turn", "thread", "thread-restored"], first: str, second: str
 ) -> None:
     """A later eval may declare a top-level name an earlier eval declared.
 
-    `turn` declares it twice in one turn; `thread` declares it again in the
-    next turn, on the state carried over from the first.
+    `turn` declares it twice in one turn. `thread` declares it again in the
+    next turn on the still-warm context; `thread-restored` drops the context
+    between turns so the second turn runs on the restored snapshot.
     """
     if mode == "turn":
         script = [_call(first, "first"), _call(second, "second"), AIMessage("done")]
@@ -376,18 +378,22 @@ async def test_later_eval_can_redeclare_top_level_name(
             _call(second, "second"),
             AIMessage("turn 2 done"),
         ]
+    mw = CodeInterpreterMiddleware(mode="turn" if mode == "turn" else "thread")
     agent = create_agent(
         model=FakeChatModel(messages=iter(script)),
-        middleware=[CodeInterpreterMiddleware(mode=mode)],
+        middleware=[mw],
         checkpointer=InMemorySaver(),
     )
     config = {"configurable": {"thread_id": f"redeclare-{mode}"}}
 
     result = await _invoke(agent, "ainvoke", config)
-    if mode == "thread":
+    if mode != "turn":
+        if mode == "thread-restored":
+            drop_slots(mw)
         result = await _invoke(agent, "ainvoke", config)
 
-    assert _results(result)[-1] == "<result>2</result>"
+    last = _results(result)[-1]
+    assert last == "<result>2</result>", last
 
 
 def _forbid_allocation(*args: object, **kwargs: object) -> None:

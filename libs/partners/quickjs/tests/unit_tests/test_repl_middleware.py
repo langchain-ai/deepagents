@@ -1515,6 +1515,7 @@ async def test_overlapping_eval_fails_with_concurrent_eval(repl: _Slot) -> None:
     await asyncio.sleep(0.05)
     second = await repl.eval_async("2")
     assert second.error_type == "ConcurrentEval"
+    assert "did not run" in second.error_message
     assert (await first).error_type is None
 
 

@@ -1049,8 +1049,9 @@ def _cron_job(tmp_path: Path, *, prompt: str = "scan the market", channel: str |
     )
 
 
+@pytest.mark.parametrize("model_timeout", [False, True])
 async def test_scheduled_run_timeout_repairs_the_job_thread(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, model_timeout: bool
 ) -> None:
     """A timed-out run is repaired without reusing its thread on the next fire."""
     monkeypatch.setattr("deepagents_talon.host._SCHEDULED_RUN_TIMEOUT_SECONDS", 0.05)
@@ -1058,11 +1059,27 @@ async def test_scheduled_run_timeout_repairs_the_job_thread(
     agent = BlockingAgent()
     host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
     job = _cron_job(tmp_path, prompt="block")
+    invoke = agent.invoke
+
+    async def invoke_with_timeout(request: AgentRequest) -> AgentResult:
+        if not agent.requests:
+            agent.requests.append(request)
+            msg = "Model request timed out"
+            raise TimeoutError(msg)
+        return await invoke(request)
+
+    if model_timeout:
+        monkeypatch.setattr(agent, "invoke", invoke_with_timeout)
     await host.start()
     try:
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(host.run_scheduled_job(job), 2)
+        text = await asyncio.wait_for(host.run_scheduled_job(job), 2)
+        await host.deliver_scheduled_result(channel, job, text)
 
+        assert channel.sent == [
+            ("chat", "The scheduled run timed out before it could produce a report.")
+        ]
+
+        assert len(agent.requests) == 1
         assert agent.recoveries == [agent.requests[0].conversation_id]
 
         agent.released.set()

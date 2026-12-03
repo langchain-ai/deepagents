@@ -559,6 +559,56 @@ async def test_runtime_passes_openai_base_url_to_model(
     assert captured["model"] is model
 
 
+@pytest.mark.parametrize("profile", [{}, {"timeout": 12}, {"request_timeout": 20}])
+async def test_runtime_sets_gemini_timeout_for_main_and_local_models(
+    monkeypatch: pytest.MonkeyPatch, profile: dict[str, int]
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_create_deep_agent(**kwargs: Any) -> RecordingGraph:
+        captured.update(kwargs)
+        return RecordingGraph()
+
+    async def respond(state: dict[str, object]) -> dict[str, object]:
+        return state
+
+    def fake_create_local_agent(**kwargs: Any) -> SimpleNamespace:
+        captured["local_model"] = kwargs["model"]
+        return SimpleNamespace(ainvoke=respond)
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr("deepagents_talon.subagents.create_agent", fake_create_local_agent)
+    monkeypatch.setattr("deepagents_talon.runtime.apply_provider_profile", lambda _: profile.copy())
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", fake_create_deep_agent)
+
+    model = "google_genai:gemini-test"
+    runtime = DeepAgentRuntime(
+        model=model,
+        subagents=[
+            {
+                "name": "local",
+                "description": "Local agent",
+                "system_prompt": "Help.",
+                "model": model,
+            }
+        ],
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        env={},
+    )
+
+    await runtime.start()
+
+    expected = profile.get("timeout", profile.get("request_timeout", 60))
+    assert captured["model"].timeout == expected
+    local = next(spec for spec in captured["subagents"] if spec["name"] == "local")
+    await local["runnable"].ainvoke({"messages": [("user", "check")]})
+    assert captured["local_model"].timeout == expected
+    assert runtime._build_model(model).timeout == expected
+
+
 async def test_runtime_leaves_non_openai_model_string_with_openai_base_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1456,8 +1506,8 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
         nonlocal attempts
         attempts += 1
         if attempts <= failures:
-            msg = f"connection reset {attempts}"
-            raise ConnectionError(msg)
+            msg = f"request timed out {attempts}"
+            raise httpx.ReadTimeout(msg)
         return {"messages": [("assistant", "done")]}
 
     builder = StateGraph(MessagesState)
@@ -1480,7 +1530,7 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
         metadata={"conversation_id": "chat", "message_id": "message"},
     ):
         if failures == 3:
-            with pytest.raises(ConnectionError, match="connection reset 3"):
+            with pytest.raises(TimeoutError, match="request timed out 3"):
                 await runtime._invoke_payload_with_retries({}, "chat", None)
         else:
             state = await runtime._invoke_payload_with_retries({}, "chat", None)
@@ -1512,7 +1562,7 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
     )
     assert final["extra"]["metadata"]["retry_attempts"] == attempts - 1
     if failures == 3:
-        assert "connection reset 3" in final["error"]
+        assert "request timed out 3" in final["error"]
     else:
         assert not final.get("error")
         assert final["outputs"]["messages"][-1].content == "done"

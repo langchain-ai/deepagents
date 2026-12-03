@@ -29,6 +29,7 @@ from deepagents.middleware.summarization import (
     create_summarization_tool_middleware,
 )
 from deepagents.profiles.provider.provider_profiles import apply_provider_profile
+from httpx import TimeoutException
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
@@ -147,6 +148,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_RECURSION_LIMIT = 500
 DEFAULT_MAX_RETRIES = 3
+_GEMINI_REQUEST_TIMEOUT_SECONDS = 60.0
 DEFAULT_MAX_CONTINUATIONS = 3
 DEFAULT_MAX_APPROVAL_ROUNDS = 50
 CONTEXT_SIZE_ENV_KEY = "DEEPAGENTS_TALON_CONTEXT_SIZE"
@@ -1298,6 +1300,9 @@ class DeepAgentRuntime:
                 raise
             except Exception as exc:
                 if not _is_retryable(exc) or attempt + 1 >= self.max_retries:
+                    if isinstance(exc, TimeoutException):
+                        msg = str(exc)
+                        raise TimeoutError(msg) from exc
                     raise
                 last_exc = exc
                 backoff = min(2**attempt, 10)
@@ -1730,13 +1735,16 @@ def _resolve_model_from_env(
     *,
     context_size: int | None = None,
 ) -> str | BaseChatModel:
+    is_gemini = isinstance(model, str) and model.startswith("google_genai:")
     is_openai = isinstance(model, str) and model.startswith("openai:")
     base_url = env.get("OPENAI_BASE_URL") if is_openai else None
     unified_gateway = gateway_connection(env) if is_openai and "/" in model else None
-    if context_size is None and not base_url and not unified_gateway:
+    if context_size is None and not base_url and not unified_gateway and not is_gemini:
         return model
 
     init_kwargs = apply_provider_profile(model)
+    if is_gemini and "request_timeout" not in init_kwargs:
+        init_kwargs.setdefault("timeout", _GEMINI_REQUEST_TIMEOUT_SECONDS)
     if unified_gateway:
         init_kwargs["base_url"], init_kwargs["api_key"] = unified_gateway
         init_kwargs["use_responses_api"] = False
@@ -1962,7 +1970,7 @@ def _skill_entry(child: os.DirEntry[str]) -> tuple[str, int, int] | None:
 
 
 def _is_retryable(exc: Exception) -> bool:
-    if isinstance(exc, (ConnectionError, TimeoutError)):
+    if isinstance(exc, (ConnectionError, TimeoutError, TimeoutException)):
         return True
     if any(cls.__name__ in _TRANSPORT_ERROR_NAMES for cls in type(exc).__mro__):
         return True

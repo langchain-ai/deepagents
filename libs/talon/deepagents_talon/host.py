@@ -1320,20 +1320,7 @@ class TalonHost:
         )
 
     async def run_scheduled_job(self, job: CronJob) -> str:
-        """Invoke the agent for one scheduled job.
-
-        Args:
-            job: Claimed cron job to run.
-
-        Returns:
-            Agent text output for scheduler delivery handling.
-
-        Raises:
-            TimeoutError: If the run outlasts its bound, after the thread is repaired.
-            ScheduledRunRevokedError: If revoking the paired sender whose DM created
-                the job stopped the run, so the scheduler records it as failed
-                and delivers nothing.
-        """
+        """Return the result or timeout status for scheduler delivery."""
         conversation_root = f"{job.id}{_CRON_THREAD_SUFFIX}"
         conversation_id = f"{conversation_root}:{uuid4().hex}"
         async with self._conversation_lock(conversation_root):
@@ -1374,7 +1361,7 @@ class TalonHost:
             )
             with contextlib.suppress(Exception):
                 await self.agent.recover_interrupted(conversation_id)
-            raise
+            return "The scheduled run timed out before it could produce a report."
         return result.text
 
     async def _scheduled_history(self, job: CronJob) -> dict[str, str]:

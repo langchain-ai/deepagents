@@ -470,7 +470,11 @@ async def test_quickjs_mode_call_overlapping_eval_fails_loudly() -> None:
     assert result["messages"][-1].content == "finished"
 
 
-def _stalled_tool(cancelled: list[str], started: asyncio.Event | None = None) -> Any:
+def _stalled_tool(
+    cancelled: list[str],
+    started: asyncio.Event | None = None,
+    stopped: asyncio.Event | None = None,
+) -> Any:
     """Build a tool that never returns and records when it is cancelled."""
 
     @tool("stalled")
@@ -482,6 +486,8 @@ def _stalled_tool(cancelled: list[str], started: asyncio.Event | None = None) ->
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.append(value)
+            if stopped is not None:
+                stopped.set()
             raise
         return value
 
@@ -561,8 +567,10 @@ async def test_ptc_middleware_timeout_ends_stalled_tool_call() -> None:
 async def test_stalled_tool_call_without_ptc_middleware_waits() -> None:
     """With no `ptc_middleware`, nothing bounds a `tools.*` call."""
     cancelled: list[str] = []
-    started = asyncio.Event()
-    middleware = CodeInterpreterMiddleware(ptc=[_stalled_tool(cancelled, started)])
+    started, stopped = asyncio.Event(), asyncio.Event()
+    middleware = CodeInterpreterMiddleware(
+        ptc=[_stalled_tool(cancelled, started, stopped)]
+    )
     code = "await tools.stalled({value: 'x'})"
     run = asyncio.ensure_future(_make_agent(code, middleware).ainvoke(_GO))
 
@@ -572,6 +580,9 @@ async def test_stalled_tool_call_without_ptc_middleware_waits() -> None:
     run.cancel()
     with pytest.raises(asyncio.CancelledError):
         await run
+    # The cancel reaches the tool through the REPL worker loop, so it can
+    # land after the run itself has finished cancelling.
+    await asyncio.wait_for(stopped.wait(), timeout=5)
     assert cancelled == ["x"]
 
 

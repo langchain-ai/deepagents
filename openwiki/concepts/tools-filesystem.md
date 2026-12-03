@@ -27,6 +27,8 @@ sources:
     resource: repo://libs/deepagents/tests/unit_tests/backends/test_sandbox_backend.py
   - id: openwiki-source-e11958a6a68a079be57552fc
     resource: repo://libs/deepagents/tests/unit_tests/backends/test_store_backend.py
+  - id: openwiki-source-f913f8fa643e6c2796621ca5
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_filesystem_middleware_init.py
   - id: openwiki-source-270e58b08372692cc14c869c
     resource: repo://libs/deepagents/tests/unit_tests/middleware/test_filesystem_video.py
   - id: openwiki-source-2afcce27b890b6ddc0d4f55a
@@ -35,15 +37,17 @@ sources:
     resource: repo://libs/deepagents/tests/unit_tests/test_middleware.py
   - id: openwiki-source-851e3a9c96663d8db5ca3dec
     resource: repo://libs/deepagents/tests/unit_tests/test_permissions.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-02T08:05:04.744Z
+    at: 2026-12-03T08:05:09.116Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
 # Tools and Filesystem
 
 `FilesystemMiddleware` is the model-facing layer over one initialized `BackendProtocol`. It registers and formats filesystem tools, applies middleware-owned permission and lifecycle policy, and uses the same backend file-transfer interface for media handling. It does not introduce a second storage abstraction: optional blob offload is a path within the configured filesystem backend, subject to the backend's routing, durability, and access semantics. See [Backends](backends.md), [Permissions & HITL](permissions-hitl.md), [State and Persistence](state-persistence.md), and [SDK construction and execution](../architecture/sdk-construction-execution.md).
+
+Pass an initialized backend instance, not a backend class or factory; omitting `backend` creates a `StateBackend`. Middleware includes the `files` state channel only when its backend tree contains a `StateBackend`; a store-only backend does not add that state. This makes the backend choice both a capability/storage decision and a graph-state-schema decision.
 
 ## Tool surface and ordinary request boundary
 
@@ -81,7 +85,7 @@ Filesystem permission patterns must be absolute and non-traversing. Ordinary ope
 
 `interrupt` rules are compiled by `create_deep_agent` into `HumanInTheLoopMiddleware`, rather than prompting inside a tool. Delete is deliberately stricter than an ordinary write: a confirmed leaf uses its first matching write rule, but a recursive or ambiguous delete is refused if any deny-write rule can overlap its subtree.
 
-`execute` is a separate trust boundary. It is available only to a `SandboxBackendProtocol` and, for a composite, only through its default backend. Permission patterns do not parse or confine shell syntax. A command that actually runs has a successful tool status even with a nonzero exit code; consumers must inspect the exit-code artifact.
+`execute` is a separate trust boundary. It is available only to a `SandboxBackendProtocol` and, for a composite, only through its default backend. Permission patterns do not parse or confine shell syntax. To avoid presenting filesystem rules as shell authorization, middleware rejects a permissions configuration on an execution-capable backend unless every rule is scoped to a composite route. A command that actually runs has a successful tool status even with a nonzero exit code; consumers must inspect the exit-code artifact.
 
 `BaseSandbox` is a reusable filesystem-helper implementation, not an isolation facility. A concrete implementation supplies command execution and upload/download transport. The base helper derives listing, reads, grep, glob, writes, and edits from that environment: writes transfer bytes, small edits use a server-side operation, and large edits use temporary uploaded old/new payloads. Its security and path guarantees therefore come from the concrete sandbox.
 
@@ -150,7 +154,7 @@ With `deepagents[video]` installed, supported video `read_file` calls take a spe
 
 Keep the boundary clear: backends own transfer and filesystem behavior; middleware owns model-message replacement, state stubs, request rehydration, and digest validation. Changes to a backend's batch transfer contract must preserve one response per input and per-response error handling. Changes to routing must test that `/blobs/` selects the intended route, including `artifacts_root`; do not assume the default backend stores the blobs.
 
-The blob-offload tests cover direct tool results, `Command` message updates, base64 and data-URL shapes, malformed/non-inline URLs, thrown upload failure, tampering, and malformed references. End-to-end tests cover sync and async checkpoint stubs, a model receiving rehydrated bytes, resumed threads, batched downloads, cache isolation, StateBackend no-op behavior, historical human-media conversion, and a composite where only `/blobs/` is routed away from state. When modifying failure behavior, retain the distinction between upload fallback to inline payload and download/integrity fallback to the unavailable-content notice.
+The middleware-initialization tests cover the default state backend, conditional `files` state schema, initialized-backend requirement, and custom tool descriptions. The blob-offload tests cover direct tool results, `Command` message updates, base64 and data-URL shapes, malformed/non-inline URLs, thrown upload failure, tampering, and malformed references. End-to-end tests cover sync and async checkpoint stubs, a model receiving rehydrated bytes, resumed threads, batched downloads, cache isolation, StateBackend no-op behavior, historical human-media conversion, and a composite where only `/blobs/` is routed away from state. When modifying failure behavior, retain the distinction between upload fallback to inline payload and download/integrity fallback to the unavailable-content notice.
 
 Also retain ordinary filesystem coverage: literal grep fallback, partial results and symlink containment; local glob budget versus middleware timeout; permission ordering, aliases, bulk filtering and recursive deletes; and sandbox command parsing, transfer writes, and large-edit temporary files. The filesystem suite treats real ripgrep coverage as required when `DEEPAGENTS_RIPGREP_EXPECTED=1`; otherwise it skips only when `rg` is absent.
 

@@ -1,172 +1,170 @@
 ---
 type: storage architecture
-title: Talon Conversation History and Storage
-description: Talon projects committed, trusted-scope conversations from LangGraph checkpoints into a durable archive, with optional vector retrieval. This page describes ownership, bounded retrieval and continuation, acknowledgement recovery, delivered-reply indexing, and Slack legacy compatibility.
+title: Talon History Storage
+description: Talon keeps LangGraph checkpoints and a trusted-scope conversation archive as separate durable stores, with optional generation-scoped vector retrieval. This page covers startup selection, projection and recovery, scoped access, indexing, deletion, and operating constraints.
 tags: [talon, conversation-history, checkpoints, storage, vector-search]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-14T08:03:44.053Z
+    at: 2026-12-03T08:05:09.116Z
 sources:
   - id: openwiki-source-6a038e6e1a11f450bcafce54
     resource: repo://libs/talon/deepagents_talon/__main__.py
-  - id: openwiki-source-995d5d95882808a64071f617
-    resource: repo://libs/talon/deepagents_talon/archive_saver.py
-  - id: openwiki-source-ae8b659dd414ac3fe7570666
-    resource: repo://libs/talon/deepagents_talon/archive.py
-  - id: openwiki-source-c2be68f237284dc06b9c12f7
-    resource: repo://libs/talon/deepagents_talon/checkpoint_backends.py
   - id: openwiki-source-81698d033a5726401d48b135
     resource: repo://libs/talon/deepagents_talon/config.py
-  - id: openwiki-source-5d59167fb2ffb5c9839d6dd3
-    resource: repo://libs/talon/deepagents_talon/history_adapters.py
-  - id: openwiki-source-470e982344d3fb19aa4cd0a7
-    resource: repo://libs/talon/deepagents_talon/history_backends.py
-  - id: openwiki-source-2318fb8a25701a5cdae717fe
-    resource: repo://libs/talon/deepagents_talon/history_vector_backends.py
-  - id: openwiki-source-f19b1314f6adec5d9fdfee7f
-    resource: repo://libs/talon/deepagents_talon/history_vectors.py
+  - id: openwiki-source-391fdc49bf40dbfb5144a04d
+    resource: repo://libs/talon/deepagents_talon/history/archive.py
+  - id: openwiki-source-53519f36c67aac364a6d2521
+    resource: repo://libs/talon/deepagents_talon/history/backends.py
+  - id: openwiki-source-e9ddf7c97f6606da7c08b9bd
+    resource: repo://libs/talon/deepagents_talon/history/checkpoints.py
+  - id: openwiki-source-c647bf189212a33453b2f091
+    resource: repo://libs/talon/deepagents_talon/history/embeddings.py
+  - id: openwiki-source-b4bbdfcf6ad82fe3c0ff595f
+    resource: repo://libs/talon/deepagents_talon/history/profiles.py
+  - id: openwiki-source-e800e14b1787d0020dd08471
+    resource: repo://libs/talon/deepagents_talon/history/records.py
+  - id: openwiki-source-ae3de0eab294080f84acfd25
+    resource: repo://libs/talon/deepagents_talon/history/vectors.py
   - id: openwiki-source-665a21e2fbd09a89d3f13ac0
     resource: repo://libs/talon/deepagents_talon/runtime.py
-  - id: openwiki-source-811fef57cecdbee2ba06a7b5
-    resource: repo://libs/talon/deepagents_talon/store_archive.py
-  - id: openwiki-source-fcdff263e59dd54dfd953e9b
-    resource: repo://libs/talon/deepagents_talon/store_records.py
   - id: openwiki-source-4da8a26afda1126992004584
     resource: repo://libs/talon/tests/store_archive_contract.py
   - id: openwiki-source-c996df77875d3c6b30ca07cf
     resource: repo://libs/talon/tests/unit_tests/test_archive_saver.py
   - id: openwiki-source-06d3e41642ffa8b7153931b6
     resource: repo://libs/talon/tests/unit_tests/test_store_archive.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-14T08:03:44.053Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
-Talon has three separate persistence roles:
+Talon separates three persistence responsibilities:
 
 - **Checkpoint storage** is the LangGraph saver for graph state, pending writes, and thread deletion.
-- **Archive metadata storage** is a separate LangGraph `BaseStore` for transcript chunks, session ownership, ordering, deletion state, and indexing work.
-- **Vector storage** is an optional, separate `BaseStore` for embeddings. It must never be the metadata Store.
+- **Archive metadata** is a separate unindexed `BaseStore` holding transcript chunks, session ownership, ordering, deletion state, and indexing work.
+- **Vector storage** is optional and separate from metadata. Passing the same Store instance for both is rejected.[^archive]
 
-A model-enabled host opens the URI-selected checkpointer and archive independently, then wraps them in `ConversationSaver`. The echo runtime does not take that model-host storage path. Thus changing a checkpoint URI does not migrate or implicitly alter archived history. [^host] [^backends]
+A model-enabled host opens the URI-selected checkpointer and archive independently and gives both to `ConversationSaver`. The no-model path uses `EchoAgentRuntime` instead, so it does not install this composition.[^host]
 
-> **Ownership boundary:** scopes and session IDs used by the archive come from trusted host/runtime state, not model tool arguments. The archive namespaces metadata by assistant ID and isolates retrieval by channel and chat, but this is not a general multi-tenant security boundary. Operate one active writer per archive namespace: the local lock and redo journal recover partial work but are not distributed locking. [^ownership] [^journal]
+## Startup and backend selection
 
-## Startup topology
+`DEEPAGENTS_TALON_CHECKPOINT_URI` and `DEEPAGENTS_TALON_HISTORY_URI` are independent. When absent, each uses the assistant's local checkpoint SQLite path; `DEEPAGENTS_TALON_HISTORY_URI` otherwise selects archive metadata. SQLite/file, PostgreSQL, and MongoDB URI schemes are built in. Other schemes require exactly one entry point in the relevant checkpoint or history plugin group; vector plugins are separately selected when vectors are needed.[^config][^checkpoints][^backends]
 
-`DEEPAGENTS_TALON_CHECKPOINT_URI` and `DEEPAGENTS_TALON_HISTORY_URI` select storage independently. Built-in SQLite/file, PostgreSQL, and MongoDB schemes are available; a non-built-in scheme needs exactly one matching installed entry point. Backend initialization turns driver failures into configuration errors rather than exposing a URI that may contain credentials. [^backends]
+History metadata is namespaced by `("talon", assistant_id)`. A metadata backend must provide read-after-write consistency and no automatic TTL; Talon expects one active writer per archive namespace. The journal serializes local access and recovers interrupted writes, but is not a distributed lock or a transaction with checkpoints.[^archive][^journal]
 
-The history opener creates metadata under `("talon", assistant_id)`, validates/replays archive records, and optionally opens a distinct vector Store. The metadata Store needs read-after-write consistency and no automatic TTL. [^history-open] [^journal]
+Startup validates the embedding/profile generation before it opens the vector store and starts indexing. Backend/plugin and initialization errors are converted to configuration errors that do not reveal driver details or URI credentials. Atlas server-side embeddings are only permitted with a MongoDB history backend.[^backends]
 
 ```mermaid
 flowchart TD
-    Start["Start model-enabled Talon host"] --> Checkpoint["Open checkpoint saver from checkpoint URI"]
-    Start --> Metadata["Open archive metadata from history URI"]
-    Metadata --> Generation{"Vectors enabled or recorded"}
-    Generation -->|"no"| Archive["Open metadata archive"]
-    Generation -->|"yes"| Compatible{"Fingerprint compatible"}
-    Compatible -->|"yes"| Profile["Open embedding profile"]
-    Compatible -->|"no and reindex off"| Fail["Fail startup"]
-    Compatible -->|"no and reindex on"| Erase["Erase old vectors with cursor"]
-    Erase --> Profile
-    Profile --> Vector["Open separate generation vector Store"]
+    Start["Model-enabled host"] --> CP["Open checkpointer from checkpoint URI"]
+    Start --> Meta["Open archive metadata from history URI"]
+    Meta --> Gen["Prepare vector generation"]
+    Gen --> Off["No vectors recorded or enabled"]
+    Gen --> Match["Compatible profile"]
+    Gen --> Rebuild["Explicit reindex enabled"]
+    Gen --> Reject["Reject incompatible startup"]
+    Match --> Vector["Open separate vector Store"]
+    Rebuild --> Erase["Erase old vectors with durable cursor"]
+    Erase --> Vector
+    Off --> Archive["Open archive"]
     Vector --> Archive
-    Checkpoint --> Saver["Wrap in ConversationSaver"]
+    CP --> Saver["ConversationSaver"]
     Archive --> Saver
-    Saver --> Runtime["Run agent host"]
+    Saver --> Host["Serve runtime"]
 ```
 
-This is the startup relationship: checkpoint, metadata, and vector storage have independent lifecycles.
+This is the source-backed startup split: checkpoint persistence, archive metadata, and a vector generation have distinct lifecycles.
 
-## Checkpoint projection and acknowledgement
+## Checkpoint-to-archive projection
 
-`ConversationSaver` delegates reads, listings, versioning, and pending writes to its wrapped checkpointer. During `aput`, it considers a checkpoint archiveable only when it is top-level and its metadata contains trusted `talon_history_channel` and `talon_history_chat` strings. Nested graph namespaces and unscoped work remain checkpointed but do not become transcripts. An archive registration permanently associates a session with its accepted scope; an attempted scope reassignment fails before checkpoint mutation. [^ownership] [^projection]
+`ConversationSaver` delegates checkpoint reads, listings, versions, and pending writes to its wrapped saver. On `aput`, only a top-level checkpoint with trusted string `talon_history_channel` and `talon_history_chat` metadata is archiveable. Nested graph namespaces and unscoped work remain checkpoints but produce no transcript. Registering a session binds it to a scope; a later incompatible scope fails before the checkpoint write.[^checkpoints][^archive]
 
-For an archiveable checkpoint, Talon first registers the session and checks whether the parent checkpoint was acknowledged. It derives changed messages from the snapshot and pending writes, writes the checkpoint, appends transcript revisions, and only then records acknowledgement of the new checkpoint. There is no transaction across the checkpoint and archive stores: an archive failure after the checkpoint commit is reported, and repeating that checkpoint—or a later checkpoint—repairs the idempotent projection. Cancellation is delayed until both writes finish, preventing reset from interleaving with a half-finished projection. [^projection] [^projection-tests]
+For an archiveable checkpoint, Talon registers the session, reads the parent acknowledgement, derives changed messages, persists the checkpoint, appends archive revisions, and acknowledges the checkpoint only afterwards. There is deliberately no cross-store transaction: an archive failure after the checkpoint commit propagates, and retrying safely repairs the idempotent projection. Cancellation is held until the background task has completed both writes, so reset cannot interleave with an unfinished projection.[^checkpoints]
 
 ```mermaid
 sequenceDiagram
     participant Graph
     participant Saver as ConversationSaver
-    participant Checkpoint as Checkpoint Store
-    participant Archive as Archive Metadata
-    participant Vector as Vector Worker
+    participant CP as Checkpoint Store
+    participant Archive as Conversation Archive
+    participant Worker as Vector Worker
 
     Graph->>Saver: aput checkpoint
-    Saver->>Archive: register session and read parent acknowledgement
-    Saver->>Checkpoint: persist checkpoint
-    Checkpoint-->>Saver: committed
-    Saver->>Archive: append changed message revisions
+    Saver->>Archive: register scope and read acknowledgement
+    Saver->>CP: persist checkpoint
+    CP-->>Saver: committed
+    Saver->>Archive: append changed revisions
     Saver->>Archive: acknowledge checkpoint
-    Archive-->>Vector: wake asynchronous indexing
-    Saver-->>Graph: return or report archive failure
+    Archive-->>Worker: wake indexing
+    Saver-->>Graph: result or archive error
 ```
 
-This is the durability order. Vector indexing is not part of checkpoint durability.
+This is the durability ordering; vector work is outside the checkpoint write path.
 
-Transcript records retain chunked Human, AI, and tool-message text; AI tool-call arguments are included. Revisions are deduplicated by session, message identity, revision, and chunk part, so edits are preserved without duplicate checkpoint snapshots. System messages and the archive tools' own results are excluded. Only user-originated human messages and host-confirmed delivered AI replies are indexable. [^content]
+Messages are stored as bounded chunks of human, AI, and tool content. AI tool-call arguments are included; system messages and history-tool results are excluded. Deduplication includes session, message identity, revision, and chunk part, preserving edits while avoiding repeated snapshots. Only user human messages and AI messages marked as delivered are indexable.[^archive]
 
-### Delivered replies
+After a channel successfully delivers a final reply, `DeepAgentRuntime.record_delivered_reply` supplies its trusted destination scope and text to `record_delivery`. The archive promotes a matching archived AI revision, or creates a delivered fallback, which is then eligible for indexing. Generated but undelivered AI text is not promoted.[^delivery]
 
-An AI message first enters the transcript as non-indexable unless its source is already marked delivered. After successful channel delivery, `DeepAgentRuntime.record_delivered_reply` calls `archive.record_delivery` with the trusted destination scope and final text. The archive finds the matching archived AI revision, or creates a delivered fallback, then promotes it into the durable indexing queue. This distinction prevents an undelivered generated reply from becoming semantic history. [^delivery]
+## Scope, tools, and retrieval
 
-## Trusted scope and Slack compatibility
+The archive's `ArchiveScope` is host-supplied channel/chat state, rather than model-provided tool input. Reads check live session ownership and exact scope before returning a chunk. A narrow legacy Slack exception permits a registered `C...:thread` or `G...:thread` session to accept later appends or delivery recording from its parent channel scope; it never rewrites the stored scope and rejects incompatible providers, directions, malformed parents, and deleting sessions.[^archive]
 
-Archive reads use the exact requested channel/chat scope and verify a live session owner before returning a chunk. Agent-facing `list_conversations`, `read_conversation`, and `search_conversations` receive their scope through a host-provided callback, so a model cannot submit a different scope. [^tools] [^ownership]
+Agent tools use their trusted scope callback. Pages are limited to 1–20 entries. Transcript and conversation traversal scan at most 500 ordering records; a limit that would make a page falsely complete is returned as an error, with a resume cursor when one is known.[^archive]
 
-There is one narrowly scoped compatibility exception for **legacy Slack** registrations. A session stored as `slack` chat `C...:thread` or `G...:thread` may subsequently be appended to, or have delivery recorded from, its parent `C...` or `G...` scope. Its stored scope is not rewritten: history still appears through the legacy threaded scope, and the parent scope sees only sessions actually registered there. The exception does not apply to DMs, malformed thread IDs, another Slack parent, another provider, a reverse parent-to-thread move, or a session already deleting. [^slack]
+Keyword pages report coverage through `has_more`, `next_after`, `pagination_status`, and `scan_status`. Their continuation token is an opaque in-memory entry bound to channel, chat, and query. It can expire on restart, reset, or cache eviction and is not a durable cursor. When enabled, vector search fuses semantic and lexical candidates and reports semantic/index visibility state, so an empty result does not necessarily prove history is absent.[^archive][^vectors]
 
-## Bounded retrieval and continuation
+## Vectors, profiles, and reindexing
 
-All archive tools accept pages of 1–20 entries. `read_conversation` uses numeric cursors that must belong to the selected session; filters can select roles and timezone-aware archive-time windows. `list_conversations` and direct transcript traversal scan at most 500 ordering records for a page that would otherwise claim completion. A scan limit becomes a tool error, with a resumable cursor for filtered reads when available, rather than a false "no more history." [^tools] [^scan]
+The vector worker consumes durable archive work in batches: it writes vector operations before acknowledging metadata rows. Indexing failures are logged and retried without stopping archive or checkpoint writes. Semantic search has a two-second deadline and falls back to keyword candidates on timeout or error. On shutdown, a batch that remains wedged after bounded cancellation can be abandoned; because it was not acknowledged, startup retries it.[^vectors]
 
-Keyword `search_conversations` is different: it returns a `SearchPage` with `has_more`, `next_after`, `pagination_status`, and `scan_status`. When its 500-record budget ends, it reports `limit_reached` and issues an opaque continuation token. Tokens are in-memory, bound to the exact channel/chat/query and retrieval mode, and may expire after restart, reset, or cache eviction; an expired token returns no results with `pagination_status: "expired"`, so callers must start a fresh search. Literal matching is normalized and requires all query words. [^search-continuation]
+```mermaid
+flowchart TD
+    Append["Append indexable transcript chunk"] --> Queue["Durable index request"]
+    Queue --> Worker["Background vector worker"]
+    Worker --> Write["Write or delete vector rows"]
+    Write --> Ack["Acknowledge archive rows"]
+    Write --> Retry["Failure backs off and retries"]
+    Query["Search query"] --> Semantic["Semantic search within two seconds"]
+    Semantic --> Fuse["Fuse semantic and lexical candidates"]
+    Semantic --> Fallback["Timeout or error uses lexical candidates"]
+```
 
-With vector search enabled, Talon ranks fused lexical and semantic candidates. Search responses also state whether semantic retrieval completed, timed out, failed, or was unavailable, and whether indexing is pending or visibility is unknown. An empty response therefore does not prove that no retained history exists. [^vector-worker]
+This lifecycle keeps transcript durability independent of optional embedding availability.
 
-## Vector indexing and generations
+An embedding fingerprint is the vector generation identity. An existing incompatible fingerprint, or a persisted interrupted reindex, blocks vector-enabled startup unless `DEEPAGENTS_TALON_HISTORY_REINDEX=1` is set. Explicit reindexing marks the operation, deletes the old generation in batches while recording `reindex_cursor`, resets indexing progress, stores the new fingerprint/generation, and rebuilds from retained transcript chunks. The cursor makes interruption restartable.[^backends][^config]
 
-The optional vector worker consumes durable index requests in batches. It writes vectors before acknowledging their metadata rows; failures log and retry with backoff without blocking checkpoint or transcript writes. Semantic search has a two-second deadline and falls back to keyword candidates on timeout or error. Shutdown is bounded: a wedged batch may be abandoned after cancellation, leaving unacknowledged work to retry at the next archive start. [^vector-worker] [^vector-shutdown]
+Profiles support `local`, `voyage`, `openai-compatible`, and `atlas` adapters. Client-side adapters bound concurrency and request input, split and pool oversized documents, and reject malformed or wrong-width vectors. Atlas is server-side; the profile validation and backend opening enforce its MongoDB restriction. Configure remote credentials separately and treat embedding profile changes that affect its fingerprint as planned migrations.[^profiles][^embeddings][^backends]
 
-Embedding fingerprints define vector generations. An incompatible existing fingerprint or an interrupted reindex blocks startup unless `DEEPAGENTS_TALON_HISTORY_REINDEX=1` is set. With explicit reindexing, Talon marks the operation, opens the old generation in deletion-only mode, durably erases vectors in batches using `reindex_cursor`, resets indexing progress, records the new generation, and rebuilds from retained transcript content. The cursor makes interrupted erasure restartable. [^reindex]
+## Erasure, recovery, and testing
 
-Talon supports local, Voyage, OpenAI-compatible, and Atlas embedding adapters. Client-side requests are concurrency- and input-bounded, validate returned vectors, and split/pool oversized documents; oversized queries degrade to keyword search. Atlas uses server-side embeddings and requires a MongoDB history backend. [^embeddings]
+Deleting a session through `ConversationSaver` removes hook transcripts when configured, deletes checkpoint state, and then asks the archive to delete its registration. Archive deletion records deletion intent first, removes and acknowledges vectors before text/ownership, and therefore remains retryable. If metadata records prior vector use but Talon cannot open its vector Store, it refuses metadata-only deletion rather than leave embeddings behind.[^checkpoints][^archive][^vectors]
 
-## Erasure and recovery
+The bounded redo journal first stores intended metadata writes, replays them, and clears the journal only after success. Every serialized archive access recovers a previously interrupted journal first.[^journal]
 
-History reset first requires chat work to be stopped. `ConversationSaver` erases hook transcripts when configured, deletes the checkpoint thread, then asks the archive to remove the session. The archive marks deletion before vector work; vector entries are removed and acknowledged before transcript chunks, deduplication records, and session ownership disappear. A failure leaves state retryable. If metadata says vectors have been used but the vector Store cannot be opened, metadata-only deletion is refused rather than leaving embeddings behind. [^erasure]
+The shared archive contract exercises idempotent appends, scope isolation, semantic retrieval, revision reuse, vector-before-text deletion, and vector deletion after vector search is disabled. Backend tests cover URI validation, plugin ambiguity, assistant isolation, redacted failures, resource cleanup, and hybrid reset behavior; saver tests cover projection retry and cancellation ordering.[^contract][^backend-tests]
 
-Metadata writes use a bounded redo journal: write intended mutations to `journal`, replay idempotent batch writes, then clear the journal only on success. Each serialized archive access replays an interrupted journal first. This provides restart recovery for a single writer, not a cross-process lock or a multi-store transaction. [^journal]
+## Operating guidance
 
-## Operations and focused tests
-
-1. **Use independent URI configuration deliberately.** Separate assistant databases where checkpoint thread identifiers could collide; archive metadata is assistant-namespaced but is not a multi-tenant authorization system. [^backends] [^history-open]
-2. **Treat storage URIs and embedding credentials as secrets.** Initialization errors are intentionally generic. Preserve the old vector backend/configuration until retained sessions can be erased or reindexed. [^backends] [^erasure]
-3. **Treat embedding changes as a migration.** Model, endpoint, dimension, prompt, or input-budget changes can change the profile fingerprint. Test against a copy, then use `DEEPAGENTS_TALON_HISTORY_REINDEX=1` only for the planned rebuild. [^reindex]
-4. **Test the invariants, not only a backend.** Archive tests cover trusted scope isolation, long-transcript chunks, scan budgets and continuations, legacy Slack handling, interrupted journal recovery, and vector-before-text deletion. Saver tests cover projection failure/retry, cancellation ordering, and scope reassignment rejection. [^archive-tests] [^projection-tests]
+1. Keep checkpoint and archive URIs deliberately independent; changing one does not migrate the other.
+2. Treat history URIs and remote embedding credentials as secrets. Startup errors intentionally suppress sensitive driver details.
+3. Use one active archive writer per namespace and storage with read-after-write consistency/no TTL. The archive journal is recovery machinery, not distributed coordination.
+4. Treat a changed embedding fingerprint as a vector migration. Preserve access to the old vector backend until deletion or a planned `DEEPAGENTS_TALON_HISTORY_REINDEX=1` rebuild completes.
 
 ## Related pages
 
+- [Runtime behavior](/openwiki/architecture/runtime-behavior.md)
 - [State persistence](/openwiki/concepts/state-persistence.md)
-- [Talon scheduling](/openwiki/concepts/talon-scheduling.md)
 - [Talon integration](/openwiki/integrations/talon.md)
 - [Security operations](/openwiki/operations/security.md)
 - [Testing guide](/openwiki/testing/testing-guide.md)
 
-[^host]: `libs/talon/deepagents_talon/__main__.py` lines 296–331 and 359–390
-[^backends]: `libs/talon/deepagents_talon/checkpoint_backends.py` lines 25–55 and 108–115; `libs/talon/deepagents_talon/history_backends.py` lines 38–117
-[^history-open]: `libs/talon/deepagents_talon/history_backends.py` lines 44–91; `libs/talon/deepagents_talon/store_archive.py` lines 104–149
-[^ownership]: `libs/talon/deepagents_talon/archive_saver.py` lines 193–212 and 316–323; `libs/talon/deepagents_talon/store_archive.py` lines 216–247 and 380–394
-[^journal]: `libs/talon/deepagents_talon/store_records.py` lines 56–116
-[^projection]: `libs/talon/deepagents_talon/archive_saver.py` lines 153–229
-[^projection-tests]: `libs/talon/tests/unit_tests/test_archive_saver.py` lines 87–225 and 289–321
-[^content]: `libs/talon/deepagents_talon/store_archive.py` lines 76–101 and 273–321
-[^delivery]: `libs/talon/deepagents_talon/runtime.py` lines 864–880; `libs/talon/deepagents_talon/store_archive.py` lines 323–360
-[^slack]: `libs/talon/deepagents_talon/store_archive.py` lines 60–67 and 216–223; `libs/talon/tests/unit_tests/test_store_archive.py` lines 22–114
-[^tools]: `libs/talon/deepagents_talon/archive.py` lines 202–318
-[^scan]: `libs/talon/deepagents_talon/store_archive.py` lines 396–530 and 604–665
-[^search-continuation]: `libs/talon/deepagents_talon/store_archive.py` lines 532–602; `libs/talon/tests/unit_tests/test_store_archive.py` lines 604–679
-[^vector-worker]: `libs/talon/deepagents_talon/history_vectors.py` lines 204–282 and 284–375
-[^vector-shutdown]: `libs/talon/deepagents_talon/history_vectors.py` lines 105–162
-[^reindex]: `libs/talon/deepagents_talon/config.py` lines 213–253; `libs/talon/deepagents_talon/history_vector_backends.py` lines 35–123
-[^embeddings]: `libs/talon/deepagents_talon/history_adapters.py` lines 43–64, 87–154, and 157–289; `libs/talon/deepagents_talon/history_backends.py` lines 44–52
-[^erasure]: `libs/talon/deepagents_talon/archive_saver.py` lines 249–313; `libs/talon/deepagents_talon/store_archive.py` lines 683–773; `libs/talon/deepagents_talon/history_vectors.py` lines 272–282
-[^archive-tests]: `libs/talon/tests/unit_tests/test_archive.py` lines 44–79 and 350–469; `libs/talon/tests/unit_tests/test_store_archive.py` lines 22–238 and 413–533
+[^host]: `libs/talon/deepagents_talon/__main__.py` lines 215–252 and 281–315
+[^config]: `libs/talon/deepagents_talon/config.py` lines 193–248
+[^checkpoints]: `libs/talon/deepagents_talon/history/checkpoints.py` lines 51–71, 164–223, 260–334, and 381–471
+[^backends]: `libs/talon/deepagents_talon/history/backends.py` lines 50–119, 246–327, and 371–417
+[^archive]: `libs/talon/deepagents_talon/history/archive.py` lines 58–185, 194–282, 284–371, 391–585, and 694–850
+[^journal]: `libs/talon/deepagents_talon/history/records.py` lines 231–291
+[^delivery]: `libs/talon/deepagents_talon/runtime.py` lines 925–963; `libs/talon/deepagents_talon/history/archive.py` lines 334–371
+[^vectors]: `libs/talon/deepagents_talon/history/vectors.py` lines 101–163, 205–283, and 285–404
+[^profiles]: `libs/talon/deepagents_talon/history/profiles.py` lines 33–123 and 234–240
+[^embeddings]: `libs/talon/deepagents_talon/history/embeddings.py` lines 46–67, 90–156, and 159–317
+[^contract]: `libs/talon/tests/store_archive_contract.py` lines 52–158
+[^backend-tests]: `libs/talon/tests/unit_tests/test_history_backends.py` lines 33–149, 212–232, 329–392, and 429–463

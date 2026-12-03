@@ -1,11 +1,8 @@
 ---
 type: channel admission and host routing
-title: Talon Channel Admission
-description: Talon adapters admit and normalize provider events, including an opt-in persisted sender-pairing route; the host constructs trusted agent requests, administers pairing only for configured operators, and stops revoked work. Inbound attachment preparation and outbound uploads have separate trust boundaries.
+title: Talon Channel Admission and Media
+description: Talon adapters apply exposure and optional sender pairing before normalizing inbound events and media, while the host creates trusted, chat-bound agent turns. Inbound attachment staging and outbound file delivery have separate containment, size, and lifecycle controls.
 tags: [talon, channels, admission-control, sender-pairing, scheduling, media, turn-routing, file-sending, security]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-30T08:04:23.793Z
 sources:
   - id: openwiki-source-6a038e6e1a11f450bcafce54
     resource: repo://libs/talon/deepagents_talon/__main__.py
@@ -31,15 +28,12 @@ sources:
     resource: repo://libs/talon/deepagents_talon/media.py
   - id: openwiki-source-26b7e102f81f5c7bcfdc2424
     resource: repo://libs/talon/deepagents_talon/pairing.py
-  - id: openwiki-source-1c86f8e1d9b6cb62f342d9ed
-    resource: repo://libs/talon/tests/channels/test_base.py
-  - id: openwiki-source-54e71837eba2502331d41e03
-    resource: repo://libs/talon/tests/unit_tests/test_discord_attachments.py
-  - id: openwiki-source-412987bb51db9ba8f655d511
-    resource: repo://libs/talon/tests/unit_tests/test_file_sending.py
-  - id: openwiki-source-8614e79d8a8371505c879e50
-    resource: repo://libs/talon/tests/unit_tests/test_pairing.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
+  - id: openwiki-source-266f810628c26d9ced8dfceb
+    resource: repo://libs/talon/tests/channels/test_slack.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-03T08:05:09.116Z
 ---
 
 Talon channel admission is the boundary between a provider event and a host-managed agent turn. An adapter turns an eligible provider message or reaction into transport-neutral data and dispatches it to `TalonHost`; the host decides what that event can do. In particular, the adapter does **not** select the agent conversation, model, effort, operator authority, or delivery lifecycle.
@@ -97,6 +91,8 @@ Shared `ChannelExposure` defaults to `self`, which admits messages marked `from_
 Discord, Slack, and Telegram apply exposure or pairing before they download inbound attachments; WhatsApp first parses bridge-provided normalized paths, applies exposure, then enforces its inbound size cap before dispatch. This ordering avoids fetching provider media for rejected Discord, Slack, and Telegram events. Discord also ignores its own gateway echoes before exposure checks, requires guild messages to address the bot unless a configured mention-optional channel allows a human message, and creates a public thread only after the message is admitted. Reactions are independently admitted and are merely candidates for a host-side pending approval, not approvals by themselves.
 
 A successful downloaded attachment is normalized into `media_paths`, `media_path`, aligned MIME metadata, and—for voice—`voice_path`. Discord and Slack keep successfully downloaded attachments even when others fail and record `media_error`; Telegram retains a deliverable message with `has_media` false and `media_error` when its download fails. The host later turns an unavailable attachment into a generic notice, rather than exposing the provider/download failure to the model.
+
+Slack's private-file fetch is a further credential boundary: it sends the bot token only to an HTTPS `files.slack.com` URL with no userinfo, refuses redirects, streams under the configured byte cap, and writes the destination privately without following a planted symlink. A rejected URL, oversized or incomplete response, or download error leaves the attachment unavailable rather than dispatching provider bytes outside those bounds.
 
 ## Sender pairing lifecycle
 
@@ -157,4 +153,4 @@ For an attended channel turn, the host binds a file handler to the exact origin 
 - When changing revocation, cover ordinary turns, background work, disabled jobs, in-progress scheduled runs, and completed results delayed until delivery.
 - Treat `ChannelMessage.metadata` as untrusted context. Keep provider qualification, conversation IDs, selected model/effort, callback binding, and delivery decisions in `TalonHost`.
 - Keep inbound document staging and outbound uploads separate: each needs its own root containment, regular-file, and byte-limit checks.
-- Focused coverage includes `libs/talon/tests/unit_tests/test_pairing.py` for store invariants, adapter fallback, operator-only controls, revocation, scheduling, and CLI behavior; `libs/talon/tests/test_host.py` for lifecycle and turn replacement; `libs/talon/tests/unit_tests/test_discord_attachments.py` for partial attachment failures; `libs/talon/tests/channels/test_base.py` for exposure and outbound validation; and `libs/talon/tests/unit_tests/test_file_sending.py` for scoped delivery and staging.
+- Focused coverage includes `libs/talon/tests/unit_tests/test_pairing.py` for store invariants, adapter fallback, operator-only controls, revocation, scheduling, and CLI behavior; `libs/talon/tests/test_host.py` for lifecycle and turn replacement; `libs/talon/tests/unit_tests/test_discord_attachments.py` for partial attachment failures; `libs/talon/tests/channels/test_slack.py` for admission, thread routing, and private Slack-file download safeguards; `libs/talon/tests/channels/test_base.py` for exposure and outbound validation; `libs/talon/tests/unit_tests/test_attachments.py` for sandbox document staging; `libs/talon/tests/unit_tests/test_file_sending.py` for scoped delivery and staging; and `libs/talon/tests/unit_tests/test_files.py` for shared bounded-read and private-write primitives.

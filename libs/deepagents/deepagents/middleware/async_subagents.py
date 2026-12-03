@@ -669,6 +669,56 @@ def _final_content(values: Mapping[str, Any]) -> list[ContentBlock]:
     return last_message.content_blocks
 
 
+_LAST_MESSAGE = "last_message"
+"""The `extract` alias for a thread's last message."""
+
+_ASYNC_TASKS = "async_tasks"
+"""The `extract` alias for a parent thread's tracked tasks."""
+
+_OBSERVED_THREAD = {"select": ["thread_id", "status", "interrupts"], "extract": {_LAST_MESSAGE: "values.messages[-1]"}}
+"""Read only what a task check needs, so the thread's state doesn't leave the server."""
+
+_THREAD_STATUS = {"select": ["thread_id", "status"]}
+"""Read only a thread's status."""
+
+_PARENT_TASKS = {"select": ["thread_id", "status"], "extract": {_ASYNC_TASKS: "values.async_tasks"}}
+"""Read a parent thread's status and tracked tasks without downloading its messages."""
+
+
+def _slim_thread(found: Sequence[Thread], query: Mapping[str, Any]) -> Thread | None:
+    """The thread a `threads.search` by ID found; with `extract`, only extracted fields populate `values`.
+
+    `None` sends the caller back to `threads.get`: the search found nothing (so `get`
+    raises the real error), or an Agent Server older than `extract` ignored it.
+    """
+    thread = next(iter(found), None)
+    extracted = thread.get("extracted") if thread else None
+    if thread is None or ("extract" in query and not isinstance(extracted, Mapping)):
+        return None
+    if "extract" in query:
+        extracted_map = cast("Mapping[str, Any]", extracted)
+        values: dict[str, Any] = {}
+        if _LAST_MESSAGE in query["extract"]:
+            last = extracted_map.get(_LAST_MESSAGE)
+            values["messages"] = [] if last is None else [last]
+        if _ASYNC_TASKS in query["extract"]:
+            values["async_tasks"] = extracted_map.get(_ASYNC_TASKS) or {}
+        thread = cast("Thread", {**thread, "values": values})
+    return thread
+
+
+def _read_thread(client: SyncLangGraphClient, thread_id: str, query: Mapping[str, Any]) -> Thread:
+    """Read a thread's `query` fields with a search by ID, which skips its full state; `threads.get` as the fallback."""
+    found = client.threads.search(ids=[thread_id], limit=1, **query)
+    return _slim_thread(found, query) or client.threads.get(thread_id=thread_id)
+
+
+async def _aread_thread(client: LangGraphClient, thread_id: str, query: Mapping[str, Any]) -> Thread:
+    """Async version of `_read_thread`."""
+    found = await client.threads.search(ids=[thread_id], limit=1, **query)
+    return _slim_thread(found, query) or await client.threads.get(thread_id=thread_id)
+
+
 _DELIVERABLE_THREAD_STATUSES = frozenset({"idle", "error"})
 """Parent thread statuses a notification run can start on: neither running nor waiting for a human."""
 
@@ -689,21 +739,43 @@ def _already_observed(thread: Mapping[str, Any], event: _TaskUpdate) -> bool:
     return run_id is None or task.get("run_id") == run_id or run_id in (task.get("superseded_run_ids") or ())
 
 
+async def _parent_wake_state(
+    client: LangGraphClient,
+    parent_thread_id: str,
+    event: _TaskUpdate,
+    *,
+    check_observed: bool,
+) -> Literal["ready", "busy", "skip"]:
+    """Classify whether the parent can be woken now, is busy, or needs no wake-up."""
+    status = (await _aread_thread(client, parent_thread_id, _THREAD_STATUS)).get("status")
+    if status == "busy":
+        return "busy"
+    if status not in _DELIVERABLE_THREAD_STATUSES:
+        return "skip"
+    if check_observed:
+        thread = await _aread_thread(client, parent_thread_id, _PARENT_TASKS)
+        status = thread.get("status")
+        if status == "busy":
+            return "busy"
+        if status not in _DELIVERABLE_THREAD_STATUSES or _already_observed(thread, event):
+            return "skip"
+    return "ready"
+
+
 async def _try_awake_parent(
     client: LangGraphClient,
     parent_thread_id: str,
     assistant_id: str,
     event: _TaskUpdate,
     context: dict[str, Any] | None,
+    *,
+    check_observed: bool = False,
 ) -> bool:
     """Attempt one parent wake-up run; return `True` only when the parent is busy."""
     try:
-        thread = await client.threads.get(thread_id=parent_thread_id)
-        status = thread.get("status")
-        if status == "busy":
-            return True
-        if status not in _DELIVERABLE_THREAD_STATUSES or _already_observed(thread, event):
-            return False
+        state = await _parent_wake_state(client, parent_thread_id, event, check_observed=check_observed)
+        if state != "ready":
+            return state == "busy"
         await client.runs.create(
             thread_id=parent_thread_id,
             assistant_id=assistant_id,
@@ -735,7 +807,7 @@ async def _retry_awake_parent(
     while (remaining := deadline - loop.time()) > 0:
         await asyncio.sleep(min(delay, remaining))
         delay *= 2
-        if not await _try_awake_parent(client, parent_thread_id, assistant_id, event, context):
+        if not await _try_awake_parent(client, parent_thread_id, assistant_id, event, context, check_observed=True):
             return
     logger.debug("Parent thread %s stayed busy; skipping notification for task %s", parent_thread_id, event["task_id"])
 
@@ -997,7 +1069,7 @@ def _observe(client: SyncLangGraphClient, task: AsyncTask) -> tuple[Run, Thread 
         run = next(iter(client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     if run["status"] != "success":
         return run, None
-    thread = client.threads.get(thread_id=task["thread_id"])
+    thread = _read_thread(client, task["thread_id"], _OBSERVED_THREAD)
     if _needs_latest_run(run, thread):
         run = next(iter(client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     return run, thread
@@ -1010,7 +1082,7 @@ async def _aobserve(client: LangGraphClient, task: AsyncTask) -> tuple[Run, Thre
         run = next(iter(await client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     if run["status"] != "success":
         return run, None
-    thread = await client.threads.get(thread_id=task["thread_id"])
+    thread = await _aread_thread(client, task["thread_id"], _OBSERVED_THREAD)
     if _needs_latest_run(run, thread):
         run = next(iter(await client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     return run, thread

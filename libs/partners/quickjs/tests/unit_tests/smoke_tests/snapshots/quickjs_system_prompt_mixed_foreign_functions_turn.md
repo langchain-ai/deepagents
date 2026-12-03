@@ -200,14 +200,14 @@ const deepReviews = reviews.map((outcome, i) =>
 The value of the last expression in an `eval` call (or a resolved
 top-level `await`) is returned to you as the result. Make that final
 expression the variable holding your result and read it from there.
-`console.log` is only for incidental debugging: its output is capped and
-truncated, while the returned value is not, so never `console.log` your
-actual results.
+Use `console.log` only for incidental debugging.
 
-Keep large intermediate sets in JS variables and return only a compact
-summary or a small slice, not the entire dataset. To persist full output,
-have a subagent write it, or write it with your own file tool outside the
-`eval` call.
+The returned value and the `console.log` output are each cut at the same
+character limit, and a cut block ends with a `[truncated N chars]` marker. So
+return or print only what you need: slice, summarize, or select fields in JS
+first. Keep large data in a JS variable rather than returning it; it lasts as
+long as REPL state does (see the state rule above). Write output to a file
+only when it must outlive REPL state or another tool must read it.
 
 #### Reuse what earlier evals left in scope
 

@@ -18,6 +18,7 @@ from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
 from deepagents_code.config import detect_provider, runtime_state
 from deepagents_code.model_config import ModelSpec
+from fastmcp import Client
 from langchain.chat_models import init_chat_model
 from langchain.mcp import MCPAdapter
 
@@ -53,6 +54,12 @@ _MODEL_PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
 
 Without `max_input_tokens`, summarization falls back to a fixed 170K-token
 trigger, far below these models' context windows.
+"""
+
+_MCP_REQUEST_TIMEOUT_SECONDS = 300
+"""Every request to a task MCP server, discovery included, gives up after this long.
+
+FastMCP sets no request limit by default.
 """
 
 # Bounds on the gated `web_search` tool (see `_web_search_tool`).
@@ -585,7 +592,8 @@ async def _mcp_tools(configurable: dict[str, object]) -> list[BaseTool]:
     """
     tools: list[BaseTool] = []
     for name, connection in _mcp_connections(configurable).items():
-        adapter = MCPAdapter({"mcpServers": {name: connection}})
+        client = Client({"mcpServers": {name: connection}}, timeout=_MCP_REQUEST_TIMEOUT_SECONDS)
+        adapter = MCPAdapter(client)
         tools.extend(await adapter.list_tools())
     return tools
 

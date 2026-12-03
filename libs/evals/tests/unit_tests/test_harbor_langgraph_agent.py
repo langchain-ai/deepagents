@@ -6,14 +6,14 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from deepagents_code.config import runtime_state
-from fastmcp import FastMCP
+from fastmcp import Client, FastMCP
 from harbor.agents.installed.langgraph import LangGraph
-from langchain.mcp import MCPAdapter
 from langchain_core.tools import BaseTool
+from mcp import MCPError
 
 from deepagents_harbor.langgraph_project import langgraph_agent
 
@@ -800,11 +800,11 @@ async def test_make_bare_graph_attaches_task_mcp_tools(
     def list_files(path: str) -> str:
         return path
 
-    def adapter(target: object) -> MCPAdapter:
+    def client(target: object, *, timeout: float) -> Client[Any]:
         assert target == {"mcpServers": {"world": {"transport": "http", "url": "http://world/mcp"}}}
-        return MCPAdapter(server)
+        return Client(server, timeout=timeout)
 
-    monkeypatch.setattr(langgraph_agent, "MCPAdapter", adapter)
+    monkeypatch.setattr(langgraph_agent, "Client", client)
     monkeypatch.setattr(langgraph_agent, "_build_model", lambda _: "model")
     tools: list[BaseTool] = []
     monkeypatch.setattr(
@@ -825,6 +825,28 @@ async def test_make_bare_graph_attaches_task_mcp_tools(
 
     assert [tool.name for tool in tools] == ["list_files"]
     assert "docs" in str(await tools[0].ainvoke({"path": "docs"}))
+
+
+async def test_a_stalled_task_mcp_tool_call_does_not_hang(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = FastMCP("world")
+
+    @server.tool()
+    async def stall() -> str:
+        await asyncio.sleep(30)
+        return "late"
+
+    monkeypatch.setattr(langgraph_agent, "_MCP_REQUEST_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(
+        langgraph_agent, "Client", lambda _target, *, timeout: Client(server, timeout=timeout)
+    )
+    [tool] = await langgraph_agent._mcp_tools(
+        {"mcp_servers": [{"name": "world", "transport": "http", "url": "http://world/mcp"}]}
+    )
+
+    with pytest.raises(MCPError, match="timed out"):
+        await tool.ainvoke({"name": "stall", "args": {}, "id": "call-1", "type": "tool_call"})
 
 
 @pytest.mark.parametrize("skills_dir", ["relative/skills", "/app/../etc", 3])
@@ -911,13 +933,13 @@ async def test_tau3_tools_remain_callable_after_discovery(monkeypatch):
     def send_message_to_user(message: str) -> str:
         return message
 
-    def adapter(target):
+    def client(target, *, timeout):
         assert target == {
             "mcpServers": {"tau3-runtime": {"transport": "http", "url": "http://runtime/mcp"}}
         }
-        return MCPAdapter(server)
+        return Client(server, timeout=timeout)
 
-    monkeypatch.setattr(langgraph_agent, "MCPAdapter", adapter)
+    monkeypatch.setattr(langgraph_agent, "Client", client)
     monkeypatch.setattr(langgraph_agent, "_build_model", lambda _: "model")
     monkeypatch.setattr(langgraph_agent, "create_deep_agent", lambda **kwargs: kwargs["tools"])
     tools = await langgraph_agent.make_tau3_graph(

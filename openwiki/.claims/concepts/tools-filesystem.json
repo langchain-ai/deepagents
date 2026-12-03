@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:51f6043b479a1b6115009d87ba22db7b96b532868f4f53f7193758ea2f2cb2b3",
+  "pageVersion": "sha256:f2b26c810ff196f7b44ef892038d398f069e8b7e3a37f1e452f19172beb4d152",
   "claims": [
     {
       "id": "claim_3f7ba5b502564bb995c8f979bb6f1d09",
@@ -413,10 +413,34 @@
           "version": "repo-lines-v1:sha256:8e7fdcbefdcf148ffc01903fa6c71d41c65933fc49ed1663c681aa9654c8b59e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAwZmQzM2U5ZjkxMmM2MjgwNjhjMjBkOTE2MTNjOWM1Y2YwMTA2N2RmOWZjMGFlNWNjOTdhY2VmNmY5MzJmZDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg4ZGNlMTAwNDZiYzUyOWRmMzlkOGI4ZmMwZmVhYWZlMmM1MjBkMjMzOTBjMmNkMmE0MGU4NWY0OTE5ZDFhYTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY4MWQ5YTlkMTdlNjc2YzhjOTFmYzEwZTFkZGU4ODgzOGMwNWFlMTlhNmEwMDFlOGFlNTc0YTc3ZDUxYTFhYzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmNjA2NDBiMzIzYzM2NjBmYzdjOGQyMjFhODNmZWE1YmRkYzI0ODcxMzg0MzA2NzY4YWU3NzM3YWI0ZTY1ODgifQ"
         }
       ]
+    },
+    {
+      "id": "claim_6354b41de9194b2db39f478244fbce89",
+      "statement": "`FilesystemMiddleware` requires an initialized backend instance rather than a class or factory, defaults to `StateBackend`, and adds the `files` state schema only when its configured backend tree uses `StateBackend`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L2090-L2102",
+          "version": "repo-lines-v1:sha256:c6ca86c05d43b6ee433d9f689e3bab4dadb144450f056324fc9b8e7a01f48430:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1OWU0ZTRlYTA4NzBkMGJmZTllZWQwYjE0MTczOGQ2MzA5NzQyMjA2MmEyZDk2ZWQ3NmI4MjUyNmQ2OGRkM2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZlZjJmYzJiZTE4OGI2ZDcyN2E1ODQwY2M5ZDlmNjgyNDc3MDU1ZmI5N2QwOGVhNzFkMzUxNWQ2N2VlYzQ2ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkzYjRjODNkM2QxYmM5ZGViNjY1OTIzZDEyYzYzNDZjMTZiMWEzODMyMjUzNzJiMGE0ZTE5ZWY2YTAzMTFkN2MifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_filesystem_middleware_init.py#L44-L98",
+          "version": "repo-lines-v1:sha256:0cd158c992900e7fdceefe9dc37e069c2af6fd74a2d97a06e2ef543f231ae02f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1NDI4MWFmYzBhN2RjNzQ2NWY2MDdlYmFjZDQ1NDEyZTMwZWVlNzkwNDhhMTJiOTdlNmNhM2FhMDUzMTI2M2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE1Mjk0MTM0NjVjMDIwNDE0NTE0OGM0OWZkZmZjMjUxMzJjZjFjZDQ0MjQ3ODkxNDVmZTdlOTg4ZmI0NjU5NWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhiYjAxMDE1NWVhMTE3M2ZhNWNlNGE2N2I5OTNkODExNzdhZjE5YTBmMDU4MGQ5YjMzM2ZjZjU5Yjk1MmIyMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFhMTUzZDUxMzZjYWJhZmE0YTYyNWVmODc0YWRiZGNiNjRlODgzOTM4NmFlMmZhMWY5MjgyOWRkYjdlOTg4YjYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_11481d1ed54e4cb8887b8c5dd619dcf6",
+      "statement": "Because filesystem path rules do not authorize shell syntax, `FilesystemMiddleware` rejects a permissions configuration on an execution-capable backend unless all configured paths are scoped to composite routes.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L2165-L2175",
+          "version": "repo-lines-v1:sha256:37175d4ab9f04b73bd5e33b13e74a8418f8e3a94c29cda79511fa787b5a77873:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkOTc0ZWUxYzU5ZTI1ZmVlNWE0YTk4ODc3MGYzMTZjMzE5NDhmZTk2NTEyMWRiMTNmMThmY2IxMTVhNzkzNzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzZDRiOGM5YzY5ZjJkMTYyY2U1NWM4ODUyNTYzNDA1Zjk5NzFjNzFhMDc5MTZjOWY1YzVkMWNiOGVmZWJlNjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2OWYxOTRlYzk0ZWVhMjNmZmJmZDI3MzYwMGI4MjIxZmUxZDljY2MyMjhjMTUyODYyZWU1ZmFhNjU4YmY5MTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVmMGVhZTUxMTc1MzQwOGVkMjk4ZjAzYjI2Yzc3ZWNiZGU5MDlhNzkyMGNlNDQyYzM3NWVjMjJiMzliYjAzMjQifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-02T08:05:04.744Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

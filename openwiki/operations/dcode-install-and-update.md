@@ -1,7 +1,7 @@
 ---
 type: operational lifecycle
-title: dcode Installation and Update Operations
-description: Install, update, diagnose, and safely rebuild the published dcode tool environment. Covers package compatibility, optional extras, update discovery, startup behavior, and editable-development dependency floors.
+title: dcode Installation and Update
+description: Install, update, diagnose, and safely rebuild the published dcode tool environment. Covers package compatibility, optional extras, update discovery, startup behavior, and editable-checkout dependency floors.
 tags: [dcode, installation, updates, dependencies, uv]
 sources:
   - id: openwiki-source-8e644b40cf02f1549e58caa2
@@ -32,13 +32,13 @@ sources:
     resource: repo://libs/code/tests/unit_tests/test_python_migration_bridge.py
   - id: openwiki-source-a67b4a4685cf61dfa2347cc6
     resource: repo://libs/code/tests/unit_tests/test_uninstall_command.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-02T08:05:04.744Z
+    at: 2026-12-03T08:05:09.116Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
-# dcode Installation and Update Operations
+# dcode Installation and Update
 
 `deepagents_code.update_check` owns the installed-package lifecycle: PyPI discovery and cache state, install-method detection, receipt-aware rebuild commands, and update preferences. Shell commands, TUI actions, and startup auto-update share that boundary. It deliberately separates a displayed recovery command from permission to mutate an environment: dcode does not switch package managers or rebuild an installation whose context it cannot preserve.
 

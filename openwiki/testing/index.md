@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Focused, CI-equivalent test commands for Deep Agents filesystem and binary-media behavior, dcode shard planning, and package and release regression boundaries.
+- [Testing Guide](testing-guide.md) - Focused validation routes and behavioral test boundaries for Deep Agents async delegation and filesystem recovery, dcode remote transport, and Talon host, history, channel, background, and storage contracts.

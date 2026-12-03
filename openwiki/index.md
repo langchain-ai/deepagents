@@ -4,7 +4,7 @@ okf_version: "0.2"
 
 # Files
 
-- [Repository Quickstart](quickstart.md) - Route a Deep Agents monorepo change to the package that owns its contract, validation, dependency metadata, lockfile closure, and release handoff. Use package-local uv and Make workflows, and distinguish published requirements from checkout wiring and generated locks.
+- [Repository Quickstart](quickstart.md) - Route a Deep Agents monorepo change to the package that owns its public contract, compatibility metadata, lockfile closure, validation, and release handoff. Distinguish published requirements from checkout-only uv source wiring and generated locks.
 
 # Directories
 

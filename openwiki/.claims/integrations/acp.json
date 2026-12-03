@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:e642c857dbfa092e0f07233dfea4ad4efd8fc0feb0e4a453e1ef409be21bca09",
+  "pageVersion": "sha256:47f63b42c100deeb6c0bc68e37f70d81730062e17cf1b317306a244953cf6e90",
   "claims": [
     {
       "id": "claim_c99866f7307a4171a2332376a9dd8ed4",
@@ -12,7 +12,7 @@
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:c7d31a56e03e6ed2816c66ca4e23fb1a115359fa454ce0a7355ffd9c519d6cd0"
+          "version": "repo-file-v1:sha256:a0888cec88811c5582248c7e1a1c0925a541ea566bc02dd849260b301bd66faa"
         }
       ]
     },
@@ -221,6 +221,6 @@
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-02T08:05:04.744Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

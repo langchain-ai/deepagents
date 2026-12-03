@@ -8,6 +8,7 @@ An `eval` tool is available. It runs JavaScript in a persistent REPL.
 - The REPL has no access to host tools, files, or the network: it is pure computation. Return values to communicate results.
 - Memory: 64 MB total.
 - `console.log` output is captured and returned alongside the result.
+- The returned value and the console output are each cut at 4,000 characters, ending in a `[truncated N chars]` marker. Return or print only what you need: slice, summarize, or select fields in JS.
 
 ### Dispatching Subagents with `task`
 
@@ -202,21 +203,18 @@ top-level `await`) is returned to you as the result. Make that final
 expression the variable holding your result and read it from there.
 Use `console.log` only for incidental debugging.
 
-The returned value and the `console.log` output are each cut at the same
-character limit, and a cut block ends with a `[truncated N chars]` marker. So
-return or print only what you need: slice, summarize, or select fields in JS
-first. Keep large data in a JS variable rather than returning it; it lasts as
-long as REPL state does (see the state rule above). Write output to a file
-only when it must outlive REPL state or another tool must read it.
+Keep large data in a JS variable rather than returning it; it lasts as long
+as REPL state does (see the state rule above). Write output to a file only
+when it must outlive REPL state or another tool must read it.
 
 #### Reuse what earlier evals left in scope
 
-The REPL is persistent within a turn: every top-level variable, function, and
-class you declare is kept and is available in your next `eval` call
-(each is hoisted to global scope). So if a later step needs something an
-earlier eval produced or bound, **reference that variable by name** — do not
-write a new literal that re-types data a previous eval already returned or
-computed.
+While REPL state lasts (see the state rule above), every top-level variable,
+function, and class you declare is kept and is available in your next
+`eval` call (each is hoisted to global scope). So if a later step needs
+something an earlier eval produced or bound, **reference that variable by
+name** — do not write a new literal that re-types data a previous eval already
+returned or computed.
 
 If you catch yourself pasting a big array or object of values you produced in
 an earlier call, that is the tell: the variable is still in scope, so use it.

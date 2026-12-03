@@ -35,7 +35,10 @@ _REPL_SYSTEM_PROMPT_TEMPLATE = (
     "{sandbox_line}\n"
     "{side_effects_line}\n"
     "- {timeout_line}Memory: {memory_limit_mb} MB total.\n"
-    "- `console.log` output is captured and returned alongside the result."
+    "- `console.log` output is captured and returned alongside the result.\n"
+    "- The returned value and the console output are each cut at "
+    "{max_result_chars:,} characters, ending in a `[truncated N chars]` marker. "
+    "Return or print only what you need: slice, summarize, or select fields in JS."
 )
 FS_SYSTEM_PROMPT = """
 
@@ -254,21 +257,18 @@ top-level `await`) is returned to you as the result. Make that final
 expression the variable holding your result and read it from there.
 Use `console.log` only for incidental debugging.
 
-The returned value and the `console.log` output are each cut at the same
-character limit, and a cut block ends with a `[truncated N chars]` marker. So
-return or print only what you need: slice, summarize, or select fields in JS
-first. Keep large data in a JS variable rather than returning it; it lasts as
-long as REPL state does (see the state rule above). Write output to a file
-only when it must outlive REPL state or another tool must read it.
+Keep large data in a JS variable rather than returning it; it lasts as long
+as REPL state does (see the state rule above). Write output to a file only
+when it must outlive REPL state or another tool must read it.
 
 #### Reuse what earlier evals left in scope
 
-The REPL is persistent within a turn: every top-level variable, function, and
-class you declare is kept and is available in your next `{tool_name}` call
-(each is hoisted to global scope). So if a later step needs something an
-earlier eval produced or bound, **reference that variable by name** — do not
-write a new literal that re-types data a previous eval already returned or
-computed.
+While REPL state lasts (see the state rule above), every top-level variable,
+function, and class you declare is kept and is available in your next
+`{tool_name}` call (each is hoisted to global scope). So if a later step needs
+something an earlier eval produced or bound, **reference that variable by
+name** — do not write a new literal that re-types data a previous eval already
+returned or computed.
 
 If you catch yourself pasting a big array or object of values you produced in
 an earlier call, that is the tell: the variable is still in scope, so use it.
@@ -310,6 +310,7 @@ def render_repl_system_prompt(
     tool_name: str,
     timeout: float | None,
     memory_limit_mb: int,
+    max_result_chars: int,
     mode: Literal["thread", "turn", "call"],
     ptc_attached: bool = False,
     files_attached: bool = False,
@@ -381,6 +382,7 @@ def render_repl_system_prompt(
         side_effects_line=side_effects_line,
         timeout_line=("" if timeout is None else f"Timeout: {timeout}s per call. "),
         memory_limit_mb=memory_limit_mb,
+        max_result_chars=max_result_chars,
     )
 
 

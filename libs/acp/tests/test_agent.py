@@ -405,6 +405,58 @@ async def test_acp_agent_cancel_only_cancels_target_session() -> None:
     assert resp_a.stop_reason == "cancelled"
 
 
+async def test_acp_agent_cancel_during_long_await_without_chunks() -> None:
+    """cancel() during a long LLM await with no stream chunks should still fire promptly.
+
+    Regression test for #7767: ``AgentServerACP.cancel()`` previously only set a
+    flag that was checked at stream-chunk boundaries.  When the agent blocked
+    inside a long ``astream`` call that produced no chunks, cancellation never
+    fired and the session remained occupied indefinitely.
+
+    The fix races the next-chunk await against an ``asyncio.Event`` so that
+    cancel is observed even when no chunks arrive.
+    """
+    started = asyncio.Event()
+
+    class BlockingFakeChatModel(GenericFakeChatModel):
+        """A model whose _astream never yields a chunk (simulates a long LLM call)."""
+
+        async def _astream(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: AsyncCallbackManagerForLLMRun | None = None,
+            **kwargs: Any,
+        ) -> AsyncIterator[ChatGenerationChunk]:
+            started.set()
+            # Block for a very long time without yielding any chunks.
+            await asyncio.sleep(60)
+            # If we ever get here the test should fail.
+            yield ChatGenerationChunk(message=AIMessageChunk(content="should not appear"))
+
+    model = BlockingFakeChatModel(messages=iter([AIMessage(content="unused")]))
+    graph = create_deep_agent(model=model, checkpointer=MemorySaver())
+
+    agent = AgentServerACP(agent=graph)
+    client = FakeACPClient()
+    agent.on_connect(client)  # type: ignore[arg-type]
+
+    session = await agent.new_session(cwd="/tmp", mcp_servers=[])
+
+    task = asyncio.create_task(
+        agent.prompt([TextContentBlock(type="text", text="Hi")], session_id=session.session_id)
+    )
+
+    # Wait until the model is actually blocking inside _astream.
+    await asyncio.wait_for(started.wait(), timeout=10)
+
+    # Cancel should interrupt the long await within a few seconds.
+    await agent.cancel(session_id=session.session_id)
+    resp = await asyncio.wait_for(task, timeout=10)
+    assert resp.stop_reason == "cancelled"
+
+
+
 async def test_acp_agent_prompt_streams_list_content_blocks() -> None:
     def list_content_message() -> AIMessageChunk:
         """Mixed list content, so `content_blocks` normalization is exercised."""

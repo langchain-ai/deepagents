@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeAlias, TypeGuard
@@ -263,6 +265,7 @@ class AgentServerACP(ACPAgent):
         self._session_mode_states: dict[str, SessionModeState] = {}
         self._session_models: dict[str, str] = {}  # Track current model per session
         self._cancelled_sessions: set[str] = set()  # Session ids with a pending cancel
+        self._cancel_events: dict[str, asyncio.Event] = {}  # Per-session Event set by cancel()
         self._session_plans: dict[str, list[dict[str, Any]]] = {}
         self._session_cwds: dict[str, str] = {}
         self._session_mcp_servers: dict[str, list[McpServer]] = {}
@@ -504,6 +507,8 @@ class AgentServerACP(ACPAgent):
     async def cancel(self, session_id: str, **kwargs: Any) -> None:  # noqa: ARG002  # ACP protocol interface parameters
         """Cancel the current execution for the given session."""
         self._cancelled_sessions.add(session_id)
+        if event := self._cancel_events.get(session_id):
+            event.set()
 
     async def _log_text(self, session_id: str, text: str) -> None:
         """Send a text message update to the client."""
@@ -985,6 +990,8 @@ class AgentServerACP(ACPAgent):
 
         # Reset cancellation flag for new prompt
         self._cancelled_sessions.discard(session_id)
+        cancel_event = asyncio.Event()
+        self._cancel_events[session_id] = cancel_event
 
         # Convert ACP content blocks to LangChain multimodal content format
         content_blocks = []
@@ -1012,148 +1019,172 @@ class AgentServerACP(ACPAgent):
         current_state = None
         user_decisions = []
 
-        while current_state is None or current_state.interrupts:
-            # Check for cancellation
-            if session_id in self._cancelled_sessions:
-                self._cancelled_sessions.discard(session_id)  # Reset for next prompt
-                return PromptResponse(stop_reason="cancelled")
-
-            pending_interrupts: Sequence[Interrupt] = ()
-            async for stream_chunk in agent.astream(
-                Command(resume={"decisions": user_decisions})
-                if user_decisions
-                else {"messages": [{"role": "user", "content": content_blocks}]},
-                config=config,
-                stream_mode=["messages", "updates"],
-                subgraphs=True,
-            ):
-                _expected_len = 3  # (namespace, stream_mode, data)
-                if not isinstance(stream_chunk, tuple) or len(stream_chunk) != _expected_len:
-                    continue
-
-                _namespace, stream_mode, data = stream_chunk
-                # Check for cancellation during streaming
+        try:
+            while current_state is None or current_state.interrupts:
+                # Check for cancellation
                 if session_id in self._cancelled_sessions:
                     self._cancelled_sessions.discard(session_id)  # Reset for next prompt
                     return PromptResponse(stop_reason="cancelled")
 
-                if stream_mode == "updates":
-                    updates = data
-                    if isinstance(updates, dict) and "__interrupt__" in updates:
-                        interrupt_objs = updates.get("__interrupt__")
-                        if interrupt_objs:
-                            for interrupt_obj in interrupt_objs:
-                                interrupt_value = interrupt_obj.value
-                                if not isinstance(interrupt_value, dict):
-                                    raise RequestError(
-                                        -32600,
-                                        (
-                                            "ACP limitation: this agent raised a free-form "
-                                            "LangGraph interrupt(), which ACP cannot display.\n\n"
-                                            "ACP only supports human-in-the-loop permission "
-                                            "prompts with a fixed set of decisions "
-                                            "(approve/reject/edit).\n"
-                                            "Spec: https://agentclientprotocol.com/protocol/overview\n\n"
-                                            "Fix: use LangChain HumanInTheLoopMiddleware-style "
-                                            "interrupts (action_requests/review_configs).\n"
-                                            "Docs: https://docs.langchain.com/oss/python/langchain/"
-                                            "human-in-the-loop\n\n"
-                                            "This is a protocol limitation, not a bug in the agent."
-                                        ),
-                                        {"interrupt_value": interrupt_value},
-                                    )
+                pending_interrupts: Sequence[Interrupt] = ()
+                _stream_iter = agent.astream(
+                    Command(resume={"decisions": user_decisions})
+                    if user_decisions
+                    else {"messages": [{"role": "user", "content": content_blocks}]},
+                    config=config,
+                    stream_mode=["messages", "updates"],
+                    subgraphs=True,
+                ).__aiter__()
+                while True:
+                    # Race between the next stream chunk and the cancel event
+                    # so that a long-running tool/LLM call with no chunks can
+                    # be interrupted promptly instead of only at boundaries.
+                    _next_chunk_task = asyncio.ensure_future(_stream_iter.__anext__())
+                    _cancel_wait_task = asyncio.ensure_future(cancel_event.wait())
+                    _done, _pending = await asyncio.wait(
+                        {_next_chunk_task, _cancel_wait_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if _cancel_wait_task in _done:
+                        _next_chunk_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, BaseException):
+                            await _next_chunk_task
+                        self._cancelled_sessions.discard(session_id)
+                        return PromptResponse(stop_reason="cancelled")
+                    _cancel_wait_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await _cancel_wait_task
+                    try:
+                        stream_chunk = _next_chunk_task.result()
+                    except StopAsyncIteration:
+                        break
 
-                            # The checkpoint backing this update may not be visible until
-                            # the stream iterator has closed. Defer reading state until
-                            # after leaving the async iterator so persistent checkpointers
-                            # do not return a stale, pre-interrupt snapshot.
-                            pending_interrupts = interrupt_objs
-                            continue
+                    _expected_len = 3  # (namespace, stream_mode, data)
+                    if not isinstance(stream_chunk, tuple) or len(stream_chunk) != _expected_len:
+                        continue
 
-                    for node_name, update in updates.items():
-                        if node_name == "tools" and isinstance(update, dict) and "todos" in update:
-                            todos = update.get("todos", [])
-                            if todos:
-                                await self._handle_todo_update(session_id, todos, log_plan=False)
+                    _namespace, stream_mode, data = stream_chunk
 
-                    continue
+                    if stream_mode == "updates":
+                        updates = data
+                        if isinstance(updates, dict) and "__interrupt__" in updates:
+                            interrupt_objs = updates.get("__interrupt__")
+                            if interrupt_objs:
+                                for interrupt_obj in interrupt_objs:
+                                    interrupt_value = interrupt_obj.value
+                                    if not isinstance(interrupt_value, dict):
+                                        raise RequestError(
+                                            -32600,
+                                            (
+                                                "ACP limitation: this agent raised a free-form "
+                                                "LangGraph interrupt(), which ACP cannot display.\n\n"
+                                                "ACP only supports human-in-the-loop permission "
+                                                "prompts with a fixed set of decisions "
+                                                "(approve/reject/edit).\n"
+                                                "Spec: https://agentclientprotocol.com/protocol/overview\n\n"
+                                                "Fix: use LangChain HumanInTheLoopMiddleware-style "
+                                                "interrupts (action_requests/review_configs).\n"
+                                                "Docs: https://docs.langchain.com/oss/python/langchain/"
+                                                "human-in-the-loop\n\n"
+                                                "This is a protocol limitation, not a bug in the agent."
+                                            ),
+                                            {"interrupt_value": interrupt_value},
+                                        )
 
-                message_chunk, _metadata = data
+                                # The checkpoint backing this update may not be visible until
+                                # the stream iterator has closed. Defer reading state until
+                                # after leaving the async iterator so persistent checkpointers
+                                # do not return a stale, pre-interrupt snapshot.
+                                pending_interrupts = interrupt_objs
+                                continue
 
-                if isinstance(message_chunk, str):
-                    if not _namespace:
-                        await self._log_text(text=message_chunk, session_id=session_id)
-                # Check for tool results (ToolMessage responses)
-                elif hasattr(message_chunk, "type") and message_chunk.type == "tool":
-                    # This is a tool result message
-                    tool_call_id = getattr(message_chunk, "tool_call_id", None)
-                    if (
-                        tool_call_id
-                        and tool_call_id in active_tool_calls
-                        and active_tool_calls[tool_call_id].get("name") != "edit_file"
-                    ):
-                        # Update the tool call with completion status and result
-                        content = getattr(message_chunk, "content", "")
-                        tool_info = active_tool_calls[tool_call_id]
-                        tool_name = tool_info.get("name")
+                        for node_name, update in updates.items():
+                            if node_name == "tools" and isinstance(update, dict) and "todos" in update:
+                                todos = update.get("todos", [])
+                                if todos:
+                                    await self._handle_todo_update(session_id, todos, log_plan=False)
 
-                        # Format execute tool results specially
-                        if tool_name == "execute":
-                            tool_args = tool_info.get("args", {})
-                            command = tool_args.get("command", "")
-                            formatted_content = format_execute_result(
-                                command=command, result=str(content)
-                            )
-                        else:
-                            formatted_content = str(content)
-                        update = ToolCallProgress(
-                            session_update="tool_call_update",
-                            tool_call_id=tool_call_id,
-                            status="completed",
-                            content=[
-                                ContentToolCallContent(
-                                    type="content",
-                                    content=TextContentBlock(type="text", text=formatted_content),
+                        continue
+
+                    message_chunk, _metadata = data
+
+                    if isinstance(message_chunk, str):
+                        if not _namespace:
+                            await self._log_text(text=message_chunk, session_id=session_id)
+                    # Check for tool results (ToolMessage responses)
+                    elif hasattr(message_chunk, "type") and message_chunk.type == "tool":
+                        # This is a tool result message
+                        tool_call_id = getattr(message_chunk, "tool_call_id", None)
+                        if (
+                            tool_call_id
+                            and tool_call_id in active_tool_calls
+                            and active_tool_calls[tool_call_id].get("name") != "edit_file"
+                        ):
+                            # Update the tool call with completion status and result
+                            content = getattr(message_chunk, "content", "")
+                            tool_info = active_tool_calls[tool_call_id]
+                            tool_name = tool_info.get("name")
+
+                            # Format execute tool results specially
+                            if tool_name == "execute":
+                                tool_args = tool_info.get("args", {})
+                                command = tool_args.get("command", "")
+                                formatted_content = format_execute_result(
+                                    command=command, result=str(content)
                                 )
-                            ],
-                        )
-                        await self._conn.session_update(
-                            session_id=session_id, update=update, source="DeepAgent"
-                        )
+                            else:
+                                formatted_content = str(content)
+                            update = ToolCallProgress(
+                                session_update="tool_call_update",
+                                tool_call_id=tool_call_id,
+                                status="completed",
+                                content=[
+                                    ContentToolCallContent(
+                                        type="content",
+                                        content=TextContentBlock(type="text", text=formatted_content),
+                                    )
+                                ],
+                            )
+                            await self._conn.session_update(
+                                session_id=session_id, update=update, source="DeepAgent"
+                            )
 
-                # Only the top-level graph reports to the client. Subagent text
-                # and reasoning stay internal.
-                elif not _namespace:
-                    for update in _content_updates(message_chunk):
-                        await self._conn.session_update(
-                            session_id=session_id,
-                            update=update,
-                            source="DeepAgent",
-                        )
+                    # Only the top-level graph reports to the client. Subagent text
+                    # and reasoning stay internal.
+                    elif not _namespace:
+                        for update in _content_updates(message_chunk):
+                            await self._conn.session_update(
+                                session_id=session_id,
+                                update=update,
+                                source="DeepAgent",
+                            )
 
-                # Emitted after the content above so a chunk that carries both
-                # keeps the block order that session replay uses.
-                await self._process_tool_call_chunks(
-                    session_id,
-                    message_chunk,
-                    active_tool_calls,
-                    tool_call_accumulator,
-                )
+                    # Emitted after the content above so a chunk that carries both
+                    # keeps the block order that session replay uses.
+                    await self._process_tool_call_chunks(
+                        session_id,
+                        message_chunk,
+                        active_tool_calls,
+                        tool_call_accumulator,
+                    )
 
-            # After streaming completes, check if we need to exit the loop
-            # The loop continues while there are interrupts
-            # We get the current state to check the loop condition
-            current_state = await agent.aget_state(config)
-            if pending_interrupts:
-                user_decisions = await self._handle_interrupts(
-                    current_state=current_state,
-                    session_id=session_id,
-                    pending_interrupts=pending_interrupts,
-                )
-                if user_decisions:
-                    # A stale snapshot has no interrupts and would otherwise end
-                    # the loop before the selected decisions can resume the graph.
-                    current_state = None
+                # After streaming completes, check if we need to exit the loop
+                # The loop continues while there are interrupts
+                # We get the current state to check the loop condition
+                current_state = await agent.aget_state(config)
+                if pending_interrupts:
+                    user_decisions = await self._handle_interrupts(
+                        current_state=current_state,
+                        session_id=session_id,
+                        pending_interrupts=pending_interrupts,
+                    )
+                    if user_decisions:
+                        # A stale snapshot has no interrupts and would otherwise end
+                        # the loop before the selected decisions can resume the graph.
+                        current_state = None
+
+        finally:
+            self._cancel_events.pop(session_id, None)
 
         return PromptResponse(stop_reason="end_turn")
 

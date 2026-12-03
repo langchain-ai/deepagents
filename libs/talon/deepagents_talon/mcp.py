@@ -14,6 +14,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
@@ -194,6 +195,8 @@ class MCPToolProvider:
     def __init__(self, config: TalonConfig) -> None:
         """Bind the provider to one Talon configuration."""
         self._config = config
+        self._servers: tuple[MCPServerInfo, ...] = ()
+        self._login_required: set[str] = set()
         self._oauth_servers: frozenset[str] = frozenset()
         self._refresh_revision = 0
         self._applied_revision = 0
@@ -211,14 +214,26 @@ class MCPToolProvider:
             server.name for server in loaded.servers if server.uses_oauth
         )
         tools = tuple(loaded.tools)
+        server_names = {
+            tool.name: server.name for server in loaded.servers for tool in server.tools
+        }
+        for loaded_tool in tools:
+            loaded_tool.metadata = {
+                **(loaded_tool.metadata or {}),
+                "_deepagents_talon_login_required": partial(
+                    self._record_login_required, server_names[loaded_tool.name]
+                ),
+            }
         if loaded.servers:
-            tools = (*tools, self._status_tool(loaded.servers))
+            tools = (*tools, self._status_tool())
         if self._oauth_servers:
             tools = (*tools, self._authorization_tool())
         tools = (*tools, self._reload_tool(), *self._config_store.tools())
         if len({tool.name for tool in tools}) != len(tools):
             msg = "MCP tool names conflict with Talon management tools"
             raise MCPConfigError(msg)
+        self._servers = tuple(loaded.servers)
+        self._login_required.clear()
         return MCPTools(tools=tools, servers=loaded.servers)
 
     async def refresh_if_needed(self) -> Sequence[BaseTool] | None:
@@ -267,24 +282,29 @@ class MCPToolProvider:
 
         return reload_mcp_configuration
 
-    def _status_tool(self, servers: Sequence[MCPServerInfo]) -> BaseTool:
-        statuses: tuple[dict[str, object], ...] = tuple(
-            {
-                "server_name": server.name,
-                "status": server.status,
-                "can_authenticate": server.uses_oauth,
-            }
-            for server in servers
-        )
+    def _record_login_required(self, server_name: str) -> None:
+        self._login_required.add(server_name)
 
+    def _status_tool(self) -> BaseTool:
         @tool(
             "get_mcp_server_status",
             description=(
-                "Report current availability and authentication state of configured MCP servers."
+                "Report the latest MCP server load results and any login failures observed since."
             ),
         )
         def get_mcp_server_status() -> tuple[dict[str, object], ...]:
-            return statuses
+            return tuple(
+                {
+                    "server_name": server.name,
+                    "status": (
+                        "unauthenticated"
+                        if server.status == "ok" and server.name in self._login_required
+                        else server.status
+                    ),
+                    "can_authenticate": server.uses_oauth,
+                }
+                for server in self._servers
+            )
 
         return get_mcp_server_status
 

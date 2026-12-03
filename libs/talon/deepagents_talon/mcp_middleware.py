@@ -18,7 +18,7 @@ from langchain_openai.chat_models.base import BaseChatOpenAI
 from mcp.shared.exceptions import MCPError
 
 from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
-from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
+from deepagents_talon.mcp import _authentication_required, _normalize_mcp_arguments, _run_authorized
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -107,6 +107,11 @@ class TalonMCPMiddleware(AgentMiddleware):
                 tool_call_id=request.tool_call["id"],
                 status="error",
             )
+        except Exception as exc:
+            record_login_required = (tool.metadata or {}).get("_deepagents_talon_login_required")
+            if callable(record_login_required) and _authentication_required(exc):
+                record_login_required()
+            raise
 
 
 def talon_mcp_middleware() -> AgentMiddleware:

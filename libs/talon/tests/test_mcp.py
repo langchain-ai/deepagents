@@ -11,8 +11,10 @@ import anyio
 import pytest
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from httpx2 import ConnectError
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from langgraph.prebuilt.tool_node import ToolCallRequest
 from mcp.client.auth import OAuthFlowError
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import SecretStr
@@ -45,9 +47,11 @@ from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
     FileTokenStorage,
     MCPAuthorizationError,
+    _channel_handlers,
     _DeviceCodeResponse,
     _present_device_code,
 )
+from deepagents_talon.mcp_middleware import talon_mcp_middleware
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -350,6 +354,30 @@ async def test_mcp_status_schema_is_stable_across_status_changes(
         )
 
     assert schemas[0] == schemas[1]
+
+    mcp_tool = next(tool for tool in loaded.tools if tool.name == "notion_read")
+    request = ToolCallRequest(
+        tool_call={"name": mcp_tool.name, "args": {}, "id": "scheduled-call"},
+        tool=mcp_tool,
+        state={},
+        runtime=None,
+    )
+
+    async def needs_login(_request: ToolCallRequest) -> ToolMessage:
+        redirect, _ = _channel_handlers("notion", "http://localhost:3000/callback")
+        await redirect("https://mcp.example/authorize")
+        return ToolMessage(content="ok", tool_call_id="scheduled-call")
+
+    with pytest.raises(MCPAuthorizationError, match="scheduled job"):
+        await talon_mcp_middleware().awrap_tool_call(request, needs_login)
+
+    assert status_tool.invoke({}) == (
+        {"server_name": "notion", "status": "unauthenticated", "can_authenticate": True},
+    )
+    await provider.reload()
+    assert status_tool.invoke({}) == (
+        {"server_name": "notion", "status": "ok", "can_authenticate": True},
+    )
 
 
 async def test_mcp_reload_tool_schedules_refresh_without_configuration(

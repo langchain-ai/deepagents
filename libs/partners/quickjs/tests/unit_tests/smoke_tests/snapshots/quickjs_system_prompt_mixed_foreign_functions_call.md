@@ -72,13 +72,6 @@ Hold your work in JS: an array of items in, an array of results out. Merge each
 dispatch result back onto its item. Multi-stage analysis means: run a pass,
 filter or regroup the array in JS, then run another pass over the survivors.
 
-You can run the whole workflow in one `eval` call or split it across
-several — both are fine. A single end-to-end script (generate, compare, pick a
-winner; or review every item, then synthesize) is clean when you can write it
-in one go; splitting is also fine when you want to inspect results between
-stages. Either way, don't redo work across calls — reuse what is already in
-scope (see "Reuse what earlier evals left in scope" below).
-
 #### Fan out with bounded concurrency
 
 Dispatch independent work in parallel with `Promise.allSettled`, so one failed
@@ -196,49 +189,16 @@ const deepReviews = reviews.map((outcome, i) =>
 ({ deepReviews, failed });
 ```
 
-#### Return results via the last expression, not `console.log`
+#### Return results via the last expression
 
 The value of the last expression in an `eval` call (or a resolved
 top-level `await`) is returned to you as the result. Make that final
 expression the variable holding your result and read it from there.
 Use `console.log` only for incidental debugging.
 
-Keep large data in a JS variable rather than returning it; it lasts as long
-as REPL state does (see the state rule above). Write output to a file only
-when it must outlive REPL state or another tool must read it.
-
-#### Reuse what earlier evals left in scope
-
-While REPL state lasts (see the state rule above), every top-level variable,
-function, and class you declare is kept and is available in your next
-`eval` call (each is hoisted to global scope). So if a later step needs
-something an earlier eval produced or bound, **reference that variable by
-name** — do not write a new literal that re-types data a previous eval already
-returned or computed.
-
-If you catch yourself pasting a big array or object of values you produced in
-an earlier call, that is the tell: the variable is still in scope, so use it.
-Re-typing prior results as a fresh literal wastes tokens and drifts from what
-actually ran.
-
-```javascript
-// An earlier eval bound these:
-//   const auditOutcomes = await Promise.allSettled(files.map(/* ...audit... */));
-
-// A later eval — reference them; do NOT paste the findings back in as a literal:
-const findings = auditOutcomes.flatMap((outcome, i) =>
-  outcome.status === "fulfilled"
-    ? outcome.value.findings.map((f) => ({ ...f, file: files[i] }))
-    : []
-);
-const verified = await Promise.allSettled(findings.map((f) =>
-  task({
-    description: "Verify this finding: " + f.evidence,
-    subagentType: "verifier",
-  })
-));
-verified.map((outcome, i) => ({ finding: findings[i], ...outcome }));
-```
+Write output to a file only when a later call or another tool must read it.
+For that, have a subagent write it, or write it with your own file tool once
+the `eval` call returns.
 
 #### When the user asks for a "workflow"
 

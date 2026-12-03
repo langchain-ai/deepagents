@@ -196,7 +196,7 @@ const deepReviews = reviews.map((outcome, i) =>
 ({ deepReviews, failed });
 ```
 
-#### Return results via the last expression, not `console.log`
+#### Return results via the last expression
 
 The value of the last expression in an `eval` call (or a resolved
 top-level `await`) is returned to you as the result. Make that final
@@ -206,15 +206,16 @@ Use `console.log` only for incidental debugging.
 Keep large data in a JS variable rather than returning it; it lasts as long
 as REPL state does (see the state rule above). Write output to a file only
 when it must outlive REPL state or another tool must read it.
+For that, have a subagent write it, or write it with your own file tool once
+the `eval` call returns.
 
 #### Reuse what earlier evals left in scope
 
 While REPL state lasts (see the state rule above), every top-level variable,
 function, and class you declare is kept and is available in your next
-`eval` call (each is hoisted to global scope). So if a later step needs
-something an earlier eval produced or bound, **reference that variable by
-name** — do not write a new literal that re-types data a previous eval already
-returned or computed.
+`eval` call. So if a later step needs something an earlier eval
+produced or bound, **reference that variable by name** — do not write a new
+literal that re-types data a previous eval already returned or computed.
 
 If you catch yourself pasting a big array or object of values you produced in
 an earlier call, that is the tell: the variable is still in scope, so use it.

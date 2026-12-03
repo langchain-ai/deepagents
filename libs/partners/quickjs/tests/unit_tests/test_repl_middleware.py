@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -139,7 +139,9 @@ def test_rejects_invalid_max_snapshot_bytes() -> None:
 
 def test_system_prompt_injected_once() -> None:
     """wrap_model_call appends exactly one snippet per call, idempotent in content."""
-    mw = CodeInterpreterMiddleware(timeout=7.0, memory_limit=32 * 1024 * 1024)
+    mw = CodeInterpreterMiddleware(
+        timeout=7.0, memory_limit=32 * 1024 * 1024, max_result_chars=1234
+    )
     seen: list[ModelRequest] = []
 
     def handler(req: ModelRequest):
@@ -171,12 +173,16 @@ def test_system_prompt_injected_once() -> None:
     assert "`eval` tool" in sys_text
     assert "7.0s per call" in sys_text
     assert "32 MB total" in sys_text
+    assert "cut at 1,234 characters" in sys_text
     assert "across multiple turns for this conversation thread" in sys_text
     assert "### Dispatching Subagents with `task`" not in sys_text
 
 
-def test_system_prompt_includes_subagent_guidance_when_specs_configured() -> None:
-    mw = CodeInterpreterMiddleware()
+@pytest.mark.parametrize("mode", ["thread", "call"])
+def test_system_prompt_includes_subagent_guidance_when_specs_configured(
+    mode: Literal["thread", "call"],
+) -> None:
+    mw = CodeInterpreterMiddleware(mode=mode)
     seen: list[ModelRequest] = []
 
     def handler(req: ModelRequest):
@@ -213,6 +219,10 @@ def test_system_prompt_includes_subagent_guidance_when_specs_configured() -> Non
     )
     assert "### Dispatching Subagents with `task`" in sys_text
     assert "await task({" in sys_text
+    # Reusing variables across calls only works when REPL state outlives a call.
+    persistent = mode != "call"
+    assert ("Reuse what earlier evals left in scope" in sys_text) is persistent
+    assert ("Keep large data in a JS variable" in sys_text) is persistent
 
 
 def test_system_prompt_omits_subagent_guidance_when_disabled() -> None:
@@ -1590,7 +1600,7 @@ def test_invalid_max_subagent_concurrency(limit: Any) -> None:
 def test_subagent_prompt_uses_configured_concurrency() -> None:
     from langchain_quickjs._prompt import render_subagent_system_prompt
 
-    prompt = render_subagent_system_prompt(max_subagent_concurrency=100)
+    prompt = render_subagent_system_prompt(mode="thread", max_subagent_concurrency=100)
     assert "cap of 100 concurrent subagent calls" in prompt
     assert "recommendation, not a required limit" in prompt
 

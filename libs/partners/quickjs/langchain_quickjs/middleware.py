@@ -648,6 +648,7 @@ class CodeInterpreterMiddleware(
                 mode=self._mode,
                 ptc_attached=ptc_attached,
                 files_attached=self._fs_enabled,
+                capture_console=self._capture_console,
             )
             self._base_prompt_cache[ptc_attached] = cached
         return cached
@@ -675,8 +676,10 @@ class CodeInterpreterMiddleware(
         subagent_section = ""
         if self._subagents and find_subagent_task_tool(request_tools) is not None:
             subagent_section = render_subagent_system_prompt(
+                mode=self._mode,
                 tool_name=self._tool_name,
                 max_subagent_concurrency=self._max_subagent_concurrency,
+                files_attached=self._fs_enabled,
             )
 
         if self._ptc is None:

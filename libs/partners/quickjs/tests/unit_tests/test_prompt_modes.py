@@ -41,7 +41,8 @@ def test_render_repl_system_prompt_mode_specific(
     )
     assert expected_fragment in prompt
     assert "Timeout: 5.0s per call. Memory: 64 MB total." in prompt
-    assert "each cut at 2,500 characters" in prompt
+    assert "2,500" in prompt
+    assert "the console output" in prompt
     assert "### Dispatching Subagents with `task`" not in prompt
 
 
@@ -105,8 +106,11 @@ def test_render_repl_without_timeout(mode: Literal["thread", "turn", "call"]) ->
         memory_limit_mb=64,
         max_result_chars=4000,
         mode=mode,
+        capture_console=False,
     )
     assert "- Memory: 64 MB total." in prompt
+    assert "The returned value is cut at 4,000 characters" in prompt
+    assert "console" not in prompt
     assert "timeout" not in prompt.lower()
     assert "Nones" not in prompt
     assert "infs" not in prompt

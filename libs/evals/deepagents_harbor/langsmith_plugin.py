@@ -22,6 +22,7 @@ from harbor_langsmith.plugin import LangSmithPlugin as BaseLangSmithPlugin
 from deepagents_harbor.atif_runs import Parent, batches, build_runs, load_trial_logs
 
 if TYPE_CHECKING:
+    import requests
     from harbor.job import Job
     from harbor.trial.hooks import TrialHookEvent
 
@@ -39,6 +40,7 @@ class LangSmithPlugin(BaseLangSmithPlugin):
         self._per_call_trials: set[str] = set()
         self._attempts: dict[str, int] = {}
         self._retry = RetryConfig()
+        self._links: dict[str, str] = {}
 
     async def on_job_start(self, job: Job) -> None:
         """Keep the job's retry policy so each attempt's outcome can be predicted."""
@@ -95,12 +97,14 @@ class LangSmithPlugin(BaseLangSmithPlugin):
             except Exception:  # noqa: BLE001  # tracing must never fail the trial
                 logger.warning("ATIF upload failed for %s", event.trial_name, exc_info=True)
         final = not self._will_retry(event)
+        run_id = self._run_ids.get(name)
         try:
-            if final:
-                self._link_example(event)
+            if final and run_id and (example_id := self._example_id(event)):
+                self._links[run_id] = example_id
             super()._finish_trial(event)
         finally:
             self._per_call_trials.discard(name)
+            self._links.pop(run_id or "", None)
             if final:
                 self._attempts.pop(name, None)
 
@@ -113,15 +117,22 @@ class LangSmithPlugin(BaseLangSmithPlugin):
         retryable = all(self._retry.is_retryable(e.exception_type) for e in errors)
         return bool(errors) and retryable and attempt < self._retry.max_retries
 
-    def _link_example(self, event: TrialHookEvent) -> None:
-        """Link the kept attempt to its task's example so it counts as a repetition."""
-        example_id = self._example_ids.get(event.task_name) or self._example_ids.get(
+    def _example_id(self, event: TrialHookEvent) -> str | None:
+        return self._example_ids.get(event.task_name) or self._example_ids.get(
             event.task_name.split("/")[-1]
         )
-        run_id = self._run_ids.get(event.config.trial_name)
-        if example_id and run_id:
-            payload = {"reference_example_id": example_id}
-            self._request("PATCH", f"/runs/{run_id}", json=payload, ok_statuses={200, 202, 204})
+
+    def _request(
+        self, method: str, path: str, *, ok_statuses: set[int], **kwargs: Any
+    ) -> requests.Response:
+        """Link the kept attempt to its example in the same PATCH that closes its run.
+
+        A separate PATCH would complete the run first, and LangSmith would then reject
+        the closing PATCH with the trial's outputs.
+        """
+        if method == "PATCH" and (link := self._links.pop(path.removeprefix("/runs/"), None)):
+            kwargs["json"] = {**kwargs["json"], "reference_example_id": link}
+        return super()._request(method, path, ok_statuses=ok_statuses, **kwargs)
 
     def _emit_usage_run(
         self, event: TrialHookEvent, parent_run_id: str, usage_metadata: dict[str, Any]

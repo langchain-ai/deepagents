@@ -137,7 +137,7 @@ def plugin_event(
 
 
 def make_plugin(monkeypatch: pytest.MonkeyPatch) -> tuple[LangSmithPlugin, list[str]]:
-    """A plugin whose base `_finish_trial` only emits the usage run, recording requests."""
+    """A plugin whose base `_finish_trial` emits the usage run and closes the root."""
     plugin = LangSmithPlugin(dataset_name="d", experiment_name="e")
     plugin._experiment_id = "session"
     plugin._example_ids["t"] = "example"
@@ -146,15 +146,18 @@ def make_plugin(monkeypatch: pytest.MonkeyPatch) -> tuple[LangSmithPlugin, list[
     plugin._phase_run_ids[("t1", TrialEvent.AGENT_START)] = "agent"
     plugin._phase_started_at[("t1", TrialEvent.AGENT_START)] = START
     calls: list[str] = []
-    monkeypatch.setattr(
-        plugin, "_request", lambda method, path, **_: calls.append(f"{method} {path}")
-    )
+
+    def request(_: object, method: str, path: str, json: dict[str, Any], **__: object) -> None:
+        link = f" -> {json['reference_example_id']}" if "reference_example_id" in json else ""
+        calls.append(f"{method} {path}{link}")
+
+    def finish(self: LangSmithPlugin, event: object) -> None:
+        self._emit_usage_run(event, "root", {})  # ty: ignore[invalid-argument-type]
+        self._request("PATCH", "/runs/root", json={"outputs": {}}, ok_statuses={200})
+
+    monkeypatch.setattr(BaseLangSmithPlugin, "_request", request)
     monkeypatch.setattr(BaseLangSmithPlugin, "_handle_event_sync", lambda *_: None)
-    monkeypatch.setattr(
-        BaseLangSmithPlugin,
-        "_finish_trial",
-        lambda self, event: self._emit_usage_run(event, "root", {}),
-    )
+    monkeypatch.setattr(BaseLangSmithPlugin, "_finish_trial", finish)
     monkeypatch.setattr(
         BaseLangSmithPlugin, "_emit_usage_run", lambda *_: calls.append("usage run")
     )
@@ -169,7 +172,7 @@ def test_plugin_uploads_calls_and_skips_usage_run(
 
     plugin._finish_trial(plugin_event(tmp_path, "claude-code"))  # ty: ignore[invalid-argument-type]
 
-    assert calls == ["POST /runs/batch", "PATCH /runs/root"]
+    assert calls == ["POST /runs/batch", "PATCH /runs/root -> example"]
 
 
 def test_plugin_keeps_usage_run_without_trajectory(
@@ -179,7 +182,7 @@ def test_plugin_keeps_usage_run_without_trajectory(
 
     plugin._finish_trial(plugin_event(tmp_path, "codex"))  # ty: ignore[invalid-argument-type]
 
-    assert calls == ["PATCH /runs/root", "usage run"]
+    assert calls == ["usage run", "PATCH /runs/root -> example"]
 
 
 def test_plugin_leaves_self_traced_agents_alone(
@@ -190,7 +193,7 @@ def test_plugin_leaves_self_traced_agents_alone(
 
     plugin._finish_trial(plugin_event(tmp_path, "langgraph"))  # ty: ignore[invalid-argument-type]
 
-    assert calls == ["PATCH /runs/root"]
+    assert calls == ["PATCH /runs/root -> example"]
 
 
 def test_retried_attempt_gets_own_runs_and_only_kept_attempt_is_linked(
@@ -204,9 +207,9 @@ def test_retried_attempt_gets_own_runs_and_only_kept_attempt_is_linked(
     plugin._handle_event_sync(start)  # ty: ignore[invalid-argument-type]
     first_id = plugin._stable_uuid("job", "trial", "t1")
     plugin._finish_trial(failed)  # ty: ignore[invalid-argument-type]
-    assert calls == []
+    assert calls == ["PATCH /runs/root"]
 
     plugin._handle_event_sync(start)  # ty: ignore[invalid-argument-type]
     assert plugin._stable_uuid("job", "trial", "t1") != first_id
     plugin._finish_trial(failed)  # ty: ignore[invalid-argument-type]
-    assert calls == ["PATCH /runs/root"]
+    assert calls == ["PATCH /runs/root", "PATCH /runs/root -> example"]

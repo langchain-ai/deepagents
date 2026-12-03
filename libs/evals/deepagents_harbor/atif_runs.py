@@ -346,6 +346,8 @@ class _Replay:
         parent, history = self.parents[key], self.histories[key]
         llm_id = stable_id(self.parents[MAIN].id, "atif", str(step["step_id"]))
         metadata: dict[str, Any] = {**self.metadata, "atif_step_id": step["step_id"]}
+        if model := step.get("model_name"):
+            metadata |= model_metadata(model)
         if usage := usage_metadata(step.get("metrics")):
             metadata["usage_metadata"] = usage
         if (cost := (step.get("metrics") or {}).get("cost_usd")) is not None:

@@ -97,6 +97,27 @@ def test_build_runs_carries_per_call_usage_and_groups_subagents(tmp_path: Path) 
     assert all(r["dotted_order"].startswith(subagent["dotted_order"] + ".") for r in sub_runs)
 
 
+def test_llm_runs_use_the_step_model(tmp_path: Path) -> None:
+    write_trial(tmp_path)
+    trajectory = tmp_path / "agent" / "trajectory.json"
+    data = json.loads(trajectory.read_text())
+    data["steps"][2]["model_name"] = "claude-haiku-4-5"
+    trajectory.write_text(json.dumps(data))
+    logs = load_trial_logs(tmp_path, "anthropic/claude-opus-5")
+    assert logs is not None
+
+    runs = build_runs(logs, PARENT)
+
+    models = {
+        r["extra"]["metadata"]["atif_step_id"]: r["extra"]["metadata"]
+        for r in runs
+        if r["run_type"] == "llm"
+    }
+    assert models[2]["ls_model_name"] == "claude-opus-5"
+    assert models[3]["ls_model_name"] == "claude-haiku-4-5"
+    assert models[3]["ls_provider"] == "anthropic"
+
+
 def test_tool_end_comes_from_session_log(tmp_path: Path) -> None:
     write_trial(tmp_path)
     logs = load_trial_logs(tmp_path, "claude-opus-5")

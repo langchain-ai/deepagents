@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import patch
 
 import pytest
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain.tools import ToolRuntime
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.types import Command
@@ -27,7 +29,7 @@ from langchain_quickjs._ptc import (
 from tests.unit_tests._slots import drop_slots, install_tools, slot_of
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from langchain_quickjs._repl import _Slot
 
@@ -705,14 +707,81 @@ def test_middleware_ptc_reads_deferral_from_request_tools() -> None:
     assert "found through tool search" in prompt
 
 
-async def test_deferred_tool_is_callable_from_eval() -> None:
-    from types import SimpleNamespace
+def _defer_first_tool(request: ModelRequest) -> Collection[str]:
+    tool = request.tools[0]
+    assert isinstance(tool, BaseTool)
+    return {tool.name}
 
+
+async def _adefer_first_tool(request: ModelRequest) -> Collection[str]:
+    return _defer_first_tool(request)
+
+
+@pytest.mark.parametrize(
+    "deferred_tools", [{"greet"}, _defer_first_tool], ids=["static", "sync"]
+)
+def test_middleware_ptc_configured_deferral_unions_with_flag(
+    deferred_tools: Collection[str] | Callable[[ModelRequest], Collection[str]],
+) -> None:
+    mw = CodeInterpreterMiddleware(
+        ptc=["greet", "echo", "visible"], deferred_tools=deferred_tools
+    )
+    request = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]),
+        messages=[],
+        tools=[_greet_tool(), _deferred(_echo_tool()), _echo_tool("visible")],
+        state={"_quickjs_slot_id": "ptc-configured-deferred"},
+    )
+
+    def handler(request: ModelRequest) -> ModelResponse:
+        assert request.system_message is not None
+        prompt = request.system_message.text
+        assert "tools.visible(" in prompt
+        assert "tools.greet(" not in prompt
+        assert "tools.echo(" not in prompt
+        assert "found through tool search" in prompt
+        return ModelResponse(result=[])
+
+    mw.wrap_model_call(request, handler)
+
+
+def test_middleware_ptc_async_deferral_requires_async_execution() -> None:
+    mw = CodeInterpreterMiddleware(ptc=["greet"], deferred_tools=_adefer_first_tool)
+    request = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]),
+        messages=[],
+        tools=[_greet_tool()],
+        state={"_quickjs_slot_id": "ptc-async-deferred-sync-call"},
+    )
+    with pytest.raises(
+        TypeError, match="Async `deferred_tools` requires async execution"
+    ):
+        mw.wrap_model_call(request, lambda _: ModelResponse(result=[]))
+
+
+@pytest.mark.parametrize("flagged", [True, False], ids=["flagged", "async-resolver"])
+async def test_deferred_tool_is_callable_from_eval(*, flagged: bool) -> None:
     calls: list[dict] = []
-    mw = CodeInterpreterMiddleware(ptc=["greet"])
+    mw = CodeInterpreterMiddleware(
+        ptc=["greet"], deferred_tools=None if flagged else _adefer_first_tool
+    )
     state = {"_quickjs_slot_id": "ptc-deferred-eval"}
-    tools = [_deferred(_greet_tool(calls))]
-    mw._prepare_for_call(SimpleNamespace(tools=tools, state=state))
+    greet = _greet_tool(calls)
+    request = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]),
+        messages=[],
+        tools=[_deferred(greet) if flagged else greet],
+        state=state,
+    )
+
+    async def handler(request: ModelRequest) -> ModelResponse:
+        assert request.system_message is not None
+        prompt = request.system_message.text
+        assert "### API Reference" not in prompt
+        assert "found through tool search" in prompt
+        return ModelResponse(result=[])
+
+    await mw.awrap_model_call(request, handler)
     runtime = ToolRuntime(
         state=state,
         context={},

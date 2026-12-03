@@ -2,7 +2,7 @@
   "dependencies": [
     "./.local_deps/deepagents",
     "./.local_deps/deepagents-code",
-    "langchain[mcp] @ git+https://github.com/langchain-ai/langchain.git@b7411f3112be9e84fafb5e1096c847311e353ddb#subdirectory=libs/langchain_v1",
+    "langchain[mcp] @ https://github.com/langchain-ai/langchain/archive/b7411f3112be9e84fafb5e1096c847311e353ddb.tar.gz#subdirectory=libs/langchain_v1",
     "langchain-anthropic>=1.7.10",
     "langchain-baseten>=0.2.0",
     "langchain-fireworks>=1.7.3",

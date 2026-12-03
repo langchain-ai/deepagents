@@ -188,7 +188,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  minimatch@>=7.0.0 <11.0.1: 11.0.7
+  minimatch@>=7.0.0 <11.0.1: 11.0.8
 
 patchedDependencies:
   release-please@17.11.2: f30ed484906bf82db97b102817e6c7a5fad130d0fdbaebff577ef21f5bb252eb
@@ -589,8 +589,8 @@ packages:
     resolution: {integrity: sha512-I9jwMn07Sy/IwOj3zVkVik2JTvgpaykDZEigL6Rx6N9LbMywwUSMtxET+7lVoDLLd3O3IXwJwvuuns8UB/HeAg==}
     engines: {node: '>=4'}
 
-  minimatch@11.0.7:
-    resolution: {integrity: sha512-Tnk+M9mPjqKDZlUd77eMSjPjhnlBIa1mABOwetMryIshUwi1YmOBdGFfQnHgn4Z8A66eLT8ENzJrxwYmKfqrZg==}
+  minimatch@11.0.8:
+    resolution: {integrity: sha512-nFQuYSTVrGvysVBps5Ih+0BdnYFN/Cj3C816r6+p7yK+FHrVLGE4O4N9AFwykrlNlvM2HYt+Rad1Uiro6h88Ig==}
     engines: {node: 20 || >=22}
 
   minimist-options@4.1.0:
@@ -841,7 +841,7 @@ snapshots:
   '@google-automations/git-file-utils@3.2.1':
     dependencies:
       '@octokit/rest': 20.1.2
-      minimatch: 11.0.7
+      minimatch: 11.0.8
 
   '@iarna/toml@3.0.0': {}
 
@@ -1190,7 +1190,7 @@ snapshots:
 
   min-indent@1.0.1: {}
 
-  minimatch@11.0.7:
+  minimatch@11.0.8:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.13

@@ -699,7 +699,7 @@ requires-dist = [
     { name = "langchain-google-genai", specifier = ">=4.4.3,<5.0.0" },
     { name = "langchain-quickjs", marker = "extra == 'quickjs'", specifier = ">=0.4.0" },
     { name = "langgraph", specifier = ">=1.2.25,<2.0.0" },
-    { name = "langsmith", specifier = ">=0.16.4" },
+    { name = "langsmith", specifier = ">=0.16.6" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pillow", marker = "extra == 'video'", specifier = ">=12.3.0" },
     { name = "wcmatch", specifier = ">=11.0" },
@@ -865,7 +865,7 @@ requires-dist = [
     { name = "langgraph-cli", extras = ["inmem"], specifier = ">=0.4.45,<1.0.0" },
     { name = "langgraph-runtime-inmem", specifier = ">=0.39.0,<1.0.0" },
     { name = "langgraph-sdk", specifier = ">=0.4.14,<1.0.0" },
-    { name = "langsmith", extras = ["sandbox"], specifier = ">=0.16.4" },
+    { name = "langsmith", extras = ["sandbox"], specifier = ">=0.16.6" },
     { name = "markdownify", specifier = ">=1.2.3" },
     { name = "mcp", specifier = ">=2.0.0" },
     { name = "packaging", specifier = ">=26.2" },
@@ -1021,7 +1021,7 @@ requires-dist = [
     { name = "langgraph-prebuilt", specifier = ">=1.1.3,<2.0.0" },
     { name = "langgraph-sdk", specifier = ">=0.4.14,<1.0.0" },
     { name = "langgraph-store-mongodb", marker = "extra == 'mongodb'", specifier = ">=0.4.1,<0.5.0" },
-    { name = "langsmith", specifier = ">=0.16.4" },
+    { name = "langsmith", specifier = ">=0.16.6" },
     { name = "librosa", marker = "extra == 'media'", specifier = ">=1.0.1" },
     { name = "librosa", marker = "extra == 'media-cpu'", specifier = ">=1.0.1" },
     { name = "mcp", specifier = ">=2.3.0" },
@@ -2282,7 +2282,7 @@ wheels = [
 
 [[package]]
 name = "langsmith"
-version = "0.16.4"
+version = "0.16.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -2300,9 +2300,9 @@ dependencies = [
     { name = "xxhash" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2b/d8/40245421c1d6a35ffc141830bc8551d20abfca9e8580185b4df700f36c85/langsmith-0.16.4.tar.gz", hash = "sha256:58cdff427512b2b3bf13b3893f779b1c50393dee8f3dbef15a2fdcb7ea369c7d", size = 5144232, upload-time = "2026-12-01T18:49:02.895Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a8/25/a8c6bb6d8b8523cc86d2ab54ab8c467598ad4d0463e85636e1b6659eab71/langsmith-0.16.6.tar.gz", hash = "sha256:428b40a98cf1dabf35e5d5cd6269bf5fe7058a0bcb9d2af477e5d4f8f84636b6", size = 5167614, upload-time = "2026-12-02T18:32:42.886Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/98/a7/8f295721c5cd3c71854824ce4defc9108567150041da24f2aac66d894b3c/langsmith-0.16.4-py3-none-any.whl", hash = "sha256:71d46dde627457024d2ca6067555be650f6358424189c57a4af4f953e9025c00", size = 1049678, upload-time = "2026-12-01T18:49:00.047Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/fe/c8dd62fa379168466de59140f4824c76dad45c49e44efa415901494f0d9b/langsmith-0.16.6-py3-none-any.whl", hash = "sha256:664591228dcf9a155ee48c7ba293e7f9e9aa7af2ff16520473f8760e9f36d05f", size = 1079873, upload-time = "2026-12-02T18:32:39.387Z" },
 ]
 
 [package.optional-dependencies]

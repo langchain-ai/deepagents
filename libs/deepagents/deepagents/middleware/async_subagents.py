@@ -20,6 +20,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
 
+import httpx
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     AgentState,
@@ -50,6 +51,13 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 from langgraph_sdk import get_client, get_sync_client
 from langgraph_sdk.client import LangGraphClient, SyncLangGraphClient
+from langgraph_sdk.errors import (
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    NotFoundError,
+    PermissionDeniedError,
+)
 from langgraph_sdk.schema import Interrupt, Run, Thread
 from langsmith.run_helpers import get_current_run_tree
 from pydantic import BaseModel, Field
@@ -174,18 +182,31 @@ class AsyncSubAgent(TypedDict):
 _WAITING = "waiting"
 """Task status for a subagent waiting for a human: its run finished but its thread is interrupted."""
 
+_LOST = "lost"
+"""Task status for a run this agent can no longer follow: it no longer exists on the server, or the server stayed unreachable."""
+
+_MAX_CONSECUTIVE_FAILURES = 3
+"""Consecutive unreachable checks before a task is marked `lost`.
+
+A single blip, such as a deploy or a brief network partition, shouldn't discard
+live work. But every pull can wait up to `_PULL_TIMEOUT_SECONDS`, so a dead
+server must stop costing the parent a timeout before every model call. Three
+allows two retries without letting one outage stall the parent indefinitely.
+"""
+
 _UpdateStrategy = Literal["interrupt", "enqueue"]
 """How a follow-up runs while the subagent is busy, as `AsyncSubAgent.update_strategy`."""
 
 _THREAD_TO_TASK_STATUS = {"interrupted": _WAITING, "busy": "running", "error": "error"}
 """Task status implied by the thread when the tracked run finished but the thread moved on."""
 
-_TERMINAL_STATUSES = frozenset({"cancelled", "success", "error", "timeout", "interrupted"})
+_TERMINAL_STATUSES = frozenset({"cancelled", "success", "error", "timeout", "interrupted", _LOST})
 """Task statuses that will never change, so live-status fetches can be skipped.
 
 `interrupted` is a run cancelled or replaced on the server, which tasks now report
-as `cancelled`; older state may still hold it. A subagent paused by `interrupt()`
-is `waiting`, which isn't terminal.
+as `cancelled`; older state may still hold it. `lost` means the run disappeared or
+its server stayed unreachable, so no check can recover it. A subagent paused by
+`interrupt()` is `waiting`, which isn't terminal.
 """
 
 
@@ -212,10 +233,12 @@ class AsyncTask(TypedDict):
     """
 
     status: str
-    """Current task status (e.g., `'pending'`, `'running'`, `'waiting'`, `'success'`, `'error'`, `'cancelled'`).
+    """Current task status (e.g., `'pending'`, `'running'`, `'waiting'`, `'success'`, `'error'`, `'cancelled'`, `'lost'`).
 
     `'pending'` means the latest run hasn't started yet. After a queued follow-up,
-    an earlier run may still be working.
+    an earlier run may still be working. `'lost'` means its run no longer exists on
+    the server (404), or the server stayed unreachable for `_MAX_CONSECUTIVE_FAILURES`
+    checks; the result can't be recovered through this task.
 
     Typed as `str` rather than a `Literal` because the LangGraph SDK's
     `Run.status` is `str` — using a `Literal` here would require `cast` at every
@@ -243,6 +266,20 @@ class AsyncTask(TypedDict):
     """ISO-8601 timestamp (UTC) when the task status changes or when a follow-up message is sent via the update tool.
 
     Format: `YYYY-MM-DDTHH:MM:SSZ` (e.g., `2024-01-15T10:30:00Z`).
+    """
+
+    consecutive_failures: NotRequired[int]
+    """Consecutive status checks that failed because the server was unreachable.
+
+    Connection failures, timeouts, and 5xx responses count. A successful check
+    clears it; at `_MAX_CONSECUTIVE_FAILURES` the task becomes `lost`.
+    """
+
+    last_failure_kind: NotRequired[str]
+    """The most recent classified failure: `'not_found'`, `'authentication'`, or `'unreachable'`.
+
+    Kept in state so the middleware tells the model once about a configuration
+    problem instead of repeating the same notice on every pull.
     """
 
 
@@ -291,9 +328,11 @@ class CancelAsyncTaskSchema(BaseModel):
 class ListAsyncTasksSchema(BaseModel):
     """Input schema for the `list_async_tasks` tool."""
 
-    status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "all"] | None = Field(
+    status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "lost", "all"] | None = Field(
         default=None,
-        description="Filter tasks by status. One of: 'running', 'pending', 'waiting', 'success', 'error', 'cancelled', 'all'. Defaults to 'all'.",
+        description=(
+            "Filter tasks by status. One of: 'running', 'pending', 'waiting', 'success', 'error', 'cancelled', 'lost', 'all'. Defaults to 'all'."
+        ),
     )
 
 
@@ -508,8 +547,11 @@ class TaskEvent(TypedDict):
     agent_name: str
     """The async subagent's name, as in the task's `AsyncTask.agent_name`."""
 
-    status: Literal["success", "error", "timeout", "cancelled", "waiting"]
-    """`waiting` means the subagent paused for input or approval; `cancelled`, that its run was cancelled on the server."""
+    status: Literal["success", "error", "timeout", "cancelled", "waiting", "lost"]
+    """`waiting` means the subagent paused for input or approval; `cancelled`, that its run was cancelled on the server.
+
+    `lost` means its run disappeared from the server or the server stayed unreachable.
+    """
 
     run_id: NotRequired[str]
     """The subagent run that ended."""
@@ -548,6 +590,10 @@ def _notification_body(update: _TaskUpdate) -> list[dict[str, Any]]:
         "timeout": "The task ran too long and was stopped. Decide whether to retry with a smaller task, or tell the user.",
         "cancelled": "The task's run was cancelled before it finished, outside your tools. Decide whether to start it again, or tell the user.",
         "waiting": "The subagent is waiting for the user, who answers it on the subagent's own thread; you can't answer or approve it. Keep working.",
+        "lost": (
+            "This agent can no longer track the task. Check the subagent server directly if it might still be running, "
+            "or start a new task if the work is still needed."
+        ),
     }[update["status"]]
     blocks: list[dict[str, Any]] = []
     if "result" in update:
@@ -634,6 +680,150 @@ def _clip(text: str) -> str:
 def _failure_text(error: BaseException) -> str:
     """Describe a failure without its message, which can carry internals into the parent's conversation."""
     return f"The subagent failed ({type(error).__name__})."
+
+
+_FailureKind = Literal["not_found", "authentication", "unreachable", "other"]
+
+_LOST_MISSING_NOTE = (
+    "The task is lost: its run no longer exists on the subagent server (404), so its result can't be recovered. "
+    "Start a new task if you still need this work."
+)
+_LOST_UNREACHABLE_NOTE = (
+    "The task is lost: the subagent server was unreachable for {limit} consecutive checks. "
+    "The run may still be active remotely, but this agent can no longer track it. "
+    "Check the subagent server directly, or start a new task if the work is still needed."
+)
+_UNREACHABLE_NOTE = "The subagent server is unreachable (connection failure, timeout, or server error). The task's status is unchanged."
+_AUTH_NOTE = (
+    "The subagent server rejected the request with an authentication or permission error. "
+    "This is a configuration problem, not a failed task; the task's status is unchanged. "
+    "Fix the subagent's credentials or headers, then check the task again."
+)
+_CANCEL_LOST_MISSING_NOTE = "The remote run no longer exists (404), so there was nothing left to cancel. The task is marked cancelled locally."
+
+
+def _error_status_code(error: BaseException) -> int | None:
+    """The HTTP status an SDK or httpx error carries, if any."""
+    status = getattr(error, "status_code", None)
+    if isinstance(status, int):
+        return status
+    response_status = getattr(getattr(error, "response", None), "status_code", None)
+    return response_status if isinstance(response_status, int) else None
+
+
+def _classify_task_error(error: BaseException) -> _FailureKind:
+    """Classify a failed task operation so every caller handles it the same way.
+
+    A missing run is permanent. Authentication and permission errors are a
+    configuration problem, not a dead task. Connection failures, timeouts, and
+    5xx responses are transient until they exhaust `_MAX_CONSECUTIVE_FAILURES`.
+    Anything else keeps the previous behavior for that path.
+    """
+    if isinstance(error, NotFoundError):
+        return "not_found"
+    if isinstance(error, (AuthenticationError, PermissionDeniedError)):
+        return "authentication"
+    if isinstance(error, (httpx.TransportError, APIConnectionError, APITimeoutError, TimeoutError)):
+        return "unreachable"
+    status = _error_status_code(error)
+    if status == httpx.codes.NOT_FOUND:
+        return "not_found"
+    if status in {httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN}:
+        return "authentication"
+    return "unreachable" if status is not None and status >= httpx.codes.INTERNAL_SERVER_ERROR else "other"
+
+
+def _record_failure(task: AsyncTask, kind: _FailureKind) -> tuple[AsyncTask, bool]:
+    """Apply a classified failure to `task`; return it and whether to tell the model now.
+
+    A missing run becomes `lost` immediately. A configuration error keeps the
+    task's status and is reported once. An unreachable server is counted and
+    becomes `lost` at `_MAX_CONSECUTIVE_FAILURES`.
+    """
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if kind == "not_found":
+        updated: AsyncTask = {
+            **task,
+            "status": _LOST,
+            "last_failure_kind": kind,
+            "last_checked_at": now,
+            "last_updated_at": now,
+        }
+        updated.pop("consecutive_failures", None)
+        return updated, True
+    if kind == "authentication":
+        report = task.get("last_failure_kind") != kind
+        auth_task: AsyncTask = {
+            **task,
+            "consecutive_failures": 0,
+            "last_failure_kind": kind,
+            "last_checked_at": now,
+        }
+        return auth_task, report
+    if kind == "unreachable":
+        failures = task.get("consecutive_failures", 0) + 1
+        unreachable_task: AsyncTask = {
+            **task,
+            "consecutive_failures": failures,
+            "last_failure_kind": kind,
+            "last_checked_at": now,
+        }
+        if failures >= _MAX_CONSECUTIVE_FAILURES:
+            unreachable_task["status"] = _LOST
+            unreachable_task["last_updated_at"] = now
+            return unreachable_task, True
+        return unreachable_task, False
+    return task, False
+
+
+def _clear_failure_fields(task: AsyncTask) -> AsyncTask:
+    """Forget failure bookkeeping after a successful operation, keeping why a lost task was lost."""
+    if task["status"] == _LOST:
+        return task
+    cleared = dict(task)
+    cleared.pop("consecutive_failures", None)
+    cleared.pop("last_failure_kind", None)
+    return cast("AsyncTask", cleared)
+
+
+def _failure_note(kind: _FailureKind, task: AsyncTask) -> str:
+    """Explain a classified failure and what the model can do next."""
+    if kind == "not_found":
+        return _LOST_MISSING_NOTE
+    if kind == "authentication":
+        return _AUTH_NOTE
+    if kind == "unreachable":
+        if task["status"] == _LOST:
+            return _LOST_UNREACHABLE_NOTE.format(limit=_MAX_CONSECUTIVE_FAILURES)
+        remaining = max(_MAX_CONSECUTIVE_FAILURES - task.get("consecutive_failures", 0), 1)
+        return f"{_UNREACHABLE_NOTE} It will be marked lost after {remaining} more failed check(s); retry later."
+    return "The task's status couldn't be checked."
+
+
+def _failure_result(task: AsyncTask, kind: _FailureKind) -> dict[str, Any]:
+    """A check result for a classified failure, preserving the task's status when it didn't change."""
+    return {"status": task["status"], "thread_id": task["thread_id"], "note": _failure_note(kind, task)}
+
+
+def _check_failure_command(task: AsyncTask, kind: _FailureKind, tool_call_id: str | None) -> Command:
+    """Record a classified check failure and return its result to the model."""
+    updated, _ = _record_failure(task, kind)
+    return Command(
+        update={
+            "messages": [ToolMessage(json.dumps(_failure_result(updated, kind)), tool_call_id=tool_call_id)],
+            "async_tasks": {task["task_id"]: updated},
+        }
+    )
+
+
+def _status_notice_message(task: AsyncTask, note: str) -> dict[str, Any]:
+    """A pull notice that doesn't record a new task outcome, such as an authentication problem."""
+    text = (
+        f"{_NOTIFICATION_NOTE}\n<task-notification>\n<task-id>{_escape(task['task_id'])}</task-id>\n"
+        f"<agent-name>{_escape(task['agent_name'])}</agent-name>\n<status>{_escape(task['status'])}</status>\n"
+        f"</task-notification>\n{note}"
+    )
+    return {"role": "user", "content": [_text_block(text)]}
 
 
 def _current_run_id(config: RunnableConfig) -> str | None:
@@ -1042,13 +1232,15 @@ def _build_check_command(
     """Build the `Command` update for a check result."""
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     changed = result["status"] != task["status"] or run_id != task["run_id"]
-    updated_task: AsyncTask = {
-        **task,
-        "run_id": run_id,
-        "status": result["status"],
-        "last_checked_at": now,
-        "last_updated_at": now if changed else task["last_updated_at"],
-    }
+    updated_task: AsyncTask = _clear_failure_fields(
+        {
+            **task,
+            "run_id": run_id,
+            "status": result["status"],
+            "last_checked_at": now,
+            "last_updated_at": now if changed else task["last_updated_at"],
+        }
+    )
     return Command(
         update={
             "messages": [ToolMessage(_check_output(result), tool_call_id=tool_call_id)],
@@ -1084,6 +1276,12 @@ def _keep_cancelled(task: AsyncTask, result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _lost_note(task: AsyncTask) -> str:
+    """Explain why a lost task can't be checked, without contacting its server again."""
+    kind: _FailureKind = "unreachable" if task.get("last_failure_kind") == "unreachable" else "not_found"
+    return _failure_note(kind, task)
+
+
 def _resolve_tracked_task(
     task_id: str,
     runtime: ToolRuntime,
@@ -1100,6 +1298,20 @@ def _resolve_tracked_task(
     return tracked
 
 
+def _lost_check_command(task: AsyncTask, tool_call_id: str | None) -> Command:
+    """Return a lost task's result without contacting its server again."""
+    result = {"status": _LOST, "thread_id": task["thread_id"], "note": _lost_note(task)}
+    return _build_check_command(result, task, task["run_id"], tool_call_id)
+
+
+def _check_failure_result(task: AsyncTask, error: Exception, tool_call_id: str | None) -> str | Command:
+    """Turn a check error into either a classified failure command or the legacy error text."""
+    kind = _classify_task_error(error)
+    if kind == "other":
+        return f"Failed to get run status: {error}"
+    return _check_failure_command(task, kind, tool_call_id)
+
+
 def _build_check_tool(
     clients: _ClientCache,
 ) -> StructuredTool:
@@ -1112,10 +1324,12 @@ def _build_check_tool(
         task = _resolve_tracked_task(task_id, runtime)
         if isinstance(task, str):
             return task
+        if task["status"] == _LOST:
+            return _lost_check_command(task, runtime.tool_call_id)
         try:
             run, thread = _observe(clients.get_sync(task["agent_name"]), task)
         except Exception as e:  # noqa: BLE001  # get_sync() may raise ValueError; SDK raises untyped errors
-            return f"Failed to get run status: {e}"
+            return _check_failure_result(task, e, runtime.tool_call_id)
         result = _keep_cancelled(task, _build_check_result(run, task["thread_id"], thread))
         return _build_check_command(result, task, run["run_id"], runtime.tool_call_id)
 
@@ -1126,10 +1340,12 @@ def _build_check_tool(
         task = _resolve_tracked_task(task_id, runtime)
         if isinstance(task, str):
             return task
+        if task["status"] == _LOST:
+            return _lost_check_command(task, runtime.tool_call_id)
         try:
             run, thread = await _aobserve(clients.get_async(task["agent_name"]), task)
         except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
-            return f"Failed to get run status: {e}"
+            return _check_failure_result(task, e, runtime.tool_call_id)
         result = _keep_cancelled(task, _build_check_result(run, task["thread_id"], thread))
         return _build_check_command(result, task, run["run_id"], runtime.tool_call_id)
 
@@ -1181,12 +1397,14 @@ def _parallel_update_error(task_id: str, runtime: ToolRuntime) -> str | None:
 
 def _build_update_command(tracked: AsyncTask, run: Run, strategy: _UpdateStrategy, tool_call_id: str | None) -> Command:
     """Build the `Command` update for a follow-up that created `run`, which may still be queued."""
-    task: AsyncTask = {
-        **tracked,
-        "run_id": run["run_id"],
-        "status": "running",
-        "last_updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
+    task: AsyncTask = _clear_failure_fields(
+        {
+            **tracked,
+            "run_id": run["run_id"],
+            "status": "running",
+            "last_updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    )
     if strategy == "enqueue":
         task["status"] = run["status"]
         task["superseded_run_ids"] = _superseded_after_update(tracked)
@@ -1324,6 +1542,56 @@ async def _acancel_earlier_runs(client: LangGraphClient, task: AsyncTask) -> Non
             logger.warning("Failed to cancel earlier run %s of task %s", run_id, task["task_id"], exc_info=True)
 
 
+def _cancelled_command(tracked: AsyncTask, msg: str, tool_call_id: str | None) -> Command:
+    """Record a task as cancelled locally and return the confirmation to the model."""
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    updated: AsyncTask = _clear_failure_fields(
+        {
+            **tracked,
+            "status": "cancelled",
+            "last_checked_at": now,
+            "last_updated_at": now,
+        }
+    )
+    return Command(
+        update={
+            "messages": [ToolMessage(msg, tool_call_id=tool_call_id)],
+            "async_tasks": {tracked["task_id"]: updated},
+        }
+    )
+
+
+def _cancel_failure_command(tracked: AsyncTask, kind: _FailureKind, tool_call_id: str | None) -> Command:
+    """Record a classified cancel failure; the task keeps its status unless the failure made it lost."""
+    updated, _ = _record_failure(tracked, kind)
+    msg = f"Failed to cancel async subagent task: {tracked['task_id']}. {_failure_note(kind, updated)}"
+    return Command(
+        update={
+            "messages": [ToolMessage(msg, tool_call_id=tool_call_id)],
+            "async_tasks": {tracked["task_id"]: updated},
+        }
+    )
+
+
+def _cancel_local(tracked: AsyncTask, tool_call_id: str | None) -> Command:
+    """Mark a waiting or already-lost task cancelled without contacting its server."""
+    msg = f"Cancelled async subagent task: {tracked['task_id']}"
+    if tracked["status"] == _LOST:
+        msg += ". It was already lost; marked cancelled locally."
+    return _cancelled_command(tracked, msg, tool_call_id)
+
+
+def _cancel_failure_result(tracked: AsyncTask, error: Exception, tool_call_id: str | None) -> str | Command:
+    """Turn a cancel error into a local cancellation, classified failure, or legacy error text."""
+    kind = _classify_task_error(error)
+    if kind == "other":
+        return f"Failed to cancel run: {error}"
+    if kind == "not_found":
+        msg = f"Cancelled async subagent task: {tracked['task_id']}. {_CANCEL_LOST_MISSING_NOTE}"
+        return _cancelled_command(tracked, msg, tool_call_id)
+    return _cancel_failure_command(tracked, kind, tool_call_id)
+
+
 def _build_cancel_tool(
     clients: _ClientCache,
 ) -> StructuredTool:
@@ -1337,28 +1605,16 @@ def _build_cancel_tool(
         if isinstance(tracked, str):
             return tracked
 
-        # A paused subagent has no active run to cancel; marking the task is enough.
-        if tracked["status"] != _WAITING:
-            try:
-                client = clients.get_sync(tracked["agent_name"])
-                client.runs.cancel(thread_id=tracked["thread_id"], run_id=tracked["run_id"])
-                _cancel_earlier_runs(client, tracked)
-            except Exception as e:  # noqa: BLE001  # get_sync() may raise ValueError; SDK raises untyped errors
-                return f"Failed to cancel run: {e}"
-        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        updated: AsyncTask = {
-            **tracked,
-            "status": "cancelled",
-            "last_checked_at": now,
-            "last_updated_at": now,
-        }
-        msg = f"Cancelled async subagent task: {tracked['task_id']}"
-        return Command(
-            update={
-                "messages": [ToolMessage(msg, tool_call_id=runtime.tool_call_id)],
-                "async_tasks": {tracked["task_id"]: updated},
-            }
-        )
+        # A paused or lost subagent has no active run to cancel; marking the task is enough.
+        if tracked["status"] in {_WAITING, _LOST}:
+            return _cancel_local(tracked, runtime.tool_call_id)
+        try:
+            client = clients.get_sync(tracked["agent_name"])
+            client.runs.cancel(thread_id=tracked["thread_id"], run_id=tracked["run_id"])
+            _cancel_earlier_runs(client, tracked)
+        except Exception as e:  # noqa: BLE001  # get_sync() may raise ValueError; SDK raises untyped errors
+            return _cancel_failure_result(tracked, e, runtime.tool_call_id)
+        return _cancelled_command(tracked, f"Cancelled async subagent task: {tracked['task_id']}", runtime.tool_call_id)
 
     async def acancel_async_task(
         task_id: str,
@@ -1368,28 +1624,16 @@ def _build_cancel_tool(
         if isinstance(tracked, str):
             return tracked
 
-        # A paused subagent has no active run to cancel; marking the task is enough.
-        if tracked["status"] != _WAITING:
-            try:
-                client = clients.get_async(tracked["agent_name"])
-                await client.runs.cancel(thread_id=tracked["thread_id"], run_id=tracked["run_id"])
-                await _acancel_earlier_runs(client, tracked)
-            except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
-                return f"Failed to cancel run: {e}"
-        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        updated: AsyncTask = {
-            **tracked,
-            "status": "cancelled",
-            "last_checked_at": now,
-            "last_updated_at": now,
-        }
-        msg = f"Cancelled async subagent task: {tracked['task_id']}"
-        return Command(
-            update={
-                "messages": [ToolMessage(msg, tool_call_id=runtime.tool_call_id)],
-                "async_tasks": {tracked["task_id"]: updated},
-            }
-        )
+        # A paused or lost subagent has no active run to cancel; marking the task is enough.
+        if tracked["status"] in {_WAITING, _LOST}:
+            return _cancel_local(tracked, runtime.tool_call_id)
+        try:
+            client = clients.get_async(tracked["agent_name"])
+            await client.runs.cancel(thread_id=tracked["thread_id"], run_id=tracked["run_id"])
+            await _acancel_earlier_runs(client, tracked)
+        except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
+            return _cancel_failure_result(tracked, e, runtime.tool_call_id)
+        return _cancelled_command(tracked, f"Cancelled async subagent task: {tracked['task_id']}", runtime.tool_call_id)
 
     return StructuredTool.from_function(
         name="cancel_async_task",
@@ -1401,28 +1645,37 @@ def _build_cancel_tool(
     )
 
 
-def _fetch_live_status(clients: _ClientCache, task: AsyncTask) -> tuple[str, str]:
-    """Fetch a task's current status and run ID, falling back to the cached values on error."""
+def _live_status_failure(task: AsyncTask, error: Exception) -> tuple[AsyncTask, str | None]:
+    """Apply a classified live-status failure; unclassified errors keep the cached status."""
+    kind = _classify_task_error(error)
+    if kind == "other":
+        _warn_cached_status(task, error)
+        return task, None
+    updated, _ = _record_failure(task, kind)
+    logger.warning("Failed to fetch live status for task %s (%s)", task["task_id"], kind, exc_info=error)
+    return updated, _failure_note(kind, updated)
+
+
+def _fetch_live_status(clients: _ClientCache, task: AsyncTask) -> tuple[AsyncTask, str | None]:
+    """Fetch a task's current status and run ID, or classify the failure and update its record."""
     if task["status"] in _TERMINAL_STATUSES:
-        return task["status"], task["run_id"]
+        return task, None
     try:
         run, thread = _observe(clients.get_sync(task["agent_name"]), task)
     except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
-        _warn_cached_status(task, e)
-        return task["status"], task["run_id"]
-    return _task_status(run, thread), run["run_id"]
+        return _live_status_failure(task, e)
+    return _observed(task, _task_status(run, thread), run["run_id"]), None
 
 
-async def _afetch_live_status(clients: _ClientCache, task: AsyncTask) -> tuple[str, str]:
+async def _afetch_live_status(clients: _ClientCache, task: AsyncTask) -> tuple[AsyncTask, str | None]:
     """Async version of `_fetch_live_status`."""
     if task["status"] in _TERMINAL_STATUSES:
-        return task["status"], task["run_id"]
+        return task, None
     try:
         run, thread = await _aobserve(clients.get_async(task["agent_name"]), task)
     except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
-        _warn_cached_status(task, e)
-        return task["status"], task["run_id"]
-    return _task_status(run, thread), run["run_id"]
+        return _live_status_failure(task, e)
+    return _observed(task, _task_status(run, thread), run["run_id"]), None
 
 
 def _warn_cached_status(task: AsyncTask, error: Exception) -> None:
@@ -1463,22 +1716,22 @@ def _filter_tasks(
     return [task for task in tasks.values() if task["status"] == status_filter]
 
 
-def _build_list_command(filtered: list[AsyncTask], live: list[tuple[str, str]], tool_call_id: str | None) -> Command:
+def _build_list_command(filtered: list[AsyncTask], live: list[tuple[AsyncTask, str | None]], tool_call_id: str | None) -> Command:
     """Build the `Command` listing tasks with their live statuses and storing them."""
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     entries: list[str] = []
     updated: dict[str, AsyncTask] = {}
-    for task, (status, run_id) in zip(filtered, live, strict=True):
-        entries.append(_format_task_entry(task, status))
-        changed = status != task["status"] or run_id != task["run_id"]
+    for task, (current, note) in zip(filtered, live, strict=True):
+        entries.append(_format_task_entry(current, current["status"]))
+        if note:
+            entries.append(f"  {note}")
+        changed = current["status"] != task["status"] or current["run_id"] != task["run_id"]
         updated[task["task_id"]] = {
-            **task,
-            "run_id": run_id,
-            "status": status,
+            **current,
             "last_checked_at": now,
-            "last_updated_at": now if changed else task["last_updated_at"],
+            "last_updated_at": now if changed else current["last_updated_at"],
         }
-    msg = f"{len(entries)} tracked task(s):\n" + "\n".join(entries)
+    msg = f"{len(filtered)} tracked task(s):\n" + "\n".join(entries)
     return Command(
         update={
             "messages": [ToolMessage(msg, tool_call_id=tool_call_id)],
@@ -1492,7 +1745,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
 
     def list_async_tasks(
         runtime: ToolRuntime,
-        status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "all"] | None = None,
+        status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "lost", "all"] | None = None,
     ) -> str | Command:
         tasks: dict[str, AsyncTask] = runtime.state.get("async_tasks") or {}
         filtered = _filter_tasks(tasks, status_filter)
@@ -1503,7 +1756,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
 
     async def alist_async_tasks(
         runtime: ToolRuntime,
-        status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "all"] | None = None,
+        status_filter: Literal["running", "pending", "waiting", "success", "error", "cancelled", "lost", "all"] | None = None,
     ) -> str | Command:
         tasks: dict[str, AsyncTask] = runtime.state.get("async_tasks") or {}
         filtered = _filter_tasks(tasks, status_filter)
@@ -1519,7 +1772,7 @@ def _build_list_tasks_tool(clients: _ClientCache) -> StructuredTool:
         description=(
             "List tracked async subagent tasks with their current live statuses. "
             "By default shows all tasks. Use `status_filter` to narrow by status "
-            "(e.g. 'running', 'pending', 'waiting', 'success', 'error', 'cancelled'). "
+            "(e.g. 'running', 'pending', 'waiting', 'success', 'error', 'cancelled', 'lost'). "
             "Use `check_async_task` to get the full result of a specific completed task, "
             "or what a `waiting` task is asking the user. "
             "Statuses shown earlier in the conversation are always stale, so call this to read current "
@@ -1575,6 +1828,14 @@ _UNFINISHED_STATUSES = frozenset({"running", "pending", _WAITING})
 """Tracked task statuses that can still change, so the parent checks them for status updates."""
 
 
+@dataclasses.dataclass(frozen=True)
+class _TaskCheckFailure:
+    """A classified pull failure, kept apart from a successful `(Run, Thread)` observation."""
+
+    kind: _FailureKind
+    error: BaseException
+
+
 def _notification_message(update: _TaskUpdate) -> dict[str, Any]:
     """A task update as the message the parent's model sees, labeled with its `TaskEvent`."""
     event = cast("TaskEvent", {key: update[key] for key in ("task_id", "agent_name", "status", "run_id") if key in update})
@@ -1583,16 +1844,18 @@ def _notification_message(update: _TaskUpdate) -> dict[str, Any]:
 
 
 def _observed(task: AsyncTask, status: str, run_id: str) -> AsyncTask:
-    """`task` updated to what a check found."""
+    """`task` updated to what a check found, clearing any earlier failure bookkeeping."""
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     changed = status != task["status"] or run_id != task["run_id"]
-    return {
-        **task,
-        "run_id": run_id,
-        "status": status,
-        "last_checked_at": now,
-        "last_updated_at": now if changed else task["last_updated_at"],
-    }
+    return _clear_failure_fields(
+        {
+            **task,
+            "run_id": run_id,
+            "status": status,
+            "last_checked_at": now,
+            "last_updated_at": now if changed else task["last_updated_at"],
+        }
+    )
 
 
 class AsyncSubAgentMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
@@ -1735,14 +1998,28 @@ class AsyncSubAgentMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
         """Check unfinished tasks; return their updated records and a notification per new outcome.
 
         Outcomes the agent already saw (through a check, a list, or an earlier
-        notification) aren't reported again. A task that can't be checked is
-        skipped until the next check.
+        notification) aren't reported again. Missing runs and configuration
+        errors are recorded immediately; an unreachable server is retried until
+        `_MAX_CONSECUTIVE_FAILURES`, when the task becomes `lost` so pulls stop
+        paying the timeout.
         """
         unfinished = [task for task in tasks.values() if task["status"] in _UNFINISHED_STATUSES]
         observed = await asyncio.gather(*(self._aobserve_task(task) for task in unfinished))
         records: dict[str, AsyncTask] = {}
         messages: list[dict[str, Any]] = []
         for task, found in zip(unfinished, observed, strict=True):
+            if isinstance(found, _TaskCheckFailure):
+                updated, report = _record_failure(task, found.kind)
+                records[task["task_id"]] = updated
+                if not report:
+                    continue
+                note = _failure_note(found.kind, updated)
+                if updated["status"] == _LOST:
+                    event = _event(task["task_id"], task["agent_name"], _LOST, updated["run_id"], error=note)
+                    messages.append(_notification_message(event))
+                else:
+                    messages.append(_status_notice_message(updated, note))
+                continue
             if found is None:
                 continue
             run, thread = found
@@ -1757,12 +2034,16 @@ class AsyncSubAgentMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
             update["messages"] = messages
         return update
 
-    async def _aobserve_task(self, task: AsyncTask) -> tuple[Run, Thread | None] | None:
+    async def _aobserve_task(self, task: AsyncTask) -> tuple[Run, Thread | None] | _TaskCheckFailure | None:
         try:
             return await asyncio.wait_for(_aobserve(self._clients.get_async(task["agent_name"]), task), _PULL_TIMEOUT_SECONDS)
-        except Exception:  # noqa: BLE001  # LangGraph SDK raises untyped errors, or it timed out; checked again next time
-            logger.warning("Failed to check task %s", task["task_id"], exc_info=True)
-            return None
+        except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors, or it timed out; classified below
+            kind = _classify_task_error(e)
+            if kind == "other":
+                logger.warning("Failed to check task %s", task["task_id"], exc_info=True)
+                return None
+            logger.warning("Failed to check task %s (%s)", task["task_id"], kind, exc_info=True)
+            return _TaskCheckFailure(kind, e)
 
     @staticmethod
     def _record_notification(state: Mapping[str, Any]) -> dict[str, Any] | None:

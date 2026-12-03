@@ -21,6 +21,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
 from langgraph_sdk.client import LangGraphClient, SyncLangGraphClient
+from langgraph_sdk.errors import AuthenticationError, NotFoundError
 from langsmith import tracing_context
 from langsmith.run_trees import RunTree
 
@@ -28,6 +29,7 @@ from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
 from deepagents.middleware.async_subagents import (
+    _MAX_CONSECUTIVE_FAILURES,
     AsyncSubAgent,
     AsyncSubAgentMiddleware,
     AsyncSubAgentState,
@@ -1737,6 +1739,17 @@ class _NotFoundError(Exception):
     response = MagicMock(status_code=404)
 
 
+def _sdk_status_error(error_type: type[Exception], status_code: int) -> Exception:
+    """An SDK error carrying an HTTP response, as the client raises it."""
+    request = httpx.Request("GET", "http://localhost:8123")
+    response = httpx.Response(status_code, request=request)
+    return error_type("request failed", response=response, body=None)
+
+
+def _connect_error() -> httpx.ConnectError:
+    return httpx.ConnectError("connection refused", request=httpx.Request("GET", "http://localhost:8123"))
+
+
 class _FakeServer:
     """Just enough of the Agent Server for notification tests: threads with a status and values, and recorded runs."""
 
@@ -2273,7 +2286,9 @@ class TestParentPull:
         with patch("deepagents.middleware.async_subagents._PULL_TIMEOUT_SECONDS", 0.01):
             update = await asyncio.wait_for(_pull("abefore_model", _lead_state(), hung), 1)
 
-        assert update is None
+        assert "messages" not in update
+        assert update["async_tasks"]["thread_abc"]["status"] == "running"
+        assert update["async_tasks"]["thread_abc"]["consecutive_failures"] == 1
 
     async def test_waiting_is_reported_once_and_its_resume_quietly(self) -> None:
         paused = _FakeServer(
@@ -2518,3 +2533,133 @@ class TestQueuedUpdates:
     def test_invalid_strategy(self, strategy: str | None) -> None:
         with pytest.raises(ValueError, match="invalid update_strategy"):
             AsyncSubAgentMiddleware(async_subagents=[_make_spec(update_strategy=strategy)])
+
+
+class TestDeadSubagentRecovery:
+    def test_check_missing_run_marks_task_lost(self) -> None:
+        client = MagicMock()
+        client.runs.get.side_effect = _sdk_status_error(NotFoundError, 404)
+        check = _get_tool(_build_async_subagent_tools([_make_spec()]), "check_async_task")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            result = check.func(task_id="thread_abc", runtime=_make_runtime_with_task())
+
+        assert isinstance(result, Command)
+        parsed = json.loads(result.update["messages"][0].content)
+        assert parsed["status"] == "lost"
+        assert "no longer exists" in parsed["note"]
+        assert result.update["async_tasks"]["thread_abc"]["status"] == "lost"
+
+    def test_check_lost_task_does_not_contact_the_server_again(self) -> None:
+        client = MagicMock()
+        check = _get_tool(_build_async_subagent_tools([_make_spec()]), "check_async_task")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            result = check.func(task_id="thread_abc", runtime=_make_runtime_with_task(status="lost"))
+
+        assert isinstance(result, Command)
+        assert json.loads(result.update["messages"][0].content)["status"] == "lost"
+        client.runs.get.assert_not_called()
+
+    def test_check_authentication_error_keeps_status_and_explains(self) -> None:
+        client = MagicMock()
+        client.runs.get.side_effect = _sdk_status_error(AuthenticationError, 401)
+        check = _get_tool(_build_async_subagent_tools([_make_spec()]), "check_async_task")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            result = check.func(task_id="thread_abc", runtime=_make_runtime_with_task())
+
+        assert isinstance(result, Command)
+        parsed = json.loads(result.update["messages"][0].content)
+        assert parsed["status"] == "running"
+        assert "configuration problem" in parsed["note"]
+        task = result.update["async_tasks"]["thread_abc"]
+        assert (task["status"], task["last_failure_kind"]) == ("running", "authentication")
+
+    def test_list_missing_run_marks_task_lost(self) -> None:
+        client = MagicMock()
+        client.runs.get.side_effect = _sdk_status_error(NotFoundError, 404)
+        list_tool = _get_tool(_build_async_subagent_tools([_make_spec()]), "list_async_tasks")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            result = list_tool.func(runtime=_make_runtime_with_task())
+
+        assert isinstance(result, Command)
+        assert "status: lost" in result.update["messages"][0].content
+        assert "no longer exists" in result.update["messages"][0].content
+        assert result.update["async_tasks"]["thread_abc"]["status"] == "lost"
+
+    def test_cancel_missing_run_marks_task_cancelled_locally(self) -> None:
+        client = MagicMock()
+        client.runs.cancel.side_effect = _sdk_status_error(NotFoundError, 404)
+        cancel = _get_tool(_build_async_subagent_tools([_make_spec()]), "cancel_async_task")
+
+        with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client):
+            result = cancel.func(task_id="thread_abc", runtime=_make_runtime_with_task())
+
+        assert isinstance(result, Command)
+        assert result.update["async_tasks"]["thread_abc"]["status"] == "cancelled"
+        assert "nothing left to cancel" in result.update["messages"][0].content
+
+    async def test_pull_missing_run_marks_task_lost_and_reports_it(self) -> None:
+        server = _FakeServer()
+
+        async def missing(**_kwargs: Any) -> dict[str, Any]:
+            raise _sdk_status_error(NotFoundError, 404)
+
+        server.runs.get = missing
+
+        update = await _pull("abefore_model", _lead_state(), server)
+
+        assert update["async_tasks"]["thread_abc"]["status"] == "lost"
+        assert [event["status"] for event in _pulled_events(update)] == ["lost"]
+        assert "no longer exists" in _text(update["messages"][0])
+
+    async def test_repeated_connection_errors_lose_task_and_stop_checking(self) -> None:
+        server = _FakeServer()
+        attempts = 0
+
+        async def down(**_kwargs: Any) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            raise _connect_error()
+
+        server.runs.get = down
+        state = _lead_state()
+        updates = []
+        for _ in range(_MAX_CONSECUTIVE_FAILURES):
+            update = await _pull("abefore_model", state, server)
+            updates.append(update)
+            state = {**state, "async_tasks": update["async_tasks"]}
+
+        assert attempts == _MAX_CONSECUTIVE_FAILURES
+        assert state["async_tasks"]["thread_abc"]["status"] == "lost"
+        assert all("messages" not in update for update in updates[:-1])
+        assert [event["status"] for event in _pulled_events(updates[-1])] == ["lost"]
+        assert "unreachable" in _text(updates[-1]["messages"][0])
+
+        assert await _pull("abefore_model", state, server) is None
+        assert attempts == _MAX_CONSECUTIVE_FAILURES
+
+    async def test_authentication_error_keeps_status_and_is_reported_once(self) -> None:
+        server = _FakeServer()
+        attempts = 0
+
+        async def denied(**_kwargs: Any) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            raise _sdk_status_error(AuthenticationError, 401)
+
+        server.runs.get = denied
+        state = _lead_state()
+
+        first = await _pull("abefore_model", state, server)
+        state = {**state, "async_tasks": first["async_tasks"]}
+        second = await _pull("abefore_model", state, server)
+
+        assert attempts == 2
+        assert first["async_tasks"]["thread_abc"]["status"] == "running"
+        assert first["async_tasks"]["thread_abc"]["last_failure_kind"] == "authentication"
+        assert "configuration problem" in _text(first["messages"][0])
+        assert second["async_tasks"]["thread_abc"]["status"] == "running"
+        assert "messages" not in second

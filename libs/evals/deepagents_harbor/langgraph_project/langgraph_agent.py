@@ -18,6 +18,7 @@ from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
 from deepagents_code.config import detect_provider, runtime_state
 from deepagents_code.model_config import ModelSpec
+from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.chat_models import init_chat_model
 from langchain.mcp import MCPAdapter
 
@@ -510,6 +511,9 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
         backend=backend,
         tools=tools or None,
         skills=_skills(configurable),
+        # Retry transient model errors; an unrecoverable one stays an errored trial,
+        # not a scored failure. Matches the published Kimi K3.1 Pro runs.
+        middleware=[ModelRetryMiddleware(max_retries=3, on_failure="error")],
     )
 
 

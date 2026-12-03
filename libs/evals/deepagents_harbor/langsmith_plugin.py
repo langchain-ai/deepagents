@@ -24,6 +24,7 @@ from deepagents_harbor.atif_runs import Parent, batches, build_runs, load_trial_
 if TYPE_CHECKING:
     import requests
     from harbor.job import Job
+    from harbor.models.job.result import JobResult
     from harbor.trial.hooks import TrialHookEvent
 
 logger = logging.getLogger(__name__)
@@ -41,11 +42,21 @@ class LangSmithPlugin(BaseLangSmithPlugin):
         self._attempts: dict[str, int] = {}
         self._retry = RetryConfig()
         self._links: dict[str, str] = {}
+        self._finals: dict[str, list[str]] = {}
 
     async def on_job_start(self, job: Job) -> None:
         """Keep the job's retry policy so each attempt's outcome can be predicted."""
         self._retry = job.config.retry
         await super().on_job_start(job)
+
+    async def on_job_end(self, job_result: JobResult) -> None:
+        """Warn when the attempts linked to examples differ from the ones Harbor kept."""
+        kept = {r.trial_name: str(r.id) for r in job_result.trial_results}
+        off = sorted(n for n, ids in self._finals.items() if n in kept and ids != [kept[n]])
+        if off:
+            msg = "LangSmith example links differ from Harbor's kept attempts for %s; check `_will_retry`"
+            logger.warning(msg, ", ".join(off))
+        await super().on_job_end(job_result)
 
     def _handle_event_sync(self, event: TrialHookEvent) -> None:
         if event.event == TrialEvent.START:
@@ -97,6 +108,9 @@ class LangSmithPlugin(BaseLangSmithPlugin):
             except Exception:  # noqa: BLE001  # tracing must never fail the trial
                 logger.warning("ATIF upload failed for %s", event.trial_name, exc_info=True)
         final = not self._will_retry(event)
+        finals = self._finals.setdefault(name, [])
+        if final:
+            finals.append(str(event.trial_id))
         run_id = self._run_ids.get(name)
         try:
             if final and run_id and (example_id := self._example_id(event)):

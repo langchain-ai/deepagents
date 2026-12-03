@@ -142,7 +142,11 @@ def test_batches_split_by_size_and_keep_order() -> None:
 
 
 def plugin_event(
-    trials_dir: Path, agent: str, kind: TrialEvent = TrialEvent.END, *errors: str
+    trials_dir: Path,
+    agent: str,
+    kind: TrialEvent = TrialEvent.END,
+    *errors: str,
+    attempt_id: str = "a0",
 ) -> SimpleNamespace:
     config = SimpleNamespace(
         job_id="job",
@@ -153,7 +157,12 @@ def plugin_event(
     exceptions = [SimpleNamespace(exception_type=e) for e in errors]
     result = SimpleNamespace(recorded_exceptions=lambda: exceptions)
     return SimpleNamespace(
-        event=kind, config=config, trial_name="t1", task_name="tasks/t", result=result
+        event=kind,
+        config=config,
+        trial_name="t1",
+        trial_id=attempt_id,
+        task_name="tasks/t",
+        result=result,
     )
 
 
@@ -234,3 +243,41 @@ def test_retried_attempt_gets_own_runs_and_only_kept_attempt_is_linked(
     assert plugin._stable_uuid("job", "trial", "t1") != first_id
     plugin._finish_trial(failed)  # ty: ignore[invalid-argument-type]
     assert calls == ["PATCH /runs/root", "PATCH /runs/root -> example"]
+
+
+async def test_job_end_warns_when_harbor_kept_an_attempt_predicted_to_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    plugin, _ = make_plugin(monkeypatch)
+    plugin._retry = RetryConfig(max_retries=1, exclude_exceptions=set())
+
+    async def job_end(*_: object) -> None:
+        pass
+
+    monkeypatch.setattr(BaseLangSmithPlugin, "on_job_end", job_end)
+    start = plugin_event(tmp_path, "langgraph", TrialEvent.START)
+    failed = plugin_event(tmp_path, "langgraph", TrialEvent.END, "EnvironmentStartTimeoutError")
+    plugin._handle_event_sync(start)  # ty: ignore[invalid-argument-type]
+    plugin._finish_trial(failed)  # ty: ignore[invalid-argument-type]
+
+    kept = SimpleNamespace(trial_name="t1", id="a0")
+    await plugin.on_job_end(SimpleNamespace(trial_results=[kept]))  # ty: ignore[invalid-argument-type]
+
+    assert "differ from Harbor's kept attempts for t1" in caplog.text
+
+
+async def test_job_end_is_quiet_when_links_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    plugin, _ = make_plugin(monkeypatch)
+
+    async def job_end(*_: object) -> None:
+        pass
+
+    monkeypatch.setattr(BaseLangSmithPlugin, "on_job_end", job_end)
+    plugin._finish_trial(plugin_event(tmp_path, "langgraph"))  # ty: ignore[invalid-argument-type]
+
+    kept = SimpleNamespace(trial_name="t1", id="a0")
+    await plugin.on_job_end(SimpleNamespace(trial_results=[kept]))  # ty: ignore[invalid-argument-type]
+
+    assert "differ" not in caplog.text

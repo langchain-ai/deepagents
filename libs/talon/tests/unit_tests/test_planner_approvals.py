@@ -518,14 +518,14 @@ async def test_host_surfaces_labeled_serialized_approvals_and_enforces_owner_onl
         assert "Planner Worker `worker` (subagent-1)" in first_prompt
         assert "deploy_fix" in first_prompt
 
-        # Non-Owner cannot approve via text or reaction!
+        # Non-Owner cannot approve via quoted reply or reaction!
         await host.receive_message(
             channel,
             ChannelMessage(
                 conversation_id="D_HOME",
                 text="approve",
                 sender_id="U_INTRUDER",
-                metadata={"is_dm": True},
+                metadata={"is_dm": True, "quoted_message_id": "msg-1"},
             ),
         )
         await host.receive_reaction(
@@ -540,8 +540,7 @@ async def test_host_surfaces_labeled_serialized_approvals_and_enforces_owner_onl
         assert not t1.done()
         assert not t2.done()
 
-        # Owner approves first prompt via reply -> t1 resolves and second prompt surfaces.
-        channel.next_message_id = "msg-2"
+        # Owner bare "approve" does NOT resolve a background worker approval.
         await host.receive_message(
             channel,
             ChannelMessage(
@@ -549,6 +548,19 @@ async def test_host_surfaces_labeled_serialized_approvals_and_enforces_owner_onl
                 text="approve",
                 sender_id="U_OWNER",
                 metadata={"is_dm": True},
+            ),
+        )
+        assert not t1.done()
+
+        # Owner approves first prompt via quoted reply -> t1 resolves and second prompt surfaces.
+        channel.next_message_id = "msg-2"
+        await host.receive_message(
+            channel,
+            ChannelMessage(
+                conversation_id="D_HOME",
+                text="approve",
+                sender_id="U_OWNER",
+                metadata={"is_dm": True, "quoted_message_id": "msg-1"},
             ),
         )
         assert await asyncio.wait_for(t1, timeout=1.0) == "approve"
@@ -999,6 +1011,7 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
             ),
         )
         channel.sent.clear()
+        channel.next_message_id = "e2e-prompt"
 
         assert host.enqueue_planner_event(
             PlannerEvent(source="main_agent", text="Deploy patch to prod-e2e", goal="patch-e2e")
@@ -1020,14 +1033,16 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
             for rec in host.planner_state.in_flight_workers
         )
 
-        # Owner approves via DM reply.
-        await host.receive_message(
+        # Owner approves via reaction on the approval prompt.
+        pending_prompt = next(iter(host._pending_planner_approvals.values()))
+        assert pending_prompt.prompt_message_id is not None
+        await host.receive_reaction(
             channel,
-            ChannelMessage(
+            ChannelReaction(
                 conversation_id="D_HOME",
-                text="approve",
+                message_id=pending_prompt.prompt_message_id,
+                emoji="👍",
                 sender_id="U_OWNER",
-                metadata={"is_dm": True},
             ),
         )
 
@@ -1254,14 +1269,92 @@ async def test_home_turn_can_request_approval_while_worker_waits(tmp_path: Path)
         channel.next_message_id = "main-prompt"
         await send("Yes please check the build")
         await wait_for_prompt("check_build")
+        # Bare "approve" resolves ONLY the interactive Main Agent approval, leaving Worker pending.
         await send("approve")
-        assert "Two approvals" in channel.sent[-1][1]
+        assert await asyncio.wait_for(main_done, 1) == "approve"
+        assert not worker.done()
+        # Reaction on the Worker's prompt resolves the Worker approval.
         await channel.receive_reaction(
             "👎", conversation_id="D_HOME", message_id="worker-prompt", sender_id="U_OWNER"
         )
         assert await asyncio.wait_for(worker, 1) == "reject"
-        assert not main_done.done()
-        await send("approve")
-        assert await asyncio.wait_for(main_done, 1) == "approve"
+    finally:
+        await host.stop()
+
+
+async def test_bare_yes_reaches_main_agent_and_does_not_approve_worker(tmp_path: Path) -> None:
+    """Bare text replies in Home DM go to Main Agent; planner approvals need reaction or quote."""
+    received_texts: list[str] = []
+    turn_done = asyncio.Event()
+
+    class Runtime(_ApprovalTestRuntime):
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            received_texts.append(request.text)
+            turn_done.set()
+            return AgentResult(text=f"heard:{request.text}")
+
+    channel = _owner_channel("U_OWNER")
+    host = TalonHost(
+        config=TalonConfig(assistant_id="test", home=tmp_path),
+        agent=Runtime(),
+        channels=[channel],
+    )
+    await host.start()
+    try:
+        await host.receive_message(
+            channel,
+            ChannelMessage("D_HOME", "/planner on", "U_OWNER", metadata={"is_dm": True}),
+        )
+        channel.sent.clear()
+        channel.next_message_id = "worker-prompt-42"
+        worker = asyncio.create_task(
+            host._request_planner_tool_approval(
+                ToolApprovalRequest(
+                    conversation_id="subagent-42",
+                    interrupt_id="int-42",
+                    action_requests=({"name": "send_email", "args": {"to": "ceo@example.com"}},),
+                    source_label="Planner Worker `worker` (subagent-42)",
+                    goal="outreach",
+                )
+            )
+        )
+        for _ in range(100):
+            if any("send_email" in text for _, text in channel.sent):
+                break
+            await asyncio.sleep(0.01)
+
+        prompt_text = next(text for _, text in channel.sent if "send_email" in text)
+        assert "React to this message with `👍` or reply to it" in prompt_text
+
+        # Bare approval/denial words and quotes of unrelated messages must reach Main Agent.
+        for text, metadata in (
+            ("yes", {"is_dm": True}),
+            ("approve", {"is_dm": True}),
+            ("no", {"is_dm": True}),
+            ("deny", {"is_dm": True}),
+            ("yes", {"is_dm": True, "quoted_message_id": "unrelated-msg"}),
+        ):
+            turn_done.clear()
+            await host.receive_message(
+                channel,
+                ChannelMessage("D_HOME", text, "U_OWNER", metadata=metadata),
+            )
+            await asyncio.wait_for(turn_done.wait(), timeout=2.0)
+            assert not worker.done()
+
+        assert received_texts == ["yes", "approve", "no", "deny", "yes"]
+
+        # Quoted reply targeting the exact prompt resolves the Worker approval without a Main turn.
+        await host.receive_message(
+            channel,
+            ChannelMessage(
+                "D_HOME",
+                "approve",
+                "U_OWNER",
+                metadata={"is_dm": True, "quoted_message_id": "worker-prompt-42"},
+            ),
+        )
+        assert await asyncio.wait_for(worker, timeout=1.0) == "approve"
+        assert len(received_texts) == 5
     finally:
         await host.stop()

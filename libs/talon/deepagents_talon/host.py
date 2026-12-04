@@ -2684,26 +2684,16 @@ class TalonHost:
         main = self._pending_tool_approvals.get(agent_conversation_id)
         planner = self._pending_planner_approvals.get(conversation_root)
         quoted = message.metadata.get("quoted_message_id")
-        pending = main
+        pending: _PendingToolApproval | None
         if quoted is not None:
             if planner is not None and quoted == planner.prompt_message_id:
                 pending = planner
-            elif main is None or quoted != main.prompt_message_id:
+            elif main is not None and quoted == main.prompt_message_id:
+                pending = main
+            else:
                 return False
-        elif (
-            planner is not None
-            and main is not None
-            and _parse_tool_approval_reply(message.text) is not None
-        ):
-            await send_with_retry(
-                lambda: channel.send_message(
-                    message.conversation_id,
-                    "Two approvals are pending. React to the specific prompt with 👍 or 👎.",
-                )
-            )
-            return True
-        elif main is None and _parse_tool_approval_reply(message.text, batch=True) is not None:
-            pending = planner
+        else:
+            pending = main
         if pending is None:
             return False
         await self._handle_tool_approval_reply(channel, message, pending)
@@ -3171,7 +3161,18 @@ def _format_tool_approval_prompt(approval: ToolApprovalRequest) -> str:
             lines.append(f"Args: `{_json_preview(args)}`")
         elif args not in (None, {}, []):
             lines.append(f"Args: `{args}`")
-    if len(approval.action_requests) > 1:
+    if approval.source_label:
+        if len(approval.action_requests) > 1:
+            lines.append(
+                "React to this message with `👍` or reply to it with `approve` to run ALL "
+                "actions, or `👎` / `deny` to skip ALL actions."
+            )
+        else:
+            lines.append(
+                "React to this message with `👍` or reply to it with `approve` to run, "
+                "or `👎` / `deny` to skip."
+            )
+    elif len(approval.action_requests) > 1:
         lines.append(
             "Reply `👍` / `approve` to run ALL actions or `👎` / `deny` to skip ALL actions."
         )

@@ -684,7 +684,6 @@ def _format_skills_source_error(source_path: str, error: str) -> str:
 def _skills_source_failure(source_path: str, exc: Exception) -> tuple[list[SkillMetadata], str]:
     """Turn an exception from a skill source into a recoverable loading error."""
     msg = _format_skills_source_error(source_path, str(exc) or type(exc).__name__)
-    logger.warning("%s", msg, exc_info=exc)
     return [], msg
 
 

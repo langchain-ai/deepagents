@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:db8dd7f2c0a4adcc820880ccbb22553449c1f04dc9c6c1579cfc9621f6982c33",
+  "pageVersion": "sha256:2e87a630b3acfbe8dee5ac2df763b98e8ab5fe6ded47bb7a729f7187073af263",
   "claims": [
     {
       "id": "claim_5ef39897fd084ab1ab8be36de0d9b51e",
@@ -16,11 +16,11 @@
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:a0888cec88811c5582248c7e1a1c0925a541ea566bc02dd849260b301bd66faa"
+          "version": "repo-file-v1:sha256:df57b96e7d952820f752b4df6fb0a319a3c062081dd4de8b8881f7d5100adbbb"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:90be34c81d0a375fde85e9195537d2b0a694ffc734c56d4b8b37b15f8e5fe618"
+          "version": "repo-file-v1:sha256:404da1aebb6ed46dd8e9a043f79f9521700f89797548698ffd08e527fdc690d8"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -28,7 +28,7 @@
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:711bcec679ac74dbd7330960a87819fd17cce23d0aa23ae9107016c45166e67a"
+          "version": "repo-file-v1:sha256:0ab0d76c4a1b8b04888ffe7e189130189e3fef2a138b036018917b44b8e30dc4"
         }
       ]
     },
@@ -64,11 +64,11 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:a0888cec88811c5582248c7e1a1c0925a541ea566bc02dd849260b301bd66faa"
+          "version": "repo-file-v1:sha256:df57b96e7d952820f752b4df6fb0a319a3c062081dd4de8b8881f7d5100adbbb"
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:711bcec679ac74dbd7330960a87819fd17cce23d0aa23ae9107016c45166e67a"
+          "version": "repo-file-v1:sha256:0ab0d76c4a1b8b04888ffe7e189130189e3fef2a138b036018917b44b8e30dc4"
         }
       ]
     },
@@ -144,13 +144,93 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:711bcec679ac74dbd7330960a87819fd17cce23d0aa23ae9107016c45166e67a"
+          "version": "repo-file-v1:sha256:0ab0d76c4a1b8b04888ffe7e189130189e3fef2a138b036018917b44b8e30dc4"
+        }
+      ]
+    },
+    {
+      "id": "claim_65c5bb914eb14dc3b268457b1011ff0c",
+      "statement": "Evals publishes requirements on the SDK, dcode, and QuickJS, but its checkout wiring maps the SDK and QuickJS editable while mapping dcode from a non-editable local path; the non-editable path remains a local-source consumer for lockfile propagation.",
+      "evidence": [
+        {
+          "resource": "repo://libs/evals/pyproject.toml",
+          "version": "repo-file-v1:sha256:f0674e3d071ce5f1dc8b60b63d87f971a4b87a67b31a74b35391cc175ca56c13"
+        }
+      ]
+    },
+    {
+      "id": "claim_6b528eea9e7e41bd938857356727cbbe",
+      "statement": "Lockfile refresh discovers package and example directories, parses every local `[tool.uv.sources]` path, computes the reverse-consumer closure to a fixed point without considering `editable`, and runs `uv lock` for each affected directory; it uses Python 3.14 for ACP, dcode, evals, and Talon and 3.12 otherwise.",
+      "evidence": [
+        {
+          "resource": "repo://.github/scripts/checks/check_lockfiles_pre_commit.py",
+          "version": "repo-file-v1:sha256:06179e3332dbee392bde04770570c2d75e59d62877bfce07c7d642de87cfa213"
+        },
+        {
+          "resource": "repo://.github/scripts/checks/refresh_lockfiles.py",
+          "version": "repo-file-v1:sha256:4981d7b3656ace80e7c6a90e8282391dd4902d50dfa810e541386ac3c10d17b6"
+        },
+        {
+          "resource": "repo://.github/scripts/tests/checks/test_refresh_lockfiles.py",
+          "version": "repo-file-v1:sha256:371a2f924f0cf3dc35b088ff30d76cc1ad564199aa64eabedd3ad084d944382f"
+        }
+      ]
+    },
+    {
+      "id": "claim_65982dc2f66f4a5ba01261ed8478660f",
+      "statement": "Within the library checkout topology, SDK local-source consumers include ACP, dcode, Talon, evals, and all five partners; dcode locally consumes ACP and all five partners, while Talon and evals locally consume dcode and evals also consumes QuickJS.",
+      "evidence": [
+        {
+          "resource": "repo://libs/acp/pyproject.toml",
+          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
+        },
+        {
+          "resource": "repo://libs/code/pyproject.toml",
+          "version": "repo-file-v1:sha256:df57b96e7d952820f752b4df6fb0a319a3c062081dd4de8b8881f7d5100adbbb"
+        },
+        {
+          "resource": "repo://libs/evals/pyproject.toml",
+          "version": "repo-file-v1:sha256:f0674e3d071ce5f1dc8b60b63d87f971a4b87a67b31a74b35391cc175ca56c13"
+        },
+        {
+          "resource": "repo://libs/partners/daytona/pyproject.toml",
+          "version": "repo-file-v1:sha256:65101c41fc70d4ba12500c9c4ece1d94f15caefe9bd65abe0dd913cfff60b7fb"
+        },
+        {
+          "resource": "repo://libs/partners/modal/pyproject.toml",
+          "version": "repo-file-v1:sha256:293b6a5b500649f7280aeff4bb3412e7f47de8ef5ef19877c0281c05311010b0"
+        },
+        {
+          "resource": "repo://libs/partners/quickjs/pyproject.toml",
+          "version": "repo-file-v1:sha256:f2b8a6c0ac58bf1874911819e12bdc0437ea0bc4a26afb621916bca5418ac63c"
+        },
+        {
+          "resource": "repo://libs/partners/runloop/pyproject.toml",
+          "version": "repo-file-v1:sha256:235372edb953abbf8de13742c4fa82940c0a0797ca06929ce33f20ab2f419c86"
+        },
+        {
+          "resource": "repo://libs/partners/vercel/pyproject.toml",
+          "version": "repo-file-v1:sha256:47b0901548dcc1091da5da8a3f335e699b4f49fc1f70a5f48cd7ac84ff1b071f"
+        },
+        {
+          "resource": "repo://libs/talon/pyproject.toml",
+          "version": "repo-file-v1:sha256:0ab0d76c4a1b8b04888ffe7e189130189e3fef2a138b036018917b44b8e30dc4"
+        }
+      ]
+    },
+    {
+      "id": "claim_25753af860ff4c79a7955bfae02e0bd4",
+      "statement": "Deep Agents is an opinionated harness over LangChain `create_agent()` and the LangGraph runtime; `create_deep_agent()` assembles middleware, backends, skills, memory, profiles, and delegation rather than introducing a separate runtime.",
+      "evidence": [
+        {
+          "resource": "repo://libs/ARCHITECTURE.md#L12-L30",
+          "version": "repo-lines-v1:sha256:591b743f68a1f0d4a3711e21813aa4b1e01123fccc91f89bd8eb5d94bab5187e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjNmIyZmVjN2E0ZjQ1NjRkNWQ3MGI0M2QwNzEwMjcxNWFlNTE1MTBkMGU1YTcyMWVjNzUyZTQ2OTE3MjVhNjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhMGY1NjBhYjY4OTJiZjE2NzhiYmJiOTEyMjgxYWQyZTg1NTEwODdjZGQ4YmQ0NzM0ZjAyZGU3ZjdkYTZiMWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2YjFjNTczYTA3ZjIwMjQwMTBiYWJkZGU0MThiMzA3NmZhNGM0YjhlYmQ2OGNmZWQzYjBkZTFkMmFhODA5ZjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxYjI2YjkyZWFhODQwYTNkM2IxMzliNGIxNmQ0Mzc4NDBkNjJiNWFlZmU0YTZhZTdjOTM4MWYyZWNjNzVhMzIifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-03T08:05:09.116Z"
+    "at": "2026-12-04T08:03:42.846Z"
   }
 }

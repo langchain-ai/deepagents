@@ -3,9 +3,6 @@ type: integration architecture
 title: Sandbox Partner Integrations
 description: Published compatibility contracts and runtime boundaries for dcode's optional Daytona, Modal, Runloop, and Vercel sandbox adapters, plus the distinct QuickJS middleware. Explains the shared Deep Agents backend contract, provider lifecycle semantics, and Talon's reuse of dcode provisioning.
 tags: [sandbox, backends, integrations, dcode, talon, quickjs]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-12-03T08:05:09.116Z
 sources:
   - id: openwiki-source-05106e66a949150d557266a2
     resource: repo://libs/code/deepagents_code/agent.py
@@ -35,6 +32,8 @@ sources:
     resource: repo://libs/partners/quickjs/langchain_quickjs/_snapshot.py
   - id: openwiki-source-e93ea9e1f8eb3113683abb76
     resource: repo://libs/partners/quickjs/langchain_quickjs/middleware.py
+  - id: openwiki-source-b38d20ec21c25c8c726dc1b6
+    resource: repo://libs/partners/quickjs/pyproject.toml
   - id: openwiki-source-cbe167006ecbe803d01c6520
     resource: repo://libs/partners/runloop/langchain_runloop/provider.py
   - id: openwiki-source-8d2c8381956c1c023bcdb565
@@ -49,7 +48,10 @@ sources:
     resource: repo://libs/partners/vercel/tests/unit_tests/test_sandbox.py
   - id: openwiki-source-580d91c607e0a09e0659e565
     resource: repo://libs/talon/deepagents_talon/sandbox.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-04T08:03:42.846Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Sandbox Partner Integrations
@@ -68,9 +70,9 @@ The following is wheel metadata—the constraints an installer receives—not a 
 | `langchain-vercel-sandbox` | `0.0.2` | Python `>=3.11,<4.0`; `deepagents>=0.7.44,<0.8.0` | `vercel>=0.5.9` |
 | `langchain-quickjs` | `0.4.0` | Python `>=3.11,<4.0`; `deepagents>=0.7.44,<0.8.0` | `quickjs-rs>=0.3.0,<0.4.0`, bounded LangChain/LangGraph, and `bsdiff4` |
 
-`deepagents-code` / `dcode` requires Python `>=3.14,<3.15`, pins `deepagents==0.7.44`, and installs `langchain-quickjs>=0.4.0,<0.5.0` as a normal dependency. Its `agentcore`, `daytona`, `modal`, `openshell`, `runloop`, and `vercel` extras select sandbox providers; `all-sandboxes` combines those six. The retained `quickjs` extra is empty because QuickJS is already installed.
+`deepagents-code` / `dcode` requires Python `>=3.14,<3.15`, pins `deepagents==0.7.44`, and installs both `langsmith[sandbox]>=0.16.6` and `langchain-quickjs>=0.4.0,<0.5.0` as normal dependencies. Thus LangSmith sandbox support and the QuickJS interpreter are not selected by an extra. Its `agentcore`, `daytona`, `modal`, `openshell`, `runloop`, and `vercel` extras select the optional provider distributions; `all-sandboxes` combines those six. The retained `quickjs` extra is empty because QuickJS is already installed.
 
-Every listed partner maps `deepagents` to an editable sibling under `[tool.uv.sources]`, and dcode maps its optional partner packages the same way. Those mappings make checkout development use local source; they are **not** dependencies or compatibility promises in published wheels. Maintain the project dependency ranges and extras independently, then refresh the reverse local-source lockfile closure as described in [Development and Release Operations](../operations/development.md).
+Each listed partner maps its `deepagents` dependency to an editable sibling under its own `[tool.uv.sources]`. In the dcode checkout, mappings exist for `deepagents`, `deepagents-acp`, and the Daytona, Modal, QuickJS, Runloop, and Vercel partner packages; there is no corresponding local-source mapping for LangSmith, AgentCore, or OpenShell. These mappings affect checkout development only: they are **not** published-wheel dependencies or compatibility promises. Maintain project dependency ranges and extras independently, then refresh the reverse local-source lockfile closure as described in [Development and Release Operations](../operations/development.md).
 
 ## Shared sandbox contract
 

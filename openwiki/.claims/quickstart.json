@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:c20a5e928a2895c81d1d688c406ba4c80a1af90b5bb8b119402e12cec57c153b",
+  "pageVersion": "sha256:a6ba17d316d3392c9e218e2bb647d86170669f7e438154bc195454cd6527f8ce",
   "claims": [
     {
       "id": "claim_7da573d3acfd4e42a24d96f63c118dc3",
@@ -70,7 +70,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:711bcec679ac74dbd7330960a87819fd17cce23d0aa23ae9107016c45166e67a"
+          "version": "repo-file-v1:sha256:0ab0d76c4a1b8b04888ffe7e189130189e3fef2a138b036018917b44b8e30dc4"
         }
       ]
     },
@@ -118,11 +118,11 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:a0888cec88811c5582248c7e1a1c0925a541ea566bc02dd849260b301bd66faa"
+          "version": "repo-file-v1:sha256:df57b96e7d952820f752b4df6fb0a319a3c062081dd4de8b8881f7d5100adbbb"
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:90be34c81d0a375fde85e9195537d2b0a694ffc734c56d4b8b37b15f8e5fe618"
+          "version": "repo-file-v1:sha256:404da1aebb6ed46dd8e9a043f79f9521700f89797548698ffd08e527fdc690d8"
         }
       ]
     },
@@ -176,7 +176,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:711bcec679ac74dbd7330960a87819fd17cce23d0aa23ae9107016c45166e67a"
+          "version": "repo-file-v1:sha256:0ab0d76c4a1b8b04888ffe7e189130189e3fef2a138b036018917b44b8e30dc4"
         }
       ]
     },
@@ -264,7 +264,7 @@
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:90be34c81d0a375fde85e9195537d2b0a694ffc734c56d4b8b37b15f8e5fe618"
+          "version": "repo-file-v1:sha256:404da1aebb6ed46dd8e9a043f79f9521700f89797548698ffd08e527fdc690d8"
         }
       ]
     },
@@ -274,7 +274,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:a0888cec88811c5582248c7e1a1c0925a541ea566bc02dd849260b301bd66faa"
+          "version": "repo-file-v1:sha256:df57b96e7d952820f752b4df6fb0a319a3c062081dd4de8b8881f7d5100adbbb"
         }
       ]
     },
@@ -288,7 +288,7 @@
         },
         {
           "resource": "repo://libs/talon/pyproject.toml",
-          "version": "repo-file-v1:sha256:711bcec679ac74dbd7330960a87819fd17cce23d0aa23ae9107016c45166e67a"
+          "version": "repo-file-v1:sha256:0ab0d76c4a1b8b04888ffe7e189130189e3fef2a138b036018917b44b8e30dc4"
         }
       ]
     },
@@ -313,10 +313,28 @@
           "version": "repo-file-v1:sha256:47b0901548dcc1091da5da8a3f335e699b4f49fc1f70a5f48cd7ac84ff1b071f"
         }
       ]
+    },
+    {
+      "id": "claim_31a4628271e64ace9efad708da4cbcdb",
+      "statement": "The evals package routes deterministic Harbor replay and LangSmith plugin validation through socket-restricted focused unit tests; its credentialed LangSmith Harbor target is a separate operational run that stages local dependencies and loads the custom plugin.",
+      "evidence": [
+        {
+          "resource": "repo://libs/evals/Makefile",
+          "version": "repo-file-v1:sha256:00e4f2748f4516d3044a5ba80c100f1645744408a6a938c5b21d26b784de373a"
+        },
+        {
+          "resource": "repo://libs/evals/tests/unit_tests/test_atif_runs.py",
+          "version": "repo-file-v1:sha256:dafe03670d064e353533d2ce41ed072298dc9ddb91cd96fa962d955c13c1f6ab"
+        },
+        {
+          "resource": "repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py",
+          "version": "repo-file-v1:sha256:0daca5b9c05ddab51cb15cab3eac9540716bf9689414a37be86d8f8b7f5915e4"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-03T08:05:09.116Z"
+    "at": "2026-12-04T08:03:42.846Z"
   }
 }

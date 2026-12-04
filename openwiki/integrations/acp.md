@@ -24,10 +24,10 @@ sources:
     resource: repo://libs/code/tests/integration_tests/test_acp_mode.py
   - id: openwiki-source-e0e6f6b6ce0dbf7a671d682f
     resource: repo://libs/code/tests/unit_tests/test_main_acp_mode.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-03T08:05:09.116Z
-generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
+    at: 2026-12-04T08:03:42.846Z
 ---
 
 # Agent Client Protocol Integration
@@ -38,7 +38,7 @@ generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 
 ## Compatibility and responsibility boundary
 
-`deepagents-acp` 0.1.0 requires Python `>=3.11,<4.0`, depends on `agent-client-protocol>=1.0.0,<2.0.0`, and leaves `deepagents` unpinned. `deepagents-code` 0.2.16 requires Python `>=3.14,<3.15`, pins `deepagents==0.7.44`, and requires `deepagents-acp>=0.1.0,<1.0.0`. A dcode ACP installation therefore follows dcode's stricter Python and Deep Agents constraints rather than the generic adapter's standalone Python floor.
+`deepagents-acp` 0.1.0 requires Python `>=3.11,<4.0`, depends on `agent-client-protocol>=1.0.0,<2.0.0`, and leaves `deepagents` unpinned. `deepagents-code` 0.2.16 requires Python `>=3.14,<3.15`, pins `deepagents==0.7.44`, and requires `deepagents-acp>=0.1.0,<1.0.0`; it exposes both `deepagents-code` and `dcode` as console commands. A dcode ACP installation therefore follows dcode's stricter Python and Deep Agents constraints rather than the generic adapter's standalone Python floor.
 
 The generic server accepts either a compiled graph or a factory taking `AgentSessionContext(cwd, mode, model)`. Mode and model selectors require the factory form and are rejected for a directly supplied compiled graph. The adapter dynamically resolves ACP's `SessionConfigOption` wrapper, allowing selector construction with both the 0.8.x wrapped shape and the 0.9+ bare-option shape despite its ACP 1.x dependency declaration.
 

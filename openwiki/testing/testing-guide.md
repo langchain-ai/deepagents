@@ -1,138 +1,124 @@
 ---
 type: testing guide
 title: Testing Guide
-description: Focused validation routes and behavioral test boundaries for Deep Agents async delegation and filesystem recovery, dcode remote transport, and Talon host, history, channel, background, and storage contracts.
-tags: [testing, deepagents, dcode, talon, async, filesystem]
+description: Validate the Harbor LangSmith plugin and ATIF-to-LangSmith replay with focused, socket-restricted evals unit tests. Covers per-call usage, nested subagent traces, retry-safe example links, and the Harbor dispatch boundary.
+tags: [testing, evaluations, harbor, langsmith, atif]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-03T08:05:09.116Z
+    at: 2026-12-04T08:03:42.846Z
 sources:
-  - id: openwiki-source-006b62af9993da1b48c11de8
-    resource: repo://libs/code/Makefile
-  - id: openwiki-source-439d3e6c6f1b62e6d282df3f
-    resource: repo://libs/code/tests/unit_tests/test_remote_client.py
-  - id: openwiki-source-0f308f1610986e2f3ed6d53c
-    resource: repo://libs/deepagents/Makefile
-  - id: openwiki-source-6ce85b02eabe462f99e0c912
-    resource: repo://libs/deepagents/tests/unit_tests/test_async_subagents.py
-  - id: openwiki-source-10e4084b6aa57e5cc82620b3
-    resource: repo://libs/deepagents/tests/unit_tests/test_end_to_end.py
   - id: openwiki-source-fb60ee46c55b974b8341651c
     resource: repo://libs/DEVELOPMENT.md
-  - id: openwiki-source-ba53b2ab73965694b2510a58
-    resource: repo://libs/talon/Makefile
-  - id: openwiki-source-2071dfaad129fc4e63631466
-    resource: repo://libs/talon/tests/integration_tests/test_history_providers.py
-  - id: openwiki-source-82dab853903c3a574614fd1e
-    resource: repo://libs/talon/tests/unit_tests/test_background.py
-  - id: openwiki-source-1b21a0f324fcb4ecf060f5eb
-    resource: repo://libs/talon/tests/unit_tests/test_history_backends.py
-  - id: openwiki-source-dc9116ca16bc5a6600e9b7a0
-    resource: repo://libs/talon/tests/unit_tests/test_history_visibility.py
-  - id: openwiki-source-06d3e41642ffa8b7153931b6
-    resource: repo://libs/talon/tests/unit_tests/test_store_archive.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
+  - id: openwiki-source-1b99c57a2cec924b6ecc5bc7
+    resource: repo://libs/evals/deepagents_harbor/atif_runs.py
+  - id: openwiki-source-8cddfa8139d6de42449bcf4f
+    resource: repo://libs/evals/deepagents_harbor/langsmith_plugin.py
+  - id: openwiki-source-be7f6aa28551fac7310db803
+    resource: repo://libs/evals/Makefile
+  - id: openwiki-source-f2bb883b9cbec377de535c00
+    resource: repo://libs/evals/pyproject.toml
+  - id: openwiki-source-a80586b33328a837afe89c85
+    resource: repo://libs/evals/tests/unit_tests/test_atif_runs.py
+  - id: openwiki-source-58f782fc07da6bc29330c6a4
+    resource: repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Testing Guide
 
-Run the narrowest package-owned test route that crosses the behavior changed, then add the contract suite when a change crosses a persistence, network, host, or delivery boundary. Work from the package directory: each package owns its `Makefile`, and `uv sync --group test` (or `uv sync --all-groups`) installs the explicit development dependencies. Unexpected warnings are errors under the package pytest configuration, so a warning is a test failure unless it is deliberately allowlisted.
+Use the `libs/evals` unit suite to change or validate the Harbor LangSmith plugin and ATIF replay deterministically. This is a package-owned boundary: install dependencies explicitly and run the package Makefile target from that directory.
 
-## Focused routes
+```sh
+cd libs/evals
+uv sync --group test
+make test TEST_FILE=tests/unit_tests/test_atif_runs.py
+make test TEST_FILE=tests/unit_tests/test_harbor_langsmith_integration.py
+```
 
-| Change area | Directory | Focused route |
+`make test` invokes pytest with `--disable-socket --allow-unix-socket`, so these focused tests cannot make ordinary network connections. Keep this route for replay and plugin changes; a Harbor dispatch is a sandboxed, credentialed task evaluation and is **not** a replacement for these deterministic tests. Package development uses explicit `uv sync` dependency installation and package-owned Makefile targets, while unexpected warnings are errors in pytest unless explicitly allowlisted.
+
+| Change | Run first | What it protects |
 | --- | --- | --- |
-| Deep Agents async task lifecycle, fork context, notification, or update strategy | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_async_subagents.py` |
-| Deep Agents filesystem tool/model rejection recovery | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_end_to_end.py` |
-| dcode RemoteAgent request, stream conversion, accounting, or conflict recovery | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_remote_client.py` |
-| Talon background delegation and scheduled-task behavior | `libs/talon` | `make test TEST_FILE=tests/unit_tests/test_background.py` |
-| Talon history backend configuration and provider lifecycle | `libs/talon` | `make test TEST_FILE=tests/unit_tests/test_history_backends.py` |
-| Talon live embedding-provider smoke checks | `libs/talon` | `make test TEST_FILE=tests/integration_tests/test_history_providers.py` |
-| Talon archive/store contract, search, or delivery-indexing behavior | `libs/talon` | `make test TEST_FILE=tests/unit_tests/test_store_archive.py` plus the relevant `test_history_*.py` suite |
+| ATIF parsing, run payloads, timing, token accounting, batching, or subagent nesting | `make test TEST_FILE=tests/unit_tests/test_atif_runs.py` | Replay shape and LangSmith upload invariants without a network call. |
+| Plugin hooks, retry/run identity, example linking, usage-run suppression, Make/CI integration | `make test TEST_FILE=tests/unit_tests/test_harbor_langsmith_integration.py` | Harbor integration wiring and the no-double-counting contract. |
+| Either area | Both commands, then `make lint` | The end-to-end behavior crosses the replay/plugin seam. |
 
-Deep Agents exposes a package-owned focused test route through `make test TEST_FILE=...`; its unit route uses xdist, disables non-Unix sockets while allowing Unix sockets, disables benchmarks, and collects coverage. dcode's package Makefile provides separate unit and integration routes: `make test` runs pytest with xdist, disabled non-Unix sockets, Unix sockets allowed, benchmarks disabled, and coverage, while `make integration_test` targets integration tests with a thirty-second timeout. Talon's package-owned focused test route is `make test TEST_FILE=...`; it runs WhatsApp bridge tests first, then pytest with xdist, disabled non-Unix sockets, Unix sockets allowed, a ten-second timeout, and coverage.
+For a real Harbor LangSmith sandbox run, use `make run-terminal-bench-langsmith` only after the unit tests pass. That target stages checkout dependencies, uses the LangGraph agent project, forwards LangSmith and model-provider environment variables, and loads `deepagents_harbor.langsmith_plugin:LangSmithPlugin`. It is an operational rollout requiring credentials and a dataset, rather than a deterministic regression test.
 
-Do not substitute a bare `pytest` invocation when validating a package change: the Makefiles carry socket, timeout, parallelism, benchmark, and coverage policy. Use the integration route only for a test that intentionally needs its looser network-oriented boundary. The Talon provider smoke tests are additionally opt-in: `TALON_TEST_HISTORY_PROVIDER=1` enables the configured-provider embedding request, and `TALON_TEST_ATLAS_EMBEDDINGS=1` enables the Atlas asynchronous-indexing smoke test, which can incur embedding charges.
+## Replay contract: ATIF becomes a LangSmith run tree
 
-## Deep Agents: async delegation and filesystem recovery
-
-### Async subagents
-
-`AsyncSubAgentMiddleware` is a remote-task control boundary, not merely a tool wrapper. It exposes five tools—start, check, update, cancel, and list—and persists a task keyed by the child thread ID with its agent name, run ID, status, and timestamps. A launch creates the remote thread and starts a run; the returned `Command` updates both `async_tasks` and the parent conversation with the tool result.
-
-A forked child receives a snapshot of the parent message history plus the new task instruction; the normal isolated mode receives only that instruction. The snapshot deliberately excludes tool artifacts. If binary message content was offloaded, fork dispatch rehydrates it for the remote child, while the parent checkpoint continues to hold blob references rather than inline bytes. Exercise both `invoke` and `ainvoke` for changes at this shared boundary, including approval/edit resumption: the suite verifies that non-fork tools do not cause unnecessary media downloads and that forked children get usable media after a resume.
+The replay starts from a Harbor trial's existing `agent-start` run. It reads `agent/trajectory.json` and, when present, CLI session logs. The session logs supply tool-result timestamps that ATIF omits and can restore Pi's system prompt. The replay emits a LangSmith `llm` run for every agent step and a `tool` run for every tool call; Claude Code sidechain steps gain their own `subagent` chain with an independent message history.
 
 ```mermaid
 sequenceDiagram
-    participant Parent as parent agent
-    participant Middleware as async subagent middleware
-    participant Remote as remote graph
-    Parent->>Middleware: start_async_task
-    Middleware->>Remote: create child thread
-    Middleware->>Remote: create child run
-    Middleware-->>Parent: Command with tracked task
-    Parent->>Middleware: check, update, or cancel
-    Middleware->>Remote: inspect, create follow-up, or cancel run
-    Middleware-->>Parent: Command with revised task state
+    participant Plugin as Harbor plugin
+    participant Logs as ATIF and session logs
+    participant Replay as ATIF replay
+    participant LangSmith as LangSmith API
+    Plugin->>Logs: load trial trajectory
+    Logs-->>Replay: steps and tool end times
+    Replay->>Replay: build main and subagent runs
+    Replay->>LangSmith: post ordered run batches
+    Plugin->>LangSmith: close final trial run
 ```
 
-*The middleware makes remote task lifecycle transitions visible in parent graph state.*
+*The replay adds call-level traces below Harbor's agent phase before the plugin closes the trial.*
 
-Test trace propagation when changing headers or deployment selection. A child on the current deployment nests its run under the active LangSmith trace and keeps caller-provided baggage, but does not forward parent metadata such as its thread ID; without tracing, it sends no trace headers. A subagent on another server receives no trace headers. Test the async implementations directly—the suite checks async launch, check, update, cancel, and empty-list behavior rather than assuming parity from sync coverage.
+### Run identity, hierarchy, and timing
 
-Follow-up semantics are a separate regression boundary. The default `update_async_task` strategy interrupts the current run. `update_strategy="enqueue"` creates a pending successor and records the earlier run as superseded; status checks and stale notifications must not let an earlier result complete the queued task. Parallel follow-ups to the same task permit only the first dispatch, and cancellation must target the latest pending run as well as earlier active runs.
+Replay IDs are deterministic UUID5 values, and child dotted-order segments are derived from UTC start time plus the run ID. Each payload carries the parent run ID, root trace ID, experiment session ID, timestamps, `harbor`/`atif` tags, and model/tool metadata. A tool starts when its parent LLM step completes; its end time comes from the session-log result when available, otherwise its start. Per-agent cursors ensure subsequent calls begin no earlier than a completed tool, while main and sidechain histories remain separate.
 
-### Filesystem and model-rejection recovery
+A sidechain is identified by `extra.is_sidechain` and `extra.agent_id`. Its chain is a direct child of the main agent run; its LLM and tool runs are children of that chain and their dotted orders extend the chain's order. The replay derives the subagent prompt from the launching tool call when the corresponding tool-result metadata exposes its agent ID. Preserve this nesting whenever adding an agent format: flattening sidechain calls under the main agent loses the subagent conversation boundary.
 
-Use `test_end_to_end.py` for behavior that requires a compiled agent, checkpoint, filesystem tool result, and model retry. For a `ModelInvalidRequestError` caused by file media, the agent replaces the rejected media result with the durable unsupported-content notice and retries. The replacement preserves the original tool-call and message IDs, is checkpointed, and remains present on a later turn. It applies to read-file images, files, and extracted video frames, as well as media returned by an arbitrary tool; when a tool also returned text, that text remains visible. Ordinary runtime errors and a failed retry still propagate rather than being silently converted.
+### Per-call model and token metadata
 
-This is intentionally broader than a file parser test: add or modify it when changing the interaction among model-provider rejection, media blocks, tool-result persistence, and sync/async invocation. Pair it with a narrower filesystem or media suite only when the parsing or extraction mechanism itself changed.
+Every replayed LLM run includes its ATIF step ID and LangSmith chat-model metadata. The trial model is split into provider and bare model name, but a `model_name` on an individual step overrides it. This is important when a trial switches models: pricing and attribution must stay attached to the actual call.
 
-## dcode: remote transport boundaries
+`usage_metadata` is attached to each LLM call, not just the trial total. `prompt_tokens` is the input total (including cached input), `completion_tokens` is output, and total is their sum. Cached reads and cache-creation variants populate input-token details; reasoning-token variants populate output-token details. Do not move this data to a synthetic aggregate run: the plugin deliberately suppresses Harbor's stock trial-total usage run after a replay containing per-call usage, preventing LangSmith from counting the same tokens twice. If no trajectory or no per-call usage is available, the stock usage behavior remains available.
 
-`RemoteAgent` mediates dcode's client/server boundary. Validate local transport changes against the test that sets proxy variables: `127.0.0.1`, `localhost`, and `[::1]` requests must bypass proxy transports for both the sync and async SDK clients. For streamed requests, preserve workspace context, optional local thread ownership, custom request headers, and optional replica tracing; strip configurable state from the remote request when context is present, because the server rejects their combination. Resume must travel as a command, while an ordinary turn travels as input.
+### Batching and missing data
+
+`batches()` serializes run payloads and splits them below the 10 MB request limit without changing their input order. Upload each resulting batch as `POST /runs/batch` with the runs in its replay order; ordering is meaningful for a readable trace tree. Missing `trajectory.json`, an unavailable parent phase run, or absent metrics produces no replay upload rather than breaking the Harbor trial. Upload errors are caught by the plugin and logged as warnings so observability failure cannot fail task execution.
+
+## Plugin lifecycle: attempts, linking, and duplicate accounting
+
+`LangSmithPlugin` subclasses Harbor's plugin and keeps the base trial/experiment lifecycle. `langgraph` is self-traced and is left alone; native CLI agents can have their ATIF trajectory replayed below the phase's `agent-start` run. The plugin must locate that parent before delegating to the base finish hook, because the base lifecycle clears its transient phase state.
 
 ```mermaid
-sequenceDiagram
-    participant Client as dcode client
-    participant Agent as RemoteAgent
-    participant Server as remote graph server
-    Client->>Agent: input or resume command
-    Agent->>Server: stream with workspace context
-    Server-->>Agent: events and optional interrupts
-    Agent-->>Client: converted stream events
+flowchart TD
+    Start["trial start"] --> Count["increment attempt counter"]
+    Count --> Root["create attempt-scoped root run"]
+    Root --> Finish["trial end"]
+    Finish --> Upload["replay non-self-traced ATIF"]
+    Upload --> Retry{"will Harbor retry"}
+    Retry -->|yes| Close["close unlinked attempt"]
+    Retry -->|no| Link["attach final example link while closing"]
+    Link --> Done["clear trial state"]
 ```
 
-*The focused transport tests protect the request shape and the event conversion seam, not only the HTTP call.*
+*Only the attempt Harbor retains is linked to the dataset example.*
 
-Test message/event conversion when changing the TUI-visible protocol: AI chunk completion and reasoning must agree with restored history, tool call chunks and serialized string arguments must survive, tool `additional_kwargs` must reach the client, and interrupt dictionaries in update events become `Interrupt` objects. Keep side-accounting failures isolated from the main stream and answer path: unavailable or malformed cost data must not hide a response, and concurrent graph and side updates merge monotonically in the cached accounting view.
+On each trial start, the plugin increments a per-trial attempt counter. The first attempt retains the base stable ID shape; later attempts add an `attempt` segment so their root and descendant runs cannot collide. `_will_retry()` mirrors Harbor's queue decision: an END event with recorded exceptions is retryable only when every exception type is allowed by the job retry policy and the current attempt is below `max_retries`.
 
-For remote state writes, a 409 conflict is a recovery path. The client lists both running and pending runs, attempts interruption with `wait=True`, then retries the update exactly once. Listing or cancellation failures, including cancellation timeout, are best-effort and do not suppress that retry; a second conflict remains visible to the caller. Run this test file for changes to cancellation, ownership, cost, event conversion, state update, or remote-client headers.
+The root run is intentionally created without `reference_example_id`. An attempt predicted to retry is closed but remains unlinked, so it is visible in the experiment without being counted as a dataset repetition. For a final attempt, the plugin records the task's example ID and injects it into the same PATCH that closes the root run. A second PATCH is unsafe because LangSmith can reject a closing update after the run has already completed. At job end, the plugin warns if its linked final attempt IDs differ from the attempt Harbor reports as kept; treat that warning as a retry-decision mismatch to investigate.
 
-## Talon: host, channel, background, and history contracts
+## Focused assertions to retain or extend
 
-### Background work and host delivery
+Use the existing tests as executable contracts, not merely smoke coverage.
 
-Talon's background-subagent suite spans a host boundary: a chat can return while its child runs, and the host later schedules a turn to consume the finished result. Work, results, cancellation, and requeueing are scoped to the owning conversation; one conversation cannot inspect or cancel another's job. A result is acknowledged only after the turn successfully consumes it, and the host can requeue exactly those acknowledged IDs if delivery did not complete.
+- **Replay shape and metadata:** assert provider/model selection, per-call cache and reasoning usage details, the messages given to each LLM, and main versus subagent parent/dotted-order relationships.
+- **Clock propagation:** assert a session-log tool result sets the tool end, and that the next call cannot start before it. Add fixtures for any new CLI log event shape in `result_call_ids()`.
+- **Batching:** force a small byte limit, then assert the flattened IDs exactly retain input order and every chunk respects the expected boundary.
+- **Usage deduplication:** for a native agent with a trajectory carrying usage, assert `/runs/batch` is posted and no stock usage run is emitted. For a missing trajectory, assert the normal usage run remains. For `langgraph`, assert neither replay nor extra usage runs are introduced.
+- **Retries and examples:** simulate retryable failures and repeated START/END hooks. Assert later attempts get distinct stable IDs, intermediate attempts close unlinked, and only the final kept attempt closes with the example link. Cover the job-end warning when the plugin prediction disagrees with Harbor.
+- **Integration wiring:** keep checks for the published Harbor/LangSmith dependency floor and for the Make target's LangGraph project, staged local dependencies, environment forwarding, dataset/experiment plugin arguments, and absence of the retired custom Harbor wrapper.
 
-Scheduled turns intentionally use a different lifecycle. Delegation runs inline rather than adding a background job, concurrent fan-out is permitted, and an inline slot limit queues excess work so every scheduled delegation can eventually produce a result. Validate timeout and failure paths separately: user-facing output is sanitized, while diagnostic logs retain the cause without leaking tool arguments or credentials. A background worker inherits history and cron scope but clears the invocation-scoped authorization handler.
+When behavior changes, add a small synthetic trajectory or hook event to these focused tests first. Use a real Harbor run afterward only to validate credentials, sandbox behavior, and external service integration.
 
-When changing channel delivery or history visibility, run the relevant history visibility test in addition to the host/background test. The archive retains internal and tool text for keyword history, but semantic indexing includes real user input and final replies only after acknowledged delivery. Failed, suppressed, or superseded sends must not promote a reply into vector search.
+## Safe extension points and checklist
 
-### History providers and storage
-
-`test_history_backends.py` is the startup/configuration boundary. It verifies URI validation without echoing secrets, SQLite persistence and connection options, orderly cleanup if SQLite startup fails, and custom backend discovery through the `deepagents_talon.history_backends` entry-point group. Missing or ambiguous plugins fail closed rather than falling back to another store; missing MongoDB/PostgreSQL extras give the matching `uv sync --extra ...` guidance, while an installed-but-broken driver reports its actual import error. Backend startup and cancellation must finish resource cleanup before clients are closed, and backend failures must redact connection credentials.
-
-`test_store_archive.py` is the durable archive contract. It runs the shared archive assertions against memory and SQLite, bounds reads for long histories, rejects cursors from another scope, journals interrupted metadata writes so reopening can complete idempotently, and waits for a cancelled write to finish its durable metadata operation. Test it when changing archive schemas, cursors, deletion, transaction/journal behavior, storage providers, or vector cleanup.
-
-The provider integration tests are smoke tests, not mocks: the configured provider must produce document and query embeddings with the configured dimensions; Atlas must eventually report completed semantic indexing with results, then delete the created session in cleanup. Keep these opt-in tests separate from ordinary unit coverage so routine local and CI runs do not unexpectedly call an embedding API.
-
-## Completion checklist
-
-1. From the affected package, run `uv sync --group test` if the test environment is not installed, then its focused `make test TEST_FILE=...` route.
-2. For async-subagent edits, cover task state and remote request behavior; add both sync and async coverage when the implementation shares the boundary.
-3. For filesystem media recovery, cover checkpointed replacement and the subsequent turn, not just the initial provider failure.
-4. For dcode remote-client edits, cover the affected transport/request shape and the corresponding conversion, accounting, or conflict-recovery case.
-5. For Talon background or channel changes, cover ownership, delivery acknowledgement/requeue, and history-indexing visibility where applicable.
-6. For Talon history storage changes, run backend lifecycle/configuration coverage and the archive contract; enable provider smoke tests only with their explicit environment opt-in.
-7. Run the package lint target when applicable before broadening to its full suite.
+1. **New ATIF or CLI event format:** extend the narrow parser (`session_events`, `result_call_ids`, prompt recovery, or step conversion) and add a fixture proving the recovered timestamp or prompt affects the emitted run.
+2. **New model metric:** map it within `usage_metadata()` while preserving call-local totals and token-detail semantics; assert it on the LLM run.
+3. **New agent type:** decide whether it self-traces. Add it to the self-traced policy only when it already produces its own LangSmith calls; otherwise supply or adapt its trajectory format for replay.
+4. **Retry-policy change:** keep plugin prediction aligned with Harbor queue semantics, retain attempt-scoped IDs, and test final-link behavior across retry boundaries.
+5. **Before dispatch:** run both socket-restricted unit commands and `make lint` from `libs/evals`. Then, if needed, run the credentialed Harbor target as an operational validation—not as a substitute for the unit suite.

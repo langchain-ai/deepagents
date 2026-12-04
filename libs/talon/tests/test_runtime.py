@@ -14,6 +14,7 @@ import httpx
 import pytest
 from deepagents.backends import CompositeBackend
 from langchain.agents.middleware.types import AgentMiddleware
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
@@ -28,6 +29,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalDecision,
     ToolApprovalRequest,
 )
+from deepagents_talon.observability import USER_INTERRUPTED
 from deepagents_talon.runtime import (
     _SAFE_BACKEND_PATH,
     DeepAgentRuntime,
@@ -39,6 +41,8 @@ from deepagents_talon.runtime import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from langchain_core.outputs import ChatResult
+    from langchain_core.runnables import RunnableConfig
     from langgraph.types import Command
 
 
@@ -1516,6 +1520,71 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
     else:
         assert not final.get("error")
         assert final["outputs"]["messages"][-1].content == "done"
+
+
+@pytest.mark.parametrize("reason", [None, USER_INTERRUPTED])
+async def test_cancelled_turn_closes_only_pending_model_run(
+    monkeypatch, reason: str | None
+) -> None:
+    started = asyncio.Event()
+
+    class BlockingChatModel(FakeListChatModel):
+        async def _agenerate(self, *_args: object, **_kwargs: object) -> ChatResult:
+            started.set()
+            return await asyncio.Future["ChatResult"]()
+
+    completed = FakeListChatModel(responses=["done"])
+    pending = BlockingChatModel(responses=["unused"])
+
+    async def respond(state: MessagesState, config: RunnableConfig) -> MessagesState:
+        await completed.ainvoke(state["messages"], config)
+        await pending.ainvoke(state["messages"], config)
+        return state
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("agent", respond)
+    builder.add_edge(START, "agent")
+    builder.add_edge("agent", END)
+    runtime = DeepAgentRuntime(
+        model="test:model", env={"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"}
+    )
+    runtime._graph = builder.compile()
+    client = Mock()
+    feedback_client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: feedback_client)
+    with tracing_context(enabled=True, client=client):
+        task = asyncio.create_task(
+            runtime._invoke_payload_with_retries({"messages": [("user", "hello")]}, "chat", None)
+        )
+        await started.wait()
+        task.cancel(reason)
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+
+    assert caught.value.args == ((reason,) if reason else ())
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = {call.kwargs["name"]: call.kwargs for call in client.create_run.call_args_list}
+    for name, error in (
+        ("FakeListChatModel", None),
+        ("BlockingChatModel", reason or "CancelledError"),
+    ):
+        updates = [
+            call.kwargs
+            for call in client.update_run.call_args_list
+            if call.kwargs["run_id"] == runs[name]["id"]
+        ]
+        (update,) = updates
+        assert update["end_time"] >= runs[name]["start_time"]
+        if error:
+            assert error in update["error"]
+        else:
+            assert not update.get("error")
+    if reason:
+        feedback_client.create_feedback.assert_called_once_with(
+            runs["talon_turn"]["id"], "user_interrupted", score=1
+        )
+    else:
+        feedback_client.create_feedback.assert_not_called()
 
 
 async def test_retry_preserves_checkpointed_user_message_and_completed_tool() -> None:

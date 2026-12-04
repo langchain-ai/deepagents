@@ -23,7 +23,7 @@ from langchain_core.messages import SystemMessage
 from langchain_core.tools import ToolException, tool
 
 from deepagents_talon.archive import ArchiveScope
-from deepagents_talon.background import _IN_SUBAGENT
+from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
 from deepagents_talon.pairing import is_direct_message
 
 if TYPE_CHECKING:
@@ -230,12 +230,14 @@ def format_planner_status(
     state: PlannerState,
     *,
     wakes: Sequence[CronJob] = (),
+    workers: Sequence[BackgroundJobInfo] = (),
 ) -> str:
     """Format a concise `/planner` status reply for the Owner.
 
     Args:
         state: Current Planner state.
         wakes: Optional scheduled Planner Wakes to display grouped by Goal.
+        workers: Active Planner Workers to display grouped by `goal`.
 
     Returns:
         Human-readable status summary.
@@ -256,6 +258,9 @@ def format_planner_status(
     if wakes:
         lines.append("Wakes:")
         lines.extend(_format_wakes_by_goal(wakes))
+    if workers:
+        lines.append("Active Workers:")
+        lines.extend(_format_workers_by_goal(workers))
     return "\n".join(lines)
 
 
@@ -286,6 +291,14 @@ def _format_wakes_by_goal(wakes: Sequence[CronJob]) -> list[str]:
     )
 
 
+def _format_workers_by_goal(workers: Sequence[BackgroundJobInfo]) -> list[str]:
+    return _format_grouped_by_goal(
+        workers,
+        goal_of=lambda worker: worker.goal,
+        format_item=lambda worker: f"{worker.task_id} ({worker.name}): {worker.status}",
+    )
+
+
 def _format_wake_line(wake: CronJob) -> str:
     if wake.enabled:
         state_label = "active"
@@ -305,6 +318,21 @@ def _truncate_wake_reason(reason: str) -> str:
     if len(compact) <= _WAKE_SUMMARY_CHARS:
         return compact
     return f"{compact[: _WAKE_SUMMARY_CHARS - 3].rstrip()}..."
+
+
+def format_planner_worker_event(info: BackgroundJobInfo) -> str:
+    """Format a completed or failed Planner Worker outcome for the Planner thread.
+
+    Args:
+        info: Immutable snapshot of the finished Worker job.
+
+    Returns:
+        Concise untrusted-evidence framed Worker result summary.
+    """
+    body = info.result or "Subagent returned no result."
+    return (
+        f"Worker {info.name} ({info.task_id}) finished.\n<worker_result>\n{body}\n</worker_result>"
+    )
 
 
 def _parse_planner_home(home_raw: object, *, enabled: bool, path: Path) -> HomeConversation | None:
@@ -605,7 +633,10 @@ Your role:
   and pointer to per-goal files) so auto-loaded context stays small across 5+ concurrent Goals.
 - Store detailed plans, evidence, findings, and working notes in per-goal markdown files under
   `{planner_dir}` (for example `{planner_dir}/<goal-slug>.md`).
-- Orchestrate and coordinate rather than executing external tools directly.
+- Orchestrate and coordinate rather than executing external tools directly; delegate concrete
+  work to subagent Workers via `task` (passing a `goal` label and minimal required tools from
+  `get_agent_tools`), and instruct Workers to save bulky outputs under `{planner_dir}` and
+  return tight summaries.
 - Use `search_conversations`, `read_conversation`, and `list_conversations` (read-only) to look up
   prior Owner context in the Home Conversation before asking redundant clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (tagged with a `goal` label

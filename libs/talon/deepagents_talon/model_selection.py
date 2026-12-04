@@ -244,6 +244,10 @@ class ModelSelectionMiddleware(AgentMiddleware[Any, Any, Any]):
     with.
     """
 
+    def __init__(self, *, apply_in_subagent: bool = False) -> None:
+        """Configure whether active effort settings also apply inside subagents."""
+        self._apply_in_subagent = apply_in_subagent
+
     def wrap_model_call(
         self,
         request: ModelRequest[Any],
@@ -254,7 +258,7 @@ class ModelSelectionMiddleware(AgentMiddleware[Any, Any, Any]):
         Returns:
             The handler's response for the selected model.
         """
-        return handler(_selected(request))
+        return handler(_selected(request, apply_in_subagent=self._apply_in_subagent))
 
     async def awrap_model_call(
         self,
@@ -266,15 +270,15 @@ class ModelSelectionMiddleware(AgentMiddleware[Any, Any, Any]):
         Returns:
             The handler's response for the selected model.
         """
-        return await handler(_selected(request))
+        return await handler(_selected(request, apply_in_subagent=self._apply_in_subagent))
 
 
-def _selected(request: ModelRequest[Any]) -> ModelRequest[Any]:
+def _selected(request: ModelRequest[Any], *, apply_in_subagent: bool = False) -> ModelRequest[Any]:
     model = ACTIVE_MODEL.get()
     if model is not None:
         request = request.override(model=model)
     settings = ACTIVE_EFFORT.get()
-    if settings and not _IN_SUBAGENT.get():
+    if settings and (apply_in_subagent or not _IN_SUBAGENT.get()):
         merged = {**request.model_settings, **settings}
         if "extra_body" in settings:
             previous = request.model_settings.get("extra_body") or {}

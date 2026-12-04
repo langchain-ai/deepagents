@@ -267,6 +267,16 @@ class TalonConfig:
         """JSON file holding reasoning effort overrides by model."""
         return self._state_path("effort.json", "reasoning effort state")
 
+    @property
+    def planner_dir(self) -> Path:
+        """Directory reserved for Planner markdown state."""
+        return self._state_path("planner", "planner workspace")
+
+    @property
+    def planner_state_path(self) -> Path:
+        """JSON file holding Planner toggle and Home Conversation state."""
+        return self._state_path("planner.json", "planner state")
+
     def _state_path(self, name: str, description: str) -> Path:
         home = self.home.resolve()
         expected_home = self.home.parent.resolve() / self.home.name

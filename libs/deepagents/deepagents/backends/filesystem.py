@@ -657,13 +657,17 @@ class FilesystemBackend(BackendProtocol):
                 `None` returns every match; an int stops the search once the cap
                 is reached and flags the result with `truncated=True`.
             context_lines: Number of lines to include before and after each match.
-            ignore_case: When `True`, match case-insensitively (ripgrep `-i`;
-                casefold comparison in the Python fallback). Defaults to
-                `False`, preserving exact matching.
 
                 This is a backend-level API. It is deliberately not exposed
                 through the agent-facing `grep` tool (`GrepSchema`), so matches
                 returned via that tool never carry context.
+            ignore_case: Match the literal pattern case-insensitively.
+
+                Like `context_lines`, this is a backend-level API that is not
+                exposed through the agent-facing `grep` tool. ripgrep uses
+                simple case folding while the Python fallback uses
+                `str.casefold`, so the two engines can disagree on characters
+                whose full folding expands, such as `ß` and `ss`.
 
         Returns:
             `GrepResult` with matches or error. When `context_lines > 0` and some
@@ -723,6 +727,7 @@ class FilesystemBackend(BackendProtocol):
                 partial_error,
                 pattern,
                 newline=context_newline,
+                ignore_case=ignore_case,
             )
         return GrepResult(error=partial_error, matches=matches, truncated=truncated)
 
@@ -753,6 +758,7 @@ class FilesystemBackend(BackendProtocol):
         pattern: str,
         *,
         newline: str | None,
+        ignore_case: bool = False,
     ) -> str | None:
         """Attach context to matches, folding any unreadable-file failures into `partial_error`.
 
@@ -760,7 +766,7 @@ class FilesystemBackend(BackendProtocol):
         lines, so surrounding context must be re-read from disk afterward rather
         than captured during the search itself.
         """
-        unreadable = self._add_grep_context(matches, context_lines, pattern, newline=newline)
+        unreadable = self._add_grep_context(matches, context_lines, pattern, newline=newline, ignore_case=ignore_case)
         if not unreadable:
             return partial_error
         joined = ", ".join(sorted(unreadable))
@@ -831,11 +837,13 @@ class FilesystemBackend(BackendProtocol):
         pattern: str,
         *,
         newline: str | None,
+        ignore_case: bool = False,
     ) -> list[str]:
         """Attach requested surrounding lines to grep matches in place.
 
         Returns the paths of matched files whose context could not be read.
         """
+        needle = pattern.casefold() if ignore_case else pattern
         matches_by_path: dict[str, list[GrepMatch]] = {}
         for match in matches:
             matches_by_path.setdefault(match["path"], []).append(match)
@@ -854,7 +862,9 @@ class FilesystemBackend(BackendProtocol):
             # correctness never depends on `_read_grep_context`'s insertion order.
             sorted_context = sorted(context.items())
             context_items: list[ContextLine] = [
-                {"line": number, "text": text} for number, text in sorted_context if number not in match_numbers and pattern not in text
+                {"line": number, "text": text}
+                for number, text in sorted_context
+                if number not in match_numbers and needle not in (text.casefold() if ignore_case else text)
             ]
             context_numbers = [item["line"] for item in context_items]
             for match in file_matches:

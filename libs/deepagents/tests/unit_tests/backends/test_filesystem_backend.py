@@ -2257,6 +2257,29 @@ class TestFilesystemGrepContext:
             }
         ]
 
+    def test_ignore_case_omitted_match_is_not_returned_as_context(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))
+        target = tmp_path / "sample.txt"
+        target.write_text("before\nneedle returned\nNEEDLE omitted\nafter\n")
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+
+        result = backend.grep("Needle", path="/", max_count=1, context_lines=2, ignore_case=True)
+
+        assert result.truncated is True
+        assert result.matches == [
+            {
+                "path": "/sample.txt",
+                "line": 2,
+                "text": "needle returned",
+                "context_before": [{"line": 1, "text": "before"}],
+                "context_after": [{"line": 4, "text": "after"}],
+            }
+        ]
+
     def test_context_lines_larger_than_file_iterate_only_existing_lines(self, tmp_path: Path) -> None:
         target = tmp_path / "sample.txt"
         target.write_text("needle")

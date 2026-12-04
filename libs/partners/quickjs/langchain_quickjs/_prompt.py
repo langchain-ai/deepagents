@@ -32,6 +32,8 @@ _REPL_SYSTEM_PROMPT_TEMPLATE = (
     "{repl_intro_line}\n\n"
     "{state_persistence_line}\n"
     "- Top-level `await` works; Promises resolve before the call returns.\n"
+    "- Make one `{tool_name}` call at a time: a call made while another runs "
+    "fails. For parallel work, use `Promise.allSettled` inside one call.\n"
     "{sandbox_line}\n"
     "{side_effects_line}\n"
     "- {timeout_line}Memory: {memory_limit_mb} MB total.\n"
@@ -375,6 +377,7 @@ def render_repl_system_prompt(
             "a single turn of conversation. They DO NOT persist across multiple turns."
         )
     return _REPL_SYSTEM_PROMPT_TEMPLATE.format(
+        tool_name=tool_name,
         repl_intro_line=repl_intro_line,
         state_persistence_line=state_persistence_line,
         sandbox_line=sandbox_line,

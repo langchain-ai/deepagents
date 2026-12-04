@@ -467,7 +467,7 @@ class CodeInterpreterMiddleware(
         return names
 
     def _tools_for_eval(self, slot_id: str) -> tuple[BaseTool, ...] | None:
-        """Return this turn's bindings, or `None` to keep the slot's tools."""
+        """Return current bindings without allocating an interpreter."""
         return self._ptc_tools_by_slot.get(slot_id) if self._ptc is not None else None
 
     def _eval(

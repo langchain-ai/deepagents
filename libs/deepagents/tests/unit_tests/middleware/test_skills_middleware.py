@@ -356,6 +356,64 @@ Content
     assert result is None
 
 
+def test_parse_skill_metadata_none_description(caplog: pytest.LogCaptureFixture) -> None:
+    """Test _parse_skill_metadata rejects an empty `description:` YAML value.
+
+    YAML parses `description:` (no value) as `None`.  Previously
+    `str(None)` produced the literal string `"None"`, which passed the
+    required-field check and surfaced to the model as
+    `- **skill-name**: None`.  After the fix the skill is skipped with the
+    same warning as a missing key.
+    """
+    content = """---
+name: test-skill
+description:
+---
+
+Content
+"""
+
+    with caplog.at_level(logging.WARNING, logger="deepagents.middleware.skills"):
+        result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is None
+    assert "missing required 'name' or 'description'" in caplog.text
+
+
+def test_parse_skill_metadata_none_name(caplog: pytest.LogCaptureFixture) -> None:
+    """Test _parse_skill_metadata rejects an empty `name:` YAML value."""
+    content = """---
+name:
+description: A test skill
+---
+
+Content
+"""
+
+    with caplog.at_level(logging.WARNING, logger="deepagents.middleware.skills"):
+        result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is None
+    assert "missing required 'name' or 'description'" in caplog.text
+
+
+def test_parse_skill_metadata_none_license_and_compatibility() -> None:
+    """Test _parse_skill_metadata treats `license:` / `compatibility:` with
+    no value as unset (`None`) instead of the literal string `"None"`."""
+    content = """---
+name: test-skill
+description: A test skill
+license:
+compatibility:
+---
+
+Content
+"""
+
+    result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is not None
+    assert result["license"] is None
+    assert result["compatibility"] is None
+
+
 def test_parse_skill_metadata_allowed_tools_multiple_spaces() -> None:
     """Test _parse_skill_metadata handles multiple consecutive spaces in allowed-tools."""
     content = """---
@@ -608,6 +666,30 @@ Content
     result = _parse_skill_metadata(content, "/skills/test-skill/SKILL.md", "test-skill")
     assert result is not None
     assert result["license"] == "True"
+
+
+def test_parse_skill_metadata_none_metadata_values() -> None:
+    """Test _parse_skill_metadata treats None metadata values as empty strings.
+
+    YAML parses an empty `metadata.version:` as `None`.  Previously
+    `str(None)` produced the literal string `"None"` in the metadata dict.
+    After the fix it becomes an empty string.
+    """
+    content = """---
+name: test-skill
+description: A test skill
+metadata:
+  version:
+  author: someone
+---
+
+Content
+"""
+
+    result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is not None
+    assert result["metadata"]["version"] == ""
+    assert result["metadata"]["author"] == "someone"
 
 
 def test_parse_skill_metadata_non_dict_metadata_ignored() -> None:

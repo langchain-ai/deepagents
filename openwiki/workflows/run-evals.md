@@ -1,7 +1,7 @@
 ---
 type: evaluation operations guide
 title: Run Evals
-description: Choose and operate deterministic checks, traced behavioral evals, Harbor task verification, and unified multi-model comparison campaigns as distinct evaluation signals.
+description: Run deterministic Harbor tracing checks and credentialed Harbor evaluations, and understand how the Harbor LangSmith plugin replays native-agent ATIF trajectories without double-counting usage or retry attempts.
 tags: [evaluations, testing, langsmith, harbor, benchmarking]
 sources:
   - id: openwiki-source-4c1e9d635ef15e1154151dc8
@@ -10,187 +10,130 @@ sources:
     resource: repo://.github/scripts/tests/evals/test_unified_prep.py
   - id: openwiki-source-60d75d0ff1b1cedd1f38db0c
     resource: repo://.github/workflows/_harbor_run.yml
+  - id: openwiki-source-1b99c57a2cec924b6ecc5bc7
+    resource: repo://libs/evals/deepagents_harbor/atif_runs.py
   - id: openwiki-source-dd120a1be03e34bad3c59b22
     resource: repo://libs/evals/deepagents_harbor/langgraph_project/langgraph_agent.py
   - id: openwiki-source-4e154a759dc1eb1f7ad0801d
     resource: repo://libs/evals/deepagents_harbor/langgraph_project/langgraph.json
+  - id: openwiki-source-8cddfa8139d6de42449bcf4f
+    resource: repo://libs/evals/deepagents_harbor/langsmith_plugin.py
+  - id: openwiki-source-be7f6aa28551fac7310db803
+    resource: repo://libs/evals/Makefile
+  - id: openwiki-source-a80586b33328a837afe89c85
+    resource: repo://libs/evals/tests/unit_tests/test_atif_runs.py
   - id: openwiki-source-78f970513a111c43fc9971ce
     resource: repo://libs/evals/tests/unit_tests/test_harbor_langgraph_agent.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-24T08:04:12.461Z" }
+  - id: openwiki-source-58f782fc07da6bc29330c6a4
+    resource: repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-24T08:04:12.461Z
+    at: 2026-12-04T08:03:42.846Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Run Evals
 
-Deep Agents has four evaluation boundaries. They answer different questions and must not be treated as interchangeable.
+Use two deliberately separate routes when changing Harbor observability or evaluation infrastructure:
 
-| Question | Route | Result to interpret |
+| Question | Route | What it establishes |
 | --- | --- | --- |
-| Did repeatable implementation behavior regress? | Focused package/unit pytest | Deterministic pass or failure. |
-| Does a particular SDK behavior work with a real model? | `libs/evals` behavioral pytest | A traced agent trajectory and correctness/efficiency scores. |
-| Can the agent complete an external sandbox task? | Harbor locally or `harbor.yml` | The task-owned verifier result and Harbor artifacts. |
-| How do fixed models, branches, and harnesses compare? | `unified_evals.yml` | A cross-model, cross-category scorecard. |
+| Did replay, plugin, and workflow wiring regress? | Focused `libs/evals` unit tests | Deterministic behavior with sockets disabled; no credentials, model calls, sandbox, or LangSmith upload. |
+| Can an agent complete a benchmark task in its task-owned environment? | Local Harbor target or the `harbor.yml` reusable workflow | A paid, credentialed Harbor execution, task verifier result, job artifacts, and LangSmith traces. |
 
-Run deterministic checks before paid, stochastic work. A Harbor result also depends on the task environment and verifier; a unified score is comparable only within its declared battery and fixed scoring configuration.
+Run the deterministic route first. A Harbor trial is stochastic and external: its result depends on the model, sandbox, task, verifier, credentials, and services. **A tracing upload failure is logged but must not fail the trial.**
 
-```mermaid
-flowchart TD
-    Change["product or workflow change"] --> Unit["focused deterministic unit checks"]
-    Change --> Behavior["real-model behavioral eval"]
-    Change --> Harbor["Harbor task run"]
-    Behavior --> Trace["LangSmith trajectory"]
-    Harbor --> Verify["task verifier and artifacts"]
-    Trace --> Trials["repeatable model comparison"]
-    Verify --> Unified["fixed comparison campaign"]
-```
-
-Caption: the four routes provide complementary signals, not successive grades of the same test.
-
-## Behavioral pytest evals
-
-`libs/evals` is an end-to-end behavioral evaluation suite for the Deep Agents SDK: each eval runs an agent against a real LLM, captures the full trajectory (tool calls, file mutations, final response), and scores it on correctness and efficiency. It is not the package unit suite.
+## Deterministic checks before a paid run
 
 ```sh
 cd libs/evals
-uv sync --all-groups
-export LANGSMITH_TRACING=true
-export LANGSMITH_API_KEY=...
-export ANTHROPIC_API_KEY=...
-
-# Deterministic Harbor-harness checks.
-uv run --group test pytest tests/unit_tests/test_harbor_langgraph_agent.py
-
-# Narrow paid behavioral rollout.
-make evals MODEL=claude-opus-5 PYTEST_EXTRA="--eval-category memory"
-deepagents-evals run --model claude-opus-5 --eval-category memory --eval-tier baseline
+uv sync --group test
+make test TEST_FILE=tests/unit_tests/test_atif_runs.py
+make test TEST_FILE=tests/unit_tests/test_harbor_langsmith_integration.py
 ```
 
-The suite refuses to start without `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY`; the selected model's provider credential is also required. A `TrajectoryScorer.success(...)` assertion is a correctness requirement and hard-fails the test. `.expect(...)` records trajectory-shape or efficiency expectations but never fails it.
+The package `test` target runs pytest with `--disable-socket --allow-unix-socket`; these tests validate generated payloads and monkeypatched plugin behavior instead of calling Harbor or LangSmith. Follow either change with `make lint` when appropriate. `pyproject.toml` pins the Harbor runtime and a `harbor-langsmith` 0.3.x dependency floor because that plugin version honors a supplied experiment name rather than suffixing it with the job ID.
 
-`deepagents-evals run` shells out from `libs/evals` to `uv run --group test pytest tests/evals`, forwarding model, category, tier, and provider controls. For stochastic comparisons, use repeated trials and aggregate their reports. The reporter deliberately leaves pytest's session exit status at zero even when evals fail, so the CLI determines trial/aggregate failure from `counts.failed.mean` in `trials_summary.json`, not a trial's `pytest_returncode`.
+For an intentionally paid local smoke run, `make run-terminal-bench-langsmith` stages the checkout dependencies, runs Harbor's stock `langgraph` agent against the configured graph, selects the LangSmith sandbox, and loads `deepagents_harbor.langsmith_plugin:LangSmithPlugin`. It passes the dataset and experiment name as plugin kwargs. Supply the required LangSmith, model-provider, and sandbox credentials first; this command is an external integration check, not an alternative to the unit tests.
 
-### Behavioral-eval CI
+## Harbor trial to LangSmith lifecycle
 
-`evals.yml` partitions resolved models into provider matrices with `fail-fast: false` and one concurrent leaf per provider; each leaf calls `_eval.yml`. That reusable workflow takes one model and artifact-safe key, supplies LangSmith plus only the selected provider credential, requires `evals_report.json` after `make evals`, and uploads `evals-report-<artifact_key>`. `evals_trials.yml` is the separate N-trial route: it validates one `provider:model` and 1–20 trials, uses `trial-NNN-<model-slug>` keys, defaults to sequential trials, and fails its summary job when usable reports are fewer than requested.
-
-## Harbor task verification
-
-Harbor is the sandbox boundary: benchmark tasks own their environment and verifier. `harbor.yml` resolves exactly one model, validates shard and concurrency limits, derives a bounded shard pool, then calls `_harbor_run.yml`. Task selection happens before partitioning: `include_tasks` and `n_tasks` select the work, and `n_shards` splits that selected work without changing it.
+The custom plugin subclasses Harbor's stock LangSmith plugin. It preserves the stock trial and experiment lifecycle, adding a call-level replay only for native agents. A `langgraph` agent is self-traced, so it is excluded: the plugin neither replays its ATIF trajectory nor creates the stock aggregate usage child for it.
 
 ```mermaid
-flowchart TD
-    Dispatch["harbor.yml dispatch"] --> Limits["resolve one model and validate limits"]
-    Limits --> LeafPrep["_harbor_run prep matrix"]
-    LeafPrep --> Prewarm{"eligible registry dataset"}
-    Prewarm -->|yes| Snapshots["best effort snapshot prewarm"]
-    Prewarm -->|no| Run["Harbor shard leaves"]
-    Snapshots --> Run
-    Run --> Verifier["task verifier and shard artifacts"]
+sequenceDiagram
+    participant Harbor as Harbor trial
+    participant Plugin as LangSmith plugin
+    participant Files as ATIF and session logs
+    participant Replay as ATIF replay
+    participant Smith as LangSmith API
+    Harbor->>Plugin: trial start
+    Plugin->>Smith: create attempt root run
+    Harbor->>Plugin: trial end
+    alt langgraph self traced
+        Plugin->>Smith: close trial run
+    else native agent
+        Plugin->>Files: read trajectory and session logs
+        Files-->>Replay: steps prompts and tool ends
+        Replay->>Smith: post ordered LLM and tool batches
+        Plugin->>Plugin: suppress total usage if call usage exists
+        Plugin->>Smith: close trial run
+    end
+    alt final attempt
+        Plugin->>Smith: close with dataset example link
+    else retrying attempt
+        Plugin->>Smith: close without example link
+    end
 ```
 
-Caption: snapshot prewarming optimizes independent Harbor task verification; it is never a prerequisite for a shard.
+*The stock Harbor lifecycle owns the trial; the extension adds native-agent call detail below its `agent-start` phase while preserving retry and dataset semantics.*
 
-### Matrix, selection, and shard controls
+### Parent run and source material
 
-`_harbor_run.yml` has two preparation modes. A normal single-dataset call expands the one model across its shard axis; a caller supplying `flat_matrix` supplies already-expanded leaves, including each leaf's category, dataset or local dataset path, agent implementation, runner, sandbox, concurrency, task filter, and effective shard count. The reusable workflow passes the flat matrix through rather than reconstructing it, derives aggregation legs by `(category, agent implementation)`, and uses `max_parallel` when it is a positive integer; otherwise it uses `shard_parallel`.
+At trial end the plugin obtains the existing `agent-start` phase run **before** delegating to the base finish hook, since that hook clears transient phase state. It reads `agent/trajectory.json`; if the file or parent is unavailable, it uploads no replay and leaves the base plugin's normal behavior intact. It also scans CLI session JSONL files. Those logs supply tool-result timestamps that ATIF omits and, for Pi, reconstruct the system prompt from session sections.
 
-For the normal path, `n_shards` must be 1 through 200 and is capped to `n_tasks` when a positive task limit makes larger fan-out provably empty. The public dispatch derives `shard_parallel` from its resource validation, so high shard counts drain through a bounded runner pool rather than launching at once. The workflow permits residual empty shards when a glob selects fewer tasks than expected, writes an empty-shard marker, and still lets aggregation distinguish a successful no-op from a missing artifact.
+The replay posts below the `agent-start` run, retaining its trace ID, experiment session ID, and dotted-order ancestry. Run IDs are deterministic UUID5 values and timing is normalized to UTC. Each emitted run has `harbor` and `atif` tags. Calls are posted to `/runs/batch` in replay order; batches are split by serialized payload size at 10 MB, so a large trajectory does not exceed the request boundary.
 
-Selection is deliberately performed before partitioning. Each shard resolves the dataset's native-order task names, applies `include_tasks` globs, applies the total `n_tasks` cap, and takes its modulo slice. Thus the union of all shard task lists matches the corresponding unsharded selection rather than applying the task cap once per shard. A glob that matches no task, unusable registry task names, an invalid shard index, or an invalid local dataset path fails the run rather than producing a green but materially empty evaluation.
+### ATIF representation and nesting
 
-### Snapshot lifecycle and staging
+Each agent step becomes an `llm` run. Its inputs are the accumulated conversation history and available trajectory tool definitions; its output is an OpenAI-style assistant message, including reasoning content and tool calls when present. Each tool call becomes a sibling `tool` run beneath the same agent/subagent parent. The tool starts at its LLM step timestamp and ends at the session-log result timestamp when known; otherwise it ends at its start. Per-agent cursors prevent a following model call from beginning before the prior tool has completed.
 
-For an eligible single registry-dataset LangSmith run, `_harbor_run.yml` invokes `prewarm_harbor_snapshots.py` before shard execution. It is skipped for flat unified matrices, local datasets, `tau3-subset`, forced builds, and non-LangSmith sandboxes. The prewarmer uses the run's manifest/glob/limit selection order, downloads selected tasks, and prepares task plus separate verifier environments. Compose environments are skipped because they do not use snapshots.
+Claude Code sidechain steps are not flattened into the main history. The replayer creates a `subagent` chain under the main agent phase, gives it independent history and clock state, and nests that sidechain's LLM and tool calls beneath it. When ATIF tool-result metadata identifies a launched subagent, the replay recovers its prompt from the launching tool call.
 
-Prewarming is best effort: each environment has three attempts behind a concurrency semaphore, and the workflow uses `continue-on-error`. Failed or skipped prewarms fall back to a trial-time build; they do not erase a shard result.
+### Token attribution and no-double-counting invariant
 
-Before `harbor run`, the reusable workflow stages checked-out `deepagents`, `deepagents-code`, `acp`, and QuickJS sources into the LangGraph project's `.local_deps` for the sandbox install. For a branch comparison, it resolves and verifies an immutable remote SHA, overlays only those agent libraries, and deliberately retains the harness at the workflow ref. This separates the agent source under comparison from evaluation-infrastructure changes.
+An LLM run carries LangSmith chat-model metadata derived from the trial model (`provider/model`), overridden by an ATIF step's `model_name` when one exists. This attributes a model-switching trajectory to the model that made each call. It also carries the ATIF step ID and `usage_metadata`: prompt tokens (which already include cached input), completion tokens, total tokens, cache-read/cache-creation input details, and applicable reasoning output details. The original ATIF cost is retained as metadata when supplied.
 
-### Harnesses, tools, defaults, and secrets
+After batches post, the plugin marks the trial as per-call traced only if at least one emitted call contains usage. Its `_emit_usage_run` override then suppresses the stock trial-total usage run for that trial. This is the accounting boundary: LangSmith sees per-call usage once, rather than per-call usage plus the same trial total. A missing trajectory or trajectory without usage does not set the marker, so the stock total-usage fallback remains available.
 
-`langgraph.json` registers `bare`, `dcode`, and `tau3`. `bare` is the prompt-free SDK agent with a local shell rooted at the task work directory, a minimal `PATH`/`HOME`, optional task skills, forwarded task MCP tools, and—only when `TAVILY_API_KEY` exists—a bounded Tavily search tool. `dcode` uses the production headless CLI agent. Before it constructs that filesystem-backed agent, it turns `HARBOR_SESSION_ID` into an ASCII `[A-Za-z0-9_-]` assistant ID of at most 64 characters: unsafe or overlong source IDs gain a digest suffix, while an absent or entirely unusable ID receives a UUID-based `harbor-...` fallback. This makes path-like session IDs safe without turning distinct raw IDs that normalize alike into the same state directory.
+### Attempt isolation and dataset links
 
-`dcode` also populates its process-wide runtime model identity from the selected Harbor model and resolved profile before creating the CLI graph. The production prompt can therefore identify the model, context limit, and unsupported input modalities; a missing or malformed profile clears the optional fields and produces a warning rather than leaking a previous graph's identity. `tau3` uses task-forwarded MCP tools for the simulated-user conversation runtime.
+The plugin counts START events per trial name and scopes stable run IDs by attempt after the first attempt. Thus retry attempts have separate trace trees instead of colliding with the first attempt. It mirrors Harbor's pending queue decision: retry only when the END event has errors, every error type is retryable under the job's `RetryConfig`, and the attempt count is below `max_retries`.
 
-The graph builder applies provider safeguards: OpenAI models default to the Responses API unless callers explicitly choose otherwise; exact GLM-5.2 profiles get `reasoning_effort: high` only when no reasoning control is supplied; and Fireworks receives streaming, retry, and timeout defaults. A Harbor-only profile override supplies the 1,048,576-token input limit for `fireworks:accounts/fireworks/models/kimi-k3p1-pro` when its LangChain model profile lacks it. These are harness defaults, not unified-comparison constants—an explicit model kwarg wins.
+Root runs are intentionally created without `reference_example_id`. A predicted retry closes unlinked, remaining inspectable in the experiment but not counted as a dataset repetition. Only a final attempt records the task's example ID. The plugin injects that ID into the same PATCH that closes the root run; a later patch can be rejected once LangSmith considers the run complete. On job end it warns if the attempts it linked are not the attempts Harbor reports as kept—an operational signal to inspect retry-decision compatibility.
 
-Task-provided MCP definitions may use only remote `streamable-http` or SSE transports; `stdio` is rejected so a selectable dataset cannot define a local command to execute. `skills_dir` must be absolute and contain no `..`. The optional Tavily `web_search` tool clamps a request to 1–10 results and truncates rendered output at 20,000 characters; no key or no installed Tavily client means no tool, and a search exception becomes tool text rather than terminating a long run. The dcode and bare graphs attach this tool only when it is available.
+Failures in replay loading or upload are caught around the native-agent upload and logged with the trial name. They do not change whether Harbor closes, retries, verifies, or reports a trial.
 
-The dcode factory temporarily removes provider and LangSmith credential/control variables while it constructs the shell-backed agent and restores them afterward, so that construction does not pass those variables into the shell-backed agent environment. `TAVILY_API_KEY` is deliberately not in that shell-scrub set: it is read only to construct the gated search tool, and the workflow forwards it only to research agents. The workflow separately validates the selected sandbox, LangSmith and sandbox credentials, model-provider key, verifier/judge keys, and research Tavily key before execution. Research fails rather than silently losing its required web-search capability.
+## Reusable workflow operation
 
-## Unified multi-model comparisons
+`harbor.yml` dispatches one resolved model to `_harbor_run.yml`; the public workflow exposes Docker and LangSmith sandbox choices. The leaf passes `--agent langgraph` and the selected registered graph for Deep Agents graphs, while native `codex`, `claude-code`, and `pi` use their Harbor implementations. It passes the number of rollouts as Harbor attempts, a jobs directory for later aggregation, and this LangSmith plugin with the resolved dataset and shared experiment name. Shards of a category converge on that experiment name, while run ID/attempt and category keep reruns distinct.
 
-Use `unified_evals.yml` for a controlled comparison, not a general smoke test. It expands models, branches, category/harness groups, and selected tasks into a flat Harbor matrix, then combines an expected leaf grid into a scorecard. Defaults are `autonomous,conversation,research`; `context` is opt-in.
+Before sandbox execution, the reusable workflow validates the selected sandbox plus required LangSmith, provider, verifier/judge, and research-search credentials. It exposes secrets only to runtime steps, not dependency installation. It forwards `LANGSMITH_TRACING=true`, the API key, and `LANGSMITH_PROJECT` to the agent; Tavily is forwarded only for the research category. The dcode graph factory separately scrubs provider and LangSmith credential/control variables while it constructs its shell-backed agent, then restores them.
 
-| Category | Dataset | Harness policy |
-| --- | --- | --- |
-| `autonomous` | `harbor-index/harbor-index` | Fan out across selected code harnesses. |
-| `conversation` | `tau3-subset` | Always run pinned `tau3`; selected native Harbor agents may additionally run it. |
-| `context` | local `datasets/context-retrieval-evals` | Fan out across selected code harnesses. |
-| `research` | local `datasets/drbench-evals` | Fan out across selected code harnesses with pinned runtime settings. |
+Selection precedes partitioning: include-task matching and the total `n_tasks` cap form the selected set, then modulo sharding partitions it. An invalid or unmatched selection fails; a legitimate empty residual shard writes a marker for aggregation. The reusable workflow can construct the regular single-model shard matrix or accept an already-expanded flat matrix from unified comparisons, and aggregates the latter independently by category and agent implementation.
 
-The graph registry is the source of truth for code graphs: all registered graphs except the non-fan-out pinned `tau3` are selectable. `codex`, `claude-code`, and `pi` are native Harbor implementations. They are provider-gated (`codex` OpenAI, `claude-code` Anthropic, `pi` either), cannot run branch comparisons, and Claude Code rejects `reasoning_effort=minimal`. Exact task filters reject unknown names and narrow active categories to categories containing a requested task.
+### Graph and tool safety at the Harbor boundary
 
-```mermaid
-flowchart TD
-    Inputs["models categories profile branches harnesses"] --> Prep["unified_prep validates and packs"]
-    Prep --> Matrix["one outer model and branch entry"]
-    Matrix --> Harbor["flat category and shard leaves"]
-    Prep --> Expected["expected leaves and experiment map"]
-    Harbor --> Artifacts["per-leaf summaries"]
-    Expected --> Combine["validate completeness and rank"]
-    Artifacts --> Combine
-    Prep --> Usage["best effort LangSmith usage query"]
-    Usage --> Combine
-```
+The LangGraph project registers `dcode`, `bare`, and `tau3`. `bare` supplies a restricted local shell plus task-provided skills and MCP tools; `tau3` supports the simulated-user conversation runtime. Task-provided MCP definitions are restricted to remote HTTP or SSE transports, preventing a dataset from selecting a local `stdio` command. Optional Tavily search exists only when both its key and package are available; it limits result count and rendered text and returns error text rather than terminating a task when search fails.
 
-Caption: prep owns the expected comparison grid, allowing combination to expose absent work instead of silently omitting it.
+For dcode, `HARBOR_SESSION_ID` becomes a filesystem-safe assistant ID: valid short IDs are retained, normalization/overlength gains a hash suffix, and missing/unusable values become a UUID-based Harbor ID. Before graph creation, dcode also writes the selected model/profile identity into its process-wide runtime state and clears optional profile data when missing or malformed, preventing a previous graph's identity from leaking. The graph builder defaults OpenAI to the Responses API, gives only exact GLM-5.2 profiles a default high reasoning setting when unspecified, and supplies Fireworks streaming/retry/timeout defaults without overriding caller kwargs.
 
-### Comparability contract: fixed versus selectable
+## Focused contracts and safe changes
 
-| Fixed for a comparable scorecard | Caller-selectable, but hold fixed within the cohort |
-| --- | --- |
-| Category-to-dataset mapping; `tau3` for the conversation baseline; task profile and resulting task IDs; a resolved branch SHA; each category's verifier and score interpretation | Models; selected categories; profile (`full` or `lite`); exact task filter; code/native harnesses where permitted; current versus branch axis; rollouts; reasoning effort; judge model; retries; timeout multiplier; and normal category sandbox/concurrency inputs |
-| Research always uses `ubuntu-24.04-arm`, Docker, and concurrency `1` | The caller's `runner_label`, `sandbox_env`, and concurrency apply only to categories without an override |
+The two focused test modules are the executable contract for this integration:
 
-Changing a task set, harness, branch source, K/rollouts, reasoning setting, judge, or scoring baseline creates a new comparison cohort rather than a delta against an older score. Research judge changes are especially non-comparable: DRBench accepts its supported judges or one valid `openrouter/<vendor>/<model>` slug; otherwise research visibly falls back to `gpt-5.6-luna` while other categories retain the requested suite-wide judge.
+- `test_atif_runs.py` verifies per-call provider/model and cache metadata, main/subagent ancestry and dotted order, session-log tool timing, ordered byte batching, self-traced exclusion, stock-usage fallback, no-double-counting, attempt-specific IDs, final-only example links, and the warning for disagreement with Harbor's kept attempt.
+- `test_harbor_langsmith_integration.py` verifies published dependency constraints and local Make wiring, the workflow's stock LangGraph agent/plugin/dataset/attempt/job arguments, shell-input validation, runtime-only secret scope, sandbox allowlisting, and Tau3 wiring.
+- Existing graph and unified-prep tests cover registration, secret handling, model defaults, shell/skills/MCP restrictions, session identity, Tavily behavior, matrix preparation, task/profile validation, packing, and capacity guards.
 
-### Matrix and pool invariants
-
-`full` enumerates current task names; `lite` uses frozen high-signal lists. Full research is capped to a declared 30-task proportional sample, and a stale declared ID fails rather than silently changing a denominator.
-
-Prep produces one flat per-model matrix. Under the shard cap it uses one task per entry; over it, it allocates group budgets proportionally and packs tasks without dropping or duplicating them. Its derived pools enforce at most 40 concurrent tasks per model and 80 runners globally, including the branch axis. It rejects an outer GitHub matrix over its cap, branches exceeding the per-model budget, no jobs, and more than 400 post-pack jobs.
-
-Research's arm64 Docker/concurrency-1 override exists because DRBench images are arm64-only and each application stack is disk-heavy. The reusable Harbor workflow preserves every flat leaf's effective dataset, harness, runner, sandbox, and concurrency values, uses `fail-fast: false`, and aggregates independently by category and harness.
-
-### Combine and score interpretation
-
-Each expected `(model, branch, config, category)` leaf has a deterministic LangSmith experiment name and expected trace count. The combiner validates leaf-summary schema and rollout count, retains the expected grid, quarantines duplicates, marks missing artifacts incomplete, ranks by macro `avg@K`, and emits radar input only for at least three categories.
-
-For binary categories, `pass@K` is the fraction of tasks passing at least one of K rollouts, while `avg@K` is passing trials divided by expected trials; missing rollouts cannot inflate it. Research is a graded reward: its structural `pass@K` is zero, so read research `avg@K`/macro reward and overall macro `avg@K`, not overall pass@K. Incomplete rows are diagnostic partial rankings, not a clean leaderboard.
-
-Usage collection is best effort and isolated from publication: the usage job has the LangSmith key with only `contents: read`; the combine job has `contents: write`, downloads any usage artifact, and does not receive that key. Missing artifacts, usage, or post-processing warnings mean coverage is incomplete, not that all rollouts passed.
-
-## Focused change routes
-
-Use source-owning checks before dispatching paid work:
-
-```sh
-# From libs/evals
-uv run --group test pytest tests/unit_tests/test_harbor_langgraph_agent.py
-
-# From the repository root
-uv run --project libs/evals --group test pytest .github/scripts/tests/evals/test_unified_prep.py
-```
-
-The Harbor graph tests are deterministic adapter tests, not credentialed model or sandbox evaluations: they replace model construction, CLI construction, search, and MCP endpoints as needed. They pin graph registration, secret scrubbing and restoration, model identity/defaults and profile overrides, shell and skills wiring, MCP transport restrictions, session-ID normalization/collision resistance, and optional-search absence, bounds, output truncation, and failure behavior. Unified-prep tests pin category mapping, graph/native-agent eligibility, task/profile validation, local data presence, packing fidelity, category overrides, numeric validation, branch safety, expected leaf/experiment emission, and pool/job guards. Static unified-workflow tests protect workflow forwarding, matrix and artifact wiring, secret/permission separation, branch overlays, and aggregation behavior without a paid dispatch.
-
-## Operating checklist
-
-1. Run focused deterministic checks for implementation or orchestration changes.
-2. Run a narrow traced pytest eval to diagnose a particular real-model behavior; use repeated trials for stochastic behavioral comparisons.
-3. Run Harbor when task-owned verifier success is the question, and retain task, sandbox, verifier, and artifact context when diagnosing failure.
-4. Dispatch unified evals only for a controlled cohort; record the resolved task set, branch SHA, harness, rollouts, reasoning setting, judge, and category-specific runtime overrides.
-5. Check incomplete-row, missing-artifact, and research-judge-fallback warnings before interpreting a score or rank.
+When adding a native CLI format, extend the synthetic ATIF/session fixture and `result_call_ids()` first. Preserve the parent hierarchy, call-level usage condition, retry isolation, and same-close final link; these are the invariants that make traces useful without corrupting experiment counts or usage. Then run a narrow paid Harbor trial only to validate live credentials, sandbox behavior, and LangSmith service integration.

@@ -687,11 +687,9 @@ class TalonHost:
                 ):
                     return
 
-                pending = self._pending_tool_approvals.get(
-                    agent_conversation_id
-                ) or self._pending_planner_approvals.get(conversation_root)
-                if pending is not None:
-                    await self._handle_tool_approval_reply(channel, message, pending)
+                if await self._intercept_tool_approval_reply(
+                    channel, message, agent_conversation_id, conversation_root
+                ):
                     return
 
                 if await self._intercept_authorization_message(
@@ -1034,7 +1032,9 @@ class TalonHost:
         if not self._persist_planner_state(updated, create_workspace=True):
             return _PLANNER_SAVE_FAILURE_MESSAGE
         if rebound and previous_home is not None:
-            self._cancel_planner_approvals(conversation_root=previous_home.conversation_root)
+            pending = self._pending_planner_approvals.pop(previous_home.conversation_root, None)
+            if pending is not None and not pending.future.done():
+                pending.future.set_result("reject")
         if (store := self._cron_store()) is not None:
             store.resume_planner_wakes()
         verb = "rebound" if rebound else "bound"
@@ -1334,9 +1334,12 @@ class TalonHost:
         provider_key = _channel_key(channel, provider)
         conversation_root = self._conversation_root(provider_key, reaction.conversation_id)
         agent_conversation_id = self._agent_conversation_id(conversation_root)
-        pending = self._pending_tool_approvals.get(
-            agent_conversation_id
-        ) or self._pending_planner_approvals.get(conversation_root)
+        pending = self._pending_tool_approvals.get(agent_conversation_id)
+        planner = self._pending_planner_approvals.get(conversation_root)
+        if planner is not None and (
+            pending is None or planner.prompt_message_id == reaction.message_id
+        ):
+            pending = planner
         if pending is None:
             _log_tool_approval_reaction(
                 self.config.env,
@@ -1568,7 +1571,6 @@ class TalonHost:
                         provider=_channel_key(channel, turn.provider),
                         reply_conversation_id=message.conversation_id,
                         sender_id=message.sender_id,
-                        conversation_root=turn.conversation_root,
                     )
                 ),
                 authorization_handler=None
@@ -2546,12 +2548,7 @@ class TalonHost:
             self._prompt_locks[conversation_root] = lock
         return lock
 
-    def _cancel_planner_approvals(self, *, conversation_root: str | None = None) -> None:
-        if conversation_root is not None:
-            pending = self._pending_planner_approvals.pop(conversation_root, None)
-            if pending is not None and not pending.future.done():
-                pending.future.cancel()
-            return
+    def _cancel_planner_approvals(self) -> None:
         for pending in self._pending_planner_approvals.values():
             if not pending.future.done():
                 pending.future.cancel()
@@ -2599,7 +2596,7 @@ class TalonHost:
                 replace(self._planner_state, pending_planner_approval_tools=())
             )
 
-    async def _request_tool_approval(  # noqa: PLR0913  # binds channel and prompt serialization scope
+    async def _request_tool_approval(
         self,
         channel: ChannelAdapter,
         approval: ToolApprovalRequest,
@@ -2607,25 +2604,22 @@ class TalonHost:
         provider: str,
         reply_conversation_id: str,
         sender_id: str | None,
-        conversation_root: str | None = None,
     ) -> ToolApprovalDecision:
         if not sender_id:
             return "reject"
-        lock_key = conversation_root or approval.conversation_id
-        async with self._owner_prompt_lock(lock_key):
-            pending = self._create_pending_tool_approval(
-                approval,
-                provider=provider,
-                channel_conversation_id=reply_conversation_id,
-                sender_id=sender_id,
-            )
-            self._pending_tool_approvals[approval.conversation_id] = pending
-            try:
-                await self._send_tool_approval_prompt(channel, pending)
-                return await pending.future
-            finally:
-                if self._pending_tool_approvals.get(approval.conversation_id) is pending:
-                    del self._pending_tool_approvals[approval.conversation_id]
+        pending = self._create_pending_tool_approval(
+            approval,
+            provider=provider,
+            channel_conversation_id=reply_conversation_id,
+            sender_id=sender_id,
+        )
+        self._pending_tool_approvals[approval.conversation_id] = pending
+        try:
+            await self._send_tool_approval_prompt(channel, pending)
+            return await pending.future
+        finally:
+            if self._pending_tool_approvals.get(approval.conversation_id) is pending:
+                del self._pending_tool_approvals[approval.conversation_id]
 
     async def _request_planner_tool_approval(
         self,
@@ -2635,11 +2629,12 @@ class TalonHost:
         if not self._planner_state.enabled or home is None:
             return "reject"
         async with self._owner_prompt_lock(home.conversation_root):
-            home = self._planner_state.home
-            if not self._planner_state.enabled or home is None:
-                return "reject"
             resolved = await self._home_channel(home)
-            if resolved is None:
+            if (
+                resolved is None
+                or not self._planner_state.enabled
+                or self._planner_state.home != home
+            ):
                 return "reject"
             channel, provider = resolved
             pending = self._create_pending_tool_approval(
@@ -2678,6 +2673,41 @@ class TalonHost:
             lambda: send(pending.channel_conversation_id, pending.prompt_text)
         )
         pending.prompt_message_id = result.message_id
+
+    async def _intercept_tool_approval_reply(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        agent_conversation_id: str,
+        conversation_root: str,
+    ) -> bool:
+        main = self._pending_tool_approvals.get(agent_conversation_id)
+        planner = self._pending_planner_approvals.get(conversation_root)
+        quoted = message.metadata.get("quoted_message_id")
+        pending = main
+        if quoted is not None:
+            if planner is not None and quoted == planner.prompt_message_id:
+                pending = planner
+            elif main is None or quoted != main.prompt_message_id:
+                return False
+        elif (
+            planner is not None
+            and main is not None
+            and _parse_tool_approval_reply(message.text) is not None
+        ):
+            await send_with_retry(
+                lambda: channel.send_message(
+                    message.conversation_id,
+                    "Two approvals are pending. React to the specific prompt with 👍 or 👎.",
+                )
+            )
+            return True
+        elif main is None and _parse_tool_approval_reply(message.text, batch=True) is not None:
+            pending = planner
+        if pending is None:
+            return False
+        await self._handle_tool_approval_reply(channel, message, pending)
+        return True
 
     async def _handle_tool_approval_reply(
         self,

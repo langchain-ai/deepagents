@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-import pytest
 from deepagents.backends import StateBackend
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -1130,10 +1129,10 @@ async def test_worker_approval_expiry_emits_resumed_lifecycle_event() -> None:
     await asyncio.wait_for(done.wait(), timeout=2)
 
 
-async def test_rebinding_home_conversation_cancels_pending_planner_approvals(
+async def test_rebinding_home_rejects_visible_and_queued_planner_approvals(
     tmp_path: Path,
 ) -> None:
-    """Rebinding `/planner on` to a new Owner DM cancels approvals pending in the old DM."""
+    """A rebind denies outstanding requests without moving prompts or cancelling jobs."""
     channel = _owner_channel("U_OWNER")
     config = TalonConfig(assistant_id="test", home=tmp_path)
 
@@ -1164,16 +1163,19 @@ async def test_rebinding_home_conversation_cancels_pending_planner_approvals(
                 metadata={"is_dm": True},
             ),
         )
-        pending_task = asyncio.create_task(
-            host._request_planner_tool_approval(
-                ToolApprovalRequest(
-                    conversation_id="planner:0",
-                    interrupt_id="int-rebind",
-                    action_requests=({"name": "deploy_fix", "args": {}},),
-                    source_label="Planner",
+        pending_tasks = [
+            asyncio.create_task(
+                host._request_planner_tool_approval(
+                    ToolApprovalRequest(
+                        conversation_id="planner:0",
+                        interrupt_id=f"int-{i}",
+                        action_requests=({"name": "deploy_fix", "args": {}},),
+                        source_label="Planner",
+                    )
                 )
             )
-        )
+            for i in range(2)
+        ]
         for _ in range(50):
             if host._pending_planner_approvals:
                 break
@@ -1190,12 +1192,76 @@ async def test_rebinding_home_conversation_cancels_pending_planner_approvals(
                 metadata={"is_dm": True},
             ),
         )
-        with pytest.raises(asyncio.CancelledError):
-            await pending_task
+        assert await asyncio.wait_for(asyncio.gather(*pending_tasks), 1) == ["reject", "reject"]
+        assert not any(chat == "D_NEW" and "deploy_fix" in text for chat, text in channel.sent)
 
         assert host._pending_planner_approvals == {}
         assert host.planner_state.home is not None
         assert host.planner_state.home.conversation_id == "D_NEW"
         assert host.planner_state.pending_planner_approval_tools == ()
+    finally:
+        await host.stop()
+
+
+async def test_home_turn_can_request_approval_while_worker_waits(tmp_path: Path) -> None:
+    main_done = asyncio.get_running_loop().create_future()
+
+    class Runtime(_ApprovalTestRuntime):
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            assert request.text == "Yes please check the build"
+            assert request.approval_handler is not None
+            decision = await request.approval_handler(
+                ToolApprovalRequest(
+                    conversation_id=request.conversation_id,
+                    interrupt_id="main",
+                    action_requests=({"name": "check_build", "args": {}},),
+                )
+            )
+            main_done.set_result(decision)
+            return AgentResult(text="done")
+
+    channel = _owner_channel()
+    host = TalonHost(
+        config=TalonConfig(assistant_id="test", home=tmp_path), agent=Runtime(), channels=[channel]
+    )
+
+    async def send(text: str) -> None:
+        await host.receive_message(
+            channel, ChannelMessage("D_HOME", text, "U_OWNER", metadata={"is_dm": True})
+        )
+
+    async def wait_for_prompt(tool_name: str) -> None:
+        for _ in range(100):
+            if any(tool_name in text for _, text in channel.sent):
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(tool_name)
+
+    await host.start()
+    try:
+        await send("/planner on")
+        channel.next_message_id = "worker-prompt"
+        worker = asyncio.create_task(
+            host._request_planner_tool_approval(
+                ToolApprovalRequest(
+                    conversation_id="worker",
+                    interrupt_id="worker",
+                    action_requests=({"name": "deploy_fix", "args": {}},),
+                )
+            )
+        )
+        await wait_for_prompt("deploy_fix")
+        channel.next_message_id = "main-prompt"
+        await send("Yes please check the build")
+        await wait_for_prompt("check_build")
+        await send("approve")
+        assert "Two approvals" in channel.sent[-1][1]
+        await channel.receive_reaction(
+            "👎", conversation_id="D_HOME", message_id="worker-prompt", sender_id="U_OWNER"
+        )
+        assert await asyncio.wait_for(worker, 1) == "reject"
+        assert not main_done.done()
+        await send("approve")
+        assert await asyncio.wait_for(main_done, 1) == "approve"
     finally:
         await host.stop()

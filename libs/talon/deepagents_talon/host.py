@@ -41,6 +41,7 @@ from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.cron.errors import CronJobError
 from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import is_silent
+from deepagents_talon.deadlines import run_with_utc_deadline
 from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
 from deepagents_talon.interfaces import (
@@ -1358,13 +1359,20 @@ class TalonHost:
 
     async def _bounded_scheduled_run(self, job: CronJob, conversation_id: str) -> str:
         """Run one scheduled job under its timeout, repairing the thread on expiry."""
+
+        async def invoke() -> AgentResult:
+            return await self._invoke_agent(
+                conversation_id=conversation_id,
+                text=job.prompt,
+                metadata={**_scheduled_metadata(job), **await self._scheduled_history(job)},
+            )
+
         try:
-            async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
-                result = await self._invoke_agent(
-                    conversation_id=conversation_id,
-                    text=job.prompt,
-                    metadata={**_scheduled_metadata(job), **await self._scheduled_history(job)},
-                )
+            result = await run_with_utc_deadline(
+                invoke,
+                timeout_seconds=_SCHEDULED_RUN_TIMEOUT_SECONDS,
+                timeout_message=f"Scheduled job {job.id} exceeded wall-clock timeout",
+            )
         except TimeoutError:
             log_event(
                 logger,

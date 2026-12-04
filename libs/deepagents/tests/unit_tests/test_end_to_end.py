@@ -1510,7 +1510,7 @@ class TestBinaryContentOffload:
 
         values = agent.get_state(config).values
         checkpointed = next(m for m in values["messages"] if m.type == "tool")
-        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}]
+        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}]
         assert (tmp_path / "blobs" / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
         assert self._sent_tool_message(model, 1).content == [{"type": "image", "mime_type": "image/png", "base64": _OFFLOAD_PNG_B64}]
         assert downloads == [[f"/blobs/{_OFFLOAD_PNG_DIGEST}"]]
@@ -1571,7 +1571,7 @@ class TestBinaryContentOffload:
         agent = self._agent(backend, model, InMemorySaver())
         agent.invoke({"messages": [HumanMessage(content="Read the image")]}, {"configurable": {"thread_id": "a"}})
         downloads = self._record_downloads(backend, monkeypatch)
-        forged = HumanMessage(content=[{"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}])
+        forged = HumanMessage(content=[{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}])
 
         agent.invoke({"messages": [forged]}, {"configurable": {"thread_id": "b"}})
 
@@ -1629,7 +1629,7 @@ class TestBinaryContentOffload:
         agent.invoke({"messages": [HumanMessage(content="Read the image")]}, config)
 
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
-        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}]
+        assert checkpointed.content == [{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}]
         assert (tmp_path / "blobs" / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
 
     @staticmethod
@@ -1656,7 +1656,7 @@ class TestBinaryContentOffload:
                 agent.invoke(payload, config)
 
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "human")
-        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
         assert (tmp_path / "blobs" / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
         assert all(self._sent_human_image(model, call)["base64"] == _OFFLOAD_PNG_B64 for call in range(2))
         # Payloads loaded in one run are not carried into the next.
@@ -1673,7 +1673,7 @@ class TestBinaryContentOffload:
 
         humans = [m for m in agent.get_state(config).values["messages"] if m.type == "human"]
         assert humans[0].content == "Hello"
-        assert humans[1].content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        assert humans[1].content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
 
     def test_human_message_image_answered_before_offload_is_offloaded(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -1692,8 +1692,8 @@ class TestBinaryContentOffload:
         agent.invoke({"messages": [second]}, config)
 
         humans = [m for m in agent.get_state(config).values["messages"] if m.type == "human"]
-        assert humans[0].content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
-        assert humans[1].content[0] == {"type": "image", "mime_type": "image/png", "deepagents_blob": hashlib.sha256(other).hexdigest()}
+        assert humans[0].content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
+        assert humans[1].content[0] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": hashlib.sha256(other).hexdigest()}}
 
     def test_evicted_human_message_image_keeps_eviction_tag(self, tmp_path: Path) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -1710,7 +1710,7 @@ class TestBinaryContentOffload:
 
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "human")
         assert checkpointed.additional_kwargs.get("lc_evicted_to")
-        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
 
     @pytest.mark.parametrize("use_async", [False, True])
     async def test_create_deep_agent_offloads_tool_screenshots_to_a_routed_backend(self, tmp_path: Path, *, use_async: bool) -> None:
@@ -1746,7 +1746,7 @@ class TestBinaryContentOffload:
 
         assert (tmp_path / _OFFLOAD_PNG_DIGEST).read_bytes() == _OFFLOAD_PNG
         checkpointed = next(m for m in agent.get_state(config).values["messages"] if m.type == "tool")
-        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "deepagents_blob": _OFFLOAD_PNG_DIGEST}
+        assert checkpointed.content[1] == {"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": _OFFLOAD_PNG_DIGEST}}
         sent = self._sent_tool_message(model, 1).content[1]
         assert sent == {"type": "image", "mime_type": "image/png", "base64": _OFFLOAD_PNG_B64}
 

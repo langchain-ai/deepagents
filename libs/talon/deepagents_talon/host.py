@@ -64,6 +64,7 @@ from deepagents_talon.interfaces import (
     MCPReloadableRuntime,
     ModelSelectableRuntime,
     PlannerRuntime,
+    PlannerWorkerRuntime,
     ProgressMessageHandler,
     ReactionChannelAdapter,
     SendResult,
@@ -105,6 +106,7 @@ from deepagents_talon.planner import (
     ensure_planner_dir,
     format_planner_events,
     format_planner_status,
+    format_planner_worker_event,
     is_planner_dm,
     load_planner_state,
     planner_thread_id,
@@ -116,6 +118,7 @@ from deepagents_talon.speech import _is_voice_message, transcribe_voice_message
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from deepagents_talon.background import BackgroundJobInfo
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
     from deepagents_talon.cron.jobs import CronJob, CronOrigin
@@ -378,6 +381,8 @@ class TalonHost:
         )
         self._planner_deliveries: deque[str] = deque()
         self._planner_delivery_task: asyncio.Task[None] | None = None
+        if isinstance(self.agent, PlannerWorkerRuntime):
+            self.agent.set_planner_worker_handler(self._on_planner_worker_complete)
         self._pending_tool_approvals: dict[str, _PendingToolApproval] = {}
         self._pending_questions: dict[str, _PendingQuestions] = {}
         self._pending_authorizations: dict[str, _PendingAuthorization] = {}
@@ -522,6 +527,8 @@ class TalonHost:
 
         self._stopped.clear()
         self._running = True
+        if isinstance(self.agent, PlannerWorkerRuntime):
+            self.agent.set_planner_worker_handler(self._on_planner_worker_complete)
         if isinstance(self.agent, BackgroundRuntime):
             self._background_loop = asyncio.create_task(self._process_background_results())
         logger.info("Talon host started for assistant %s", self.config.assistant_id)
@@ -540,6 +547,9 @@ class TalonHost:
         if self._background_loop is not None:
             self._background_loop.cancel()
             await asyncio.gather(self._background_loop, return_exceptions=True)
+        if isinstance(self.agent, PlannerWorkerRuntime):
+            self.agent.set_planner_worker_handler(None)
+            await self._stop_component(self._cancel_planner_workers, "planner workers")
         await self._planner_runner.stop()
         await self._cancel_planner_deliveries()
         await self._cancel_all()
@@ -576,7 +586,7 @@ class TalonHost:
 
     async def _stop_component(
         self,
-        stop: Callable[[], Awaitable[None]],
+        stop: Callable[[], Awaitable[object]],
         component: str,
     ) -> None:
         try:
@@ -951,7 +961,12 @@ class TalonHost:
         if not argument:
             store = self._cron_store()
             wakes = store.list_planner_wakes() if store is not None else ()
-            return format_planner_status(self._planner_state, wakes=wakes)
+            workers = (
+                self.agent.list_planner_workers()
+                if isinstance(self.agent, PlannerWorkerRuntime)
+                else ()
+            )
+            return format_planner_status(self._planner_state, wakes=wakes, workers=workers)
         if argument == "on":
             return self._enable_planner(
                 channel, message, conversation_root=conversation_root, provider=provider
@@ -1008,11 +1023,13 @@ class TalonHost:
             return _PLANNER_SAVE_FAILURE_MESSAGE
         if (store := self._cron_store()) is not None:
             store.pause_planner_wakes()
+        await self._cancel_planner_workers()
         await self._planner_runner.cancel_in_flight()
         await self._cancel_planner_deliveries()
         return "Planner disabled. Workspace markdown files and thread history are preserved."
 
     async def _reset_planner_thread(self) -> str:
+        await self._cancel_planner_workers()
         await self._planner_runner.cancel_in_flight()
         await self._cancel_planner_deliveries()
         updated = PlannerState(
@@ -1024,6 +1041,20 @@ class TalonHost:
         if not self._persist_planner_state(updated):
             return _PLANNER_SAVE_FAILURE_MESSAGE
         return "Planner thread reset. Workspace markdown files are preserved."
+
+    async def _cancel_planner_workers(self) -> bool:
+        if isinstance(self.agent, PlannerWorkerRuntime):
+            return await self.agent.cancel_planner_workers()
+        return True
+
+    def _on_planner_worker_complete(self, info: BackgroundJobInfo) -> None:
+        self.enqueue_planner_event(
+            PlannerEvent(
+                source="worker",
+                text=format_planner_worker_event(info),
+                goal=info.goal,
+            )
+        )
 
     def _persist_planner_state(
         self,
@@ -1873,6 +1904,8 @@ class TalonHost:
             if await self._cancel_conversation_tasks(current) is _CancelOutcome.TIMEOUT:
                 return False
         if clears_planner:
+            if not await self._cancel_planner_workers():
+                return False
             if not await self._planner_runner.cancel_in_flight():
                 return False
             await self._cancel_planner_deliveries()

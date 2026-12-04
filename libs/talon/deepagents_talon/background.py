@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import logging
 import time
+from collections.abc import Callable
 from contextlib import aclosing, contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -20,11 +21,12 @@ from langgraph.types import Command
 from langgraph_sdk import get_client
 
 from deepagents_talon.authorization import set_authorization_handler
+from deepagents_talon.interfaces import normalize_goal
 from deepagents_talon.subagent_control import _MAX_EVENTS, ACTIVE_CONTROL, SubagentControl
 from deepagents_talon.tool_approvals import APPROVAL_OPERATOR
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Generator, Iterable, Sequence
 
     from deepagents import CompiledSubAgent, SubAgent
     from deepagents.middleware.async_subagents import AsyncSubAgent
@@ -168,6 +170,32 @@ def _track_consumed_results(owner: str, results: dict[str, str]) -> Generator[No
         _LISTING_STATE.reset(listing_token)
 
 
+@dataclass(frozen=True, slots=True)
+class BackgroundJobInfo:
+    """Snapshot of a background subagent job for inspection and completion routing.
+
+    Args:
+        task_id: Unique background task identifier (also used as Worker `thread_id`).
+        owner: Parent conversation or Planner thread identifier.
+        name: Subagent type name.
+        status: Current lifecycle state (`running`, `cancelling`, `finished`, `cancelled`).
+        goal: Optional Goal label associated with a Planner Worker.
+        result: Final result summary once completed or failed.
+        tools: Extra tools explicitly attached for this invocation, if any.
+    """
+
+    task_id: str
+    owner: str
+    name: str
+    status: str
+    goal: str | None = None
+    result: str | None = None
+    tools: tuple[str, ...] | None = None
+
+
+BackgroundCompletionHandler = Callable[[BackgroundJobInfo], None]
+
+
 @dataclass
 class _Job:
     owner: str
@@ -178,6 +206,7 @@ class _Job:
     notified: bool = False
     deliveries: int = 0
     tools: list[str] | None = None
+    goal: str | None = None
     control: SubagentControl = field(default_factory=SubagentControl)
     external: bool = False
     notified_at: float = 0.0
@@ -188,25 +217,45 @@ class _Job:
             return "cancelling" if self.cancelled else "running"
         return "cancelled" if self.cancelled else "finished"
 
+    def to_info(self, task_id: str, *, status: str | None = None) -> BackgroundJobInfo:
+        """Build an immutable snapshot of this job."""
+        return BackgroundJobInfo(
+            task_id=task_id,
+            owner=self.owner,
+            name=self.name,
+            status=self.status if status is None else status,
+            goal=self.goal,
+            result=self.result,
+            tools=tuple(self.tools) if self.tools is not None else None,
+        )
+
 
 class BackgroundSubagents(AgentMiddleware):
     """Keep SDK task invocations alive independently of the main conversation turn."""
 
     def __init__(
-        self, inline_timeout: float = _INLINE_TIMEOUT_SECONDS, *, max_running: int = _MAX_RUNNING
+        self,
+        inline_timeout: float = _INLINE_TIMEOUT_SECONDS,
+        *,
+        max_running: int = _MAX_RUNNING,
+        pool_scope: str = "shared across all conversations",
     ) -> None:
         """Keep task handles and results in memory only.
 
         Args:
             inline_timeout: Seconds a scheduled run may spend in one delegation.
-            max_running: Background worker limit shared across conversations and configured copies.
+            max_running: Background worker limit shared across configured copies of this pool.
+            pool_scope: Human-readable pool ownership note included in model instructions.
         """
         if max_running <= 0:
             msg = "max_running must be positive"
             raise ValueError(msg)
         self._max_running = max_running
+        self._pool_scope = pool_scope
         self._jobs: dict[str, _Job] = {}
         self._lock = asyncio.Lock()
+        # Shared mutable holder so shallow copies from `configured()` observe handler updates.
+        self._on_complete_box: list[BackgroundCompletionHandler | None] = [None]
         # Built here rather than per configured copy: `configured` shallow-copies this
         # middleware, so one ceiling covers every graph sharing these workers.
         self._inline_slots = asyncio.Semaphore(_MAX_INLINE_RUNNING)
@@ -255,6 +304,7 @@ class BackgroundSubagents(AgentMiddleware):
                     if state is not None and key in state.returned and job.result is not None
                     else job.result,
                     "tools": job.tools,
+                    **({"goal": job.goal} if job.goal is not None else {}),
                 }
                 for key, job, status in jobs
             ]
@@ -299,6 +349,7 @@ class BackgroundSubagents(AgentMiddleware):
                     {key: receipt[key] for key in ("message_id", "status")}
                     for receipt in job.control.messages
                 ],
+                **({"goal": job.goal} if job.goal is not None else {}),
             }
 
         @tool
@@ -331,6 +382,35 @@ class BackgroundSubagents(AgentMiddleware):
             spec["name"]: cast("AsyncSubAgent", spec) for spec in subagents if "graph_id" in spec
         }
         return middleware
+
+    def set_completion_handler(self, handler: BackgroundCompletionHandler | None) -> None:
+        """Register or clear a callback invoked when a background job finishes or fails.
+
+        When set, completed non-cancelled jobs are marked notified and handed
+        immediately to `handler` instead of waiting for `results()` polling.
+
+        Args:
+            handler: Callback receiving a `BackgroundJobInfo` snapshot, or `None`.
+        """
+        self._on_complete_box[0] = handler
+
+    def active_jobs(self, owner: str | None = None) -> list[BackgroundJobInfo]:
+        """Return immutable snapshots of currently running or cancelling jobs.
+
+        Args:
+            owner: Optional thread filter; omit to list all active jobs in this pool.
+
+        Returns:
+            Snapshots of non-external jobs whose worker task is still active.
+        """
+        return [
+            job.to_info(task_id)
+            for task_id, job in self._jobs.items()
+            if not job.external
+            and (owner is None or job.owner == owner)
+            and job.worker is not None
+            and not job.worker.done()
+        ]
 
     def owners(self) -> set[str]:
         """Return threads with running work, unprocessed results, or an expected reply."""
@@ -370,7 +450,7 @@ class BackgroundSubagents(AgentMiddleware):
         if not scheduled:
             instructions += (
                 f" You can run at most {self._max_running} background subagents concurrently, "
-                "shared across all conversations. "
+                f"{self._pool_scope}. "
                 "Batch or stagger additional work as results arrive; excess launches are refused."
             )
         hidden = HIDDEN_ASYNC_TOOLS | _SCHEDULED_HIDDEN_TOOLS if scheduled else HIDDEN_ASYNC_TOOLS
@@ -427,6 +507,7 @@ class BackgroundSubagents(AgentMiddleware):
             task_id = f"subagent-{uuid4().hex}"
             job = _Job(owner, str(request.tool_call["args"].get("subagent_type", "")))
             job.tools = request.tool_call["args"].get("tools")
+            job.goal = normalize_goal(request.tool_call["args"].get("goal"))
             job.control.supported = (
                 request.tool_call["name"] == "task" and job.name in self.messageable
             )
@@ -541,6 +622,13 @@ class BackgroundSubagents(AgentMiddleware):
             job.control.record("timed_out" if timeout.expired() else "error")
         finally:
             job.control.record("finished")
+            handler = self._on_complete_box[0]
+            if handler is not None and not job.cancelled and job.result is not None:
+                job.notified, job.notified_at = True, time.monotonic()
+                try:
+                    handler(job.to_info(task_id, status="finished"))
+                except Exception:
+                    logger.exception("Background completion handler failed for %s", task_id)
 
     async def _run_remote(self, request: ToolCallRequest) -> str:
         spec = self._remote[request.tool_call["args"]["subagent_type"]]

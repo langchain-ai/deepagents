@@ -13,7 +13,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from deepagents_talon.authorization import AuthorizationHandler
-    from deepagents_talon.background import BackgroundSubagents
+    from deepagents_talon.background import (
+        BackgroundCompletionHandler,
+        BackgroundJobInfo,
+        BackgroundSubagents,
+    )
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
     from deepagents_talon.planner import PlannerMessageHandler
@@ -462,6 +466,20 @@ class PlannerRuntime(Protocol):
         Args:
             conversation_id: Persistent Planner thread identifier to repair.
         """
+
+
+@runtime_checkable
+class PlannerWorkerRuntime(Protocol):
+    """Optional runtime capability for Planner-delegated checkpointed Workers."""
+
+    def set_planner_worker_handler(self, handler: BackgroundCompletionHandler | None) -> None:
+        """Register the host callback invoked when a Planner Worker finishes or fails."""
+
+    def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
+        """Return currently active Planner Workers across all Goals."""
+
+    async def cancel_planner_workers(self) -> bool:
+        """Cancel all in-flight Planner Workers without touching Main Agent subagents."""
 
 
 def normalize_goal(raw: object) -> str | None:

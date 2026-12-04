@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    ModelRequest,
+    ModelResponse,
+    TracePolicy,
+    omit_payload,
+)
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -56,6 +62,8 @@ def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:
 
 class TalonMCPMiddleware(AgentMiddleware):
     """Bind MCP schemas and authorize remote tool calls."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     name = "TalonMCPMiddleware"
 

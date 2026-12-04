@@ -698,6 +698,17 @@ class TestCheckTool:
         assert tasks["thread_abc"]["status"] == "success"
         assert tasks["thread_abc"]["last_updated_at"] != "2024-01-15T10:30:00Z"
 
+    def test_check_completed_task_reads_the_last_message_not_the_whole_thread(self) -> None:
+        client = MagicMock()
+        client.runs.get.return_value = {"run_id": "run_xyz", "status": "success"}
+        last = {"role": "assistant", "content": "Analysis complete: found 3 issues."}
+        client.threads.search.return_value = [{"thread_id": "thread_abc", "status": "idle", "extracted": {"last_message": last}}]
+
+        parsed = json.loads(self._check(client).update["messages"][0].content)
+
+        assert parsed["result"] == "Analysis complete: found 3 issues."
+        client.threads.get.assert_not_called()
+
     def _check(self, mock_client: MagicMock, status: str = "running") -> Command:
         check = _build_async_subagent_tools([_make_spec()])[1]
         with patch("deepagents.middleware.async_subagents.get_sync_client", return_value=mock_client):
@@ -1185,7 +1196,7 @@ class TestAsyncTools:
     async def test_async_check_returns_command(self, mock_get_client: MagicMock) -> None:
         mock_client = MagicMock()
         mock_client.runs.get = _async_return({"run_id": "run_xyz", "status": "success"})
-        mock_client.threads.get = _async_return({"values": {"messages": [{"role": "assistant", "content": "Done!"}]}})
+        mock_client.threads.search = _async_return([{"status": "idle", "extracted": {"last_message": {"role": "assistant", "content": "Done!"}}}])
         mock_get_client.return_value = mock_client
 
         tools = _build_async_subagent_tools([_make_spec()])
@@ -1737,6 +1748,7 @@ class _FakeServer:
         self.fail_runs = fail_runs
         self.threads = MagicMock()
         self.threads.get = self._get_thread
+        self.threads.search = self._search_threads
         self.threads.create = self._create_thread
         self.runs = MagicMock()
         self.runs.get = self._get_run
@@ -1747,6 +1759,20 @@ class _FakeServer:
         if self.thread_data.get(thread_id) is _MISSING:
             raise _NotFoundError
         return self.thread_data.get(thread_id, {"status": "idle", "values": {}, "interrupts": {}})
+
+    async def _search_threads(
+        self, *, ids: list[str], select: list[str], extract: dict[str, str] | None = None, **_kwargs: Any
+    ) -> list[dict[str, Any]]:
+        """Like the Agent Server: only the selected fields, plus `extracted` (here only a last message)."""
+        (thread_id,) = ids
+        thread = self.thread_data.get(thread_id, {"status": "idle", "values": {}, "interrupts": {}})
+        if thread is _MISSING:
+            return []
+        found = {"thread_id": thread_id, **{key: thread[key] for key in select if key in thread}}
+        if extract:
+            messages = (thread.get("values") or {}).get("messages") or [None]
+            found["extracted"] = dict.fromkeys(extract, messages[-1])
+        return [found]
 
     async def _create_thread(self, **kwargs: Any) -> dict[str, Any]:
         self.created_threads.append(kwargs.get("thread_id", "thread_abc"))
@@ -1945,6 +1971,15 @@ class TestParentNotifier:
         }
         assert "<result>\nfound it\n</result>" in _woken_text(server)
 
+    async def test_parent_status_is_read_without_its_state(self) -> None:
+        server = _FakeServer()
+        server.threads.get = AsyncMock(side_effect=server.threads.get)
+
+        await _call_callback("aafter_agent", {"messages": [AIMessage(content="found it")]}, MagicMock(), server=server)
+
+        assert server.wakes()
+        server.threads.get.assert_not_awaited()
+
     async def test_thread_without_a_subagent_name_falls_back_to_the_graph(self) -> None:
         """Task threads created before `subagent_name` existed name the subagent by its graph."""
         server = _FakeServer()
@@ -2079,21 +2114,43 @@ class TestParentPull:
         assert "<result>\nremote done\n</result>" in _text(update["messages"][0])
         assert update["async_tasks"]["thread_abc"]["status"] == "success"
 
+    async def test_check_reads_the_last_message_not_the_whole_thread(self) -> None:
+        """Tasks are checked before every model call, so a check must not download the subagent's state."""
+        server = _ended()
+        server.threads.get = AsyncMock(side_effect=server.threads.get)
+
+        update = await _pull("abefore_model", _lead_state(), server)
+
+        assert "<result>\nremote done\n</result>" in _text(update["messages"][0])
+        server.threads.get.assert_not_awaited()
+
+    async def test_server_without_extract_falls_back_to_reading_the_thread(self) -> None:
+        server = _ended()
+
+        async def ignores_extract(**_kwargs: Any) -> list[dict[str, Any]]:
+            return [{"thread_id": "thread_abc", "status": "idle"}]
+
+        server.threads.search = ignores_extract
+
+        update = await _pull("abefore_model", _lead_state(), server)
+
+        assert "<result>\nremote done\n</result>" in _text(update["messages"][0])
+
     async def test_unreadable_thread_is_checked_again_not_reported_as_success(self) -> None:
         """A paused subagent's run ends as `success`; only its thread shows the pause, so a failed read can't decide."""
         server = _FakeServer(
             {"thread_abc": {"status": "interrupted", "values": {}, "interrupts": {"t": [{"id": "int_q", "value": "Which repo?"}]}}},
             {"run_id": "run_xyz", "status": "success"},
         )
-        readable = server.threads.get
+        readable = server.threads.search
 
-        async def unreachable(**_kwargs: Any) -> dict[str, Any]:
+        async def unreachable(**_kwargs: Any) -> list[dict[str, Any]]:
             msg = "network error"
             raise RuntimeError(msg)
 
-        server.threads.get = unreachable
+        server.threads.search = unreachable
         skipped = await _pull("abefore_model", _lead_state(), server)
-        server.threads.get = readable
+        server.threads.search = readable
         recovered = await _pull("abefore_model", _lead_state(), server)
 
         assert skipped is None

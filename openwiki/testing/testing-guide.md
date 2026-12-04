@@ -1,154 +1,138 @@
 ---
 type: testing guide
 title: Testing Guide
-description: Package-local test routes and focused regression targets for Deep Agents SDK filesystem and media behavior, dcode launch and model flows, Talon host and MCP authentication, and release automation.
-tags: [testing, deepagents, dcode, talon, release-automation, regression-tests]
+description: Focused validation routes and behavioral test boundaries for Deep Agents async delegation and filesystem recovery, dcode remote transport, and Talon host, history, channel, background, and storage contracts.
+tags: [testing, deepagents, dcode, talon, async, filesystem]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
+    at: 2026-12-03T08:05:09.116Z
 sources:
-  - id: openwiki-source-a5116e7a92fd114b50b38c00
-    resource: repo://.github/scripts/release/release_pr_test_evidence.py
-  - id: openwiki-source-6e115e2c0860618907327d75
-    resource: repo://.github/scripts/tests/release/test_release_please_workflow.py
-  - id: openwiki-source-79c2270e5e8602cce058b8ee
-    resource: repo://.github/scripts/tests/release/test_release_pr_test_evidence.py
-  - id: openwiki-source-39d54136e46ddcf03c3b97f8
-    resource: repo://.github/workflows/refresh_shard_weights.yml
   - id: openwiki-source-006b62af9993da1b48c11de8
     resource: repo://libs/code/Makefile
-  - id: openwiki-source-e414fe29f1096412fb230036
-    resource: repo://libs/code/scripts/update_shard_weights.py
-  - id: openwiki-source-ab97e56cec03fa0232d357a1
-    resource: repo://libs/code/tests/unit_tests/_sharding.py
-  - id: openwiki-source-669a6d1361755f2deb4515d2
-    resource: repo://libs/code/tests/unit_tests/test_model_metadata.py
-  - id: openwiki-source-f598809da8d8fbff2d7ae090
-    resource: repo://libs/code/tests/unit_tests/test_server_manager.py
-  - id: openwiki-source-506bc86bf648cf0f5371e3c4
-    resource: repo://libs/code/tests/unit_tests/test_sharding.py
+  - id: openwiki-source-439d3e6c6f1b62e6d282df3f
+    resource: repo://libs/code/tests/unit_tests/test_remote_client.py
   - id: openwiki-source-0f308f1610986e2f3ed6d53c
     resource: repo://libs/deepagents/Makefile
+  - id: openwiki-source-6ce85b02eabe462f99e0c912
+    resource: repo://libs/deepagents/tests/unit_tests/test_async_subagents.py
+  - id: openwiki-source-10e4084b6aa57e5cc82620b3
+    resource: repo://libs/deepagents/tests/unit_tests/test_end_to_end.py
+  - id: openwiki-source-fb60ee46c55b974b8341651c
+    resource: repo://libs/DEVELOPMENT.md
   - id: openwiki-source-ba53b2ab73965694b2510a58
     resource: repo://libs/talon/Makefile
-  - id: openwiki-source-a69daa62c9a3eb9a49f09bf9
-    resource: repo://libs/talon/tests/test_host.py
-  - id: openwiki-source-df8e616d4a20b5878bc1a05e
-    resource: repo://libs/talon/tests/test_mcp_auth.py
-  - id: openwiki-source-4d6726e17c8a0c78539a7d33
-    resource: repo://libs/talon/tests/test_runtime.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+  - id: openwiki-source-2071dfaad129fc4e63631466
+    resource: repo://libs/talon/tests/integration_tests/test_history_providers.py
+  - id: openwiki-source-82dab853903c3a574614fd1e
+    resource: repo://libs/talon/tests/unit_tests/test_background.py
+  - id: openwiki-source-1b21a0f324fcb4ecf060f5eb
+    resource: repo://libs/talon/tests/unit_tests/test_history_backends.py
+  - id: openwiki-source-dc9116ca16bc5a6600e9b7a0
+    resource: repo://libs/talon/tests/unit_tests/test_history_visibility.py
+  - id: openwiki-source-06d3e41642ffa8b7153931b6
+    resource: repo://libs/talon/tests/unit_tests/test_store_archive.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
 # Testing Guide
 
-Run the narrowest package-owned route that reaches the changed observable boundary. Product tests exercise an SDK graph, dcode client/server boundary, or Talon host boundary; sharding and release workflow tests validate the control plane that schedules or releases those products. They complement, rather than replace, a focused behavior test.
+Run the narrowest package-owned test route that crosses the behavior changed, then add the contract suite when a change crosses a persistence, network, host, or delivery boundary. Work from the package directory: each package owns its `Makefile`, and `uv sync --group test` (or `uv sync --all-groups`) installs the explicit development dependencies. Unexpected warnings are errors under the package pytest configuration, so a warning is a test failure unless it is deliberately allowlisted.
 
-## Package routes
-
-Each library is independently developed under `libs/`. Use `uv sync --all-groups` in the package being changed, and prefer its `Makefile`; warnings are errors under the packages' pytest configuration.
+## Focused routes
 
 | Change area | Directory | Focused route |
 | --- | --- | --- |
-| Deep Agents SDK filesystem, media, or graph behavior | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_end_to_end.py` |
-| dcode configuration, server launch, or workspace handoff | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_config.py` or `make test TEST_FILE=tests/unit_tests/test_server_manager.py` |
-| dcode model endpoint and switching behavior | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_model_metadata.py` |
-| dcode scheduler policy | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_sharding.py` |
-| Talon host, runtime, model, media, or MCP behavior | `libs/talon` | `make test TEST_FILE=tests/<path>.py` |
-| Talon MCP OAuth credentials and discovery | `libs/talon` | `make test TEST_FILE=tests/test_mcp_auth.py` |
-| Release-please workflow assertions | repository root | `python -m pytest .github/scripts/tests/release/test_release_please_workflow.py -v` |
-| Release test-evidence decision | repository root | `python -m pytest .github/scripts/tests/release/test_release_pr_test_evidence.py -v` |
+| Deep Agents async task lifecycle, fork context, notification, or update strategy | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_async_subagents.py` |
+| Deep Agents filesystem tool/model rejection recovery | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_end_to_end.py` |
+| dcode RemoteAgent request, stream conversion, accounting, or conflict recovery | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_remote_client.py` |
+| Talon background delegation and scheduled-task behavior | `libs/talon` | `make test TEST_FILE=tests/unit_tests/test_background.py` |
+| Talon history backend configuration and provider lifecycle | `libs/talon` | `make test TEST_FILE=tests/unit_tests/test_history_backends.py` |
+| Talon live embedding-provider smoke checks | `libs/talon` | `make test TEST_FILE=tests/integration_tests/test_history_providers.py` |
+| Talon archive/store contract, search, or delivery-indexing behavior | `libs/talon` | `make test TEST_FILE=tests/unit_tests/test_store_archive.py` plus the relevant `test_history_*.py` suite |
 
-`make test` in `deepagents` and dcode runs pytest with xdist, disables non-Unix sockets while allowing Unix sockets, disables benchmarks, and collects coverage. dcode's `make integration_test` is a separate network-capable integration route with a 30-second timeout. Talon's `make test` first runs its WhatsApp bridge JavaScript tests, then runs pytest with xdist, the socket policy, a ten-second timeout, and coverage. Do not replace these commands with an ad hoc `pytest` invocation when validating the package contract.
+Deep Agents exposes a package-owned focused test route through `make test TEST_FILE=...`; its unit route uses xdist, disables non-Unix sockets while allowing Unix sockets, disables benchmarks, and collects coverage. dcode's package Makefile provides separate unit and integration routes: `make test` runs pytest with xdist, disabled non-Unix sockets, Unix sockets allowed, benchmarks disabled, and coverage, while `make integration_test` targets integration tests with a thirty-second timeout. Talon's package-owned focused test route is `make test TEST_FILE=...`; it runs WhatsApp bridge tests first, then pytest with xdist, disabled non-Unix sockets, Unix sockets allowed, a ten-second timeout, and coverage.
 
-## Deep Agents SDK: filesystem and media regressions
+Do not substitute a bare `pytest` invocation when validating a package change: the Makefiles carry socket, timeout, parallelism, benchmark, and coverage policy. Use the integration route only for a test that intentionally needs its looser network-oriented boundary. The Talon provider smoke tests are additionally opt-in: `TALON_TEST_HISTORY_PROVIDER=1` enables the configured-provider embedding request, and `TALON_TEST_ATLAS_EMBEDDINGS=1` enables the Atlas asynchronous-indexing smoke test, which can incur embedding charges.
 
-The SDK test should exercise the compiled agent with a fake model and a real test backend, not only a helper. `test_end_to_end.py` covers the baseline agent/tool loop and filesystem integration across filesystem, state, and store backends. When a filesystem permission change affects denial, enumeration, inheritance, or asynchronous execution, run this end-to-end target and add the more surgical permissions or middleware target as appropriate.
+## Deep Agents: async delegation and filesystem recovery
 
-For media behavior, keep the test at the point where a `read_file` result becomes model input. The regression suite verifies that media is emitted after the corresponding tool result and that an invalid or unsupported file becomes a bounded fallback message without discarding media that was already accepted. Video-specific changes belong in `tests/unit_tests/middleware/test_filesystem_video.py`; compaction or durable inline-media representation belongs in the summarization middleware tests.
+### Async subagents
 
-```mermaid
-flowchart TD
-    Request["agent request"] --> Tool["filesystem tool result"]
-    Tool --> Media["bounded media result"]
-    Media --> Model["next model call"]
-    Tool --> Fallback["invalid media fallback"]
-    Fallback --> Model
-```
+`AsyncSubAgentMiddleware` is a remote-task control boundary, not merely a tool wrapper. It exposes five tools—start, check, update, cancel, and list—and persists a task keyed by the child thread ID with its agent name, run ID, status, and timestamps. A launch creates the remote thread and starts a run; the returned `Command` updates both `async_tasks` and the parent conversation with the tool result.
 
-*Filesystem media is supplementary model input after tool results; failures are represented safely rather than silently changing the rest of the turn.*
-
-## dcode: launch, configuration, and model ownership
-
-dcode is client/server software: the client prepares a session and the server owns model construction and the graph. Focused test selection should follow that boundary.
-
-- Use `test_config.py` for dotenv reload, precedence and provenance, redaction, and configuration state that crosses a restart or server handoff. In particular, test project changes that must restore the user's LangSmith environment rather than retain agent-owned overrides.
-- Use `test_server_manager.py` for `ServerConfig` serialization and child-server lifecycle. It protects the fail-closed filesystem-tool allowlist, normalization of a project-relative MCP path before the process boundary, ownership of session versus project policy, readiness selection, and cleanup after cancelled or failed startup.
-- Use `test_model_metadata.py` for private model metadata/catalog endpoints and client model selection. Requests are validated before model construction; workspace conflict, validation, and unavailable-runtime failures remain distinguishable; a failed switch must leave the app's active selection and metadata unchanged. Auxiliary selectors resolve in the server's saved environment without retargeting the main model.
+A forked child receives a snapshot of the parent message history plus the new task instruction; the normal isolated mode receives only that instruction. The snapshot deliberately excludes tool artifacts. If binary message content was offloaded, fork dispatch rehydrates it for the remote child, while the parent checkpoint continues to hold blob references rather than inline bytes. Exercise both `invoke` and `ainvoke` for changes at this shared boundary, including approval/edit resumption: the suite verifies that non-fork tools do not cause unnecessary media downloads and that forked children get usable media after a resume.
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Launcher
-    participant Server
-    Client->>Launcher: build ServerConfig
-    Launcher->>Server: export config and start
-    Client->>Server: request metadata or switch
-    Server-->>Client: validated metadata or status failure
+    participant Parent as parent agent
+    participant Middleware as async subagent middleware
+    participant Remote as remote graph
+    Parent->>Middleware: start_async_task
+    Middleware->>Remote: create child thread
+    Middleware->>Remote: create child run
+    Middleware-->>Parent: Command with tracked task
+    Parent->>Middleware: check, update, or cancel
+    Middleware->>Remote: inspect, create follow-up, or cancel run
+    Middleware-->>Parent: Command with revised task state
 ```
 
-*The focused dcode targets test the process and ownership boundary rather than reconstructing provider state in the client.*
+*The middleware makes remote task lifecycle transitions visible in parent graph state.*
 
-### dcode scheduling is control-plane coverage
+Test trace propagation when changing headers or deployment selection. A child on the current deployment nests its run under the active LangSmith trace and keeps caller-provided baggage, but does not forward parent metadata such as its thread ID; without tracing, it sends no trace headers. A subagent on another server receives no trace headers. Test the async implementations directly—the suite checks async launch, check, update, cancel, and empty-list behavior rather than assuming parity from sync coverage.
 
-`test_sharding.py` validates the deterministic planner, not dcode feature behavior. Whole test files are assigned using recorded durations; unknown files use the median weight; a file exceeding half the ideal shard budget is collected by every shard and split by node-ID hash. Stale weights may hurt balance but may not skip or execute a test twice. `make shard-weights` reruns the unit suite with durations and rewrites the weights file; the weekly workflow accepts an update only when fresh weights reduce predicted slowest-shard time by at least 10 percent.
+Follow-up semantics are a separate regression boundary. The default `update_async_task` strategy interrupts the current run. `update_strategy="enqueue"` creates a pending successor and records the earlier run as superseded; status checks and stale notifications must not let an earlier result complete the queued task. Parallel follow-ups to the same task permit only the first dispatch, and cancellation must target the latest pending run as well as earlier active runs.
 
-## Talon: host, model, filesystem, and MCP boundaries
+### Filesystem and model-rejection recovery
 
-Talon is a local host that turns admitted channel events into runtime invocations and delivers replies. The following focused routes protect the state and security boundaries most likely to regress.
+Use `test_end_to_end.py` for behavior that requires a compiled agent, checkpoint, filesystem tool result, and model retry. For a `ModelInvalidRequestError` caused by file media, the agent replaces the rejected media result with the durable unsupported-content notice and retries. The replacement preserves the original tool-call and message IDs, is checkpointed, and remains present on a later turn. It applies to read-file images, files, and extracted video frames, as well as media returned by an arbitrary tool; when a tool also returned text, that text remains visible. Ordinary runtime errors and a failed retry still propagate rather than being silently converted.
 
-| Boundary | Focused target | What to preserve |
-| --- | --- | --- |
-| Host lifecycle and commands | `tests/test_host.py` | startup unwind, shutdown completion, conversation/thread separation, `/mcp-reload`, and safe user-facing failures |
-| Runtime graph replacement | `tests/test_runtime.py` | transactional tool/MCP replacement, approval-resume ownership, invocation-scoped authorization, and stable thread IDs |
-| Model selection | `tests/unit_tests/test_model_selection.py` | operator-only persistence, unavailable fallback, selected-model context budget, and summarizer ownership |
-| Assistant home | `tests/test_config.py` | safe initialization, existing approval-policy preservation, malformed-policy refusal, and symlink resistance |
-| Media and file delivery | `tests/test_media.py`, `tests/unit_tests/test_file_sending.py` | untrusted inbound paths, bounded model image input, outbound-root containment, staging cleanup, and main-turn-only delivery |
-| Channel admission | `tests/channels/test_slack.py`, `tests/channels/test_telegram.py`, `tests/channels/test_whatsapp.py` | exposure policy, sender authentication, conversation identity, and reply/media destination |
-| MCP loading and auth | `tests/test_mcp.py`, `tests/test_mcp_auth.py` | sanitized status, partial availability, credential isolation, callback validation, and SSRF-resistant discovery |
+This is intentionally broader than a file parser test: add or modify it when changing the interaction among model-provider rejection, media blocks, tool-result persistence, and sync/async invocation. Pair it with a narrower filesystem or media suite only when the parsing or extraction mechanism itself changed.
 
-Host startup starts the agent and channels before the scheduler. If a channel fails—including after partial acquisition—the host unwinds started components and does not start scheduling; shutdown continues after individual stop failures. The provider conversation ID used for replies is distinct from the namespaced runtime thread ID.
+## dcode: remote transport boundaries
 
-Talon model-selection tests require operator-only changes, persist an available choice across reset and restart, clear it on default selection, and use the selected model's context budget and summarizer while subagents retain the startup summarizer. A persisted but unavailable choice is flagged and falls back to the startup model.
+`RemoteAgent` mediates dcode's client/server boundary. Validate local transport changes against the test that sets proxy variables: `127.0.0.1`, `localhost`, and `[::1]` requests must bypass proxy transports for both the sync and async SDK clients. For streamed requests, preserve workspace context, optional local thread ownership, custom request headers, and optional replica tracing; strip configurable state from the remote request when context is present, because the server rejects their combination. Resume must travel as a command, while an ordinary turn travels as input.
 
-Runtime replacement is transactional: a failed MCP/tool replacement leaves the working graph in place. An invocation interrupted for approval resumes against the graph that raised the interrupt, even when a later replacement has been built; authorization handlers remain scoped to the invocation, and a request conversation ID remains the graph thread ID across turns. `/mcp-reload` does not invoke the agent and gives generic success, unavailable, or failure results.
+```mermaid
+sequenceDiagram
+    participant Client as dcode client
+    participant Agent as RemoteAgent
+    participant Server as remote graph server
+    Client->>Agent: input or resume command
+    Agent->>Server: stream with workspace context
+    Server-->>Agent: events and optional interrupts
+    Agent-->>Client: converted stream events
+```
 
-Talon media tests treat documents as untrusted path notices without reading their contents, permit only bounded image blocks for model input, and reject outbound paths outside the trusted root. Send-file tests verify backend bytes, safe displayed names and captions, reject unreadable or oversized files before delivery, prohibit subagent delivery, and remove privately staged files after success or failure. Discord attachment coverage likewise requires local paths, images before documents, preservation of good attachments when peers fail, and no attachment delivery for an unadmitted sender.
+*The focused transport tests protect the request shape and the event conversion seam, not only the HTTP call.*
 
-### Channel, archive, and pairing state
+Test message/event conversion when changing the TUI-visible protocol: AI chunk completion and reasoning must agree with restored history, tool call chunks and serialized string arguments must survive, tool `additional_kwargs` must reach the client, and interrupt dictionaries in update events become `Interrupt` objects. Keep side-accounting failures isolated from the main stream and answer path: unavailable or malformed cost data must not hide a response, and concurrent graph and side updates merge monotonically in the cached accounting view.
 
-Open exposure accepts all messages only after explicit acknowledgement. Self exposure accepts only self-originated or configured operator input; allowlist exposure accepts configured conversations or mention patterns. Telegram rejects group and untrusted private messages. WhatsApp requires a boolean self marker plus self-chat context, and must not dispatch the bot's outbound message to another chat. Slack requires both tokens without rendering them, filters unsafe event classes before dispatch, uses channel-thread identity for mentions, preserves reply/upload thread destinations, and escapes unauthorized controls and mentions.
+For remote state writes, a 409 conflict is a recovery path. The client lists both running and pending runs, attempts interruption with `wait=True`, then retries the update exactly once. Listing or cancellation failures, including cancellation timeout, are best-effort and do not suppress that retry; a second conflict remains visible to the caller. Run this test file for changes to cancellation, ownership, cost, event conversion, state update, or remote-client headers.
 
-Archive tests keep retrieval and clear operations scoped to channel and chat, retain bounded paginated transcript access, cancel active work before a reset deletes applicable history, and keep failed deletion registration for retry. History-profile coverage refuses unsafe/malformed embedding configuration without credentials, requires an explicit reindex when vector-space identity changes while retaining transcripts, and verifies a timed-out search releases capacity.
+## Talon: host, channel, background, and history contracts
 
-Pairing tests cover provider-bound, expiring one-use codes and fail-closed storage. Administration stays operator-only. Revocation cancels active work, pauses the sender's jobs, rejects or withholds their scheduled runs until reapproval, and does not revoke environment-configured senders.
+### Background work and host delivery
 
-### MCP authentication
+Talon's background-subagent suite spans a host boundary: a chat can return while its child runs, and the host later schedules a turn to consume the finished result. Work, results, cancellation, and requeueing are scoped to the owning conversation; one conversation cannot inspect or cancel another's job. A result is acknowledged only after the turn successfully consumes it, and the host can requeue exactly those acknowledged IDs if delivery did not complete.
 
-Use `test_mcp_auth.py` for token persistence, OAuth redirects/discovery, device flow, and client-registration changes. Token files are private, server URL contributes to their identity, expiry persists as an absolute value, malformed credential contents do not leak, and forced authorization preserves existing credentials until replacement succeeds. Callback URLs must be registered and safe; discovery rejects private DNS, unsafe metadata, and redirects before credentials are sent. Device-flow output may show the user code and verification URL but not the device secret.
+Scheduled turns intentionally use a different lifecycle. Delegation runs inline rather than adding a background job, concurrent fan-out is permitted, and an inline slot limit queues excess work so every scheduled delegation can eventually produce a result. Validate timeout and failure paths separately: user-facing output is sanitized, while diagnostic logs retain the cause without leaking tool arguments or credentials. A background worker inherits history and cron scope but clears the invocation-scoped authorization handler.
 
-MCP loading has a separate availability contract: unauthenticated OAuth servers and connection failures become safe status results without loaded tools or transport details, while another healthy configured server may still load.
+When changing channel delivery or history visibility, run the relevant history visibility test in addition to the host/background test. The archive retains internal and tool text for keyword history, but semantic indexing includes real user input and final replies only after acknowledged delivery. Failed, suppressed, or superseded sends must not promote a reply into vector search.
 
-## Release automation
+### History providers and storage
 
-Run `test_release_please_workflow.py` whenever release-please job dependencies, conditions, permissions, pending-release deferral, dispatch, or package wiring changes. These tests evaluate condition structure rather than merely searching YAML strings: downstream jobs must declare every referenced `needs` job and run only after a successful release-please result with a nonempty PR list. The workflow keeps maintenance serialized inside the release-please concurrency group, skips release commits before they enter it, defers rather than polls when a release is pending, and uses a post-publish dispatch to resume maintenance.
+`test_history_backends.py` is the startup/configuration boundary. It verifies URI validation without echoing secrets, SQLite persistence and connection options, orderly cleanup if SQLite startup fails, and custom backend discovery through the `deepagents_talon.history_backends` entry-point group. Missing or ambiguous plugins fail closed rather than falling back to another store; missing MongoDB/PostgreSQL extras give the matching `uv sync --extra ...` guidance, while an installed-but-broken driver reports its actual import error. Backend startup and cancellation must finish resource cleanup before clients are closed, and backend failures must redact connection credentials.
 
-Run `test_release_pr_test_evidence.py` for evidence reuse or release workflow test gates. Reuse is fail-closed: it requires a matching squash release PR, complete successful package/Python CI legs, package code differing only by its changelog, correct ancestry, and byte-equivalent tracked wheel import files except known generated files. Otherwise it reports `reuse=false` and the caller runs the full suite. Reuse gates selected setup and unit-test steps only; wheel import checks always run, and the release package-to-CI-job mapping must remain aligned.
+`test_store_archive.py` is the durable archive contract. It runs the shared archive assertions against memory and SQLite, bounds reads for long histories, rejects cursors from another scope, journals interrupted metadata writes so reopening can complete idempotently, and waits for a cancelled write to finish its durable metadata operation. Test it when changing archive schemas, cursors, deletion, transaction/journal behavior, storage providers, or vector cleanup.
+
+The provider integration tests are smoke tests, not mocks: the configured provider must produce document and query embeddings with the configured dimensions; Atlas must eventually report completed semantic indexing with results, then delete the created session in cleanup. Keep these opt-in tests separate from ordinary unit coverage so routine local and CI runs do not unexpectedly call an embedding API.
 
 ## Completion checklist
 
-1. Run the owning package's focused route, then `make lint` when the package exposes it.
-2. Run the SDK end-to-end target for filesystem or media behavior, adding its narrower middleware test when the representation/order is the change.
-3. For dcode, pair launch/configuration edits with `test_config.py` or `test_server_manager.py`; pair server-owned model changes with `test_model_metadata.py`.
-4. For Talon, pair host/runtime/MCP changes with the matching target above; OAuth changes require `test_mcp_auth.py` as well as MCP loading tests when availability changes.
-5. For release changes, run both release-focused Python files, then `python -m pytest .github/scripts/tests -v` when shared automation assumptions changed.
+1. From the affected package, run `uv sync --group test` if the test environment is not installed, then its focused `make test TEST_FILE=...` route.
+2. For async-subagent edits, cover task state and remote request behavior; add both sync and async coverage when the implementation shares the boundary.
+3. For filesystem media recovery, cover checkpointed replacement and the subsequent turn, not just the initial provider failure.
+4. For dcode remote-client edits, cover the affected transport/request shape and the corresponding conversion, accounting, or conflict-recovery case.
+5. For Talon background or channel changes, cover ownership, delivery acknowledgement/requeue, and history-indexing visibility where applicable.
+6. For Talon history storage changes, run backend lifecycle/configuration coverage and the archive contract; enable provider smoke tests only with their explicit environment opt-in.
+7. Run the package lint target when applicable before broadening to its full suite.

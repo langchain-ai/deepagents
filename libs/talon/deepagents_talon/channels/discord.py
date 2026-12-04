@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 import discord
 from discord import app_commands
 
+from deepagents_talon._flags import parse_flag
 from deepagents_talon.channels.base import (
     ChannelExposure,
     ChannelExposureEnv,
@@ -89,8 +90,6 @@ _CONTEXT_MESSAGE_TYPES = frozenset({discord.MessageType.default, discord.Message
 """Message types that carry user-authored text, as opposed to system notices."""
 
 _OAUTH_CANDIDATE_PATTERN = re.compile(r"http://[^\s<>\"'`]+", flags=re.IGNORECASE)
-_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
-_FALSY_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1521,13 +1520,9 @@ def _parse_flag(value: str | None, *, default: bool) -> bool:
     Raises:
         ValueError: If the value is set but is not a recognized boolean.
     """
-    if value is None or not value.strip():
-        return default
-    normalized = value.strip().lower()
-    if normalized in _TRUTHY_ENV_VALUES:
-        return True
-    if normalized in _FALSY_ENV_VALUES:
-        return False
+    parsed = parse_flag(value, blank=default)
+    if parsed is not None:
+        return parsed
     msg = f"{SLASH_COMMANDS_ENV} must be a boolean"
     raise ValueError(msg)
 

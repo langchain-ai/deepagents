@@ -20,13 +20,14 @@ from urllib.parse import urlsplit, urlunsplit
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import BaseMessage
 
+from deepagents_talon._flags import parse_flag
+
 if TYPE_CHECKING:
     from collections.abc import Generator
     from uuid import UUID
 
     from langchain_core.outputs import LLMResult
 
-TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
 DEFAULT_LANGSMITH_PROJECT = "deepagents-talon"
 REDACTED_LOG_VALUE = "[redacted]"
 _SECRET_KEY_MARKERS = (
@@ -261,7 +262,7 @@ class AgentActivityCallback(AsyncCallbackHandler):
 
 def agent_activity_logging_enabled(env: Mapping[str, str]) -> bool:
     """Return whether local agent activity events are enabled."""
-    return env.get(AGENT_ACTIVITY_LOGGING_ENV_KEY, "").strip().lower() in TRUTHY_ENV_VALUES
+    return parse_flag(env.get(AGENT_ACTIVITY_LOGGING_ENV_KEY, "")) is True
 
 
 def _duration_ms(started_at: float | None) -> int:
@@ -382,7 +383,7 @@ def langsmith_tracing_enabled(env: Mapping[str, str]) -> bool:
         `True` when tracing is explicitly enabled and an API key is present.
     """
     tracing = env.get("LANGSMITH_TRACING", "")
-    return tracing.lower() in TRUTHY_ENV_VALUES and bool(env.get("LANGSMITH_API_KEY"))
+    return parse_flag(tracing, strip=False) is True and bool(env.get("LANGSMITH_API_KEY"))
 
 
 @contextmanager

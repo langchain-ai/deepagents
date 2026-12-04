@@ -3,55 +3,13 @@ type: delegation and progressive-disclosure concept
 title: Subagents and Skills
 description: Talon compiles local delegation as fresh, explicitly attached roles and delivers conversational work through owner-scoped background jobs. Skills progressively disclose instructions and selected tool schemas without granting access, approval, credentials, or authority.
 tags: [deepagents, subagents, delegation, skills, talon, permissions]
+sources:
+  - id: openwiki-source-ba64217fcf5745a7cb863296
+    resource: repo://libs/talon/tests/unit_tests/test_subagent_reload.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
-sources:
-  - id: openwiki-source-05106e66a949150d557266a2
-    resource: repo://libs/code/deepagents_code/agent.py
-  - id: openwiki-source-0fc0e47059e4d07e23e50be2
-    resource: repo://libs/deepagents/deepagents/graph.py
-  - id: openwiki-source-5c9c6a877b43f30407158658
-    resource: repo://libs/deepagents/deepagents/middleware/_skill_tools.py
-  - id: openwiki-source-7ea3398bfcef6293d69f22e8
-    resource: repo://libs/deepagents/deepagents/middleware/_tool_disclosure.py
-  - id: openwiki-source-e51c4102234507d1529a2440
-    resource: repo://libs/deepagents/deepagents/middleware/async_subagents.py
-  - id: openwiki-source-66cf9d0832d3cb55bec2b5ed
-    resource: repo://libs/deepagents/deepagents/middleware/skills.py
-  - id: openwiki-source-114a1c7a58992fa867a94ef0
-    resource: repo://libs/deepagents/deepagents/middleware/subagents.py
-  - id: openwiki-source-e05fd90c9d31b1aafef834ba
-    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_fork_response_format.py
-  - id: openwiki-source-454da083c2cc29febd156c7e
-    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py
-  - id: openwiki-source-6ce85b02eabe462f99e0c912
-    resource: repo://libs/deepagents/tests/unit_tests/test_async_subagents.py
-  - id: openwiki-source-917b61d56e652536ba962f3a
-    resource: repo://libs/deepagents/tests/unit_tests/test_subagent_refusal.py
-  - id: openwiki-source-ca8183c87e6002c442ee2d62
-    resource: repo://libs/deepagents/tests/unit_tests/test_subagents.py
-  - id: openwiki-source-ef66a16bd57d322614dc349d
-    resource: repo://libs/talon/deepagents_talon/async_subagents.py
-  - id: openwiki-source-cd45145a8c3a51b52eab3c2b
-    resource: repo://libs/talon/deepagents_talon/background.py
-  - id: openwiki-source-e43cd05ff7cded1349c705eb
-    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/references/hardening-model.md
-  - id: openwiki-source-7b856cc85ea57e677a17c152
-    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md
-  - id: openwiki-source-665a21e2fbd09a89d3f13ac0
-    resource: repo://libs/talon/deepagents_talon/runtime.py
-  - id: openwiki-source-444dd041f0001b6042aeee4c
-    resource: repo://libs/talon/deepagents_talon/subagent_control.py
-  - id: openwiki-source-2d1f686d24d8182f60108ae7
-    resource: repo://libs/talon/deepagents_talon/subagents.py
-  - id: openwiki-source-82dab853903c3a574614fd1e
-    resource: repo://libs/talon/tests/unit_tests/test_background.py
-  - id: openwiki-source-568979bc637dffd690193332
-    resource: repo://libs/talon/tests/unit_tests/test_configuration_hardening.py
-  - id: openwiki-source-a4cc4beb110c42a169caf195
-    resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+    at: 2026-12-03T08:05:09.116Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
 # Subagents and Skills
@@ -139,24 +97,36 @@ The parent-side delegation contract treats a role's inventory as capability info
 ```mermaid
 sequenceDiagram
     participant Main as Talon main turn
-    participant Wrap as BackgroundSubagents
-    participant Worker as Fresh local worker or remote stream
-    participant Jobs as Owner scoped jobs
-    Main->>Wrap: task or start_async_task
+    participant Bg as BackgroundSubagents
+    participant Jobs as In-memory owner jobs
+    participant Local as Fresh local graph
+    participant Remote as Remote graph stream
+
+    Main->>Bg: task or start_async_task
     alt conversational turn
-        Wrap->>Jobs: create owner scoped job
-        Wrap-->>Main: task ID
-        Jobs->>Worker: run with fresh worker thread
-        Worker-->>Jobs: bounded text result
-        Jobs-->>Main: deliver on a later owning turn
+        Bg->>Jobs: create owner-scoped job
+        Bg-->>Main: Talon task ID
+        alt local task
+            Jobs->>Local: task on worker thread
+            Local-->>Jobs: text-only result
+        else remote task
+            Jobs->>Remote: stream description to configured graph
+            Remote-->>Jobs: text-only result
+        end
+        Jobs-->>Main: pending result on later owner turn
     else scheduled turn
-        Wrap->>Worker: run inline
-        Worker-->>Wrap: bounded text result
-        Wrap-->>Main: same tool call result
+        alt local task
+            Bg->>Local: invoke inline
+            Local-->>Bg: bounded result
+        else remote task
+            Bg->>Remote: stream inline
+            Remote-->>Bg: bounded result
+        end
+        Bg-->>Main: same tool-call result
     end
 ```
 
-*Talon detaches conversational delegation for later owner-scoped delivery, but scheduled work consumes the result within the same turn.*
+*Talon's job ID and in-memory delivery lifecycle are distinct from an SDK remote task's thread/run record: conversational Talon work is detached for a later owner turn, while scheduled work is consumed inline.*
 
 ### Conversational jobs
 
@@ -217,7 +187,7 @@ The focused tests make the intended boundaries executable:
 - `libs/talon/tests/unit_tests/test_background.py` covers owner isolation, capacity, cancellation, independent worker thread IDs, acknowledgement/requeue/drop delivery semantics, timeout and sanitized error behavior, result text projection, remote streaming, and scheduled inline fan-out.
 - `libs/talon/tests/unit_tests/test_research_subagents.py` covers fresh-context isolation, explicit configured and per-task attachments (including deliberately granted shell access), no implicit general-purpose role, recursive-delegation denial, approval behavior for fresh versus compiled children, and rejection of Talon fork mode.
 - `libs/talon/tests/unit_tests/test_configuration_hardening.py` verifies that missing packaged hardening files are installed with restrictive permissions without overwriting operator customizations, and that reload/inventory reporting distinguishes saved changes from active attachments while preserving unrelated role definitions.
-- `libs/talon/tests/test_runtime.py` checks runtime graph wiring for skills and local/remote role resolution; its reload tests establish that an invalid replacement graph leaves the currently active graph and tools intact.
+- `libs/talon/tests/unit_tests/test_subagent_reload.py` verifies that changed local and remote definitions are used only after explicit reload and on the next turn; an active turn keeps its original graph, and a parse or compilation failure leaves the prior active configuration in place.
 
 When changing delegation, preserve which component owns execution and policy: SDK declarative children are compiled locally; compiled runnables retain caller-owned internals; remote async work belongs to its deployment; and Talon jobs are in-memory and owner-scoped. Preserve the `ToolMessage` serialization and checkpoint artifact contract for local children, especially when changing retry or streaming behavior. When changing skills, do not turn disclosure into a bypass around tool registration, permissions, approval, or authorization.
 

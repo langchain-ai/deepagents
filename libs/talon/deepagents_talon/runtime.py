@@ -11,6 +11,7 @@ import contextvars
 import json
 import logging
 import os
+import stat
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -1709,6 +1710,17 @@ def _backend_child_env(env: Mapping[str, str]) -> dict[str, str]:
         if _is_allowed_backend_env_key(key) and not _is_scrubbed_backend_env_key(key)
     }
     values["PATH"] = _SAFE_BACKEND_PATH
+    try:
+        local_bin = (Path.home() / ".local" / "bin").resolve(strict=True)
+        mode = local_bin.stat().st_mode
+    except OSError, RuntimeError:
+        return values
+    if (
+        stat.S_ISDIR(mode)
+        and not mode & (stat.S_IWGRP | stat.S_IWOTH)
+        and os.pathsep not in str(local_bin)
+    ):
+        values["PATH"] = f"{_SAFE_BACKEND_PATH}{os.pathsep}{local_bin}"
     return values
 
 

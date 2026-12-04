@@ -187,9 +187,15 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         return True
 
     def _register(self, call: _PendingCall) -> None:
-        """Make `call` the thread's pending model call, or clear it if it called no tools."""
+        """Make `call` the thread's pending model call, or clear it if it called no tools.
+
+        Also drops other threads' entries that are too old to ping and have no
+        tool calls running, such as a review nobody resumed or a cancelled run.
+        """
         key = _thread_key()
         with self._lock:
+            for stale in [k for k, c in self._pending.items() if c.active_tools == 0 and self._late(c)]:
+                del self._pending[stale]
             if call.tool_call_ids:
                 self._pending[key] = call
             else:

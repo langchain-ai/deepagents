@@ -247,6 +247,25 @@ async def test_threads_keep_separate_pending_calls() -> None:
     assert len(recorders["b"].pings) == 1
 
 
+async def test_abandoned_threads_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # e.g. a review nobody resumed: the entry must not hold the request forever.
+    monkeypatch.setattr("deepagents.middleware.cache_keepalive._LATE_GRACE_SECONDS", 0.0)
+    mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL)
+
+    async def register(thread_id: str) -> None:
+        var_child_runnable_config.set({"configurable": {"thread_id": thread_id}})
+
+        async def model_handler(request: ModelRequest) -> ModelResponse:
+            return _Recorder().respond(request, (f"{thread_id}-1",))
+
+        await mw.awrap_model_call(_request(), model_handler)
+
+    await asyncio.gather(*(register(f"old-{i}") for i in range(5)))
+    await asyncio.sleep(INTERVAL * 2)
+    await asyncio.create_task(register("new"))
+    assert list(mw._pending) == ["new"]
+
+
 def test_parallel_sync_tool_calls_start_exactly_one_ping_loop() -> None:
     mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL, max_pings=50)
     recorder = _Recorder()

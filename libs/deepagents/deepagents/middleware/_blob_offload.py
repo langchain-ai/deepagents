@@ -1,8 +1,9 @@
 """Content-addressed offload of inline media in human messages and tool results.
 
 Binary blocks are written to `{artifacts_root}/blobs/<sha256>` and replaced in
-state with a `deepagents_blob` reference. Model requests are rehydrated from the
-backend. Initial input checkpoints can still carry inline payloads.
+state with a reference in the block's `extras`, under `deepagents_blob`. Model
+requests are rehydrated from the backend. Initial input checkpoints can still
+carry inline payloads.
 
 To keep blobs somewhere other than the agent's default backend, route the
 `blobs/` prefix to another backend with `CompositeBackend`.
@@ -32,7 +33,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _BLOB_REF_KEY: Final = "deepagents_blob"
-"""Content block key holding the SHA-256 digest of an offloaded payload."""
+"""Key in a content block's `extras` holding the SHA-256 digest of an offloaded payload.
+
+Stubs written before references moved to `extras` hold it at the top level of
+the block; both are read.
+"""
+
+_EXTRAS_KEY: Final = "extras"
 
 _MISSING_BLOB_TEXT: Final = (
     "[Binary content from earlier in this conversation is no longer available. Re-read or regenerate it if you still need it.]"
@@ -85,15 +92,42 @@ def _inline_payload(block: Any) -> tuple[str, str | None] | None:  # noqa: ANN40
     return None
 
 
+def _with_ref(block: dict[str, Any], digest: str) -> dict[str, Any]:
+    extras = block.get(_EXTRAS_KEY)
+    extras = extras if isinstance(extras, dict) else {}
+    return block | {_EXTRAS_KEY: {**extras, _BLOB_REF_KEY: digest}}
+
+
+def _ref_holder(block: Any) -> dict[str, Any] | None:  # noqa: ANN401
+    """Return the dict holding a block's blob reference: its `extras`, or the block itself for a legacy stub."""
+    if not isinstance(block, dict):
+        return None
+    extras = block.get(_EXTRAS_KEY)
+    if isinstance(extras, dict) and _BLOB_REF_KEY in extras:
+        return extras
+    return block if _BLOB_REF_KEY in block else None
+
+
+def _without_ref(block: dict[str, Any]) -> dict[str, Any]:
+    """Return `block` without its blob reference, dropping `extras` when nothing else is left in it."""
+    rest = {key: value for key, value in block.items() if key not in {_BLOB_REF_KEY, _EXTRAS_KEY}}
+    extras = block.get(_EXTRAS_KEY)
+    if isinstance(extras, dict):
+        extras = {key: value for key, value in extras.items() if key != _BLOB_REF_KEY}
+    if extras:
+        rest[_EXTRAS_KEY] = extras
+    return rest
+
+
 def _stub_block(block: dict[str, Any], digest: str, data_url_mime: str | None) -> dict[str, Any]:
     """Return `block` with its inline payload replaced by a reference to `digest`."""
     if data_url_mime is None:
-        return {key: value for key, value in block.items() if key != "base64"} | {_BLOB_REF_KEY: digest}
+        return _with_ref({key: value for key, value in block.items() if key != "base64"}, digest)
     if block.get("type") == "image_url":
-        return {"type": "image", "mime_type": data_url_mime, _BLOB_REF_KEY: digest}
+        return _with_ref({"type": "image", "mime_type": data_url_mime}, digest)
     stub = {key: value for key, value in block.items() if key != "url"}
     stub.setdefault("mime_type", data_url_mime)
-    return stub | {_BLOB_REF_KEY: digest}
+    return _with_ref(stub, digest)
 
 
 def _pending_blobs(messages: Sequence[Any]) -> dict[str, tuple[str, bytes]]:
@@ -227,7 +261,8 @@ def _referenced_digests(messages: Sequence[BaseMessage]) -> list[str]:
         if not isinstance(message.content, list):
             continue
         for block in message.content:
-            ref = block.get(_BLOB_REF_KEY) if isinstance(block, dict) else None
+            holder = _ref_holder(block)
+            ref = holder.get(_BLOB_REF_KEY) if holder is not None else None
             if isinstance(ref, str) and _DIGEST_RE.fullmatch(ref):
                 digests[ref] = None
     return list(digests)
@@ -249,18 +284,19 @@ def _accept_downloads(missing: list[str], responses: Sequence[FileDownloadRespon
 
 
 def _message_has_refs(message: BaseMessage) -> bool:
-    return isinstance(message.content, list) and any(isinstance(block, dict) and _BLOB_REF_KEY in block for block in message.content)
+    return isinstance(message.content, list) and any(_ref_holder(block) is not None for block in message.content)
 
 
 def _restore_payloads(messages: Sequence[AnyMessage], payloads: dict[str, str]) -> list[AnyMessage]:
     def hydrate(block: Any) -> Any:  # noqa: ANN401
-        if not isinstance(block, dict) or _BLOB_REF_KEY not in block:
+        holder = _ref_holder(block)
+        if holder is None:
             return block
-        ref = block[_BLOB_REF_KEY]
+        ref = holder[_BLOB_REF_KEY]
         payload = payloads.get(ref) if isinstance(ref, str) else None
         if payload is None:
             return {"type": "text", "text": _MISSING_BLOB_TEXT}
-        return {key: value for key, value in block.items() if key != _BLOB_REF_KEY} | {"base64": payload}
+        return _without_ref(block) | {"base64": payload}
 
     result = []
     for message in messages:

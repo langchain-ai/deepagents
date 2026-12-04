@@ -523,7 +523,7 @@ async def test_fork_rehydrates_offloaded_media(tmp_path: Path, invocation: str, 
     parent_messages = agent.get_state(config).values["messages"]
     parent_tool = next(message for message in parent_messages if message.type == "tool")
     for message in (parent_messages[0], parent_tool):
-        assert all("deepagents_blob" in block and "base64" not in block for block in message.content)
+        assert all("deepagents_blob" in block.get("extras", {}) and "base64" not in block for block in message.content)
 
     await _assert_child_offloads_media(tmp_path, invocation, child_messages, [parent_messages[0], parent_tool])
 
@@ -555,7 +555,8 @@ async def _assert_child_offloads_media(
     for parent_message in parent_media:
         assert stored[parent_message.id] == parent_message
     for block, original in zip(stored[parent_media[0].id].content, messages[0]["content"], strict=True):
-        assert child_backend.download_files([f"/child-artifacts/blobs/{block['deepagents_blob']}"])[0].content == base64.b64decode(original["base64"])
+        digest = block["extras"]["deepagents_blob"]
+        assert child_backend.download_files([f"/child-artifacts/blobs/{digest}"])[0].content == base64.b64decode(original["base64"])
     first_request = child_model.call_history[0]["messages"]
     assert first_request[0].content == messages[0]["content"]
     received_tool = next(message for message in first_request if isinstance(message, ToolMessage))

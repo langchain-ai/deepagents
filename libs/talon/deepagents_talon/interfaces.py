@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         BackgroundCompletionHandler,
         BackgroundJobInfo,
         BackgroundSubagents,
+        WorkerLifecycleHandler,
     )
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
@@ -118,19 +119,29 @@ FileSendHandler = Callable[[bytes, str, str | None], Awaitable[SendResult]]
 ToolApprovalDecision = Literal["approve", "reject"]
 
 
+class ToolApprovalTimeoutError(TimeoutError):
+    """Raised when an Owner approval prompt expires without a response."""
+
+
 @dataclass(frozen=True, slots=True)
 class ToolApprovalRequest:
     """Tool approval request surfaced to a channel operator.
 
     Args:
-        conversation_id: Conversation whose run is waiting for approval.
+        conversation_id: Conversation or Worker thread whose run is waiting for approval.
         interrupt_id: First LangGraph interrupt identifier in this approval batch.
         action_requests: Tool calls awaiting one approve/reject decision.
+        source_label: Optional label identifying the requesting Planner or Worker.
+        goal: Optional Goal label associated with a Planner or Worker request.
+        task_description: Optional concise task summary for Worker approval prompts.
     """
 
     conversation_id: str
     interrupt_id: str
     action_requests: Sequence[Mapping[str, object]]
+    source_label: str | None = field(default=None, kw_only=True)
+    goal: str | None = field(default=None, kw_only=True)
+    task_description: str | None = field(default=None, kw_only=True)
 
 
 ToolApprovalHandler = Callable[[ToolApprovalRequest], Awaitable[ToolApprovalDecision]]
@@ -480,6 +491,22 @@ class PlannerWorkerRuntime(Protocol):
 
     async def cancel_planner_workers(self) -> bool:
         """Cancel all in-flight Planner Workers without touching Main Agent subagents."""
+
+
+@runtime_checkable
+class PlannerApprovalRuntime(Protocol):
+    """Optional runtime capability for surfacing Planner Worker approvals to the Owner."""
+
+    def set_planner_approval_handler(self, handler: ToolApprovalHandler | None) -> None:
+        """Register the host callback invoked when a Planner Worker hits a gated tool."""
+
+
+@runtime_checkable
+class PlannerLifecycleRuntime(Protocol):
+    """Optional runtime capability for tracking Planner Worker lifecycle across restarts."""
+
+    def set_planner_worker_lifecycle_handler(self, handler: WorkerLifecycleHandler | None) -> None:
+        """Register the host callback invoked on Planner Worker lifecycle transitions."""
 
 
 def normalize_goal(raw: object) -> str | None:

@@ -8,13 +8,13 @@ import os
 import stat
 import tempfile
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from langchain_core.tools import tool
 
@@ -23,6 +23,8 @@ from deepagents_talon.mcp_config import locked_path
 if TYPE_CHECKING:
     from langchain.agents.middleware import InterruptOnConfig
     from langchain_core.tools import BaseTool
+
+    from deepagents_talon.interfaces import ToolApprovalDecision
 
 _MAX_BYTES = 1_048_576
 _MAX_TOOLS = 4096
@@ -91,6 +93,67 @@ class ApprovalSnapshot:
 
 ACTIVE_APPROVALS: ContextVar[ApprovalSnapshot | None] = ContextVar("ACTIVE_APPROVALS", default=None)
 APPROVAL_OPERATOR: ContextVar[bool] = ContextVar("APPROVAL_OPERATOR", default=False)
+
+SubagentApprovalCallback = Callable[
+    [str, Sequence[Mapping[str, object]]],
+    Awaitable[tuple["ToolApprovalDecision", str | None]],
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SubagentApprovalContext:
+    """Approval resume hook bound to a checkpointed Planner Worker run."""
+
+    request_approval: SubagentApprovalCallback
+
+
+ACTIVE_SUBAGENT_APPROVAL: ContextVar[SubagentApprovalContext | None] = ContextVar(
+    "ACTIVE_SUBAGENT_APPROVAL", default=None
+)
+
+DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS = 20
+
+
+def extract_approval_batch(
+    interrupts: Sequence[object],
+) -> dict[str, tuple[Mapping[str, object], ...]]:
+    """Extract unique resumable HITL approval batches from LangGraph interrupts."""
+    actions: dict[str, tuple[Mapping[str, object], ...]] = {}
+    for interrupt in interrupts:
+        interrupt_id = getattr(interrupt, "id", None)
+        if not isinstance(interrupt_id, str) or not interrupt_id or interrupt_id in actions:
+            msg = "subagent returned approval interrupts without unique resumable ids"
+            raise RuntimeError(msg)
+        value = getattr(interrupt, "value", None)
+        requests = value.get("action_requests") if isinstance(value, Mapping) else None
+        if (
+            not isinstance(requests, Sequence)
+            or isinstance(requests, (str, bytes, bytearray))
+            or not requests
+            or any(not isinstance(item, Mapping) for item in requests)
+        ):
+            msg = "Received malformed tool approval action requests"
+            raise ValueError(msg)
+        actions[interrupt_id] = tuple(cast("Mapping[str, object]", item) for item in requests)
+    if not actions:
+        msg = "subagent returned approval interrupts without resumable ids"
+        raise RuntimeError(msg)
+    return actions
+
+
+def approval_decision_payload(
+    decision: ToolApprovalDecision,
+    *,
+    count: int,
+    reject_message: str | None = None,
+) -> list[dict[str, str]]:
+    """Build LangGraph HumanInTheLoopMiddleware decision entries for one interrupt."""
+    if decision == "approve":
+        return [{"type": "approve"} for _ in range(count)]
+    entry: dict[str, str] = {"type": "reject"}
+    if reject_message:
+        entry["message"] = reject_message
+    return [dict(entry) for _ in range(count)]
 
 
 class ToolApprovalStore:

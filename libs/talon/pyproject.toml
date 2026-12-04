@@ -24,7 +24,7 @@ dependencies = [
     # transitively via `discord.py`; declared because we import it.
     "aiohttp>=3.14.5",
     "aiosqlite>=0.22.1",
-    "deepagents>=0.7.43",
+    "deepagents>=0.7.44",
     "deepagents-code>=0.2.16,<1.0.0",
     "discord.py>=2.7.1",
     "fastmcp>=4.2.3",
@@ -35,12 +35,12 @@ dependencies = [
     "httpx2>=2.16.2",
     "langchain>=1.5.2,<2.0.0",
     "langchain-core>=1.8.5,<2.0.0",
-    "langgraph>=1.2.24,<2.0.0",
+    "langgraph>=1.2.25,<2.0.0",
     "langgraph-checkpoint>=4.3.2,<5.0.0",
     "langgraph-checkpoint-sqlite>=3.1.3,<4.0.0",
     "langgraph-prebuilt>=1.1.3,<2.0.0",
     "langgraph-sdk>=0.4.14,<1.0.0",
-    "langsmith>=0.16.3",
+    "langsmith>=0.16.6",
     "mcp>=2.3.0",
     # Require Pydantic 2.13+ explicitly to avoid Python 3.14 warnings from LangChain's v1 imports.
     "pydantic>=2.14.4",
@@ -56,7 +56,7 @@ history-local = [
 ]
 history-voyage = [
     "langchain-voyageai>=0.4.1,<0.5.0",
-    # `history_voyage.py` replaces the base class's clients with
+    # `history/_voyage.py` replaces the base class's clients with
     # `voyageai.Client`/`AsyncClient` directly.
     "voyageai>=0.6.0",
 ]
@@ -69,7 +69,7 @@ mongodb = [
     "langgraph-store-mongodb>=0.4.1,<0.5.0",
 ]
 postgres = [
-    # Pinned to one minor rather than the usual <4.0.0: history_postgres.py drives
+    # Pinned to one minor rather than the usual <4.0.0: `history/backends.py` drives
     # `store.VECTOR_MIGRATIONS`, `migration.condition`, `migration._replace` and the
     # `dict_row` cursor factory, none of which are public API. A rename inside 3.x
     # would not fail loudly - it would leave the migration rewrite a silent no-op.
@@ -153,7 +153,7 @@ torchaudio = [{ index = "pytorch-cpu", extra = "media-cpu", marker = "sys_platfo
 extra-paths = ["../deepagents", "../code"]
 
 [tool.ty.analysis]
-# Lazy-loaded postgres/history-voyage extras are absent from minimal CI installs.
+# Optional PostgreSQL and Voyage imports are absent from minimal CI installs.
 allowed-unresolved-imports = [
     "psycopg",
     "langgraph.store.postgres.aio",

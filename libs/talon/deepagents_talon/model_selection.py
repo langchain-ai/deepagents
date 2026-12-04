@@ -34,9 +34,11 @@ from deepagents.middleware.summarization import (
     SummarizationState,
     create_summarization_middleware,
 )
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 
 from deepagents_code.model_config import (
+    LANGSMITH_GATEWAY_API_KEY_ENV,
+    LANGSMITH_GATEWAY_ENV,
     get_available_models,
     get_credential_env_var,
     is_langsmith_gateway_host,
@@ -71,29 +73,32 @@ _GATEWAY_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 
 def gateway_connection(env: Mapping[str, str]) -> tuple[str, str] | None:
     """Return the authenticated unified gateway endpoint, if configured."""
-    gateway = env.get("LANGSMITH_GATEWAY", "")
+    gateway = env.get(LANGSMITH_GATEWAY_ENV, "")
+    gateway_on = bool(gateway) and gateway.lower() not in {"false", "0", "no"}
     if base_url := env.get("OPENAI_BASE_URL"):
-        key = env.get("OPENAI_API_KEY", "")
-        if not key and gateway and gateway.lower() not in {"false", "0", "no"}:
-            key = env.get("LANGSMITH_GATEWAY_API_KEY", "")
-    elif gateway and gateway.lower() not in {"false", "0", "no"}:
+        key = env.get("OPENAI_API_KEY", "") or (
+            env.get(LANGSMITH_GATEWAY_API_KEY_ENV, "") if gateway_on else ""
+        )
+    elif gateway_on:
         base = (
             "https://gateway.smith.langchain.com"
             if gateway.lower() in {"true", "1", "yes"}
             else gateway.rstrip("/")
         )
         base_url = f"{base}/v1"
-        key = env.get("LANGSMITH_GATEWAY_API_KEY") or env.get("LANGSMITH_API_KEY", "")
+        key = env.get(LANGSMITH_GATEWAY_API_KEY_ENV) or env.get("LANGSMITH_API_KEY", "")
     else:
         return None
     try:
         parsed = urlsplit(base_url.rstrip("/"))
-        if parsed.port not in (None, 443) or parsed.username or parsed.password:
-            return None
+        port = parsed.port
     except ValueError:
         return None
     if (
         parsed.scheme != "https"
+        or port not in (None, 443)
+        or parsed.username
+        or parsed.password
         or not is_langsmith_gateway_host(parsed.hostname)
         or parsed.path != "/v1"
         or parsed.query
@@ -244,6 +249,8 @@ class ModelSelectionMiddleware(AgentMiddleware[Any, Any, Any]):
     with.
     """
 
+    trace_policy = TracePolicy(process_inputs=omit_payload)
+
     def wrap_model_call(
         self,
         request: ModelRequest[Any],
@@ -291,13 +298,17 @@ def _selected(request: ModelRequest[Any]) -> ModelRequest[Any]:
     return request
 
 
-def _summary_trim_limit(model: BaseChatModel) -> int:
-    """Reserve 20% of the input window for the summary prompt and counting overhead."""
+def _summarization_middleware(
+    model: BaseChatModel, backend: BackendProtocol
+) -> SummarizationMiddleware:
     profile = getattr(model, "profile", None)
     limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-        return 4_000
-    return max(1, limit * 4 // 5)
+    trim = (
+        max(1, limit * 4 // 5)
+        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
+        else 4_000
+    )
+    return create_summarization_middleware(model, backend, trim_tokens_to_summarize=trim)
 
 
 class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
@@ -367,24 +378,13 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
     ) -> tuple[SummarizationMiddleware, ModelRequest[Any]]:
         model = ACTIVE_MODEL.get()
         if model is None or _IN_SUBAGENT.get():
-            return self._startup_summarizer(), request
+            with self._lock:
+                if self._default is None:
+                    self._default = _summarization_middleware(self._startup(), self._backend)
+                return self._default, request
         with self._lock:
             cached = self._summarizers.get(id(model))
             if cached is None or cached[0] is not model:
-                cached = (
-                    model,
-                    create_summarization_middleware(
-                        model, self._backend, trim_tokens_to_summarize=_summary_trim_limit(model)
-                    ),
-                )
+                cached = (model, _summarization_middleware(model, self._backend))
                 self._summarizers[id(model)] = cached
         return cached[1], request.override(model=model)
-
-    def _startup_summarizer(self) -> SummarizationMiddleware:
-        with self._lock:
-            if self._default is None:
-                model = self._startup()
-                self._default = create_summarization_middleware(
-                    model, self._backend, trim_tokens_to_summarize=_summary_trim_limit(model)
-                )
-            return self._default

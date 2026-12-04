@@ -1,14 +1,9 @@
 ---
 type: operational lifecycle
-title: dcode Installation and Update Operations
-description: Install, update, diagnose, and safely rebuild the published dcode tool environment. Covers package compatibility, optional extras, update discovery, startup behavior, and editable-development dependency floors.
+title: dcode Installation and Update
+description: Install, update, diagnose, and safely rebuild the published dcode tool environment. Covers package compatibility, optional extras, update discovery, startup behavior, and editable-checkout dependency floors.
 tags: [dcode, installation, updates, dependencies, uv]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
 sources:
-  - id: openwiki-source-6c2e9cfaa20096e021221d47
-    resource: repo://libs/code/CHANGELOG.md
   - id: openwiki-source-8e644b40cf02f1549e58caa2
     resource: repo://libs/code/deepagents_code/_dep_floor_check.py
   - id: openwiki-source-858a770d7d203979f196c65b
@@ -37,10 +32,13 @@ sources:
     resource: repo://libs/code/tests/unit_tests/test_python_migration_bridge.py
   - id: openwiki-source-a67b4a4685cf61dfa2347cc6
     resource: repo://libs/code/tests/unit_tests/test_uninstall_command.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-03T08:05:09.116Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
-# dcode Installation and Update Operations
+# dcode Installation and Update
 
 `deepagents_code.update_check` owns the installed-package lifecycle: PyPI discovery and cache state, install-method detection, receipt-aware rebuild commands, and update preferences. Shell commands, TUI actions, and startup auto-update share that boundary. It deliberately separates a displayed recovery command from permission to mutate an environment: dcode does not switch package managers or rebuild an installation whose context it cannot preserve.
 
@@ -50,7 +48,7 @@ This page concerns the published `deepagents-code` distribution and its Python e
 
 `deepagents-code` version `0.2.16` exposes both `dcode` and `deepagents-code` console scripts and requires Python `>=3.14,<3.15`. `pyproject.toml` is the distribution contract for scripts, Python compatibility, dependencies, and extras; do not treat a workspace lockfile or editable sources as the requirements of an installed wheel.
 
-The core package pins `deepagents==0.7.43`; framework, client/server, and built-in provider integrations declare bounded compatibility ranges. MCP is base functionality through `fastmcp` and `mcp`; ACP through `deepagents-acp`. Price estimation uses bounded `genai-prices`. The repository's uv resolver separately overrides `filelock` to `>=4.2.1,<4.3`; that development-resolution override is not an installed-wheel requirement.
+The core package pins `deepagents==0.7.44`; framework, client/server, and built-in provider integrations declare bounded compatibility ranges. MCP is base functionality through `fastmcp` and `mcp`; ACP through `deepagents-acp`. Price estimation uses bounded `genai-prices`. The repository's uv resolver separately overrides `filelock` to `>=4.2.1,<4.3`; that development-resolution override is not an installed-wheel requirement.
 
 ### Optional capabilities
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:22ed6a0697763c93959ff779f4a08a2515d8e898fa526f1365103d592dabb37d",
+  "pageVersion": "sha256:9557f947e0714a1fdf909e63cc1f7e035f54eeffc2a88f3f748f73ff8b5893a0",
   "claims": [
     {
       "id": "claim_a02c2af5b69a47f8b889a869fd20fca1",
@@ -50,7 +50,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/deepagents_talon/background.py#L192-L216",
-          "version": "repo-lines-v1:sha256:9d2308797e68ca776d65fce231ccddecb6f26142766c77eeaa53a08bf6085359:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkYThkYTM5Njg0NzNmN2Y3MDQ4NjU4NDliYjhiYTk4ZTI3N2RhYWRkNzMyYzFlYzZhZmQxODI0NTM0ZDRhMTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3ZWQ0MTFkMzRhNTFlMjM5OTY2NGZmZDVlMmNmYTk3MDNhMzA0ZDllYmViYjQ4YzJjYTU4M2VjNTE2YTUwNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNjYmI5ZDY3NGE1ZTg0NDU5Y2I5OGZlY2NiNzYyOWVmMDNhOTQyYjlmZjI1ZDA5NDRkMjE4ODAzMDFmMmViZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5ZDJhODA0ODE4Zjg1YThkNzIxN2MxYTVmNWJiNzJlY2FiNWE5ZmY4Y2MxZGI1NDk3MDIzMDZjZmUxZjY2MzYifQ"
+          "version": "repo-lines-v1:sha256:fc8c0966fd045abdbe392fa2a86fae8ae1631fea5b2c2e79f14fca246a07be5f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkYThkYTM5Njg0NzNmN2Y3MDQ4NjU4NDliYjhiYTk4ZTI3N2RhYWRkNzMyYzFlYzZhZmQxODI0NTM0ZDRhMTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3ZWQ0MTFkMzRhNTFlMjM5OTY2NGZmZDVlMmNmYTk3MDNhMzA0ZDllYmViYjQ4YzJjYTU4M2VjNTE2YTUwNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNjYmI5ZDY3NGE1ZTg0NDU5Y2I5OGZlY2NiNzYyOWVmMDNhOTQyYjlmZjI1ZDA5NDRkMjE4ODAzMDFmMmViZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5ZDJhODA0ODE4Zjg1YThkNzIxN2MxYTVmNWJiNzJlY2FiNWE5ZmY4Y2MxZGI1NDk3MDIzMDZjZmUxZjY2MzYifQ"
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/background.py#L386-L440",
@@ -226,7 +226,7 @@
       "evidence": [
         {
           "resource": "repo://libs/talon/deepagents_talon/file_sending.py#L148-L204",
-          "version": "repo-lines-v1:sha256:a9a1495189b09ce71265fe9c742b1477b1e582c8083de0f87f1ca75f7351115b:eyJzZWxlY3RlZExpbmVDb3VudCI6NTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiNDUxOWExNzg1ZWNkMDJjNWY1MmMyMTljMTAwNGM2M2QwNzVmMTEzMzVlNzA0MDc2MWMxMWM1NGMzZmQ0NjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhY2JjMjU0NDU0OWNmOTY4OGUzZjIwNjhhNmFjY2Y3YWEzMmMzOGQ2YjFkMDRhYTY1Y2IzM2ZiMTU2ZTE1N2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdiZThiYWVkMmRhNDk0Mjg3N2VlYzJhZmM1NDhhOTZjZGMwOWQ0ZGM2OGYxNmI5OGM1MDk0YTc2YzJiNTYwM2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+          "version": "repo-lines-v1:sha256:0674d798eab9f815e5263b4d0699888e1ad7a6dabc34947f70ba4428fa49c550:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiNDUxOWExNzg1ZWNkMDJjNWY1MmMyMTljMTAwNGM2M2QwNzVmMTEzMzVlNzA0MDc2MWMxMWM1NGMzZmQ0NjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhY2JjMjU0NDU0OWNmOTY4OGUzZjIwNjhhNmFjY2Y3YWEzMmMzOGQ2YjFkMDRhYTY1Y2IzM2ZiMTU2ZTE1N2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdiZThiYWVkMmRhNDk0Mjg3N2VlYzJhZmM1NDhhOTZjZGMwOWQ0ZGM2OGYxNmI5OGM1MDk0YTc2YzJiNTYwM2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/host.py#L1123-L1133",
@@ -247,10 +247,60 @@
           "version": "repo-lines-v1:sha256:73bde997c19dbbb8bdedefb4016814e54f915a249d7e8891f9076ff3177114b4:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDQwYzVjNWM5M2Q3MTEzYmJmMDQ5Yjc1NWQ1ZGMxYzlhYTEzMmQwZjJkY2RiMmY4NzE1ZjVhYWJiZTEzMzczZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTMwM2VjZGQ0YTRkMTBmMTljNzNmZDQyZmQxMjQzN2ZkMzM1NGE4MjY4MTYwNWRhNTI1NWE5N2EzOTA2OGRiYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTViNmU4NzA2YjQzMDQ3ZjJhNmRiNjdmMTMyNjM4NTk1NjA0ZTY3ZjM2OTY2ODc2Y2UwMTU4ZjAwNTNlNmJkMSJ9"
         }
       ]
+    },
+    {
+      "id": "claim_40a55778976d45b4931bbc44ca698bff",
+      "statement": "`create_deep_agent()` binds a backend to backend-consuming middleware, uses a delta-based DeepAgent message state, assembles the middleware stack and supplied subagents, and passes its checkpointer through to the compiled graph.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L687-L688",
+          "version": "repo-lines-v1:sha256:27647b3d2e0da2148b2f5d758071377c245a3f56c61b27292a91ec1fdbd655c7:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGVmZTFmMDk5NzQwZDE3YjNiMzkwYmJhM2JjMTkwMzU5MDhhODYwOTM0NjI0YmQ1MDQ5MWZhMWM0MzdjMDIwNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjNhOTdiODFmYzk4YjNjZjdmYmZhODkxN2ZhZGUyODk1ZDUxNjZlNjViZWY5OTQ3ZTNiMDI0ODBhMDY2OGQzOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTdhNTdhMTU2OGQwZDQyNmVhOWMzNDM3NmRkYzQ0OWY1NDEzMGU0NmJiMjkwNzAzYmJkMjFkMjU3Y2VlYTY2MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTU2OTBjNWU3ZjEyYmYwNzkwNWQzYzk5YjVlNzlhOTM4ZjgyNjM5MDIyNzljNWIyMTYzYWUyNTQ0YTZhZWU1MSJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L720-L749",
+          "version": "repo-lines-v1:sha256:ea07134ee568bd44450f78cc1fccc80f698e1bac9359fb48d5da84cc8e38ba98:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc1YzE3NTk4ODYyNTRhOGJhZjE2YWI1ZjRkNGRlZWYyYjkwY2UwNWU0YzE0NTc5ZjZhZmI5ZDM1ZmVhNTVmZWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1MTUyZjUyMDI4OGZlMzBhYzE4OWM5MjdiN2U4YjllY2UzMjRmODAxNGRkYTJhZjEzMjc2OGU1NzE1NDFhY2YiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM3ZGM3YzhmZWYyNzlhMjlmOTM5MGI1OWE1ZTExMzBjNzllMmMzMDRmZjg5ODJlZjY1MmMzMGNkM2NkYzUyYWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIwNTBiN2YwZDc5YzdlYzFjODZmZTc1YTE2MzIyZGQ3MWFlYTFkOTBhYThjYzFmMzUwYWUyODJmY2YwY2RhNWIifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L77-L80",
+          "version": "repo-lines-v1:sha256:4bbbabe96a41c95879541efc08647bc83bd85f03ca923dd6aab4aaefa29cd1d8:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmZkNWUxZjQ2NzNiZGRlN2Y5MTMxNTkxZDRhYzk5ZjBlNGFiMTY2NTNkMGJlOTBkYWJiYTQ0N2Q4ZTgzMDRmMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjVlOTJlNzJiMTg3NTA4ODRmNWFhNTA2ODMzZTc4YWI5OGIyMmZjODNiODUyNWY2YWZkMzZiY2Y1YzBiMDU0OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjIwMDk3ZTRhYTUwMDY4YmExNTdmOWEyNzM5ZmFkODY5OTVlMWUwY2RjY2RhZGM1ODk3YzIwMzRjNzRkM2VmYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTYxNjIwMTk2NGExOTdmYWE3NzM4N2JhNzA0Yzg3ZTZiNjI0YmFkMzBkODEzOTg3ZDY4ZjUyN2MwYjcyOTAwNyJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L923-L929",
+          "version": "repo-lines-v1:sha256:4a39af090d31790534e05fb92d9f9a830b86f10130340e73f7acd7f666a1ba68:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzNkNDI3ZDgzN2MzYzk1NmE3MDY2ZDk1NDdjZmQ3M2VhYWI1YmJmMzUwOWE3MjU5MmMxMTU5ODk2YWE5Y2M4MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTQzM2QwZWE5ZWNmMmYzOWM5YTUwNDA3Mzk1ZWU0MTE3MmZlNjgyYzljODg1YTM1MDhmNzViZGVlMTUxZWZmZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTE2NDlhZDE5ZTc0NDVhZjBmNjQ0MDRlMGQwNWJkZjU5YzkxN2E4NTg4MzMxNThkYzhiNTA4MzRmMzdmOWU3YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGEyOTI4N2EwMDAxYjEwYTBhNzFhN2ZhOWQwYjI3NGU2NGEwMDAzM2MyOTEzY2MxMzhjZGUxMTFhMzQzMGZlNCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_7519a65f1b5f4278b1de4802c3efe479",
+      "statement": "FilesystemMiddleware exposes filesystem tools over a BackendProtocol, adds command execution only for sandbox-capable backends, and offloads large tool results to avoid context saturation; its permissions apply to middleware tools rather than direct backend access.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L510-L534",
+          "version": "repo-lines-v1:sha256:af130769bc3a47915b3731d8439740165c1e6293d07a4c4de58a22a8a372c0b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEyMmM4ODIzMWJlNmI5NDExNmFmNTA0N2IwZmUyMjE5MDk1MTUwNTJmNGQwYThkY2Q1MTg4MDI0OWJlZjY1NjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMWY1MjE3MjM2YzVhYTU4NWZkOGQ1NWViYzAxYmM5YjAzM2E1ZGFkYjJhMjA4NzI0NjhhYzdhZWVhOGQ2MWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg3MGYyM2M5NDY2YTM0MTVhNmQ3MTg5ZjM0ODBmZTQxMGRlZjc4YWY2MTY3YWQyYTliM2Q3OTc5NzUxMjg2Y2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIwNDE0ZDMwYTllN2FlZjQyMjA5ZDRjM2U3ZDZjZDg5NmIxYWM4OTM2Nzc3YWY5Y2E1ZDIyNzQwNmZlMTVmYzAifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/filesystem.py#L1931-L1951",
+          "version": "repo-lines-v1:sha256:99db85d09f668f678f4d5af3a2cbffc0c2843ddc434efbc711d0af44ff73a78d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkNmExNjA1ZmNiNDdmODljM2JjMzBjYzAxM2FlYzk4MGVhNjkxMjM4NDVlZDRlNzU1YWU2NzkyYTc3NWQyZDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRmZjljOWYwNmE2MzI1OGM1ODlhYTlkNTVjNWEwNWJlNzc5Njg3MmIzMTEwZWU0ZmIwNTQ4OTNkYzY0OWUzYjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI2N2Y1ZjA3ZjUwMmZjOTMzZDMyYmE5YTBkMDE1NmU1YjZhMTAzNzBmZTc1YzdmOWIzZDc4ODE4ZmI1YzdhZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwMWMxMjA1NDNmNTNkNjUwZWE2NDU0ZDg2OGE0Yjg5ZDFiOGM2ODdiMThiOTA0Y2E3NGI0NDU2MjA0MjU0YTkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_29fe9df003d44b459f6910d4070caf53",
+      "statement": "Talon builds an attachment inventory from resolved subagents, rejects fork mode in favor of fresh local context, and exposes a tool that reports active capabilities and whether saved configuration requires reload without returning prompts or credentials.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L1007-L1033",
+          "version": "repo-lines-v1:sha256:2632fedabc89ffa745cb84dc6262a9e7f194834713e0f4cb72b7361c2fbdf6e0:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlYjI4MzU2NGM0MTc5MzY3NjY2MjJhOGRiZTc1YmJlN2Q1N2RlM2E2YmFiZTIxYzY5YWJhYjUzMzFlYTlkYzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyYjE1NTdhNTBhNzM1ZDY3M2Y0ZjkwNTQ2ZTcxOTM2ZWE0ZDhiMmVmYzg4OTM3OWYyMzY4OTBkMTg4Y2VhZjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRlY2EzOWQ4NWNmMTc5NDM5NmQ2ZTM0ZjEzYWI4NGYxZTE2YWZmNTU2MGY1OTVhMjNkNzc0NzIwNjNkY2YwYWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhOGI3Yjc4ZjZiZjE4ODg4MTI5NWJiNWMyZjUwMzI3NWUxZDEzZmVlM2RjZTVkM2MzMTdiNDQ1OGI0ODQ2ZWUifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/subagents.py#L348-L400",
+          "version": "repo-lines-v1:sha256:1f8ca09eb2122a6b7aa0461c15baf94e0154dc8f34e0c6b73ec9da19a6c5d7de:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0M2MxMWFkODRkZjhhYjYwNmQ3MGRkNTI2NWVkODZjMzIzYmM1MzhkZmFlMTZmNmUzZmM4ZjBmNzI5ZGQ2OTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc0NmE1YmY2YTliZTFhOWJjOGUyYzUwNjFkNzNkNTZjMjVlN2M4YmUzMTE1OGJiOGJmMzVlZTcyNjM3Y2U1NDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmYmQwMDkzMTRiYzI3MDg0MTY3MzRhMDJhZTVmZjM5YTFlNDhhMDUwYmU5MWY0M2IyZmFhOTIwMDJjNjJiZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ2NTkwZTMyNzcyYmQ1OThlYzYyMDhlY2Y3MTEwNzg4OGM5YjBkZjk3ZGRjMGQ2YjIzMzQyNTc5MjllNjE2MDcifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-27T08:04:01.405Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

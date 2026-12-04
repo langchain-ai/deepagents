@@ -36,6 +36,7 @@ from uuid import uuid4
 
 from langchain_core.tools import BaseTool, tool
 
+from deepagents_talon._flags import basic_flag_enabled
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.claude_sessions import peer_uid
 from deepagents_talon.codex_sessions import relay
@@ -65,7 +66,7 @@ def enabled(env: Mapping[str, str]) -> bool:
     Args:
         env: Process environment to read.
     """
-    return env.get(ENABLE_ENV, "").lower() in {"1", "true", "yes"}
+    return basic_flag_enabled(env.get(ENABLE_ENV, ""))
 
 
 @dataclass(frozen=True, slots=True)

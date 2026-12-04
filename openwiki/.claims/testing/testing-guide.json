@@ -1,232 +1,198 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:c14ded4da92b33be7761cf4a75b22aab2a207a0210a3e04c6d58d59521b8289b",
+  "pageVersion": "sha256:9d3b5cf0505c0ed483d44a0986a91a27f28c9b6bb7a8675850cd371feaea7c52",
   "claims": [
     {
-      "id": "claim_9a0be6d87caa4172afc11791036fa8bf",
-      "statement": "Talon's package-owned focused test route is `make test TEST_FILE=...`; it runs WhatsApp bridge tests first, then pytest with xdist, disabled non-Unix sockets, Unix sockets allowed, a ten-second timeout, and coverage.",
+      "id": "claim_e277a7dfd7d04361b1b4596e71ac8f66",
+      "statement": "Package development uses explicit `uv sync` dependency installation and package-owned Makefile targets, while unexpected warnings are errors in pytest unless explicitly allowlisted.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/Makefile#L8-L18",
-          "version": "repo-lines-v1:sha256:ea5d9a2f02dbf42eac6048a4f82a704ec183d151c9054682aae86a957e140bc4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiZTA4NmJjNzE2ZTQ1ZjVjN2NkMjMwMTFkZTgyNjgyNWU2ZjM5NmI5NDBlOTMyNDdjMzYxZjJmOWQ5YWNjOGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlNjI5YWM1NjQ1YjZiMmYwZDEyNjYwYzhiNTA0MjgxZGMzYjg2M2I5YjYyNTRiYTY2YjdmZmQ5MTg2MWRkNzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI0NjNkZTM4NmUwNzkxYWRkNTJlM2Y2ZTNhMDlmMmJmNjQ4ZmU0MzEzMThlMTkxNWI3ZTVkZTk5ZjdhNTg0NTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBiZGQ2ODEwMjRlZDhkZjcyOTU4N2JkZDdiMTZmYzI3YWVjMDk2NGJlZTE0Nzc3NDg3ZTg2NGQ0ZTg3ZjkwOWQifQ"
+          "resource": "repo://libs/DEVELOPMENT.md#L177-L189",
+          "version": "repo-lines-v1:sha256:c71497c26bf7b6b3da453dcf8727b4cd2146113010356ff86f71c64920fc9278:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk1ZTg2ZjY4N2VhMWVhMDRiYTk2Y2M4NzlmMmZmOTI5MjgwNDU4NWVmYTU4NmU3NjA3ODYwNzg4NWVjOTMwMjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzYjg3OTBiZTY0Y2JhZDI5YWI4NWQyYjY5ZjgzZGJlZGYzZWRhNzA4NzVmN2NhZGRlYmI4NTY3YmMyOGY3ZGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwYWFhMzkzYjJiODYyMDBjYmFlOTU1NDc4ZDk4MTMyZTNhYWFmZWJiODI0NzA0OWM4ZDJmZmVhYmRjNWQ5OGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRhMjk4MDY3MDA3ZmZkODIzYTFmMDFiZTlmYTdlYmYxMzU1NTIxODBmYzg5MTk1ZDljNmY5YTIxYjM3M2U2MjAifQ"
+        },
+        {
+          "resource": "repo://libs/DEVELOPMENT.md#L51-L67",
+          "version": "repo-lines-v1:sha256:5edb55bf8a7f35b0ba436a74f8751fb1c4604bfb5cb82749cbbd82633b85b1b6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxN2ZkZDFhYTMwY2M0ZGFjNDk2MzcwZmQ1NmViZWIyMTI5MWE2Zjk4MGZjMDU3MzFiYTg2MTM3MWIyNWM2NDMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1YTk0MjI2ODQwZDNiNTQ3MzhlYzJiNjA0MzRiYThlNjY0YmU3NzM4MmYzYjI0MzM5YjEwNDBjNDE5OTIwNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU5ODMyMGYzMDZlMjdiNmZiOWJhYmUyMjg0YTkwZWVhYjUyMDVhYWFlNWMyYzZkYTIzNGVmMWU2YzlkYTAzNDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY0ODQ2NTUwZjNmOWMwMTJlYWYxNThiODY4MjdiMTc4MDY2ZjQ3MWQwZjhjOTE1YmVlYjY2ZTUzZjkyYmM4MzkifQ"
         }
       ]
     },
     {
-      "id": "claim_8dc847efe54c46d1a963c5425d63f8a0",
-      "statement": "dcode's package Makefile provides separate unit and integration routes: `make test` runs pytest with xdist, disabled non-Unix sockets, Unix sockets allowed, benchmarks disabled, and coverage, while `make integration_test` targets integration tests with a thirty-second timeout.",
+      "id": "claim_76c51310b5b24cd1ba883096f91440de",
+      "statement": "The evals package's focused unit-test route is `make test TEST_FILE=...`; it runs pytest with non-Unix sockets disabled and Unix sockets allowed, making `tests/unit_tests/test_atif_runs.py` and `tests/unit_tests/test_harbor_langsmith_integration.py` the deterministic validation entrypoints for ATIF replay and the Harbor LangSmith plugin.",
       "evidence": [
         {
-          "resource": "repo://libs/code/Makefile#L14-L28",
-          "version": "repo-lines-v1:sha256:037c95ac5b5ad1444a320c1204311380507059ee1b63cc83995602bcad2a3b29:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5ZjNhNzI0MWE2NmI3NjAwYjM2MzViZmQ3NzE4MGU4NDY2YTZkMzYxZDRjOGY1ZTg4ZmEzMWFlNTgyMTZkN2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyOGU3YzAyNGQ4MTg2NDQxN2NjY2I0NjU4MmVkOWJhNzM5YWM2OWZkZjA2YTgwMDE1NWNjM2ZlZjkzNDQyNjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0ZWJhYzU1OWIxOGIxZWE4ZTkxZWUzMGM3YmE0ZWMxMGY4YTU5OGQ5NDNkYThmZDI1NDRkMzJlNGZlZWYwMDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImExNmUyZmNmMjMwM2ExYzA1MjUxY2NkOGZjNjI2OWU0YWRjM2UyNGY0ZDUyZGVlNTczYmYzZjMyMDI4YzM2MmQifQ"
+          "resource": "repo://libs/evals/Makefile#L9-L14",
+          "version": "repo-lines-v1:sha256:588555da2e2d58c00eca565fa544dcdf06cd04d88b5a09a0fcbadb38d185c97c:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDlmM2E3MjQxYTY2Yjc2MDBiMzYzNWJmZDc3MTgwZTg0NjZhNmQzNjFkNGM4ZjVlODhmYTMxYWU1ODIxNmQ3ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTQxYmI2NzBkMGQwMTM4YjMyMTgzZWFiZjQ0YzAyOWQyNWNkZGI3YjVhMmRlMzdiMTZiYjA4NDk2NTc4MjRmOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzRlYmFjNTU5YjE4YjFlYThlOTFlZTMwYzdiYTRlYzEwZjhhNTk4ZDk0M2RhOGZkMjU0NGQzMmU0ZmVlZjAwMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmFmN2I4NzhlOGE5MjZhZDczMmMxMWE1MjZlY2NmNmQ0NGQyYzBhMTY4NTZlMDAxMDg5NTg2NzRmOGZkZWM3NCJ9"
         },
         {
-          "resource": "repo://libs/code/Makefile#L42-L44",
-          "version": "repo-lines-v1:sha256:83f12a754cc76be6315744c0c91e5221e406b996ef6855eca1fb3849cedc1666:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzE1MDY4NzI1YTA3NTQxNGIyYTBjN2JjY2EzNjI1NWM5ZjZmZGFjNTUxZmYyZjQ1NmE3ZjI5MGI2MWQ3Zjk3ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2IwZGE2ZmRhNWZkZGQxMzhmNWYyM2EwZDZkOTc4MGE3ZjU5MmMxNDBiN2M4Mjk2NWY4MmU4N2VlNjE1YTQ0NCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGQ4NmM0ZTY4ZmE4NDY2ZWVlYmQxNzI1NTIzOWZjNWJhMWI4ZWExOTY2NzVmN2U0YWFmMzUxNjFlODJhNGM3NCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNThiYzkwMjA0MzU4NTY2ODhjNTgyOTI0MDA4NWIwMjVjZDIxZmM2YWJkMjQ1OGM0MzdlNDhiNzdjNmI5MmE4MiJ9"
+          "resource": "repo://libs/evals/tests/unit_tests/test_atif_runs.py#L74-L140",
+          "version": "repo-lines-v1:sha256:237418ce0baa5c62c6f4a63153b7436542e0b491c74e8d8f31127f757ec56c1c:eyJzZWxlY3RlZExpbmVDb3VudCI6NjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhODYxZTdjNGYyYjJhY2FjMGQ1NTMxNWQ0YmEwZjFlYjkwNGI1OWNhOWFmYjhmOWVkY2VlMWMzN2NhMGIxZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxOTQzNGJlYjExYmJlY2M4NTVhYWMyNDAxNTgwNDFmYWZiMjRiMjRlNjNjM2UxMTFmZTFiMjQ0YzE1NzBjYjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzZTY4YzUyNmUzNDZkZWJlOTkzOTQ4OTAyZjMwNGRjNGRmMTRmNjVjYWYxNzExOTNiYjk1MmM0NTdiODVmNWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNkYzBiYWQ0ZTYzMjIxYjZiZDg0ODdhM2E4OTA3NDIwMTc5ZTE5MjJhOThmY2ZlZWE0NTlhNzhmNzkwNGJmNGIifQ"
+        },
+        {
+          "resource": "repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py#L14-L60",
+          "version": "repo-lines-v1:sha256:11e8963b041688a25de74c2502b91d90659b4b78cc48639308a3935d381043ac:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjNjZmODNiYjc0Mzk4YTZmM2UxYmM0YjdlYWMwMjMzMGQ1ZjA3YjFmMzY5OTU0OTEzMWFhNGIwNDM5ZWE4ZWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkNmEyZDBiODJiZGMxYzdiMjNhMGI1YTQwZGQzOGVkOGYyYTgxNGZlNjExMzJlMzY4MzJlYTg4MDM4ZDU3NDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5NDU4M2VmMjIzNTRlZmZkNDBmMTE2Mzg3YWMxNTExZjY3ZGM5NTk1YjJhNjY4OTFlMDg3NWQ0NDM4ZjQyNTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNjNjgzOWNhZDYwZTA2NzdkNDg4OTZiOWU5YmMyZWZjN2JiMmZlNDFmN2RmNjUwODUzODgyOTk3NGQ4NGIwZjgifQ"
         }
       ]
     },
     {
-      "id": "claim_b0aebc031ba0457b851afce05025a997",
-      "statement": "dcode's deterministic shard planner assigns whole test files by recorded duration, gives unweighted files the median known weight, hash-splits files larger than half an ideal shard budget, and preserves exactly-once test execution even when weights are stale.",
+      "id": "claim_79d7b76680a9498ebe0fcd79aee31840",
+      "statement": "The LangSmith Harbor Make target stages local agent dependencies and invokes Harbor's LangGraph agent in a LangSmith sandbox with the custom `deepagents_harbor.langsmith_plugin:LangSmithPlugin`, dataset and experiment arguments; this credentialed Harbor dispatch is operationally distinct from deterministic unit testing.",
       "evidence": [
         {
-          "resource": "repo://libs/code/tests/unit_tests/_sharding.py#L1-L18",
-          "version": "repo-lines-v1:sha256:d5517a6e73591b1c52325df70b54a1e223d61c03d1d0edc4633541825ee47a1e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2MzY4NWFiYTg2MjJkMWZlNTA5ZDNmY2ExZDA3MzAwMmQzNDkxYjMxZDZkMWY5MTY2NjgwNzFlZjlhYTg0YjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlMDU4MGM3NDUwNGMxOTJkMmI1OTkzMjk2ZmI4NmViZDI2NzhjNWMzMTZiMGZkY2IxNGE5ZWU1YzIwNjJlNmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFhYWY3NjM3Y2I2ZTdlNWRiODVkNjM0Mjc0NjAxNGRmMDQxY2NkNTU4YTkyMGIyOWViNmFjNzE5ZDdiYWY1YzIifQ"
+          "resource": "repo://libs/evals/Makefile#L41-L84",
+          "version": "repo-lines-v1:sha256:485ae226df83c968f7f29f262bea53da0b999068984b6e8c0a4c87a615a14273:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkZGVlM2ExZDhhMWE3Nzg0NTBlZGRhMmI4NzIzMDkxYmU5NWQyYzFkMjYyMDJlYjMyODIwMTllMDk2ZTNkOWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4MTNiODg1NTg0ZTU5MzEzZGEzYjhmNTQyNTY5MWViNzFjMDkyMjE0NDFkMzZhMDhkNTQzODAxNjMxOTVmN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFiNzIzMTVlYmEwODdjZWIzNGFlNTVmNjA5OWE3YjI2NmUyNDcyY2Q2NWU2ZWZiZjhhMjA5MzgwMWMxYTE3MGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRiOWMxZjE2ZGI1NTdhODhkMDg2ZmRjY2JkZTdhN2ZkMDhjODVmYzFlNDYxNzc4MTQ1YTdmNGY5MjY0ZGE5NDUifQ"
         },
         {
-          "resource": "repo://libs/code/tests/unit_tests/_sharding.py#L103-L128",
-          "version": "repo-lines-v1:sha256:15edf83036b5ea79c580c956f7ab0dc2dd56a339220429fba2a29ad190e3dbfe:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkODg4ZGVkZjczNDA2NmNmMTFlNDc1ZWE4NWFjMTJiNDIzMzI5N2FiOGZlMmExMjZlYjkwOWMyMjg2OGZjMTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNiYTc4YTJkOTQ5ZWNhMzYyNmQxNWFiODU0N2VhZjUwMmVmMjI0MmMxZTAxYmM3MzI2MzA3YmJlZmNiNDFhMGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmYmQwMDkzMTRiYzI3MDg0MTY3MzRhMDJhZTVmZjM5YTFlNDhhMDUwYmU5MWY0M2IyZmFhOTIwMDJjNjJiZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/_sharding.py#L48-L61",
-          "version": "repo-lines-v1:sha256:51ef03f972c57633de42ee02256088d90998f704bfc85493dc8df4c596ad8627:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkMmY4YTBkNTAwZDQzZjI1MjU4NTM1YzNiMTg1ZDdlYmE3ODRiYjQ4MWU0MWUyOWUxNTFlMGNlNGM2YTE4MDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0ZDY4NTViODIyYWNlYmIyZjNlMWYzY2VlNWM4ZmU0Yzk3YzBkOTBlNTUxZGRkMjM4NmQ0MTc3ZjZlZGI1Y2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI5ZTFhOGZmMWY2MGU4ODJkYjg2ZjlhMjJmOTE0M2Q4N2QwNTYzNjQ5MDUyNDc1ZDAxYTA5MDE4Yjk0MThmOWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVkN2YyMDQ2YWY0OGZmMWFkNGQwYzZmZDcyODdmMGQzZjg1ZjZiMDA3YmVkODM1YmYzN2E1YzI2MDhkYWRmZTQifQ"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_sharding.py#L22-L70",
-          "version": "repo-lines-v1:sha256:d85dc09d12e1fb8c0f838fddf290bcb6063fc5aa389c1f5c4006d84cc032e2e4:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkyYjE5M2Y4NGM3MWMwMzRhMzhjYTEzOGEzOGFiMGI2NmEzMGRlODYzYTMxYzIwMzFiMjI0MDRjMDk3MjQ1NTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZmOWZiYTdlOTMxYWQ1NTFmMmVlY2UzYzc5YWRjZjcxMTFkMTQ5NjMwNjJmNmM4OTFhNDI2NDgwMTY2ZWQxOWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk0ZDcxN2FjZGIyYzE4MzU2NWI3ODBjOWExOTU5YjE3MTU5ZmI5NDIyZmM2NjZiZjEwZTliMGRiODNjYmMwOTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU2ODBiMGYyOTI4YWMwZGJmM2RkNGEzMWQ1YzE2ZTkxOThhMjlhNjA4NmQzOWNmYjU3YzIwZjYwYmUzM2E2NWQifQ"
+          "resource": "repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py#L27-L54",
+          "version": "repo-lines-v1:sha256:68efdd401ce3cb372ccb63d3d3a80c79eb482ce3b6b193da372203044931565c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3Nzc3YTdhOTA3YWE0MjViZmYyMThkZjNhZWU0MDdjZGU3ZjM5ODNlOTEyOTFhNTY2NjQyZGJlMGE4YzMyOTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3OWJmMDQ2YmNjNjczZThiNTk5NDdjNmQ2ZGY5MDljZjczYTQyOTRiMzU1NDJmZmYzNTViMzA1OTE3OTdlZjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxZjU3NzJkYjI3M2Y2N2RiZjNmMzcwZjhhOGE0OGJmZGU3MjQ3N2EyNjNmOTI4M2JjNjc4N2VlODcxOGZiOGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMzZDVmYTgzMmFjZTVlNjNjZjdmNmU3NjVkYTEwNWYzNzk4Y2Y3NzFkZGJlMmI0Yzg2ZGZjNTI5ZDRjYjk5ZmQifQ"
         }
       ]
     },
     {
-      "id": "claim_5f52b32721d34da5992ff6fdedef3471",
-      "statement": "dcode's shard-weight refresh records per-file pytest setup, call, and teardown durations, and the weekly CI workflow updates weights only when fresh weights reduce the predicted slowest shard by at least 10 percent on the CI runner shape.",
+      "id": "claim_df01b27a149548f897e8f150f1303f7c",
+      "statement": "ATIF replay reads a trial trajectory plus CLI session logs, emitting one LLM run per agent step and one tool run per tool call; session logs provide tool-result end timestamps missing from ATIF and can recover Pi's system prompt.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/refresh_shard_weights.yml#L1-L17",
-          "version": "repo-lines-v1:sha256:a230e7a20091db2f933ed98350e4744b397b81981b5cf0f22e1e1ca352795e18:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAzNDk3Mjg0OWY0MDM3MzE3MDk5YTg0ZWJmNGRjYjBiOTZhNjMxYTUxN2MxNTg4YTc3ZWY5ZmVjZGFjZTViMmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzZmE2MWM0N2FiMThhMzcxM2NjMmU4YmMyNjM0OWM2NzA3ZmU4NmQzNGYxNmVmZTkzYzBkNDQ1Yjg0ZTQzMzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3YmRlYmFiMzkwNDRkOTdjMWZkNDIwY2Y2YzI5ZGVhZmJkNDViMmY1ODA3ZTcwNjE4OTRmZDhmM2E5MTRlMzcifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L344-L402",
+          "version": "repo-lines-v1:sha256:74d19e63ba25a8cfe6b01f0d8f73308f48bf6df4b5ba93d90cbe882de46c33db:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNjZiMzFkMDQ0ZDliZTAxNjMxMDcwMzdjMmYxM2ZkNjQ3MTU0NTUxMGVlY2Y1MzAyNGNmNWUwZDViZmE0N2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5YzhiYmNiMzZlNzU1YTI4NzM0ZGM1YzU0YmZkZWU1MGM1YTNiNjg2NjJlMWE4MGMyMjNhOGM3MzM2YjEyYTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI1YzBjZjMyMjM4MzNhMGYyZGI2NWJlYjgyNmY4YTAwODNmMTY3OTY0Y2ExNGYwNjU1MGI1MzY5MGQwM2RkZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjllYjZiYTlmOGFhMjQ1NjRiZmFhYmU0YjFmZjgyOTFkYThlZTU1MjM0ZTk3Yjc3NTIyMTE0Yzg2YWQ0NDRjNjUifQ"
         },
         {
-          "resource": "repo://.github/workflows/refresh_shard_weights.yml#L71-L96",
-          "version": "repo-lines-v1:sha256:0dd4a9b0200e54bb7fb8adca25290261580f8c0f5ec3e8e0c629629db657f2da:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiM2U2NGQ0NzZhODVlNzUxOTM4NmNhYmFmZjIzM2E1MTY0MzRjMmM0NzBiYzBkZWQ0M2IzOGFiM2MzZjNjOTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzNDU3MDQxOWQxYjUyNzM0MjI5OGVjOThhNzBiYjdjMWFiOGQ5OTEzYmIwNGZkYjM0NmRiMzhlNTgyYjMyZDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2OWI3ZjkwMGRlNGUyYmQyOWVlOGRiYjA2NDg2ZjgyZTlmOTI2YTllZDUwMjJjZjg2N2I1MTM5M2Q3YTcwYjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNiZjFhYjg3ZmJjNzNjMjRmMzEyZTVhNzcwNzRhOWMwYmZmZTVjNTJiZDY5NTRjMzgyZjI4MjE0NWQ5MDQ1MjIifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/refresh_shard_weights.yml#L99-L131",
-          "version": "repo-lines-v1:sha256:e10f8d9e021b6dc1e9ae6b86ba588986e38e1dbd57652453a4f3d4564015c6f2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMTI3Y2ZhOTIyZTgyZTg1MTNlMGE0ZDEzYzE4NGY0NjljMDUxNDYxNGZhNDFmYmZmODY0NWJjMTU5ZDhlMmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzOTNmMTk2NDNjYmJiZTk0Yjg1ODQxNTVhYzVmM2NjOThmZGM4N2NiOWJlNDIzNTY5NTcyNDhhMjczOTQyMGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0ZjRjODQwNTRmZTMyNDMzMTc1OGI5YWVhN2U3NjBmNmExZGQyOTc3MzJlZWMwNDc1ZjBmYjlmNDc4OTk1MjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcxM2JmNGYxNWNkY2JkMzI4ZjlmYjdhMTIxZTE5OWZhNWFkZWFjNzM0YTNiNGE5MGMyM2NjYTQ3YWE5NGNhODEifQ"
-        },
-        {
-          "resource": "repo://libs/code/scripts/update_shard_weights.py#L1-L13",
-          "version": "repo-lines-v1:sha256:445673b604d22882f4508dff4d00ac192e0c04994be9c57633ac91130da0b04f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzYjdkNjRlNjRiZDJhZDhjYTg3OGFkZDNiNmZmNDVhMzZhNjIxZjI3NjA4NmZjYjU4NjI5MDQxOTExNzVkYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhlMzQ2OGQxMmQwZTllMmI3YWNlMzA1MDllOTNkNDFiNWQ1NWEzMzE3YjgzNzA4M2UyYmViOWQ3YzJlNDhkYWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFhYWY3NjM3Y2I2ZTdlNWRiODVkNjM0Mjc0NjAxNGRmMDQxY2NkNTU4YTkyMGIyOWViNmFjNzE5ZDdiYWY1YzIifQ"
-        },
-        {
-          "resource": "repo://libs/code/scripts/update_shard_weights.py#L101-L130",
-          "version": "repo-lines-v1:sha256:8ff4aca4c80810f0844fe9353db737e4208ec85778b5c50fc10ef818a997dd0f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzM2QwN2ZhN2UzMTA3ZGQwMmJmMWQ1MjAyNWFlYzM4MGQwNjNhYTliOGZmZWFhNzdmZGYwNTBjMzBiZDg5MjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0Y2QyZDg2NzNjMmVmMzQxMWM2YjE4YzRjN2M5ZjQ1Y2VlYTUxNzdmZDE4Nzc2MzZmMWJkZTViMzU1Y2E3YWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0ZjM2YjE2ZjkzOTkwODVjZjNhMWI4MTExNDYxMDU3ZjJhOWUzMWMwMGJlNzQwMjliMDhjZGJmNTViNGRjNmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA1NzIyYjhjNGYyODMxYTA4YTZmZjE2OGQxNjUxMTRiNmZkYmFjZjk4NDIxNTM2NjI3NzY5M2JkY2IzYmQwMjAifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L76-L136",
+          "version": "repo-lines-v1:sha256:bd699def4ffabee8090ac1fb17d8ff474944d1dd0c5c1ed4b9c3ba1066718324:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhmMzJmYjA3OTU1YjNlMGRlZGYzZDYyN2NlMzMxYmYzMmRlNzQ0ZjIyNzExYjAxZDY1YjY4MDNlNGIzZjNhZDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTYwMGE3M2QyZTAyZjM1MmI5MGZlZjFkOGQ2MzgxMWJhNGE4ZWUwYzFiZWFhN2FlNDY1OGYzNmFhMmUxOTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZjMTgwZjVmMDU4ZTRmZGUwNDc0MzE3ZmVlZmI1YTFlMDg0MDJiNmViZjk1NGU0ZmQyNDQ0ZDcxMDFhNWU2OWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJhZjMzOTA3NTNmMzk1NTRkYWY5MjRhMWVkODFiNGM2MGViMzQwYzliODJjZGEyNzA5NjAxZmJjYzMxMDVkNTIifQ"
         }
       ]
     },
     {
-      "id": "claim_aee0353f0c604210bec3b99051b05ffa",
-      "statement": "Release test-evidence reuse is fail-closed: it requires a matching squash release PR, complete successful package and Python CI legs, release code differing only by the package changelog, ancestry from the merge parent, and byte-equivalent tracked import-package files in the wheel except known generated files; otherwise the script reports `reuse=false` and the caller runs the full suite.",
+      "id": "claim_477b9769c59f4a008871fffb22704dbb",
+      "statement": "Replay run identities and hierarchy are deterministic: payloads nest under their supplied parent using UTC dotted-order segments, preserve parent trace/session IDs, and sidechain agent calls are grouped beneath a direct `subagent` chain whose child calls have separate history and extended dotted order.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/release/release_pr_test_evidence.py#L1-L24",
-          "version": "repo-lines-v1:sha256:1feb438a58cf665cc917458aad24e16bf78f626f74887928b56549153fdd3927:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmN2IwYWU3YmY1MDU4OGJmM2UyZDA1MDc0NWQwZGYyNjJkY2ZlYjFiMmNkNWNlMDI0MDAyOTA1ZmQwN2M0NTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0ZmJhYjQ0ZDQwNGQwYzJhZjIzNzY2ZDllYmFhNjcwMzNiYmMyNjZjNWRhZDVmZGQwNTQwZjkyZjY2NTEyOGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxYThjZjA5ODAwNTkyNjgwMGMyMWRlMzc0ODJhMDU3ZjkxMWQ1NmE2ZjBlNzZjMDMzMGY1NTdjMzczNGQ5YjQifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L244-L269",
+          "version": "repo-lines-v1:sha256:bb08153aa2c4fde740c46b8b98177e9f12bfd12b9b1f242d6f27d40c3e88a7f9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdlMzg1Mjc4ZGY2YzhmOTFmMzIzMGUwMzIxN2E1YWFlNWVkY2MxOWM0NzMyZWYwN2M5MmM5OTZkMmEyZTA3ZWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkxZmJhYjUxYzczN2ZmYTIwNzdjZmMzYmFjYjM2ZGFmODg5MmRjYzU5MWNhMWZmZGUxMWRlMTVmMDMyNDM0Y2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3MDliMzQ0N2IzYmQ3YTEzYWFlYzI3M2ZlYzQwZTNmMTYxYmJkN2M0MGEyN2EzZjQwZjA4ZTljZDk3OGFkNjcifQ"
         },
         {
-          "resource": "repo://.github/scripts/release/release_pr_test_evidence.py#L208-L276",
-          "version": "repo-lines-v1:sha256:22c95b7a221f56c3be243afd787604285ee21ecc41f9cd093d898224516ac8f0:eyJzZWxlY3RlZExpbmVDb3VudCI6NjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4MTY5MjhkNWM5ZDFjY2E3MzNmNDBjYzRiMzJmNGE2N2YwYTA1YWU5NzRkMjFmOTAwMmIyODY3ZWQ5MjYwYTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZGFkMGU1NTk5NDIwODI2YzViMzRjOWYyMjg1MWUxZmI1NjAwYmFmZDkyOGQ3MTRmNTVlOWM1NWZjNGYwMDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI1MmRkMmIwMTk5MDY2MDI5Y2Q1NmU0NzBhZTdjNzlmMzQ3YWJjNzczNWE5YjZjNzc4MWQxYzkzYTYyN2E3ZjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU0OGQ3NDgzZDA2MGYxNzIyZTI0NTM2ODg4MzM0MjU2YjU0OTBlOGJiZTg2OTgyMDY3NmNhOWVhZjM1MDljYzkifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L25-L63",
+          "version": "repo-lines-v1:sha256:fa083f5c030f4fe963d3e5d4bd2d7140aab6c85dcf1b0ca2061c0485a80170bc:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3NWQ0ZTJkODUxNDk2NWMwYjBkNmI0NWJiOWQ1NWJhMTZiZDdlMzVlMjYwZTU5NDNjNTc0MDZjZTQ4Zjk0M2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxMWMwMDBkYTUxMzU1NWM5NDY0MjcyNjk0NGU5MmEwMjk0YjZjODUyOWMzMzhmNzU5ZTg1ZGFjZTEwNmVmNWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0YWVmN2Y0MzNkYTYzMDQ1YzIxZDkwZTFjYzAxZjJhNWI3ODUyZWVlMjViODU3NTU0MmVmMzdlMTczZDNmOGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjMWYwMmZkN2VjMWQ0NjJjMGNiODE4Yjk0OGZmZTRmNzE1YjJjMmM0MzI2MzBjMjMyZGZlMzRkNDI3NDNmYTkifQ"
         },
         {
-          "resource": "repo://.github/scripts/release/release_pr_test_evidence.py#L91-L118",
-          "version": "repo-lines-v1:sha256:b6a3dc60de56f7a648d8b6cdb4abeb50f74c149e27eb1587eaefb09bdc4b4492:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmNTQ1YzgxNmYwMjViZTk3NzQwM2QwMmExODAwYTg4NDhiYzE1ZDJkZWM5MmZkZWUxOTFlN2QwYTIyMTcxODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczYzJmNDdhZjA5NDUyNGNmNmQwYmEyYjI4YzQ5NzYyZTg5OTFhOGMwM2I5YmY5N2JiNzBlMTEzODcwMDJiNDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE3MjAzNmRmOTQ0MTc0MzUwNzM3ZDM3YTcyNTAyNmFiN2JmZGI4Mzc5YTJmMmQ0MmZlZTJkYjQyMTUzODNlMTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZlNzA1YWJkMGQwMGFmMjIzYzQyYjlmMGNhMDEzZWUwNDliZjI0N2QyYjJjNjFlZGQ1ZTBkZGQ0YmJiOWVmMmUifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L294-L342",
+          "version": "repo-lines-v1:sha256:193d8ce142e48828d2c091e744352cd6022ca2a4cb42f8374a0cc45e99a3d844:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0N2FlZGQ1NDBiYjY5NWNkYTdmN2Y2YzQ1YjM1ZTUyYTBjMjJjMjUwNmIwZmNkN2I2NWEyZjY2ZGI3MTliOTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlZDAyM2M0YWI1OTgyNThkZmE3ZTA5NGI2NDY2MzFmOWIwOTNiM2EyODE0NjhhMGY2YWIxMjg4Y2Y5MzIzMzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjNjhmYmNhMmU5NmU2OTMyMDRjMWNiNzJlOGY1NTc1YmI5YWYyNDJlYjMzNzdkMThjMTA0NDY0YzE3MmQ0NGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3ZjQ2Njc0ODExY2E2ZTU3ZjhiMmMwOWFhZjFjMzEzNTVmOWY5MDZkYTk5ODZkYzE4Nzk2NTA5ODEwYjcwOTkifQ"
         },
         {
-          "resource": "repo://.github/scripts/tests/release/test_release_pr_test_evidence.py#L125-L146",
-          "version": "repo-lines-v1:sha256:58f78722f5e17729c8b5319dc66924a68086bea249119d427e8981e1cbdaa8e2:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVkNTFkOGNiZjY5NTk3OTcyYWNjNzlkOTJiNmIwNTI4NTYwMWU1YjgzMGFiZWI5NDdiMWM3NGFhZjhiY2ExY2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg0M2M4NmUyMzZmMWU3YjJjYmYyMjBlYWViOGZkODJkZTBmZTU5MGMwZDYxNTYzMDRjNWFjNTE5NGQxYTM0MGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5MjNmYTY5MmJjYmNhY2ZjMGVkOTIyYWU4OTQ5ZGI1ZmFiYjkwZGZlNzdhMjJkYzI0YTkzZjBmYTM0MDllYTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4MDU3Y2U4MTFkNTg5ZDM5YjNkYzRhNTVmYjBmM2I0ODI0ZTc1YjUzNzMyZTI3MGYzOTVlZDQ4OTdiNjRmZWIifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L404-L417",
+          "version": "repo-lines-v1:sha256:e01f45977707c87510be06c6e63dcb359952ce9d0423f43abc981b6d5692c68c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4NzFkYTIyYjE3N2I2MWQwMDc5NjQ0YmYwODk2ZjE4YjEwODYxMGQxZjA3ODA3MGJlZGJhYzJjNWQ0MWZlZDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEyYTljNGQ4MGY0NDE0YmVlODgxMmQ3MzYzOTNjY2QxOGE0MzYxZjk4MmVjNDkwN2I0NDM1MzMyZGVhOTc1OWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
-          "resource": "repo://.github/scripts/tests/release/test_release_pr_test_evidence.py#L36-L111",
-          "version": "repo-lines-v1:sha256:6fa449fdc94c6ac10dd191d8fed4520d9d4763fe1ac18884d831d0502c82a743:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNiOTc3OTBhNjdjYWNjY2Y1MTFjNGQxNTk1ZDNkYWU3ZDhhYjgzNGU4ODZjZjQ3YTcwZWU0MDAyNGE0MjhmNmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwNjk2NDE2MzVkNmU5NjBhOTQ0ZmQ0ODAyZjY3ZDM5OGQ0ODM4ODM4MGQ2MWI4NWQwNGZhYzUzMTE5Y2M5ZTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYyNDBkYTVlZTJiYTQxZjZlZWM1ZWUyYzk3MTg0YzEwNWZiMThkMTI1YjlmMWJlY2VmMjhhYTVmN2MxODg2ZmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjExYjg5OTM4OWM0ZTM5MmY3NDY1OGFhNGZmOWRhZjE3ODJkNzZlNGUzNjU1ZTc0MDgwYzAzMGJhYzJkYTY2M2YifQ"
+          "resource": "repo://libs/evals/tests/unit_tests/test_atif_runs.py#L74-L97",
+          "version": "repo-lines-v1:sha256:f25b0cb8c31f0388f31efc78690983f1d5095032981ef77e366742692fc56797:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhODYxZTdjNGYyYjJhY2FjMGQ1NTMxNWQ0YmEwZjFlYjkwNGI1OWNhOWFmYjhmOWVkY2VlMWMzN2NhMGIxZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxYWRlZTExYTU1ZGI0NmY0NTIyYTE3MjllMjkwMDU4ZjhlMmQ4NGZkYjJmOTJjMjQzYjRkNGZmNWNmOWRmNGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzZTY4YzUyNmUzNDZkZWJlOTkzOTQ4OTAyZjMwNGRjNGRmMTRmNjVjYWYxNzExOTNiYjk1MmM0NTdiODVmNWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk2NGY1YzYxMzdkMTkwZDU3YTYxNzJkMzAzOTU3YjM1YTFlMzRkMTcxNTA0YmRmOThjOTBiYTg3YzU2MDRkOTEifQ"
         }
       ]
     },
     {
-      "id": "claim_dc93f03435fd4eae980b64720a779fc9",
-      "statement": "The release automation tests enforce that reuse gates only selected pre-release setup and unit-test steps while wheel import checks always run, and that the release-evidence CI job mapping remains aligned with released packages and CI job names.",
+      "id": "claim_287af5257e6d4441a04f08610c5e75da",
+      "statement": "Each replayed LLM run receives call-local model and usage metadata: a step model overrides the trial model, token totals include prompt plus completion, cache and reasoning details are mapped into LangSmith fields, and tool completion time advances the relevant agent cursor so later calls do not precede it.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/tests/release/test_release_pr_test_evidence.py#L149-L200",
-          "version": "repo-lines-v1:sha256:7a9df17a24852c8287693397ce93a3cd66c7b079d4263a0f1ab6e7fda7a65f5a:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5NmE1YzQ2YzAzODEwMjA5Mjk1ODE5N2M2MTg1YmIyODZlYWMzNWFjZDAwODM5YzA4NzE4MDgwOTI5YjM4YmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlMGVjZTBhMGUxNjI5NWI1OWJlMjYxNmNkNjlhZWYwNGM0NDgxMzYxNDJiMzZkNTQxOWFjNmZmYWQ1MTM2MTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVjMmI3ZThmNmZmZWM1MWI3ODlhZGVhNzI2MzBmY2Q1NmE2MWFjM2NhZDExYzRiMDQxZTZkNWVlMmQ2YzUxYjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc0ODM4ODIyZmQyNDYxOGVlMmJhNzM5ZmQ4NDM5NzhjOTNiYWUzNGUyNjgwYWMxODZjZDNjMGQ5ZTlhNWQ5MzkifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L205-L240",
+          "version": "repo-lines-v1:sha256:f3eba76df8b1aa9264986faad9560d8482084cee2270ceea1aa416b1d8436b08:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwNDdjZjc3M2ZiNjVmMDlhNzk4YjU1MTQ2NzE5NzIwODY5ZjUzMmI2ZjBiM2Q4OWE0NzlhZTczMDU4OWI2MDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk2NjY2YTQ3NmZlZGZhZjVhZjZiYTIyNzY2MzQ2OWFhM2NhYzVmNmVkOTE3NjhlM2IxOWNmZTkwYjJkYzY5MGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmYmQwMDkzMTRiYzI3MDg0MTY3MzRhMDJhZTVmZjM5YTFlNDhhMDUwYmU5MWY0M2IyZmFhOTIwMDJjNjJiZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkxZmJhYjUxYzczN2ZmYTIwNzdjZmMzYmFjYjM2ZGFmODg5MmRjYzU5MWNhMWZmZGUxMWRlMTVmMDMyNDM0Y2MifQ"
+        },
+        {
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L320-L332",
+          "version": "repo-lines-v1:sha256:ea16391fa32c7d330ac0f8f68aefacadb67b5c4c9f4825efa15a6bfd735ff330:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwY2ZkYTI5OWUzOGEwN2YzMTkyZmJhZWRhZjgxYjYxOTc1MTQxZjhiMDg2ZmY4OWFkMWRlMjBhNDIyZDBmYzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImViNmFlOWVkYjVhZDU2OGRjZGU2N2RjYWEyNWVjMDczMDdiOWZhOTYxZTYwM2IxZjQ4N2JiMzEyMTFhODk4YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjllMWJhOWFkNTYxZWE4NmYxMTEyNTMwYTA2NWViODhjZGM5ODM2ODYwNzhkOGE0ZjgzZDgyM2M4ZTViNTFiMzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY4MTBmMjQ5ZDdlM2MxNThmYmI4NGE2ODQ0ZGY1OWExZGU1Y2U4NDM5NjE5ZDkwZDNmZGQyYzFlNjgxZWM3YmQifQ"
+        },
+        {
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L344-L378",
+          "version": "repo-lines-v1:sha256:c7b58058caff529646b2230d2a80457f29fcc28e6476a421e0f219b55ed6c6b5:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNjZiMzFkMDQ0ZDliZTAxNjMxMDcwMzdjMmYxM2ZkNjQ3MTU0NTUxMGVlY2Y1MzAyNGNmNWUwZDViZmE0N2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2NzE2MGY2NGIxMWY5ZmY1NmE1YWNkNWRmYWViOGI5NGEwMmY0NmYyZGNhYTVlZTkwNzUwOTkwMDQ1ODkyOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI1YzBjZjMyMjM4MzNhMGYyZGI2NWJlYjgyNmY4YTAwODNmMTY3OTY0Y2ExNGYwNjU1MGI1MzY5MGQwM2RkZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg5NWQzZjBkNTVlNzkxYzhhZGUyODViOTliNWYxM2Y5NzUwNTVjNGNjM2QzZmY0NDUzOWY1MjkzM2Q3YzlkZDMifQ"
+        },
+        {
+          "resource": "repo://libs/evals/tests/unit_tests/test_atif_runs.py#L74-L132",
+          "version": "repo-lines-v1:sha256:81143533657306351ba8997678282685c64d059e3a40c13d6f5448f7ccb7e3a6:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhODYxZTdjNGYyYjJhY2FjMGQ1NTMxNWQ0YmEwZjFlYjkwNGI1OWNhOWFmYjhmOWVkY2VlMWMzN2NhMGIxZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3OTI3MjFjOGJmZjUwOTZlNjJmMDMzYjFhZGQ3ZDZlYzQxN2E3YTdmZjA1ODRhNjU0YWU5MzdhZmQ5NjM0ZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzZTY4YzUyNmUzNDZkZWJlOTkzOTQ4OTAyZjMwNGRjNGRmMTRmNjVjYWYxNzExOTNiYjk1MmM0NTdiODVmNWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNhZTBmZTkxYjhlNzRlZWFmYTJiODc4ZjJjNzUxMmViMjg0MjNmMjUwMmMyZDJiNWY1MjFhZDlkMThlMGJkMjYifQ"
         }
       ]
     },
     {
-      "id": "claim_23be203743e2411881abff775992e487",
-      "statement": "Talon runtime tests require tool and MCP graph replacement to be transactional, preserve the graph that raised an approval interrupt until that approval resumes, scope authorization handlers to an invocation, and retain a request conversation ID as the graph thread ID across turns.",
+      "id": "claim_24c97cf390e8464fb21284a1caf26b22",
+      "statement": "Replay batches preserve run order while splitting serialized payloads at the configured 10 MB limit, and the plugin posts those batches only when it can locate both the trial logs and Harbor's agent-start parent; upload failures are logged rather than allowed to fail a trial.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/tests/test_runtime.py#L155-L245",
-          "version": "repo-lines-v1:sha256:44372b2bc7359721fab3e95f1e70082ba528e9c4537887f7cf3f752a6652daef:eyJzZWxlY3RlZExpbmVDb3VudCI6OTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliZmRkNjgyMTU0NjEzZGMzNzNhMjY2MjkyNWEzNzU4NzFlMWFkODNjZGY0YzRhM2E2ZjdiMzk3ZGMxOGVlMTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFmZTRiOTBjZjM4MGNiN2MwMjgyMDkyZmY5ZGIyNTI1Mjk1YWYzYjdjNzE0NzI1YTVlZTdhYTUyZTg3OGRmNzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwOGNhNzI2OGYwMjMxNWI3NGJmOWYxOTIzNjExYmQ2Y2QwODM1N2E2NGVkYTU1OTRkYTY3MmNjZTg2YmY2MWEifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L20-L22",
+          "version": "repo-lines-v1:sha256:53f9c0ed7b3d59746d6b6ab55d8d19cebcac1dbf84f389eb1b896aefc429dc61:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTZiNGM4OTQ3NTVjYjA2YzI2NWFlYmVjZjliZTdjZmMyYjlmNDczNjJjYzRjMWM0ODAyOWUxNjg2MzU0ZmViOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNmFiMWUwMTE1NjI2M2Q2OTY1NmU0Y2MyZmRkMDUzNTNmZWRmYmEyNTVkMTk2NjVkOTg3ZmJjNzIzOTY2NWRlMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjBmYmZmMzFjYmQyNTA1Mzk5MzA5YzRkYzg0OGM2NTQ2ODc0OTVmNjZkYjBkYWNiOTkzNjgxNmM3OGVlNzQ3ZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGY2MmFhMWMwODZkOWMwNDllMWZlODBiZjcxOGUzNTdkMWFhZDA2YmNkZWY3ZDY4OTc0ZjI2MmFhMDU0YWZjZCJ9"
         },
         {
-          "resource": "repo://libs/talon/tests/test_runtime.py#L827-L845",
-          "version": "repo-lines-v1:sha256:fa402db18f8fb44fe7c1aabc3807285326e3d050f73decea18cb3816e7152b5d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4MmUzOWI4MDY3NDE1YjEwZGNiZDljODY0YTBjODBjY2JmZTFiNTRjNGU2ZmUwMTMzMzExOWUwZWU3OTlmZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxM2MxNDI3ZmY3YWNiZTM3ZTBiMjA0ZjkxMjZhMzIyMDg0Y2ZhYzg0YzE4NjdjOGU5YTRhY2U4ZWJkMDlkZjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM4Yzc5MzRkNWE0Yjk5Zjc1NTAzYTRkYWM4YzkyNGU4ZThiNTYxOTFjNDI4OThiMmI4MTBkZmZlYzBiODk4YjgifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/atif_runs.py#L277-L291",
+          "version": "repo-lines-v1:sha256:398e2145963734e0edcc3b1f60b1d56d05ae4799e85b3e26e6272d2d96546000:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYjNjYTZmYWNlN2Q3YzcxYTNiOTkyNzMxZjBjYjZhY2NlOTEzZWYwYTgwNDc1MTY4YmFhZjJkNTQ0OWY5YTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlZDZmMzk4MzQwYzc0MGRjY2JlODZhOTViMjlkMWY3ODhmMjc0MDhhMDY1MjAyOTE1MGM0YTZkN2I1NmE1YTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYwNzNkZjc3OTRhZWIwNjI4NGI2ZWMzNzYyOTUzMzk1ODkzNDkxMWRiNDEwYzU0Mzc1MjhjODc0YTQ4MGY5MmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ2NTdhNjcyMGQ4NTNkOWFmYmQ2NjNmN2ZkYzJkNGFkMWFiZDhhZTRiMTg0MDE3Y2YwMTUwZTNhMjNlMjcyMDEifQ"
         },
         {
-          "resource": "repo://libs/talon/tests/test_runtime.py#L953-L993",
-          "version": "repo-lines-v1:sha256:5f99d1c9b96277702b0544056b24fad8ebdbe4fec7fcb3744421e3252cd17628:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjNTA3NGY2NTQ3ODlmZDlhOGNjNDIyODNiNzBlZWFjYTZmZTAyNGU3ZTUzZDVkYzU0MGE1YTMxOGY3ZmM2YzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MzAxNDg5YjJhZGMzMWFkZDA1YmFiOWQ4ZmM3YzZkZjcwYmI2YTRiNGUyNjdhYWM2NGI0NmI3YTZhZTU2N2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU1ZmM2MTNjOGRkNzc2NzJmYjhjZWQ0M2IxYzlkMjZiMjg0ZjgzNWJmZTQzNjI2ODMzNzZlYzEyZmU1YjliZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhZTllN2Q5NTY2NDgzOGFjNjYxMjc1NmI0OGU2MjZkN2UxZjkxZjRiZTQ1ODk4NjI4YTE3M2FkMmIxZTc1ZTUifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/langsmith_plugin.py#L103-L109",
+          "version": "repo-lines-v1:sha256:f2cb6451f557be28dad468cf99a1bb552c8cb93ec89a6b994fbe8079d1c8ffae:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmIxNDI4ZWI1MjlkMzEyY2E1YjlkMjU0MjY0OTkyZWIxZDE4Zjc4NDcwNDQzYTFmYzhjMDM0NDEzMjhiNGVjNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2FjMGFiMWU0NmM1MjBjODFlNzRiZTk2MGQxODIwODJlODg2MWUxNTAzNDU0NDljMzQ3OWYyZTQzNDZlMDYwMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWY5NjhkNjg5ZmZmY2NmNTBjYzlhZDYzZWMwNDU5ODk0OWI5YzAyMWQyMTc0MDdlNjUzMjBmNTJhNGNlNmU5MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzdjMGRkZGM4NWY4YmFhNzBhMjY2YWVmNjkyNTc4NjhhZTE3NzliMmRiZTI0MDExOGMyM2E5N2MzZGM5YTQ3ZiJ9"
+        },
+        {
+          "resource": "repo://libs/evals/deepagents_harbor/langsmith_plugin.py#L162-L185",
+          "version": "repo-lines-v1:sha256:76044ba7e66a067d17c057bb39b7a32523d13cde21088419f75d66bf68485d88:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmMjNiMmJkYzM3NWRhM2Y5MDJhY2FkMGFkZWIzYTZiZWEzMGYyZmI3ODU4NTFmNDFjNjhjMjMzODVmZDExNmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk2YzkyZGNkNmU0MzRjYjFlMjlhZWZmOTk0MGE2NDU5MWIwZDI5ZDg1MDY5NTkxYjExZDIxNzIyYzA0YTY0YzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFjNjIwN2RlNjBjNzAzM2VjODAyOTcxMGY4OGQwYjE3MjNmNmIzMDY0NDJhNjYxZjI3NzE2NWE2NmY5NDllZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://libs/evals/tests/unit_tests/test_atif_runs.py#L135-L141",
+          "version": "repo-lines-v1:sha256:ec4f8311ecbf19b7ff5723789a552142025b4662c4fa92d841f7edc168f4cb00:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZWM3MTM5ZjZhYWVkZmZhZWE4MDgzZjliYTU0MjQyY2MwN2JjYmMzNjc4Y2RkZTdkN2E1MGQzMTZiMDQ0YTZmOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmUxMWVlYzMwMGM0YzM3NDZiMzI1MjIxM2M2NWUzOGEwZjViNDQ5NDUzYjc5ZWIyMzE5N2M1YmNiZmY3ZThmZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWRhMjA4MTUwYjllZjA4YzIxMTBmMTBkN2M4MDA5ODgxNzA4ZjYzZTI3MWQ0OGY2ZjBiYTI5MDNkNjQ4NDM3YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTA5MzllMmRhNWNiYjU0ZmQ1YzhhN2MwODJjYTUwNWYyYzk4YWU5MGJmYTY4NjBhOWQ3ZjNlYWYzNTZhMjA2OCJ9"
         }
       ]
     },
     {
-      "id": "claim_0e1837bb0a514b688a7a97784f031121",
-      "statement": "Talon host lifecycle tests require failed channel startup to unwind started and partially started channels and the agent without starting the scheduler, require shutdown to continue after a component stop error, and preserve the provider conversation ID separately from the namespaced agent thread used for a reply.",
+      "id": "claim_c70d6c2f867345c79f30ef2b0cab001e",
+      "statement": "The Harbor LangSmith plugin does not replay self-traced `langgraph` agents; after a non-self-traced trajectory produces per-call usage metadata, it suppresses the base plugin's trial-total usage run to avoid double-counting, while retaining the base usage run when no trajectory is available.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/tests/test_host.py#L2072-L2112",
-          "version": "repo-lines-v1:sha256:505a40512930fa965c61be939a60ac91e3fdd2319c46a99caec8249f0a105d97:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmMjc3OTVlNjk1NGQwZGZlMGM0OWNhYjBhOGZmOGU5MDAxMGI2OTY0NjE3YWE3OGI1MGNiOGU1NTk2ZmM2YWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZkMWY3ZGRjYzc4MjAyODUzMWU1YmI0NDIzYjY3MmE0NDE1OTcwN2RhY2MyNDVkN2ZlZDU3YzJiNWRlMjBjNGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFkOTUzODcxMTljNWFjZjg2ZTEwOWE1MjM3NWRhODNjMjgzNWU4MDRhNzJhZTQ1YWY5MDIzNGYyZmZjZjVmMzkifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/langsmith_plugin.py#L151-L173",
+          "version": "repo-lines-v1:sha256:0efa43c9722f9eaef3df374408bad24423d9264fcff1bac3622f0320e1132830:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmZWI1ODBlM2EzOThjMTU4N2JmNjFjMTQ0MjZjNzkxYzdhZTg1MGJmOWZhMTVhNDVmNWY4YjQ3YzRmZTMxZjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3NjEwZWJjNmQ4N2RkZmNlYzNiNDI2ZWNiNzI5ZDc5NmUzMGJhMTEwNTc2ODBmZjk5ZDdiZTA2MDA3NDg2OWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIyNTUzM2JmNjYzY2JkOTlmZTE5MTU4ZWRmNmQ4NWEyYjg0MDg1NTY1NmExNGM5NGUzMjU5ODVkOWJlMjA3ODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY2ZmU0NzFhZDkwZjA4ODA5MWY2NGRkZDEyNGIxMGFiMzE4MDFmMDhkYWQ3MTYwNWQ5YTI5MTY0MzcwODc0MjcifQ"
         },
         {
-          "resource": "repo://libs/talon/tests/test_host.py#L2265-L2306",
-          "version": "repo-lines-v1:sha256:3f94bb932b6a30383a460ddd1dad950546e5a1f036901f293c7ae32fbb2b2b65:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwMDVlN2IwMzczNjBiOTJjNzk1NDlkYzI4MWQyMTAxOWUyNDEzMDhlNjQ5NTNiMmY2YTY3YjJhNGI0ZjllYTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlMWVhY2ExNTJhYjM5NjA4NzFkNmQzOWJhMTY5NGZlMzI4ZDYzNTJlMTQwM2EyNDU4ZDk2MjEwZGZhODFiNTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1ZTRlNmFmMDc1NDFkN2FhNDJmNGM2NTcxMWNmZDQwNTJiMzRiZjY2ZjdmMmY4MDY4NzIwNTVlMTc2ZjBkZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzNGQ2MWI0YjFhMGZjOTljN2Q3ZWExYWY0NTM1YzVmNjM0MDA3MGY5ZmFmODlkNDFhOTE0OWNhNmVlNzliOWIifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/langsmith_plugin.py#L32-L45",
+          "version": "repo-lines-v1:sha256:04b6ca755cb711500b8a3883b9b41ad5fdc76de2a6085bcf62f62140ee5f6022:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE4YjhkNGUzODNjZmNlZjIzMTM1NWY4MTMxMWUxYzA5ZmIxZmFmYzg4Mjk5MWNlMDk1NTdlMjEyZWYyNDA4YmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1NzZlYmFhOGVkYWFjYjMxMDRiMGMwOGUzZGE5MDk3OGExNTE5ZWJmYzlhMTRmN2Q4NzI4YTk1NWMyMDBkMjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1YzFjNDYyZTJhMzlkNzQ3NTlmNWUxYjEyNmY3NjgzYTJiNzMwMTE4ZTE4ZjUxMjJiMDhjZWRlZWI2NTBlMjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ5MmJjNGJiOTI1MjUxZmQ2Mjg1ODlkYTNjMzIyZjY2MjZhOWQ4MmQxNjFiZDE3MThhMzk4MDM1MmNlZTliYmQifQ"
+        },
+        {
+          "resource": "repo://libs/evals/tests/unit_tests/test_atif_runs.py#L197-L226",
+          "version": "repo-lines-v1:sha256:3c22f72714e20479cce2e6bed913dd90319e8787b61c07fc3f50df04b98c555c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4YTJjOWUyYmYxMzE4YTMzMmY0YjYzMDQyOTAwNzJhOTAzNjNjNjhjMGMwOWIzYzU5ZDkzYmQxZmZmYmJkYzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MGRmMmE0ZWRiMTRlNDFlYmY0MjJlMjkxOWI2NjNmNmFjYmFhYjJkMWY2NDRiMDU1ZGRiMzcyYWEwNjY3ZTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE0YzYzYTE4MWUyZGI3NTAyMDBiYmFkNzUwMjlmMzc0NGI5YTA4ZWFiZGY2Y2M3NzM2YjBiMmQ3MDU0OThmYjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyN2I2YjhlNmE0ODIwYjRjNDY3OTU0YTk1OWEwOGI5ODE0MGYwYjhjMDVmM2NhNTg1YmM1ZjIwNmI1MmU4ZTUifQ"
         }
       ]
     },
     {
-      "id": "claim_02dcd04a47294268be1cafbd1bf750ac",
-      "statement": "Deep Agents exposes a package-owned focused test route through `make test TEST_FILE=...`; its unit route uses xdist, disables non-Unix sockets while allowing Unix sockets, disables benchmarks, and collects coverage.",
+      "id": "claim_f158d9ab3a1846e186362ce4fb0497ce",
+      "statement": "The plugin tracks Harbor trial attempts and gives retries distinct deterministic IDs; it leaves attempts predicted to retry unlinked, attaches the dataset example reference only in the final root-run closing PATCH, and warns at job end if those linked attempts differ from Harbor's kept results.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/Makefile#L12-L23",
-          "version": "repo-lines-v1:sha256:1fb3d089402552eb0f462f707dd34f17374eecbfe36c609676850913de559ba9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5ZjNhNzI0MWE2NmI3NjAwYjM2MzViZmQ3NzE4MGU4NDY2YTZkMzYxZDRjOGY1ZTg4ZmEzMWFlNTgyMTZkN2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyOGU3YzAyNGQ4MTg2NDQxN2NjY2I0NjU4MmVkOWJhNzM5YWM2OWZkZjA2YTgwMDE1NWNjM2ZlZjkzNDQyNjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0ZWJhYzU1OWIxOGIxZWE4ZTkxZWUzMGM3YmE0ZWMxMGY4YTU5OGQ5NDNkYThmZDI1NDRkMzJlNGZlZWYwMDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU0M2E3OGIwMjQyZGQ5Njk2ODg1NmNlODU5ZjM0MTcwYWZkYTI3MjVlNWYyYjllYWJkNGE0MzE3ODI1YjEyYTAifQ"
+          "resource": "repo://libs/evals/deepagents_harbor/langsmith_plugin.py#L103-L149",
+          "version": "repo-lines-v1:sha256:bca12c73cb8501321bb68c1ee72d5c96c684b2336363913458272b78dcf3363f:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJiMTQyOGViNTI5ZDMxMmNhNWI5ZDI1NDI2NDk5MmViMWQxOGY3ODQ3MDQ0M2ExZmM4YzAzNDQxMzI4YjRlYzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmNWU3NzI0NjcxOTcyMzMzMmEzNjg5MzYzOWI1ZWM2YzY2MTUyOGUyMzI2Mjg4YjhmOGU2ZjJiNzE2MDQ4MjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlmOTY4ZDY4OWZmZmNjZjUwY2M5YWQ2M2VjMDQ1OTg5NDliOWMwMjFkMjE3NDA3ZTY1MzIwZjUyYTRjZTZlOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ1OTQ1NWI3YjQxZDE4NmY1ZGVjOGQxNTM3MDgwYjQ1NDE3NWFmNjY2ZGU3YWNmNjNlYTAyZmM0OWJjZTNjY2IifQ"
+        },
+        {
+          "resource": "repo://libs/evals/deepagents_harbor/langsmith_plugin.py#L47-L72",
+          "version": "repo-lines-v1:sha256:d850e072306df1664196f191a71ca9f06bf272cf6d30a23aca8318a3e71f9cb8:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5Yjg3MzNmMDVhZjg4MWVhZGIwMzg5ZjNmZmExY2VlMDYyNDAzZDRhNTA1YjRhNjQ2NmIyMmFlNjFlMzVkNDMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYwNTY3NGZhZWVhODIxMTdkNDFkN2Y2OTJlYWRkZWU5Y2UyM2JkYmY2MWQ4MGMwMjk1YjE3NDk5YTc0Nzg2NmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI2ZjJjNmYyNTI1YTA2MjdjMDllNGJkMzIwNjM1MzczMzdjNmVlODJmODc5ZjI5YWZmMDhkOWRjNDQ3YmQ1NGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ2MGM2YTRmNjFmZTBjYjhlNzk5YmQzMTIxY2ZjOTI2YzNjNTg2MmY1OGFkNTIwY2Y1NjVjNzk2NTY4YWUyYjQifQ"
+        },
+        {
+          "resource": "repo://libs/evals/tests/unit_tests/test_atif_runs.py#L229-L283",
+          "version": "repo-lines-v1:sha256:7613825742de69e89371fd6d493dda19f4886abbe05c22566cf3513c5cccdedd:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIwMDQ1N2JkMWQwZmZlZGE2MGRhNGE3ZDIzYTJjNjAyODg0NGJjNGU4YzI3ZjVjOTk1YWZmMTI4MWU3YTViNjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc0MDVhMTZkNzM4YzI1Y2U3YmJmNmNiODRjODk2Y2FmODU3ZGMxM2MzZTcwYWMyNjk5ZDdiOTcxZDg2Y2RkMzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZjMTExNGNmYzk3M2YxZDc4NzFjZmQzNGE0NGZjOGRiZmU5OTk1ODQ5NTVjZmZjNWM0NDM0ZGQ3NTc1MGZlMWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     },
     {
-      "id": "claim_a29b51dfa30c4ca7a9abd37097e30c2b",
-      "statement": "dcode server-manager tests require filesystem-tool allowlists to include `read_file`, reject malformed serialized allowlists, normalize relative MCP paths before export to the server, and keep project MCP policy out of the client workspace claim.",
+      "id": "claim_961e6e6a3bae47618ade88d94d93dbd7",
+      "statement": "The evals package pins the Harbor LangSmith integration to a published Harbor development build and `harbor-langsmith>=0.3.0,<0.4.0`, while local checkout sources are used for deepagents, dcode, and QuickJS rather than Harbor.",
       "evidence": [
         {
-          "resource": "repo://libs/code/tests/unit_tests/test_server_manager.py#L181-L232",
-          "version": "repo-lines-v1:sha256:1fc27788fd788cf7f34785a569b25993d76ca838a2ca92b5cf80aab89f0ebb31:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5ODMzNGZlZmRlNGI5MmVlYTM3YTE2ZjI5ZTBmNmE0ZDBiYzM5MDJlOGE3NWI5OTlhMDM0MjhjOGJiYzhlMGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjljYTU5YmMwYWI1ZjFhMTFkMGI1Y2Q2ZTg2YjVhNDQ5YjNlNWNmYWU4MWU4YzZiYTZmZDE0ZmUzYWM3MjczNzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzMzI2YjgyODhhZTA5ZmQyODllZDQxN2FiYjc2YjhiYmY0OGEyODk3NDI2YTQwNzJmMjljMWY1OWVhMDM2NzcifQ"
+          "resource": "repo://libs/evals/pyproject.toml#L141-L147",
+          "version": "repo-lines-v1:sha256:8759133432709f5a0905767e84ecc9c3ded1ac0a56389a5cf94865bdd9e9320f:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTZlZjAyYjBhNGFiNjg1M2FlNmIyYTI1YjNiMzU4ZmU1ODM3OTk3YjM0ZWU0MWY5MjI3Njc5YWExYzkwMWM4NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDY1NzQ2ZWY3MDVmYTYyYzg4ZGM5Y2RhNTEyM2M1YzRkOTRjNDliMjcyYWY1M2NmMjE1N2Q0MzRmMmYyMzIzMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjZmNzVhYTBlZjE5OTQwNjI1N2EzMzliZDVmYTVhODVkMTQ0ZWEwZTZmN2NjZWE2ZjE0Y2MxMDdlYzA2MmVjZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGE2N2ZjNjQxZDQ1NTI1ODk3YzE0MWUyODlhYTJhNDk0ZWYxZWExZjNmZDZkMjg5MmY3ODg3N2Q0MWJlNmM5YiJ9"
         },
         {
-          "resource": "repo://libs/code/tests/unit_tests/test_server_manager.py#L30-L85",
-          "version": "repo-lines-v1:sha256:a46357b4c49a71fa683c7d38b98cb592c1710bdd84c3188ebf0f96408614735c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlODBjMDgxZWU5ZTI3YTkzMWNhOTExNjJjMWFkYWExYjU2NDEyNzUzN2ZiNWI2ZmI1MWE0MTkzM2U1MzQ1ODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzYTNmNDYyZGM3NjNjMjg1NDFiOGI0ZTQzMGU0NDdiNDYxNTQ0MjMxZjQ0NTIxOGJjNDMyMTk0MjQwMDgyNzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjExMmM4NjgyZWRjZTU1YzU4ZmIxNzM1NmRjYTcwN2MxNTRmYjkyNzRkZWQ3YzMzZjkyYTJjYWU5N2MyOWJiNTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwZGRlMTMyMzFkYjE1Y2E1NTRjZWFiNzc4ODZmMTRiYzNhNmU3OGFiZjgyNWRkZmNiN2I4ODgzOTVkZTRjMDgifQ"
+          "resource": "repo://libs/evals/pyproject.toml#L18-L34",
+          "version": "repo-lines-v1:sha256:414cdc7085afc709f3ca85f7bf5a8ec7b132a878b1cc5a2af188e47f6b595765:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkOTVmNWU5ZWRlMDE4MTYwNDNjMDc5N2FjZThkYTJhYzRlOTlhOGE2YTYxMGZhOTg1NzBlZjM0YjkzNTYxMDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1ZDA5ZmI0YWYwZjJiYzE0ZDE0YTE2NDM4MGQ4NmQ1ZjE4NzVhYjc3MDQ2M2E2OWJjNzYyM2UwZjg3ODI4NjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA5M2ViZjNhZWE3MzgxN2NmZTQzNmY4YTVhOWIxNGVhMDI4NmE2MmVhNDRhMWYyZTk4ZjUxODBhZTUyODNiY2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNlYmQ2ZDU1YzBhNGIyN2NmNzZhOWZiZTAyNTA4NDBkMmJhZGZjYzRjY2ZjNTA2ZGVlMmJmODgwOTI4MjZhY2UifQ"
         },
         {
-          "resource": "repo://libs/code/tests/unit_tests/test_server_manager.py#L91-L133",
-          "version": "repo-lines-v1:sha256:bcceacb35afbf12a6bf759a5a73d5d86eeeb90b38025fd40b29ef931afc0dcdf:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1OWNmNDc3MGJmMmQ1MmRhMGY2NDk0NmE4M2IyNDVjYzk5YWI2ZDQ5Y2VjYTRmNjUyMjkzOTJkMmUwYjJjNmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MDMyZTk2NGQwOTMyMzUxZTVkMTg1MjY5MjgxYjE3MWEzYTA5YjA4YjI4NmU2NjFlYTQ3MDMyM2M4MmViNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY3NjEwYWM2ODlkOWUyNzIxOWFmNTAyMDQ1ODFjNTBlYWU5Yzk2OWE4MDI5MDU3ZmZlYTMyNWIzMmY1ODg0NTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA0ODk5ZDJlZmE2OTkyM2I2ZWEwYmUyZjE4OTAwMGViNGFlOTlhZWU3YmU0ZjFlNzY3YzJhOGM5NmUwODExMmUifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_90c7c7de53ef41b3b62615a33c1ed724",
-      "statement": "dcode model-metadata tests require malformed model requests to be rejected before model construction, distinguish workspace conflict from unavailable metadata, preserve active client model state after a failed switch, and resolve auxiliary model selections in the server runtime environment without changing the main selection.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_model_metadata.py#L209-L294",
-          "version": "repo-lines-v1:sha256:7e9cc613f233f40f243caa0fe15e9d820a273316bc5618003c21503957402acf:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmMzQ1ODNhNTk4NzY3YmY1NmFlZmViNjVlMjAzM2ExNjUxY2M0YzhkN2U2ZjBhZjNlNWNmZDMyOTNmOTMzYjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJiZTJhZjQ0MzU2YjllMmFiMmVlNjBlNTE3NmQxOWQ0MjY4Y2YzNGZkMTIxMzBjNTIwYTkwMjZmMzZjNzE5OTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2NjI2YzllYThlMmZjNGVhOTRlY2M0YzAyZDM4ZGJiYWIwY2E1NTk1ZTkyYmQyOGE1NTAyNjYxNWUzNWQ1M2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEyZDMyOTBlZTY3ZGZlMGNhNDRiYmRjYzViYjZjNzI5MjVlMTZlN2I0NjExMWZjMzE5MDJhMjNhYzkwYTJmNWYifQ"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_model_metadata.py#L379-L497",
-          "version": "repo-lines-v1:sha256:dce96f190b638c7abb046e686ea88577eb7ee97a8b429ed77eb80d0a73ffb2d7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhZjM0NTgzYTU5ODc2N2JmNTZhZWZlYjY1ZTIwMzNhMTY1MWNjNGM4ZDdlNmYwYWYzZTVjZmQzMjkzZjkzM2IzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzMGMxZjE4OGYxNDJlZDdhODI0NjgwYjIwNzE3MmM1NTE5YmM2MTRhNDhmZGE3Y2YxNjdlZGI4ZGRmNzk5NTZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2YjM1YzFhYWJhY2NkZTViM2I3NzM2YzY1ZTIyYjE2NmNhZTA1NGIwYWNlOTIxYjBjZDVkZTljN2FlMmFiYjk3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlOWRjNmFhODk5NjZmMDA3MmEyOGFhYzkwNmNmMzY1NWM5ZjAwYmE3MGFhYzBhOTNmMmU4ZWM5Yjc2ZDVjYTY4In0"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_model_metadata.py#L90-L135",
-          "version": "repo-lines-v1:sha256:724ad07145e171625767d15bd182ed4e15fbe1168435ddff7699fb83924a8c1f:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzYmE2YmI4ZTlkZGZmODQ1NzNlM2UwYzcxYTgxMzIwMjRhZmE0M2E5MzNkNDE3NmU0ZDcyNGUzNmNjMTkxZDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhZTkzNGZjOTllZmRlNzMwODQzNTc1YmJiODI0YjA2MjBlNmYyNjY3Y2Q5ZWY1OTBhYWZkMTY0MjJiNzJmYzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmYTk3ZjZlZGZmNjIyNjMzZmZlNTg2NzA1N2NhNDhlYTU3N2U4MjA1NDVjNTdmZmY3MmFhODRiM2NlZDE3MzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNkMjkxMTdhNjdlYWFkZmQ5OWJjNmY1NTUyZGIyYmI1ODEyNzk4MjU4OGI4OGZiZmMxZWNlMDY2Y2ExYjI4MjIifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_c089801f92ed43e9995a89c1a6fcc738",
-      "statement": "Talon MCP authentication tests require private credential storage, safe registered callback handling, and OAuth discovery that refuses unsafe resource metadata, private DNS targets, and discovered redirects before credentials are sent.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/tests/test_mcp_auth.py#L411-L444",
-          "version": "repo-lines-v1:sha256:f9745848f2c0ca1369bf46d4dcf744491c550cbaa409f1e63db8d304c4f8d192:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkYmViMDEzODY4Nzk3ZTliMGJiYmRhNjRhMWYzODNhZDBjODI2ZGViMzM2MGMxZjAyNjMwNjMwNTJmZGNjOWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxZDRjNzlmNjM4MDRhZTAzMjljMDhkOGM5OGNhN2JmOGQ1NjUwNGU1NTZkMzc5OGRhYjgyZjUzZGRlYTMwOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIzMGI1YWU3MjRhMjdhZWJjYTI5M2IxNDg2OTg3ZTIzNWRkOGVmYjJhNzg5YTE0ZGI3MGY2MjE3NGNiMjAzOTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxN2U3YzgwZmY5YWMzMTM2YmZmOWYzMjYyNTdhYTJjZDViMWYzZGYwOTZiODAyNjcwNjM5MTA3NTQ3NmMxYjgifQ"
-        },
-        {
-          "resource": "repo://libs/talon/tests/test_mcp_auth.py#L722-L850",
-          "version": "repo-lines-v1:sha256:5f4b7aedbabd4cd3592fbe9c5b61cd141be2022a6a70eba1743d8916111854ed:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NDIxZWYzZDNhYjc0OGFkM2NmYmFhMjdiY2NjNmE0Y2JkMjE0ZjI5ZTFiMmY1NzdhNDNhMmIxMzM0NmQzMDFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3YmM5NjRiN2YxODE4Y2E3Njg4ZDY3NDZkZDIxNTI1ZWZmNTk5MGNiNWVkZGUyN2ZlMWI1ZTdiYTY2ZjEyMjE3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyOGRmYWM0MjkzMDJjYzRmZjVlZDgxMmQzNGJkOTk2ZTk5YmZkYjY3Zjk0ZGU4NmUyYzE4OWUxOTM1ZjliYjcxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3MGZiZWI4ZDk5Njk0NTU5ZjBlNjE5MjMzODQ3ZTViZjRkYzNlMWNiZThkOWM0MDJlZTQ3MTJiNmZlMmE3YTVlIn0"
-        },
-        {
-          "resource": "repo://libs/talon/tests/test_mcp_auth.py#L97-L117",
-          "version": "repo-lines-v1:sha256:ae8a457d06b259e0f08bf421659a225a0877441d2551bb9c01e834471503438b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlMTNhYzdiNWYxZjRjYjM4NDc2YzIyOWUzYzE3ZTc1ZDU1YTc4YTIyMzJiYTZkNDNhZTQwZDYwY2ZhYTBmMTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkM2M2ZWYyMWE5Nzk2YTM5N2NmYjZlOTNkOTJhZTBmZDIwZTFlOTQ0ZjI3ZTdjNzY2NDVmN2JlZGUxNTExYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQyMTIxMWMxYzQwMTRlYWJmODlhNTM5ZTY0NjcxOWFlNGJkNDE0YzE1NjRiOGExYTdjZGVlNzQ0NzQ2ZDQxOGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU5OWIzZjA1YWIxY2IzNjFkMjQ3MGQxZTVjZDRhYmYzYWU4MDhkNDVjNjQ4NjZiNTRmZmM2ZmYxZmMwNDZmODcifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_6181d9fbb1cf42499c561857affd3902",
-      "statement": "Release-please workflow tests ensure downstream maintenance fails closed on missing release PR output, pending releases defer rather than poll inside serialized release-please maintenance, and a post-publish release workflow dispatch resumes the deferred maintenance.",
-      "evidence": [
-        {
-          "resource": "repo://.github/scripts/tests/release/test_release_please_workflow.py#L180-L197",
-          "version": "repo-lines-v1:sha256:e486c36a2369d0890eee6c9d16e777b2d155e463199f008d494fc20bf48d55cb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1ZGY2MzI5NjRlODJlN2JhNTk3MTc2YTMyZjgzZDZiMDdlY2ZiM2IyNDIyZjU4NTE2MDczMjJlZjNmZGYxMWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwYjM4MDE4MDczNmQyY2I3OGZhZDgxNGI4NTRlMjBiMDMyMjczZGRlM2Y4ODFkZWY0NjA3MTM3M2EwOGEyMmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0NmFkMTAxODczMTMxNzU1ZjkzNTI5OWE0Mjg2Y2I2ZDI5NTA0MjA0MWY2YmQwMmE2YzI5M2Y2MzdmYmJjODIifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/release/test_release_please_workflow.py#L213-L265",
-          "version": "repo-lines-v1:sha256:78a8d5b1912aea28d985dbe095390dec6d540d04b3d8ebfd581231b4f71db05c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZjAwNGUwMjJmNjI0YTc5YTBlZjdiNmNmNjZhMmJiZWZkNzk1NGQ1NjUyOWI4ZDBiNDA2NjJiMTdmZDY4NzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0NmNlZDZkZmQ2ZGVlMmZhZTk3YTNlOWY2OWRmMWMxZmU4NDRlMzU4NTk2MTYzMWQ4ZDBmZjFlMzM2ZDUyNzAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ4NWY3YWEzZjdhOGM3MTcwZGRhOTU5YTFjZWZiMmVjMGNiYTRiMWVlYzQ0NGMwODdiMDI4ZTM5MjU3MmI0ZDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI2NTg5NDM0ZTgyMjQ3MTk4YzBlMWM0ODAzYTJmZDlkODg4ZGI4ZTlmMTkzNTU4ZTU3MTcyNmFhOGNmOWU1MGEifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/release/test_release_please_workflow.py#L313-L355",
-          "version": "repo-lines-v1:sha256:3d7cdda6cb0aed9091495d80a35ef515e5824b1c3032a03e8917ffa71e2cac36:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNjlkMjY1ZWY5ZmE0OWQwZjU0OTIzM2ZjYTc5MTdjYTMwM2EzNDU0NzI2ZDRiMTcyZjFhNzk5NDg2ZjcyY2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ4ZmZmYTA0ZDcyYmE2YzY3MzNiNjE4NjlhYjE2OGU4MGIwNWFiNzY1YWVmYmM0NmE5MDE5NWNjZjAzYzJjM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhYjViYmJkZDJlYmQ1ZTRmZTMyY2Q1OGNmMzJjMDE4ZDhjZjJhN2RlZDliZTY3YTI2NzExMDA3NWNhMjcwMWQifQ"
+          "resource": "repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py#L14-L24",
+          "version": "repo-lines-v1:sha256:16f43aeea5d8034393267435e8c2df2e52ebbda220667ff262f2ac38ad2e7d55:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjNjZmODNiYjc0Mzk4YTZmM2UxYmM0YjdlYWMwMjMzMGQ1ZjA3YjFmMzY5OTU0OTEzMWFhNGIwNDM5ZWE4ZWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZlZmExOTg0NWQ4YTFiNWZkYjU1MWQ3N2RiY2VmZjZmYWU1ZGJiZmJmYmQ5NGFjNDhlMDk3NjdlNTI0Yzc0YmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5NDU4M2VmMjIzNTRlZmZkNDBmMTE2Mzg3YWMxNTExZjY3ZGM5NTk1YjJhNjY4OTFlMDg3NWQ0NDM4ZjQyNTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRmOWIxOWM0YmNkYjRjM2UyYzBmMDIzNTcxNTYwODk4Y2Q3YjNkMjBlYjU2NGRjZjZhOGZlOGI2ZjU1ODNiMTAifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-01T08:05:31.416Z"
+    "at": "2026-12-04T08:03:42.846Z"
   }
 }

@@ -1,12 +1,19 @@
 ---
 type: integration architecture
 title: Sandbox Partner Integrations
-description: Optional dcode sandbox packages adapt provider resources to the Deep Agents sandbox backend contract. This page documents the shared execution and file-transfer behavior, provider-specific lifecycle semantics, and the distinct in-process QuickJS integration.
-tags: [sandbox, backends, integrations, file-transfer, execution, quickjs]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
+description: Published compatibility contracts and runtime boundaries for dcode's optional Daytona, Modal, Runloop, and Vercel sandbox adapters, plus the distinct QuickJS middleware. Explains the shared Deep Agents backend contract, provider lifecycle semantics, and Talon's reuse of dcode provisioning.
+tags: [sandbox, backends, integrations, dcode, talon, quickjs]
 sources:
+  - id: openwiki-source-05106e66a949150d557266a2
+    resource: repo://libs/code/deepagents_code/agent.py
+  - id: openwiki-source-bcf1f68e7989964d2fcec7aa
+    resource: repo://libs/code/deepagents_code/integrations/sandbox_factory.py
+  - id: openwiki-source-668d65d09330d04370b47300
+    resource: repo://libs/code/deepagents_code/integrations/sandbox_registry.py
+  - id: openwiki-source-a9eb680bb6bdae179f52a3ac
+    resource: repo://libs/code/deepagents_code/server_graph.py
+  - id: openwiki-source-7ba50bd13eb62341a2061ef9
+    resource: repo://libs/code/pyproject.toml
   - id: openwiki-source-d4463137befa776cd47750d4
     resource: repo://libs/deepagents/deepagents/backends/sandbox.py
   - id: openwiki-source-7c1cff57fb2b25a4a7848547
@@ -17,6 +24,16 @@ sources:
     resource: repo://libs/partners/modal/langchain_modal/sandbox.py
   - id: openwiki-source-936554ac5f0a201f8696be25
     resource: repo://libs/partners/modal/pyproject.toml
+  - id: openwiki-source-d9c18bfeefee4cf1b97c630a
+    resource: repo://libs/partners/quickjs/langchain_quickjs/_fs.py
+  - id: openwiki-source-7aacd0cb896e1f405740f0f4
+    resource: repo://libs/partners/quickjs/langchain_quickjs/_ptc.py
+  - id: openwiki-source-817f587aa5157a14a76483d6
+    resource: repo://libs/partners/quickjs/langchain_quickjs/_snapshot.py
+  - id: openwiki-source-e93ea9e1f8eb3113683abb76
+    resource: repo://libs/partners/quickjs/langchain_quickjs/middleware.py
+  - id: openwiki-source-b38d20ec21c25c8c726dc1b6
+    resource: repo://libs/partners/quickjs/pyproject.toml
   - id: openwiki-source-cbe167006ecbe803d01c6520
     resource: repo://libs/partners/runloop/langchain_runloop/provider.py
   - id: openwiki-source-8d2c8381956c1c023bcdb565
@@ -29,93 +46,92 @@ sources:
     resource: repo://libs/partners/vercel/pyproject.toml
   - id: openwiki-source-c64591d362571e75b3dc3c64
     resource: repo://libs/partners/vercel/tests/unit_tests/test_sandbox.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+  - id: openwiki-source-580d91c607e0a09e0659e565
+    resource: repo://libs/talon/deepagents_talon/sandbox.py
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-04T08:03:42.846Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Sandbox Partner Integrations
 
-`deepagents-code` can place its shell and file tools over a sandbox backend rather than local shell middleware. The optional partner packages adapt an already-created Daytona sandbox, Modal sandbox, Runloop devbox, or Vercel Sandbox to that interface. They are adapters, not a common provisioning or security policy: configure provider credentials, image or blueprint, egress, mounts, lifetime, and cleanup with the selected provider.
+The partner distributions are optional adapters from provider resources to the Deep Agents sandbox backend contract. They do not establish a common provisioning or security policy: provider credentials, image or blueprint, egress, mounts, lifetime, and cleanup remain provider configuration. `langchain-quickjs` is deliberately different: it is in-process JavaScript REPL middleware, not a remote sandbox.
 
-`langchain-quickjs` is deliberately different. It is agent-process JavaScript middleware, not a remote sandbox. It contributes an `eval` tool and only gains host authority through explicit programmatic-tool, task, or filesystem bridges.
+## Published packages, extras, and checkout wiring
 
-## Packages and selection
+The following is wheel metadata—the constraints an installer receives—not a report of the monorepo's local resolution.
 
-| Distribution | Version | Python and Deep Agents | Provider/runtime dependency |
+| Distribution | Version | Python and Deep Agents contract | Provider or runtime dependency |
 | --- | --- | --- | --- |
-| `langchain-daytona` | `0.0.9` | Python `>=3.11,<4.0`; `deepagents>=0.7.43,<0.8.0` | `daytona>=0.197.0,<1` |
-| `langchain-modal` | `0.0.8` | Python `>=3.11,<4.0`; `deepagents>=0.7.43,<0.8.0` | `modal>=1.5.3` |
-| `langchain-runloop` | `0.0.7` | Python `>=3.11,<4.0`; `deepagents>=0.7.43,<0.8.0` | `runloop-api-client` |
-| `langchain-vercel-sandbox` | `0.0.2` | Python `>=3.11,<4.0`; `deepagents>=0.7.43,<0.8.0` | `vercel>=0.5.9` |
-| `langchain-quickjs` | `0.4.0` | Python `>=3.11,<4.0`; `deepagents>=0.7.43,<0.8.0` | `quickjs-rs>=0.3.0,<0.4.0`, bounded LangChain/LangGraph, and `bsdiff4` |
+| `langchain-daytona` | `0.0.9` | Python `>=3.11,<4.0`; `deepagents>=0.7.44,<0.8.0` | `daytona>=0.197.0,<1` |
+| `langchain-modal` | `0.0.8` | Python `>=3.11,<4.0`; `deepagents>=0.7.44,<0.8.0` | `modal>=1.5.3` |
+| `langchain-runloop` | `0.0.7` | Python `>=3.11,<4.0`; `deepagents>=0.7.44,<0.8.0` | `runloop-api-client` |
+| `langchain-vercel-sandbox` | `0.0.2` | Python `>=3.11,<4.0`; `deepagents>=0.7.44,<0.8.0` | `vercel>=0.5.9` |
+| `langchain-quickjs` | `0.4.0` | Python `>=3.11,<4.0`; `deepagents>=0.7.44,<0.8.0` | `quickjs-rs>=0.3.0,<0.4.0`, bounded LangChain/LangGraph, and `bsdiff4` |
 
-Install the desired integration directly, or use the `deepagents-code` extra. The code distribution has `langsmith[sandbox]` and QuickJS in its base dependencies; its sandbox extras include `agentcore`, `daytona`, `modal`, `openshell`, `runloop`, and `vercel`, and `all-sandboxes` combines all six. The legacy `quickjs` extra is intentionally empty because QuickJS is already installed.
+`deepagents-code` / `dcode` requires Python `>=3.14,<3.15`, pins `deepagents==0.7.44`, and installs both `langsmith[sandbox]>=0.16.6` and `langchain-quickjs>=0.4.0,<0.5.0` as normal dependencies. Thus LangSmith sandbox support and the QuickJS interpreter are not selected by an extra. Its `agentcore`, `daytona`, `modal`, `openshell`, `runloop`, and `vercel` extras select the optional provider distributions; `all-sandboxes` combines those six. The retained `quickjs` extra is empty because QuickJS is already installed.
 
-When the code-agent factory receives a remote sandbox, that object supplies execution and file tools instead of local shell middleware. It rejects `enable_interpreter=True` in that mode, so `js_eval` is never mistaken for a second execution boundary.
+Each listed partner maps its `deepagents` dependency to an editable sibling under its own `[tool.uv.sources]`. In the dcode checkout, mappings exist for `deepagents`, `deepagents-acp`, and the Daytona, Modal, QuickJS, Runloop, and Vercel partner packages; there is no corresponding local-source mapping for LangSmith, AgentCore, or OpenShell. These mappings affect checkout development only: they are **not** published-wheel dependencies or compatibility promises. Maintain project dependency ranges and extras independently, then refresh the reverse local-source lockfile closure as described in [Development and Release Operations](../operations/development.md).
 
-## The backend contract and derived operations
+## Shared sandbox contract
 
-A `BaseSandbox` implementation must provide a stable `id`, `execute()`, `upload_files()`, and `download_files()`. `execute()` returns combined output, an exit code (which may be unknown), and a truncation flag; transfer methods return an ordered response for every requested path and should report individual failures in those responses. The default async methods delegate to the synchronous implementation unless an adapter overrides them.
-
-Everything else is derived from those primitives. This makes provider adapters small, but also imposes image requirements: the derived file operations run shell commands and server-side Python in the sandbox. `BaseSandbox` is not an authorization boundary; quoting protects command construction but does not reduce whatever filesystem and shell reach the underlying `execute()` exposes.
+A `BaseSandbox` implementation must supply a stable `id`, command `execute()`, and byte `upload_files()` / `download_files()` primitives. It returns combined command output, an exit code that can be unknown, and a truncation flag. The base class derives listing, literal grep, glob, paginated read, write, edit, and delete from those primitives; its convenience methods do not reduce the authority of the provider's command primitive.
 
 ```mermaid
 flowchart TD
     Agent["Agent filesystem and execute tools"] --> Backend["BaseSandbox"]
     Backend --> Exec["Provider execute"]
     Backend --> Transfer["Provider upload and download"]
-    Exec --> Derived["ls read grep glob edit delete"]
+    Exec --> Derived["list read grep glob edit delete"]
     Transfer --> Write["write and large edit payloads"]
 ```
 
 *The common backend derives agent-facing operations from provider command execution and byte transfer.*
 
-### Execution and output capture
+### Derived behavior and operational assumptions
 
-`execute_with_offload()` is an opt-in optimization for `FilesystemMiddleware`. A backend with `enable_capture_offload=True` runs a wrapper that captures combined command output in the sandbox: output within the inline limit returns normally; larger output stays at the requested capture path and only a preview returns. The capture size is capped without killing the command, preserving its exit code. The default is `False`, which returns the provider result unwrapped so the caller can apply generic output handling. None of the four partner adapters enables this flag today.
+`execute_with_offload()` is opt-in. A backend that sets `enable_capture_offload=True` runs a capture wrapper: oversized combined output remains at a requested sandbox path while a preview and the original command exit code return. The default is disabled because the wrapper assumes a compatible shell and coreutils; disabled backends run the original command unwrapped so middleware can apply generic handling.
 
-The base class implements `ls`, literal `grep`, and `glob` by executing generated commands. A grep glob without `/` filters basenames; a glob with `/` is evaluated relative to the search root. `grep` can stop after a total `max_count` and marks only dropped results as truncated. Glob traversal bounds pattern expansion, matches, and time and exposes errors or partial-result warnings rather than silently claiming an exhaustive search. Async grep and glob add an outer wait timeout because the remote command can otherwise wedge.
+`read()` runs a server-side pagination script. It returns UTF-8 text by line window or base64 data for non-UTF-8 files, caps rendered text at 500 KiB, and reports malformed server output as a structured read error. `write()` first performs a parent-directory preflight and then uploads UTF-8 bytes; this intentionally has a two-call time-of-check/time-of-use window. An edit rejects an empty `old_string`; it uses an inline server-side replacement through 50,000 combined bytes, otherwise transfers randomized temporary old/new payload files and replaces in the sandbox. Delete probes then invokes recursive `rm -rf`, so it can reach—and partially remove—whatever the underlying execute authority can reach.
 
-`read()` executes a server-side pagination script: text is UTF-8 and line-paged, while binary content returns base64. Text rendering is capped at 500 KiB and includes a continuation instruction when clipped. A negative offset is normalized to the beginning; a non-positive limit produces an empty successful window; an empty file instead receives the empty-file reminder. Malformed provider output becomes a `ReadResult.error`, not an exception escaping the backend.
+The derived implementation expects a POSIX-like shell, `python3`, and its command-line utilities. File-tool permission rules and shell quoting are not containment: scope provider credentials, egress, mounts, and resource lifecycle to the workload, and regard recursive delete as privileged.
 
-### Writes, edits, and deletion
+## dcode lifecycle and provider adapters
 
-`write()` first creates parent directories using a small server-side preflight, then transfers UTF-8 bytes through `upload_files()`. A failed preflight skips the upload. The two calls have an inherent time-of-check/time-of-use window; adapters overriding `write()` should retain the preflight behavior.
+dcode resolves built-in and configured/entry-point providers through its sandbox registry. `create_sandbox()` validates snapshot support and rejects snapshot-plus-existing-ID combinations, creates or attaches the backend, optionally runs a setup script, and deletes only sandboxes it created when the context exits. A server graph holds that context for its process lifetime; missing packages, unsupported configurations, and startup failures are reported as startup errors rather than silently falling back to local execution.
 
-For edits, an empty `old_string` fails before any remote call. Combined replacement payloads up to 50,000 bytes use one server-side Python replacement. Larger payloads upload randomized `/tmp/.deepagents_edit_...` old/new files and run a server-side replacement, keeping the source file in the sandbox; if the server script cannot produce valid JSON, cleanup is attempted best-effort. Both paths reject absent or ambiguous matches unless `replace_all=True`, preserve the matching LF/CRLF style, and report structured errors. `delete()` probes for an existing file or symlink and then runs recursive `rm -rf`; it can delete any path the sandbox shell can reach, and partial deletion remains possible when `rm` fails.
+When `create_cli_agent()` receives a sandbox backend, it uses that backend for file operations and `execute` instead of local shell middleware. QuickJS's interpreter is local-mode only: `enable_interpreter=True` with a remote sandbox raises `ValueError`. The built-in registry declares the expected working directories and which providers accept snapshots or existing IDs, but custom providers remain an extension point through configuration or the `deepagents_code.sandbox_providers` entry-point group.
 
-## Provider adapters and lifecycle
-
-| Adapter | Command behavior | File-transfer behavior and lifecycle |
+| Adapter | Command behavior | Transfers and provider lifecycle |
 | --- | --- | --- |
-| Daytona | Creates a fresh provider session per command, starts asynchronously, polls status, then combines stdout and stderr. | Rejects relative transfer paths. The caller owns the wrapped sandbox; the command session is deleted in `finally`. |
-| Modal | Runs `bash -c` and waits for stdout/stderr, with a 30-minute default. | Uses Modal filesystem byte APIs; known filesystem exceptions become per-path structured errors, so a batch continues. |
-| Runloop | Calls `devbox.cmd.exec`, combines stdout/stderr, and uses a 30-minute default. | Delegates each file operation to the devbox file API. `RunloopProvider` creates or attaches the devbox and separately exposes shutdown. |
-| Vercel | Starts detached `bash -lc`, then waits locally. | Rejects relative paths; reads are per path and writes are one provider batch. |
+| Daytona | Starts every command in a newly created provider session, polls completion, then combines logs. | Rejects relative transfer paths. dcode creates a sandbox only (not an attach by ID), supports a snapshot ID or a ready named snapshot, and deletes owned sandboxes at context exit. |
+| Modal | Runs `bash -c`, waits for stdout/stderr, and defaults to 30 minutes. | Modal filesystem byte APIs run one path at a time; known filesystem exceptions become per-path errors. dcode can attach by ID or create and readiness-poll a `/workspace` sandbox. |
+| Runloop | Calls `devbox.cmd.exec`, combines stdout/stderr, and defaults to 30 minutes. | File calls delegate individually to the devbox. It can attach or create a devbox and exposes shutdown separately. |
+| Vercel | Starts detached `bash -lc` and waits locally. | Rejects relative paths; reads are per path while valid writes are one provider batch. dcode can attach by ID or create, wait for running status, and stop owned sandboxes. |
 
-Daytona applies one deadline across session creation, command start, polling, and normal log retrieval. On timeout it returns exit code `124`, uses a shared two-second grace period for partial-log recovery and session deletion, and logs cleanup failures. A Daytona SDK request timeout does not prove that a session was not created, so cleanup is still attempted.
+Daytona applies one command deadline across session creation, command start, polling, and normal log retrieval. A timeout returns exit code `124`; partial-log recovery and session deletion share a two-second best-effort grace period. Cleanup is still attempted after a request timeout because it does not prove the provider failed to create the session.
 
-Vercel implements its own timeout because the SDK wait lacks timeout/cancellation. On expiry it tries to kill the detached command and returns `124`; a failed kill is logged because the command may continue and incur cost. A completed command whose log fetch fails keeps its exit code and reports unavailable output. Combined output is capped at 100,000 characters with `truncated=True`. A failed Vercel batch write assigns the mapped provider error to every valid path in that batch; unknown provider errors are surfaced rather than guessed as missing files.
+Vercel implements a local wait timeout because SDK `wait()` lacks native timeout/cancellation. On expiry it tries to kill the detached command and returns `124`; a failed kill is logged because work may continue and incur cost. If a completed command's log fetch fails, the exit code is retained with unavailable output. Combined output is truncated at 100,000 characters. A failed batched write assigns the mapped provider error to each valid request in that batch; unrecognized provider errors are surfaced rather than guessed as missing files.
 
-Runloop attachment translates a missing devbox ID to `KeyError`. For a new devbox, blueprint selection is `RUNLOOP_SANDBOX_BLUEPRINT_ID`, then explicit `snapshot`, then `RUNLOOP_SANDBOX_BLUEPRINT_NAME`; no selection creates an empty devbox. A named blueprint is built only when absent; a matching blueprint that is not ready fails rather than being rebuilt. `delete(sandbox_id=...)` shuts down the devbox.
+Runloop turns an absent requested devbox into `KeyError`. For a new devbox, selection is `RUNLOOP_SANDBOX_BLUEPRINT_ID`, then explicit `snapshot`, then `RUNLOOP_SANDBOX_BLUEPRINT_NAME`; otherwise it creates an empty devbox. A named blueprint is built only when absent; a same-name blueprint that is not ready fails rather than being rebuilt.
 
-## Security and operations
+## Talon consumes dcode provisioning, but owns routing
 
-A remote sandbox is an execution and file authority boundary only to the degree configured at the provider. Its commands can access all paths and credentials available to the provider resource, and the generic `delete()` is recursive. Scope credentials, egress, mounts, and resource cleanup for the expected workload; do not treat file-tool permission rules as proof that raw `execute()` is restricted.
+Talon's opt-in `DEEPAGENTS_TALON_SANDBOX` path imports dcode's `create_sandbox()` and working-directory registry only when sandboxing is enabled. An attached ID is preserved, while an owned sandbox is closed at host shutdown. A startup error becomes `SandboxStartupError`; Talon does not switch to host execution.
 
-The derived file implementation expects a POSIX-like shell, `python3`, and utilities used by its commands. In particular, capture offload has shell/coreutils assumptions and stays disabled unless a backend explicitly proves compatibility. Provider adapters also differ in timeout meaning, cleanup, exception mapping, and batching; use their focused tests before changing execution or transfer semantics.
+Talon then constructs a `CompositeBackend` whose default, including every `execute` call, is the remote sandbox. It deliberately routes only assistant `skills/`, `memory/`, and `/blobs/` to host `FilesystemBackend` instances: this keeps operator state such as `tools.json` out of the sandboxed agent's default reach and allows blobs to outlive a recreated sandbox. This is a consumption boundary, not a claim that MCP tools, channel transport, or all host-side processing are sandboxed; see [Talon Runtime Integration](talon.md).
 
 ## QuickJS is not a remote backend
 
-`CodeInterpreterMiddleware` owns private slot/snapshot state; a lazy process-local slot owns the QuickJS worker, runtime, and REPL context. A concurrent eval fails rather than queues. Thread mode snapshots interpreter state after a run, turn mode closes it after the run without persistence, and call mode closes it after each eval. The process-wide warm-slot registry is LRU-capped at 32 and only evicts unleased, non-evaluating slots.
+`CodeInterpreterMiddleware` exposes a JavaScript `eval` tool and assigns a QuickJS worker/runtime/context slot per LangGraph thread, preventing globals from one thread leaking to another. Its persistence modes are `thread` (across turns), `turn` (within a turn), and `call` (fresh per evaluation). Thread snapshots are stored as full anchors or `bsdiff` patches; an optional HMAC binds reconstructed snapshot bytes to the thread ID and rejects a missing or invalid signature before restore.
 
-QuickJS begins without filesystem capability. When enabled, its asynchronous Node-style `fs` bridge calls the selected backend directly, bypassing `FilesystemMiddleware`, `create_deep_agent` file permissions, and `interrupt_on`; it therefore grants all filesystem reach of that backend. Programmatic tool calling similarly runs through the REPL bridge rather than the normal `ToolNode`: it exposes only the configured filtered tools, excludes eval itself, shares the per-eval bridge-call budget with `fs`, and does not restore parent per-action HITL policy. A bounded `max_ptc_calls` is important because `None` permits unbounded host-call loops.
+QuickJS starts with no filesystem authority. When `fs` is enabled, its asynchronous Node-style bridge calls backend operations directly for text reads, writes, directory listing, access, and deletion. It bypasses `FilesystemMiddleware` permission rules, `create_deep_agent` permissions, and `interrupt_on`, so it receives all reach of the selected backend.
 
-Top-level `task()` is a separate bridge to an eligible Deep Agents task tool. It validates task input and uses a per-REPL semaphore (default 32), not a process-wide quota. Eval patches callback configuration so PTC and tasks trace beneath the eval invocation. Task dispatch emits replay-stable custom-stream start and completion/error events when an eval ID exists; telemetry failures do not stop dispatch, while graph interruptions propagate.
-
-Thread persistence stores full snapshot bytes as deterministic anchor-or-`bsdiff` patches. An optional HMAC binds reconstructed bytes to the private slot ID; invalid authentication or restore failure clears saved state and does not execute the requested code. The code-agent integration wraps async `js_eval` task dispatch with durable cost receipts: isolated child checkpoint namespaces write individual receipts, then only the outer owner aggregates them into a parent-scope session-cost transfer. The synchronous path remains ordinary QuickJS execution.
+Programmatic tool calling exposes only an explicit allowlist as `tools.<camelCaseName>()`, excludes the evaluator itself, and reserves `task` for the dedicated top-level subagent bridge. Tool calls run through the REPL rather than normal `ToolNode`, so per-tool HITL does not apply. The per-evaluation `max_ptc_calls` budget defaults to 256; setting it to `None` permits unbounded host-call loops. Likewise, `task()` dispatch happens inside the approved eval and uses a per-REPL concurrency semaphore, not a process-wide quota.
 
 ## Focused verification
 
-The base sandbox unit suite exercises server-side pagination, malformed output, binary data, glob/grep bounds, preflight failure, large-edit temporary transfers, CRLF preservation, and capture-offload result preservation. Provider tests should add their distinct failure modes: Daytona deadline and cleanup behavior, Modal per-file filesystem mappings, Runloop attachment and blueprint resolution, and Vercel timeout/kill, unavailable logs, output truncation, and batch-write errors.
+For a base-contract change, begin with sandbox backend tests that cover paginated/binary reads, malformed output, glob/grep bounds, preflight failure, large-edit temporary transfers, line endings, and capture result preservation. Provider regressions should cover Daytona deadline cleanup, Modal per-file mappings, Runloop attach/blueprint resolution, and Vercel timeout/kill, unavailable logs, output truncation, and batch-write failures.
 
-QuickJS tests cover slot cleanup, persistence and signature failure, subagent replay, bridge budgets, and callback nesting. The code-agent tests separately verify that cost-aware middleware preserves synchronous execution and that durable receipts avoid duplicate transfers during nested or replayed dispatches.
+For consumption changes, test dcode registry/factory lifecycle and the remote-agent versus interpreter exclusion; test Talon's sandbox session handoff, owned-versus-attached cleanup, and host-route isolation. QuickJS tests should cover slot lifecycle, persistence/signature rejection, filesystem bridge behavior, PTC budgets, and subagent dispatch/replay. See [Repository Quickstart](../quickstart.md) for package-local test routing.

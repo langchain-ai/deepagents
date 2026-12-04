@@ -16,10 +16,10 @@ sources:
     resource: repo://libs/code/deepagents_code/main.py
   - id: openwiki-source-7ba50bd13eb62341a2061ef9
     resource: repo://libs/code/pyproject.toml
+generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-29T08:04:04.517Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
+    at: 2026-12-02T08:05:04.744Z
 ---
 
 # GitHub Action Integration
@@ -118,7 +118,7 @@ The action captures the first pipeline stage via `PIPESTATUS[0]`, so a successfu
 
 The action reference and `cli_version` select different artifacts: `uses: langchain-ai/deepagents@<ref>` chooses the root composite action, while `cli_version` chooses the latest `deepagents-code` distribution or the exact release passed to `uvx`. The distribution exposes both `dcode` and `deepagents-code` console scripts, each invoking `deepagents_code:cli_main`.
 
-The source package currently declares `deepagents-code` `0.2.16`, Python `>=3.14,<3.15`, and exact runtime SDK dependency `deepagents==0.7.43`. A runner resolving the current package therefore needs Python 3.14 and receives that SDK version. The editable mappings in `[tool.uv.sources]` are repository-development wiring, not published dependency metadata; they do not change what `uvx --from deepagents-code` resolves. When changing an action-used flag, consider both the action's parser compatibility test and the oldest supported `cli_version`.
+The source package currently declares `deepagents-code` `0.2.16`, Python `>=3.14,<3.15`, and exact runtime SDK dependency `deepagents==0.7.44`. A runner resolving the current package therefore needs Python 3.14 and receives that SDK version. The editable mappings in `[tool.uv.sources]` are repository-development wiring, not published dependency metadata; they do not change what `uvx --from deepagents-code` resolves. When changing an action-used flag, consider both the action's parser compatibility test and the oldest supported `cli_version`.
 
 ## Verification and safe changes
 

@@ -34,7 +34,7 @@ dependencies = [
 
     # Client-server architecture
     "langgraph-sdk>=0.4.14,<1.0.0",
-    "langgraph-cli[inmem]>=0.4.44,<1.0.0",
+    "langgraph-cli[inmem]>=0.4.45,<1.0.0",
     "langgraph-runtime-inmem>=0.39.0,<1.0.0",
     "httpx>=0.28.1",
 
@@ -60,7 +60,7 @@ dependencies = [
     "markdownify>=1.2.3",
 
     # Sandbox integrations
-    "langsmith[sandbox]>=0.16.3",
+    "langsmith[sandbox]>=0.16.6",
 
     # Tools
     "tavily-python>=0.7.26",

@@ -1,310 +1,42 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:248657fb4f06f725b107f9959da7ecbf4df8f324226db38c95181233b44b5c9d",
+  "pageVersion": "sha256:dbf69298d2f3a77572324a0fd52fee5f18e62fdcf170fdc506a27397af44f19c",
   "claims": [
     {
-      "id": "claim_6238a9f68de842a78ad7248f03a4447e",
-      "statement": "dcode chooses ACP before stdin processing; otherwise finalized stdin and message arguments select headless or interactive execution. Interactive and headless sessions preflight explicit MCP configuration, start a temporary loopback runtime, wait for health plus a selected graph or model readiness gate, bind server-validated durable workspace context, stream turns, and perform cancellation-safe cleanup.",
+      "id": "claim_67e3b13eb6df421ea14a3b431e2eeac5",
+      "statement": "RemoteAgent preserves arbitrary top-level runnable configuration, including trace tags, while copying the nested configurable mapping before mutating it for a remote stream.",
       "evidence": [
         {
-          "resource": "repo://libs/code/deepagents_code/client/launch/server_manager.py#L444-L570",
-          "version": "repo-lines-v1:sha256:6624ce1040895bf90cce16937b3bacb058c913e3648f4cffdcce07926c164164:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxMzQxOGVlNWE1MmViMzA3ZTYxYTQ3Zjk0YzE2YmZjMzQ0N2Q3MzljYjgxODZlZTczZDhkNjNiMGNmNWZlMmNiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1MTAzNDgxYzU3ZDBmMGRjMGY3NmNkMmNjOGIzNjA0YzRlODI5NmRhNDEyMmFkZDE5ZTgxNzQ1ZGM3ZTMzMWE2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2NGVkODliZGFiNmQ1NWU1OWExYWMwMzMxNzFkNzdkMTExYWY2Y2M3MDU1MTM4MmE5MTE0NTIxODM3YTEwNjE0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkNjNhNzA1ZjhhOGU0NzgzMWQxYTYwODdiYWJlODM1ZmFhMjRjNDI4N2QxNzFiZDdjMDI5ZjQzNWNjOTQyZmMxIn0"
+          "resource": "repo://libs/code/deepagents_code/client/remote_client.py#L1541-L1553",
+          "version": "repo-lines-v1:sha256:9f61cb75dc407da331c653e6303393e6ea59a8f39dcd9b815bc07813b62e39bc:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1NjcyYTQxYzljN2EyZjE0NzgyNjU2ZTY1NjJkYWQ1ZmQ3Mjc1ZGJjNTlmNmQ3YTYzMGM1MjIwZDU0YTA5OTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5MWU3YzkwZDY2ZTYzNjZmODcxM2EyZjkzMjE1OWY5ZjAxYTk0MzU2ZjIzNGNmODk4YTdjNDliYzdkOTlkMjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA4MjY3NmM4ODhjMWE0ZDlmYTc3MmZjZGMzMDJmNzczYmM3MjkwZWViZmY5ZGEzNmEzOWY0NGMzMjExOTgzODUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ3OTQ1MzY0YjYxOTIxMDZjODQxZTczYjdmYzkwZjNmNzE4MmFhZDIyMWNhNTE0OGE3ODdlNjhlNGEyNmEzMjQifQ"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/client/launch/server_manager.py#L645-L782",
-          "version": "repo-lines-v1:sha256:4b448aaa0b89c3025f53281507a922fce996a2838a2295ab3cc86754d401c786:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4N2NmZjNmMTc4NDJkZWM2ZTdlOTFjM2UzYjhmY2UwYTgyMmZjMzExMjczODFiMDBmNDRhOWYxMzMzMzAzYTJlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhZmFkMGQxZTU4NGQ3NTk1NjVmMTliNDUzNjMwMmEwZTgyMjg0NWZkMWY4MDM0ZWMzYmQyNDk3MTg2NjdlNTQ2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjZjI3YzNjMzhjYzRjM2FmNTQyYTIyNzllNmVjYWZiYTE4N2ExMmI1YTBlMzBhNGE1NTQ0ZThmYjMxYmJmM2NkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://libs/code/deepagents_code/client/remote_client.py#L874-L946",
+          "version": "repo-lines-v1:sha256:d82e15fbe621bed1205583e15a32c58eef61428495974125c8c2df79b2cd0eaf:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0ZThjNjMxZDczZmQwMDMyMWQ2ZTJjYjI3NTBlYTYzZWFiZWU4YjM2NzZiYzBhMTNmMzBmZDU0NjQ2NTAzY2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlNzcwMDY5NGYxZTY3NTlhYjVmOWU1MWYzMDdlYzYxY2FjNmU4OTkzNzM4NTlkYTQwNzM4MjY1YTE4Mzg4MTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA5OWEzZmYzZGIyNmIwMDg5YzRhMGU1MjY5OTczNTg5MWE5MTE5ZDU1NmI1NDlkNTBlOGI5NTAyMTJkYTg5MDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhlYzk4OGExODhmOTE1ZDI5ODgxZTkyYjdkOGRhMjg5MzlhNzI1N2Q3NGNmNTcwZDFkZWJmZGJhYWM4ZGQzYmYifQ"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/main.py#L5851-L5937",
-          "version": "repo-lines-v1:sha256:43a48701310540be2bccf24188cb718164847cf769d6ec09e9df3a7170b6c687:eyJzZWxlY3RlZExpbmVDb3VudCI6ODcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhlOTM2NTUyZDk1YTU4MjFhOGNkMWYwNjE4MmVlOGMwZTRlYjRkOGQxNzYwNzc5MjU3MzRlNGY0ODFkY2RkMzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQxMjNiNWZmNThiYWNjY2Y5MzM5NjM5ZmY4ZmFjOGQ3ZjZmZTM1YmFiYWMxYWIyZTU4OTcxMTY1NmQ1Yjk0NzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFjYWYzZjNkNzllNGFmZTAzZDI0ZWIyZjFjNmEzMGNhYjkyZjczMmIwNDc1NzU5MzNiY2I4MmVjNGViNjljNGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0MTUzZDQwNzczNWZkYjI0MGRlMjc3YTgxNDNiNWFhZmExYjhlMWI5YTBmMmNhOGQ0MGFkNDJkMjNlMzRiNTQifQ"
+          "resource": "repo://libs/code/tests/unit_tests/test_remote_client.py#L76-L87",
+          "version": "repo-lines-v1:sha256:0b8a4719934ece3b6be287461cf9e74157eb7014247b9f8c6056159fd3820e5c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU0NTUyOWZhZGQ0ZjlkZmY0NTM3NTg4NWZhYjI1ZjBiNzZhODZkMzA1ZWJlMjE2M2U2YjBmMjUyMzkyMDQzOTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3OTEzYjc5NThlY2YyZWVjMGI4ZDM1ZjFjMmViNjFiZjJlMGMzODdjMDUyMDk1NjNjZTMyZWNmOTgyMWY5ZTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ0ZjU0ODIxNWZjZTg5YTI4M2YxZjZmYTllMjJlNjFkMzBlMzIwYjE4NTQ5YzdlZmMzNDRhODQ3NzQ1MTZmOTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNhYzM5ZDU1YjFjNDA5YWVlN2MzMThhZThmZWU0ZjEyOWVlODM1OWViMjczNjU3NWJlYmI4MDcxN2E1Mzk2OWQifQ"
         }
       ]
     },
     {
-      "id": "claim_cc35efa48b2f4af686b80a2cd5a70192",
-      "statement": "The local runtime lifespan patches compatible in-memory run scheduling to wake on insertion and prebuilds the cached runtime; workspace runtimes pin compatible tracing settings, while thread leases and ownership tokens fence stale checkpoint writers.",
+      "id": "claim_83e2c1eb76ee495ea65aa8c3f10bf953",
+      "statement": "dcode's local client/server transport bypasses proxy environment settings for loopback RemoteGraph clients and for local-server health polling, keeping localhost session traffic direct.",
       "evidence": [
         {
-          "resource": "repo://libs/code/deepagents_code/_run_queue_wakeup.py",
-          "version": "repo-file-v1:sha256:c82a39233558640e20e4e5267328c498c01dfdd2df95f5179d774af4bcceb093"
+          "resource": "repo://libs/code/deepagents_code/client/launch/server.py#L319-L376",
+          "version": "repo-lines-v1:sha256:62a064d041cbd199269d5d4422404c68fe938deaa2afb60092de12a9617ba447:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlYjZjNmU1YzQ0ODlhMTBmOWJjMDZhMTYzN2I3ZjNiZDQ2MDQ2MWMwMjA2NzkyZmFlYWZjY2YyY2Q2MzAwZGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmOWYzMzAwN2MwMWRlNzRhM2IxYzNkOTA2Zjc5YTEzOTkyMmI0YTJiNWQ3ODg5NDdkOWJjYzE3OWVjMGY3YjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJiMzUyZDIzYzZiYjllZjZhM2U0YTU5MGYwYzY3ZjJjMGU1OGQ1NjQyNmM2ZDI3MzQ1MzQ0N2ZhYjQwZDFmYjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY5ZDJlNjcwZTVmZGQ4NDVmOWE5ZWNlNmNlNWNmY2JhYjJkNjg3Njg4N2E2ODg2MmUzZmE2NzExMDkyOWMwZTcifQ"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/offload_api.py",
-          "version": "repo-file-v1:sha256:8f1955ae6e32a686c2da6fb8d7ea73cf7fe8dc99f332531f3f7e66bd5fa760d2"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/server_graph.py",
-          "version": "repo-file-v1:sha256:cdfe4c2e910d0307f7abe01fc68643bbf823a79c02a0f3b75d8722acaf14924c"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/thread_ownership.py",
-          "version": "repo-file-v1:sha256:f9b4e477a452290d3147b5c5030bd72e5e2c3a55676829891cc0ebf3cbc4e398"
-        }
-      ]
-    },
-    {
-      "id": "claim_8a5c0b2472af43e49feaf17fd520e9ec",
-      "statement": "Server shutdown is ownership-aware and platform-specific: POSIX uses a bootstrap parent-death pipe and process-group termination, while terminal stop prevents a racing restart from recreating the server.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/launch/_server_bootstrap.py",
-          "version": "repo-file-v1:sha256:bd5dfb3b3a9054514eb727c53e66c5721e1e91422cbb1a42009005236d7eb524"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/client/launch/server.py",
-          "version": "repo-file-v1:sha256:4feb636dcc090a16f63b8beb8a5adc104004e6f23584e94a42b31283da35c3f5"
-        }
-      ]
-    },
-    {
-      "id": "claim_c6c5137fda514796b2284174aefc5a5a",
-      "statement": "Headless mode applies its surface-specific argument rules after stdin normalization: max-turns, timeout, quiet, no-stream, and rubric options require a headless message; auto-classifier is rejected, while explicit auto-approve and yolo flags are warned about and ignored.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_main_args.py",
-          "version": "repo-file-v1:sha256:2aea1c8cb9862acf133ddacf37a6e9537900fbee128ac5e7e188c20889df8fd6"
-        }
-      ]
-    },
-    {
-      "id": "claim_3fbe5dcea53547a0847de490fac78e23",
-      "statement": "RemoteAgent requires a configured workspace, binds or verifies a per-thread descriptor through the workspace route before streaming, sends that descriptor as run context, and adds thread-ownership headers while removing the incompatible configurable owner value.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/remote_client.py",
-          "version": "repo-file-v1:sha256:86bbea9a254c99ff3d1e54b28bad04a27aecf1279c09960f1fc6788ae94fb084"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_remote_client.py",
-          "version": "repo-file-v1:sha256:f7957141ba6be8507437e636d4b30b7115d5076fefa04b6d96c3f2568a059302"
-        }
-      ]
-    },
-    {
-      "id": "claim_cb3e9123d67a4b6685669f7241288a63",
-      "statement": "The workspace route canonicalizes the requested directory, rejects client claims of project workspace policy, durably binds the thread, builds or validates the selected runtime before replying, and returns conflicts as 409 responses.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/offload_api.py",
-          "version": "repo-file-v1:sha256:8f1955ae6e32a686c2da6fb8d7ea73cf7fe8dc99f332531f3f7e66bd5fa760d2"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/server_graph.py",
-          "version": "repo-file-v1:sha256:cdfe4c2e910d0307f7abe01fc68643bbf823a79c02a0f3b75d8722acaf14924c"
-        }
-      ]
-    },
-    {
-      "id": "claim_da6abe077bc94d7792c5b8526fde87f9",
-      "statement": "Headless resume never falls back to a new thread: it checks existence and age, rejects incompatible or unavailable persisted directories, can adopt the saved agent and model, and reserves a resumed thread before server startup.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/headless_resume.py",
-          "version": "repo-file-v1:sha256:788d0409f1f0adc8ef2f98ce81a1c7a5293e094a166a827657fe19e7a5a447e9"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/client/non_interactive.py",
-          "version": "repo-file-v1:sha256:610af83eae183ea9c77b3de1f591a607a585e7017fd7995a5cc0b399fcfa2da5"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_headless_resume.py",
-          "version": "repo-file-v1:sha256:948516077a7135c8cf65fca548393342770c065d53e32cc26f9b9355a7c35fa5"
-        }
-      ]
-    },
-    {
-      "id": "claim_00b68f3945b34b55b43faad9166bf723",
-      "statement": "After selecting a valid headless thread, dcode runs `--startup-cmd` before thread reservation and local-server startup; the command restores the project LangSmith environment, is non-fatal on launch, timeout, or nonzero exit, and cancellation terminates it without reserving a resumed thread.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/non_interactive.py",
-          "version": "repo-file-v1:sha256:610af83eae183ea9c77b3de1f591a607a585e7017fd7995a5cc0b399fcfa2da5"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_non_interactive.py",
-          "version": "repo-file-v1:sha256:8686f6552d50253e81cf11c291432f07724ba4aaf0be4b077e812ce7e4c06302"
-        }
-      ]
-    },
-    {
-      "id": "claim_c2fbcfe2489d4a28bf6e0a4c2e7268ab",
-      "statement": "Remote cancellation is best-effort for active runs; recovery state writes that conflict cancel pending and running runs with bounded waits and retry once.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/remote_client.py",
-          "version": "repo-file-v1:sha256:86bbea9a254c99ff3d1e54b28bad04a27aecf1279c09960f1fc6788ae94fb084"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_remote_client.py",
-          "version": "repo-file-v1:sha256:f7957141ba6be8507437e636d4b30b7115d5076fefa04b6d96c3f2568a059302"
-        }
-      ]
-    },
-    {
-      "id": "claim_7df0b5afa66040b99e7c87bc16fe479b",
-      "statement": "CLI startup resolves the summarization model once and computes retry configuration for the selected model provider before ACP or session dispatch; provider retry settings in `--model-params` are overridden because dcode owns the retry budget.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
-        }
-      ]
-    },
-    {
-      "id": "claim_79f5f9cb27e543278369c1417c2f35b0",
-      "statement": "The local server lifespan starts a cached runtime build while the client polls for health, and on shutdown cancels that build, shuts down server extensions, and performs a bounded best-effort LangSmith trace flush.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/offload_api.py",
-          "version": "repo-file-v1:sha256:8f1955ae6e32a686c2da6fb8d7ea73cf7fe8dc99f332531f3f7e66bd5fa760d2"
-        }
-      ]
-    },
-    {
-      "id": "claim_077f9800f9c34e5199547d1cff9deae1",
-      "statement": "Server subprocess environment construction fixes the active profile and prevents persistent or scoped overrides from replacing profile, inherited Python path, or LangSmith carrier values before the loopback server starts.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/launch/server.py",
-          "version": "repo-file-v1:sha256:4feb636dcc090a16f63b8beb8a5adc104004e6f23584e94a42b31283da35c3f5"
-        }
-      ]
-    },
-    {
-      "id": "claim_160522d74e7944d085430b058e05df65",
-      "statement": "Headless shell authorization is derived from the resolved shell allow-list: no list disables shell and auto-approves other tools, a restrictive list interrupts shell-only calls, and `all` enables unrestricted auto-approval; permission-request hooks override these shortcuts.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/non_interactive.py",
-          "version": "repo-file-v1:sha256:610af83eae183ea9c77b3de1f591a607a585e7017fd7995a5cc0b399fcfa2da5"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_non_interactive.py",
-          "version": "repo-file-v1:sha256:8686f6552d50253e81cf11c291432f07724ba4aaf0be4b077e812ce7e4c06302"
-        }
-      ]
-    },
-    {
-      "id": "claim_ef1cc53039d44191928181745dbce8ba",
-      "statement": "Headless quiet mode sends console output to stderr while response text writes directly to stdout; streaming writes chunks as they arrive, whereas `--no-stream` buffers final response text, and completed non-quiet runs can print usage statistics.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/non_interactive.py",
-          "version": "repo-file-v1:sha256:610af83eae183ea9c77b3de1f591a607a585e7017fd7995a5cc0b399fcfa2da5"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_non_interactive.py",
-          "version": "repo-file-v1:sha256:8686f6552d50253e81cf11c291432f07724ba4aaf0be4b077e812ce7e4c06302"
-        }
-      ]
-    },
-    {
-      "id": "claim_b14770d0a5ae4d6392ed5f1ecc8e4b04",
-      "statement": "The headless loop counts its initial stream as turn one, resumes only while within `--max-turns` or its internal safety default, and returns exit code 124 when the HITL turn budget is exhausted.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/non_interactive.py",
-          "version": "repo-file-v1:sha256:610af83eae183ea9c77b3de1f591a607a585e7017fd7995a5cc0b399fcfa2da5"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_non_interactive.py",
-          "version": "repo-file-v1:sha256:8686f6552d50253e81cf11c291432f07724ba4aaf0be4b077e812ce7e4c06302"
-        }
-      ]
-    },
-    {
-      "id": "claim_d6ab234ff43743d9a986ffb1588aa111",
-      "statement": "Headless project hooks require explicit invocation trust; persisted interactive hook trust does not enable project hooks for a non-interactive run.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/client/non_interactive.py",
-          "version": "repo-file-v1:sha256:610af83eae183ea9c77b3de1f591a607a585e7017fd7995a5cc0b399fcfa2da5"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_non_interactive.py",
-          "version": "repo-file-v1:sha256:8686f6552d50253e81cf11c291432f07724ba4aaf0be4b077e812ce7e4c06302"
-        }
-      ]
-    },
-    {
-      "id": "claim_c4f66ad53d5a4043b58b9ca699c2b2e6",
-      "statement": "Help-only and selected lightweight diagnostic CLI paths avoid settings bootstrap and heavy runtime imports, preserving a startup fast path outside session execution.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_startup_fast_paths.py",
-          "version": "repo-file-v1:sha256:282d7f7a1d9c9e227b2cd0bc152a784cdbf953ba833d7430da1dff1bbe089cc9"
-        }
-      ]
-    },
-    {
-      "id": "claim_c7db8d0857344eefb8bfe3277bd2a9dd",
-      "statement": "Headless sessions establish a client hook session before prompt submission; server lifecycle middleware emits hook requests through LangGraph interrupts, and the client deduplicates snapshot-scoped fulfillment then merges hook and HITL responses into a resume command.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/agent.py",
-          "version": "repo-file-v1:sha256:ab8dfac669b4fba25c554d2d2f18c4db396903ce2c1961a2438831a1132a6623"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/client/non_interactive.py",
-          "version": "repo-file-v1:sha256:610af83eae183ea9c77b3de1f591a607a585e7017fd7995a5cc0b399fcfa2da5"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/hooks/client.py",
-          "version": "repo-file-v1:sha256:0f26f1c73779eceaf27e03f522e37059de77c442ae62cfd4b933b2f410182894"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/hooks/server_middleware.py",
-          "version": "repo-file-v1:sha256:6a4b1edb09d6bcdd208a47347af1b672d52126712f9a24c91014a77d533a6cd7"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/hooks/test_server_lifecycle.py",
-          "version": "repo-file-v1:sha256:8b2fb2635110d16f05595c4f926a0a8c5e42df2a2babea27d2163e166b934e3d"
-        }
-      ]
-    },
-    {
-      "id": "claim_85f4cd9516a7486f97d03206668d9cae",
-      "statement": "Headless dispatch reports OSC 7501 `working` before execution and maps its final exit in a finally block to a persistent done, error, or clear record; interactive status instead tracks working, blocked permission/question prompts, and the most recent outcome until the app closes.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/program_status.py",
-          "version": "repo-file-v1:sha256:142d1ae6331f97c27eac2248248b9186acb032f616ac13b80d733981bd2eec7f"
-        },
-        {
-          "resource": "repo://libs/code/tests/unit_tests/test_app_program_status.py",
-          "version": "repo-file-v1:sha256:da9cf78f2984b4d59b23100689e04311b2e8f129ce63916022d1d966bb5ff080"
-        }
-      ]
-    },
-    {
-      "id": "claim_121a5196f2134873bda204cc32a38ca8",
-      "statement": "The server publishes a versioned launch-status snapshot with process epoch and revision, separate runtime and MCP states, and sanitized public errors, so clients can report server-side MCP discovery rather than rediscovering tools locally.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/launch_status.py",
-          "version": "repo-file-v1:sha256:f1734a91d3df6dd16988249855d8edd025efe31566c4817db8d8442e354c1ce0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/server_graph.py",
-          "version": "repo-file-v1:sha256:cdfe4c2e910d0307f7abe01fc68643bbf823a79c02a0f3b75d8722acaf14924c"
+          "resource": "repo://libs/code/tests/unit_tests/test_remote_client.py#L41-L73",
+          "version": "repo-lines-v1:sha256:056175cc773bc818782390666a943e123d751b1c461e115263f58ca2665c2a5f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmNTU0MzVhY2M0ZDdlODNhNTdmMzQxMGViZWI1ZGM5NDJmYzU4MmM5Y2Q5MDYxMGRlYmQ2ZTM0MzY2YjhkOTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmZmU2MWRlZmYyNmZkOGY3MDA1ZTljNTkyOGY1NmIyZGI4MTgzMzNmYWExMGQ0ZDVjYjVkYTJlOTkwMWE2OWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZiMDA0ZTE4ZTU3OTFjZjk2OGZlN2I1YjQxN2E2MmNhZmRhMzE2ZTljYjRlYzU1MTFjMDUzNTFlM2Q1ZGVkNGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ1MjRkOGEwZjg1N2JlNTVlZGNlZTM3ODEzYjAzMjY2ZThmNTdhN2U0NmJjYTJmYTU5MjQ2N2U5ODhlNzEzMGUifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-01T08:05:31.416Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

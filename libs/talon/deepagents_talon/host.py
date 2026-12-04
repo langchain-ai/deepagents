@@ -10,20 +10,18 @@ import contextlib
 import inspect
 import json
 import logging
-import os
 import signal
-import tempfile
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from deepagents_talon import commands as chat_commands
+from deepagents_talon._files import atomic_write_private_json
 from deepagents_talon.authorization import (
     AuthorizationBinding,
     AuthorizationCompleted,
@@ -97,6 +95,7 @@ from deepagents_talon.speech import _is_voice_message, transcribe_voice_message
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
@@ -2602,21 +2601,7 @@ def _save_conversation_resets(path: Path, resets: Mapping[str, int]) -> None:
 
 
 def _write_json_state(path: Path, state: Mapping[str, object]) -> None:
-    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temporary_path = Path(temporary_name)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            json.dump(state, file, sort_keys=True)
-            file.flush()
-            os.fsync(file.fileno())
-        temporary_path.replace(path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.close(descriptor)
-        with contextlib.suppress(OSError):
-            temporary_path.unlink()
-        raise
+    atomic_write_private_json(path, state, prefix=f".{path.name}.", sort_keys=True)
 
 
 def _parse_tool_approval_reply(text: str, *, batch: bool = False) -> ToolApprovalDecision | None:

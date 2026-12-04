@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from langsmith import utils as langsmith_utils
 
 from deepagents_talon.interfaces import (
     ChannelMedia,
@@ -21,6 +22,21 @@ if TYPE_CHECKING:
 def isolated_talon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEEPAGENTS_TALON_HOME", str(tmp_path / "talon-home"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("LANGSMITH_TRACING_V2", "false")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    for name in (
+        "LANGSMITH_PROJECT",
+        "LANGCHAIN_PROJECT",
+        "LANGSMITH_API_KEY",
+        "LANGCHAIN_API_KEY",
+        "LANGSMITH_ENDPOINT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    for lookup in (langsmith_utils.get_env_var, langsmith_utils.get_tracer_project):
+        if clear := getattr(lookup, "cache_clear", None):
+            clear()
 
 
 class RecordingChannel:

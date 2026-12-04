@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import pytest
 from langchain_core.messages import HumanMessage
+from langsmith import utils as langsmith_utils
 
 from deepagents_talon.background import BackgroundSubagents
 from deepagents_talon.mcp_middleware import TalonMCPMiddleware
@@ -19,6 +21,20 @@ from deepagents_talon.subagents import TaskTools
 
 if TYPE_CHECKING:
     from langchain.agents.middleware.types import AgentMiddleware
+
+
+def test_ambient_tracing_is_disabled() -> None:
+    assert os.environ.get("LANGSMITH_TRACING") == "false"
+    assert os.environ.get("LANGSMITH_TRACING_V2") == "false"
+    assert os.environ.get("LANGCHAIN_TRACING_V2") == "false"
+    assert langsmith_utils.tracing_is_enabled() is False
+    assert {
+        "LANGSMITH_PROJECT",
+        "LANGCHAIN_PROJECT",
+        "LANGSMITH_API_KEY",
+        "LANGCHAIN_API_KEY",
+        "LANGSMITH_ENDPOINT",
+    }.isdisjoint(os.environ)
 
 
 @pytest.mark.parametrize(

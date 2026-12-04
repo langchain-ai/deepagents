@@ -1,0 +1,719 @@
+"""Unit tests for the persistent Planner thread and Main Agent handoff."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+from deepagents.backends import FilesystemBackend
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import BaseTool
+from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import Field
+
+from deepagents_talon.background import _IN_SUBAGENT
+from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.config import TalonConfig
+from deepagents_talon.effort import ACTIVE_EFFORT
+from deepagents_talon.host import TalonHost
+from deepagents_talon.interfaces import (
+    AgentRequest,
+    AgentResult,
+    ChannelMessage,
+    PlannerRuntime,
+)
+from deepagents_talon.model_selection import ACTIVE_MODEL
+from deepagents_talon.planner import (
+    PLANNER_HOME_ACTIVE,
+    PLANNER_MAIN_AGENT_HANDLER,
+    PLANNER_MESSAGE_HANDLER,
+    PlannerEvent,
+    PlannerGoalsMiddleware,
+    PlannerHomeMiddleware,
+    PlannerRunner,
+    PlannerState,
+    message_main_agent,
+    message_planner,
+    planner_thread_id,
+)
+from deepagents_talon.runtime import DeepAgentRuntime
+from tests.conftest import RecordingChannel
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+    from langchain_core.runnables import Runnable
+
+
+def test_planner_thread_id_tracks_thread_generation() -> None:
+    assert planner_thread_id(PlannerState()) == "planner:0"
+    assert planner_thread_id(PlannerState(thread_generation=3)) == "planner:3"
+
+
+async def test_message_planner_refuses_without_handler_or_in_subagent() -> None:
+    assert "unavailable" in (await message_planner.ainvoke({"message": "track CVE"})).lower()
+
+    called: list[str] = []
+
+    async def handler(text: str) -> str:
+        called.append(text)
+        return "queued"
+
+    token = PLANNER_MESSAGE_HANDLER.set(handler)
+    sub_token = _IN_SUBAGENT.set(True)
+    try:
+        reply = await message_planner.ainvoke({"message": "from worker"})
+        assert "subagent" in reply.lower()
+        assert called == []
+    finally:
+        _IN_SUBAGENT.reset(sub_token)
+        PLANNER_MESSAGE_HANDLER.reset(token)
+
+    token = PLANNER_MESSAGE_HANDLER.set(handler)
+    try:
+        assert await message_planner.ainvoke({"message": "  track CVE  "}) == "queued"
+        assert called == ["track CVE"]
+    finally:
+        PLANNER_MESSAGE_HANDLER.reset(token)
+
+
+async def test_message_main_agent_invokes_bound_handler_and_validates_text() -> None:
+    assert "unavailable" in (await message_main_agent.ainvoke({"message": "update"})).lower()
+
+    delivered: list[str] = []
+
+    async def handler(text: str) -> str:
+        delivered.append(text)
+        return "sent"
+
+    token = PLANNER_MAIN_AGENT_HANDLER.set(handler)
+    try:
+        assert "empty" in (await message_main_agent.ainvoke({"message": "   "})).lower()
+        assert await message_main_agent.ainvoke({"message": "Goal updated"}) == "sent"
+        assert delivered == ["Goal updated"]
+    finally:
+        PLANNER_MAIN_AGENT_HANDLER.reset(token)
+
+
+async def test_planner_runner_serializes_turns_and_batches_queued_events() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    second_done = asyncio.Event()
+    batches: list[list[str]] = []
+    in_flight = 0
+    max_in_flight = 0
+
+    async def run_turn(events: Sequence[PlannerEvent]) -> None:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        try:
+            batches.append([event.text for event in events])
+            if len(batches) == 1:
+                started.set()
+                await release.wait()
+            else:
+                second_done.set()
+        finally:
+            in_flight -= 1
+
+    runner = PlannerRunner(run_turn)
+    try:
+        runner.enqueue(PlannerEvent(source="main_agent", text="goal-1"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        runner.enqueue(PlannerEvent(source="main_agent", text="goal-2"))
+        runner.enqueue(PlannerEvent(source="main_agent", text="goal-3"))
+        release.set()
+        await asyncio.wait_for(second_done.wait(), timeout=2)
+    finally:
+        await runner.stop()
+
+    assert max_in_flight == 1
+    assert batches == [["goal-1"], ["goal-2", "goal-3"]]
+
+
+async def test_planner_runner_cancels_in_flight_turn_and_drops_pending_events() -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    recovered: list[bool] = []
+    seen: list[str] = []
+
+    async def run_turn(events: Sequence[PlannerEvent]) -> None:
+        seen.extend(event.text for event in events)
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def on_cancel() -> None:
+        recovered.append(True)
+
+    runner = PlannerRunner(run_turn, on_cancelled=on_cancel)
+    try:
+        runner.enqueue(PlannerEvent(source="main_agent", text="active"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        runner.enqueue(PlannerEvent(source="main_agent", text="queued-after"))
+        stopped = await runner.cancel_in_flight()
+        assert stopped is True
+        assert cancelled.is_set()
+        assert recovered == [True]
+        await asyncio.sleep(0.05)
+        assert seen == ["active"]
+    finally:
+        await runner.stop()
+
+
+class _FakeModelRequest:
+    def __init__(self, tools: list[object], system_message: SystemMessage | None = None) -> None:
+        self.tools = tools
+        self.system_message = system_message
+
+    def override(self, **kwargs: object) -> _FakeModelRequest:
+        return _FakeModelRequest(
+            tools=kwargs.get("tools", self.tools),  # type: ignore[arg-type]
+            system_message=kwargs.get("system_message", self.system_message),  # type: ignore[arg-type]
+        )
+
+
+async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
+    tmp_path: Path,
+) -> None:
+    planner_dir = tmp_path / "planner"
+    planner_dir.mkdir()
+    goals_file = planner_dir / "GOALS.md"
+    goals_file.write_text("# Goals\n- Ship planner\n", encoding="utf-8")
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    middleware = PlannerHomeMiddleware(backend=backend, goals_path=str(goals_file))
+    other_tool = SimpleNamespace(name="read_file")
+    base_request = _FakeModelRequest(
+        tools=[other_tool, message_planner],
+        system_message=SystemMessage(content="base"),
+    )
+
+    seen: list[_FakeModelRequest] = []
+
+    async def capture(request: _FakeModelRequest) -> str:
+        seen.append(request)
+        return "ok"
+
+    # Outside Home Conversation: tool hidden and GOALS.md not injected.
+    await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
+    assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
+    assert "Ship planner" not in seen[-1].system_message.text  # type: ignore[union-attr]
+
+    # Inside Home Conversation with handler bound: both tool and GOALS.md present.
+    async def noop(text: str) -> str:
+        return text
+
+    home_token = PLANNER_HOME_ACTIVE.set(True)
+    handler_token = PLANNER_MESSAGE_HANDLER.set(noop)
+    try:
+        await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
+        assert [getattr(t, "name", "") for t in seen[-1].tools] == [
+            "read_file",
+            "message_planner",
+        ]
+        assert "Ship planner" in seen[-1].system_message.text  # type: ignore[union-attr]
+
+        # Fresh reload on subsequent turns.
+        goals_file.write_text("# Goals\n- Updated goal\n", encoding="utf-8")
+        await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
+        assert "Updated goal" in seen[-1].system_message.text  # type: ignore[union-attr]
+
+        # Inside a subagent: hidden even when outer home token is True.
+        sub_token = _IN_SUBAGENT.set(True)
+        try:
+            await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
+            assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
+            assert "Updated goal" not in seen[-1].system_message.text  # type: ignore[union-attr]
+        finally:
+            _IN_SUBAGENT.reset(sub_token)
+    finally:
+        PLANNER_MESSAGE_HANDLER.reset(handler_token)
+        PLANNER_HOME_ACTIVE.reset(home_token)
+
+    # Inside Home Conversation without message handler (relay turn): GOALS.md loaded,
+    # message_planner hidden so relay turns don't ping-pong back to Planner.
+    home_token = PLANNER_HOME_ACTIVE.set(True)
+    try:
+        await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
+        assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
+        assert "Updated goal" in seen[-1].system_message.text  # type: ignore[union-attr]
+    finally:
+        PLANNER_HOME_ACTIVE.reset(home_token)
+
+
+async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file(
+    tmp_path: Path,
+) -> None:
+    goals_file = tmp_path / "planner" / "GOALS.md"
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    middleware = PlannerGoalsMiddleware(backend=backend, goals_path=str(goals_file))
+    request = _FakeModelRequest(tools=[], system_message=SystemMessage(content="planner"))
+    seen: list[_FakeModelRequest] = []
+
+    async def capture(req: _FakeModelRequest) -> str:
+        seen.append(req)
+        return "ok"
+
+    await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
+    assert "no goals" in seen[-1].system_message.text.lower()  # type: ignore[union-attr]
+
+    goals_file.parent.mkdir()
+    goals_file.write_text("# Goals\n- Goal alpha\n", encoding="utf-8")
+    await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
+    assert "Goal alpha" in seen[-1].system_message.text  # type: ignore[union-attr]
+
+
+class _ScriptedChatModel(BaseChatModel):
+    """Minimal chat model that records bound tools, system prompts, and replies."""
+
+    responses: list[AIMessage]
+    bound_tool_names: list[list[str]] = Field(default_factory=list)
+    system_prompts: list[str] = Field(default_factory=list)
+    seen_models: list[object] = Field(default_factory=list)
+    seen_efforts: list[object] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def bind_tools(self, tools: Sequence[object], **_kwargs: object) -> Runnable:
+        names = [
+            item.name
+            if isinstance(item, BaseTool)
+            else str(item.get("name", ""))
+            if isinstance(item, dict)
+            else getattr(item, "name", getattr(item, "__name__", ""))
+            for item in tools
+        ]
+        self.bound_tool_names.append(names)
+        return self
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: object = None,
+        **kwargs: object,
+    ) -> ChatResult:
+        del stop, run_manager, kwargs
+        sys_text = "\n".join(msg.text for msg in messages if isinstance(msg, SystemMessage))
+        self.system_prompts.append(sys_text)
+        self.seen_models.append(ACTIVE_MODEL.get())
+        self.seen_efforts.append(ACTIVE_EFFORT.get())
+        reply = self.responses.pop(0) if self.responses else AIMessage(content="done")
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
+def _mcp_dummy_tool() -> str:
+    """Dummy external MCP tool."""
+    return "mcp"
+
+
+async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
+    tmp_path: Path,
+) -> None:
+    planner_dir = tmp_path / "planner"
+    planner_dir.mkdir()
+    (planner_dir / "GOALS.md").write_text("# Goals\n- Track release\n", encoding="utf-8")
+
+    model = _ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call-1",
+                        "name": "message_main_agent",
+                        "args": {"message": "Need clarification on release target."},
+                    }
+                ],
+            ),
+            AIMessage(content=""),
+            AIMessage(content="noted"),
+        ],
+        bound_tool_names=[],
+        system_prompts=[],
+        seen_models=[],
+        seen_efforts=[],
+    )
+    runtime = DeepAgentRuntime(
+        model=model,  # type: ignore[arg-type]
+        env={},
+        assistant_dir=tmp_path,
+        checkpointer=InMemorySaver(),
+        tools=[_mcp_dummy_tool],
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    assert isinstance(runtime, PlannerRuntime)
+    await runtime.start()
+    try:
+        forwarded: list[str] = []
+
+        async def to_main(text: str) -> str:
+            forwarded.append(text)
+            return "delivered"
+
+        result = await runtime.invoke_planner(
+            AgentRequest(
+                conversation_id="planner:0",
+                text="[main_agent]\nTrack release",
+                planner_main_agent_handler=to_main,
+            )
+        )
+        # Planner may finish quietly without triggering Main Agent continuation nudges.
+        assert result.text == ""
+        assert forwarded == ["Need clarification on release target."]
+
+        planner_tools = set(model.bound_tool_names[0])
+        assert {"read_file", "write_file", "edit_file", "ls", "glob", "grep"} <= planner_tools
+        assert "message_main_agent" in planner_tools
+        assert "current_time" in planner_tools
+        # Orchestrator-only: exclude shell, MCP, breakout, ask_user, send_file, message_planner.
+        for forbidden in (
+            "execute",
+            "_mcp_dummy_tool",
+            "breakout",
+            "ask_user",
+            "send_file",
+            "send_message",
+            "message_planner",
+        ):
+            assert forbidden not in planner_tools
+
+        assert "GOALS.md" in model.system_prompts[0]
+        assert "Track release" in model.system_prompts[0]
+
+        # Second turn on the same persistent thread sees checkpointed history.
+        second = await runtime.invoke_planner(
+            AgentRequest(
+                conversation_id="planner:0",
+                text="[main_agent]\nTarget is v2.0",
+                planner_main_agent_handler=to_main,
+            )
+        )
+        assert second.text == "noted"
+    finally:
+        await runtime.stop()
+
+
+async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
+    tmp_path: Path,
+) -> None:
+    planner_dir = tmp_path / "planner"
+    planner_dir.mkdir()
+    (planner_dir / "GOALS.md").write_text("# Goals\n- Secret owner goal\n", encoding="utf-8")
+
+    model = _ScriptedChatModel(
+        responses=[AIMessage(content="from other"), AIMessage(content="from home")],
+        bound_tool_names=[],
+        system_prompts=[],
+        seen_models=[],
+        seen_efforts=[],
+    )
+    runtime = DeepAgentRuntime(
+        model=model,  # type: ignore[arg-type]
+        env={},
+        assistant_dir=tmp_path,
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        # Non-Home turn: neither GOALS.md nor message_planner is visible.
+        await runtime.invoke(AgentRequest(conversation_id="other:0", text="hi"))
+        assert "message_planner" not in model.bound_tool_names[-1]
+        assert "Secret owner goal" not in model.system_prompts[-1]
+
+        # Home Conversation turn: both GOALS.md and message_planner are visible.
+        async def to_planner(text: str) -> str:
+            return f"queued:{text}"
+
+        await runtime.invoke(
+            AgentRequest(
+                conversation_id="home:0",
+                text="hi",
+                planner_home=True,
+                planner_message_handler=to_planner,
+            )
+        )
+        assert "message_planner" in model.bound_tool_names[-1]
+        assert "Secret owner goal" in model.system_prompts[-1]
+    finally:
+        await runtime.stop()
+
+
+def _operator_channel(*operators: str, provider: str = "slack") -> RecordingChannel:
+    channel = RecordingChannel(provider=provider)
+    channel.config = SimpleNamespace(exposure=ChannelExposure(operator_ids=frozenset(operators)))
+    return channel
+
+
+def _dm(
+    sender_id: str,
+    text: str,
+    conversation_id: str = "dm-home",
+    *,
+    is_dm: bool = True,
+) -> ChannelMessage:
+    return ChannelMessage(
+        conversation_id=conversation_id,
+        text=text,
+        sender_id=sender_id,
+        metadata={"is_dm": is_dm},
+    )
+
+
+class _PlannerCapableAgent:
+    """Test double implementing AgentRuntime, PlannerRuntime, and ModelSelectableRuntime."""
+
+    def __init__(self) -> None:
+        self.main_requests: list[AgentRequest] = []
+        self.planner_requests: list[AgentRequest] = []
+        self.recovered_planner: list[str] = []
+        self.default_model = "anthropic:claude-sonnet-4-6"
+        self.on_main: object = None
+        self.on_planner: object = None
+        self.planner_done = asyncio.Event()
+        self.delivery_done = asyncio.Event()
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def model_catalog(self) -> dict[str, list[str]]:
+        return {"anthropic": ["claude-sonnet-4-6", "claude-opus-4-6"]}
+
+    async def select_model(self, spec: str) -> bool:
+        return spec in {"anthropic:claude-sonnet-4-6", "anthropic:claude-opus-4-6"}
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        self.main_requests.append(request)
+        if callable(self.on_main):
+            return await self.on_main(request)  # type: ignore[misc]
+        if request.metadata.get("planner_delivery"):
+            self.delivery_done.set()
+            return AgentResult(text=f"Relay: {request.text}")
+        return AgentResult(text=f"Main: {request.text}")
+
+    async def recover_interrupted(self, conversation_id: str) -> None:
+        del conversation_id
+
+    async def invoke_planner(self, request: AgentRequest) -> AgentResult:
+        self.planner_requests.append(request)
+        try:
+            if callable(self.on_planner):
+                return await self.on_planner(request)  # type: ignore[misc]
+            return AgentResult(text="")
+        finally:
+            self.planner_done.set()
+
+    async def recover_planner_interrupted(self, conversation_id: str) -> None:
+        self.recovered_planner.append(conversation_id)
+
+
+async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
+    tmp_path: Path,
+) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if request.metadata.get("planner_delivery"):
+            agent.delivery_done.set()
+            return AgentResult(text="Owner update: goal tracked.")
+        assert request.planner_home is True
+        assert request.planner_message_handler is not None
+        await request.planner_message_handler("Track quarterly audit")
+        return AgentResult(text="Sent to Planner.")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        assert request.planner_main_agent_handler is not None
+        await request.planner_main_agent_handler("Audit goal recorded in GOALS.md")
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/model anthropic:claude-opus-4-6"))
+        await host.receive_message(channel, _dm("owner-1", "/effort high"))
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+
+        await host.receive_message(channel, _dm("owner-1", "Please track the audit", "dm-home"))
+        await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
+        await asyncio.sleep(0.05)
+
+        assert len(agent.planner_requests) == 1
+        planner_req = agent.planner_requests[0]
+        assert planner_req.conversation_id == "planner:0"
+        assert "Track quarterly audit" in planner_req.text
+        assert planner_req.model == "anthropic:claude-opus-4-6"
+        assert planner_req.effort == "high"
+
+        delivery_reqs = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
+        assert len(delivery_reqs) == 1
+        assert delivery_reqs[0].planner_home is True
+        assert delivery_reqs[0].planner_message_handler is None
+        assert "Audit goal recorded in GOALS.md" in delivery_reqs[0].text
+        assert ("dm-home", "Owner update: goal tracked.") in channel.sent
+    finally:
+        await host.stop()
+
+
+async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+
+        await host.receive_message(channel, _dm("owner-1", "in shared", "C-group", is_dm=False))
+        await host.receive_message(channel, _dm("owner-1", "in other dm", "dm-other", is_dm=True))
+        await host.receive_message(channel, _dm("owner-1", "in home", "dm-home", is_dm=True))
+        await asyncio.sleep(0.05)
+
+        by_text = {req.text: req for req in agent.main_requests}
+        assert by_text["in shared"].planner_home is False
+        assert by_text["in shared"].planner_message_handler is None
+        assert by_text["in other dm"].planner_home is False
+        assert by_text["in other dm"].planner_message_handler is None
+        assert by_text["in home"].planner_home is True
+        assert by_text["in home"].planner_message_handler is not None
+    finally:
+        await host.stop()
+
+
+async def test_host_planner_delivery_waits_for_active_human_turn_without_interrupting(
+    tmp_path: Path,
+) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    human_started = asyncio.Event()
+    release_human = asyncio.Event()
+    order: list[str] = []
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if request.metadata.get("planner_delivery"):
+            order.append("delivery_start")
+            agent.delivery_done.set()
+            return AgentResult(text="Planner follow-up")
+        order.append("human_start")
+        assert request.planner_message_handler is not None
+        await request.planner_message_handler("kick planner")
+        human_started.set()
+        await release_human.wait()
+        order.append("human_end")
+        return AgentResult(text="Human reply")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        assert request.planner_main_agent_handler is not None
+        await request.planner_main_agent_handler("Update ready")
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        await host.receive_message(channel, _dm("owner-1", "long question", "dm-home"))
+        await asyncio.wait_for(human_started.wait(), timeout=2)
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        await asyncio.sleep(0.05)
+
+        # Delivery must NOT have interrupted or started while human turn is still running.
+        assert order == ["human_start"]
+
+        release_human.set()
+        await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
+        await asyncio.sleep(0.05)
+        assert order == ["human_start", "human_end", "delivery_start"]
+        sent_texts = [text for chat, text in channel.sent if chat == "dm-home"]
+        assert "Human reply" in sent_texts
+        assert "Planner follow-up" in sent_texts
+        assert sent_texts.index("Human reply") < sent_texts.index("Planner follow-up")
+    finally:
+        await host.stop()
+
+
+async def test_host_planner_off_cancels_in_flight_and_reset_vs_new_are_isolated(
+    tmp_path: Path,
+) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    planner_started = asyncio.Event()
+    block_planner = True
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if request.planner_message_handler is not None:
+            await request.planner_message_handler(request.text)
+        return AgentResult(text="ok")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        del request
+        if block_planner:
+            planner_started.set()
+            await asyncio.Future()
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        goals_file = config.planner_dir / "GOALS.md"
+        goals_file.write_text("# Goals\n- Keep me\n", encoding="utf-8")
+
+        await host.receive_message(channel, _dm("owner-1", "start work", "dm-home"))
+        await asyncio.wait_for(planner_started.wait(), timeout=2)
+
+        # /planner off cancels the in-flight Planner turn and recovers its checkpoint.
+        await host.receive_message(channel, _dm("owner-1", "/planner off", "dm-home"))
+        assert agent.recovered_planner == ["planner:0"]
+        assert goals_file.read_text(encoding="utf-8") == "# Goals\n- Keep me\n"
+
+        # Re-enable and reset Planner thread: advances to planner:1 while preserving files.
+        block_planner = False
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        await host.receive_message(channel, _dm("owner-1", "/planner reset", "dm-home"))
+        assert goals_file.read_text(encoding="utf-8") == "# Goals\n- Keep me\n"
+
+        agent.planner_done.clear()
+        await host.receive_message(channel, _dm("owner-1", "after reset", "dm-home"))
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        assert agent.planner_requests[-1].conversation_id == "planner:1"
+
+        # /new in Home Conversation resets only Main Agent, NOT the Planner thread.
+        main_id_before = agent.main_requests[-1].conversation_id
+        await host.receive_message(channel, _dm("owner-1", "/new", "dm-home"))
+        agent.planner_done.clear()
+        await host.receive_message(channel, _dm("owner-1", "after new", "dm-home"))
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        assert agent.main_requests[-1].conversation_id != main_id_before
+        assert agent.planner_requests[-1].conversation_id == "planner:1"
+    finally:
+        await host.stop()

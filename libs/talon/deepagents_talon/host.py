@@ -13,7 +13,7 @@ import logging
 import os
 import signal
 import tempfile
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -40,6 +40,7 @@ from deepagents_talon.channels.base import (
 )
 from deepagents_talon.channels.discord import DiscordChannel
 from deepagents_talon.channels.slack import SlackChannel
+from deepagents_talon.config import TalonConfigError
 from deepagents_talon.cron.errors import CronJobError
 from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import is_silent
@@ -61,6 +62,7 @@ from deepagents_talon.interfaces import (
     InboundMediaRuntime,
     MCPReloadableRuntime,
     ModelSelectableRuntime,
+    PlannerRuntime,
     ProgressMessageHandler,
     ReactionChannelAdapter,
     SendResult,
@@ -91,6 +93,19 @@ from deepagents_talon.pairing import (
     run_pair_command,
     sender_jobs,
 )
+from deepagents_talon.planner import (
+    HomeConversation,
+    PlannerEvent,
+    PlannerRunner,
+    PlannerState,
+    ensure_planner_dir,
+    format_planner_events,
+    format_planner_status,
+    is_planner_dm,
+    load_planner_state,
+    planner_thread_id,
+    save_planner_state,
+)
 from deepagents_talon.questions import Answer, QuestionSession
 from deepagents_talon.speech import _is_voice_message, transcribe_voice_message
 
@@ -100,6 +115,7 @@ if TYPE_CHECKING:
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
     from deepagents_talon.cron.jobs import CronJob, CronOrigin
+    from deepagents_talon.planner import PlannerMessageHandler
     from deepagents_talon.questions import Question, QuestionHandler
     from deepagents_talon.speech import VoiceTranscriber
 
@@ -114,6 +130,11 @@ _HELP_COMMAND = chat_commands.HELP
 _CONTEXT_DOCTOR_COMMAND = chat_commands.CONTEXT_DOCTOR
 _MODEL_COMMAND = chat_commands.MODEL
 _EFFORT_COMMAND = chat_commands.EFFORT
+_PLANNER_COMMAND = chat_commands.PLANNER
+_PLANNER_OPERATOR_ONLY_MESSAGE = "Only an operator can manage the Planner."
+_PLANNER_DM_ONLY_MESSAGE = "Run /planner on in a private DM to bind your Home Conversation."
+_PLANNER_SAVE_FAILURE_MESSAGE = "Could not save Planner state. Check Talon logs."
+_PLANNER_USAGE_MESSAGE = "Usage: /planner [on | off | reset]"
 _RESET_ALL_HISTORY_COMMAND = chat_commands.RESET_ALL_HISTORY
 _PAIR_COMMAND = chat_commands.PAIR
 _PAIR_OPERATOR_ONLY_MESSAGE = "Only an operator can manage sender pairing."
@@ -343,6 +364,14 @@ class TalonHost:
         self._conversation_resets = _load_conversation_resets(config.conversation_state_path)
         self._model_selections = _load_model_selections(config.model_state_path)
         self._effort_selections = _load_model_selections(config.effort_state_path)
+        self._planner_state = load_planner_state(config.planner_state_path)
+        self._active_planner_thread_id: str | None = None
+        self._planner_runner = PlannerRunner(
+            self._run_planner_turn,
+            on_cancelled=self._recover_active_planner_thread,
+        )
+        self._planner_deliveries: deque[str] = deque()
+        self._planner_delivery_task: asyncio.Task[None] | None = None
         self._pending_tool_approvals: dict[str, _PendingToolApproval] = {}
         self._pending_questions: dict[str, _PendingQuestions] = {}
         self._pending_authorizations: dict[str, _PendingAuthorization] = {}
@@ -430,6 +459,30 @@ class TalonHost:
         """Whether the host has started and not yet stopped."""
         return self._running
 
+    @property
+    def planner_state(self) -> PlannerState:
+        """Current persisted Planner toggle and Home Conversation binding."""
+        return self._planner_state
+
+    @property
+    def planner_runner(self) -> PlannerRunner:
+        """Serialized Planner turn runner owned by this host."""
+        return self._planner_runner
+
+    def enqueue_planner_event(self, event: PlannerEvent) -> bool:
+        """Queue an event for the persistent Planner when enabled.
+
+        Args:
+            event: Planner event from the Main Agent, a Planner Wake, or a Worker.
+
+        Returns:
+            `True` when the Planner is enabled and the event was queued.
+        """
+        if not self._planner_state.enabled or not isinstance(self.agent, PlannerRuntime):
+            return False
+        self._planner_runner.enqueue(event)
+        return True
+
     async def start(self) -> None:
         """Start the agent runtime, scheduler, and channels.
 
@@ -481,6 +534,8 @@ class TalonHost:
         if self._background_loop is not None:
             self._background_loop.cancel()
             await asyncio.gather(self._background_loop, return_exceptions=True)
+        await self._planner_runner.stop()
+        await self._cancel_planner_deliveries()
         await self._cancel_all()
 
         for channel in reversed(self.channels):
@@ -664,6 +719,14 @@ class TalonHost:
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
         elif command == _EFFORT_COMMAND:
             reply = await self._effort_command(channel, message)
+            await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
+        elif command == _PLANNER_COMMAND:
+            reply = await self._planner_command(
+                channel,
+                message,
+                conversation_root=conversation_root,
+                provider=provider,
+            )
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
         else:
             return False
@@ -856,6 +919,249 @@ class TalonHost:
         self._effort_selections = selections
         return f"Reasoning effort for {spec}: {argument}. Applies across chats from the next turn."
 
+    async def _planner_command(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        *,
+        conversation_root: str,
+        provider: str | None,
+    ) -> str:
+        """Handle Owner-only `/planner [on | off | reset]` commands."""
+        if not _is_operator(channel, message):
+            return _PLANNER_OPERATOR_ONLY_MESSAGE
+        argument = _command_argument(message.text).strip().lower()
+        if not argument:
+            return format_planner_status(self._planner_state)
+        if argument == "on":
+            return self._enable_planner(
+                channel, message, conversation_root=conversation_root, provider=provider
+            )
+        if argument == "off":
+            return await self._disable_planner()
+        if argument == "reset":
+            return await self._reset_planner_thread()
+        return _PLANNER_USAGE_MESSAGE
+
+    def _enable_planner(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        *,
+        conversation_root: str,
+        provider: str | None,
+    ) -> str:
+        if not is_planner_dm(message):
+            return _PLANNER_DM_ONLY_MESSAGE
+        if message.sender_id is None:
+            return _PLANNER_OPERATOR_ONLY_MESSAGE
+        home = HomeConversation(
+            channel=_channel_key(channel, provider),
+            conversation_id=message.conversation_id,
+            conversation_root=conversation_root,
+            sender_id=message.sender_id,
+        )
+        previous_home = self._planner_state.home
+        updated = PlannerState(
+            enabled=True,
+            home=home,
+            thread_generation=self._planner_state.thread_generation,
+        )
+        if not self._persist_planner_state(updated, create_workspace=True):
+            return _PLANNER_SAVE_FAILURE_MESSAGE
+        verb = "rebound" if previous_home is not None and previous_home != home else "bound"
+        return (
+            f"Planner enabled. Home Conversation {verb} to {home.channel}:{home.conversation_id}."
+        )
+
+    async def _disable_planner(self) -> str:
+        updated = PlannerState(
+            enabled=False,
+            home=self._planner_state.home,
+            thread_generation=self._planner_state.thread_generation,
+        )
+        if not self._persist_planner_state(updated):
+            return _PLANNER_SAVE_FAILURE_MESSAGE
+        await self._planner_runner.cancel_in_flight()
+        await self._cancel_planner_deliveries()
+        return "Planner disabled. Workspace markdown files and thread history are preserved."
+
+    async def _reset_planner_thread(self) -> str:
+        await self._planner_runner.cancel_in_flight()
+        await self._cancel_planner_deliveries()
+        updated = PlannerState(
+            enabled=self._planner_state.enabled,
+            home=self._planner_state.home,
+            thread_generation=self._planner_state.thread_generation + 1,
+        )
+        if not self._persist_planner_state(updated):
+            return _PLANNER_SAVE_FAILURE_MESSAGE
+        return "Planner thread reset. Workspace markdown files are preserved."
+
+    def _persist_planner_state(
+        self,
+        updated: PlannerState,
+        *,
+        create_workspace: bool = False,
+    ) -> bool:
+        try:
+            if create_workspace:
+                ensure_planner_dir(self.config.planner_dir)
+            save_planner_state(self.config.planner_state_path, updated)
+        except OSError, TalonConfigError:
+            logger.warning("Could not save Planner state", exc_info=True)
+            return False
+        self._planner_state = updated
+        return True
+
+    def _is_home_conversation(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        *,
+        conversation_root: str,
+        provider: str | None,
+    ) -> bool:
+        state = self._planner_state
+        home = state.home
+        if not state.enabled or home is None:
+            return False
+        return (
+            home.conversation_root == conversation_root
+            and home.channel == _channel_key(channel, provider)
+            and home.conversation_id == message.conversation_id
+            and message.sender_id == home.sender_id
+        )
+
+    async def _home_channel(
+        self, home: HomeConversation
+    ) -> tuple[ChannelAdapter, str | None] | None:
+        for channel in self.channels:
+            provider = await _channel_provider(channel)
+            if _channel_key(channel, provider) == home.channel:
+                return channel, provider
+        return None
+
+    async def _enqueue_main_to_planner(self, text: str) -> str:
+        if not self._planner_state.enabled:
+            return "Planner is currently disabled."
+        if not isinstance(self.agent, PlannerRuntime):
+            return "Planner runtime is unavailable."
+        self._planner_runner.enqueue(PlannerEvent(source="main_agent", text=text))
+        return "Queued message for Planner."
+
+    async def _enqueue_planner_to_main(self, text: str) -> str:
+        if not self._planner_state.enabled or self._planner_state.home is None:
+            return "Planner Home Conversation is unavailable."
+        self._planner_deliveries.append(text)
+        if self._planner_delivery_task is None or self._planner_delivery_task.done():
+            self._planner_delivery_task = asyncio.create_task(
+                self._drain_planner_deliveries(),
+                name="talon:planner-deliveries",
+            )
+        return "Queued message for Main Agent in Home Conversation."
+
+    async def _cancel_planner_deliveries(self) -> None:
+        self._planner_deliveries.clear()
+        task = self._planner_delivery_task
+        self._planner_delivery_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _drain_planner_deliveries(self) -> None:
+        while self._planner_deliveries and self._planner_state.enabled:
+            text = self._planner_deliveries.popleft()
+            try:
+                await self._deliver_planner_message(text)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Failed to deliver Planner message to Home Conversation")
+
+    def _build_planner_delivery_route(
+        self,
+        channel: ChannelAdapter,
+        provider: str | None,
+        home: HomeConversation,
+        owner_id: str,
+        text: str,
+    ) -> _BackgroundRoute:
+        return _BackgroundRoute(
+            channel=channel,
+            message=ChannelMessage(
+                conversation_id=home.conversation_id,
+                text=_format_planner_delivery_prompt(text),
+                sender_id=home.sender_id,
+                metadata={"is_dm": True},
+            ),
+            conversation_root=home.conversation_root,
+            conversation_id=owner_id,
+            provider=provider,
+            metadata={"planner_delivery": True, "trigger": "planner"},
+        )
+
+    async def _deliver_planner_message(self, text: str) -> None:
+        home = self._planner_state.home
+        if not self._planner_state.enabled or home is None:
+            return
+        resolved = await self._home_channel(home)
+        if resolved is None:
+            logger.warning("Planner Home Conversation channel %s not found", home.channel)
+            return
+        channel, provider = resolved
+        while self._planner_state.enabled and self._planner_state.home == home:
+            owner_id = self._agent_conversation_id(home.conversation_root)
+            active = self._tasks.get(owner_id)
+            if active is not None and not active.done():
+                await asyncio.gather(active, return_exceptions=True)
+                continue
+            async with self._conversation_lock(home.conversation_root):
+                if not self._planner_state.enabled or self._planner_state.home != home:
+                    return
+                owner_id = self._agent_conversation_id(home.conversation_root)
+                active = self._tasks.get(owner_id)
+                if active is not None and not active.done():
+                    continue
+                route = self._build_planner_delivery_route(channel, provider, home, owner_id, text)
+                await self._replace_agent_turn(route)
+                delivery_task = self._tasks.get(owner_id)
+            if delivery_task is not None:
+                await asyncio.gather(delivery_task, return_exceptions=True)
+            return
+
+    async def _run_planner_turn(self, events: Sequence[PlannerEvent]) -> None:
+        if not self._planner_state.enabled or not isinstance(self.agent, PlannerRuntime):
+            return
+        thread_id = planner_thread_id(self._planner_state)
+        selected_model = self._model_selections.get(_GLOBAL_MODEL_KEY)
+        selected_effort = self._effort_selections.get(
+            selected_model or getattr(self.agent, "default_model", "")
+        )
+        self._active_planner_thread_id = thread_id
+        with langsmith_trace_context(
+            self.config.env,
+            assistant_id=self.config.assistant_id,
+            conversation_id=thread_id,
+            metadata={"trigger": "planner"},
+        ):
+            await self.agent.invoke_planner(
+                AgentRequest(
+                    conversation_id=thread_id,
+                    text=format_planner_events(events),
+                    metadata={"trigger": "planner"},
+                    planner_main_agent_handler=self._enqueue_planner_to_main,
+                    model=selected_model,
+                    effort=selected_effort,
+                )
+            )
+
+    async def _recover_active_planner_thread(self) -> None:
+        thread_id = self._active_planner_thread_id
+        if thread_id is None or not isinstance(self.agent, PlannerRuntime):
+            return
+        await self.agent.recover_planner_interrupted(thread_id)
+
     async def _reload_mcp_configuration(
         self,
         channel: ChannelAdapter,
@@ -1028,7 +1334,9 @@ class TalonHost:
 
     async def _prepare_agent_message(self, route: _BackgroundRoute) -> ChannelMessage:
         message = route.message
-        if not route.metadata.get("background_delivery"):
+        if not (
+            route.metadata.get("background_delivery") or route.metadata.get("planner_delivery")
+        ):
             message = await transcribe_voice_message(self.voice_transcriber, message)
         if isinstance(self.agent, InboundMediaRuntime):
             message = await self.agent.prepare_inbound_media(message, config=self.config)
@@ -1053,7 +1361,15 @@ class TalonHost:
         }
         # No scheduled turn reaches here: a job's run calls `_invoke_agent` directly, and
         # its delegations finish inside that run rather than earning a delivery turn.
-        unattended = bool(route.metadata.get("background_delivery"))
+        unattended = bool(
+            route.metadata.get("background_delivery") or route.metadata.get("planner_delivery")
+        )
+        is_home = self._is_home_conversation(
+            channel,
+            route.message,
+            conversation_root=turn.conversation_root,
+            provider=turn.provider,
+        )
         if isinstance(self.agent, ConversationHistoryRuntime) and self.agent.history_enabled:
             metadata["history_channel"] = _channel_key(channel, turn.provider)
             metadata["history_chat"] = _history_chat(message, turn.provider)
@@ -1128,6 +1444,10 @@ class TalonHost:
                     channel,
                     message.conversation_id,
                     lambda: active and self._turn_reaches_chat(turn, agent_conversation_id),
+                ),
+                planner_home=is_home,
+                planner_message_handler=(
+                    self._enqueue_main_to_planner if is_home and not unattended else None
                 ),
                 model=turn.model,
                 effort=turn.effort,
@@ -1437,13 +1757,16 @@ class TalonHost:
         breakout_handler: BreakoutHandler | None = None,
         question_handler: QuestionHandler | None = None,
         file_handler: FileSendHandler | None = None,
+        planner_home: bool = False,
+        planner_message_handler: PlannerMessageHandler | None = None,
         effort: str | None = None,
     ) -> AgentResult:
         metadata = {
             **metadata,
             "tool_approval_operator": tool_approval_operator is True
             and metadata.get("trigger") != "cron"
-            and not metadata.get("background_delivery"),
+            and not metadata.get("background_delivery")
+            and not metadata.get("planner_delivery"),
         }
         try:
             with langsmith_trace_context(
@@ -1463,6 +1786,8 @@ class TalonHost:
                         breakout_handler=breakout_handler,
                         question_handler=question_handler,
                         file_handler=file_handler,
+                        planner_home=planner_home,
+                        planner_message_handler=planner_message_handler,
                         model=model,
                         effort=effort,
                     ),
@@ -2411,6 +2736,15 @@ def _scheduled_metadata(job: CronJob) -> dict[str, object]:
 
 def _conversation_key(provider: str, conversation_id: str) -> str:
     return f"{provider}:{conversation_id}"
+
+
+def _format_planner_delivery_prompt(message: str) -> str:
+    return (
+        "The persistent Planner sent the following message for the Owner. "
+        "Relay or contextualize it concisely in your reply, or stay silent if nothing needs to "
+        "be sent.\n\n<planner_message>\n"
+        f"{message}\n</planner_message>"
+    )
 
 
 async def _send_typing(channel: ChannelAdapter, conversation_id: str) -> None:

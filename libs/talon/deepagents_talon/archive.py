@@ -6,6 +6,7 @@ Warning:
 
 from __future__ import annotations
 
+import contextvars
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Literal, TypedDict
@@ -102,6 +103,12 @@ class ArchiveScope(TypedDict):
 
     talon_history_channel: str
     talon_history_chat: str
+
+
+ACTIVE_ARCHIVE_SCOPE: contextvars.ContextVar[ArchiveScope | None] = contextvars.ContextVar(
+    "talon_archive_scope",
+    default=None,
+)
 
 
 class ArchiveEntry(TypedDict):

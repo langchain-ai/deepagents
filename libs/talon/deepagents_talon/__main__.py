@@ -42,6 +42,7 @@ from deepagents_talon.pairing import (
     revoke_sender,
     sender_jobs,
 )
+from deepagents_talon.planner import PlannerEvent
 from deepagents_talon.sandbox import SandboxStartupError, open_sandbox
 from deepagents_talon.speech import build_voice_transcriber
 
@@ -469,6 +470,9 @@ def _runtime_env(config: TalonConfig) -> dict[str, str]:
 
 
 async def _deliver_cron_result(host: TalonHost, job: CronJob, text: str) -> None:
+    if job.planner_wake:
+        host.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
+        return
     channel = await host.origin_channel(job.origin)
     if channel is None:
         logger.warning("No channel serves cron job %s; dropping its result", job.id)

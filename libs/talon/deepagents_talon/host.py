@@ -17,6 +17,7 @@ from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
@@ -43,7 +44,7 @@ from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.config import TalonConfigError
 from deepagents_talon.cron.errors import CronJobError
 from deepagents_talon.cron.jobs import CronJobStore
-from deepagents_talon.cron.scheduler import is_silent
+from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
 from deepagents_talon.interfaces import (
@@ -94,6 +95,7 @@ from deepagents_talon.pairing import (
     sender_jobs,
 )
 from deepagents_talon.planner import (
+    DEFAULT_PLANNER_DEBOUNCE_SECONDS,
     PLANNER_ARCHIVE_CHANNEL,
     PLANNER_ARCHIVE_CHAT,
     HomeConversation,
@@ -341,7 +343,7 @@ class TalonHost:
         scheduler: Optional cron scheduler managed by this host.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # host accepts optional collaborator and planner overrides
         self,
         *,
         config: TalonConfig,
@@ -349,6 +351,7 @@ class TalonHost:
         channels: Sequence[ChannelAdapter] = (),
         scheduler: CronScheduler | None = None,
         voice_transcriber: VoiceTranscriber | None = None,
+        planner_debounce_seconds: float = DEFAULT_PLANNER_DEBOUNCE_SECONDS,
     ) -> None:
         """Initialize the host without starting managed components."""
         self.config = config
@@ -371,6 +374,7 @@ class TalonHost:
         self._planner_runner = PlannerRunner(
             self._run_planner_turn,
             on_cancelled=self._recover_active_planner_thread,
+            debounce_seconds=planner_debounce_seconds,
         )
         self._planner_deliveries: deque[str] = deque()
         self._planner_delivery_task: asyncio.Task[None] | None = None
@@ -921,6 +925,17 @@ class TalonHost:
         self._effort_selections = selections
         return f"Reasoning effort for {spec}: {argument}. Applies across chats from the next turn."
 
+    def _cron_store(self) -> CronJobStore | None:
+        for owner in (self.scheduler, self.agent):
+            store = (
+                getattr(owner, "store", None)
+                if owner is self.scheduler
+                else getattr(owner, "cron_store", None)
+            )
+            if isinstance(store, CronJobStore):
+                return store
+        return None
+
     async def _planner_command(
         self,
         channel: ChannelAdapter,
@@ -934,7 +949,9 @@ class TalonHost:
             return _PLANNER_OPERATOR_ONLY_MESSAGE
         argument = _command_argument(message.text).strip().lower()
         if not argument:
-            return format_planner_status(self._planner_state)
+            store = self._cron_store()
+            wakes = store.list_planner_wakes() if store is not None else ()
+            return format_planner_status(self._planner_state, wakes=wakes)
         if argument == "on":
             return self._enable_planner(
                 channel, message, conversation_root=conversation_root, provider=provider
@@ -969,9 +986,12 @@ class TalonHost:
             enabled=True,
             home=home,
             thread_generation=self._planner_state.thread_generation,
+            last_wake_at=self._planner_state.last_wake_at,
         )
         if not self._persist_planner_state(updated, create_workspace=True):
             return _PLANNER_SAVE_FAILURE_MESSAGE
+        if (store := self._cron_store()) is not None:
+            store.resume_planner_wakes()
         verb = "rebound" if previous_home is not None and previous_home != home else "bound"
         return (
             f"Planner enabled. Home Conversation {verb} to {home.channel}:{home.conversation_id}."
@@ -982,9 +1002,12 @@ class TalonHost:
             enabled=False,
             home=self._planner_state.home,
             thread_generation=self._planner_state.thread_generation,
+            last_wake_at=self._planner_state.last_wake_at,
         )
         if not self._persist_planner_state(updated):
             return _PLANNER_SAVE_FAILURE_MESSAGE
+        if (store := self._cron_store()) is not None:
+            store.pause_planner_wakes()
         await self._planner_runner.cancel_in_flight()
         await self._cancel_planner_deliveries()
         return "Planner disabled. Workspace markdown files and thread history are preserved."
@@ -996,6 +1019,7 @@ class TalonHost:
             enabled=self._planner_state.enabled,
             home=self._planner_state.home,
             thread_generation=self._planner_state.thread_generation + 1,
+            last_wake_at=self._planner_state.last_wake_at,
         )
         if not self._persist_planner_state(updated):
             return _PLANNER_SAVE_FAILURE_MESSAGE
@@ -1641,13 +1665,14 @@ class TalonHost:
         )
 
     async def run_scheduled_job(self, job: CronJob) -> str:
-        """Invoke the agent for one scheduled job.
+        """Invoke the agent for one scheduled job, or dispatch a Planner Wake directly.
 
         Args:
             job: Claimed cron job to run.
 
         Returns:
-            Agent text output for scheduler delivery handling.
+            Agent text output for scheduler delivery handling, or `SILENT_SENTINEL`
+            for direct Planner Wakes.
 
         Raises:
             TimeoutError: If the run outlasts its bound, after the thread is repaired.
@@ -1655,6 +1680,8 @@ class TalonHost:
                 the job stopped the run, so the scheduler records it as failed
                 and delivers nothing.
         """
+        if job.planner_wake:
+            return self._dispatch_planner_wake(job)
         conversation_root = f"{job.id}{_CRON_THREAD_SUFFIX}"
         conversation_id = f"{conversation_root}:{uuid4().hex}"
         async with self._conversation_lock(conversation_root):
@@ -1722,6 +1749,23 @@ class TalonHost:
                 return channel
         return None
 
+    def _dispatch_planner_wake(self, job: CronJob) -> str:
+        if not self._planner_state.enabled:
+            return SILENT_SENTINEL
+        now_fn = getattr(self.scheduler, "now", None)
+        raw_now = now_fn() if callable(now_fn) else None
+        now_utc = (
+            raw_now.astimezone(UTC).replace(microsecond=0)
+            if isinstance(raw_now, datetime)
+            else datetime.now(UTC).replace(microsecond=0)
+        )
+        label = f" ({job.name})" if job.name else ""
+        text = f"Scheduled wake {job.id}{label}: {job.prompt}"
+        if self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal)):
+            updated = replace(self._planner_state, last_wake_at=now_utc.isoformat())
+            self._persist_planner_state(updated)
+        return SILENT_SENTINEL
+
     async def deliver_scheduled_result(
         self,
         channel: ChannelAdapter,
@@ -1735,6 +1779,9 @@ class TalonHost:
             job: Cron job that produced the result.
             text: Message text to send.
         """
+        if job.planner_wake:
+            self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
+            return
         target = _scheduled_target(channel, job)
         result = await send_with_retry(lambda: channel.send_message(target, text))
         if result.success and not is_silent(text):
@@ -1876,6 +1923,7 @@ class TalonHost:
                     enabled=previous_planner.enabled,
                     home=previous_planner.home,
                     thread_generation=previous_planner.thread_generation + 1,
+                    last_wake_at=previous_planner.last_wake_at,
                 )
                 save_planner_state(self.config.planner_state_path, next_planner)
                 self._planner_state = next_planner

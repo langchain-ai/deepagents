@@ -32,6 +32,7 @@ _SATURDAY = 5
 _SUNDAY = 6
 _DECEMBER = 12
 _MAX_OCCURRENCE = 5
+_CONSECUTIVE_DAY_PROBE = 400
 
 DayTest = Callable[[date, int], bool]
 """Predicate over a calendar day and the last day number of its month."""
@@ -123,6 +124,26 @@ def iter_local_matches(expression: CronExpression, start: datetime) -> Iterator[
                 candidate = datetime.combine(day, time(hour, minute))
                 if candidate >= floor:
                     yield candidate
+
+
+def has_consecutive_matching_days(expression: CronExpression, start: date) -> bool:
+    """Return whether `expression` matches any two consecutive calendar days.
+
+    Args:
+        expression: Parsed cron expression.
+        start: Starting calendar date for the probe window.
+
+    Returns:
+        `True` if two adjacent matching days exist within a year-scale window.
+    """
+    previous: date | None = None
+    for index, day in enumerate(_matching_days(expression, start)):
+        if previous is not None and (day - previous).days == 1:
+            return True
+        previous = day
+        if index >= _CONSECUTIVE_DAY_PROBE:
+            break
+    return False
 
 
 @functools.lru_cache(maxsize=_EXPRESSION_CACHE_SIZE)

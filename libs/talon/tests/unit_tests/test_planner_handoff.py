@@ -6,6 +6,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import pytest
 from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
@@ -602,8 +603,10 @@ async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path
         await host.stop()
 
 
+@pytest.mark.parametrize("command", [None, "/planner off", "/planner reset"])
 async def test_host_planner_delivery_waits_for_active_human_turn_without_interrupting(
     tmp_path: Path,
+    command: str | None,
 ) -> None:
     config = TalonConfig.from_env({}, base_home=tmp_path)
     channel = _operator_channel("owner-1")
@@ -645,7 +648,16 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
         # Delivery must NOT have interrupted or started while human turn is still running.
         assert order == ["human_start"]
 
+        human_turn = host._tasks[agent.main_requests[0].conversation_id]
+        if command is not None:
+            await host.receive_message(channel, _dm("owner-1", command))
         release_human.set()
+        await asyncio.wait_for(human_turn, timeout=2)
+        if command is not None:
+            assert order == ["human_start", "human_end"]
+            assert ("dm-home", "Human reply") in channel.sent
+            return
+
         await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
         await asyncio.sleep(0.05)
         assert order == ["human_start", "human_end", "delivery_start"]

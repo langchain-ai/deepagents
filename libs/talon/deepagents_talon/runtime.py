@@ -44,7 +44,12 @@ from langsmith import get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
-from deepagents_talon.archive import ArchiveScope, conversation_tools, planner_history_tools
+from deepagents_talon.archive import (
+    ACTIVE_ARCHIVE_SCOPE,
+    ArchiveScope,
+    conversation_tools,
+    planner_history_tools,
+)
 from deepagents_talon.archive_saver import ConversationSaver
 from deepagents_talon.attachments import stage_documents
 from deepagents_talon.authorization import (
@@ -300,10 +305,6 @@ _INTERRUPTED_MESSAGE = "[SYSTEM] Task interrupted by user. Previous operation wa
 
 _HISTORY_SCOPE: contextvars.ContextVar[ArchiveScope | None] = contextvars.ContextVar(
     "talon_history_scope",
-    default=None,
-)
-_ARCHIVE_SCOPE: contextvars.ContextVar[ArchiveScope | None] = contextvars.ContextVar(
-    "talon_archive_scope",
     default=None,
 )
 _HISTORY_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -1625,7 +1626,7 @@ class DeepAgentRuntime:
             "recursion_limit": self.recursion_limit,
             "configurable": {"thread_id": conversation_id},
         }
-        archive_scope = _ARCHIVE_SCOPE.get()
+        archive_scope = ACTIVE_ARCHIVE_SCOPE.get()
         if archive_scope is not None:
             config["metadata"] = {
                 **archive_scope,
@@ -2595,13 +2596,13 @@ def _content_block_text(block: object) -> str:
 def _planner_history_context(request: AgentRequest) -> Generator[None]:
     """Read from the Home Conversation archive while archiving into the Planner scope."""
     history = _HISTORY_SCOPE.set(_history_scope(request))
-    archive = _ARCHIVE_SCOPE.set(PLANNER_ARCHIVE_SCOPE)
+    archive = ACTIVE_ARCHIVE_SCOPE.set(PLANNER_ARCHIVE_SCOPE)
     session = _HISTORY_SESSION.set(request.conversation_id)
     try:
         yield
     finally:
         _HISTORY_SCOPE.reset(history)
-        _ARCHIVE_SCOPE.reset(archive)
+        ACTIVE_ARCHIVE_SCOPE.reset(archive)
         _HISTORY_SESSION.reset(session)
 
 
@@ -2610,13 +2611,13 @@ def _history_context(request: AgentRequest) -> Generator[None]:
     """Expose the host's history scope, archiving into it only on unscheduled turns."""
     scope = _history_scope(request)
     history = _HISTORY_SCOPE.set(scope)
-    archive = _ARCHIVE_SCOPE.set(None if request.metadata.get("trigger") == "cron" else scope)
+    archive = ACTIVE_ARCHIVE_SCOPE.set(None if request.metadata.get("trigger") == "cron" else scope)
     session = _HISTORY_SESSION.set(request.conversation_id)
     try:
         yield
     finally:
         _HISTORY_SCOPE.reset(history)
-        _ARCHIVE_SCOPE.reset(archive)
+        ACTIVE_ARCHIVE_SCOPE.reset(archive)
         _HISTORY_SESSION.reset(session)
 
 
@@ -2643,7 +2644,7 @@ def _delete_conversations_tool(saver: ConversationSaver) -> BaseTool:
             session_ids: One session ID or a list from list_conversations or search_conversations.
         """
         scope = _current_history_scope()
-        if _ARCHIVE_SCOPE.get() is None:
+        if ACTIVE_ARCHIVE_SCOPE.get() is None:
             msg = "Scheduled runs cannot delete conversations"
             raise RuntimeError(msg)
         return await saver.delete_conversations(

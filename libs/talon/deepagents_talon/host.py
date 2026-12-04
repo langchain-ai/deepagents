@@ -1251,7 +1251,7 @@ class TalonHost:
             owner_id = self._agent_conversation_id(home.conversation_root)
             active = self._tasks.get(owner_id)
             if active is not None and not active.done():
-                await asyncio.gather(active, return_exceptions=True)
+                await asyncio.wait({active})
                 continue
             async with self._conversation_lock(home.conversation_root):
                 if not self._planner_state.enabled or self._planner_state.home != home:
@@ -1264,7 +1264,7 @@ class TalonHost:
                 await self._replace_agent_turn(route)
                 delivery_task = self._tasks.get(owner_id)
             if delivery_task is not None:
-                await asyncio.gather(delivery_task, return_exceptions=True)
+                await asyncio.wait({delivery_task})
             return
 
     async def _run_planner_turn(self, events: Sequence[PlannerEvent]) -> None:

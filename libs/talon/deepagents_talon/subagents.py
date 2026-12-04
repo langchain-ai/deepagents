@@ -21,6 +21,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command  # tool schemas resolve return annotations
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
+from deepagents_talon.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
 from deepagents_talon.hooks import ACTIVE_HOOKS
 from deepagents_talon.mcp_middleware import mcp_tool_search, talon_mcp_middleware
@@ -418,6 +419,8 @@ async def _invoke_fresh_graph(
         "configurable": {"thread_id": resolved_thread_id},
         "recursion_limit": _FRESH_AGENT_RECURSION_LIMIT,
     }
+    if (scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
+        run_config["metadata"] = {**scope, "talon_history_read_only": True}
     invoke_kwargs: dict[str, Any] = {"context": hooks.context} if hooks is not None else {}
     result = await child_graph.ainvoke(_task_only(state), run_config, **invoke_kwargs)
     approval_rounds = 0

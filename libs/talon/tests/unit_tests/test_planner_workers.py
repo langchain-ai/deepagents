@@ -30,6 +30,7 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL
+from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.store_archive import StoreConversationArchive
 from deepagents_talon.subagents import (
@@ -495,7 +496,8 @@ async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool
 
     monkeypatch.setattr("deepagents_talon.subagents.create_agent", compile_child)
 
-    checkpointer = InMemorySaver()
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("talon", "test"))
+    checkpointer = ConversationSaver(InMemorySaver(), archive=archive)
     runtime = DeepAgentRuntime(
         model="test:planner",
         tools=[deploy_change],
@@ -547,8 +549,11 @@ async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool
         assert completed[0].goal == "release-v2"
         assert "staging deployed cleanly" in (completed[0].result or "")
         assert runtime.background.owners() == set()
-        saved = await checkpointer.aget_tuple({"configurable": {"thread_id": completed[0].task_id}})
-        assert saved is not None
+        task_id = completed[0].task_id
+        assert await checkpointer.aget_tuple({"configurable": {"thread_id": task_id}}) is not None
+        assert not await archive.entries(PLANNER_ARCHIVE_SCOPE, session_id=task_id)
+        await checkpointer.clear_history(PLANNER_ARCHIVE_SCOPE)
+        assert await checkpointer.aget_tuple({"configurable": {"thread_id": task_id}}) is None
     finally:
         await runtime.stop()
 

@@ -778,8 +778,8 @@ bound.
 Jobs clean up after themselves. A job that will never run again (a one-shot that
 ran, a recurring job whose `repeat_times` cap is used up, or one whose `until`
 has passed) is deleted at the start of the next scheduler tick, whether or not
-it ever ran. A job whose last run failed is kept, so `list_jobs` still shows the
-error, until the retention window below removes it.
+it ever ran. A job whose last run failed is kept, so `list_jobs` still shows its
+failed status, until the retention window below removes it.
 
 The wall-clock and cron forms require an explicit IANA timezone name; there is no default
 zone, and legacy POSIX aliases (`EST5EDT`) and bare UTC offsets (`+02:00`) are

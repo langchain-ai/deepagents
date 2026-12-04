@@ -122,7 +122,21 @@ def test_tools_are_scoped_to_current_conversation(tmp_path) -> None:
 
     created = tools.create_job(prompt="current", schedule="in 5m", name="mine")
 
-    assert [job["id"] for job in tools.list_jobs()] == [created["id"]]
+    assert tools.list_jobs() == [
+        {
+            "id": created["id"],
+            "name": "mine",
+            "enabled": True,
+            "last_status": None,
+            "schedule": created["schedule"],
+            "next_run_at": created["next_run_at"],
+            "last_run_at": None,
+        }
+    ]
+    tools.edit_job(created["id"], enabled=False)
+    assert tools.list_jobs() == [
+        {"id": created["id"], "name": "mine", "enabled": False, "last_status": None}
+    ]
     with pytest.raises(CronJobError):
         tools.edit_job(other_job.id, enabled=False)
     with pytest.raises(CronJobError):

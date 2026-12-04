@@ -102,12 +102,8 @@ class CronTools:
         return _tool_job(job, upcoming=True)
 
     def list_jobs(self) -> list[dict[str, Any]]:
-        """List jobs in the current conversation.
-
-        Returns:
-            Scoped jobs as JSON-compatible dictionaries.
-        """
-        return [_tool_job(job) for job in self.store.list_jobs(origin=self.origin())]
+        """Return compact job status rows for the current conversation."""
+        return [_tool_job_status(job) for job in self.store.list_jobs(origin=self.origin())]
 
     def edit_job(  # noqa: PLR0913  # agent tool exposes optional editable fields
         self,
@@ -214,11 +210,7 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
 
     @tool
     def list_jobs() -> list[dict[str, Any]] | dict[str, str]:
-        """List jobs in this Slack/public Discord channel, or this private conversation.
-
-        Returns:
-            Scoped job details, or an error dictionary when no origin is active.
-        """
+        """List scoped job status, with schedules and run times for enabled jobs."""
         try:
             return cron.list_jobs()
         except Exception as exc:  # noqa: BLE001
@@ -268,6 +260,23 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
             return _tool_error(exc)
 
     return [create_job, list_jobs, edit_job, remove_job]
+
+
+def _tool_job_status(job: CronJob) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": job.id,
+        "name": job.name,
+        "enabled": job.enabled,
+        "last_status": job.last_status,
+    }
+    if job.enabled:
+        data = job.to_wire()
+        payload.update(
+            schedule=data["schedule"],
+            next_run_at=data["next_run_at"],
+            last_run_at=data["last_run_at"],
+        )
+    return payload
 
 
 def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, Any]:

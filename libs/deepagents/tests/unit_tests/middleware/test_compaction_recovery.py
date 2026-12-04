@@ -172,9 +172,42 @@ async def test_irreducible_overhead_never_reaches_server(*, asynchronous: bool, 
     elif overhead == "tools":
         request = request.override(tools=[{"name": "tool", "description": "s" * 10000}])
     elif overhead == "output":
-        request = request.override(model_settings={"max_completion_tokens": 10000})
+        # Just under the 95% headroom, so the reservation still leaves no room for this input.
+        request = request.override(model_settings={"max_completion_tokens": 9400})
     else:
-        request.model.max_tokens = 10000
+        request.model.max_tokens = 9400
+
+    def handler(_current: ModelRequest) -> ModelResponse:
+        pytest.fail("A known oversized request must not reach the server")
+
+    with pytest.raises(ContextOverflowError, match="above the input budget"):
+        await _invoke(_middleware(request, MockBackend()), request, handler, asynchronous=asynchronous)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("setting", ["model_settings", "model"])
+async def test_output_as_large_as_the_window_still_leaves_room_for_input(*, asynchronous: bool, setting: str) -> None:
+    # e.g. a provider package that defaults `max_tokens` to a model's full window.
+    request = _request(limit=100000)
+    if setting == "model_settings":
+        request = request.override(model_settings={"max_tokens": 100000})
+    else:
+        request.model.max_tokens = 100000
+    sent: list[ModelRequest] = []
+
+    def handler(current: ModelRequest) -> ModelResponse:
+        sent.append(current)
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    await _invoke(_middleware(request, MockBackend(), trigger=100, keep=100), request, handler, asynchronous=asynchronous)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_output_below_the_budget_is_still_fully_reserved(*, asynchronous: bool) -> None:
+    # A Haiku-like setup (64k output, 200k window) keeps its full reservation: 130k of
+    # input fits under a 25% cap but not under 190k - 64k, so it must stop before the server.
+    request = _request(tail_size=1, limit=200000).override(system_message=SystemMessage(content="s" * 130000), model_settings={"max_tokens": 64000})
 
     def handler(_current: ModelRequest) -> ModelResponse:
         pytest.fail("A known oversized request must not reach the server")

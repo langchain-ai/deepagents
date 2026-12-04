@@ -14,7 +14,13 @@ from uuid import uuid4
 
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.tools import ToolRuntime  # noqa: TC002  # tools inspect injected annotations
-from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage, convert_to_messages
+from langchain_core.messages import (
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+    convert_to_messages,
+)
 from langchain_core.tools import tool
 from langgraph.types import Command
 from langgraph_sdk import get_client
@@ -89,10 +95,7 @@ HIDDEN_ASYNC_TOOLS = frozenset(
         "update_async_task",
     }
 )
-# A scheduled run's delegations finish inside its own tool call, so it never owns a job:
-# these two could only ever report nothing and cancel nothing. Hidden per turn at the model
-# call, not unregistered, because chat turns on the same process still need them.
-_SCHEDULED_HIDDEN_TOOLS = frozenset(
+_SCHEDULED_UNAVAILABLE_TOOLS = frozenset(
     {"list_subagents", "cancel_subagent", "inspect_subagent", "message_subagent"}
 )
 _UNDELIVERED_RESULT = (
@@ -100,7 +103,8 @@ _UNDELIVERED_RESULT = (
     "so it was dropped and never reached the user."
 )
 _INSTRUCTIONS = (
-    "The task and start_async_task tools launch background subagents and return a task ID. "
+    "For chat turns only (no scheduled-run marker): task and start_async_task launch "
+    "background subagents and return a task ID. "
     "Delegate distinct work; do not repeat delegated searches or reads unless a specific "
     "gap or contradiction requires verification. Continue with independent work while they run. "
     "Use list_subagents to inspect progress and "
@@ -111,13 +115,10 @@ _INSTRUCTIONS = (
     "process; do not repeatedly poll or wait for them. Report only material new findings; "
     "do not repeat an earlier answer just to say a subagent validated it."
 )
-# Every clause of _INSTRUCTIONS is false on a scheduled run, and believing it loses work: a
-# model told the result arrives later ends its turn without one, and a scheduled turn that
-# says nothing is suppressed rather than delivered.
 _SCHEDULED_INSTRUCTIONS = (
-    "This is a scheduled run with nobody to talk to while it works. The task and "
+    "Scheduled run. The task and "
     "start_async_task tools run a subagent to completion and return its result to you "
-    "directly, so act on that result in this same turn -- no later turn will."
+    "directly, so act on that result in this same turn. Background controls are unavailable."
 )
 
 
@@ -367,21 +368,28 @@ class BackgroundSubagents(AgentMiddleware):
         """Tell the main agent how far its delegations get before this turn ends."""
         if _IN_SUBAGENT.get():
             return await handler(request)
-        scheduled = _SCHEDULED_TURN.get()
-        instructions = _SCHEDULED_INSTRUCTIONS if scheduled else _INSTRUCTIONS
-        if not scheduled:
-            instructions += (
-                f" You can run at most {self._max_running} background subagents concurrently, "
-                "shared across all conversations. "
-                "Batch or stagger additional work as results arrive; excess launches are refused."
-            )
-        hidden = HIDDEN_ASYNC_TOOLS | _SCHEDULED_HIDDEN_TOOLS if scheduled else HIDDEN_ASYNC_TOOLS
+        instructions = (
+            f"{_INSTRUCTIONS} "
+            f"You can run at most {self._max_running} background subagents concurrently, "
+            "shared across all conversations. "
+            "Batch or stagger additional work as results arrive; excess launches are refused. "
+            "On scheduled turns, follow the inline delegation guidance in the scheduled-run marker."
+        )
         blocks = request.system_message.content_blocks if request.system_message else []
         message = SystemMessage(content_blocks=[*blocks, {"type": "text", "text": instructions}])
+        messages = request.messages
+        # Keep the mode marker after the shared prefix and out of checkpointed history.
+        if _SCHEDULED_TURN.get():
+            messages = [*messages, HumanMessage(_SCHEDULED_INSTRUCTIONS)]
         return await handler(
             request.override(
                 system_message=message,
-                tools=[tool for tool in request.tools if getattr(tool, "name", "") not in hidden],
+                messages=messages,
+                tools=[
+                    tool
+                    for tool in request.tools
+                    if getattr(tool, "name", "") not in HIDDEN_ASYNC_TOOLS
+                ],
             )
         )
 
@@ -395,6 +403,12 @@ class BackgroundSubagents(AgentMiddleware):
             return ToolMessage(
                 "Delegate remote work from the main agent.", tool_call_id=request.tool_call["id"]
             )
+        if _SCHEDULED_TURN.get() and request.tool_call["name"] in _SCHEDULED_UNAVAILABLE_TOOLS:
+            return ToolMessage(
+                "This tool is unavailable on scheduled turns because delegations finish inline.",
+                tool_call_id=request.tool_call["id"],
+                status="error",
+            )
         if request.tool_call["name"] not in {"task", "start_async_task"} or _IN_SUBAGENT.get():
             return await handler(request)
         # A scheduled run has nobody to talk to while a subagent works and no later turn to
@@ -404,6 +418,10 @@ class BackgroundSubagents(AgentMiddleware):
         # subagent would serialize a fan-out the tool node otherwise runs concurrently.
         if _SCHEDULED_TURN.get():
             return await self._inline(request, handler)
+        return await self._launch_background(request)
+
+    async def _launch_background(self, request: ToolCallRequest) -> ToolMessage:
+        """Launch a detached subagent for the current conversation."""
         owner = request.runtime.config.get("configurable", {}).get("thread_id")
         if not isinstance(owner, str) or not owner:
             return ToolMessage(

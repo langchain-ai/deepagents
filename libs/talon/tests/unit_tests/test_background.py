@@ -10,7 +10,7 @@ import pytest
 from langchain.tools import ToolRuntime
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.types import Command
@@ -26,7 +26,6 @@ from deepagents_talon.background import (
     _IN_SUBAGENT,
     _INSTRUCTIONS,
     _MAX_RESULT_CHARACTERS,
-    _SCHEDULED_INSTRUCTIONS,
     _SCHEDULED_TURN,
     _TIMED_OUT_RESULT,
     BackgroundSubagents,
@@ -1118,7 +1117,7 @@ def _override(**kwargs: object) -> SimpleNamespace:
 )
 async def test_background_prompt_includes_configured_capacity(tmp_path, env, limit):
     runtime = DeepAgentRuntime(model="test:parent", assistant_dir=tmp_path, env=env)
-    request = SimpleNamespace(system_message=None, tools=[], override=_override)
+    request = SimpleNamespace(system_message=None, messages=[], tools=[], override=_override)
     captured = []
 
     async def handler(request):
@@ -1133,35 +1132,59 @@ async def test_background_prompt_includes_configured_capacity(tmp_path, env, lim
     assert "Batch or stagger additional work as results arrive" in captured[0]
 
 
-async def test_scheduled_prompt_replaces_the_background_instructions():
-    captured = {}
+async def test_scheduled_prompt_preserves_the_chat_prefix():
+    captured = []
 
     async def handler(request):
-        captured["system"] = request.system_message.text
-        captured["tools"] = [getattr(item, "name", "") for item in request.tools]
+        captured.append(request)
         return "response"
-
-    @tool
-    async def researcher_tool() -> str:
-        """Work."""
-        return "done"
 
     background = BackgroundSubagents()
     request = SimpleNamespace(
-        system_message=None,
-        tools=[*background.tools, researcher_tool],
+        system_message=SystemMessage("Shared system prompt"),
+        messages=[HumanMessage("Scan for changes")],
+        tools=[*background.tools, SimpleNamespace(name="list_async_tasks")],
         override=_override,
     )
+    await background.awrap_model_call(request, handler)
     token = _scheduled()
     try:
         await background.awrap_model_call(request, handler)
     finally:
         _SCHEDULED_TURN.reset(token)
 
-    assert _SCHEDULED_INSTRUCTIONS in captured["system"]
-    assert _INSTRUCTIONS not in captured["system"]
-    # Both could only ever report nothing on a run that owns no jobs.
-    assert captured["tools"] == ["researcher_tool"]
+    chat, cron = captured
+    assert chat.system_message == cron.system_message
+    assert chat.tools == cron.tools == list(background.tools)
+    assert chat.messages == request.messages == cron.messages[:-1]
+    guidance = cron.messages[-1].text
+    assert "Scheduled run" in guidance
+    assert "task and start_async_task" in guidance
+    assert "run a subagent to completion" in guidance
+    assert "act on that result in this same turn" in guidance
+
+
+@pytest.mark.parametrize(
+    "name", ["list_subagents", "cancel_subagent", "inspect_subagent", "message_subagent"]
+)
+async def test_background_controls_are_declined_only_on_scheduled_turns(name):
+    background = BackgroundSubagents()
+    control = next(item for item in background.tools if item.name == name)
+    request = _request("thread", control)
+    expected = ToolMessage("Chat control result", tool_call_id="call")
+
+    async def handler(_request):
+        return expected
+
+    assert await background.awrap_tool_call(request, handler) == expected
+    token = _scheduled()
+    try:
+        result = await background.awrap_tool_call(request, _unused_handler)
+    finally:
+        _SCHEDULED_TURN.reset(token)
+    assert result.tool_call_id == "call"
+    assert result.status == "error"
+    assert "delegations finish inline" in result.text
 
 
 async def test_inline_timeout_does_not_escape_the_graph(monkeypatch):

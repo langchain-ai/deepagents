@@ -718,8 +718,8 @@ A scheduled run is already unattended, so it does not delegate in the background
 Both tools run the subagent to completion and return its result, and the run acts on
 that result in the turn that asked for it; there is no follow-up turn and no separate
 delivery. Background management tools (`list_subagents`, `inspect_subagent`,
-`message_subagent`, and `cancel_subagent`) are hidden from a scheduled run,
-which owns no background work to inspect. Subagents launched in one assistant message
+`message_subagent`, and `cancel_subagent`) return an error on scheduled runs
+because their delegations finish inline. Subagents launched in one assistant message
 still run concurrently, and a scheduled run no longer competes with chat for the four
 worker slots.
 

@@ -1205,24 +1205,42 @@ class TestHistoryReadOffload:
     @pytest.mark.parametrize(
         ("name", "args", "omitted"),
         [
-            ("grep", {"pattern": "x", "path": "/conversation_history"}, True),
-            ("grep", {"pattern": "x", "path": "/conversation_history/"}, True),
+            ("read_file", {"file_path": "/conversation_history/sess.md"}, True),
+            ("grep", {"pattern": "x", "path": "/conversation_history/sess.md"}, True),
+            ("read_file", {"file_path": "/conversation_history/other.md"}, False),
+            ("grep", {"pattern": "x", "path": "/conversation_history"}, False),
             ("read_file", {"file_path": "/conversation_history/media/abc.png"}, False),
             ("read_file", {"file_path": "/notes.md"}, False),
             ("grep", {"pattern": "x"}, False),
         ],
     )
-    def test_only_history_reads_are_omitted(self, name: str, args: dict[str, Any], omitted: bool) -> None:  # noqa: FBT001  # parametrized expectation
-        """Results of history searches are replaced; other tool results are kept."""
+    def test_only_current_history_reads_are_omitted(self, name: str, args: dict[str, Any], omitted: bool) -> None:  # noqa: FBT001  # parametrized expectation
+        """Only reads of this session's history file are replaced; other results are kept."""
         backend = MockBackend()
         middleware = SummarizationMiddleware(model=make_mock_model(), backend=backend, trigger=("messages", 6), keep=("messages", 2))
         messages = [*_tool_round_trip(name, args, "TOOL-OUTPUT"), *_qa_turns("t", 4)]
+        state = cast("AgentState[Any]", {"messages": messages, SUMMARIZATION_SESSION_ID_KEY: "sess"})
 
-        call_wrap_model_call(middleware, cast("AgentState[Any]", {"messages": messages}), make_mock_runtime())
+        call_wrap_model_call(middleware, state, make_mock_runtime())
 
-        _, content = backend.write_calls[0]
+        path, content = backend.write_calls[0]
+        assert path == "/conversation_history/sess.md"
         assert ("TOOL-OUTPUT" not in content) is omitted
         assert ("Output omitted" in content) is omitted
+
+    def test_failed_history_read_keeps_error(self) -> None:
+        """A failed read of the history file keeps its error text instead of the placeholder."""
+        backend = MockBackend()
+        middleware = SummarizationMiddleware(model=make_mock_model(), backend=backend, trigger=("messages", 6), keep=("messages", 2))
+        call, result = _tool_round_trip("read_file", {"file_path": "/conversation_history/sess.md"}, "Error: File not found")
+        failed = cast("ToolMessage", result).model_copy(update={"status": "error"})
+        state = cast("AgentState[Any]", {"messages": [call, failed, *_qa_turns("t", 4)], SUMMARIZATION_SESSION_ID_KEY: "sess"})
+
+        call_wrap_model_call(middleware, state, make_mock_runtime())
+
+        _, content = backend.write_calls[0]
+        assert "Error: File not found" in content
+        assert "Output omitted" not in content
 
 
 class TestSummaryMessageFormat:

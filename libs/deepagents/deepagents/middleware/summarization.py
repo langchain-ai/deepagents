@@ -338,6 +338,14 @@ _HISTORY_READ_PLACEHOLDER = "[Output omitted: this read of the conversation hist
 _HISTORY_READ_PATH_ARGS: dict[str, str] = {"read_file": "file_path", "grep": "path"}
 """Filesystem tools whose results can copy the history file, mapped to their path argument."""
 
+
+def _targets_path(call: ToolCall, path: str) -> bool:
+    """Check whether a `read_file` or `grep` call reads or searches exactly `path`."""
+    arg = _HISTORY_READ_PATH_ARGS.get(call["name"])
+    value = call["args"].get(arg) if arg else None
+    return isinstance(value, str) and value.startswith("/") and posixpath.normpath(value) == path
+
+
 _OFFLOAD_FAILED_PLACEHOLDER = '<image error="failed_to_offload" />'
 """Text placeholder written when a media block cannot be offloaded.
 
@@ -897,49 +905,42 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             return False
         return msg.additional_kwargs.get("lc_source") == "summarization"
 
-    def _filter_summary_messages(self, messages: list[AnyMessage]) -> list[AnyMessage]:
+    def _filter_summary_messages(self, messages: list[AnyMessage], history_path: str) -> list[AnyMessage]:
         """Drop content that the history file already holds before offloading.
 
-        Removes previous summary `HumanMessage` objects and replaces results of
-        `read_file` or `grep` calls on the history file with a placeholder.
+        Removes previous summary `HumanMessage` objects and replaces successful
+        results of `read_file` or `grep` calls on this session's history file
+        with a placeholder. Reads of other files, including other sessions'
+        history files, and failed reads keep their original content.
 
         Args:
             messages: List of messages to filter.
+            history_path: This session's history file, from `_get_history_path`.
 
         Returns:
             Messages without previous summaries or copies of history-file reads.
         """
-        history_call_ids = self._history_read_call_ids(messages)
+        history_call_ids = self._history_read_call_ids(messages, history_path)
         filtered: list[AnyMessage] = []
         for msg in messages:
             if self._is_summary_message(msg):
                 continue
-            if isinstance(msg, ToolMessage) and msg.tool_call_id in history_call_ids:
+            if isinstance(msg, ToolMessage) and msg.tool_call_id in history_call_ids and msg.status != "error":
                 filtered.append(msg.model_copy(update={"content": _HISTORY_READ_PLACEHOLDER}))
             else:
                 filtered.append(msg)
         return filtered
 
-    def _history_read_call_ids(self, messages: list[AnyMessage]) -> set[str]:
-        """Return ids of `read_file` and `grep` calls that target the history file."""
+    @staticmethod
+    def _history_read_call_ids(messages: list[AnyMessage], history_path: str) -> set[str]:
+        """Return ids of `read_file` and `grep` calls that target `history_path`."""
         return {
             call["id"]
             for msg in messages
             if isinstance(msg, AIMessage)
             for call in msg.tool_calls
-            if call["id"] is not None and self._targets_history(call)
+            if call["id"] is not None and _targets_path(call, history_path)
         }
-
-    def _targets_history(self, call: ToolCall) -> bool:
-        """Check whether a tool call reads or searches the conversation history."""
-        arg = _HISTORY_READ_PATH_ARGS.get(call["name"])
-        path = call["args"].get(arg) if arg else None
-        if not isinstance(path, str) or not path.startswith("/"):
-            return False
-        normalized = posixpath.normpath(path)
-        if normalized == self._media_prefix or normalized.startswith(f"{self._media_prefix}/"):
-            return False
-        return normalized == self._history_path_prefix or normalized.startswith(f"{self._history_path_prefix}/")
 
     def _build_new_messages_with_path(self, summary: str, file_path: str | None) -> list[AnyMessage]:
         """Build the summary message with optional file path reference.
@@ -1434,7 +1435,7 @@ A condensed summary follows:
 
         # Filter out previous summary messages to avoid redundant storage.
         # Base64 images are already converted to path references by the caller.
-        filtered_messages = self._filter_summary_messages(messages)
+        filtered_messages = self._filter_summary_messages(messages, path)
 
         timestamp = datetime.now(UTC).isoformat()
         new_section = f"## Summarized at {timestamp}\n\n{get_buffer_string(filtered_messages, format='xml')}\n\n"
@@ -1511,7 +1512,7 @@ A condensed summary follows:
 
         # Filter out previous summary messages to avoid redundant storage.
         # Base64 images are already converted to path references by the caller.
-        filtered_messages = self._filter_summary_messages(messages)
+        filtered_messages = self._filter_summary_messages(messages, path)
 
         timestamp = datetime.now(UTC).isoformat()
         new_section = f"## Summarized at {timestamp}\n\n{get_buffer_string(filtered_messages, format='xml')}\n\n"

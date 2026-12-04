@@ -468,9 +468,7 @@ class CodeInterpreterMiddleware(
 
     def _tools_for_eval(self, slot_id: str) -> tuple[BaseTool, ...] | None:
         """Return current bindings without allocating an interpreter."""
-        return (
-            self._ptc_tools_by_slot.get(slot_id, ()) if self._ptc is not None else None
-        )
+        return self._ptc_tools_by_slot.get(slot_id) if self._ptc is not None else None
 
     def _eval(
         self, slot: _Slot, state: Mapping[str, object], code: str, **kwargs: Any

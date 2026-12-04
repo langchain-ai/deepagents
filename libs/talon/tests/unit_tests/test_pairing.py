@@ -42,13 +42,13 @@ from deepagents_talon.pairing import (
     SenderPairing,
     format_code,
 )
-from tests.channels.test_discord import RecordingGateway
-from tests.channels.test_telegram import (
+from tests.unit_tests.channels.test_discord import RecordingGateway
+from tests.unit_tests.channels.test_telegram import (
     RecordingTransport,
     _make_reaction_update,
     _make_update,
 )
-from tests.test_host import StubBackground
+from tests.unit_tests.host_helpers import StubBackground
 
 if TYPE_CHECKING:
     from pathlib import Path

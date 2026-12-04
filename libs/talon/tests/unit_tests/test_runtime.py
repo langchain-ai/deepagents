@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import time
@@ -35,6 +34,7 @@ from deepagents_talon.runtime import (
     _split_path_env,
     _status_code,
 )
+from tests.unit_tests.log_helpers import talon_events
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1019,7 +1019,7 @@ async def test_runtime_logs_tool_approval_without_argument_values(
         )
     )
 
-    events = _talon_events(caplog)
+    events = talon_events(caplog)
     interrupt = next(event for event in events if event["event"] == "tool_approval.interrupt")
     resolved = next(event for event in events if event["event"] == "tool_approval.resolved")
     assert result.text == "approved"
@@ -1068,7 +1068,7 @@ async def test_runtime_rejects_tool_interrupt_without_running_tool(
         {"type": "reject", "message": "Denied by operator."}
     ]
     resolved = next(
-        event for event in _talon_events(caplog) if event["event"] == "tool_approval.resolved"
+        event for event in talon_events(caplog) if event["event"] == "tool_approval.resolved"
     )
     assert resolved["decision"] == "denied"
     assert resolved["resolution"] == "operator"
@@ -1201,37 +1201,6 @@ def _tool_name(tool: object) -> str:
         return function_name
     msg = f"tool has no name: {tool!r}"
     raise AssertionError(msg)
-
-
-def _talon_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
-    return [
-        json.loads(message.removeprefix("talon_event "))
-        for message in caplog.messages
-        if message.startswith("talon_event ")
-    ]
-
-
-async def test_runtime_registers_clock_tool_without_web_or_cron_tools(monkeypatch) -> None:
-    captured: dict[str, Any] = {}
-    graph = RecordingGraph()
-
-    def fake_create_deep_agent(**kwargs: Any) -> RecordingGraph:
-        captured.update(kwargs)
-        return graph
-
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", fake_create_deep_agent)
-
-    runtime = DeepAgentRuntime(
-        model="test:model",
-        cron_store=None,
-        include_web_tools=False,
-    )
-
-    await runtime.start()
-
-    names = {_tool_name(tool) for tool in captured["tools"]}
-    assert "current_time" in names
-    assert not names.intersection({"web_search", "fetch_url", "create_cron_job"})
 
 
 async def test_stop_keeps_resources_open_while_a_worker_may_still_write(

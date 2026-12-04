@@ -20,7 +20,7 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.model_selection import ModelSelectionMiddleware
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.test_host import _config, _wait_for_request
+from tests.unit_tests.host_helpers import host_config, wait_for_request
 from tests.unit_tests.test_model_selection import (
     ReplyModel,
     SelectableAgent,
@@ -61,17 +61,17 @@ class EffortAgent(SelectableAgent):
     ],
 )
 async def test_effort_persists_per_model_and_captures_each_turn(tmp_path: Path, spec: str) -> None:
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     agent, channel = EffortAgent(), _operator_channel()
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("op", "/effort xhigh"))
         await host.receive_message(channel, _from("op", "first"))
-        await _wait_for_request(agent, "first")
+        await wait_for_request(agent, "first")
         await host.receive_message(channel, _from("op", "/effort low", "other"))
         await host.receive_message(channel, _from("op", "second", "second"))
-        await _wait_for_request(agent, "second")
+        await wait_for_request(agent, "second")
         assert [r.effort for r in agent.requests] == ["xhigh", "low"]
         await host.receive_message(channel, _from("op", f"/model {spec}"))
         await host.receive_message(channel, _from("op", "/effort"))
@@ -101,7 +101,7 @@ async def test_effort_persists_per_model_and_captures_each_turn(tmp_path: Path, 
 
 
 async def test_effort_rejects_unauthorized_and_unsupported_changes(tmp_path: Path) -> None:
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     agent, channel = EffortAgent(), _operator_channel()
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
@@ -117,7 +117,7 @@ async def test_effort_rejects_unauthorized_and_unsupported_changes(tmp_path: Pat
 
 
 async def test_failed_save_keeps_previous_effort(tmp_path: Path, monkeypatch) -> None:
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     agent, channel = EffortAgent(), _operator_channel()
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()

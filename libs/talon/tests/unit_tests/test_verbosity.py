@@ -14,8 +14,8 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import SendResult
 from deepagents_talon.messaging import MESSAGE_HANDLER, progress_messages, send_message
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.conftest import RecordingChannel
-from tests.test_host import _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import host_config
 from tests.unit_tests.test_messaging import ToolCallingModel
 
 if TYPE_CHECKING:
@@ -111,7 +111,7 @@ async def test_multistep_turns_through_host(
     snapshot = runtime.approval_store.ensure()
     runtime.approval_store.update({"work": False, "send_message": False}, snapshot.revision)
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=runtime, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=runtime, channels=[channel])
     await host.start()
     try:
         for turn in range(2):

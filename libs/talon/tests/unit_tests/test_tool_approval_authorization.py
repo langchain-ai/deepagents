@@ -8,8 +8,8 @@ import pytest
 from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.host import TalonHost, _BackgroundRoute, _Turn
 from deepagents_talon.interfaces import ChannelMessage
-from tests.conftest import RecordingChannel
-from tests.test_host import RoutedAgent, _config, _cron_job
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import RoutedAgent, cron_job, host_config
 
 
 @pytest.mark.parametrize(
@@ -37,7 +37,7 @@ async def test_channel_operator_identity(tmp_path, case):
         exposure=ChannelExposure(mode=mode, operator_ids=frozenset(operators))
     )
     agent = RoutedAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.receive_message(
         channel,
         ChannelMessage(
@@ -62,7 +62,7 @@ async def test_missing_trusted_exposure_denies(tmp_path, config):
     if config is not None:
         channel.config = config
     agent = RoutedAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.receive_message(
         channel,
         ChannelMessage(
@@ -81,9 +81,9 @@ async def test_background_delivery_drops_origin_authority(tmp_path, scheduled):
     channel = RecordingChannel()
     channel.config = SimpleNamespace(exposure=ChannelExposure(operator_ids=frozenset({"alice"})))
     agent = RoutedAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     if scheduled:
-        await host.run_scheduled_job(_cron_job(tmp_path))
+        await host.run_scheduled_job(cron_job(tmp_path))
     else:
         await host.receive_message(
             channel,
@@ -122,7 +122,7 @@ async def test_route_metadata_cannot_grant_authority(tmp_path, route_metadata):
     channel = RecordingChannel()
     channel.config = SimpleNamespace(exposure=ChannelExposure())
     agent = RoutedAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     route = _BackgroundRoute(
         channel=channel,
         message=ChannelMessage(
@@ -144,7 +144,7 @@ async def test_route_metadata_cannot_grant_authority(tmp_path, route_metadata):
 
 async def test_direct_invocation_defaults_to_deny(tmp_path):
     agent = RoutedAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[])
     await host._invoke_agent(
         conversation_id="chat",
         text="edit policy",

@@ -16,8 +16,8 @@ from deepagents_talon.context_doctor import _usage
 from deepagents_talon.host import TalonHost
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config, _wait_for_request
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config, wait_for_request
 
 
 @pytest.fixture
@@ -174,11 +174,11 @@ class DiagnosticAgent(BlockingAgent):
 async def test_command_does_not_interrupt_active_work_and_follows_new_thread(tmp_path):
     agent = DiagnosticAgent()
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await channel.receive("block")
-        await _wait_for_request(agent, "block")
+        await wait_for_request(agent, "block")
         active = host._tasks["test:chat"]
         await channel.receive("/context-doctor")
         assert channel.sent[-1] == ("chat", "audit:test:chat")
@@ -202,7 +202,7 @@ async def test_command_handles_unavailable_and_failed_diagnostics(tmp_path, fail
 
     agent = FailingAgent() if failure else BlockingAgent()
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await asyncio.wait_for(channel.receive("/context-doctor"), timeout=1)

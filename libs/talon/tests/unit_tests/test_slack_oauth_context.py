@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from deepagents_talon.channels.slack import _SlackSdkGateway
-from tests.integration_tests.test_slack_host import _drain, _host, _mention
+from tests.unit_tests.flows.test_slack_host import _drain, _host, _mention
 
 if TYPE_CHECKING:
     from pathlib import Path

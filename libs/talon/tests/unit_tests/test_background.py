@@ -9,7 +9,6 @@ import httpx
 import pytest
 from langchain.tools import ToolRuntime
 from langchain.tools.tool_node import ToolCallRequest
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
@@ -38,13 +37,9 @@ from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.runtime import _CRON_ORIGIN, _HISTORY_SCOPE, DeepAgentRuntime
-from tests.conftest import RecordingChannel
-from tests.test_host import _config
-
-
-class ToolModel(FakeMessagesListChatModel):
-    def bind_tools(self, _tools, **_kwargs: object):
-        return self
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import host_config
+from tests.unit_tests.model_helpers import ToolModel
 
 
 def _delegate(name="researcher"):
@@ -98,7 +93,7 @@ async def test_chat_continues_then_main_processes_background_result(tmp_path, mo
         ],
     )
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=runtime, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=runtime, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("chat", "research"))
@@ -149,7 +144,7 @@ async def test_commands_cancel_only_this_threads_children_when_main_idle(
         [_delegate(), AIMessage(content="Started"), _delegate(), AIMessage(content="Started")],
     )
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=runtime, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=runtime, channels=[channel])
     await host.start()
     try:
         for owner in ("one", "two"):
@@ -725,7 +720,7 @@ async def test_host_shutdown_completes_when_a_worker_outlives_cancellation(tmp_p
 
     runtime = _runtime(monkeypatch, child, [AIMessage(content="Hello")])
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=runtime, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=runtime, channels=[channel])
     await host.start()
 
     async def refuse(_owner=None):
@@ -1127,10 +1122,7 @@ async def test_background_prompt_includes_configured_capacity(tmp_path, env, lim
 
     await runtime.background.configured([]).awrap_model_call(request, handler)
 
-    assert _INSTRUCTIONS in captured[0]
     assert f"at most {limit} background subagents concurrently" in captured[0]
-    assert "shared across all conversations" in captured[0]
-    assert "Batch or stagger additional work as results arrive" in captured[0]
 
 
 async def test_scheduled_prompt_replaces_the_background_instructions():

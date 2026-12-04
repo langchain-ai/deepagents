@@ -4,7 +4,6 @@ import asyncio
 
 import pytest
 from langchain.agents import create_agent
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -13,11 +12,7 @@ from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.tool_approvals import ToolApprovalStore
 from tests.archive_helpers import make_runtime, make_saver
-
-
-class ToolModel(FakeMessagesListChatModel):
-    def bind_tools(self, _tools, **_kwargs: object):
-        return self
+from tests.unit_tests.model_helpers import ToolModel
 
 
 @pytest.mark.parametrize("name", ["researcher", "prepared"])

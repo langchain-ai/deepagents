@@ -652,11 +652,14 @@ async def test_attachment_reload_and_invalid_edits_retain_effective_graph(tmp_pa
         await runtime.stop()
 
 
-@pytest.mark.parametrize("declared", [False, True])
+@pytest.mark.parametrize(
+    ("name", "declared"),
+    [("external-research", False), ("external-research", True), ("public-digging", True)],
+)
 async def test_web_tools_follow_the_declared_capability_not_the_agent_name(
-    tmp_path, monkeypatch, declared
+    tmp_path, monkeypatch, name, declared
 ):
-    path = tmp_path / "agents" / "external-research" / "AGENTS.md"
+    path = tmp_path / "agents" / name / "AGENTS.md"
     path.parent.mkdir(parents=True)
     frontmatter = "---\ndescription: Public research\ntools: []\n"
     path.write_text(
@@ -667,21 +670,7 @@ async def test_web_tools_follow_the_declared_capability_not_the_agent_name(
     await runtime.start()
     try:
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
-        assert agents["external-research"] == (["fetch_url"] if declared else [])
-    finally:
-        await runtime.stop()
-
-
-async def test_declared_web_capability_travels_with_a_renamed_agent(tmp_path, monkeypatch):
-    path = tmp_path / "agents" / "public-digging" / "AGENTS.md"
-    path.parent.mkdir(parents=True)
-    path.write_text("---\ndescription: Public research\ntools: []\nweb: true\n---\nResearch.")
-    model = ToolModel(responses=[AIMessage(content="Done")])
-    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=True)
-    await runtime.start()
-    try:
-        agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
-        assert agents["public-digging"] == ["fetch_url"]
+        assert agents[name] == (["fetch_url"] if declared else [])
     finally:
         await runtime.stop()
 

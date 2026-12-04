@@ -10,7 +10,7 @@ from deepagents_talon.channels.whatsapp import WhatsAppChannel
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult
-from tests.conftest import RecordingChannel
+from tests.channel_helpers import RecordingChannel
 
 if TYPE_CHECKING:
     from pathlib import Path

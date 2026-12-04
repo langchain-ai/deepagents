@@ -17,8 +17,8 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, SendResult
 from deepagents_talon.messaging import MESSAGE_HANDLER, ProgressMessages, send_message
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -248,7 +248,7 @@ async def test_host_progress_precedes_final_and_expires(tmp_path: Path, *, cance
     agent = ProgressAgent()
     channel = RecordingChannel()
     other = RecordingChannel("other")
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel, other])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel, other])
     await host.start()
     try:
         await channel.receive("block", conversation_id="origin")

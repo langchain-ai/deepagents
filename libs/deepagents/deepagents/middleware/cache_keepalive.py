@@ -16,7 +16,6 @@ import contextvars
 import logging
 import threading
 import time
-from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -47,16 +46,17 @@ _DEFAULT_MAX_PINGS = 6
 PING_TAG = "cache_keepalive"
 """Trace tag on every ping, so pings can be filtered out of turn and call counts."""
 
-_MAX_TRACKED_CALLS = 64
-"""Model calls whose tool calls never ran (rejected, interrupted) are dropped past this."""
+_LATE_GRACE_SECONDS = 30.0
+"""How late a ping may be; later, the cache entry may have expired and a ping would rewrite it."""
 
 
 @dataclass
 class _PendingCall:
-    """The last model request whose tool calls are now running."""
+    """A thread's last model request, kept while its tool calls run."""
 
     request: ModelRequest
     started_at: float
+    tool_call_ids: set[str]
     handler: Callable[[ModelRequest], ModelResponse] | None = None
     ahandler: Callable[[ModelRequest], Awaitable[ModelResponse]] | None = None
     active_tools: int = 0
@@ -68,6 +68,12 @@ class _PendingCall:
 def _messages(response: ModelCallResult) -> list[Any]:
     """Return the messages of a model call result."""
     return response.result if isinstance(response, ModelResponse) else [response]
+
+
+def _thread_key() -> str:
+    """Return the current thread's id, or `""` when the run has none."""
+    config = var_child_runnable_config.get() or {}
+    return str((config.get("configurable") or {}).get("thread_id", ""))
 
 
 def _tool_call_ids(response: ModelCallResult) -> list[str]:
@@ -121,9 +127,13 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
     Pings start only for tool calls that follow an Anthropic model call, stop as
     soon as the last of those tool calls finishes, and stop for good after
     `max_pings` pings or the first ping error, so a hung tool costs at most
-    `max_pings` cache reads. Requests that use extended thinking with a token budget are never
-    pinged, since a ping would change the budget and miss the cache. Pings
-    appear in traces as model calls with one output token, tagged `cache_keepalive` and `nostream` so they never reach a
+    `max_pings` cache reads. Each thread keeps only its latest model call. A
+    tool call that starts after that call's cache entry may have expired (for
+    example, after a long human review) is not pinged, since a ping would only
+    rewrite the cache. Requests that use extended thinking with a token budget
+    are never pinged, since a ping would change the budget and miss the cache.
+    Pings appear in traces as model calls with one output token, tagged
+    `cache_keepalive` and `nostream` so they never reach a
     `messages` stream. Requests to other providers pass through untouched.
 
     !!! warning "Experimental"
@@ -158,7 +168,7 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         super().__init__()
         self.interval = interval
         self.max_pings = max_pings
-        self._pending: OrderedDict[str, _PendingCall] = OrderedDict()
+        self._pending: dict[str, _PendingCall] = {}
         self._lock = threading.Lock()
         self._warned_thinking = False
 
@@ -176,27 +186,45 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
             return False
         return True
 
-    def _register(self, response: ModelCallResult, call: _PendingCall) -> None:
-        """Remember `call` for each tool call in `response`."""
+    def _register(self, call: _PendingCall) -> None:
+        """Make `call` the thread's pending model call, or clear it if it called no tools."""
+        key = _thread_key()
         with self._lock:
-            for tool_call_id in _tool_call_ids(response):
-                self._pending[tool_call_id] = call
-            while len(self._pending) > _MAX_TRACKED_CALLS:
-                self._pending.popitem(last=False)
+            if call.tool_call_ids:
+                self._pending[key] = call
+            else:
+                self._pending.pop(key, None)
 
-    def _claim(self, request: ToolCallRequest) -> _PendingCall | None:
-        """Take the pending model call for this tool call and count it as running."""
+    def _claim(self, request: ToolCallRequest) -> tuple[_PendingCall | None, bool]:
+        """Count this tool call as running on its model call.
+
+        Returns the call, or `None` when there is nothing to keep warm, and
+        whether this is the first of its tool calls to start, which starts pings.
+        """
+        key = _thread_key()
+        tool_call_id = request.tool_call.get("id") or ""
         with self._lock:
-            call = self._pending.pop(request.tool_call.get("id") or "", None)
-            if call is not None:
-                call.active_tools += 1
-            return call
+            call = self._pending.get(key)
+            if call is None or tool_call_id not in call.tool_call_ids:
+                return None, False
+            call.tool_call_ids.discard(tool_call_id)
+            if not call.tool_call_ids:
+                del self._pending[key]
+            if call.active_tools == 0 and self._late(call):
+                # The cache entry may already be gone, e.g. after a long human review.
+                return None, False
+            call.active_tools += 1
+            return call, call.active_tools == 1
 
     def _release(self, call: _PendingCall) -> bool:
         """Count one tool call as finished; return whether none are left running."""
         with self._lock:
             call.active_tools -= 1
             return call.active_tools == 0
+
+    def _late(self, call: _PendingCall) -> bool:
+        """Whether a ping now would be too late to refresh the cache entry."""
+        return time.monotonic() > call.started_at + self.interval + _LATE_GRACE_SECONDS
 
     def _next_delay(self, call: _PendingCall) -> float:
         """Seconds until the cache entry is due for a refresh."""
@@ -223,7 +251,8 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         started_at = time.monotonic()
         response = handler(request)
         if self._pingable(request):
-            self._register(response, _PendingCall(request=request, started_at=started_at, handler=handler))
+            ids = set(_tool_call_ids(response))
+            self._register(_PendingCall(request=request, started_at=started_at, tool_call_ids=ids, handler=handler))
         return response
 
     async def awrap_model_call(
@@ -235,12 +264,15 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         started_at = time.monotonic()
         response = await handler(request)
         if self._pingable(request):
-            self._register(response, _PendingCall(request=request, started_at=started_at, ahandler=handler))
+            ids = set(_tool_call_ids(response))
+            self._register(_PendingCall(request=request, started_at=started_at, tool_call_ids=ids, ahandler=handler))
         return response
 
     def _ping_loop(self, call: _PendingCall) -> None:
         """Ping until the tool calls finish, `max_pings` is reached, or a ping fails."""
         while call.pings < self.max_pings and not call.stop.wait(self._next_delay(call)):
+            if self._late(call):
+                return
             call.started_at = time.monotonic()
             call.pings += 1
             try:
@@ -255,6 +287,8 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         """Ping until cancelled, `max_pings` is reached, or a ping fails (async version)."""
         while call.pings < self.max_pings:
             await asyncio.sleep(self._next_delay(call))
+            if self._late(call):
+                return
             call.started_at = time.monotonic()
             call.pings += 1
             try:
@@ -271,10 +305,10 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
     ) -> ToolMessage | Command[Any]:
         """Keep the cache warm in a background thread while the tool runs."""
-        call = self._claim(request)
+        call, first = self._claim(request)
         if call is None or call.handler is None:
             return handler(request)
-        if call.active_tools == 1:
+        if first:
             call.stop = threading.Event()
             context = contextvars.copy_context()
             threading.Thread(target=context.run, args=(self._ping_loop, call), daemon=True).start()
@@ -290,10 +324,10 @@ class AnthropicCacheKeepaliveMiddleware(AgentMiddleware[Any, Any, Any]):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
         """Keep the cache warm in a background task while the tool runs (async version)."""
-        call = self._claim(request)
+        call, first = self._claim(request)
         if call is None or call.ahandler is None:
             return await handler(request)
-        if call.active_tools == 1:
+        if first:
             call.task = asyncio.create_task(self._aping_loop(call))
         try:
             return await handler(request)

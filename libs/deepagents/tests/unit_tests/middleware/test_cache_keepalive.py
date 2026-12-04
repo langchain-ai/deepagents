@@ -11,7 +11,7 @@ from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolC
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_core.runnables.config import ensure_config
+from langchain_core.runnables.config import ensure_config, var_child_runnable_config
 from langgraph.constants import TAG_NOSTREAM
 
 from deepagents.middleware import AnthropicCacheKeepaliveMiddleware
@@ -182,6 +182,98 @@ def test_sync_path_pings_and_stops() -> None:
     assert 2 <= pings <= 4
     time.sleep(INTERVAL * 3)
     assert len(recorder.pings) == pings
+
+
+async def test_tool_starting_after_cache_may_have_expired_is_not_pinged(monkeypatch: pytest.MonkeyPatch) -> None:
+    # e.g. a tool call held for human review past the cache TTL: a ping would only rewrite the cache.
+    monkeypatch.setattr("deepagents.middleware.cache_keepalive._LATE_GRACE_SECONDS", 0.0)
+    mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL)
+    recorder = _Recorder()
+
+    async def model_handler(request: ModelRequest) -> ModelResponse:
+        return recorder.respond(request, ("t1",))
+
+    async def tool_handler(request: ToolCallRequest) -> ToolMessage:
+        await asyncio.sleep(INTERVAL * 3)
+        return ToolMessage("done", tool_call_id=request.tool_call["id"])
+
+    await mw.awrap_model_call(_request(), model_handler)
+    await asyncio.sleep(INTERVAL * 2)
+    await mw.awrap_tool_call(_tool_request("t1"), tool_handler)
+    assert recorder.pings == []
+
+
+async def test_new_model_call_in_thread_replaces_the_pending_one() -> None:
+    mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL)
+    recorder = _Recorder()
+
+    async def first(request: ModelRequest) -> ModelResponse:
+        return recorder.respond(request, ("old",))
+
+    async def second(_request: ModelRequest) -> ModelResponse:
+        return ModelResponse(result=[AIMessage(content="final answer")])
+
+    async def tool_handler(request: ToolCallRequest) -> ToolMessage:
+        await asyncio.sleep(INTERVAL * 1.5)
+        return ToolMessage("done", tool_call_id=request.tool_call["id"])
+
+    await mw.awrap_model_call(_request(), first)
+    await mw.awrap_model_call(_request(), second)
+    await mw.awrap_tool_call(_tool_request("old"), tool_handler)
+    assert recorder.pings == []
+
+
+async def test_threads_keep_separate_pending_calls() -> None:
+    mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL)
+    recorders = {"a": _Recorder(), "b": _Recorder()}
+
+    async def run(thread_id: str) -> None:
+        var_child_runnable_config.set({"configurable": {"thread_id": thread_id}})
+        recorder = recorders[thread_id]
+
+        async def model_handler(request: ModelRequest) -> ModelResponse:
+            return recorder.respond(request, (f"{thread_id}-1",))
+
+        async def tool_handler(request: ToolCallRequest) -> ToolMessage:
+            await asyncio.sleep(INTERVAL * 1.5)
+            return ToolMessage("done", tool_call_id=request.tool_call["id"])
+
+        await mw.awrap_model_call(_request(), model_handler)
+        await asyncio.sleep(0)  # let the other thread register its own model call
+        await mw.awrap_tool_call(_tool_request(f"{thread_id}-1"), tool_handler)
+
+    await asyncio.gather(run("a"), run("b"))
+    assert len(recorders["a"].pings) == 1
+    assert len(recorders["b"].pings) == 1
+
+
+def test_parallel_sync_tool_calls_start_exactly_one_ping_loop() -> None:
+    mw = AnthropicCacheKeepaliveMiddleware(interval=INTERVAL, max_pings=50)
+    recorder = _Recorder()
+    lock = threading.Lock()
+    ids = tuple(f"t{i}" for i in range(8))
+
+    def model_handler(request: ModelRequest) -> ModelResponse:
+        with lock:
+            return recorder.respond(request, ids)
+
+    barrier = threading.Barrier(len(ids))
+
+    def tool_handler(request: ToolCallRequest) -> ToolMessage:
+        time.sleep(INTERVAL * 2.5)
+        return ToolMessage("done", tool_call_id=request.tool_call["id"])
+
+    def run(tool_call_id: str) -> None:
+        barrier.wait()
+        mw.wrap_tool_call(_tool_request(tool_call_id), tool_handler)
+
+    mw.wrap_model_call(_request(), model_handler)
+    threads = [threading.Thread(target=run, args=(i,)) for i in ids]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert 1 <= len(recorder.pings) <= 3
 
 
 def test_unknown_tool_call_passes_through() -> None:

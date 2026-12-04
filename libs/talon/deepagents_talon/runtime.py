@@ -73,7 +73,7 @@ from deepagents_talon.codex_sessions import (
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
-from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools
+from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
 from deepagents_talon.dcode_sessions import (
     SEND_TOOL as DCODE_SEND_TOOL,
     DcodeSessions,
@@ -662,6 +662,8 @@ class DeepAgentRuntime:
         tools: list[BaseTool | Callable[..., object]] = [current_time, message_main_agent]
         if isinstance(self.checkpointer, ConversationSaver):
             tools.extend(conversation_tools(self.checkpointer.archive, _current_history_scope))
+        if self.cron_store is not None:
+            tools.extend(PlannerWakeTools(store=self.cron_store).as_langchain_tools())
         return tools
 
     def _planner_middleware(

@@ -229,7 +229,11 @@ async def test_idless_occurrences_survive_checkpoint_retries_and_reopening(tmp_p
     path = str(tmp_path / "archive.sqlite")
     backend = InMemorySaver()
     first, second = _checkpoint(), _checkpoint()
-    messages = [HumanMessage("yes"), HumanMessage("yes"), HumanMessage("noted", id="stable")]
+    messages = [
+        HumanMessage("yes", id=None),
+        HumanMessage("yes", id=None),
+        HumanMessage("noted", id="stable"),
+    ]
     first["channel_values"]["messages"] = messages
     second["channel_values"]["messages"] = messages
     for checkpoint in (first, first, second, second):

@@ -63,6 +63,7 @@ from deepagents_talon.background import (
     BackgroundCompletionHandler,
     BackgroundJobInfo,
     BackgroundSubagents,
+    WorkerLifecycleHandler,
     _track_consumed_results,
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
@@ -96,6 +97,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalDecision,
     ToolApprovalHandler,
     ToolApprovalRequest,
+    ToolApprovalTimeoutError,
 )
 from deepagents_talon.mcp import _cancel_mcp_elicitation
 from deepagents_talon.mcp_middleware import (
@@ -698,13 +700,6 @@ class DeepAgentRuntime:
     def _planner_goals_path(self) -> str:
         return str(self._planner_dir() / "GOALS.md")
 
-    def _web_tools_map(self) -> dict[str, BaseTool]:
-        web_tools = _tool_map([fetch_url]) if self.include_web_tools else {}
-        tavily_key = self.env.get("TAVILY_API_KEY", "").strip()
-        if self.include_web_tools and tavily_key:
-            web_tools["web_search"] = create_web_search_tool(tavily_key)
-        return web_tools
-
     def _build_planner_tools(self) -> list[BaseTool | Callable[..., object]]:
         tools: list[BaseTool | Callable[..., object]] = [current_time, message_main_agent]
         if isinstance(self.checkpointer, ConversationSaver):
@@ -728,6 +723,13 @@ class DeepAgentRuntime:
             ),
             "tools": [],
         }
+
+    def _web_tools_map(self) -> dict[str, BaseTool]:
+        web_tools = _tool_map([fetch_url]) if self.include_web_tools else {}
+        tavily_key = self.env.get("TAVILY_API_KEY", "").strip()
+        if self.include_web_tools and tavily_key:
+            web_tools["web_search"] = create_web_search_tool(tavily_key)
+        return web_tools
 
     def _planner_worker_catalog(self, fallback: Mapping[str, BaseTool]) -> dict[str, BaseTool]:
         base = self._full_tool_catalog or dict(fallback)
@@ -888,6 +890,14 @@ class DeepAgentRuntime:
     def set_planner_worker_handler(self, handler: BackgroundCompletionHandler | None) -> None:
         """Register the host callback invoked when a Planner Worker finishes or fails."""
         self.planner_background.set_completion_handler(handler)
+
+    def set_planner_approval_handler(self, handler: ToolApprovalHandler | None) -> None:
+        """Register the host callback invoked when a Planner Worker hits a gated tool."""
+        self.planner_background.set_approval_handler(handler)
+
+    def set_planner_worker_lifecycle_handler(self, handler: WorkerLifecycleHandler | None) -> None:
+        """Register the host callback invoked on Planner Worker lifecycle transitions."""
+        self.planner_background.set_lifecycle_handler(handler)
 
     def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
         """Return currently active Planner Workers across all Goals."""
@@ -1982,13 +1992,18 @@ async def _approval_decision(
         )
         return "reject", _CHANNEL_AUTO_DENY_MESSAGE, "channel_auto_deny"
 
-    decision = await handler(
-        ToolApprovalRequest(
-            conversation_id=request.conversation_id,
-            interrupt_id=interrupt_id,
-            action_requests=tuple(action_requests),
+    source_label = "Planner" if request.metadata.get("trigger") == "planner" else None
+    try:
+        decision = await handler(
+            ToolApprovalRequest(
+                conversation_id=request.conversation_id,
+                interrupt_id=interrupt_id,
+                action_requests=tuple(action_requests),
+                source_label=source_label,
+            )
         )
-    )
+    except ToolApprovalTimeoutError:
+        return "reject", "Tool approval expired without Owner response.", "expired"
     if decision == "approve":
         return "approve", None, "operator"
     return "reject", "Denied by operator.", "operator"

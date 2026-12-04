@@ -32,6 +32,12 @@ from deepagents_talon.model_selection import (
 )
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
+from deepagents_talon.tool_approvals import (
+    ACTIVE_SUBAGENT_APPROVAL,
+    DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
+    approval_decision_payload,
+    extract_approval_batch,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -49,6 +55,7 @@ if TYPE_CHECKING:
     from langgraph.types import Checkpointer
 
     from deepagents_talon.hooks import TalonHooks
+    from deepagents_talon.tool_approvals import SubagentApprovalContext
 
 
 class LocalSubAgent(SubAgent):
@@ -377,6 +384,25 @@ def _extract_thread_id(config: RunnableConfig) -> str | None:
     return raw if isinstance(raw, str) and raw else None
 
 
+async def _resolve_subagent_approval(
+    remaining: Sequence[object],
+    approval_ctx: SubagentApprovalContext,
+) -> dict[str, dict[str, object]]:
+    actions = extract_approval_batch(remaining)
+    decision, reject_message = await approval_ctx.request_approval(
+        next(iter(actions)),
+        tuple(action for batch in actions.values() for action in batch),
+    )
+    return {
+        interrupt_id: {
+            "decisions": approval_decision_payload(
+                decision, count=len(batch), reject_message=reject_message
+            )
+        }
+        for interrupt_id, batch in actions.items()
+    }
+
+
 async def _invoke_fresh_graph(
     graph: object,
     state: dict[str, object],
@@ -388,29 +414,33 @@ async def _invoke_fresh_graph(
     child_graph = cast("CompiledStateGraph[Any, Any, Any, Any]", graph)
     if hooks is None and checkpointer is False:
         return await child_graph.ainvoke(_task_only(state))
-    child_config: RunnableConfig = {
-        "configurable": {
-            "thread_id": thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
-        },
+    resolved_thread_id = thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
+    run_config: RunnableConfig = {
+        "configurable": {"thread_id": resolved_thread_id},
         "recursion_limit": _FRESH_AGENT_RECURSION_LIMIT,
     }
     if (scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
-        child_config["metadata"] = {**scope, "talon_history_read_only": True}
-    if hooks is None:
-        return await child_graph.ainvoke(_task_only(state), child_config)
-    result = await child_graph.ainvoke(_task_only(state), child_config, context=hooks.context)
-    for _ in range(_FRESH_AGENT_RECURSION_LIMIT):
-        hooks.record(result)
+        run_config["metadata"] = {**scope, "talon_history_read_only": True}
+    invoke_kwargs: dict[str, Any] = {"context": hooks.context} if hooks is not None else {}
+    result = await child_graph.ainvoke(_task_only(state), run_config, **invoke_kwargs)
+    approval_rounds = 0
+    for _ in range(max(_FRESH_AGENT_RECURSION_LIMIT, DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS)):
+        if hooks is not None:
+            hooks.record(result)
         interrupts = result.get("__interrupt__", ())
         if not interrupts:
             return result
-        remaining, responses = await hooks.resume(interrupts)
+        remaining, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
         if remaining:
-            return result
-        result = await child_graph.ainvoke(
-            Command(resume=responses), child_config, context=hooks.context
-        )
-    msg = "Subagent exceeded its hook resume limit"
+            approval_ctx = ACTIVE_SUBAGENT_APPROVAL.get()
+            if approval_ctx is None or checkpointer is False:
+                return result
+            if approval_rounds >= DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS:
+                break
+            approval_rounds += 1
+            responses.update(await _resolve_subagent_approval(remaining, approval_ctx))
+        result = await child_graph.ainvoke(Command(resume=responses), run_config, **invoke_kwargs)
+    msg = "Subagent exceeded its hook or tool approval resume limit"
     raise RuntimeError(msg)
 
 

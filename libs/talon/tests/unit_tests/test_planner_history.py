@@ -21,14 +21,16 @@ from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest, ChannelMessage
+from deepagents_talon.interfaces import AgentRequest, ChannelMessage, ToolApprovalRequest
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HOME_ACTIVE,
+    InFlightWorkerRecord,
     PlannerEvent,
     PlannerState,
     current_planner_history_scope,
     planner_thread_id,
+    save_planner_state,
 )
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.archive_helpers import make_runtime, make_saver, open_vector_archive
@@ -527,3 +529,118 @@ async def test_host_planner_turn_passes_home_history_scope_and_reloads_history_c
         reloaded = TalonHost(config=config, agent=runtime, channels=[channel])
         assert reloaded.planner_state.home is not None
         assert reloaded.planner_state.home.archive_chat == "987654"
+
+
+class _FakeResetRuntime:
+    history_enabled = True
+    default_model = "test:model"
+
+    def __init__(self) -> None:
+        self.cleared: list[tuple[str, str]] = []
+        self.cancelled_workers = 0
+        self.worker_handler: object = None
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def invoke(self, _request: AgentRequest) -> object:
+        return type("R", (), {"text": "ok", "background_results": ()})()
+
+    async def clear_history(self, channel: str, chat: str) -> None:
+        self.cleared.append((channel, chat))
+
+    def set_planner_worker_handler(self, handler: object) -> None:
+        self.worker_handler = handler
+
+    def list_planner_workers(self) -> list[object]:
+        return []
+
+    async def cancel_planner_workers(self) -> bool:
+        self.cancelled_workers += 1
+        return True
+
+
+async def test_reset_all_history_cancels_planner_workers_approvals_and_preserves_last_wake(
+    tmp_path: Path,
+) -> None:
+    """`/reset-all-history` cancels Planner Workers/approvals and preserves `last_wake_at`."""
+    channel = RecordingChannel(provider="slack")
+    channel.config = type(
+        "Cfg",
+        (),
+        {"exposure": ChannelExposure(operator_ids=frozenset({"UOWNER"}))},
+    )()
+    config = TalonConfig(assistant_id="test", home=tmp_path, env={})
+    runtime = _FakeResetRuntime()
+    host = TalonHost(config=config, agent=runtime, channels=[channel])  # type: ignore[arg-type]
+    await host.start()
+    try:
+        await host.receive_message(
+            channel,
+            ChannelMessage(
+                conversation_id="D_HOME",
+                text="/planner on",
+                sender_id="UOWNER",
+                metadata={"is_dm": True},
+            ),
+        )
+        last_wake = "2026-06-01T12:00:00+00:00"
+        state = PlannerState(
+            enabled=True,
+            home=host.planner_state.home,
+            thread_generation=0,
+            last_wake_at=last_wake,
+            in_flight_workers=(
+                InFlightWorkerRecord(
+                    task_id="w-1",
+                    name="worker",
+                    goal="g1",
+                    status="awaiting_approval",
+                    pending_tools=("deploy",),
+                ),
+            ),
+            pending_planner_approval_tools=("deploy",),
+        )
+        save_planner_state(config.planner_state_path, state)
+        host._planner_state = state
+        approval_task = asyncio.create_task(
+            host._request_planner_tool_approval(
+                ToolApprovalRequest(
+                    conversation_id="w-1",
+                    interrupt_id="int-reset",
+                    action_requests=({"name": "deploy", "args": {}},),
+                    source_label="Planner Worker `worker` (w-1)",
+                    goal="g1",
+                )
+            )
+        )
+        for _ in range(50):
+            if host._pending_planner_approvals:
+                break
+            await asyncio.sleep(0.01)
+        assert host._pending_planner_approvals
+
+        await host.receive_message(
+            channel,
+            ChannelMessage(
+                conversation_id="D_HOME",
+                text="/reset-all-history",
+                sender_id="UOWNER",
+                metadata={"is_dm": True},
+            ),
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await approval_task
+
+        assert runtime.cancelled_workers == 1
+        assert host._pending_planner_approvals == {}
+        assert host.planner_state.thread_generation == 1
+        assert host.planner_state.last_wake_at == last_wake
+        assert host.planner_state.in_flight_workers == ()
+        assert host.planner_state.pending_planner_approval_tools == ()
+        assert ("planner", "planner") in runtime.cleared
+    finally:
+        await host.stop()

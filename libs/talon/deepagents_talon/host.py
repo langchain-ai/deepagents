@@ -94,6 +94,8 @@ from deepagents_talon.pairing import (
     sender_jobs,
 )
 from deepagents_talon.planner import (
+    PLANNER_ARCHIVE_CHANNEL,
+    PLANNER_ARCHIVE_CHAT,
     HomeConversation,
     PlannerEvent,
     PlannerRunner,
@@ -960,6 +962,7 @@ class TalonHost:
             conversation_id=message.conversation_id,
             conversation_root=conversation_root,
             sender_id=message.sender_id,
+            history_chat=_history_chat(message, provider),
         )
         previous_home = self._planner_state.home
         updated = PlannerState(
@@ -1138,6 +1141,11 @@ class TalonHost:
         selected_effort = self._effort_selections.get(
             selected_model or getattr(self.agent, "default_model", "")
         )
+        home = self._planner_state.home
+        planner_metadata: dict[str, object] = {"trigger": "planner"}
+        if home is not None:
+            planner_metadata["history_channel"] = home.channel
+            planner_metadata["history_chat"] = home.archive_chat
         self._active_planner_thread_id = thread_id
         with langsmith_trace_context(
             self.config.env,
@@ -1149,7 +1157,7 @@ class TalonHost:
                 AgentRequest(
                     conversation_id=thread_id,
                     text=format_planner_events(events),
-                    metadata={"trigger": "planner"},
+                    metadata=planner_metadata,
                     planner_main_agent_handler=self._enqueue_planner_to_main,
                     model=selected_model,
                     effort=selected_effort,
@@ -1801,6 +1809,28 @@ class TalonHost:
             )
             raise
 
+    def _matches_home_archive_scope(self, channel_key: str, history_chat: str) -> bool:
+        home = self._planner_state.home
+        return (
+            home is not None and home.channel == channel_key and home.archive_chat == history_chat
+        )
+
+    async def _cancel_for_history_reset(
+        self,
+        roots: set[str],
+        *,
+        clears_planner: bool,
+    ) -> bool:
+        for root in roots:
+            current = self._agent_conversation_id(root)
+            if await self._cancel_conversation_tasks(current) is _CancelOutcome.TIMEOUT:
+                return False
+        if clears_planner:
+            if not await self._planner_runner.cancel_in_flight():
+                return False
+            await self._cancel_planner_deliveries()
+        return True
+
     async def _reset_all_history(
         self,
         channel: ChannelAdapter,
@@ -1815,18 +1845,19 @@ class TalonHost:
                 lambda: channel.send_message(chat, "History reset is unavailable.")
             )
             return
+        clears_planner = self._matches_home_archive_scope(channel_key, history_chat)
         scope = (channel_key, history_chat)
         roots = {
             root for root, history_scope in self._history_roots.items() if history_scope == scope
         }
         roots.add(conversation_root)
-        for root in roots:
-            current = self._agent_conversation_id(root)
-            if await self._cancel_conversation_tasks(current) is _CancelOutcome.TIMEOUT:
-                await send_with_retry(lambda: channel.send_message(chat, _CANCEL_TIMEOUT_MESSAGE))
-                return
+        if not await self._cancel_for_history_reset(roots, clears_planner=clears_planner):
+            await send_with_retry(lambda: channel.send_message(chat, _CANCEL_TIMEOUT_MESSAGE))
+            return
         previous_resets = self._conversation_resets
+        previous_planner = self._planner_state
         bumped = False
+        bumped_planner = False
         try:
             # Persist the counter before clearing, because the reverse order can erase
             # history while leaving the conversation on its old thread id. The rollback
@@ -1840,17 +1871,39 @@ class TalonHost:
             _save_conversation_resets(self.config.conversation_state_path, next_resets)
             self._conversation_resets = next_resets
             bumped = True
+            if clears_planner:
+                next_planner = PlannerState(
+                    enabled=previous_planner.enabled,
+                    home=previous_planner.home,
+                    thread_generation=previous_planner.thread_generation + 1,
+                )
+                save_planner_state(self.config.planner_state_path, next_planner)
+                self._planner_state = next_planner
+                bumped_planner = True
             await self.agent.clear_history(channel_key, history_chat)
+            if clears_planner:
+                await self.agent.clear_history(PLANNER_ARCHIVE_CHANNEL, PLANNER_ARCHIVE_CHAT)
         except Exception:  # noqa: BLE001  # Report failure without disclosing stored history.
             logger.warning("Conversation history reset failed", exc_info=True)
             if bumped:
                 self._roll_back_conversation_resets(previous_resets)
+            if bumped_planner:
+                self._roll_back_planner_state(previous_planner)
             message = _HISTORY_RESET_FAILURE_MESSAGE
         else:
             message = (
                 "Cleared all conversation history for this chat. Started a fresh conversation."
             )
         await send_with_retry(lambda: channel.send_message(chat, message))
+
+    def _roll_back_planner_state(self, previous: PlannerState) -> None:
+        self._planner_state = previous
+        try:
+            save_planner_state(self.config.planner_state_path, previous)
+        except Exception:
+            logger.exception(
+                "Could not roll back the Planner thread generation after a failed history reset",
+            )
 
     def _roll_back_conversation_resets(self, previous: dict[str, int]) -> None:
         """Undo a counter bump whose history clear did not finish.

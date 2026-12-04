@@ -44,7 +44,7 @@ from langsmith import get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
-from deepagents_talon.archive import ArchiveScope, conversation_tools
+from deepagents_talon.archive import ArchiveScope, conversation_tools, planner_history_tools
 from deepagents_talon.archive_saver import ConversationSaver
 from deepagents_talon.attachments import stage_documents
 from deepagents_talon.authorization import (
@@ -116,11 +116,13 @@ from deepagents_talon.observability import (
     stable_log_ref,
 )
 from deepagents_talon.planner import (
+    PLANNER_ARCHIVE_SCOPE,
     PLANNER_HOME_ACTIVE,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
+    current_planner_history_scope,
     message_main_agent,
     message_planner,
     planner_system_prompt,
@@ -657,7 +659,10 @@ class DeepAgentRuntime:
         return web_tools
 
     def _build_planner_tools(self) -> list[BaseTool | Callable[..., object]]:
-        return [current_time, message_main_agent]
+        tools: list[BaseTool | Callable[..., object]] = [current_time, message_main_agent]
+        if isinstance(self.checkpointer, ConversationSaver):
+            tools.extend(conversation_tools(self.checkpointer.archive, _current_history_scope))
+        return tools
 
     def _planner_middleware(
         self,
@@ -1032,7 +1037,7 @@ class DeepAgentRuntime:
             question_scope(None),
             file_scope(None),
             _planner_home_scope(None),
-            _history_context(request),
+            _planner_history_context(request),
         ):
             async with (
                 self.checkpointer.protect_session(request.conversation_id)
@@ -1044,9 +1049,16 @@ class DeepAgentRuntime:
                     _request_model_content(request),
                     request,
                     activity,
-                    source="internal",
+                    source="planner",
                 )
-                return _last_text(state)
+                text = _last_text(state)
+                if isinstance(self.checkpointer, ConversationSaver) and text:
+                    await self.checkpointer.archive.record_delivery(
+                        PLANNER_ARCHIVE_SCOPE,
+                        request.conversation_id,
+                        text,
+                    )
+                return text
 
     async def invoke_planner(self, request: AgentRequest) -> AgentResult:
         """Invoke the dedicated orchestrator-only Planner graph for one turn.
@@ -1289,6 +1301,9 @@ class DeepAgentRuntime:
             )
         if isinstance(self.checkpointer, ConversationSaver):
             tools.extend(conversation_tools(self.checkpointer.archive, _current_history_scope))
+            tools.extend(
+                planner_history_tools(self.checkpointer.archive, current_planner_history_scope)
+            )
             tools.append(_delete_conversations_tool(self.checkpointer))
         if self.assistant_dir is not None or self.load_subagents is not None:
             tools.append(self._subagent_reload_tool())
@@ -1417,10 +1432,16 @@ class DeepAgentRuntime:
             "recursion_limit": self.recursion_limit,
             "configurable": {"thread_id": conversation_id},
         }
-        if (scope := _HISTORY_SCOPE.get()) is not None:
+        archive_scope = _ARCHIVE_SCOPE.get()
+        if archive_scope is not None:
+            config["metadata"] = {
+                **archive_scope,
+                "talon_history_read_only": False,
+            }
+        elif (scope := _HISTORY_SCOPE.get()) is not None:
             config["metadata"] = {
                 **scope,
-                "talon_history_read_only": _ARCHIVE_SCOPE.get() is None,
+                "talon_history_read_only": True,
             }
         if activity is not None:
             config["callbacks"] = [activity]
@@ -2370,6 +2391,20 @@ def _content_block_text(block: object) -> str:
         if isinstance(text, str):
             return text
     return ""
+
+
+@contextlib.contextmanager
+def _planner_history_context(request: AgentRequest) -> Generator[None]:
+    """Read from the Home Conversation archive while archiving into the Planner scope."""
+    history = _HISTORY_SCOPE.set(_history_scope(request))
+    archive = _ARCHIVE_SCOPE.set(PLANNER_ARCHIVE_SCOPE)
+    session = _HISTORY_SESSION.set(request.conversation_id)
+    try:
+        yield
+    finally:
+        _HISTORY_SCOPE.reset(history)
+        _ARCHIVE_SCOPE.reset(archive)
+        _HISTORY_SESSION.reset(session)
 
 
 @contextlib.contextmanager

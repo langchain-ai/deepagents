@@ -81,6 +81,9 @@ def _chunks(messages: Sequence[BaseMessage], timestamp: str) -> Iterator[Record]
             "search_conversations",
             "read_conversation",
             "list_conversations",
+            "search_planner_history",
+            "read_planner_history",
+            "list_planner_history",
         }:
             continue
         text = message.text
@@ -96,7 +99,7 @@ def _chunks(messages: Sequence[BaseMessage], timestamp: str) -> Iterator[Record]
                 "role": message.type,
                 "text": text[start : start + CHUNK_SIZE],
                 "search_text": text if part == 0 else "",
-                "indexable": (isinstance(message, HumanMessage) and source == "user")
+                "indexable": (isinstance(message, HumanMessage) and source in {"user", "planner"})
                 or (isinstance(message, AIMessage) and source == "delivered"),
             }
 

@@ -3,7 +3,7 @@
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from langchain.agents import create_agent
@@ -26,6 +26,7 @@ from tests.unit_tests.chat_model import GenericFakeChatModel
 async def test_fork_inherits_async_tools_without_parent_tasks(mode: str, middleware_kind: str) -> None:
     """A fork sees the parent's async tool definitions but none of the parent's tasks."""
     calls = [
+        {"name": "start_async_task", "args": {"description": "do work", "subagent_type": "remote"}, "id": "start", "type": "tool_call"},
         {"name": "check_async_task", "args": {"task_id": "parent-task"}, "id": "check", "type": "tool_call"},
         {"name": "cancel_async_task", "args": {"task_id": "parent-task"}, "id": "cancel", "type": "tool_call"},
     ]
@@ -110,7 +111,9 @@ async def test_fork_inherits_async_tools_without_parent_tasks(mode: str, middlew
     assert result["async_tasks"] == {"parent-task": task}
     replies = [m for m in worker.call_history[1]["messages"] if isinstance(m, ToolMessage) and m.tool_call_id in {c["id"] for c in calls}]
     assert len(replies) == len(calls)
-    assert all("belong to the agent that started you" in str(reply.content) for reply in replies)
+    for reply in replies:
+        expected = "cannot delegate to another subagent" if reply.tool_call_id == "start" else "belong to the agent that started you"
+        assert expected in str(reply.content)
     assert not client.mock_calls
 
 
@@ -133,7 +136,6 @@ async def test_fork_uses_its_own_async_middleware(mode: str, entrypoint: str, pa
                     content="",
                     tool_calls=[{"name": "start_async_task", "args": {"description": "do work", "subagent_type": "fork-remote"}, "id": "start"}],
                 ),
-                AIMessage(content="", tool_calls=[{"name": "cancel_async_task", "args": {"task_id": "fork-task"}, "id": "cancel"}]),
                 AIMessage(content="worker done"),
             ]
         )
@@ -164,14 +166,7 @@ async def test_fork_uses_its_own_async_middleware(mode: str, entrypoint: str, pa
             state_schema=AsyncSubAgentState,
         )
 
-    sync_client = MagicMock()
-    sync_client.threads.create.return_value = {"thread_id": "fork-task"}
-    sync_client.runs.create.return_value = {"run_id": "fork-run"}
-    async_client = MagicMock()
-    async_client.threads.create = AsyncMock(return_value={"thread_id": "fork-task"})
-    async_client.runs.create = AsyncMock(return_value={"run_id": "fork-run"})
-    async_client.runs.cancel = AsyncMock()
-    async_client.runs.get = AsyncMock(return_value={"run_id": "fork-run", "status": "running"})
+    client = MagicMock()
     inputs = {
         "messages": [HumanMessage(content="start")],
         "async_tasks": {
@@ -185,17 +180,15 @@ async def test_fork_uses_its_own_async_middleware(mode: str, entrypoint: str, pa
         },
     }
     with (
-        patch("deepagents.middleware.async_subagents.get_sync_client", return_value=sync_client),
-        patch("deepagents.middleware.async_subagents.get_client", return_value=async_client),
+        patch("deepagents.middleware.async_subagents.get_sync_client", return_value=client),
+        patch("deepagents.middleware.async_subagents.get_client", return_value=client),
     ):
         result = agent.invoke(inputs) if mode == "sync" else await agent.ainvoke(inputs)
 
     replies = {m.tool_call_id: str(m.content) for call in worker.call_history for m in call["messages"] if isinstance(m, ToolMessage)}
-    assert "Launched async subagent. task_id: fork-task" in replies["start"]
-    assert "Cancelled async subagent task: fork-task" in replies["cancel"]
+    start_tool = next(tool for tool in worker.call_history[0]["tools"] if tool.name == "start_async_task")
+    assert "fork-remote" in start_tool.description
+    assert "parent-remote" not in start_tool.description
+    assert "cannot delegate to another subagent" in replies["start"]
     assert result["async_tasks"] == inputs["async_tasks"]
-    client = sync_client if mode == "sync" else async_client
-    client.threads.create.assert_called_once()
-    client.runs.create.assert_called_once()
-    assert client.runs.create.call_args.kwargs["assistant_id"] == "fork-graph"
-    client.runs.cancel.assert_called_once_with(thread_id="fork-task", run_id="fork-run")
+    assert not client.mock_calls

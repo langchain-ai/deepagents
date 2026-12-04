@@ -57,7 +57,7 @@ from pydantic import BaseModel, Field
 from deepagents.middleware._blob_offload import _BLOB_PAYLOADS_KEY, _ahydrate_tool_messages, _hydrate_tool_messages
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN
-from deepagents.middleware.subagents import _FORKED_CONTEXT_KEY, _fork_messages, _refusal_in, _refusal_notice
+from deepagents.middleware.subagents import _FORK_RECURSION_REFUSAL, _FORKED_CONTEXT_KEY, _fork_messages, _refusal_in, _refusal_notice
 from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
 
 logger = logging.getLogger(__name__)
@@ -820,6 +820,8 @@ def _build_start_tool(
         subagent_type: str,
         runtime: ToolRuntime,
     ) -> str | Command:
+        if runtime.state.get(_FORKED_CONTEXT_KEY):
+            return _FORK_RECURSION_REFUSAL
         error = _validate_agent_type(agent_map, subagent_type)
         if error:
             return error
@@ -862,6 +864,8 @@ def _build_start_tool(
         subagent_type: str,
         runtime: ToolRuntime,
     ) -> str | Command:
+        if runtime.state.get(_FORKED_CONTEXT_KEY):
+            return _FORK_RECURSION_REFUSAL
         error = _validate_agent_type(agent_map, subagent_type)
         if error:
             return error

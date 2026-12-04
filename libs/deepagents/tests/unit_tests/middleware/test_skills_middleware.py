@@ -311,6 +311,51 @@ Content
     assert result["compatibility"] is None  # Empty string should become None
 
 
+def test_parse_skill_metadata_null_optional_fields() -> None:
+    """Test _parse_skill_metadata treats null optional fields as unset.
+
+    YAML parses `license:` (empty value) or `license: ~` as `None`. These must
+    not become the literal string "None".
+    """
+    for null_token in ("", "~"):
+        content = f"""---
+name: test-skill
+description: Test skill
+license: {null_token}
+compatibility: {null_token}
+---
+
+Content
+"""
+
+        result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+        assert result is not None
+        assert result["license"] is None
+        assert result["compatibility"] is None
+
+
+@pytest.mark.parametrize("field", ["name", "description"])
+def test_parse_skill_metadata_null_required_fields(field: str) -> None:
+    """Test _parse_skill_metadata rejects a null required field like a missing one.
+
+    YAML parses `description:` (empty value) or `description: ~` as `None`. This
+    must be skipped like a missing key, not loaded with the string "None".
+    """
+    for null_token in ("", "~"):
+        fields = {"name": "test-skill", "description": "A test skill"}
+        fields[field] = null_token
+        content = f"""---
+name: {fields["name"]}
+description: {fields["description"]}
+---
+
+Content
+"""
+
+        result = _parse_skill_metadata(content, "/skills/test-skill/SKILL.md", "test-skill")
+        assert result is None
+
+
 def test_parse_skill_metadata_compatibility_max_length(caplog: pytest.LogCaptureFixture) -> None:
     """Test _parse_skill_metadata truncates compatibility exceeding 500 chars.
 

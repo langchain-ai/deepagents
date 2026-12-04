@@ -498,8 +498,10 @@ def _parse_skill_metadata(
         logger.warning("Skipping %s: frontmatter is not a mapping", skill_path)
         return None
 
-    name = str(frontmatter_data.get("name", "")).strip()
-    description = str(frontmatter_data.get("description", "")).strip()
+    name_raw = frontmatter_data.get("name")
+    name = (str(name_raw) if name_raw is not None else "").strip()
+    description_raw = frontmatter_data.get("description")
+    description = (str(description_raw) if description_raw is not None else "").strip()
     if not name or not description:
         logger.warning("Skipping %s: missing required 'name' or 'description'", skill_path)
         return None
@@ -531,7 +533,10 @@ def _parse_skill_metadata(
 
     allowed_tools = _parse_allowed_tools(frontmatter_data.get("allowed-tools"), skill_path)
 
-    compatibility_str = str(frontmatter_data.get("compatibility", "")).strip() or None
+    compatibility_raw = frontmatter_data.get("compatibility")
+    compatibility_str = (str(compatibility_raw) if compatibility_raw is not None else "").strip() or None
+    license_raw = frontmatter_data.get("license")
+    license_str = (str(license_raw) if license_raw is not None else "").strip() or None
     if compatibility_str and len(compatibility_str) > MAX_SKILL_COMPATIBILITY_LENGTH:
         logger.warning(
             "Skill compatibility in %s is %d characters, over the Agent Skills "
@@ -550,7 +555,7 @@ def _parse_skill_metadata(
         description=description_str,
         path=skill_path,
         metadata=_validate_metadata(frontmatter_data.get("metadata", {}), skill_path),
-        license=str(frontmatter_data.get("license", "")).strip() or None,
+        license=license_str,
         compatibility=compatibility_str,
         allowed_tools=allowed_tools,
     )

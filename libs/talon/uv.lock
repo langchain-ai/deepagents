@@ -764,7 +764,7 @@ test = [
 
 [[package]]
 name = "deepagents-code"
-version = "0.2.16"
+version = "0.2.17"
 source = { editable = "../code" }
 dependencies = [
     { name = "aiosqlite" },

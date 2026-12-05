@@ -14,6 +14,16 @@
 
 * **code:** stop waiting on MCP discovery at startup and discover each server once ([#8075](https://github.com/langchain-ai/deepagents/issues/8075)) ([865eacb](https://github.com/langchain-ai/deepagents/commit/865eacb852b2a337b619d189bc7bd391e2eec069))
 
+### Dependencies
+
+- `deepagents`: `==0.7.43` → `==0.7.44`
+- `langchain-anthropic`: `>=1.7.13,<2.0.0` → `>=1.8.0,<2.0.0`
+- `langchain-core`: `>=1.8.5,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langchain-litellm`: `>=0.11.2,<2.0.0` → `>=0.12.0,<2.0.0` (`litellm` extra)
+- `langchain-openai`: `>=1.8.5,<2.0.0` → `>=1.8.6,<2.0.0`
+- `langgraph-cli`: `>=0.4.44,<1.0.0` → `>=0.4.45,<1.0.0`
+- `langsmith`: `>=0.16.2` → `>=0.16.7`
+
 ## [0.2.16](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.15...deepagents-code==0.2.16) (2026-11-28)
 
 ### Features

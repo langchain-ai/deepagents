@@ -346,7 +346,7 @@ AGENT_MODEL=<provider>:<model-id> \
 uv run deepagents-talon --whatsapp
 ```
 
-The bridge prints a QR code during pairing. By default, inbound exposure is `self`, so only messages from the paired account trigger the agent. Configure `DEEPAGENTS_TALON_WHATSAPP_EXPOSURE=allowlist` with `DEEPAGENTS_TALON_WHATSAPP_ALLOWLIST_CHATS` or `DEEPAGENTS_TALON_WHATSAPP_MENTION_PATTERNS` to allow specific chats. `DEEPAGENTS_TALON_WHATSAPP_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure. Outbound WhatsApp messages include a `deepagents bot` header by default so self-message conversations clearly distinguish agent replies from operator messages. Set `DEEPAGENTS_TALON_WHATSAPP_BOT_HEADER` to customize that label. Markdown image/video references in assistant replies may attach files only when they are relative paths inside `DEEPAGENTS_TALON_OUTBOUND_MEDIA_DIR`, or inside `DEEPAGENTS_TALON_WORKSPACE` when no outbound media directory is configured. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB), but WhatsApp is clamped to `67108864` (64 MiB) because the bridge library materializes downloads in memory before writing them.
+The bridge prints a QR code during pairing. By default, inbound exposure is `self`, so only messages from the paired account trigger the agent. Configure `DEEPAGENTS_TALON_WHATSAPP_EXPOSURE=allowlist` with `DEEPAGENTS_TALON_WHATSAPP_ALLOWLIST_CHATS` or `DEEPAGENTS_TALON_WHATSAPP_MENTION_PATTERNS` to allow specific chats. `DEEPAGENTS_TALON_WHATSAPP_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure. Outbound WhatsApp messages include a `deepagents bot` header by default so self-message conversations clearly distinguish agent replies from operator messages. Set `DEEPAGENTS_TALON_WHATSAPP_BOT_HEADER` to customize that label. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB), but WhatsApp is clamped to `67108864` (64 MiB) because the bridge library materializes downloads in memory before writing them.
 
 Inbound voice transcription is opt-in:
 
@@ -615,29 +615,6 @@ After editing the configuration manually, send `/mcp-reload` through an authoriz
 reload it without restarting Talon. The agent can also call
 `reload_mcp_configuration` autonomously; that schedules the same reload before the
 next agent turn.
-
-Fleet zip exports can be materialized into a Talon-local agent directory before
-starting the host:
-
-```bash
-deepagents-talon import-fleet <fleet-export.zip> [--assistant-id <id>] [--target-dir <dir>]
-```
-
-From the repository root:
-
-```bash
-uv run --directory libs/talon deepagents-talon import-fleet ./fleet-export.zip \
-  --assistant-id local
-```
-
-By default, `import-fleet` writes into the selected assistant manifest directory:
-`~/.deepagents/<assistant_id>/`, with subagent prompts in
-`~/.deepagents/<assistant_id>/agents/`. The selected assistant id comes from
-`DEEPAGENTS_TALON_ASSISTANT_ID` or `AGENT_ASSISTANT_ID`; when neither is set,
-the importer uses the Fleet export filename stem. For example, `crowbar.zip`
-imports into `~/.deepagents/crowbar/`. Pass `--assistant-id <id>` to select a
-different assistant for the import, or `--target-dir <dir>` to write all
-imported files under an explicit directory.
 
 Talon loads local subagents from `agents/<name>/AGENTS.md` using YAML frontmatter:
 `description` is required, `name` defaults to the directory name, and `model` is

@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Focused, hermetic regression routes for Deep Agents streaming, Talon runtime boundaries, QuickJS tool bridging, and release and workflow automation. Use package Makefiles for package test commands and assert observable ownership, correlation, and failure behavior.
+- [Testing Guide](testing-guide.md) - Validate the Harbor LangSmith plugin and ATIF-to-LangSmith replay with focused, socket-restricted evals unit tests. Covers per-call usage, nested subagent traces, retry-safe example links, and the Harbor dispatch boundary.

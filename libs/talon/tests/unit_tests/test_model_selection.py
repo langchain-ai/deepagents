@@ -88,6 +88,24 @@ async def test_switch_applies_to_new_conversations(tmp_path: Path) -> None:
         await host.stop()
 
 
+_SLACK_FOOTER = "\n*Sent using* <@U0ABFK68KT6|Claude>"
+"""Attribution a Slack app appends below a message it posts for a user."""
+
+
+async def test_trailing_lines_are_not_part_of_the_argument(tmp_path: Path) -> None:
+    agent, channel = SelectableAgent(), _operator_channel()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _from("op", "/model" + _SLACK_FOOTER))
+        assert channel.sent[-1][1].startswith("All chats use ")
+
+        await host.receive_message(channel, _from("op", "/model other:two" + _SLACK_FOOTER))
+        assert channel.sent[-1] == ("chat", "All chats now use other:two.")
+    finally:
+        await host.stop()
+
+
 async def test_non_operator_cannot_switch(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
     host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
@@ -202,13 +220,13 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def _runtime(tmp_path: Path, **kwargs: object) -> DeepAgentRuntime:
+def _runtime(tmp_path: Path, **kwargs: Any) -> DeepAgentRuntime:
+    kwargs.setdefault("memory", ())
     return DeepAgentRuntime(
         model="test:primary",
         assistant_dir=tmp_path,
         include_web_tools=False,
         skills=(),
-        memory=(),
         **kwargs,
     )
 
@@ -606,9 +624,12 @@ def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.usefixtures("discovered")
+@pytest.mark.parametrize(
+    "memory_text", [None, "Prefers short answers."], ids=["no-memory", "memory"]
+)
 @pytest.mark.parametrize("provider", ["anthropic", "openai", "baseten", "gateway"])
 async def test_selected_model_request_cache_lifetime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, memory_text: str | None
 ) -> None:
     requests: list[dict[str, Any]] = []
 
@@ -661,7 +682,12 @@ async def test_selected_model_request_cache_lifetime(
             "deepagents_talon.runtime._resolve_model_from_env",
             lambda model, *_args, **_kwargs: models[model],
         )
-        runtime = _runtime(tmp_path)
+        memory: tuple[str, ...] = ()
+        if memory_text is not None:
+            source = tmp_path / "memory.md"
+            source.write_text(memory_text)
+            memory = (str(source),)
+        runtime = _runtime(tmp_path, memory=memory)
         await runtime.start()
         try:
             result = await runtime.invoke(AgentRequest("a", "hi", model="test:alt"))
@@ -676,5 +702,14 @@ async def test_selected_model_request_cache_lifetime(
         assert payload["cache_control"] == control
         assert payload["system"][-1]["cache_control"] == control
         assert payload["tools"][-1]["cache_control"] == control
+        # Anthropic rejects a 1h breakpoint after a 5m one, so every marker must match.
+        markers = [
+            block["cache_control"]
+            for block in [*payload["tools"], *payload["system"]]
+            if "cache_control" in block
+        ]
+        assert all(marker == control for marker in markers)
+        if memory_text is not None:
+            assert memory_text in json.dumps(payload["system"])
     else:
         assert "cache_control" not in json.dumps(payload)

@@ -572,8 +572,9 @@ class _Slot:
             return EvalOutcome(
                 error_type="ConcurrentEval",
                 error_message=(
-                    "another eval call is still running; make one call at a "
-                    "time and use Promise.allSettled inside it for parallel work"
+                    "this code did not run: another REPL call is still running. "
+                    "Rerun it after that call returns, or combine both into one "
+                    "call and use Promise.allSettled inside it for parallel work."
                 ),
             )
         ctx = self._ensure_context()

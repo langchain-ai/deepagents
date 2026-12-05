@@ -10,20 +10,18 @@ import contextlib
 import inspect
 import json
 import logging
-import os
 import signal
-import tempfile
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from deepagents_talon import commands as chat_commands
+from deepagents_talon._files import atomic_write_private_json
 from deepagents_talon.authorization import (
     AuthorizationBinding,
     AuthorizationCompleted,
@@ -36,7 +34,6 @@ from deepagents_talon.authorization import (
 from deepagents_talon.channels.base import (
     ChannelExposure,
     ExposureMode,
-    outbound_media_root_from_env,
     send_with_retry,
 )
 from deepagents_talon.channels.discord import DiscordChannel
@@ -45,19 +42,20 @@ from deepagents_talon.cron.errors import CronJobError
 from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
+from deepagents_talon.file_sending import send_file_to_channel
 from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
     AgentRuntime,
     BackgroundRuntime,
     ChannelAdapter,
-    ChannelMedia,
     ChannelMessage,
     ChannelReaction,
     ContextDoctorRuntime,
     ConversationDeliveryRuntime,
     ConversationHistoryRuntime,
     CronScheduler,
+    FileSendHandler,
     InboundMediaRuntime,
     MCPReloadableRuntime,
     ModelSelectableRuntime,
@@ -69,15 +67,13 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
 )
 from deepagents_talon.mcp_auth import (
+    MCPAuthorizationError,
     extract_loopback_oauth_callback_url,
     extract_oauth_callback_url,
 )
 from deepagents_talon.media import (
-    MarkdownMediaRef,
     build_inbound_text,
     build_model_content,
-    extract_markdown_media,
-    outbound_channel_media,
 )
 from deepagents_talon.observability import (
     USER_INTERRUPTED,
@@ -99,6 +95,7 @@ from deepagents_talon.speech import _is_voice_message, transcribe_voice_message
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
@@ -206,6 +203,10 @@ def _provider_model_unavailable(error: BaseException) -> bool:
 
 class ScheduledRunRevokedError(RuntimeError):
     """Raised when revoking a paired sender stops a scheduled run from their DM."""
+
+
+_REVOKED_RUN_MESSAGE = "scheduled run stopped: its sender's pairing was revoked"
+_WITHHELD_RESULT_MESSAGE = "scheduled result withheld: its sender's pairing was revoked"
 
 
 class _CancelOutcome(StrEnum):
@@ -356,6 +357,7 @@ class TalonHost:
         self._background_retries: dict[str, _BackgroundRetry] = {}
         self._scheduled_runs: dict[str, asyncio.Task[str]] = {}
         self._revoked_runs: set[str] = set()
+        self._revoked_senders: set[tuple[str, str]] = set()
         # Everyone who started a turn in a conversation since it was last idle.
         # Background workers belong to a conversation, not a sender, so revoking a
         # paired sender stops all work in every chat they have work pending in.
@@ -689,14 +691,16 @@ class TalonHost:
             or message.sender_id not in exposure.operator_ids
         ):
             return _PAIR_OPERATOR_ONLY_MESSAGE
-        parts = message.text.split()
+        command = _command_line(message.text)
+        parts = command.split()
         approving = len(parts) > 1 and parts[1].lower() == "approve"
         if not is_direct_message(message) and not approving:
             return _PAIR_DM_ONLY_MESSAGE
         if not isinstance(pairing, SenderPairing):
             return _PAIR_DISABLED_MESSAGE
-        result = await asyncio.to_thread(run_pair_command, pairing, message.text)
+        result = await asyncio.to_thread(run_pair_command, pairing, command)
         if (approved := result.approved) is not None:
+            self._revoked_senders.discard((pairing.provider, approved.sender_id))
             await send_with_retry(
                 lambda: channel.send_message(approved.conversation_id, APPROVED_NOTICE)
             )
@@ -711,6 +715,7 @@ class TalonHost:
         self, channel_key: str, provider: str, revoked: PairedSender
     ) -> str:
         """Stop a revoked sender's work in every chat and pause the jobs they created."""
+        self._revoked_senders.add((provider, revoked.sender_id))
         outcomes = [
             await self._cancel_conversation_tasks(conversation_id, user_interrupted=False)
             for conversation_id in self._conversations_of(channel_key, revoked)
@@ -1078,12 +1083,7 @@ class TalonHost:
         active = True
 
         async def send_progress(text: str) -> SendResult:
-            if (
-                not active
-                or self._generations[agent_conversation_id] != turn.generation
-                or self._agent_conversation_id(turn.conversation_root) != agent_conversation_id
-                or agent_conversation_id in self._terminal_authorizations
-            ):
+            if not (active and self._turn_reaches_chat(turn, agent_conversation_id)):
                 return SendResult(success=False)
             return await channel.send_message(message.conversation_id, text)
 
@@ -1131,6 +1131,11 @@ class TalonHost:
                 message_handler=message_handler,
                 breakout_handler=breakout_handler,
                 question_handler=question_handler,
+                file_handler=self._file_handler(
+                    channel,
+                    message.conversation_id,
+                    lambda: active and self._turn_reaches_chat(turn, agent_conversation_id),
+                ),
                 model=turn.model,
                 effort=turn.effort,
             )
@@ -1332,6 +1337,8 @@ class TalonHost:
         conversation_root = f"{job.id}{_CRON_THREAD_SUFFIX}"
         conversation_id = f"{conversation_root}:{uuid4().hex}"
         async with self._conversation_lock(conversation_root):
+            if self._origin_revoked(job.origin):
+                raise ScheduledRunRevokedError(_REVOKED_RUN_MESSAGE)
             # A separate task so revoking a paired sender can stop this run alone,
             # without cancelling the scheduler that awaits it.
             run = asyncio.create_task(self._bounded_scheduled_run(job, conversation_id))
@@ -1344,8 +1351,7 @@ class TalonHost:
                     raise
                 with contextlib.suppress(Exception):
                     await self.agent.recover_interrupted(conversation_id)
-                msg = "scheduled run stopped: its sender's pairing was revoked"
-                raise ScheduledRunRevokedError(msg) from None
+                raise ScheduledRunRevokedError(_REVOKED_RUN_MESSAGE) from None
             finally:
                 self._scheduled_runs.pop(job.id, None)
                 self._revoked_runs.discard(job.id)
@@ -1408,14 +1414,40 @@ class TalonHost:
             channel: Channel that should deliver the result.
             job: Cron job that produced the result.
             text: Message text to send.
+
+        Raises:
+            ScheduledRunRevokedError: If the paired sender who created the job was
+                revoked before the result went out, so nothing was sent.
         """
         target = _scheduled_target(channel, job)
-        result = await send_with_retry(lambda: channel.send_message(target, text))
+        result = await send_with_retry(
+            lambda: self._send_scheduled_result(channel, job.origin, target, text)
+        )
+        if not result.success and self._origin_revoked(job.origin):
+            raise ScheduledRunRevokedError(_WITHHELD_RESULT_MESSAGE)
         if result.success and not is_silent(text):
             provider = _channel_key(channel, job.origin.channel)
             chat = job.origin.history_chat or job.origin.conversation_id
             async with self._history_lock((provider, chat)):
                 await self._record_delivery(f"{job.id}{_CRON_THREAD_SUFFIX}", provider, chat, text)
+
+    async def _send_scheduled_result(
+        self, channel: ChannelAdapter, origin: CronOrigin, target: str, text: str
+    ) -> SendResult:
+        """Send one attempt of a scheduled result unless its creator was revoked.
+
+        Checked on every retry attempt with no await before the send, so a
+        revocation during retry backoff still withholds the result.
+        """
+        if self._origin_revoked(origin):
+            return SendResult(success=False, error=_WITHHELD_RESULT_MESSAGE)
+        return await channel.send_message(target, text)
+
+    def _origin_revoked(self, origin: CronOrigin) -> bool:
+        """Return whether the job's creator was revoked through `/pair` and not re-approved."""
+        if origin.channel is None or origin.sender_id is None:
+            return False
+        return (origin.channel, origin.sender_id) in self._revoked_senders
 
     async def _record_delivery(self, session: str, provider: str, chat: str, text: str) -> None:
         if isinstance(self.agent, ConversationDeliveryRuntime):
@@ -1438,6 +1470,7 @@ class TalonHost:
         model: str | None = None,
         breakout_handler: BreakoutHandler | None = None,
         question_handler: QuestionHandler | None = None,
+        file_handler: FileSendHandler | None = None,
         effort: str | None = None,
     ) -> AgentResult:
         metadata = {
@@ -1463,6 +1496,7 @@ class TalonHost:
                         message_handler=message_handler,
                         breakout_handler=breakout_handler,
                         question_handler=question_handler,
+                        file_handler=file_handler,
                         model=model,
                         effort=effort,
                     ),
@@ -1806,10 +1840,7 @@ class TalonHost:
         if event.binding.expires_at <= asyncio.get_running_loop().time():
             msg = "MCP authorization request expired"
             raise TimeoutError(msg)
-        existing = self._pending_authorizations.get(agent_conversation_id)
-        if existing is not None or agent_conversation_id in self._authorization_flows:
-            msg = "Another MCP authorization request is already pending"
-            raise RuntimeError(msg)
+        self._reject_concurrent_authorization(agent_conversation_id, event.binding)
         future = asyncio.get_running_loop().create_future()
         pending = _PendingAuthorization(
             future=future,
@@ -1954,6 +1985,32 @@ class TalonHost:
             )
         await send_with_retry(lambda: channel.send_message(message.conversation_id, text))
 
+    def _reject_concurrent_authorization(
+        self,
+        agent_conversation_id: str,
+        binding: AuthorizationBinding,
+    ) -> None:
+        """Refuse a second authorization while one is pending in the conversation.
+
+        The operator can complete only one callback per conversation, so the
+        error tells the agent how to sequence its logins instead of failing opaquely.
+
+        Raises:
+            MCPAuthorizationError: Another authorization is already pending.
+        """
+        flow = self._authorization_flows.get(agent_conversation_id)
+        pending = self._pending_authorizations.get(agent_conversation_id)
+        active = flow.binding if flow is not None else pending.binding if pending else None
+        if active is None:
+            return
+        msg = (
+            f"Authorization for MCP server `{active.server_name}` is still pending in this "
+            "conversation, and only one MCP server can be authorized at a time. Do not "
+            "authenticate MCP servers in parallel: wait for the user to finish the pending "
+            f"authorization, then retry `{binding.server_name}`."
+        )
+        raise MCPAuthorizationError(msg)
+
     def _register_authorization_flow(
         self,
         agent_conversation_id: str,
@@ -1966,9 +2023,7 @@ class TalonHost:
         if binding.expires_at <= asyncio.get_running_loop().time():
             msg = "MCP authorization request expired"
             raise TimeoutError(msg)
-        if agent_conversation_id in self._authorization_flows:
-            msg = "Another MCP authorization request is already pending"
-            raise RuntimeError(msg)
+        self._reject_concurrent_authorization(agent_conversation_id, binding)
         self._authorization_flows[agent_conversation_id] = _AuthorizationFlow(
             binding=binding,
             provider=provider,
@@ -2062,6 +2117,36 @@ class TalonHost:
 
         if not pending.future.done():
             pending.future.set_result(decision)
+
+    def _turn_reaches_chat(self, turn: _Turn, agent_conversation_id: str) -> bool:
+        """Report whether a running turn may still post to its chat.
+
+        A newer message, a conversation reset, or a terminal authorization prompt
+        supersedes the turn, and anything it sends after that would arrive out of place.
+        """
+        return (
+            self._generations[agent_conversation_id] == turn.generation
+            and self._agent_conversation_id(turn.conversation_root) == agent_conversation_id
+            and agent_conversation_id not in self._terminal_authorizations
+        )
+
+    def _file_handler(
+        self, channel: ChannelAdapter, conversation_id: str, can_deliver: Callable[[], bool]
+    ) -> FileSendHandler:
+        async def handle(data: bytes, filename: str, caption: str | None) -> SendResult:
+            if not can_deliver():
+                return SendResult(success=False, error="this turn can no longer reach the chat")
+            result = await send_file_to_channel(
+                channel,
+                conversation_id,
+                (data, filename, caption),
+                staging_root=self.config.outbound_media_dir,
+            )
+            if not result.success:
+                logger.warning("Could not send an agent file to the chat: %s", result.error)
+            return result
+
+        return handle
 
     def _question_handler(
         self,
@@ -2169,38 +2254,10 @@ class TalonHost:
         conversation_id: str,
         result: AgentResult,
     ) -> str | None:
-        cleaned, refs = extract_markdown_media(result.text)
-        if not refs:
-            if result.text:
-                sent = await send_with_retry(
-                    lambda: channel.send_message(conversation_id, result.text)
-                )
-                return result.text if sent.success else None
+        if not result.text:
             return None
-
-        media, failed = _outbound_media_from_refs(
-            refs,
-            cleaned,
-            root=outbound_media_root_from_env(self.config.env),
-        )
-        text = _with_failed_attachment_text(cleaned, failed)
-        sent_media, send_failed, captions = await _send_channel_media(
-            channel,
-            conversation_id,
-            media,
-            fallback_caption=text,
-        )
-        if text and not sent_media:
-            sent = await send_with_retry(lambda: channel.send_message(conversation_id, text))
-            return text if sent.success else None
-        if send_failed and sent_media:
-            await send_with_retry(
-                lambda: channel.send_message(
-                    conversation_id,
-                    f"_(Could not attach: {', '.join(send_failed)}.)_",
-                )
-            )
-        return "\n".join(captions) or None
+        sent = await send_with_retry(lambda: channel.send_message(conversation_id, result.text))
+        return result.text if sent.success else None
 
     def _track_conversation_task(
         self,
@@ -2320,8 +2377,19 @@ def _command_name(text: str) -> str | None:
     return first.split("@", maxsplit=1)[0]
 
 
+def _command_line(text: str) -> str:
+    """Return the line a chat command occupies.
+
+    Later lines are never part of the command: a client may append a signature or
+    attribution (Slack apps add "Sent using <app>"), and an argument such as a model
+    name or pairing code never spans lines.
+    """
+    lines = text.strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
 def _command_argument(text: str) -> str:
-    parts = text.strip().split(maxsplit=1)
+    parts = _command_line(text).split(maxsplit=1)
     return parts[1].strip() if len(parts) > 1 else ""
 
 
@@ -2369,24 +2437,6 @@ def _format_provider_models(provider: str, catalog: Mapping[str, Sequence[str]])
     return f"{listing}\n\nSend /model <provider:model> to switch."
 
 
-def _outbound_media_from_refs(
-    refs: list[MarkdownMediaRef],
-    cleaned_text: str,
-    *,
-    root: Path,
-) -> tuple[list[ChannelMedia], list[str]]:
-    media: list[ChannelMedia] = []
-    failed: list[str] = []
-    for index, ref in enumerate(refs):
-        caption = cleaned_text if index == 0 and cleaned_text else getattr(ref, "alt", "") or None
-        try:
-            media.append(outbound_channel_media(ref, caption=caption, root=root))
-        except ValueError:
-            path = getattr(ref, "path", None)
-            failed.append(getattr(ref, "alt", "") or getattr(path, "name", "attachment"))
-    return media, failed
-
-
 def _scheduled_metadata(job: CronJob) -> dict[str, object]:
     """Return the turn metadata identifying one scheduled job's thread.
 
@@ -2416,50 +2466,6 @@ def _scheduled_metadata(job: CronJob) -> dict[str, object]:
 
 def _conversation_key(provider: str, conversation_id: str) -> str:
     return f"{provider}:{conversation_id}"
-
-
-def _with_failed_attachment_text(text: str, failed: list[str]) -> str:
-    if not failed:
-        return text
-    return f"{text.rstrip()}\n\n_(Could not attach: {', '.join(failed)}.)_".strip()
-
-
-async def _send_channel_media(
-    channel: ChannelAdapter,
-    conversation_id: str,
-    media: list[ChannelMedia],
-    *,
-    fallback_caption: str,
-) -> tuple[bool, list[str], list[str]]:
-    sent = False
-    failed: list[str] = []
-    captions: list[str] = []
-    for index, item in enumerate(media):
-        payload = _media_with_fallback_caption(item, fallback_caption, is_first=index == 0)
-        result = await send_with_retry(lambda p=payload: channel.send_media(conversation_id, p))
-        if result.success:
-            sent = True
-            if payload.caption:
-                captions.append(payload.caption)
-        else:
-            logger.warning(
-                "Could not send outbound media: %s (%s)",
-                payload.path,
-                result.error,
-            )
-            failed.append(payload.caption or payload.path.name)
-    return sent, failed, captions
-
-
-def _media_with_fallback_caption(
-    media: ChannelMedia,
-    fallback: str,
-    *,
-    is_first: bool,
-) -> ChannelMedia:
-    if not is_first or media.caption is not None or not fallback:
-        return media
-    return ChannelMedia(path=media.path, media_type=media.media_type, caption=fallback)
 
 
 async def _send_typing(channel: ChannelAdapter, conversation_id: str) -> None:
@@ -2595,21 +2601,7 @@ def _save_conversation_resets(path: Path, resets: Mapping[str, int]) -> None:
 
 
 def _write_json_state(path: Path, state: Mapping[str, object]) -> None:
-    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temporary_path = Path(temporary_name)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            json.dump(state, file, sort_keys=True)
-            file.flush()
-            os.fsync(file.fileno())
-        temporary_path.replace(path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.close(descriptor)
-        with contextlib.suppress(OSError):
-            temporary_path.unlink()
-        raise
+    atomic_write_private_json(path, state, prefix=f".{path.name}.", sort_keys=True)
 
 
 def _parse_tool_approval_reply(text: str, *, batch: bool = False) -> ToolApprovalDecision | None:

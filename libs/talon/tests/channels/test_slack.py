@@ -632,13 +632,20 @@ def _use_opener(monkeypatch: pytest.MonkeyPatch, response: _FakeResponse) -> _Fa
     return opener
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://files.slack.com/files-pri/T-F/a.png",
+        "https://FILES.SLACK.COM:443/files-pri/T-F/a%20b.png?download=1",
+    ],
+)
 def test_download_sends_the_token_only_to_slack(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     opener = _use_opener(monkeypatch, _FakeResponse(b"data"))
     destination = tmp_path / "out.bin"
     download_slack_file(
-        "https://files.slack.com/files-pri/T-F/a.png",
+        url,
         destination,
         token="xoxb-t",  # noqa: S106  # inert test token
         timeout=1,
@@ -656,6 +663,12 @@ def test_download_sends_the_token_only_to_slack(
         "https://files.slack.com.evil.test/a",
         "https://evil.test/a",
         "https://slack.com/a",
+        r"https://evil.test\@files.slack.com/a",
+        "https://evil.test%5c@files.slack.com/a",
+        "https://user:password@files.slack.com/a",
+        "https://files.sl%61ck.com/a",
+        "https://%66iles.slack.com/a",
+        "https://[files.slack.com/a",
     ],
 )
 def test_download_refuses_other_hosts(
@@ -772,11 +785,14 @@ class _BrokenResponse(_FakeResponse):
         return super().read(size)
 
 
+@pytest.mark.parametrize("existing", [False, True])
 def test_download_failure_mid_body_leaves_no_partial_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, existing: bool
 ) -> None:
     _use_opener(monkeypatch, _BrokenResponse(b"x" * 70_000))
     destination = tmp_path / "out.bin"
+    if existing:
+        destination.write_bytes(b"previous")
     with pytest.raises(ConnectionResetError):
         download_slack_file(
             "https://files.slack.com/a",
@@ -785,7 +801,9 @@ def test_download_failure_mid_body_leaves_no_partial_file(
             timeout=1,
             max_bytes=1_000_000,
         )
-    assert not destination.exists()
+    if existing:
+        assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == ([destination] if existing else [])
 
 
 def test_truncated_download_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

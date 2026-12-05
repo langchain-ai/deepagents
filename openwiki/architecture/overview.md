@@ -1,32 +1,24 @@
 ---
 type: architecture overview
 title: Repository Architecture Overview
-description: Package responsibilities, published Python compatibility contracts, development-only uv checkout wiring, lockfile propagation, and release baselines for the Deep Agents monorepo.
-tags: [architecture, monorepo, python, dependencies, releases]
+description: Package ownership, published dependency contracts, checkout-only uv source substitutions, and lockfile reverse-consumer topology for the Deep Agents monorepo. Includes the evaluation suite's SDK, dcode, and QuickJS integration boundary.
+tags: [architecture, monorepo, python, dependencies, lockfiles, evaluations]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-25T08:04:06.996Z
+    at: 2026-12-04T08:03:42.846Z
 sources:
-  - id: openwiki-source-9a1c436646ef8c4f6dde787a
-    resource: repo://.github/RELEASING.md
   - id: openwiki-source-9d81aa681a56a98960013750
     resource: repo://.github/scripts/checks/check_lockfiles_pre_commit.py
   - id: openwiki-source-3cf9b023d0ac578794148a01
     resource: repo://.github/scripts/checks/refresh_lockfiles.py
-  - id: openwiki-source-5e59f90a38f5bdf9ed76984b
-    resource: repo://.release-please-manifest.json
-  - id: openwiki-source-ffc41789c892ca61e2829a4c
-    resource: repo://libs/acp/deepagents_acp/server.py
+  - id: openwiki-source-4c41a6c51a9e496667b5b5ae
+    resource: repo://.github/scripts/tests/checks/test_refresh_lockfiles.py
   - id: openwiki-source-bb78950c8b36b7b9f6746e96
     resource: repo://libs/acp/pyproject.toml
   - id: openwiki-source-68ae2141dbec1e0915410ac3
     resource: repo://libs/ARCHITECTURE.md
-  - id: openwiki-source-4d4186e9d62fb4abe495cdd0
-    resource: repo://libs/code/deepagents_code/acp.py
   - id: openwiki-source-7ba50bd13eb62341a2061ef9
     resource: repo://libs/code/pyproject.toml
-  - id: openwiki-source-0fc0e47059e4d07e23e50be2
-    resource: repo://libs/deepagents/deepagents/graph.py
   - id: openwiki-source-478a579b56d29c6928ec2320
     resource: repo://libs/deepagents/pyproject.toml
   - id: openwiki-source-f2bb883b9cbec377de535c00
@@ -41,144 +33,154 @@ sources:
     resource: repo://libs/partners/runloop/pyproject.toml
   - id: openwiki-source-03a39f44d8ccfde2fd47e57a
     resource: repo://libs/partners/vercel/pyproject.toml
+  - id: openwiki-source-6a038e6e1a11f450bcafce54
+    resource: repo://libs/talon/deepagents_talon/__main__.py
+  - id: openwiki-source-81698d033a5726401d48b135
+    resource: repo://libs/talon/deepagents_talon/config.py
+  - id: openwiki-source-53519f36c67aac364a6d2521
+    resource: repo://libs/talon/deepagents_talon/history/backends.py
+  - id: openwiki-source-e9ddf7c97f6606da7c08b9bd
+    resource: repo://libs/talon/deepagents_talon/history/checkpoints.py
+  - id: openwiki-source-665a21e2fbd09a89d3f13ac0
+    resource: repo://libs/talon/deepagents_talon/runtime.py
+  - id: openwiki-source-267468fe937003d4716fe6c2
+    resource: repo://libs/talon/deepagents_talon/tool_approvals.py
   - id: openwiki-source-686a5e2ba1fe4ce0f98b9bf2
     resource: repo://libs/talon/pyproject.toml
   - id: openwiki-source-fdd0c2c3830b8e9a88502a57
     resource: repo://libs/talon/README.md
-  - id: openwiki-source-482fa4ca84f42b04ba025fc1
-    resource: repo://release-please-config.json
-generated: { by: "openwiki/0.4.2", at: "2026-11-25T08:04:06.996Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Repository Architecture Overview
 
-This repository is an independently versioned Python monorepo rather than a single deployable service. The `deepagents` SDK is the reusable harness; ACP adapts it to the Agent Client Protocol; dcode is a terminal coding-agent product; Talon hosts long-running local agents; evals measures behavior; and partner distributions add optional sandbox or JavaScript capabilities. A package's `pyproject.toml`, rather than a workspace checkout, defines the contract an installer sees.
+This is an independently versioned Python monorepo rather than one deployable application. The `deepagents` SDK is the reusable graph-construction layer; ACP, dcode, Talon, evals, and the partner packages are independently installable consumers or integrations. Read a package's `[project]` metadata as its **published wheel contract**. Read `[tool.uv.sources]` as **checkout-only resolution wiring**: a local path, including an editable path, does not alter wheel metadata delivered to an installer.
 
-Related: [runtime behavior](./runtime-behavior.md), [source map](./source-map.md), [ACP](../integrations/acp.md), [Talon](../integrations/talon.md), [development](../operations/development.md), and [quickstart](../quickstart.md).
+Related: [Source Map](./source-map.md), [ACP integration](../integrations/acp.md), [sandbox partners](../integrations/sandbox-partners.md), [Development and Release Operations](../operations/development.md), [Quickstart](../quickstart.md), and [Run Evals](../workflows/run-evals.md).
 
-## Package roles and published contracts
+## Package ownership and public surfaces
 
-| Distribution | Source version | Python range | Architectural role and entry point |
-| --- | --- | --- | --- |
-| `deepagents` | `0.7.41` | `>=3.11,<4.0` | Reusable agent harness. `create_deep_agent()` assembles the graph. |
-| `deepagents-acp` | `0.1.0` | `>=3.11,<4.0` | Agent Client Protocol bridge. |
-| `deepagents-code` / `dcode` | `0.2.14` | `>=3.14,<3.15` | Terminal coding-agent product; both console scripts call `deepagents_code:cli_main`. |
-| `deepagents-talon` | `0.1.2` | `>=3.14,<3.15` | Experimental local host for channels, schedules, and agent lifecycle; `deepagents-talon` starts it. |
-| `deepagents-evals` | `0.0.1` | `>=3.14,<3.15` | Evaluation suite and Harbor integration; `deepagents-evals` runs its CLI. |
-| `langchain-daytona`, `langchain-modal`, `langchain-runloop` | `0.0.9`, `0.0.8`, `0.0.7` | `>=3.11,<4.0` | Optional sandbox integrations. |
-| `langchain-vercel-sandbox`, `langchain-quickjs` | `0.0.2`, `0.4.0` | `>=3.11,<4.0` | Optional Vercel sandbox and JavaScript-REPL middleware integrations. |
+| Distribution | Python contract | Responsibility and entry point |
+| --- | --- | --- |
+| `deepagents` `0.7.44` | `>=3.11,<4.0` | Reusable, opinionated harness over LangChain `create_agent()` and LangGraph. `create_deep_agent()` is the construction boundary for middleware, backends, skills, memory, profiles, and delegation. |
+| `deepagents-acp` `0.1.0` | `>=3.11,<4.0` | Agent Client Protocol integration. It publishes a dependency on `deepagents` and substitutes the sibling SDK while developing in this repository. |
+| `deepagents-code` / `dcode` `0.2.16` | `>=3.14,<3.15` | Terminal coding-agent product. Both `deepagents-code` and `dcode` scripts invoke `deepagents_code:cli_main`. |
+| `deepagents-talon` `0.1.2` | `>=3.14,<3.15` | Experimental local host for long-running channels, schedules, and an agent runtime. `deepagents-talon` invokes `deepagents_talon.__main__:main`. |
+| `deepagents-evals` `0.0.1` | `>=3.14,<3.15` | Evaluation suite and Harbor integration. `deepagents-evals` invokes `deepagents_evals.cli:main`. |
+| `langchain-daytona`, `langchain-modal`, `langchain-runloop`, `langchain-vercel-sandbox` | `>=3.11,<4.0` | Optional sandbox integrations. |
+| `langchain-quickjs` | `>=3.11,<4.0` | JavaScript REPL middleware integration. |
 
-Deep Agents is an opinionated layer over LangChain `create_agent()`, whose agent runtime is LangGraph. `create_deep_agent()` is the SDK composition boundary for middleware, backends, skills, memory, profiles, and delegation. Synchronous task-tool subagents and non-blocking deployed `AsyncSubAgent` specifications are separate delegation mechanisms; consumers build on this SDK rather than introducing a competing runtime.
-
-`[project.dependencies]`, optional dependencies, and scripts are published wheel metadata. In contrast, `[tool.uv.sources]` replaces a named dependency with a local path only while `uv` resolves this checkout. A source is editable only where its mapping says `editable = true`; it is not a downstream installation guarantee.
+Deep Agents is not another agent runtime: LangGraph supplies graph execution, checkpoints, streaming, and interrupts; LangChain supplies the agent loop; the SDK configures that loop through `create_deep_agent()`. Consequently, product packages should consume SDK construction seams rather than recreate a partial graph.
 
 ```mermaid
 flowchart TD
   SDK["deepagents SDK"]
   ACP["deepagents-acp"]
-  Dcode["deepagents-code and dcode"]
+  Dcode["deepagents-code or dcode"]
   Talon["deepagents-talon"]
   Evals["deepagents-evals"]
   QuickJS["langchain-quickjs"]
-  Partners["sandbox partner packages"]
+  Partners["Daytona Modal Runloop Vercel"]
   LangChain["LangChain create_agent"]
   LangGraph["LangGraph runtime"]
 
-  ACP -->|"published"| SDK
-  Dcode -->|"published exact pin"| SDK
-  Dcode -->|"published"| ACP
-  Dcode -->|"published"| QuickJS
+  ACP -->|"wheel dependency"| SDK
+  Dcode -->|"exact SDK pin"| SDK
+  Dcode -->|"wheel dependency"| ACP
+  Dcode -->|"wheel dependency"| QuickJS
   Dcode -->|"optional extras"| Partners
-  Talon -->|"published"| SDK
-  Talon -->|"published"| Dcode
-  Evals -->|"published"| SDK
-  Evals -->|"published"| Dcode
-  Evals -->|"published"| QuickJS
-  QuickJS -->|"published compatibility range"| SDK
-  Partners -->|"published compatibility range"| SDK
+  Talon -->|"published requirements"| SDK
+  Talon -->|"published requirements"| Dcode
+  Evals -->|"published requirements"| SDK
+  Evals -->|"published requirements"| Dcode
+  Evals -->|"published requirement"| QuickJS
+  QuickJS -->|"published range"| SDK
+  Partners -->|"published range"| SDK
   SDK --> LangChain
   LangChain --> LangGraph
 
-  ACP -. "uv editable checkout" .-> SDK
-  Dcode -. "uv editable checkout" .-> SDK
-  Dcode -. "uv editable checkout" .-> ACP
-  Dcode -. "uv editable partner checkouts" .-> Partners
-  Talon -. "uv editable checkout" .-> SDK
-  Talon -. "uv editable checkout" .-> Dcode
-  Evals -. "uv checkout substitution" .-> SDK
-  Evals -. "uv checkout substitution" .-> Dcode
-  Evals -. "uv checkout substitution" .-> QuickJS
+  ACP -. "uv editable source" .-> SDK
+  Dcode -. "uv editable sources" .-> SDK
+  Dcode -. "uv editable sources" .-> ACP
+  Dcode -. "uv editable sources" .-> Partners
+  Talon -. "uv editable sources" .-> SDK
+  Talon -. "uv editable sources" .-> Dcode
+  Evals -. "uv source" .-> Dcode
+  Evals -. "uv editable sources" .-> SDK
+  Evals -. "uv editable source" .-> QuickJS
 ```
 
-*Solid edges are installer-visible published requirements. Dotted edges are `uv` checkout substitutions and are not published dependency edges.*
+*Solid edges are installer-visible wheel metadata; dotted edges are local substitutions used by `uv` in this checkout.*
 
-### Compatibility floors, extras, and workspace mappings
+## Published contracts versus local substitutions
 
-Dcode publishes `deepagents==0.7.41`, ACP `>=0.1.0,<1.0.0`, and QuickJS `>=0.4.0,<0.5.0`. The exact SDK pin is an explicit compatibility promise: raise it in the same change that starts depending on newer SDK behavior, because an editable checkout can otherwise mask an inadequate PyPI requirement. ACP declares `deepagents` without a version constraint.
+Dcode publishes `deepagents==0.7.44`, `deepagents-acp>=0.1.0,<1.0.0`, and `langchain-quickjs>=0.4.0,<0.5.0`. Its exact SDK pin is a release-facing compatibility assertion, not a fact established by successful local development: update it in the change that first relies on newer SDK behavior. Dcode publishes its sandbox providers as optional extras (`daytona`, `modal`, `runloop`, and `vercel`, among others), while its `quickjs` extra is deliberately empty because QuickJS is already a normal dependency. Its `uv` configuration substitutes the SDK, ACP, and all five in-repository partner distributions editable for checkout work.
 
-Talon publishes `deepagents>=0.7.41` and `deepagents-code>=0.2.14,<1.0.0`. Evals uses separately selected floors—`deepagents>=0.7.32`, `deepagents-code>=0.2.1`, and `langchain-quickjs>=0.3.3`. All five partner distributions require `deepagents>=0.7.41,<0.8.0`; their local SDK mappings are editable.
+Talon publishes lower-bound requirements `deepagents>=0.7.44` and `deepagents-code>=0.2.16,<1.0.0`, but its checkout maps those two siblings editable. Its optional extras add local, Voyage, or OpenAI-compatible semantic history; MongoDB or PostgreSQL persistence; OpenShell; and media support. `media` and `media-cpu` conflict. On Linux, `media-cpu` resolves `torch` and `torchaudio` from the explicit `pytorch-cpu` index.
 
-The checkout graph deliberately differs from the wheel graph:
+All five partner distributions publish `deepagents>=0.7.44,<0.8.0` and use an editable sibling SDK source while checked out. That common published range—not the sibling mapping—is the compatibility contract for an external user.
 
-- ACP maps only the SDK sibling, editable.
-- Dcode maps SDK, ACP, and all five partner siblings editable, even though its sandbox providers are optional extras.
-- Evals maps SDK and QuickJS editable, but its dcode path mapping is deliberately non-editable.
-- Talon maps its direct SDK and dcode siblings editable; it does not map ACP or QuickJS directly.
+### Evals is a consumer of both SDK and product source
 
-Extras choose implementations; they neither provide credentials nor create an authorization boundary. The SDK has `aws`, `quickjs`, and `video` extras. Dcode includes QuickJS and `langsmith[sandbox]` as normal dependencies, exposes model-provider and sandbox-provider extras, and retains an empty `quickjs` extra for compatible install commands. Talon's `history-local`, `history-voyage`, and `history-openai` extras select semantic-history implementations; `mongodb` and `postgres` select remote persistence; and `openshell` pulls the corresponding dcode provider. Its `media` and `media-cpu` extras conflict; on Linux, the CPU variant directs `torch` and `torchaudio` to the explicit `pytorch-cpu` index.
+Evals publishes relatively broad requirements: `deepagents>=0.7.32`, `deepagents-code>=0.2.1`, and `langchain-quickjs>=0.3.3`. In this checkout it resolves the SDK and QuickJS from editable siblings, but resolves dcode from `../code` **without** `editable = true`. The latter is still a local path substitution, so it is part of lockfile propagation even though the installed local dcode package is not editable.
 
-## Runtime ownership boundaries
+This separation is intentional: evals exercises a product-level dcode dependency alongside direct SDK behavior and QuickJS tooling, while its published package must remain installable against compatible released distributions. See [Run Evals](../workflows/run-evals.md) for behavioral, Harbor, and unified evaluation operations rather than treating its local sources as a runtime deployment topology.
 
-| Boundary | Owns | Does not own |
-| --- | --- | --- |
-| SDK | Harness composition, middleware, backends, profiles, and subagent integration. | ACP transport, terminal UI, channels, or schedules. |
-| ACP | Protocol translation and session-local state. | Dcode terminal policy. |
-| dcode | Terminal product behavior and its ACP specialization. | Generic ACP semantics or provider implementations. |
-| Talon | One local process's channels, cron, lifecycle, checkpoints, history, and approval integration. | Production multi-tenant containment. |
-| Evals | Repeatable evaluation and Harbor benchmarks. | Online serving. |
-| Partners | Optional sandbox or middleware implementations. | A required SDK installation. |
+## Reverse lockfile-consumer topology
 
-`AgentServerACP` accepts either a compiled graph or a factory receiving `AgentSessionContext` with working directory, mode, and optional model. It tracks modes, models, plans, working directories, MCP configuration, cancellation, and command allowances by protocol session. Dcode's subclass belongs above this generic bridge: for each prompt it supplies trusted Auto-mode approval state, annotates the last user message with prompt metadata, and passes CLI context to the graph.
-
-Talon is experimental and has one local event loop for channel adapters, cron schedulers, and agent lifecycle. By default its shell and filesystem tools run on the host. Selecting a sandbox moves that work to a provider; failure to start the sandbox exits instead of falling back to host execution. MCP tools, web tools, channel-media handling, skills, and memory remain host-side, so sandboxing is not complete containment or a multi-tenant boundary. Talon deletes a sandbox it created at shutdown, but never deletes an attached existing sandbox.
-
-Talon selects SQLite, PostgreSQL, MongoDB, or a trusted entry-point checkpoint backend by URI. Checkpoint and conversation-history storage are independent; remote checkpoint thread IDs are not automatically assistant-namespaced. History backends have their own trusted entry-point extension point. Assistant-local `tools.json` maps exact tool names to approval booleans: updates are atomic compare-and-swap, active turns retain a snapshot, and an invalid next policy fails closed. This prompt-approval control is not authorization or sandbox isolation.
-
-## Release ownership and baselines
-
-Release Please creates separate draft release pull requests for the SDK, ACP, dcode, Talon, and five partner distributions; evals has no managed package configuration. The configuration disables Release Please's own GitHub-release action. When a managed release PR is merged, the repository workflow publishes PyPI artifacts and creates the GitHub release.
-
-The release manifest is a released-version baseline rather than ordinary dependency metadata. It currently records SDK `0.7.41`, ACP `0.1.0`, dcode `0.2.14`, Talon `0.1.2`, Daytona `0.0.9`, Modal `0.0.8`, Runloop `0.0.7`, Vercel `0.0.2`, and QuickJS `0.4.0`. Release Please updates this shared baseline; package manifests describe the prospective source distribution. Adding a managed package requires both configuration and a manifest baseline, while evals remains intentionally outside that system.
-
-## Lockfile propagation
-
-Each package-local `uv.lock` is a generated concrete development and CI resolution, not a second manifest. The lock helper parses every package's `[tool.uv.sources]` path, then finds reverse consumers to a fixed point. It does not filter on `editable`, so non-editable local dcode consumed by evals still propagates changes.
+Each package-local `uv.lock` is a generated development/CI resolution, not another dependency manifest. The refresh helper discovers directories with package `Makefile`s (plus example projects), parses every `[tool.uv.sources]` path, starts with the changed manifest owners, and repeatedly adds packages whose source paths target an already-stale directory. It deliberately considers every local path source, not the `editable` flag. It then runs `uv lock --directory <package> --python <policy version>` for the sorted closure and stops on the first failed resolution.
 
 ```mermaid
 flowchart TD
-  Changed["Changed pyproject.toml"] --> Owner["Owning package"]
-  Owner --> Scan["Read uv source paths"]
-  Scan --> Consumers["Add direct reverse consumers"]
-  Consumers --> Closure["Repeat until closure"]
-  Closure --> Lock["Run uv lock for each package"]
-  Lock --> Commit["Commit every changed uv.lock"]
+  Changed["Changed pyproject.toml"] --> Owner["Owning package directory"]
+  Owner --> Sources["Read all local uv source paths"]
+  Sources --> Consumers["Add reverse consumers"]
+  Consumers --> FixedPoint{"Any new consumer"}
+  FixedPoint -->|"yes"| Sources
+  FixedPoint -->|"no"| Resolve["Run uv lock for each directory"]
+  Resolve --> Commit["Commit every changed uv.lock"]
 ```
 
-*Refresh starts with a changed manifest and follows every local-source reverse consumer, including non-editable substitutions.*
+*The closure is computed from local source paths to a fixed point; editable and non-editable substitutions are equally relevant.*
 
-An SDK manifest change reaches ACP, dcode, evals, Talon, and all five partners, then continues through any transitive consumers. A dcode manifest change reaches dcode plus its Talon and evals consumers. Run the helper from the repository root rather than selecting lockfiles manually:
+For the current library topology, direct local-source consumers are:
+
+| Changed source package | Direct local consumers | Important transitive result |
+| --- | --- | --- |
+| `libs/deepagents` | ACP, dcode, Talon, evals, all five partners, and the async-subagent-server and llm-wiki examples | Dcode's consumers are then also included. |
+| `libs/acp` | dcode | No additional library consumer currently follows dcode through ACP alone. |
+| `libs/code` | Talon and evals | A dcode manifest edit refreshes dcode itself plus Talon and evals; evals remains included despite its non-editable dcode source. |
+| `libs/partners/quickjs` | dcode and evals | Both direct consumers are refreshed. |
+| A Daytona, Modal, Runloop, or Vercel partner | dcode | The provider package is also a dcode checkout source even though the dcode wheel exposes it only through an extra. |
+
+Run the refresh from the repository root and pass manifest paths, not guessed lockfiles:
 
 ```bash
 python .github/scripts/checks/refresh_lockfiles.py libs/deepagents/pyproject.toml
 ```
 
-Use `libs/code/pyproject.toml` as the argument for a dcode-only change. The helper uses Python 3.14 for ACP, dcode, evals, and Talon locks, and Python 3.12 for other discovered package directories. Validate a package under its declared Python range, review published requirements separately from workspace substitutions, and commit every resulting lockfile.
+The resolver policy is Python 3.14 for ACP, dcode, evals, and Talon, and Python 3.12 for other discovered directories. The companion check script is narrower: when paths are supplied it validates only directly touched package directories, so use it after refreshing the closure and ensure the generated locks are committed.
+
+```bash
+python .github/scripts/checks/refresh_lockfiles.py libs/code/pyproject.toml
+python .github/scripts/checks/check_lockfiles_pre_commit.py libs/code/pyproject.toml
+```
+
+## Talon as a product-level SDK and dcode consumer
+
+Talon is an alpha local host, not a multi-tenant security boundary. It owns a single event loop for channel adapters, cron scheduling, and an agent runtime. The command builds environment-derived configuration and assistant state, selects requested or enabled WhatsApp, Telegram, Discord, and Slack adapters, then starts a host. `--once` starts and stops that same host; `mcp` and `pairing` are separate management commands.
+
+Without `DEEPAGENTS_TALON_MODEL` or `AGENT_MODEL`, Talon selects `EchoAgentRuntime` for bootstrap and channel-wiring smoke tests. With a model, it opens the configured sandbox, separate checkpoint and history contexts, wraps the checkpointer in `ConversationSaver`, loads MCP tools, and constructs `DeepAgentRuntime`. A sandbox startup failure exits instead of silently reverting shell and filesystem tools to the host.
+
+At startup, `DeepAgentRuntime` resolves subagents and an assistant-local approval snapshot, then composes one Deep Agents graph around Talon's backend, model/progress middleware, approval interrupts, dcode hooks, delegation, optional summarization, memory, skills, MCP middleware, and its checkpointer. The active approval snapshot remains fixed for an invocation. Checkpoints and history are separately selected stores: `ConversationSaver` persists the checkpoint before archive revisions, so archive failure is retryable but not transactional across the stores. History archives are namespaced by assistant and can use a trusted entry-point backend for an otherwise unsupported scheme.
+
+Sandboxing moves shell and filesystem work only. MCP tools, web work, channel transport, and media handling remain host-side; approvals and pairing are operator controls rather than isolation. Keep Talon's state and MCP configuration outside an agent-editable workspace, and run it only with credentials and host access appropriate to the most privileged enabled integration.
 
 ## Safe change checklist
 
-- Start SDK construction, middleware, profile, backend, or delegation changes at `create_deep_agent()` and focused SDK tests. Keep task-tool subagents distinct from deployed async subagents.
-- Treat a dependency floor as an installer-facing promise. Update dcode's exact SDK pin whenever new SDK behavior is required; never infer that floor from an editable source mapping.
-- For a package-manifest change, validate its Python contract, refresh the complete reverse-consumer closure, and commit every changed `uv.lock`.
-- For ACP work, preserve the compiled-graph versus session-context factory distinction. Keep dcode-specific approval and CLI policy in its wrapper, not generic ACP translation.
-- For Talon work, test the affected lifecycle, persistence, channel, cron, MCP, or policy boundary. Do not describe sandboxing or approval prompts as complete security controls.
-- For managed releases, review the package-specific draft release PR and changelog, and ensure dcode's exact SDK pin remains the minimum version its code needs.
+- Change `[project]` requirements or an exact pin as public API metadata; never infer release compatibility from an editable checkout.
+- For evals changes, preserve the distinction between its direct published SDK/dcode/QuickJS requirements and its editable versus non-editable local sources.
+- After every manifest edit, run the refresh helper on that manifest, review its full reverse-consumer closure, and commit all changed `uv.lock` files.
+- Use Python 3.14 for ACP, dcode, evals, and Talon lock resolution; let the helper choose the policy for other directories.
+- When dcode requires newer SDK behavior, raise its exact `deepagents==` pin in the same change.
+- For Talon lifecycle, storage, MCP, or sandbox changes, test both the no-model bootstrap path and a model-backed construction path; do not describe sandboxing as host or tenant isolation.

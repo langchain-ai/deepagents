@@ -10,7 +10,6 @@ import asyncio
 import logging
 import os
 import sys
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from deepagents_talon.async_subagents import load_async_subagents
@@ -21,11 +20,6 @@ from deepagents_talon.channels.whatsapp import WhatsAppChannel, WhatsAppChannelC
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron import CronJobStore, PersistentCronScheduler
 from deepagents_talon.data_lifecycle import cleanup_sensitive_state
-from deepagents_talon.fleet_import import (
-    FleetImportError,
-    format_import_stdout,
-    import_fleet_zip,
-)
 from deepagents_talon.host import TalonHost
 from deepagents_talon.mcp import MCPToolProvider, login_mcp_server, print_mcp_config_paths
 from deepagents_talon.mcp_middleware import talon_mcp_middleware
@@ -98,7 +92,6 @@ def main() -> None:
         help="Attach the Slack channel adapter.",
     )
     subparsers = parser.add_subparsers(dest="command")
-    _add_import_fleet_parser(subparsers)
     _add_mcp_parsers(subparsers)
     _add_pairing_parsers(subparsers)
     args = parser.parse_args()
@@ -106,8 +99,6 @@ def main() -> None:
     _configure_logging(os.environ)
 
     config = TalonConfig.from_env()
-    if args.command == "import-fleet":
-        sys.exit(_run_import_fleet_command(args, config))
     if args.command == "mcp":
         sys.exit(asyncio.run(_run_mcp_command(args, config)))
     if args.command == "pairing":
@@ -131,37 +122,6 @@ def main() -> None:
     except SandboxStartupError as exc:
         print(f"talon: {exc}", file=sys.stderr)  # noqa: T201
         sys.exit(1)
-
-
-def _add_import_fleet_parser(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
-) -> None:
-    importer = subparsers.add_parser(
-        "import-fleet",
-        help="Import a Fleet zip export into a Talon local agent directory",
-        description=(
-            "Import a Fleet zip export into a Talon local agent directory. By default, "
-            "the target directory is the selected assistant manifest directory."
-        ),
-        epilog=(
-            "Usage: deepagents-talon import-fleet <fleet-export.zip> "
-            "[--assistant-id <id>] [--target-dir <dir>]\n\n"
-            "Fleet config.json and tools.json are ignored, and old Fleet direct-run "
-            "environment variables are unsupported. Use import-fleet before running "
-            "the Talon host."
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    importer.add_argument("fleet_export", type=Path, help="Fleet zip export to import")
-    importer.add_argument(
-        "--assistant-id",
-        help="Assistant id used for default target directory resolution",
-    )
-    importer.add_argument(
-        "--target-dir",
-        type=Path,
-        help="Directory to receive materialized Talon agent files",
-    )
 
 
 def _add_mcp_parsers(
@@ -252,47 +212,6 @@ def _report_revoked_jobs(config: TalonConfig, channel: str, revoked: PairedSende
     )
 
 
-def _run_import_fleet_command(args: argparse.Namespace, config: TalonConfig) -> int:
-    target_dir = args.target_dir
-    assistant_home = None
-    if target_dir is None:
-        target_config = config
-        if args.assistant_id:
-            target_config = TalonConfig.from_env(
-                {
-                    **config.env,
-                    "DEEPAGENTS_TALON_ASSISTANT_ID": args.assistant_id,
-                },
-                base_home=config.home.parent,
-            )
-        elif not _has_configured_assistant_id(config.env):
-            target_config = TalonConfig.from_env(
-                {
-                    **config.env,
-                    "DEEPAGENTS_TALON_ASSISTANT_ID": args.fleet_export.stem,
-                },
-                base_home=config.home.parent,
-            )
-        target_dir = target_config.manifest_dir
-        assistant_home = target_config.home
-
-    try:
-        result = import_fleet_zip(
-            args.fleet_export,
-            target_dir=target_dir,
-            assistant_home=assistant_home,
-        )
-    except FleetImportError as exc:
-        print(f"import-fleet: {exc}", file=sys.stderr)  # noqa: T201
-        return 1
-    print(format_import_stdout(result), end="")  # noqa: T201
-    return 0
-
-
-def _has_configured_assistant_id(env: Mapping[str, str]) -> bool:
-    return "DEEPAGENTS_TALON_ASSISTANT_ID" in env or "AGENT_ASSISTANT_ID" in env
-
-
 async def _run_host(
     args: argparse.Namespace,
     config: TalonConfig,
@@ -314,9 +233,11 @@ async def _run_model_host(
     *,
     sandbox: SandboxSession | None,
 ) -> None:
-    from deepagents_talon.archive_saver import ConversationSaver  # noqa: PLC0415
-    from deepagents_talon.checkpoint_backends import open_checkpointer  # noqa: PLC0415
-    from deepagents_talon.history_backends import open_history  # noqa: PLC0415
+    from deepagents_talon.history.backends import open_history  # noqa: PLC0415
+    from deepagents_talon.history.checkpoints import (  # noqa: PLC0415
+        ConversationSaver,
+        open_checkpointer,
+    )
 
     async with (
         open_checkpointer(config) as checkpointer,

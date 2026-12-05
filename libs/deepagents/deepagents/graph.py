@@ -468,8 +468,11 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
 
             Setting `mode="fork"` on a `SubAgent` is experimental. A fork
             continues the parent's conversation and rebuilds its system prompt
-            instead of starting isolated; any `system_prompt` of its own is appended to
-            the inherited one, and it cannot define `skills`.
+            instead of starting isolated; its own `system_prompt` is sent with the
+            task, and it cannot define `skills`. It does not inherit the parent's
+            `response_format`. To align structured-output settings when the fork
+            should also return structured data, set the same format on its spec;
+            otherwise the provider requests may differ and reduce cache reuse.
 
             `CompiledSubAgent` entries are also exposed through the `task` tool,
             but provide a pre-built `runnable` instead of a declarative prompt
@@ -633,6 +636,51 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             uses a private (underscore-prefixed) name, collides with multiple
             distinct middleware classes, or matches no entry in the assembled
             stack.
+
+    Examples:
+        Given a chat `model` and a read-only `search` tool, configure middleware
+        to retry transient model failures and timeouts or connection errors from
+        `search`. Convert `ValueError` from tool execution into feedback the
+        model can act on; let other exceptions propagate.
+
+        ```python
+        from langchain.agents.middleware import (
+            ModelRetryMiddleware,
+            ToolCallRequest,
+            ToolErrorMiddleware,
+            ToolRetryMiddleware,
+        )
+
+        from deepagents import create_deep_agent
+
+
+        def on_tool_error(exc: Exception, request: ToolCallRequest) -> str | None:
+            if isinstance(exc, ValueError):
+                return f"Check the input to `{request.tool_call['name']}` and try again."
+            return None
+
+
+        agent = create_deep_agent(
+            model=model,
+            tools=[search],
+            middleware=[
+                ModelRetryMiddleware(max_retries=3),
+                ToolErrorMiddleware(on_tool_error),
+                ToolRetryMiddleware(
+                    max_retries=2,
+                    tools=["search"],
+                    retry_on=(TimeoutError, ConnectionError),
+                    on_failure="error",
+                ),
+            ],
+        )
+        ```
+
+        Put `ToolErrorMiddleware` before `ToolRetryMiddleware` and set
+        `on_failure="error"` so the error handler sees any exception the retry
+        middleware lets through. See the
+        [fault-tolerance guide](https://docs.langchain.com/oss/python/deepagents/fault-tolerance)
+        for more configuration options.
     """
     # `DeepAgentState` is a `TypedDict`; TypedDicts disallow `issubclass`, so the
     # subclass constraint on `state_schema` is enforced by typing alone and not

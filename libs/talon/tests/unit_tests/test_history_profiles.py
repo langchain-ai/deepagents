@@ -14,11 +14,10 @@ import pytest
 from langchain_core.embeddings import Embeddings
 from langchain_core.messages import HumanMessage
 
-from deepagents_talon import history_adapters, history_vectors
 from deepagents_talon.config import TalonConfig, TalonConfigError
-from deepagents_talon.history_adapters import BoundedEmbeddings, open_profile
-from deepagents_talon.history_backends import open_history
-from deepagents_talon.history_vector_backends import vector_backend
+from deepagents_talon.history import backends, embeddings, vectors
+from deepagents_talon.history.backends import open_history, vector_backend
+from deepagents_talon.history.embeddings import BoundedEmbeddings, open_profile
 from tests.unit_tests.test_history_vectors import SCOPE, settled
 
 if TYPE_CHECKING:
@@ -65,6 +64,8 @@ def configuration(tmp_path, **settings: str):
         {"BASE_URL": "https://0177.0.0.1/v1"},
         {"BASE_URL": "https://0x7f000001/v1"},
         {"SEND_DIMENSIONS": "maybe"},
+        {"SEND_DIMENSIONS": "on"},
+        {"SEND_DIMENSIONS": " "},
         {"ADAPTER": "atlas", "DIMS": "1024", "MAX_INPUT_TOKENS": "512"},
     ],
 )
@@ -123,10 +124,10 @@ async def test_voyage_honours_send_dimensions(tmp_path, monkeypatch, flag, expec
 
     monkeypatch.setitem(
         sys.modules,
-        "deepagents_talon.history_voyage",
+        "deepagents_talon.history._voyage",
         SimpleNamespace(HistoryVoyageEmbeddings=FakeVoyage),
     )
-    monkeypatch.setattr(history_adapters, "_driver", lambda *_args: SimpleNamespace())
+    monkeypatch.setattr(embeddings, "_driver", lambda *_args: SimpleNamespace())
     config = configuration(
         tmp_path,
         ADAPTER="voyage",
@@ -310,7 +311,7 @@ async def test_dimension_mismatch_names_the_settings_that_resolve_it(tmp_path):
 
 
 async def test_timed_out_search_frees_its_slot_for_the_next_search(tmp_path, monkeypatch):
-    monkeypatch.setattr(history_vectors, "_SEARCH_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(vectors, "_SEARCH_TIMEOUT_SECONDS", 0.1)
     raw = RecordingEmbeddings()
     fake_adapter(monkeypatch, raw)
     config = configuration(tmp_path, CONCURRENCY="1")
@@ -322,6 +323,8 @@ async def test_timed_out_search_frees_its_slot_for_the_next_search(tmp_path, mon
             "timeout"
         )
         raw.stall_queries = False
+        # A generous deadline here means only a still-held slot, not runner load, can fail this.
+        monkeypatch.setattr(vectors, "_SEARCH_TIMEOUT_SECONDS", 2)
         page = await asyncio.wait_for(archive.search_page(SCOPE, query="automobile"), 5)
         assert page["semantic_status"] == "completed"
 
@@ -372,7 +375,8 @@ class RecordingEmbeddings(Embeddings):
     async def aembed_query(self, text):
         self.queries.append(text)
         if self.stall_queries:
-            await asyncio.sleep(1)
+            # Stall until cancelled, so a slot the timeout fails to free stays held.
+            await asyncio.Event().wait()
         return [1.0, *([0.0] * (self.dims - 1))]
 
 
@@ -380,7 +384,7 @@ def fake_adapter(monkeypatch, embed):
     async def adapter(*_args: object):
         return embed
 
-    monkeypatch.setattr(history_adapters, "_adapter", adapter)
+    monkeypatch.setattr(embeddings, "_adapter", adapter)
 
 
 async def test_unicode_documents_are_embedded_completely_with_bounded_inputs(tmp_path):
@@ -464,11 +468,11 @@ async def test_failed_provider_write_remains_pending_until_retry(tmp_path, monke
     async with open_history(config) as archive:
         await archive.append(SCOPE, "session", "time", [HumanMessage("retained")])
         await asyncio.wait_for(raw.started.wait(), 2)
-        assert await archive.vectors.archive.pending(SCOPE)
+        assert await archive.index_pending(SCOPE)
     raw.dims = 2
     async with open_history(config) as archive:
         await settled(archive)
-        assert not await archive.vectors.archive.pending(SCOPE)
+        assert not await archive.index_pending(SCOPE)
         assert (await archive.search_page(SCOPE, query="recall"))["results"]
 
 
@@ -486,15 +490,13 @@ async def test_atlas_profile_never_constructs_a_client_embedding_model(tmp_path)
 
 
 async def test_rebuild_failure_retains_transcripts_and_old_fingerprint(tmp_path, monkeypatch):
-    from deepagents_talon import history_vector_backends  # noqa: PLC0415
-
     raw = RecordingEmbeddings()
     fake_adapter(monkeypatch, raw)
     config = configuration(tmp_path)
     async with open_history(config) as archive:
         await archive.append(SCOPE, "session", "time", [HumanMessage("retained")])
         await settled(archive)
-    original = history_vector_backends._erase_vectors
+    original = backends._erase_vectors
 
     async def interrupted(archive, store):
         await original(archive, store)
@@ -503,7 +505,7 @@ async def test_rebuild_failure_retains_transcripts_and_old_fingerprint(tmp_path,
 
     changed = configuration(tmp_path, MODEL="other")
     rebuild = replace(changed, env={**changed.env, "DEEPAGENTS_TALON_HISTORY_REINDEX": "1"})
-    monkeypatch.setattr(history_vector_backends, "_erase_vectors", interrupted)
+    monkeypatch.setattr(backends, "_erase_vectors", interrupted)
     with pytest.raises(TalonConfigError):
         async with open_history(rebuild):
             pytest.fail("interrupted rebuild must not expose a mixed index")
@@ -513,7 +515,7 @@ async def test_rebuild_failure_retains_transcripts_and_old_fingerprint(tmp_path,
     with pytest.raises(TalonConfigError, match="HISTORY_REINDEX"):
         async with open_history(config):
             pytest.fail("the old profile cannot reuse partially erased vectors")
-    monkeypatch.setattr(history_vector_backends, "_erase_vectors", original)
+    monkeypatch.setattr(backends, "_erase_vectors", original)
     async with open_history(rebuild) as archive:
         await settled(archive)
         assert [entry["text"] for entry in await archive.entries(SCOPE)] == ["retained"]
@@ -530,8 +532,6 @@ def test_vector_generation_cannot_escape_assistant_home(tmp_path):
 
 async def test_atlas_backend_stores_text_without_calling_embeddings(tmp_path, monkeypatch):
     from langgraph.store.memory import InMemoryStore  # noqa: PLC0415
-
-    from deepagents_talon import history_backends  # noqa: PLC0415
 
     pytest.importorskip("langchain_mongodb")
     captured = {}
@@ -566,7 +566,7 @@ async def test_atlas_backend_stores_text_without_calling_embeddings(tmp_path, mo
         config, env={**config.env, "DEEPAGENTS_TALON_HISTORY_URI": "mongodb://localhost/test"}
     )
     captured["collection"] = "talon_history_vectors_" + config.history_embedding_profile.fingerprint
-    monkeypatch.setattr(history_backends, "_driver", driver)
+    monkeypatch.setattr(backends, "_driver", driver)
     async with (
         open_profile(config) as profile,
         vector_backend(config, profile, profile.fingerprint) as store,
@@ -593,7 +593,7 @@ async def test_rate_limit_backoff_survives_new_appends(
     worker_asyncio = SimpleNamespace(**vars(asyncio))
     worker_asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: now)
     worker_asyncio.wait_for = wait_for
-    monkeypatch.setattr(history_vectors, "asyncio", worker_asyncio)
+    monkeypatch.setattr(vectors, "asyncio", worker_asyncio)
 
     class RateLimited(RecordingEmbeddings):
         attempts = 0
@@ -612,10 +612,10 @@ async def test_rate_limit_backoff_survives_new_appends(
 
     raw = RateLimited()
     fake_adapter(monkeypatch, raw)
-    monkeypatch.setattr(history_vectors.secrets, "randbelow", lambda _bound: 0)
+    monkeypatch.setattr(vectors.secrets, "randbelow", lambda _bound: 0)
     config = configuration(tmp_path)
     async with open_history(config) as archive:
-        assert await asyncio.wait_for(waits.get(), 5) == history_vectors._RETRY_SECONDS
+        assert await asyncio.wait_for(waits.get(), 5) == vectors._RETRY_SECONDS
         await archive.append(SCOPE, "first", "time", [HumanMessage("first")])
         assert await asyncio.wait_for(waits.get(), 5) == 120
         for i in range(3):
@@ -623,11 +623,11 @@ async def test_rate_limit_backoff_survives_new_appends(
             await archive.append(SCOPE, f"later-{i}", "time", [HumanMessage(f"later-{i}")])
             assert await asyncio.wait_for(waits.get(), 5) == 120 - now
             assert raw.attempts == 1
-            assert await archive.vectors.archive.pending(SCOPE)
+            assert await archive.index_pending(SCOPE)
         now = 120
         archive.vectors.wake.set()
         await settled(archive)
-        assert not await archive.vectors.archive.pending(SCOPE)
+        assert not await archive.index_pending(SCOPE)
         stored = await archive.vectors.store.asearch(archive.vectors.namespace("whatsapp", "one"))
         assert {item.value["text"] for item in stored} == {"first", "later-0", "later-1", "later-2"}
 
@@ -635,7 +635,7 @@ async def test_rate_limit_backoff_survives_new_appends(
 async def test_threaded_store_uses_native_async_embeddings(tmp_path):
     from langgraph.store.memory import InMemoryStore  # noqa: PLC0415
 
-    from deepagents_talon.history_prepared_store import PreparedVectorStore  # noqa: PLC0415
+    from deepagents_talon.history.backends import PreparedVectorStore  # noqa: PLC0415
 
     class ThreadedStore(InMemoryStore):
         async def abatch(self, ops):
@@ -657,7 +657,7 @@ async def test_threaded_store_uses_native_async_embeddings(tmp_path):
 async def test_sync_store_api_is_refused_rather_than_embedding_in_the_lock(tmp_path):
     from langgraph.store.memory import InMemoryStore  # noqa: PLC0415
 
-    from deepagents_talon.history_prepared_store import PreparedVectorStore  # noqa: PLC0415
+    from deepagents_talon.history.backends import PreparedVectorStore  # noqa: PLC0415
 
     raw = RecordingEmbeddings()
     embed = BoundedEmbeddings(raw, configuration(tmp_path).history_embedding_profile)
@@ -673,7 +673,7 @@ async def test_sync_store_api_is_refused_rather_than_embedding_in_the_lock(tmp_p
 async def test_prepared_store_indexes_configured_fields_without_assuming_text(tmp_path):
     from langgraph.store.memory import InMemoryStore  # noqa: PLC0415
 
-    from deepagents_talon.history_prepared_store import PreparedVectorStore  # noqa: PLC0415
+    from deepagents_talon.history.backends import PreparedVectorStore  # noqa: PLC0415
 
     raw = RecordingEmbeddings()
     embed = BoundedEmbeddings(raw, configuration(tmp_path).history_embedding_profile)
@@ -686,8 +686,8 @@ async def test_prepared_store_indexes_configured_fields_without_assuming_text(tm
 
 async def test_bridge_gives_up_when_the_loop_cannot_run_the_coroutine(tmp_path, monkeypatch):
     # raising=False so an unbounded bridge fails on the hang itself, not the constant.
-    monkeypatch.setattr(history_adapters, "_BRIDGE_TIMEOUT_SECONDS", 0.1, raising=False)
-    monkeypatch.setattr(history_adapters, "_BRIDGE_POLL_SECONDS", 0.02, raising=False)
+    monkeypatch.setattr(embeddings, "_BRIDGE_TIMEOUT_SECONDS", 0.1, raising=False)
+    monkeypatch.setattr(embeddings, "_BRIDGE_POLL_SECONDS", 0.02, raising=False)
     profile = configuration(tmp_path).history_embedding_profile
     embed = BoundedEmbeddings(RecordingEmbeddings(), profile)
     outcome = []
@@ -729,7 +729,7 @@ async def test_adapter_client_is_closed_when_the_archive_closes(tmp_path, monkey
 async def test_query_prompt_reaches_stores_that_embed_searches_as_documents(tmp_path):
     from langgraph.store.memory import InMemoryStore  # noqa: PLC0415
 
-    from deepagents_talon.history_prepared_store import PreparedVectorStore  # noqa: PLC0415
+    from deepagents_talon.history.backends import PreparedVectorStore  # noqa: PLC0415
 
     class DocumentSearchStore(InMemoryStore):
         # PostgreSQL and SQLite both embed a search through aembed_documents; only the
@@ -756,8 +756,6 @@ async def test_vector_plugin_receives_generation_and_deletion_mode(tmp_path, mon
 
     from langgraph.store.memory import InMemoryStore  # noqa: PLC0415
 
-    from deepagents_talon import history_vector_backends  # noqa: PLC0415
-
     calls, closed = [], []
 
     @asynccontextmanager
@@ -769,7 +767,7 @@ async def test_vector_plugin_receives_generation_and_deletion_mode(tmp_path, mon
             closed.append(True)
 
     monkeypatch.setattr(
-        history_vector_backends,
+        backends,
         "entry_points",
         lambda **_kwargs: [SimpleNamespace(load=lambda: factory)],
     )

@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:39b63db79abea842f3ccd5d4657668c2eee3ae3bd8eeaed8131fb5aa64f23cf5",
+  "pageVersion": "sha256:16bee01e6f0d2ddc5f33fe6fb7440d65e201627ac6023af467c58b84652f62b7",
   "claims": [
     {
       "id": "claim_c99866f7307a4171a2332376a9dd8ed4",
-      "statement": "deepagents-code 0.2.14 pins deepagents to 0.7.41, requires Python 3.14 (below 3.15), and depends on deepagents-acp version 0.1.0 or later below 1.0.0, so dcode ACP deployments follow dcode's stricter Python requirement and selected SDK release rather than deepagents-acp's standalone Python 3.11 floor.",
+      "statement": "deepagents-code 0.2.16 pins deepagents to 0.7.44, requires Python 3.14 (below 3.15), and depends on deepagents-acp version 0.1.0 or later below 1.0.0, so dcode ACP deployments follow dcode's stricter Python requirement and selected SDK release rather than deepagents-acp's standalone Python 3.11 floor.",
       "evidence": [
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:cc28193f478d9a8c41e81a7db5fee05d236a305164e29a0334b1c0d645a9ceb5"
+          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:4b322945d792ad6932fe8ad2c31a35f996ae94d044711cda09d3368ce2f586e3"
+          "version": "repo-file-v1:sha256:df57b96e7d952820f752b4df6fb0a319a3c062081dd4de8b8881f7d5100adbbb"
         }
       ]
     },
@@ -86,7 +86,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:3f38a5ff3258701e3fbe42adf82aa920db3fd25e091ad6733068cfc116390339"
+          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
         },
         {
           "resource": "repo://libs/code/deepagents_code/thread_ownership.py",
@@ -100,7 +100,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:3f38a5ff3258701e3fbe42adf82aa920db3fd25e091ad6733068cfc116390339"
+          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
         }
       ]
     },
@@ -110,7 +110,7 @@
       "evidence": [
         {
           "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:3f38a5ff3258701e3fbe42adf82aa920db3fd25e091ad6733068cfc116390339"
+          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
         }
       ]
     },
@@ -134,7 +134,7 @@
         },
         {
           "resource": "repo://libs/code/deepagents_code/main.py",
-          "version": "repo-file-v1:sha256:3f38a5ff3258701e3fbe42adf82aa920db3fd25e091ad6733068cfc116390339"
+          "version": "repo-file-v1:sha256:6753bcdf2416c436a76d2b4e9d6f326d0fbcf2428a5a7dddeb74b57d43ef714d"
         }
       ]
     },
@@ -158,7 +158,7 @@
         },
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:cc28193f478d9a8c41e81a7db5fee05d236a305164e29a0334b1c0d645a9ceb5"
+          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
         }
       ]
     },
@@ -189,10 +189,48 @@
           "version": "repo-file-v1:sha256:739b1fd516b8fa8a7933e35d4b49017f0afafd805f71711c33848c63597ac1c8"
         }
       ]
+    },
+    {
+      "id": "claim_1828167802e341deafab9ce1d2173bd2",
+      "statement": "For load-enabled sessions, changing a mode or model option accepts only string values, validates the configured choices, rebuilds the graph, and persists the updated session metadata.",
+      "evidence": [
+        {
+          "resource": "repo://libs/acp/deepagents_acp/server.py#L445-L502",
+          "version": "repo-lines-v1:sha256:d32f6240ae8fae2aed2ceef6a2e0f603e29ba471169b5717e01d5130c98ee50f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwNTlkZGFjYjc2MzI1MDU0MzFkZTVmYTgyNjMzZDE2MGJmZThhZTdkNWQ2MDQzZWZhOGY3ZmQ3ZjAzM2ZkNjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlhOWQ1NzdlZTdmYTc5YjVlNTU4Y2MyYTc4YmQ4ZGFiYmJmMTQ1YTdkYmVkYzE3YjMyOGI3MTZmNTE5ZmE5NGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkZmFhMzYwYWZiMWM1Y2FiNjA5YjlhNmJlYWUwZjA3OWMwYmU4MjZmMzlkNGEzYWI5YzM0MmUxMDNiMmIyODMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE1NjAzOTQzZjM4NjA5OWIxMmRjNjYxYzEzZDkzODdiOTcyN2Y2ZmYzNTNiZTFlN2FmYjczZDgxOTVmMjEyZDEifQ"
+        },
+        {
+          "resource": "repo://libs/acp/deepagents_acp/server.py#L798-L822",
+          "version": "repo-lines-v1:sha256:654bb18437cabf7c69646798cbabda8a57d27de801ac8f30a1842548ad80a90c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhNGI5N2RhZGE0YTMwMjlkNDg5MWFhNzY4ZTNiMTJiOTNkMTA0NGY3NmNmMjg2YTY3YjE2Mzc4ZTI4MzE2NDciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5ZTBiN2YzYWI0NDYwY2FjNDk0MjQ2ZjcyNTZlODU4NjBjZmI5NTI4MTE2MzE5MGQ4M2Q4YWJiZTY1YTQ3M2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBjNTJiMWU4ODQ2OWM5ODMwYTA3NzkyZjU3ZThlOTVmOWYzNjQ2Nzk1YzczNDU0YTRmYjNhODhmZDI0NzZjNjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBlNjhlMTA4YTc1YjFkMDg5MGI3NDcyOTdiYmVlNTc2ZWIwZjNhN2I0N2EzODU1Yzg0NGJiODQ3YmQ1NWU2NGIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8da9b1829346433096e155b2a44d3b62",
+      "statement": "Dcode ACP startup exits before serving when an explicit MCP configuration file is missing or MCP tool loading raises a fatal runtime error, and it cleans up an initialized MCP session manager after serving.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/main.py#L3795-L3825",
+          "version": "repo-lines-v1:sha256:5a363f8faab825f06ba7231a705cb2e1717c10296168ccff094c32548e2a2465:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1YmM5NzQyY2Y1M2ExMTRhYmEzY2Q5MTFjZDBmMzQ0MDczNDJiZjc5NWMwY2VhZTE3OTNhNTZlZDc3M2FlZGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIzMDg2NmUxYmNjNWFiNzZlM2VmNTkwMTJkMGFkMzlhNjg3YWJlMDAyM2I0MzhhY2IxMTMwYTE4ODI1ZTgxOTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRlZDZjMTljNzhlNmYwYjY4YTkwM2JlNGFiM2IwZDFmYTBiODM4NTM0ODkwYzEwMmYyNjMwNDNlNDQ1NDc0M2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM3YmRjMjZiZDI3NGQxYzkzNjk0MWQxMWZiZWQ2OWE1ZjgxZjViYmNmNmUwZGI2ZjI5YzE2MzMxMjc1MDA4MGYifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/main.py#L3894-L3912",
+          "version": "repo-lines-v1:sha256:23208c19cddf67dfea906ef6e75603665e104f2338760f3801a6c4621feddf83:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk1NzgwNWMzZmU3YWM2MzA3NGY2OWNkYjI1YjlhY2Q3YTg2NzkyZGZlNTQwODE4YWM0Zjg3NjRiNDllN2QxNGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyMDgzNzU0MjMyNTQyYTg0Y2RhMWI3NTRjN2RhMDdhMDJjMDU5OGEwMTEyYjQ5YzI4NGU4YzFlMTdmNGZmY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ3ZTdhNTRlOWRkZDM3ZTVmMjYxNWMxZmQ5M2U3MGQwNzk0ZTkzZjJiNTI5MzZlMTc3MjQzZTNlMTk2YTNiZDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwMWZjYzYyZmEzNzQ4NGNlMGViMjhmMjE4MWExOGE5Y2FmYTYyMmUwY2U0NjE2MjQ3NDE1ZTRjMjZlMzk2NWIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_431a236d8dac4e11aca5944f00b1c9ed",
+      "statement": "The deepagents-code distribution exposes both `deepagents-code` and `dcode` console commands, each entering `deepagents_code:cli_main`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/pyproject.toml#L157-L159",
+          "version": "repo-lines-v1:sha256:7cb5b20ef64ed337f9edb88d7b3602f2618c8e673386d6f655088ae52d138d2b:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGVhYjRlYzYzZGU1MTdkYTRjZDhlNWM4MzA3ZmIyYzc3MzdkMzkxOTBhYjY5ZjMyYTVlOWVmODFlYTQ0MTZkZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzIzYjdmMGUzZjQ0OGM0ZjU0ZGY3MTgzZWZjYTE5MDgzMTAxNDMzNWJlNjhkMjAwNDZiM2Q5NmNjNWM1OTkyMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjgxYzcwMWM1MjY3YjgxYzczZmQ2ZDkwMjZhOGRjMTFmNDE5NjdhZTZlODVhZTgzMjU5ZmM4M2Q2NjQ5MjY1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGFhZGYyZTg5MDY1NzI1M2FjMTQ4NjNmNTU1M2RhODk0NzBjNmI1YTczMTJhMjk2YzUzMjlhMzA4YjRmNTE3MyJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-25T08:04:06.996Z"
+    "at": "2026-12-04T08:03:42.846Z"
   }
 }

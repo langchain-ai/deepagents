@@ -113,6 +113,15 @@ MCP_TOOL_TIMEOUT_FLOOR = 1.0
 MCP_TOOL_TIMEOUT_CEILING = 900.0
 """Largest accepted MCP tool-call timeout."""
 
+MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT = 30.0
+"""Default per-server deadline for connecting and listing tools."""
+
+MCP_STARTUP_TIMEOUT_FLOOR = 1.0
+"""Smallest accepted per-server MCP discovery deadline."""
+
+MCP_STARTUP_TIMEOUT_CEILING = 600.0
+"""Largest accepted per-server MCP discovery deadline."""
+
 RECURSION_LIMIT_FLOOR = 25
 """Smallest `recursion_limit` accepted from managed config, the env var, or TOML.
 
@@ -1727,6 +1736,57 @@ def resolve_mcp_tool_timeout(
     return value
 
 
+def _is_valid_mcp_startup_timeout(value: object) -> TypeIs[float]:
+    """Return whether `value` is an accepted MCP discovery deadline."""
+    return (
+        isinstance(value, float)
+        and math.isfinite(value)
+        and MCP_STARTUP_TIMEOUT_FLOOR <= value <= MCP_STARTUP_TIMEOUT_CEILING
+    )
+
+
+def resolve_mcp_startup_timeout_with_source(
+    *,
+    toml_data: dict[str, Any] | None = None,
+    managed_toml_data: dict[str, Any] | None = None,
+) -> tuple[float, str]:
+    """Resolve the default per-server deadline for MCP discovery.
+
+    Out-of-range overrides fall through to the next configuration source.
+
+    Args:
+        toml_data: Parsed user TOML. Omit both tables to use the shared resolver.
+        managed_toml_data: Parsed managed TOML for an explicit generation.
+
+    Returns:
+        `(timeout_seconds, source)` with the timeout within the accepted bounds.
+    """
+    option = get_option("mcp.startup_timeout")
+    if option is None:
+        return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT, "default"
+    resolver = _resolver_for_option_sources(
+        toml_data=toml_data, managed_toml_data=managed_toml_data
+    )
+    excluded: set[int] = set()
+    while True:
+        resolved = resolver.get_without_ranks(option, excluded)
+        _emit_ranked_diagnostics(option, resolved)
+        value, source = resolved.value, _ranked_source(resolved)
+        if _is_valid_mcp_startup_timeout(value):
+            return value, source
+        if source == "default" or not resolved.ranks:
+            return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT, "default"
+        logger.warning(
+            "Ignoring %s mcp.startup_timeout %r (expected seconds in [%g, %g]); "
+            "falling through to the next config source",
+            source,
+            value,
+            MCP_STARTUP_TIMEOUT_FLOOR,
+            MCP_STARTUP_TIMEOUT_CEILING,
+        )
+        excluded.update(resolved.ranks)
+
+
 def blank_auto_classifier_env_name() -> str | None:
     """Return the env var blanking the Auto classifier model, if any.
 
@@ -3066,6 +3126,19 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         default=MCP_TOOL_TIMEOUT_SECONDS_DEFAULT,
         env_var=_env_vars.MCP_TOOL_TIMEOUT,
         toml_keys=("mcp", "tool_timeout"),
+    ),
+    ConfigOption(
+        key="mcp.startup_timeout",
+        group="MCP",
+        summary=(
+            "Seconds one MCP server may take to connect and list its tools "
+            "(1-600); per-server startupTimeout overrides it. Headless launches "
+            "still wait at most 60s for the agent."
+        ),
+        kind=OptionKind.FLOAT,
+        default=MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT,
+        env_var=_env_vars.MCP_STARTUP_TIMEOUT,
+        toml_keys=("mcp", "startup_timeout"),
     ),
     # Project trust lists are parsed by `model_config.load_mcp_server_trust_lists`,
     # which reads them only from the user-level config.toml (never a project file),

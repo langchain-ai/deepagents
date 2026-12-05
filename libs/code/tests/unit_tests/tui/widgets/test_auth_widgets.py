@@ -1638,9 +1638,14 @@ api_key_url = "javascript:alert(1)"
             app.show_prompt("langsmith", "LANGSMITH_API_KEY")
             await pilot.pause()
             assert not app.screen.query("#auth-prompt-endpoint-env-notice")
-            (tmp_path / ".env").write_text(
+            # The global `.env`: a project `.env` cannot set endpoints.
+            global_env = tmp_path / "global.env"
+            global_env.write_text(
                 "LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com\n"
             )
+            import deepagents_code.config as config_mod
+
+            monkeypatch.setattr(config_mod, "_GLOBAL_DOTENV_PATH", global_env)
             monkeypatch.chdir(tmp_path)
             await pilot.press("ctrl+r")
             await pilot.pause()

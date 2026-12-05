@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:87a3a371b67024490f13f3aaa3a35d042769f00547667814867e79c276872e53",
+  "pageVersion": "sha256:70042d85903f66091fa55f5ef0d13959d80f73c2a3ff1537f9eb26d7d8c7b9f9",
   "claims": [
     {
       "id": "claim_6c704a584c4b44e6af7764dc09bad035",
@@ -252,13 +252,105 @@
       "evidence": [
         {
           "resource": "repo://libs/code/pyproject.toml#L5-L24",
-          "version": "repo-lines-v1:sha256:ab38e98f46368b6f8d69c9e2e26c5fc9dbbf6f5f7b4970e436df3b5fae1bb2e3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMmE4MWMzODM2ZWRlZjJkMGJhMTFkMjM1M2ZiNmRhYmM3NzcxNTBhN2NhODNlYTBkOWU5YTcwMzEzZmVhYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyOWE0Zjc3YWZjNjVjOGJkZDMzNmZmNDBlNDQ4N2VlMDJkNjgyNDk5ZGJkMDcxOTAxNWYzN2Y4ODNkN2ZjZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMzdhYWFhYzhhZjRmMGNiYjA4YTcxZjZlNTRjMjhmYjBhNDgxYjdlYWRlZWExMjEzNGM0NzM4NzUzNGU3ZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE3Yjc5NzFiOTQ3MWNlODQyMjVkZjcyZmJhYWU5YWNiMTNhMzUzZDYzMTVhMzRlZDIzYWIxNGM3NTVhMWMyMTEifQ"
+          "version": "repo-lines-v1:sha256:eb181ff8fba5e80a8e02164f3e9a5bb26c6f455433c95c7003d6989520f932dc:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMmE4MWMzODM2ZWRlZjJkMGJhMTFkMjM1M2ZiNmRhYmM3NzcxNTBhN2NhODNlYTBkOWU5YTcwMzEzZmVhYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyOWE0Zjc3YWZjNjVjOGJkZDMzNmZmNDBlNDQ4N2VlMDJkNjgyNDk5ZGJkMDcxOTAxNWYzN2Y4ODNkN2ZjZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMzdhYWFhYzhhZjRmMGNiYjA4YTcxZjZlNTRjMjhmYjBhNDgxYjdlYWRlZWExMjEzNGM0NzM4NzUzNGU3ZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE3Yjc5NzFiOTQ3MWNlODQyMjVkZjcyZmJhYWU5YWNiMTNhMzUzZDYzMTVhMzRlZDIzYWIxNGM3NTVhMWMyMTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c74cd934378d46bca038b26afe2d4980",
+      "statement": "The current `deepagents-code` 0.2.16 package metadata exposes both `dcode` and `deepagents-code` console scripts, pins `deepagents==0.7.44`, and declares bounded compatibility ranges for its framework, client/server, and built-in provider dependencies.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/_version.py#L1-L18",
+          "version": "repo-lines-v1:sha256:e0958f1d52af6dc2f5b9c0eaa1a2abb79f3540b224b4f076db2af669a9fd5ce7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0NmJiNzU0NDg4ZTlmN2Q1ODdkMmI4ODcyZDdlNzAyMmVjNDExZWM0MmMyZTNkYjM2YzQwZWE1MmJhOGIzZDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEzMDNlY2RkNGE0ZDEwZjE5YzczZmQ0MmZkMTI0MzdmZDMzNTRhODI2ODE2MDVkYTUyNTVhOTdhMzkwNjhkYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyODMzM2U4M2ViYTFmZDlmODMyOTZmODQ1ZGM2YWFjM2NkNTU1ODNkNGQ0N2Q5YzQ2ZjkxMjRlYzZiY2M1ZDEifQ"
+        },
+        {
+          "resource": "repo://libs/code/pyproject.toml#L157-L159",
+          "version": "repo-lines-v1:sha256:7cb5b20ef64ed337f9edb88d7b3602f2618c8e673386d6f655088ae52d138d2b:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGVhYjRlYzYzZGU1MTdkYTRjZDhlNWM4MzA3ZmIyYzc3MzdkMzkxOTBhYjY5ZjMyYTVlOWVmODFlYTQ0MTZkZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzIzYjdmMGUzZjQ0OGM0ZjU0ZGY3MTgzZWZjYTE5MDgzMTAxNDMzNWJlNjhkMjAwNDZiM2Q5NmNjNWM1OTkyMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjgxYzcwMWM1MjY3YjgxYzczZmQ2ZDkwMjZhOGRjMTFmNDE5NjdhZTZlODVhZTgzMjU5ZmM4M2Q2NjQ5MjY1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGFhZGYyZTg5MDY1NzI1M2FjMTQ4NjNmNTU1M2RhODk0NzBjNmI1YTczMTJhMjk2YzUzMjlhMzA4YjRmNTE3MyJ9"
+        },
+        {
+          "resource": "repo://libs/code/pyproject.toml#L5-L46",
+          "version": "repo-lines-v1:sha256:d52fd93254e57d3f9a581d87a1ab0bf54df30b8346335ffac7cffd542ceecb97:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMmE4MWMzODM2ZWRlZjJkMGJhMTFkMjM1M2ZiNmRhYmM3NzcxNTBhN2NhODNlYTBkOWU5YTcwMzEzZmVhYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzMTFjZGZkMzcwY2U1YzA2YTZmZjQwYTgzYzUzZTAwZmU1MTZiMjkzNDFlNWM4OWJlNjNmOWUwMDU0ODIwMWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMzdhYWFhYzhhZjRmMGNiYjA4YTcxZjZlNTRjMjhmYjBhNDgxYjdlYWRlZWExMjEzNGM0NzM4NzUzNGU3ZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNkNDBhMWU0ODA1OTA1Mzc1YTc5Yjg0MTczNDAxMWZkNTkxYjRmN2M1MmIxOTk5NDUwMDZiNzcwZmU1NTAxODkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5b6615d210794d2387df177d9c21c8a2",
+      "statement": "The package publishes provider and sandbox dependency selections as named extras with `all-providers` and `all-sandboxes` aggregate extras; `media` adds AV support and `quickjs` is retained as an empty compatibility extra.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/pyproject.toml#L110-L154",
+          "version": "repo-lines-v1:sha256:1ca56f853701141d992349695996cea12ae17dac3e5c06519601aa05874ac1a4:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5MjE4ZGM0Y2U5NzFjYmUzZDM4ZDc3NDMwZTYzOTkxODg4NGRkNzdkNzE4NGM3YjkzZGZkYzJlOTk4NjkxYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2OTIxYTcxYzBkNDU3MGMzODhkNjI5N2IzYjQ5OTJkZjNjMGZkYWIzMjZjYWZhY2E0YjQ4NzE4OGExZDZiMDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViOGRmYTk5ZDY2MDA2MDFhMGZiODVhNWI0YjUyYzI1NmNjMTIxNTE2NTQ1MWEyZDlhNWUyYWEwNGIyZGU3MjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUwZmEzNjJjYjQ5NGE1MWE5YTQ3NTA0Yjk5OTFhYjZmNGVmZWUxODcxZWRiYTY0NDFmYjk1MDA3OTc0OTJjMDgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_7d4f88c083f647afac60fd670170b237",
+      "statement": "MCP and ACP are base dependencies through `fastmcp`, `mcp`, and `deepagents-acp`; price estimation depends on bounded `genai-prices`, while the repository's uv development resolver overrides `filelock` to `>=4.2.1,<4.3`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/pyproject.toml#L216-L221",
+          "version": "repo-lines-v1:sha256:6f46564e893b0dbe24b688d452123fd4eaa4b3e40e9eefc7e5df3bb6adf2e601:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODNhMDA5ZjBjYTU2MzRiNzcwMjAyMDk0MmZkMTg5Y2RjZDg0YjE2N2FiODAxNTAxMjhlNmY1YjVkYmYyNDAzMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2E0ZWQ3ZTJhOTRiZjBlNDlkYzFjYTE0YWRmYWM2YWFjNTM2OTJiODU3MGU4YTQ2OTMzZTRjZGVmMTE0NzA5OSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmZlYjcxZTU4NGZjZjYxMzlmMTU4ODY4OGM2NDE3Nzc0Y2ZjOTFjZjNhZGNlYmRhMzYzMjY2NWIyNGI4NzJlMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2Q0YTFhNjViOTA0M2UwMWJlNDNiZDIyMWQyNmFjNWZiYzc0MGZhMWVlNmZhNTgzMWZkZDExMmM3MGZlYTE4YiJ9"
+        },
+        {
+          "resource": "repo://libs/code/pyproject.toml#L69-L76",
+          "version": "repo-lines-v1:sha256:9ee8fe2a1e90ee9708a820854b55f262b16023f11e6ebea833cd95c8f44fcdc9:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTA5NjNmMTdmNmJhNGQ1MDBlNmJjYTgzMmNkYjQzNjg3YzMyOGE2MjA1MGJiZjY5ODA3N2Y4YzZiOWY0MWU0MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDRlNWEzYjE1OTAxOWUzYWMwYTBlMzc5MTVjMWY3ZTMwNDI5MTE3ODljNDdmOWI2OTZiZTgzMTU3OGY4NzZlNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODUyOGRhNWZhZjRmNzg0NTM0NGMxMTkzZTM5ZjE5MmMwMGY5YTUwYWQzMzYyZWYzYTk3ZGY3YTg5NDQ1OWIwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDIzYzcyYmQ5MDZlMjM4ZTk5NDMyNmJjZDgyNjg3Mzc4ZWY4ZDg1NzY1ZmYyNzk5MDc4NTMxYTQyOWFkNzJhOSJ9"
+        },
+        {
+          "resource": "repo://libs/code/pyproject.toml#L93-L107",
+          "version": "repo-lines-v1:sha256:69534e463cdb9dcf8c9a37383a79779af42f57c5bdf9d1df2a894186fbdabff2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExNjZmNmMxNmM3MmUxNjU5ODJkMGEwMDYyMzRkZGQzMTdhMDIwYmVkZmYwNjQ0OWM3MDM5ODFlMzZmMGM2NDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2YjA0MzAxMDg1MjVhZDdkNWEyMGQ2NTg3YjU3MWE0MzE1OGIzNmExOGVkZWE1NjQwOThmNTBlOWZmNDQyZGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3OTUyMDBjN2ZkM2RkMzczZDk0MDExMWM3MDgyYzg2OWNhYjI1ZjJiYjczMTU5MTY3YjgzOGIxYTgyMGM1YzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE0MzRkYWViMjJjOGNhNTNiZjk5ZmYyZDZkZDIwMTJjYzYwM2FkMjcwYzg5NzhjM2JiMGNjNGNhY2QyMGViYWQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_14041a5339fb4f5694c102e00f5b4836",
+      "statement": "The supported installer creates a uv tool installation, can be rerun for updates, accepts environment controls for extras, exact release, prerelease strategy, Python, and unattended approval, and specifies that uninstalling the tool does not remove the user profile data.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/scripts/install.sh#L2-L45",
+          "version": "repo-lines-v1:sha256:9f1af6f1eef06c187bc41b368ffa9461891b3b74caadff6cf9cb297bbae3af91:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmZTRkZmVmNjk5MzQ2MWY2YWMwNmZlZGI2MTlhNzk5ZTdiMDBlOGFiNDljYTI3MzhjNDAwOGFkYzUwNTJiODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjZDFlYjhmM2M2ZGFjMDU5NWNjZmQ0ZWQyYWZkODFiZmE2OTc2ZTk0NTQ4MTU1MWYyMDg5NTYzMDYyMDNhNDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoxLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFkOTVmYzA0YTgwYzk1MmY0OWNlNDE4ODYyN2M1M2IwZmJlOGM0NDA0MWI5NTJkNTkyYWNkMWRlOTk4NjE0NjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4MzljMjM1YTNhNDk5M2ViNTllMWMxZDEzMDI5NzdlMGRjOTFiZGVlYTg2MzkwMGQwOWIwNWYzMjVjNTdkNDkifQ"
+        },
+        {
+          "resource": "repo://libs/code/scripts/install.sh#L47-L93",
+          "version": "repo-lines-v1:sha256:24ca173ca23bcb17a04da77509b5cda3ee9de78a606ccdcadb3a80026857ae01:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhNWZlODJmYTNhZmYxMWNkNmYxYWE3NTIzZjI3NzM5YWY2N2JmMzkwZmVhOTJmYmI2MzI3OTc3MDhlMTAzMjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4NjYyYzdkNmZiYThmZDNiNDc5ZmQ4NmY3MDg2NzY5MGRjZTM5MWE3Nzk4MTViOWE2ZThiM2Y0MDVlMDkzMjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkwMzc1ZWFkNzMyYzQxZTkyYWQ3OTdjODQ4ZmNjYTQyNTdkOWM1ZGIyNzcwMjYyOGE0NjNiYmNmMDhiYzI4YzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjYzdmN2FiZDc5NDBhZjRmOTA0ZGQ3NmQxMWI5OTc4MzNhODBlNzQ4ZTBkZGZjZjdlMWVhZDFmMmExZDExYjcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a112e2dc276a48e9bc74ca0aeef6bca9",
+      "statement": "The editable-install dependency-floor guard compares installed runtime distributions with the checkout's declared dependency floors, skips released installs, and is best-effort; interactive TUI launches can refresh, continue, mute, or abort, while headless, subcommand, and piped-input launches only emit a nonblocking stderr warning.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/_dep_floor_check.py#L1-L17",
+          "version": "repo-lines-v1:sha256:80fc6f8059a121bbf486032946a3fb0ff9b2db3cdc4776ef692310513162a035:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhY2I3OGZiMjRjNTcxNDlhN2JlMzM5Y2JlZmJkOWQ1OThhNDkyZmZmZTYyNjc3NDg0YjhkYzE0MjRkMDYzNGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0OWNjNGNkY2VmMDA3OWU4OTA4NzhjNTNmNWM3YjFiYTI5ODA0Mzg0N2I5ZjZmOGE1NzAwZjY0MTk3ZjdlZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFhYWY3NjM3Y2I2ZTdlNWRiODVkNjM0Mjc0NjAxNGRmMDQxY2NkNTU4YTkyMGIyOWViNmFjNzE5ZDdiYWY1YzIifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/_dep_floor_check.py#L112-L205",
+          "version": "repo-lines-v1:sha256:5a936c72c14567b3d2563313468863e8d70222467ecafb2653616ae9e42a867a:eyJzZWxlY3RlZExpbmVDb3VudCI6OTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjZmQxZTgzZjJlNmFlYTBhMTU0MjdlOWM1ZDRhOTc3ZjMwMThkMDA1OTE2YmY5NmFhYTIwYjc3MDk0NjRkZTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA0OGNlODBiNjgyZmQzMzcwNmU1ZjkzMjlmNjA3ODBmM2VjOTQ2NDg5YTRlYTI2NjZmMmUzOGZhODYxNmRkYjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2ODI4NTc2MTRmZTZlNjcyY2Y5Mjc5NDJlYTg3YTg4ZjRlMTAwMTZiMTc3OGYwNmE2MjlkZTM5NDg0ODVmMmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJhOGY0Y2JmZjM3NmYwZjcwOWU3MjFhYmQwNzc5NjM0YTY4MWMxYWI1MDJlMzg4MTU4ZjA4ZjUxYTFiMTYzMzYifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/_dep_floor_check.py#L657-L782",
+          "version": "repo-lines-v1:sha256:4cd32a9bb094157c7325d6e2fc89f98948e5ceb39e4f835773864d5149a9914e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlMzcxNzVmNjVmZjI1Yzg0MGQ2ZTc5MWNiNTA3N2M2MWM0NzRiMmUxNTU0NTM0NTc5ZWY3NGRiOTg3NDc2ZmRjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJmMTZjZTRlOWY0ZjI1NDY2MTI0OGE3YzhkZjRkYmM4NTQ2OGI1ODllMTVlNGMwODc4MmMyYjk1MWEzYzQ4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkZTc1NzVjM2I3Nzc2Y2YyZjljMmJmYmNhNDRmMjE0ODEzYTc4MjdlYWE5YzM4NDU0YzcwM2I2ODlhNzQ0Mzg2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MSwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZTdjOTU3YmNiNDRmYjY3M2M5OGIwMDUwYTc1ZDM4MDgyZGI4MWQ5MThkZTMxM2EzZjA3YzEyMzUzMDZkN2VjIn0"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/main.py#L5944-L5982",
+          "version": "repo-lines-v1:sha256:d2a0fb0cd5f56ab76903e9cf898072e90243529cc6bb3d887031b59bdae8ad82:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczYzljYzc2NGY0NjU4NDFiODg2YjE1MDU3ZDE4OWE2MTE3MmMwOTQ0YTBkNjViMWU0ZWJlZDdiZTc4OWQyZWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmYmJjMTIxNDRmYjZhNzc2Y2ZlY2FhMzc5YzM5MzU5Mzc1MGM2NjhhMmJhZjk0NTE1ZGI5MWVlNmQwZTViMjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc4ZTAzMGJmZTcyMGUzNDgzN2M1MTg1MzY4ZDcwYWNiZTlkODc3ZGU0NDU5Yjk4ZmFiMTBlNDM4NzA4YTM0OGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIyZjQxZDA4MGQ1MGQyNTVlMDIwNThmZDc5YWU4NDBjNjc4MTY3N2FhMDM1ZDQ3YjFhNjVmOWE3NzY2OGUzNmIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_f3cd07a673af4c8e85018e8c3f11ff46",
+      "statement": "The supported installer validates a downloaded uv bootstrap script only for a shell shebang and shell syntax, so these structural checks do not verify download integrity; its managed ripgrep mode installs a pinned SHA-256-verified binary and can be skipped for offline use.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/scripts/install.sh#L70-L93",
+          "version": "repo-lines-v1:sha256:83288bb28ead3f8d0dc9d493aa4e34f06164a54374f364ed055d302fcadaf5f5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIwZTNjMzFiYmM4ZDk3MGYxZjkxMDI4ZTI4NGMxNzhlYzhhY2Q5OTg3MWUyMGI5ZGRiZDE5NjhmMWJlNDkwMmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4NjYyYzdkNmZiYThmZDNiNDc5ZmQ4NmY3MDg2NzY5MGRjZTM5MWE3Nzk4MTViOWE2ZThiM2Y0MDVlMDkzMjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM4ZGI3ODQ2ZjRhYzVmODg2ZjVjZDZhNzdlZWNiNWExYjcyMmJmZTk4ZTIwZWE3MWE5ZTIxNzM1MTg0Njg1M2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjYzdmN2FiZDc5NDBhZjRmOTA0ZGQ3NmQxMWI5OTc4MzNhODBlNzQ4ZTBkZGZjZjdlMWVhZDFmMmExZDExYjcifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-24T08:04:12.461Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

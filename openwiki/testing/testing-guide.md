@@ -1,168 +1,124 @@
 ---
 type: testing guide
 title: Testing Guide
-description: Focused, hermetic regression routes for Deep Agents streaming, Talon runtime boundaries, QuickJS tool bridging, and release and workflow automation. Use package Makefiles for package test commands and assert observable ownership, correlation, and failure behavior.
-tags: [testing, hermetic-tests, deepagents, talon, quickjs, mcp, release-automation, github-actions]
-sources:
-  - id: openwiki-source-74e4ee6ae7c1e3e1008eb655
-    resource: repo://.github/scripts/tests/release/test_build_release_notes.py
-  - id: openwiki-source-ce9e844e8d33dbc3e766d8f1
-    resource: repo://.github/scripts/tests/workflows/test_workflow_secret_scoping.py
-  - id: openwiki-source-8037e2358a2c4f9b2c722a11
-    resource: repo://AGENTS.md
-  - id: openwiki-source-0f308f1610986e2f3ed6d53c
-    resource: repo://libs/deepagents/Makefile
-  - id: openwiki-source-10e4084b6aa57e5cc82620b3
-    resource: repo://libs/deepagents/tests/unit_tests/test_end_to_end.py
-  - id: openwiki-source-ca8183c87e6002c442ee2d62
-    resource: repo://libs/deepagents/tests/unit_tests/test_subagents.py
-  - id: openwiki-source-fb60ee46c55b974b8341651c
-    resource: repo://libs/DEVELOPMENT.md
-  - id: openwiki-source-c5c26c24c13b3e91dde43d11
-    resource: repo://libs/partners/quickjs/tests/unit_tests/test_end_to_end.py
-  - id: openwiki-source-a1c0f013d30da0d68f4ae10b
-    resource: repo://libs/talon/tests/unit_tests/test_claude_sessions.py
-  - id: openwiki-source-a2224df8e6d0c4947ebe6499
-    resource: repo://libs/talon/tests/unit_tests/test_codex_sessions.py
-  - id: openwiki-source-1e472b2d67bd29dc25c17e85
-    resource: repo://libs/talon/tests/unit_tests/test_context_doctor.py
-  - id: openwiki-source-40c11e4c205e2dd133c4f0c3
-    resource: repo://libs/talon/tests/unit_tests/test_dcode_sessions.py
-  - id: openwiki-source-cef86b19cd97a1f46e86ebbd
-    resource: repo://libs/talon/tests/unit_tests/test_help.py
-  - id: openwiki-source-fed7e97e2aca85ebfae626d9
-    resource: repo://libs/talon/tests/unit_tests/test_mcp_adapter.py
-  - id: openwiki-source-817808ec0e85107297729a56
-    resource: repo://libs/talon/tests/unit_tests/test_model_selection.py
-  - id: openwiki-source-a4cc4beb110c42a169caf195
-    resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
+description: Validate the Harbor LangSmith plugin and ATIF-to-LangSmith replay with focused, socket-restricted evals unit tests. Covers per-call usage, nested subagent traces, retry-safe example links, and the Harbor dispatch boundary.
+tags: [testing, evaluations, harbor, langsmith, atif]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-25T08:04:06.996Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-25T08:04:06.996Z" }
+    at: 2026-12-04T08:03:42.846Z
+sources:
+  - id: openwiki-source-fb60ee46c55b974b8341651c
+    resource: repo://libs/DEVELOPMENT.md
+  - id: openwiki-source-1b99c57a2cec924b6ecc5bc7
+    resource: repo://libs/evals/deepagents_harbor/atif_runs.py
+  - id: openwiki-source-8cddfa8139d6de42449bcf4f
+    resource: repo://libs/evals/deepagents_harbor/langsmith_plugin.py
+  - id: openwiki-source-be7f6aa28551fac7310db803
+    resource: repo://libs/evals/Makefile
+  - id: openwiki-source-f2bb883b9cbec377de535c00
+    resource: repo://libs/evals/pyproject.toml
+  - id: openwiki-source-a80586b33328a837afe89c85
+    resource: repo://libs/evals/tests/unit_tests/test_atif_runs.py
+  - id: openwiki-source-58f782fc07da6bc29330c6a4
+    resource: repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Testing Guide
 
-Run the smallest route that proves the change at its public boundary. Unit tests must be network-free, deterministic, and observe returned messages, persisted state, channel output, or protocol frames instead of private call order. Use fake models, temporary directories, in-process FastMCP transports, mock HTTP transports, and synchronization events; do not use developer credentials or a live provider. Unaccepted pytest warnings fail the suite.
+Use the `libs/evals` unit suite to change or validate the Harbor LangSmith plugin and ATIF replay deterministically. This is a package-owned boundary: install dependencies explicitly and run the package Makefile target from that directory.
 
-Package Makefiles are the command authority. From each package root, synchronize its declared groups as needed, then pass the exact test file through `TEST_FILE`:
-
-```bash
-# SDK streaming
-cd libs/deepagents
-make test TEST_FILE=tests/unit_tests/test_end_to_end.py
-make test TEST_FILE=tests/unit_tests/test_subagents.py
-
-# Talon runtime, model, diagnostics, MCP, research, and session bridges
-cd ../talon
-make test TEST_FILE=tests/unit_tests/test_help.py
-make test TEST_FILE=tests/unit_tests/test_claude_sessions.py
-make test TEST_FILE=tests/unit_tests/test_codex_sessions.py
-make test TEST_FILE=tests/unit_tests/test_dcode_sessions.py
-make test TEST_FILE=tests/unit_tests/test_context_doctor.py
-make test TEST_FILE=tests/unit_tests/test_mcp_adapter.py
-make test TEST_FILE=tests/unit_tests/test_model_selection.py
-make test TEST_FILE=tests/unit_tests/test_research_subagents.py
-
-# QuickJS production-shaped interpreter and PTC bridge
-cd ../partners/quickjs
-make test TEST_FILE=tests/unit_tests/test_end_to_end.py
-
-# Repository automation routes run from the repository root
-uv run pytest .github/scripts/tests/release/test_build_release_notes.py
-uv run pytest .github/scripts/tests/workflows/test_workflow_secret_scoping.py
+```sh
+cd libs/evals
+uv sync --group test
+make test TEST_FILE=tests/unit_tests/test_atif_runs.py
+make test TEST_FILE=tests/unit_tests/test_harbor_langsmith_integration.py
 ```
 
-The Deep Agents Makefile runs pytest with xdist, disabled sockets except Unix sockets, disabled benchmarks, and coverage. Talon's target runs the WhatsApp bridge suite before pytest, then applies the same socket restriction, a ten-second timeout, and coverage. QuickJS disables non-Unix sockets and collects coverage. The last two routes are repository-level Python tests rather than package-owned Make targets.
+`make test` invokes pytest with `--disable-socket --allow-unix-socket`, so these focused tests cannot make ordinary network connections. Keep this route for replay and plugin changes; a Harbor dispatch is a sandboxed, credentialed task evaluation and is **not** a replacement for these deterministic tests. Package development uses explicit `uv sync` dependency installation and package-owned Makefile targets, while unexpected warnings are errors in pytest unless explicitly allowlisted.
 
-## Choose the boundary
-
-| Change | Focused route | Observable invariant |
+| Change | Run first | What it protects |
 | --- | --- | --- |
-| Stream metadata or subagent stream visibility | `libs/deepagents/tests/unit_tests/test_end_to_end.py`, `test_subagents.py` | Main and child chunks retain their identity and caller metadata; child completion returns through the parent tool update. |
-| Help command concurrency or pending interactive reply | `libs/talon/tests/unit_tests/test_help.py` | `/help` does not invoke or interrupt the agent and does not consume an approval or authorization reply. |
-| Model selection or context-window behavior | `libs/talon/tests/unit_tests/test_model_selection.py` | Only operator-selected, currently available credentialed models apply on later turns; the selected model's own context budget and summarizer govern the request. |
-| Context inspection | `libs/talon/tests/unit_tests/test_context_doctor.py` | Diagnostics are read-only, scoped to the requested thread, redact content and paths, and reflect current configured sources and tools. |
-| MCP adapter, schema conversion, elicitation, reload, or failures | `libs/talon/tests/unit_tests/test_mcp_adapter.py` | The adapter preserves call identity and schemas, adapts protocol failure into tool output, clears authorization context, and does not require network access. |
-| Research subagent tools, MCP authorization, or background delegation | `libs/talon/tests/unit_tests/test_research_subagents.py` | A child begins fresh with explicit tools; authorization metadata survives while background work has no interactive handler and MCP errors are sanitized. |
-| Claude, Codex, or dcode bridge | `libs/talon/tests/unit_tests/test_claude_sessions.py`, `test_codex_sessions.py`, `test_dcode_sessions.py` | External-session messages remain operator-gated, owner-correlated, bounded, and framed as untrusted data; cancellation prevents late delivery. |
-| QuickJS interpreter, PTC, or tool-stream behavior | `libs/partners/quickjs/tests/unit_tests/test_end_to_end.py` | Sync and async interpreter paths can await host tools, preserve meaningful native values and per-call IDs, and expose nested tool events without polluting graph messages. |
-| Release-note history or version-section extraction | `.github/scripts/tests/release/test_build_release_notes.py` | Synthetic Git histories make predecessor selection, release bounds, exact changelog extraction, escaping, and size limits deterministic. |
-| Workflow credential exposure or trusted publishing | `.github/scripts/tests/workflows/test_workflow_secret_scoping.py` | Secrets are scoped to the selected package/job/environment and the OpenWiki update gains its write token only after generation. |
+| ATIF parsing, run payloads, timing, token accounting, batching, or subagent nesting | `make test TEST_FILE=tests/unit_tests/test_atif_runs.py` | Replay shape and LangSmith upload invariants without a network call. |
+| Plugin hooks, retry/run identity, example linking, usage-run suppression, Make/CI integration | `make test TEST_FILE=tests/unit_tests/test_harbor_langsmith_integration.py` | Harbor integration wiring and the no-double-counting contract. |
+| Either area | Both commands, then `make lint` | The end-to-end behavior crosses the replay/plugin seam. |
 
-## SDK streaming: assert the public event shape
+For a real Harbor LangSmith sandbox run, use `make run-terminal-bench-langsmith` only after the unit tests pass. That target stages checkout dependencies, uses the LangGraph agent project, forwards LangSmith and model-provider environment variables, and loads `deepagents_harbor.langsmith_plugin:LangSmithPlugin`. It is an operational rollout requiring credentials and a dataset, rather than a deterministic regression test.
 
-Use the Deep Agents routes when changing graph streaming, metadata propagation, or the parent/child boundary. The main-agent test streams `messages` and `updates` with caller-supplied tags and metadata and asserts that streamed model metadata contains the LangChain integration marker plus those values. The subagent test uses a streaming fake parent and child with `subgraphs=True`; it expects chunks and completed updates for both named agents, inherited tags on child chunks, the child final message in its subgraph update, and that same result returned in the parent `tools` update.
+## Replay contract: ATIF becomes a LangSmith run tree
 
-Do not replace this with assertions about middleware ordering. The compatibility contract is what a stream consumer can identify and render: namespace, mode, agent identity, metadata, and the completed delegated result.
+The replay starts from a Harbor trial's existing `agent-start` run. It reads `agent/trajectory.json` and, when present, CLI session logs. The session logs supply tool-result timestamps that ATIF omits and can restore Pi's system prompt. The replay emits a LangSmith `llm` run for every agent step and a `tool` run for every tool call; Claude Code sidechain steps gain their own `subagent` chain with an independent message history.
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Parent as Parent agent
-    participant Child as Subagent
-    Client->>Parent: stream messages and updates
-    Parent-->>Client: parent message chunks
-    Parent->>Child: delegated task
-    Child-->>Client: child chunks and update
-    Child-->>Parent: final result
-    Parent-->>Client: tools update and final update
+    participant Plugin as Harbor plugin
+    participant Logs as ATIF and session logs
+    participant Replay as ATIF replay
+    participant LangSmith as LangSmith API
+    Plugin->>Logs: load trial trajectory
+    Logs-->>Replay: steps and tool end times
+    Replay->>Replay: build main and subagent runs
+    Replay->>LangSmith: post ordered run batches
+    Plugin->>LangSmith: close final trial run
 ```
 
-*The streaming regression route checks both subgraph visibility and the parent-facing completion path.*
+*The replay adds call-level traces below Harbor's agent phase before the plugin closes the trial.*
 
-## Talon command, model, and context boundaries
+### Run identity, hierarchy, and timing
 
-`/help` is a host command, not an agent turn. Test case variants and a stalled channel send to ensure it can be slow without blocking active conversation work; it must neither invoke the agent nor consume a pending approval or OAuth callback reply. Include `/stop` in the race test because help must not change stop semantics.
+Replay IDs are deterministic UUID5 values, and child dotted-order segments are derived from UTC start time plus the run ID. Each payload carries the parent run ID, root trace ID, experiment session ID, timestamps, `harbor`/`atif` tags, and model/tool metadata. A tool starts when its parent LLM step completes; its end time comes from the session-log result when available, otherwise its start. Per-agent cursors ensure subsequent calls begin no earlier than a completed tool, while main and sidechain histories remain separate.
 
-Model selection is global state for subsequent conversations, not a mid-flight mutation. The host accepts a switch only from an operator, rejects unknown input without echoing it, persists a selected model through `/new` and restart, and clears selection when `default` is chosen. The runtime builds a selected available model once and falls back to its default for unavailable selections. When a selected model has a different context limit, test the actual model input: a larger selection may receive larger history; a smaller selection must be summarized or rejected before oversized input reaches it. The selected-model summarizer follows the selected model but subagents retain their startup summarizer.
+A sidechain is identified by `extra.is_sidechain` and `extra.agent_id`. Its chain is a direct child of the main agent run; its LLM and tool runs are children of that chain and their dotted orders extend the chain's order. The replay derives the subagent prompt from the launching tool call when the corresponding tool-result metadata exposes its agent ID. Preserve this nesting whenever adding an agent format: flattening sidechain calls under the main agent loses the subagent conversation boundary.
 
-The context doctor is an audit only. Test a fresh thread and a populated thread separately: it counts configured prompt, memory, skill index, tools, effective post-compaction conversation, and provider usage without exposing private body text or filesystem paths. It must not write a checkpoint, must report only the requested thread, and must reflect memory/tool reload changes. The channel command must follow a reset thread without interrupting an active task and must turn internal diagnostic failure into a non-sensitive response.
+### Per-call model and token metadata
 
-## Talon MCP and research boundaries
+Every replayed LLM run includes its ATIF step ID and LangSmith chat-model metadata. The trial model is split into provider and bare model name, but a `model_name` on an individual step overrides it. This is important when a trial switches models: pricing and attribution must stay attached to the actual call.
 
-`test_mcp_adapter.py` is the adapter regression seam: it replaces connection creation with `FastMCPTransport` over an in-process server. For a tool change, assert the prefixed tool name, original `tool_call_id`, result status, defaulted optional parameters, and user-facing failure text. Keep schema tests at the provider boundary: open object arguments and optional nested objects must survive conversion and invocation without mutating the remote schema. Also cover lifecycle edges—an in-flight tool remains callable across reload, malformed elicitation interrupts are rejected, cancellation resumes the protocol with cancelled responses, and stdio discovery/invocation processes exit.
+`usage_metadata` is attached to each LLM call, not just the trial total. `prompt_tokens` is the input total (including cached input), `completion_tokens` is output, and total is their sum. Cached reads and cache-creation variants populate input-token details; reasoning-token variants populate output-token details. Do not move this data to a synthetic aggregate run: the plugin deliberately suppresses Harbor's stock trial-total usage run after a replay containing per-call usage, preventing LangSmith from counting the same tokens twice. If no trajectory or no per-call usage is available, the stock usage behavior remains available.
 
-Research subagents deliberately do not inherit parent history or memory. Their tool inventory is explicitly selected from the agent definition or dynamic request; privileged shell, conversation, delegation, and reload tools remain unavailable unless explicitly exposed. For MCP delegation, exercise inline and background modes. The invocation and attempt metadata remain bound to the MCP call, but background work has no interactive authorization handler; MCP protocol details are reduced to safe error text and authorization context is cleared afterward.
+### Batching and missing data
 
-## Session bridges: verify correlation before delivery
+`batches()` serializes run payloads and splits them below the 10 MB request limit without changing their input order. Upload each resulting batch as `POST /runs/batch` with the runs in its replay order; ordering is meaningful for a readable trace tree. Missing `trajectory.json`, an unavailable parent phase run, or absent metrics produces no replay upload rather than breaking the Harbor trial. Upload errors are caught by the plugin and logged as warnings so observability failure cannot fail task execution.
 
-Claude, Codex, and dcode adapters are operator-session integrations, not ordinary subagent tools. Their tools are disabled by default, unavailable in nested subagents, and approval-gated. Their test fixtures use private temporary Unix sockets, stand-in protocol clients, and a `BackgroundSubagents` owner store to test the real boundary without a real external session.
+## Plugin lifecycle: attempts, linking, and duplicate accounting
+
+`LangSmithPlugin` subclasses Harbor's plugin and keeps the base trial/experiment lifecycle. `langgraph` is self-traced and is left alone; native CLI agents can have their ATIF trajectory replayed below the phase's `agent-start` run. The plugin must locate that parent before delegating to the base finish hook, because the base lifecycle clears its transient phase state.
 
 ```mermaid
-sequenceDiagram
-    participant Turn as Operator turn
-    participant Bridge as Session bridge
-    participant Peer as External session
-    participant Jobs as Owner result store
-    Turn->>Bridge: approved message for selected target
-    Bridge->>Peer: framed request with correlation
-    Peer-->>Bridge: correlated reply
-    Bridge->>Jobs: deliver under owner thread
-    Jobs-->>Turn: later delivery turn
+flowchart TD
+    Start["trial start"] --> Count["increment attempt counter"]
+    Count --> Root["create attempt-scoped root run"]
+    Root --> Finish["trial end"]
+    Finish --> Upload["replay non-self-traced ATIF"]
+    Upload --> Retry{"will Harbor retry"}
+    Retry -->|yes| Close["close unlinked attempt"]
+    Retry -->|no| Link["attach final example link while closing"]
+    Link --> Done["clear trial state"]
 ```
 
-*Only a verified, correlated external reply is eligible for the originating conversation's later delivery turn.*
+*Only the attempt Harbor retains is linked to the dataset example.*
 
-For Claude, verify private owned socket discovery, rejection of symlinks/shared directories and unsolicited frames, one-session-at-a-time ownership, escaped relay content, rate limiting, and dropped replies after cancellation. Codex tests reject malformed IDs, limit message bytes, require a request marker while ignoring unrelated completed turns, keep user text inside its command option, and discard a reply that arrives as its owner is cancelled. dcode tests require a prompt-only frame with the receipt correlation ID; a rejected or mismatched acknowledgement is failure, while discovery excludes symlinks, dead PIDs, shared directories, unlisted targets, and nested callers.
+On each trial start, the plugin increments a per-trial attempt counter. The first attempt retains the base stable ID shape; later attempts add an `attempt` segment so their root and descendant runs cannot collide. `_will_retry()` mirrors Harbor's queue decision: an END event with recorded exceptions is retryable only when every exception type is allowed by the job retry policy and the current attempt is below `max_retries`.
 
-## QuickJS end-to-end behavior
+The root run is intentionally created without `reference_example_id`. An attempt predicted to retry is closed but remains unlinked, so it is visible in the experiment without being counted as a dataset repetition. For a final attempt, the plugin records the task's example ID and injects it into the same PATCH that closes the root run. A second PATCH is unsafe because LangSmith can reject a closing update after the run has already completed. At job end, the plugin warns if its linked final attempt IDs differ from the attempt Harbor reports as kept; treat that warning as a retry-decision mismatch to investigate.
 
-Use the QuickJS end-to-end route for `CodeInterpreterMiddleware` behavior that crosses the JavaScript/Python bridge. It reproduces a production-shaped `tools.*` evaluation on both sync and async paths, including synchronous and asynchronous host tools. Assert result frames rather than executor internals: Python lists, integers, dictionaries, nested non-native values, and `None` must become usable JavaScript values; failures must surface as tool-visible errors.
+## Focused assertions to retain or extend
 
-Streaming PTC calls use the native tool event stream. Assert the outer `eval` and inner host call each get a distinct tool-call ID, progress deltas are associated with the inner call, both calls finish, and graph state contains only the outer `eval` tool message. Also preserve isolation: sharing a middleware object or thread ID across independently constructed agents must not leak interpreter globals.
+Use the existing tests as executable contracts, not merely smoke coverage.
 
-## Release notes and workflow secret scope
+- **Replay shape and metadata:** assert provider/model selection, per-call cache and reasoning usage details, the messages given to each LLM, and main versus subagent parent/dotted-order relationships.
+- **Clock propagation:** assert a session-log tool result sets the tool end, and that the next call cannot start before it. Add fixtures for any new CLI log event shape in `result_call_ids()`.
+- **Batching:** force a small byte limit, then assert the flattened IDs exactly retain input order and every chunk respects the expected boundary.
+- **Usage deduplication:** for a native agent with a trajectory carrying usage, assert `/runs/batch` is posted and no stock usage run is emitted. For a missing trajectory, assert the normal usage run remains. For `langgraph`, assert neither replay nor extra usage runs are introduced.
+- **Retries and examples:** simulate retryable failures and repeated START/END hooks. Assert later attempts get distinct stable IDs, intermediate attempts close unlinked, and only the final kept attempt closes with the example link. Cover the job-end warning when the plugin prediction disagrees with Harbor.
+- **Integration wiring:** keep checks for the published Harbor/LangSmith dependency floor and for the Make target's LangGraph project, staged local dependencies, environment forwarding, dataset/experiment plugin arguments, and absence of the retired custom Harbor wrapper.
 
-The Python release-note builder suite creates and commits to disposable Git repositories. Keep tests synthetic rather than consulting checkout history: version and prerelease recognition must agree with `release.yml`; exact version headers must not match a version in a compare URL or a longer version; git logs are package-scoped, bounded by the release commit, HTML-escaped, and constrained by count and byte limits. Predecessor tags must be reachable and ordered by release precedence; a Git query failure must produce a warning rather than silently becoming an initial release.
+When behavior changes, add a small synthetic trajectory or hook event to these focused tests first. Use a real Harbor run afterward only to validate credentials, sandbox behavior, and external service integration.
 
-The workflow secret-scoping route parses workflow YAML as a static security contract. It requires GitHub App client IDs to come from repository variables and private keys from secrets, package-specific integration credentials to be conditional on the selected matrix package, and trusted publishing jobs to use only `id-token: write` within the `release` environment. It also verifies that OpenWiki uses read-only workflow permissions, disables persisted checkout credentials, runs OpenWiki before minting its dedicated App token, then confines that token to the update PR and expected merge head/base.
+## Safe extension points and checklist
 
-## Before finishing
-
-1. Run the route for the changed boundary and its paired lifecycle route if the change crosses owner, cancellation, reload, or persistence behavior.
-2. Keep fixtures hermetic: use `tmp_path`, fake models, in-process transports, mock HTTP, and events; close sockets, servers, processes, and runtimes in `finally`.
-3. Add failure and cancellation cases whenever a result can be delivered after the initiating turn ends.
-4. Assert outputs, stream events, serialized state, and protocol frames—not incidental implementation interaction.
-5. Run the owning package's `make lint` after focused tests pass.
+1. **New ATIF or CLI event format:** extend the narrow parser (`session_events`, `result_call_ids`, prompt recovery, or step conversion) and add a fixture proving the recovered timestamp or prompt affects the emitted run.
+2. **New model metric:** map it within `usage_metadata()` while preserving call-local totals and token-detail semantics; assert it on the LLM run.
+3. **New agent type:** decide whether it self-traces. Add it to the self-traced policy only when it already produces its own LangSmith calls; otherwise supply or adapt its trajectory format for replay.
+4. **Retry-policy change:** keep plugin prediction aligned with Harbor queue semantics, retain attempt-scoped IDs, and test final-link behavior across retry boundaries.
+5. **Before dispatch:** run both socket-restricted unit commands and `make lint` from `libs/evals`. Then, if needed, run the credentialed Harbor target as an operational validation—not as a substitute for the unit suite.

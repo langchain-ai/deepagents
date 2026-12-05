@@ -6,10 +6,19 @@ import asyncio
 import contextlib
 import os
 import tempfile
-import zlib
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import pytest
+
+from unit_tests._sharding import (
+    UNIT_TESTS_DIR,
+    ShardPlan,
+    discover_test_files,
+    load_weights,
+    parse_shard,
+    plan_shards,
+)
 
 # Select a synthetic launch profile before pytest imports any test module (and
 # therefore before any `deepagents_code` module can freeze `PATHS`). Function-
@@ -21,7 +30,6 @@ os.environ["DEEPAGENTS_HOME"] = _TEST_PROFILE_HOME.name
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator, Iterator, Mapping
-    from pathlib import Path
     from unittest.mock import MagicMock
 
     from textual.css.model import RuleSet
@@ -288,6 +296,13 @@ def _clear_langsmith_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "DEEPAGENTS_CODE_LANGCHAIN_TRACING_V2",
     ):
         monkeypatch.delenv(key, raising=False)
+    # langsmith caches env lookups (`get_env_var` is an `lru_cache`), so a
+    # test that turned tracing on would keep it on for every later test in
+    # the worker even after its env is restored. With tracing on, later agent
+    # tests attach a LangChainTracer whose posts fail under --disable-socket.
+    from langsmith import utils as langsmith_utils
+
+    langsmith_utils.get_env_var.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -973,24 +988,66 @@ def wait_for_modal() -> WaitForModal:
     return _wait
 
 
+_SHARD_PLAN_KEY = pytest.StashKey["ShardPlan | None"]()
+
+
+def _shard_plan(config: pytest.Config) -> ShardPlan | None:
+    """Build this runner's shard plan once per session (see `_sharding`).
+
+    Returns:
+        The plan, or `None` when `PYTEST_SHARD` is unset or `1/1`.
+    """
+    if _SHARD_PLAN_KEY not in config.stash:
+        shard = parse_shard(os.environ.get("PYTEST_SHARD", ""))
+        config.stash[_SHARD_PLAN_KEY] = (
+            None
+            if shard is None
+            else plan_shards(discover_test_files(), load_weights(), *shard)
+        )
+    return config.stash[_SHARD_PLAN_KEY]
+
+
+def _relative_test_path(path: Path) -> str | None:
+    try:
+        return path.resolve().relative_to(UNIT_TESTS_DIR).as_posix()
+    except ValueError:
+        return None
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Skip collecting test files another CI shard owns.
+
+    Returns:
+        `True` to skip the file, `None` to leave the decision to pytest.
+    """
+    plan = _shard_plan(config)
+    if plan is None or not collection_path.is_file():
+        return None
+    relative = _relative_test_path(collection_path)
+    if relative is None or plan.collects(relative):
+        return None
+    return True
+
+
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Keep only this CI shard's tests when `PYTEST_SHARD` is `INDEX/TOTAL`.
+    """Keep this CI shard's share of the files every shard collects.
 
-    Splitting by a stable hash of the node ID (not by file) spreads the large
-    `test_app.py` module evenly across runners.
+    Owned files arrive whole; files too large for one shard (and any file
+    outside the plan) are split by a stable hash of the node ID.
     """
-    shard = os.environ.get("PYTEST_SHARD", "")
-    if not shard or shard == "1/1":
+    plan = _shard_plan(config)
+    if plan is None:
         return
-    index, total = (int(part) for part in shard.split("/"))
     selected: list[pytest.Item] = []
     deselected: list[pytest.Item] = []
     for item in items:
-        bucket = zlib.crc32(item.nodeid.encode()) % total
-        (selected if bucket == index - 1 else deselected).append(item)
-    config.hook.pytest_deselected(items=deselected)
+        relative = _relative_test_path(Path(item.path))
+        keep = relative is None or plan.keeps(relative, item.nodeid)
+        (selected if keep else deselected).append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
     items[:] = selected
 
 

@@ -22,6 +22,15 @@
 * **talon:** tell the agent MCP logins run one at a time ([#8088](https://github.com/langchain-ai/deepagents/issues/8088)) ([5865157](https://github.com/langchain-ai/deepagents/commit/5865157e631b64db17543491ab6ba8a853233d68))
 * **talon:** withhold scheduled results after their sender is revoked ([#8053](https://github.com/langchain-ai/deepagents/issues/8053)) ([2ae8232](https://github.com/langchain-ai/deepagents/commit/2ae8232767aac617af3742111fedf45736617473))
 
+### Dependencies
+
+- `deepagents`: `>=0.7.41` → `>=0.7.44`
+- `deepagents-code`: `>=0.2.14,<1.0.0` → `>=0.2.16,<1.0.0`
+- `langchain-core`: `>=1.8.4,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langchain-openai`: `>=1.8.5,<2.0.0` → `>=1.8.6,<2.0.0` (`history-openai` extra)
+- `langgraph`: `>=1.2.24,<2.0.0` → `>=1.2.25,<2.0.0`
+- `langsmith`: `>=0.16.1` → `>=0.16.7`
+
 ## [0.1.2](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.1...deepagents-talon==0.1.2) (2026-11-24)
 
 ### Features

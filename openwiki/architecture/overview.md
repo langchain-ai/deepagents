@@ -5,7 +5,7 @@ description: Package ownership, published dependency contracts, checkout-only uv
 tags: [architecture, monorepo, python, dependencies, lockfiles, evaluations]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-04T08:03:42.846Z
+    at: 2026-12-05T08:03:33.385Z
 sources:
   - id: openwiki-source-9d81aa681a56a98960013750
     resource: repo://.github/scripts/checks/check_lockfiles_pre_commit.py
@@ -49,7 +49,7 @@ sources:
     resource: repo://libs/talon/pyproject.toml
   - id: openwiki-source-fdd0c2c3830b8e9a88502a57
     resource: repo://libs/talon/README.md
-generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
 ---
 
 # Repository Architecture Overview
@@ -113,6 +113,8 @@ flowchart TD
 *Solid edges are installer-visible wheel metadata; dotted edges are local substitutions used by `uv` in this checkout.*
 
 ## Published contracts versus local substitutions
+
+ACP publishes an unbounded `deepagents` requirement together with `agent-client-protocol>=1.0.0,<2.0.0`; it has exactly one checkout substitution, the editable sibling SDK. Therefore ACP's local SDK checkout is not a version constraint on an external ACP installation.
 
 Dcode publishes `deepagents==0.7.44`, `deepagents-acp>=0.1.0,<1.0.0`, and `langchain-quickjs>=0.4.0,<0.5.0`. Its exact SDK pin is a release-facing compatibility assertion, not a fact established by successful local development: update it in the change that first relies on newer SDK behavior. Dcode publishes its sandbox providers as optional extras (`daytona`, `modal`, `runloop`, and `vercel`, among others), while its `quickjs` extra is deliberately empty because QuickJS is already a normal dependency. Its `uv` configuration substitutes the SDK, ACP, and all five in-repository partner distributions editable for checkout work.
 

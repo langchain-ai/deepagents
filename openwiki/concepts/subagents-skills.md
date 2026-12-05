@@ -4,12 +4,40 @@ title: Subagents and Skills
 description: Talon compiles local delegation as fresh, explicitly attached roles and delivers conversational work through owner-scoped background jobs. Skills progressively disclose instructions and selected tool schemas without granting access, approval, credentials, or authority.
 tags: [deepagents, subagents, delegation, skills, talon, permissions]
 sources:
+  - id: openwiki-source-0fc0e47059e4d07e23e50be2
+    resource: repo://libs/deepagents/deepagents/graph.py
+  - id: openwiki-source-5c9c6a877b43f30407158658
+    resource: repo://libs/deepagents/deepagents/middleware/_skill_tools.py
+  - id: openwiki-source-e51c4102234507d1529a2440
+    resource: repo://libs/deepagents/deepagents/middleware/async_subagents.py
+  - id: openwiki-source-66cf9d0832d3cb55bec2b5ed
+    resource: repo://libs/deepagents/deepagents/middleware/skills.py
+  - id: openwiki-source-114a1c7a58992fa867a94ef0
+    resource: repo://libs/deepagents/deepagents/middleware/subagents.py
+  - id: openwiki-source-0dca8de9d177b7bd410633ee
+    resource: repo://libs/deepagents/deepagents/profiles/harness/_fireworks_kimi_k3p1_pro.py
+  - id: openwiki-source-cffbc0c537ca88357cc2d801
+    resource: repo://libs/deepagents/deepagents/profiles/harness/_openai_gpt_6_1_sol.py
+  - id: openwiki-source-59612eea63cbfafbd628feda
+    resource: repo://libs/deepagents/deepagents/profiles/harness/harness_profiles.py
+  - id: openwiki-source-6ce85b02eabe462f99e0c912
+    resource: repo://libs/deepagents/tests/unit_tests/test_async_subagents.py
+  - id: openwiki-source-a53d305b0e8996a372f04276
+    resource: repo://libs/deepagents/tests/unit_tests/test_selective_delegation_profiles.py
+  - id: openwiki-source-cd45145a8c3a51b52eab3c2b
+    resource: repo://libs/talon/deepagents_talon/background.py
+  - id: openwiki-source-2d1f686d24d8182f60108ae7
+    resource: repo://libs/talon/deepagents_talon/subagents.py
+  - id: openwiki-source-82dab853903c3a574614fd1e
+    resource: repo://libs/talon/tests/unit_tests/test_background.py
+  - id: openwiki-source-a4cc4beb110c42a169caf195
+    resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
   - id: openwiki-source-ba64217fcf5745a7cb863296
     resource: repo://libs/talon/tests/unit_tests/test_subagent_reload.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-03T08:05:09.116Z
-generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
+    at: 2026-12-05T08:03:33.385Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
 ---
 
 # Subagents and Skills
@@ -24,6 +52,14 @@ This page distinguishes four execution models that are easy to conflate:
 | Talon local or remote delegation | Talon prepares fresh local roles or remote specs, then wraps task tools | Chat turns detach work into an in-memory job; scheduled turns wait inline | Talon makes fresh local graphs with explicit attachments and controls delivery to the owning conversation |
 
 A skill is not a subagent. It is a progressive-disclosure source of instructions, and optionally a way to make a deferred tool visible to the model. Skill visibility does **not** itself grant filesystem access, approve an operation, authenticate to a service, or authorize an action.
+
+## Harness profiles: selective delegation guidance, not an authority boundary
+
+A Deep Agents `HarnessProfile` is selected after model construction and shapes agent runtime presentation and composition—prompt assembly, tool visibility, middleware, and default-subagent behavior. It is distinct from a provider profile, which shapes model construction. At graph assembly, a profile's `tool_description_overrides["task"]` is passed to `SubAgentMiddleware`; its `general_purpose_subagent` settings apply only when the SDK auto-adds `general-purpose`, rather than replacing a caller-supplied subagent of that name.
+
+The built-in profiles for `openai:gpt-6.1-sol` and `fireworks:accounts/fireworks/models/kimi-k3p1-pro` share **selective delegation** wording. Their `task` description says to choose a role according to its description and explicit user requirements, provide a bounded and sufficiently contextual deliverable, and launch independent non-conflicting work concurrently. Their replacement general-purpose description instead tells the parent to keep reviews, audits, re-derivations, verification, routine searches and reads, small edits, and tightly coupled next steps with direct tools; complexity or uncertainty alone is not a reason to delegate. The Fireworks profile imports the same two description constants as the OpenAI profile, so this guidance stays identical.
+
+This is model-facing routing advice, not an authorization, approval, sandbox, credential, or isolation boundary. In particular, the statement that the default general-purpose agent has the same capabilities as the parent neither grants a tool nor changes the graph's actual registrations, filesystem rules, HITL configuration, backend authorization, or remote deployment policy. Conversely, a profile can disable the *auto-added* general-purpose child; if no other synchronous child exists, `task` is absent, while remote async subagents remain independent. Use explicit subagent specifications and the relevant permission/approval configuration to define the execution boundary; use profiles to improve delegation choices within it.
 
 ## Delegation paths and result lifecycles
 
@@ -183,6 +219,7 @@ The focused tests make the intended boundaries executable:
 - `libs/deepagents/tests/unit_tests/test_subagent_refusal.py` verifies that declarative and compiled local children turn returned or raised model refusals—including structured-output refusals—into a task result, while a main agent still raises by default.
 - `libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py` verifies the fork's inherited prompt prefix, task-local instructions, skill prohibition, state distinctions, recursion refusal, and that dynamic structured formats compile only declarative children; `middleware/test_fork_payload.py` additionally checks provider payload equivalence, inherited history, cache-control placement, and task-message boundaries. `middleware/test_fork_response_format.py` exercises synchronous and asynchronous fork calls across tool and provider response strategies, including dynamic-format precedence and the resulting child JSON tool result.
 - `libs/deepagents/tests/unit_tests/test_async_subagents.py` verifies tool construction and validation, task-state reduction, launch records, isolated versus fork launch payloads, and the remote task lifecycle. In particular, the launch-payload test is the boundary test for a fork being a snapshot of messages rather than inheritance of the parent graph.
+- `libs/deepagents/tests/unit_tests/test_selective_delegation_profiles.py` verifies that GPT-6.1 Sol and Kimi K3.1 Pro replace the `task` and default-general-purpose descriptions, while other model specs retain the defaults.
 - The skills middleware tests should cover the distinction between merely listed, read, and pinned skills; resolver failure or drift; deferred request tools; and provider-specific inline placement. The key invariant is that tool-time dispatch agrees with what the immediately preceding model call was actually shown.
 - `libs/talon/tests/unit_tests/test_background.py` covers owner isolation, capacity, cancellation, independent worker thread IDs, acknowledgement/requeue/drop delivery semantics, timeout and sanitized error behavior, result text projection, remote streaming, and scheduled inline fan-out.
 - `libs/talon/tests/unit_tests/test_research_subagents.py` covers fresh-context isolation, explicit configured and per-task attachments (including deliberately granted shell access), no implicit general-purpose role, recursive-delegation denial, approval behavior for fresh versus compiled children, and rejection of Talon fork mode.

@@ -2,7 +2,7 @@
 
 - [Backends, Virtual Filesystems, and Execution](backends.md) - How DeepAgents backend contracts separate virtual file operations, graph state, durable stores, routing, and host shell execution. Covers persisted UTF-8 normalization, LocalShellBackend process cleanup, cross-platform output capture, and why virtual paths are not a security boundary.
 - [dcode Configuration Layering](config-layering.md) - How dcode resolves cached configuration generations, controls dotenv trust, preserves startup fast paths, and transfers typed invocation settings to its server process.
-- [Context Management](context-management.md) - How Deep Agents compacts model-visible history without deleting raw state, preserves evicted history when possible, and defines what an isolated or forked subagent receives.
+- [Context Management](context-management.md) - How Deep Agents keeps checkpointed history while compacting the model-visible request, recovers from context overflow within a bounded budget, and projects context across subagent boundaries.
 - [dcode Hook Lifecycle](hooks-lifecycle.md)
 - [Middleware Catalog](middleware-catalog.md) - Reference for Deep Agents middleware, its assembled stack, safe extension rules, delegation and refusal behavior, skills, memory, rubric review, and context compaction.
 - [Permissions and Human-in-the-Loop Controls](permissions-hitl.md) - Distinguishes Deep Agents filesystem policy and HITL review from backend authority, Talon's exact-name approval snapshots and operator decisions, and remote async-subagent approval boundaries.

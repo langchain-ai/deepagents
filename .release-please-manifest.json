@@ -1,7 +1,7 @@
 {
   "libs/deepagents": "0.7.44",
   "libs/acp": "0.1.0",
-  "libs/code": "0.2.16",
+  "libs/code": "0.2.17",
   "libs/talon": "0.1.2",
   "libs/partners/daytona": "0.0.9",
   "libs/partners/modal": "0.0.8",

@@ -67,6 +67,7 @@ import hashlib
 import inspect
 import logging
 import mimetypes
+import posixpath
 import urllib.parse
 import uuid
 import warnings
@@ -332,6 +333,20 @@ def compute_summarization_defaults(model: BaseChatModel) -> SummarizationDefault
             "keep": ("messages", 20),
         },
     }
+
+
+_HISTORY_READ_PLACEHOLDER = "[Output omitted: this read of the conversation history is already saved in the history file.]"
+"""Offloaded in place of a `read_file` or `grep` result that targets the history file."""
+
+_HISTORY_READ_PATH_ARGS: dict[str, str] = {"read_file": "file_path", "grep": "path"}
+"""Filesystem tools whose results can copy the history file, mapped to their path argument."""
+
+
+def _targets_path(call: ToolCall, path: str) -> bool:
+    """Check whether a `read_file` or `grep` call reads or searches exactly `path`."""
+    arg = _HISTORY_READ_PATH_ARGS.get(call["name"])
+    value = call["args"].get(arg) if arg else None
+    return isinstance(value, str) and value.startswith("/") and posixpath.normpath(value) == path
 
 
 _OFFLOAD_FAILED_PLACEHOLDER = '<image error="failed_to_offload" />'
@@ -893,20 +908,42 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             return False
         return msg.additional_kwargs.get("lc_source") == "summarization"
 
-    def _filter_summary_messages(self, messages: list[AnyMessage]) -> list[AnyMessage]:
-        """Filter out previous summary messages from a message list.
+    def _filter_summary_messages(self, messages: list[AnyMessage], history_path: str) -> list[AnyMessage]:
+        """Drop content that the history file already holds before offloading.
 
-        When chained summarization occurs, we don't want to re-offload the previous
-        summary `HumanMessage` since the original messages are already stored in the
-        backend.
+        Removes previous summary `HumanMessage` objects and replaces successful
+        results of `read_file` or `grep` calls on this session's history file
+        with a placeholder. Reads of other files, including other sessions'
+        history files, and failed reads keep their original content.
 
         Args:
             messages: List of messages to filter.
+            history_path: This session's history file, from `_get_history_path`.
 
         Returns:
-            Messages without previous summary `HumanMessage` objects.
+            Messages without previous summaries or copies of history-file reads.
         """
-        return [msg for msg in messages if not self._is_summary_message(msg)]
+        history_call_ids = self._history_read_call_ids(messages, history_path)
+        filtered: list[AnyMessage] = []
+        for msg in messages:
+            if self._is_summary_message(msg):
+                continue
+            if isinstance(msg, ToolMessage) and msg.tool_call_id in history_call_ids and msg.status != "error":
+                filtered.append(msg.model_copy(update={"content": _HISTORY_READ_PLACEHOLDER}))
+            else:
+                filtered.append(msg)
+        return filtered
+
+    @staticmethod
+    def _history_read_call_ids(messages: list[AnyMessage], history_path: str) -> set[str]:
+        """Return ids of `read_file` and `grep` calls that target `history_path`."""
+        return {
+            call["id"]
+            for msg in messages
+            if isinstance(msg, AIMessage)
+            for call in msg.tool_calls
+            if call["id"] is not None and _targets_path(call, history_path)
+        }
 
     def _build_new_messages_with_path(self, summary: str, file_path: str | None) -> list[AnyMessage]:
         """Build the summary message with optional file path reference.
@@ -924,7 +961,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             content = f"""\
 You are in the middle of a conversation that has been summarized.
 
-The full conversation history has been saved to {file_path} should you need to refer back to it for details.
+The full conversation history has been saved to {file_path}.
+To look up specific details, search the file (for example with `grep`) rather than reading all of it.
 
 A condensed summary follows:
 
@@ -1400,7 +1438,7 @@ A condensed summary follows:
 
         # Filter out previous summary messages to avoid redundant storage.
         # Base64 images are already converted to path references by the caller.
-        filtered_messages = self._filter_summary_messages(messages)
+        filtered_messages = self._filter_summary_messages(messages, path)
 
         timestamp = datetime.now(UTC).isoformat()
         new_section = f"## Summarized at {timestamp}\n\n{get_buffer_string(filtered_messages, format='xml')}\n\n"
@@ -1477,7 +1515,7 @@ A condensed summary follows:
 
         # Filter out previous summary messages to avoid redundant storage.
         # Base64 images are already converted to path references by the caller.
-        filtered_messages = self._filter_summary_messages(messages)
+        filtered_messages = self._filter_summary_messages(messages, path)
 
         timestamp = datetime.now(UTC).isoformat()
         new_section = f"## Summarized at {timestamp}\n\n{get_buffer_string(filtered_messages, format='xml')}\n\n"

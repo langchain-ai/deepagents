@@ -37,7 +37,18 @@ _REPL_SYSTEM_PROMPT_TEMPLATE = (
     "{sandbox_line}\n"
     "{side_effects_line}\n"
     "- {timeout_line}Memory: {memory_limit_mb} MB total.\n"
-    "- `console.log` output is captured and returned alongside the result."
+    "{output_lines}"
+)
+_CONSOLE_OUTPUT_LINES = (
+    "- `console.log` output is captured and returned alongside the result.\n"
+    "- The returned value and the console output are each cut at "
+    "{max_result_chars:,} characters, ending in a `[truncated N chars]` marker. "
+    "Return or print only what you need: slice, summarize, or select fields in JS."
+)
+_RESULT_OUTPUT_LINES = (
+    "- The returned value is cut at {max_result_chars:,} characters, ending in a "
+    "`[truncated N chars]` marker. Return only what you need: slice, summarize, "
+    "or select fields in JS."
 )
 FS_SYSTEM_PROMPT = """
 
@@ -124,14 +135,7 @@ itself is approval-gated.
 Hold your work in JS: an array of items in, an array of results out. Merge each
 dispatch result back onto its item. Multi-stage analysis means: run a pass,
 filter or regroup the array in JS, then run another pass over the survivors.
-
-You can run the whole workflow in one `{tool_name}` call or split it across
-several — both are fine. A single end-to-end script (generate, compare, pick a
-winner; or review every item, then synthesize) is clean when you can write it
-in one go; splitting is also fine when you want to inspect results between
-stages. Either way, don't redo work across calls — reuse what is already in
-scope (see "Reuse what earlier evals left in scope" below).
-
+{split_calls}
 #### Fan out with bounded concurrency
 
 Dispatch independent work in parallel with `Promise.allSettled`, so one failed
@@ -249,28 +253,51 @@ const deepReviews = reviews.map((outcome, i) =>
 ({ deepReviews, failed });
 ```
 
-#### Return results via the last expression, not `console.log`
+#### Return results via the last expression
 
 The value of the last expression in an `{tool_name}` call (or a resolved
 top-level `await`) is returned to you as the result. Make that final
 expression the variable holding your result and read it from there.
-`console.log` is only for incidental debugging: its output is capped and
-truncated, while the returned value is not, so never `console.log` your
-actual results.
+Use `console.log` only for incidental debugging.
 
-Keep large intermediate sets in JS variables and return only a compact
-summary or a small slice, not the entire dataset. To persist full output,
-have a subagent write it, or write it with your own file tool outside the
-`{tool_name}` call.
+{file_output}
 
+{reuse_section}#### When the user asks for a "workflow"
+
+If the user's request mentions running a "workflow" (or otherwise uses the
+word "workflow"), fan the work out to subagents rather than doing it all
+yourself. Explore with your own tools first as needed, then write JavaScript
+in the `{tool_name}` tool that dispatches subagents with `task()` and
+assembles their results. The point is to distribute the heavy work in
+parallel, not to grind through it one tool call at a time.
+"""
+# Subagent-prompt pieces that only hold when REPL state outlives one call.
+_SPLIT_CALLS_PARAGRAPH = """
+You can run the whole workflow in one `{tool_name}` call or split it across
+several — both are fine. A single end-to-end script (generate, compare, pick a
+winner; or review every item, then synthesize) is clean when you can write it
+in one go; splitting is also fine when you want to inspect results between
+stages. Either way, don't redo work across calls — reuse what is already in
+scope (see "Reuse what earlier evals left in scope" below).
+"""
+_KEEP_IN_STATE_FILE_OUTPUT = """\
+Keep large data in a JS variable rather than returning it; it lasts as long
+as REPL state does (see the state rule above). Write output to a file only
+when it must outlive REPL state or another tool must read it."""
+_CALL_MODE_FILE_OUTPUT = """\
+Write output to a file only when a later call or another tool must read it."""
+_FS_FILE_ROUTE = "Use `fs.writeFile` for that."
+_SUBAGENT_FILE_ROUTE = """\
+For that, have a subagent write it, or write it with your own file tool once
+the `{tool_name}` call returns."""
+_REUSE_SECTION = """\
 #### Reuse what earlier evals left in scope
 
-The REPL is persistent within a turn: every top-level variable, function, and
-class you declare is kept and is available in your next `{tool_name}` call
-(each is hoisted to global scope). So if a later step needs something an
-earlier eval produced or bound, **reference that variable by name** — do not
-write a new literal that re-types data a previous eval already returned or
-computed.
+While REPL state lasts (see the state rule above), every top-level variable,
+function, and class you declare is kept and is available in your next
+`{tool_name}` call. So if a later step needs something an earlier eval
+produced or bound, **reference that variable by name** — do not write a new
+literal that re-types data a previous eval already returned or computed.
 
 If you catch yourself pasting a big array or object of values you produced in
 an earlier call, that is the tell: the variable is still in scope, so use it.
@@ -296,14 +323,6 @@ const verified = await Promise.allSettled(findings.map((f) =>
 verified.map((outcome, i) => ({ finding: findings[i], ...outcome }));
 ```
 
-#### When the user asks for a "workflow"
-
-If the user's request mentions running a "workflow" (or otherwise uses the
-word "workflow"), fan the work out to subagents rather than doing it all
-yourself. Explore with your own tools first as needed, then write JavaScript
-in the `{tool_name}` tool that dispatches subagents with `task()` and
-assembles their results. The point is to distribute the heavy work in
-parallel, not to grind through it one tool call at a time.
 """
 
 
@@ -312,15 +331,19 @@ def render_repl_system_prompt(
     tool_name: str,
     timeout: float | None,
     memory_limit_mb: int,
+    max_result_chars: int,
     mode: Literal["thread", "turn", "call"],
     ptc_attached: bool = False,
     files_attached: bool = False,
+    capture_console: bool = True,
 ) -> str:
     """Render the base REPL system prompt text for `CodeInterpreterMiddleware`.
 
     `ptc_attached` controls the "external side effects" bullet: when host
     tools are exposed as the `tools.*` namespace it points the model at the
     API reference; otherwise it states the REPL is pure computation.
+    Without `capture_console` the guest has no `console`, so the prompt
+    leaves it out.
     """
     if files_attached:
         sandbox_line = (
@@ -384,14 +407,38 @@ def render_repl_system_prompt(
         side_effects_line=side_effects_line,
         timeout_line=("" if timeout is None else f"Timeout: {timeout}s per call. "),
         memory_limit_mb=memory_limit_mb,
+        output_lines=(
+            _CONSOLE_OUTPUT_LINES if capture_console else _RESULT_OUTPUT_LINES
+        ).format(max_result_chars=max_result_chars),
     )
 
 
 def render_subagent_system_prompt(
-    *, tool_name: str = "eval", max_subagent_concurrency: int = 32
+    *,
+    mode: Literal["thread", "turn", "call"],
+    tool_name: str = "eval",
+    max_subagent_concurrency: int = 32,
+    files_attached: bool = False,
 ) -> str:
-    """Render guidance for the top-level QuickJS `task` global."""
-    return _SUBAGENT_SYSTEM_PROMPT_TEMPLATE.replace("{tool_name}", tool_name).replace(
+    """Render guidance for the top-level QuickJS `task` global.
+
+    In `call` mode REPL state ends with each call, so advice that relies on
+    reusing variables across calls is left out.
+    """
+    persistent = mode != "call"
+    file_output = (
+        (_KEEP_IN_STATE_FILE_OUTPUT if persistent else _CALL_MODE_FILE_OUTPUT)
+        + "\n"
+        + (_FS_FILE_ROUTE if files_attached else _SUBAGENT_FILE_ROUTE)
+    )
+    prompt = (
+        _SUBAGENT_SYSTEM_PROMPT_TEMPLATE.replace(
+            "{split_calls}", _SPLIT_CALLS_PARAGRAPH if persistent else ""
+        )
+        .replace("{file_output}", file_output)
+        .replace("{reuse_section}", _REUSE_SECTION if persistent else "")
+    )
+    return prompt.replace("{tool_name}", tool_name).replace(
         "{max_subagent_concurrency}", str(max_subagent_concurrency)
     )
 

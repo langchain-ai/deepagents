@@ -643,6 +643,7 @@ class FilesystemBackend(BackendProtocol):
         *,
         max_count: int | None = None,
         context_lines: int = 0,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Search for a literal text pattern in files.
 
@@ -660,6 +661,13 @@ class FilesystemBackend(BackendProtocol):
                 This is a backend-level API. It is deliberately not exposed
                 through the agent-facing `grep` tool (`GrepSchema`), so matches
                 returned via that tool never carry context.
+            ignore_case: Match the literal pattern case-insensitively.
+
+                Like `context_lines`, this is a backend-level API that is not
+                exposed through the agent-facing `grep` tool. ripgrep uses
+                simple case folding while the Python fallback uses
+                `str.casefold`, so the two engines can disagree on characters
+                whose full folding expands, such as `ß` and `ss`.
 
         Returns:
             `GrepResult` with matches or error. When `context_lines > 0` and some
@@ -700,12 +708,12 @@ class FilesystemBackend(BackendProtocol):
             return GrepResult(error=f"Error searching path '{search_path}': {e}", matches=[])
 
         # Try ripgrep first (with -F flag for literal search)
-        results, truncated = self._ripgrep_search(pattern, base_full, glob, max_count)
+        results, truncated = self._ripgrep_search(pattern, base_full, glob, max_count, ignore_case=ignore_case)
         context_newline = "\n"
         partial_error: str | None = None
         if results is None:
             # Python fallback does literal substring matching on the raw pattern.
-            results, truncated, partial_error = self._python_search(pattern, base_full, glob, max_count=max_count)
+            results, truncated, partial_error = self._python_search(pattern, base_full, glob, max_count=max_count, ignore_case=ignore_case)
             context_newline = None
 
         matches: list[GrepMatch] = []
@@ -719,6 +727,7 @@ class FilesystemBackend(BackendProtocol):
                 partial_error,
                 pattern,
                 newline=context_newline,
+                ignore_case=ignore_case,
             )
         return GrepResult(error=partial_error, matches=matches, truncated=truncated)
 
@@ -749,6 +758,7 @@ class FilesystemBackend(BackendProtocol):
         pattern: str,
         *,
         newline: str | None,
+        ignore_case: bool = False,
     ) -> str | None:
         """Attach context to matches, folding any unreadable-file failures into `partial_error`.
 
@@ -756,7 +766,7 @@ class FilesystemBackend(BackendProtocol):
         lines, so surrounding context must be re-read from disk afterward rather
         than captured during the search itself.
         """
-        unreadable = self._add_grep_context(matches, context_lines, pattern, newline=newline)
+        unreadable = self._add_grep_context(matches, context_lines, pattern, newline=newline, ignore_case=ignore_case)
         if not unreadable:
             return partial_error
         joined = ", ".join(sorted(unreadable))
@@ -827,11 +837,13 @@ class FilesystemBackend(BackendProtocol):
         pattern: str,
         *,
         newline: str | None,
+        ignore_case: bool = False,
     ) -> list[str]:
         """Attach requested surrounding lines to grep matches in place.
 
         Returns the paths of matched files whose context could not be read.
         """
+        needle = pattern.casefold() if ignore_case else pattern
         matches_by_path: dict[str, list[GrepMatch]] = {}
         for match in matches:
             matches_by_path.setdefault(match["path"], []).append(match)
@@ -850,7 +862,9 @@ class FilesystemBackend(BackendProtocol):
             # correctness never depends on `_read_grep_context`'s insertion order.
             sorted_context = sorted(context.items())
             context_items: list[ContextLine] = [
-                {"line": number, "text": text} for number, text in sorted_context if number not in match_numbers and pattern not in text
+                {"line": number, "text": text}
+                for number, text in sorted_context
+                if number not in match_numbers and needle not in (text.casefold() if ignore_case else text)
             ]
             context_numbers = [item["line"] for item in context_items]
             for match in file_matches:
@@ -871,6 +885,7 @@ class FilesystemBackend(BackendProtocol):
         *,
         max_count: int | None = None,
         context_lines: int = 0,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Async version of `grep`, with optional surrounding context lines.
 
@@ -886,7 +901,7 @@ class FilesystemBackend(BackendProtocol):
         if context_lines < 0:
             msg = "context_lines must be non-negative"
             raise ValueError(msg)
-        if context_lines == 0:
+        if context_lines == 0 and not ignore_case:
             return await super().agrep(pattern, path, glob, max_count=max_count)
         try:
             return await asyncio.wait_for(
@@ -897,6 +912,7 @@ class FilesystemBackend(BackendProtocol):
                     glob,
                     max_count=max_count,
                     context_lines=context_lines,
+                    ignore_case=ignore_case,
                 ),
                 timeout=ASYNC_GREP_TIMEOUT,
             )
@@ -918,6 +934,8 @@ class FilesystemBackend(BackendProtocol):
         base_full: Path,
         include_glob: str | None,
         max_count: int | None = None,
+        *,
+        ignore_case: bool = False,
     ) -> tuple[dict[str, list[tuple[int, str]]] | None, bool]:
         """Search using ripgrep with fixed-string (literal) mode.
 
@@ -935,6 +953,8 @@ class FilesystemBackend(BackendProtocol):
             include_glob: Optional glob pattern to filter files.
             max_count: Optional total cap on collected matches across all files.
                 `None` disables the cap.
+            ignore_case: When `True`, pass `-i` to ripgrep for
+                case-insensitive literal matching.
 
         Returns:
             A `(results, truncated)` tuple. `results` maps file paths to a list
@@ -952,6 +972,8 @@ class FilesystemBackend(BackendProtocol):
             return None, False
 
         cmd = [rg_path, "--json", "-F"]  # -F enables fixed-string (literal) mode
+        if ignore_case:
+            cmd.append("-i")
         if max_count is not None:
             # Per-file guard set to `max_count + 1`, not `max_count`. `rg -m` is
             # per file, so it can't bound the total on its own — the streaming
@@ -1174,6 +1196,7 @@ class FilesystemBackend(BackendProtocol):
         *,
         max_count: int | None = None,
         timeout: int = DEFAULT_GREP_TIMEOUT,
+        ignore_case: bool = False,
     ) -> tuple[dict[str, list[tuple[int, str]]], bool, str | None]:
         """Fallback search using Python when ripgrep is unavailable.
 
@@ -1188,6 +1211,8 @@ class FilesystemBackend(BackendProtocol):
                 `None` disables the cap; when set, the walk stops once the cap
                 is reached and the result is flagged `truncated=True`.
             timeout: Maximum wall-clock seconds before the search is aborted.
+            ignore_case: When `True`, compare with `casefold` for
+                case-insensitive literal matching.
 
         Returns:
             A `(results, truncated, error)` tuple. `results` contains every
@@ -1235,6 +1260,9 @@ class FilesystemBackend(BackendProtocol):
             return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 
         try:
+            # Fold once: `needle` is loop-invariant, only the per-line
+            # `haystack` is recomputed inside the walk.
+            needle = pattern.casefold() if ignore_case else pattern
             files = root.rglob("*") if base_full == root else (base_full,)
             for fp in files:
                 if time.monotonic() > deadline:
@@ -1275,7 +1303,8 @@ class FilesystemBackend(BackendProtocol):
                             if line_num % 2048 == 0 and time.monotonic() > deadline:
                                 _log_timeout()
                                 return results, True, None
-                            if pattern not in raw_line:
+                            haystack = raw_line.casefold() if ignore_case else raw_line
+                            if needle not in haystack:
                                 continue
                             if max_count is not None and total >= max_count:
                                 # Already collected `max_count` and found another

@@ -117,10 +117,12 @@ def _apply_excluded_middleware(
 
     When `matched_classes` / `matched_names` are supplied, matches are
     recorded there so `_verify_excluded_middleware_coverage` can confirm
-    every entry matched *somewhere* across the stacks the profile applies to
-    (main agent + GP subagent). Per-stack checking would be too strict —
-    a profile legitimately targets middleware only one stack carries. Omit
-    the sets for single-stack filters where aggregation isn't meaningful.
+    every entry matched *somewhere* across the main agent and general-purpose
+    subagent stacks. Declarative subagents that resolve the same profile are
+    filtered, but a miss on their stack is not a coverage failure: that
+    profile is verified with the main stack. Per-stack checking would be too
+    strict — a profile legitimately targets middleware only one stack carries.
+    Omit the sets for single-stack filters where aggregation isn't meaningful.
 
     Args:
         stack: Fully assembled middleware list for a single agent/subagent.

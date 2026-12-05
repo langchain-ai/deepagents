@@ -632,6 +632,17 @@ class AgentServerACP(ACPAgent):
                 self._forget_session(session_id)
         return CloseSessionResponse()
 
+    async def aclose(self) -> None:
+        """Close every open session, for when the client connection ends.
+
+        Clients often exit without `session/close`. Await this after
+        `run_agent` returns and before closing what sessions use, such as the
+        checkpointer, so their background work doesn't outlive it.
+        """
+        for session_id, session in list(self._sessions.items()):
+            if not session.closing:
+                await self.close_session(session_id)
+
     async def _save_before_close(self, session_id: str) -> None:
         """Save option changes a closing session hasn't written yet, within the deadline."""
         session = self._peek(session_id)

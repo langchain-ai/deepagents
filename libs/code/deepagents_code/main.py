@@ -3956,8 +3956,13 @@ async def _run_acp_cli_async(
             try:
                 await run_acp_agent(server)
             finally:
-                for lease in leases.values():
-                    lease.release()
+                try:
+                    # Finish open sessions' work, like title writes, before the
+                    # checkpointer closes.
+                    await server.aclose()
+                finally:
+                    for lease in leases.values():
+                        lease.release()
     except KeyboardInterrupt:
         pass
     except Exception as exc:

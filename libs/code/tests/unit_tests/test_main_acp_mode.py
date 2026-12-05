@@ -63,6 +63,7 @@ def test_acp_mode_rejects_auto_classifier_model(
 async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> None:
     """ACP passes the resolved main provider's default into agent construction."""
     classifier_models: list[str | None] = []
+    closed: list[bool] = []
     model_result = SimpleNamespace(
         model=object(),
         provider="openai",
@@ -87,6 +88,9 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
 
         def _session_config(self, session_id: str) -> dict[str, dict[str, str]]:
             return {"configurable": {"thread_id": session_id}}
+
+        async def aclose(self) -> None:
+            closed.append(True)
 
     from deepagents_code.thread_ownership import held_lease
 
@@ -135,6 +139,7 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
     assert exit_code == 0
     assert held_lease("acp-retained", db_path=tmp_path / "sessions.db") is None
     assert classifier_models == ["openai:gpt-5.6-luna"]
+    assert closed == [True]
 
 
 async def test_acp_sessions_use_fenced_persistence(tmp_path, monkeypatch) -> None:

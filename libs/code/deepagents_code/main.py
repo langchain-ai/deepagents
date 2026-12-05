@@ -3717,12 +3717,16 @@ def _owned_acp_server_class(
             spec = config.rename_model or context.model
             if not config.auto_rename or not spec:
                 return await super().session_title(context, messages)
-            return await generate_thread_name(
-                spec,
-                messages,
-                thread_id=context.session_id,
-                model_params=None if config.rename_model else model_params,
-            )
+            try:
+                return await generate_thread_name(
+                    spec,
+                    messages,
+                    thread_id=context.session_id,
+                    model_params=None if config.rename_model else model_params,
+                )
+            except Exception:  # fall back to the first-line title
+                logger.warning("Session title generation failed", exc_info=True)
+                return await super().session_title(context, messages)
 
     return OwnedAgentServer
 

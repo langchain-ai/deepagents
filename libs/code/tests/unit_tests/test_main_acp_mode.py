@@ -310,3 +310,28 @@ async def test_acp_keeps_default_title_without_auto_rename() -> None:
 
     assert title == "fix the bug"
     generate.assert_not_awaited()
+
+
+async def test_acp_falls_back_to_default_title_when_generation_fails() -> None:
+    from deepagents_acp.server import AgentServerACP, AgentSessionContext
+    from langchain_core.messages import HumanMessage
+
+    from deepagents_code.main import _owned_acp_server_class
+
+    with (
+        patch(
+            "deepagents_code.model_config.load_thread_config",
+            return_value=SimpleNamespace(auto_rename=True, rename_model=""),
+        ),
+        patch(
+            "deepagents_code.thread_titles.generate_thread_name",
+            new=AsyncMock(side_effect=TimeoutError),
+        ),
+    ):
+        server = _owned_acp_server_class(AgentServerACP, {})(
+            MagicMock(), load_sessions=True
+        )
+        context = AgentSessionContext(cwd="/", mode="ask", model="openai:main")
+        title = await server.session_title(context, [HumanMessage("fix the bug")])
+
+    assert title == "fix the bug"

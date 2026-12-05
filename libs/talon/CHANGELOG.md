@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.1.3](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.2...deepagents-talon==0.1.3) (2026-12-05)
+
+
+### Features
+
+* **talon:** add a `send_file` tool for channel attachments ([#8019](https://github.com/langchain-ai/deepagents/issues/8019)) ([9db4ce1](https://github.com/langchain-ai/deepagents/commit/9db4ce12c4e3026f83f0292813e71df9c81fcca9))
+* **talon:** remove the `import-fleet` command ([#8052](https://github.com/langchain-ai/deepagents/issues/8052)) ([f486823](https://github.com/langchain-ai/deepagents/commit/f48682313a8b2fca4f4a30904e90dbab3183a553))
+
+
+### Bug Fixes
+
+* **talon:** download Discord attachments like other channels ([#8017](https://github.com/langchain-ai/deepagents/issues/8017)) ([94c0cb0](https://github.com/langchain-ai/deepagents/commit/94c0cb00f7630cb00ddc970532be738c76fbaf40))
+* **talon:** keep MCP status tool schema stable across reloads ([#8022](https://github.com/langchain-ai/deepagents/issues/8022)) ([87f6080](https://github.com/langchain-ai/deepagents/commit/87f6080d9f3375e0b41aa07a71ce0a8f1027dd9a))
+* **talon:** match the memory cache breakpoint to the one-hour prompt cache ([#8087](https://github.com/langchain-ai/deepagents/issues/8087)) ([8da2564](https://github.com/langchain-ai/deepagents/commit/8da2564b57f89795eb82f72ca38d54e9a5411e78))
+* **talon:** omit middleware trace inputs and reuse the hooks parser ([#8123](https://github.com/langchain-ai/deepagents/issues/8123)) ([3fc3d7c](https://github.com/langchain-ai/deepagents/commit/3fc3d7c2dec5b1427f5ca421905edd4c5ee1bb0c))
+* **talon:** parse chat commands from their first line only ([#8020](https://github.com/langchain-ai/deepagents/issues/8020)) ([374597a](https://github.com/langchain-ai/deepagents/commit/374597adebcc87b7c73b5a0ac85fb710dd650f81))
+* **talon:** reject ambiguous Slack file URLs ([#8064](https://github.com/langchain-ai/deepagents/issues/8064)) ([54a7d0c](https://github.com/langchain-ai/deepagents/commit/54a7d0cf57c9101fa8184040977b1278d712580d))
+* **talon:** stop treating markdown image references as attachments ([#8018](https://github.com/langchain-ai/deepagents/issues/8018)) ([5254e27](https://github.com/langchain-ai/deepagents/commit/5254e271a82c146d43f156c9ab9e85ab029adb25))
+* **talon:** swap retiring Baseten DeepSeek models for V4.1 Flash 1017 in `/effort` ([#8010](https://github.com/langchain-ai/deepagents/issues/8010)) ([42caf16](https://github.com/langchain-ai/deepagents/commit/42caf164f805e2aea5264987f62fffd7f11738ba))
+* **talon:** tell the agent MCP logins run one at a time ([#8088](https://github.com/langchain-ai/deepagents/issues/8088)) ([5865157](https://github.com/langchain-ai/deepagents/commit/5865157e631b64db17543491ab6ba8a853233d68))
+* **talon:** withhold scheduled results after their sender is revoked ([#8053](https://github.com/langchain-ai/deepagents/issues/8053)) ([2ae8232](https://github.com/langchain-ai/deepagents/commit/2ae8232767aac617af3742111fedf45736617473))
+
 ## [0.1.2](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.1...deepagents-talon==0.1.2) (2026-11-24)
 
 ### Features

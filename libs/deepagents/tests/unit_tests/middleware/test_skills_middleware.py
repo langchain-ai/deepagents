@@ -659,6 +659,23 @@ def test_list_skills_from_backend_single_skill(tmp_path: Path) -> None:
     ]
 
 
+def test_list_skills_from_a_source_that_is_one_skill(tmp_path: Path) -> None:
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+    skill_dir = tmp_path / "skills" / "my-skill"
+    skill_path = (skill_dir / "SKILL.md").as_posix()
+    nested_path = (skill_dir / "nested" / "SKILL.md").as_posix()
+    backend.upload_files(
+        [
+            (skill_path, make_skill_content("my-skill", "My test skill").encode("utf-8")),
+            (nested_path, make_skill_content("nested", "Nested skill").encode("utf-8")),
+        ]
+    )
+
+    skills = _list_skills(backend, skill_dir.as_posix())
+
+    assert [(skill["name"], skill["path"]) for skill in skills] == [("my-skill", skill_path)]
+
+
 def test_list_skills_from_backend_multiple_skills(tmp_path: Path) -> None:
     """Test listing multiple skills from filesystem backend."""
     backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)

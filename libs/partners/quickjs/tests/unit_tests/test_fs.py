@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import json
 import re
@@ -74,6 +75,7 @@ def run(
     *codes: str,
     backend: BackendProtocol | None = None,
     run_async: bool = False,
+    state_files: dict[str, Any] | None = None,
     **middleware_kwargs: Any,
 ) -> list[Any]:
     backend = backend or StateBackend()
@@ -82,7 +84,10 @@ def run(
         backend=backend,
         middleware=[CodeInterpreterMiddleware(fs=backend, **middleware_kwargs)],
     )
-    payload = {"messages": [{"role": "user", "content": "go"}], "files": files()}
+    payload = {
+        "messages": [{"role": "user", "content": "go"}],
+        "files": {**files(), **(state_files or {})},
+    }
     if run_async:
         return results(asyncio.run(agent.ainvoke(payload)))
     return results(agent.invoke(payload))
@@ -96,6 +101,37 @@ def test_reads_files_in_agent_state_as_text(*, run_async: bool) -> None:
     })"""
 
     assert run(code, run_async=run_async) == [{"read": "hello\nworld", "rows": 150}]
+
+
+def _binary_file(kind: str, tmp_path: Path, data: bytes) -> dict[str, Any]:
+    """Store `data` at `/pixel.bin` on a backend of `kind`, as `run` kwargs."""
+    if kind == "filesystem":
+        (tmp_path / "pixel.bin").write_bytes(data)
+        return {"backend": FilesystemBackend(root_dir=tmp_path, virtual_mode=True)}
+    encoded = base64.b64encode(data).decode()
+    file = create_file_data(encoded, encoding="base64")
+    return {"state_files": {"/pixel.bin": file}}
+
+
+@pytest.mark.parametrize("kind", ["state", "filesystem"])
+@pytest.mark.parametrize("run_async", [False, True], ids=["invoke", "ainvoke"])
+def test_reads_binary_files_as_base64(
+    kind: str, tmp_path: Path, *, run_async: bool
+) -> None:
+    data = bytes(range(256))
+    code = """JSON.stringify([
+      await fs.readFile("/pixel.bin", "base64"),
+      await fs.promises.readFile("/pixel.bin", { encoding: "base64" }),
+      await fs.readFile("/pixel.bin").catch((e) => [e.code, e.message]),
+    ])"""
+
+    out = run(code, run_async=run_async, **_binary_file(kind, tmp_path, data))
+
+    encoded = base64.b64encode(data).decode()
+    [[as_base64, from_options, (code, message)]] = out
+    assert as_base64 == from_options == encoded
+    assert code == "ERR_ENCODING_INVALID_ENCODED_DATA"
+    assert 'fs.readFile(path, "base64")' in message
 
 
 @pytest.mark.parametrize("run_async", [False, True], ids=["invoke", "ainvoke"])
@@ -340,7 +376,8 @@ def test_arguments_fs_cannot_honor_are_refused() -> None:
     code = (
         CODE_OF
         + """JSON.stringify({
-      base64: await codeOf(() => fs.readFile("/docs/b.txt", "base64")),
+      hex: await codeOf(() => fs.readFile("/docs/b.txt", "hex")),
+      writeBase64: await codeOf(() => fs.writeFile("/w.txt", "eA==", "base64")),
       bytes: await codeOf(() => fs.writeFile("/w.txt", new Uint8Array([1]))),
       append: await codeOf(() => fs.writeFile("/w.txt", "x", { flag: "a" })),
       replace: await codeOf(() => fs.writeFile("/w.txt", "x", { flag: "w" })),
@@ -354,7 +391,8 @@ def test_arguments_fs_cannot_honor_are_refused() -> None:
 
     assert run(code) == [
         {
-            "base64": "ERR_INVALID_ARG_VALUE",
+            "hex": "ERR_INVALID_ARG_VALUE",
+            "writeBase64": "ERR_INVALID_ARG_VALUE",
             "bytes": "ERR_INVALID_ARG_TYPE",
             "append": "ERR_INVALID_ARG_VALUE",
             "replace": "ok",
@@ -406,12 +444,13 @@ def test_fs_and_its_prompt_section_need_a_backend(*, enabled: bool) -> None:
     assert ("No filesystem" in middleware.tools[0].description) is not enabled
 
 
-def test_an_oversized_read_ends_only_that_eval(tmp_path: Path) -> None:
+@pytest.mark.parametrize("encoding", ["utf8", "base64"])
+def test_an_oversized_read_ends_only_that_eval(tmp_path: Path, encoding: str) -> None:
     (tmp_path / "big.txt").write_text("a" * (16 * 1024 * 1024))
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
 
     out = run(
-        '(await fs.readFile("/big.txt")).length',
+        f'(await fs.readFile("/big.txt", "{encoding}")).length',
         "1 + 1",
         backend=backend,
         memory_limit=8 * 1024 * 1024,

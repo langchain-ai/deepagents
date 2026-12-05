@@ -83,9 +83,10 @@ class _ToolCall:
 
 def _tool_title(name: str, args: Mapping[str, Any]) -> str:
     """Return the client-facing title for a tool call, naming the path it really uses."""
-    path = _tool_path(name, args)
+    # A path the tools reject gets no location, but the title still names it.
+    path = _tool_path(name, args) or args.get("file_path")
     titles = {"read_file": "Read", "edit_file": "Edit", "write_file": "Write", "delete": "Delete"}
-    if name in titles and path:
+    if name in titles and isinstance(path, str) and path:
         return f"{titles[name]} `{path}`"
     if name == "execute":
         command = args.get("command")

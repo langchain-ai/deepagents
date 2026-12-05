@@ -132,3 +132,45 @@ async def test_delete_removes_acp_sessions_only() -> None:
 
     assert (await harness.server.list_sessions()).sessions == []
     assert await checkpointer.aget_tuple({"configurable": {"thread_id": "tui-thread"}})
+
+
+async def test_load_accepts_the_same_cwd_spelled_differently() -> None:
+    checkpointer = MemorySaver()
+    first = _server(checkpointer)
+    session_id = await first.new_session(cwd="/repo")
+    await first.server.close_session(session_id=session_id)
+
+    listed = await first.server.list_sessions(cwd="/repo/")
+    await first.load_session(session_id, cwd="/repo/")
+
+    assert [info.session_id for info in listed.sessions] == [session_id]
+
+
+async def test_aclose_closes_every_open_session_and_its_background_work() -> None:
+    checkpointer = MemorySaver()
+    released: list[str] = []
+    titling = asyncio.Event()
+
+    class Server(AgentServerACP):
+        async def session_title(self, context: AgentSessionContext, messages: Any) -> str:
+            titling.set()
+            await asyncio.Event().wait()
+            return "never"
+
+        async def session_closed(self, session_id: str) -> None:
+            released.append(session_id)
+
+    def build(_context: AgentSessionContext) -> Any:
+        return deep_agent(scripted_model("ok"), checkpointer=checkpointer)
+
+    harness = Harness.start(
+        build, server_class=Server, load_sessions=True, checkpointer=checkpointer
+    )
+    session_id = await harness.new_session()
+    await harness.prompt(session_id, "hi")
+    await asyncio.wait_for(titling.wait(), timeout=2)
+
+    await asyncio.wait_for(harness.server.aclose(), timeout=2)
+
+    assert released == [session_id]
+    assert harness.server._sessions == {}

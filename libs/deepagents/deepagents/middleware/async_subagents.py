@@ -672,15 +672,21 @@ def _final_content(values: Mapping[str, Any]) -> list[ContentBlock]:
 _LAST_MESSAGE = "last_message"
 """The `extract` alias for a thread's last message."""
 
+_ASYNC_TASKS = "async_tasks"
+"""The `extract` alias for a parent thread's tracked tasks."""
+
 _OBSERVED_THREAD = {"select": ["thread_id", "status", "interrupts"], "extract": {_LAST_MESSAGE: "values.messages[-1]"}}
 """Read only what a task check needs, so the thread's state doesn't leave the server."""
 
 _THREAD_STATUS = {"select": ["thread_id", "status"]}
 """Read only a thread's status."""
 
+_PARENT_TASKS = {"select": ["thread_id", "status"], "extract": {_ASYNC_TASKS: "values.async_tasks"}}
+"""Read a parent thread's status and tracked tasks without downloading its messages."""
+
 
 def _slim_thread(found: Sequence[Thread], query: Mapping[str, Any]) -> Thread | None:
-    """The thread a `threads.search` by ID found; with `extract`, its last message is its only value.
+    """The thread a `threads.search` by ID found; with `extract`, only extracted fields populate `values`.
 
     `None` sends the caller back to `threads.get`: the search found nothing (so `get`
     raises the real error), or an Agent Server older than `extract` ignored it.
@@ -690,8 +696,14 @@ def _slim_thread(found: Sequence[Thread], query: Mapping[str, Any]) -> Thread | 
     if thread is None or ("extract" in query and not isinstance(extracted, Mapping)):
         return None
     if "extract" in query:
-        last = cast("Mapping[str, Any]", extracted).get(_LAST_MESSAGE)
-        thread = cast("Thread", {**thread, "values": {"messages": [] if last is None else [last]}})
+        extracted_map = cast("Mapping[str, Any]", extracted)
+        values: dict[str, Any] = {}
+        if _LAST_MESSAGE in query["extract"]:
+            last = extracted_map.get(_LAST_MESSAGE)
+            values["messages"] = [] if last is None else [last]
+        if _ASYNC_TASKS in query["extract"]:
+            values["async_tasks"] = extracted_map.get(_ASYNC_TASKS) or {}
+        thread = cast("Thread", {**thread, "values": values})
     return thread
 
 
@@ -710,17 +722,60 @@ async def _aread_thread(client: LangGraphClient, thread_id: str, query: Mapping[
 _DELIVERABLE_THREAD_STATUSES = frozenset({"idle", "error"})
 """Parent thread statuses a notification run can start on: neither running nor waiting for a human."""
 
+_PARENT_WAKE_INITIAL_DELAY_SECONDS = 0.5
+_PARENT_WAKE_TIMEOUT_SECONDS = 60.0
+_MAX_PENDING_WAKE_TASKS = 1000
+_PENDING_WAKE_TASKS: set[asyncio.Task[None]] = set()
 
-async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUpdate, context: dict[str, Any] | None = None) -> None:
-    """Start a notification run on the parent's thread only while it's idle (or its last run failed).
 
-    A new run on a thread waiting for a human would cancel that approval; `reject` covers a thread that just became busy.
-    A busy parent picks the update up itself, before its next model call or after its final answer. Never raises.
-    """
-    client = get_client()
+def _already_observed(thread: Mapping[str, Any], event: _TaskUpdate) -> bool:
+    """Whether the parent's latest state already recorded this run's terminal outcome."""
+    values = thread.get("values")
+    tasks = values.get("async_tasks") if isinstance(values, Mapping) else None
+    task = tasks.get(event["task_id"]) if isinstance(tasks, Mapping) else None
+    if not isinstance(task, Mapping) or task.get("status") in _UNFINISHED_STATUSES:
+        return False
+    run_id = event.get("run_id")
+    return run_id is None or task.get("run_id") == run_id or run_id in (task.get("superseded_run_ids") or ())
+
+
+async def _parent_wake_state(
+    client: LangGraphClient,
+    parent_thread_id: str,
+    event: _TaskUpdate,
+    *,
+    check_observed: bool,
+) -> Literal["ready", "busy", "skip"]:
+    """Classify whether the parent can be woken now, is busy, or needs no wake-up."""
+    status = (await _aread_thread(client, parent_thread_id, _THREAD_STATUS)).get("status")
+    if status == "busy":
+        return "busy"
+    if status not in _DELIVERABLE_THREAD_STATUSES:
+        return "skip"
+    if check_observed:
+        thread = await _aread_thread(client, parent_thread_id, _PARENT_TASKS)
+        status = thread.get("status")
+        if status == "busy":
+            return "busy"
+        if status not in _DELIVERABLE_THREAD_STATUSES or _already_observed(thread, event):
+            return "skip"
+    return "ready"
+
+
+async def _try_awake_parent(
+    client: LangGraphClient,
+    parent_thread_id: str,
+    assistant_id: str,
+    event: _TaskUpdate,
+    context: dict[str, Any] | None,
+    *,
+    check_observed: bool = False,
+) -> bool:
+    """Attempt one parent wake-up run; return `True` only when the parent is busy."""
     try:
-        if (await _aread_thread(client, parent_thread_id, _THREAD_STATUS)).get("status") not in _DELIVERABLE_THREAD_STATUSES:
-            return
+        state = await _parent_wake_state(client, parent_thread_id, event, check_observed=check_observed)
+        if state != "ready":
+            return state == "busy"
         await client.runs.create(
             thread_id=parent_thread_id,
             assistant_id=assistant_id,
@@ -730,9 +785,44 @@ async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUp
             **({"context": context} if context is not None else {}),
         )
     except Exception as e:  # noqa: BLE001  # LangGraph SDK raises untyped errors
-        status = getattr(getattr(e, "response", None), "status_code", None)
-        log = logger.debug if status in {404, 409} else logger.warning  # 404: parent gone; 409: became busy
+        status_code = getattr(getattr(e, "response", None), "status_code", None)
+        if status_code == 409:  # noqa: PLR2004  # HTTP 409 Conflict: parent became busy
+            return True
+        log = logger.debug if status_code == 404 else logger.warning  # noqa: PLR2004  # HTTP 404: parent gone
         log("Didn't deliver the notification for task %s", event["task_id"], exc_info=True)
+    return False
+
+
+async def _retry_awake_parent(
+    client: LangGraphClient,
+    parent_thread_id: str,
+    assistant_id: str,
+    event: _TaskUpdate,
+    context: dict[str, Any] | None,
+) -> None:
+    """Retry waking a busy parent in the background until it idles, observes the result, or times out."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PARENT_WAKE_TIMEOUT_SECONDS
+    delay = _PARENT_WAKE_INITIAL_DELAY_SECONDS
+    while (remaining := deadline - loop.time()) > 0:
+        await asyncio.sleep(min(delay, remaining))
+        delay *= 2
+        if not await _try_awake_parent(client, parent_thread_id, assistant_id, event, context, check_observed=True):
+            return
+    logger.debug("Parent thread %s stayed busy; skipping notification for task %s", parent_thread_id, event["task_id"])
+
+
+async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUpdate, context: dict[str, Any] | None = None) -> None:
+    """Start a notification run on the parent's thread, retrying in the background if the parent is busy."""
+    client = get_client()
+    if not await _try_awake_parent(client, parent_thread_id, assistant_id, event, context):
+        return
+    if len(_PENDING_WAKE_TASKS) >= _MAX_PENDING_WAKE_TASKS:
+        logger.debug("Too many pending parent wake retries; skipping notification for task %s", event["task_id"])
+        return
+    task = asyncio.create_task(_retry_awake_parent(client, parent_thread_id, assistant_id, event, context))
+    _PENDING_WAKE_TASKS.add(task)
+    task.add_done_callback(_PENDING_WAKE_TASKS.discard)
 
 
 async def _notify_parent(config: RunnableConfig, event: _TaskUpdate, context: object = None) -> None:

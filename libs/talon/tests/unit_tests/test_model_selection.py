@@ -25,8 +25,8 @@ from deepagents_talon.model_selection import (
     discover_models,
 )
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config, _wait_for_request
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config, wait_for_request
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -68,13 +68,13 @@ def _from(sender: str, text: str, chat: str = "chat") -> ChannelMessage:
 
 async def _turn_model(host: TalonHost, agent: BlockingAgent, channel, chat: str) -> str | None:
     await host.receive_message(channel, _from("op", f"hello {chat}", chat))
-    await _wait_for_request(agent, f"hello {chat}")
+    await wait_for_request(agent, f"hello {chat}")
     return next(r.model for r in agent.requests if r.text == f"hello {chat}")
 
 
 async def test_switch_applies_to_new_conversations(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("op", "/model other:two"))
@@ -94,7 +94,7 @@ _SLACK_FOOTER = "\n*Sent using* <@U0ABFK68KT6|Claude>"
 
 async def test_trailing_lines_are_not_part_of_the_argument(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("op", "/model" + _SLACK_FOOTER))
@@ -108,7 +108,7 @@ async def test_trailing_lines_are_not_part_of_the_argument(tmp_path: Path) -> No
 
 async def test_non_operator_cannot_switch(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("stranger", "/model other:two"))
@@ -123,7 +123,7 @@ async def test_non_operator_cannot_switch(tmp_path: Path) -> None:
 @pytest.mark.parametrize("spec", ["other:three", "openai:gpt-4o", "other:two extra"])
 async def test_unknown_model_is_rejected_without_echoing_it(tmp_path: Path, spec: str) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("op", f"/model {spec}"))
@@ -136,7 +136,7 @@ async def test_unknown_model_is_rejected_without_echoing_it(tmp_path: Path, spec
 
 async def test_selection_survives_new_and_restart(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("op", "/model other:one"))
@@ -146,7 +146,7 @@ async def test_selection_survives_new_and_restart(tmp_path: Path) -> None:
         await host.stop()
 
     restarted, agent = (
-        TalonHost(config=_config(tmp_path), agent=SelectableAgent(), channels=[channel]),
+        TalonHost(config=host_config(tmp_path), agent=SelectableAgent(), channels=[channel]),
         None,
     )
     agent = restarted.agent
@@ -159,7 +159,7 @@ async def test_selection_survives_new_and_restart(tmp_path: Path) -> None:
 
 async def test_default_clears_the_selection(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
     try:
@@ -175,7 +175,7 @@ async def test_default_clears_the_selection(tmp_path: Path) -> None:
 
 async def test_listing_shows_current_model_and_providers_to_anyone(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("stranger", "/model"))
@@ -415,7 +415,7 @@ class GatedTranscriber:
 async def test_switch_during_a_started_turn_waits_for_the_next_turn(tmp_path: Path) -> None:
     agent, channel, transcriber = SelectableAgent(), _operator_channel(), GatedTranscriber()
     host = TalonHost(
-        config=_config(tmp_path), agent=agent, channels=[channel], voice_transcriber=transcriber
+        config=host_config(tmp_path), agent=agent, channels=[channel], voice_transcriber=transcriber
     )
     await host.start()
     try:
@@ -429,7 +429,7 @@ async def test_switch_during_a_started_turn_waits_for_the_next_turn(tmp_path: Pa
         await asyncio.wait_for(transcriber.started.wait(), timeout=1)
         await host.receive_message(channel, _from("op", "/model other:two"))
         transcriber.release.set()
-        await _wait_for_request(agent, "hello voice")
+        await wait_for_request(agent, "hello voice")
     finally:
         await host.stop()
 
@@ -439,7 +439,7 @@ async def test_switch_during_a_started_turn_waits_for_the_next_turn(tmp_path: Pa
 
 async def test_listing_flags_a_selection_that_is_no_longer_available(tmp_path: Path) -> None:
     agent, channel = SelectableAgent(), _operator_channel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, _from("op", "/model other:two"))

@@ -7,14 +7,13 @@ import pytest
 
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage, SendResult
-from tests.conftest import RecordingChannel
-from tests.test_host import (
+from tests.channel_helpers import RecordingChannel, wait_for_sent_count
+from tests.unit_tests.host_helpers import (
     ApprovalAgent,
     AuthorizationAgent,
     BlockingAgent,
-    _config,
-    _wait_for_request,
-    _wait_for_sent_count,
+    host_config,
+    wait_for_request,
 )
 
 if TYPE_CHECKING:
@@ -38,12 +37,12 @@ class StalledHelpChannel(RecordingChannel):
 async def test_stalled_help_allows_conversation_progress(tmp_path: Path, *, stop: bool) -> None:
     channel = StalledHelpChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     help_task = None
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-        await _wait_for_request(agent, "block")
+        await wait_for_request(agent, "block")
         help_task = asyncio.create_task(
             host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/help"))
         )
@@ -55,7 +54,7 @@ async def test_stalled_help_allows_conversation_progress(tmp_path: Path, *, stop
                 )
             else:
                 agent.released.set()
-            await _wait_for_sent_count(channel, 1)
+            await wait_for_sent_count(channel, 1)
         expected = "Stopped current run." if stop else "reply:block"
         assert channel.sent == [("chat", expected)]
         assert not help_task.done()
@@ -70,7 +69,7 @@ async def test_stalled_help_allows_conversation_progress(tmp_path: Path, *, stop
 async def test_help_replies_without_invoking_agent(tmp_path: Path, command: str) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text=command))
@@ -87,14 +86,14 @@ async def test_help_replies_without_invoking_agent(tmp_path: Path, command: str)
 async def test_help_preserves_active_work(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-        await _wait_for_request(agent, "block")
+        await wait_for_request(agent, "block")
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/help"))
         agent.released.set()
-        await _wait_for_sent_count(channel, 2)
+        await wait_for_sent_count(channel, 2)
         assert channel.sent[-1] == ("chat", "reply:block")
         assert [request.text for request in agent.requests] == ["block"]
         assert agent.recoveries == []
@@ -106,7 +105,7 @@ async def test_help_preserves_active_work(tmp_path: Path) -> None:
 async def test_help_preserves_pending_reply(tmp_path: Path, *, authorization: bool) -> None:
     channel = RecordingChannel(provider="telegram")
     agent = AuthorizationAgent() if authorization else ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         for text in ("start", "/help"):
@@ -114,14 +113,14 @@ async def test_help_preserves_pending_reply(tmp_path: Path, *, authorization: bo
                 channel,
                 ChannelMessage(conversation_id="chat", text=text, sender_id="operator"),
             )
-            await _wait_for_sent_count(channel, 1 if text == "start" else 2)
+            await wait_for_sent_count(channel, 1 if text == "start" else 2)
         reply = "http://localhost:3000/callback?code=test&state=test" if authorization else "yes"
         await host.receive_message(
             channel,
             ChannelMessage(conversation_id="chat", text=reply, sender_id="operator"),
         )
         expected = "authorization:completed" if authorization else "decision:approve"
-        await _wait_for_sent_count(channel, 4 if authorization else 3)
+        await wait_for_sent_count(channel, 4 if authorization else 3)
         assert channel.sent[-1] == ("chat", expected)
         assert [request.text for request in agent.requests] == ["start"]
     finally:

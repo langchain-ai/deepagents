@@ -9,8 +9,8 @@ from deepagents_talon.channels.base import ChannelExposure, ExposureMode
 from deepagents_talon.channels.whatsapp import WhatsAppChannel, WhatsAppChannelConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage, ChannelReaction, ReactionChannelAdapter
-from tests.channels.test_whatsapp import RecordingTransport
-from tests.test_host import ApprovalAgent, _config
+from tests.unit_tests.channels.test_whatsapp import RecordingTransport
+from tests.unit_tests.host_helpers import ApprovalAgent, host_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -213,7 +213,7 @@ async def test_whatsapp_reaction_resolves_host_approval(
         transport=transport,
     )
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(

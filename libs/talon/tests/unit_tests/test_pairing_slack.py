@@ -25,7 +25,11 @@ from deepagents_talon.pairing import (
     SenderPairing,
     format_code,
 )
-from tests.channels.test_slack import CapturingResponder, RecordingGateway, _command_payload
+from tests.unit_tests.channels.test_slack import (
+    CapturingResponder,
+    RecordingGateway,
+    _command_payload,
+)
 from tests.unit_tests.test_pairing import BlockingAgent, _cli, _wait_for_request
 
 if TYPE_CHECKING:

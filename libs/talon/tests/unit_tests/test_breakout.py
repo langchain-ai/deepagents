@@ -12,10 +12,10 @@ from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.channels.discord import DiscordChannel, _DiscordPyGateway
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
-from tests.channels.test_discord import RecordingGateway, _make_config
-from tests.channels.test_slack import _channel
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.channels.test_discord import RecordingGateway, _make_config
+from tests.unit_tests.channels.test_slack import _channel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -50,7 +50,7 @@ async def test_subagent_and_unbound_run_cannot_break_out() -> None:
 async def test_breakout_keeps_parent_active_and_routes_child(tmp_path: Path, sender: str) -> None:
     channel, gateway, _, _ = _channel(tmp_path)
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("C1:100.1", "block", sender_id=sender))
@@ -88,7 +88,7 @@ async def test_breakout_keeps_parent_active_and_routes_child(tmp_path: Path, sen
 async def test_unsupported_channel_and_stale_turn(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("chat", "block", sender_id="sender"))
@@ -111,7 +111,7 @@ async def test_creation_failure_never_starts_child(
     if provider == "discord":
         channel = DiscordChannel(_make_config(tmp_path), gateway=RecordingGateway())
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
 
     async def fail(_conversation_id: str, _title: str, _instructions: str) -> str:
         msg = "transport failure"
@@ -138,7 +138,7 @@ async def test_discord_breakout_routes_independent_child(tmp_path: Path, sender:
     gateway = RecordingGateway()
     channel = DiscordChannel(_make_config(tmp_path), gateway=gateway)
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("123", "block", sender_id=sender))

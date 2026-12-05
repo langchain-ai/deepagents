@@ -20,8 +20,8 @@ from deepagents_talon.questions import (
     question_scope,
 )
 from deepagents_talon.runtime import _question_handler_from_request
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, VoiceTranscriber, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, VoiceTranscriber, host_config
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -182,7 +182,7 @@ async def test_host_waits_for_the_starting_sender_without_starting_a_turn(
     channel = RecordingChannel(provider)
     agent = BlockingAgent()
     host = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=agent,
         channels=[channel],
         voice_transcriber=VoiceTranscriber(),
@@ -231,7 +231,7 @@ async def test_failed_question_delivery_unblocks_the_tool(
             side_effect=[SendResult(success=True)] * successful_sends + [SendResult(success=False)]
         ),
     )
-    host = TalonHost(config=_config(tmp_path), agent=BlockingAgent(), channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=BlockingAgent(), channels=[channel])
     asked = asyncio.create_task(
         host._ask_questions(
             channel,
@@ -254,7 +254,7 @@ async def test_failed_question_delivery_unblocks_the_tool(
 async def test_host_offers_no_questions_without_a_sender(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("chat", "block"))
@@ -302,7 +302,7 @@ async def test_voice_question_reply_leaves_threads_responsive_and_discards_stale
     monkeypatch.setattr(transcriber, "transcribe", transcribe)
     channel, agent = RecordingChannel("slack"), QuestionAgent()
     host = TalonHost(
-        config=_config(tmp_path), agent=agent, channels=[channel], voice_transcriber=transcriber
+        config=host_config(tmp_path), agent=agent, channels=[channel], voice_transcriber=transcriber
     )
 
     def message(text: str, chat: str = "C123:thread", *, voice: bool = False) -> ChannelMessage:
@@ -370,7 +370,7 @@ async def test_follow_up_queued_behind_question_completion_reaches_current_recip
         return await send(chat, text)
 
     monkeypatch.setattr(channel, "send_message", send_message)
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
 
     async def receive(text: str) -> None:
         await host.receive_message(channel, ChannelMessage("chat", text, sender_id="alice"))

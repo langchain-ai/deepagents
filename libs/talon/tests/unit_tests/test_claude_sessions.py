@@ -28,8 +28,8 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage, ToolApprovalRequest
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.tool_approvals import APPROVAL_OPERATOR
-from tests.conftest import RecordingChannel
-from tests.test_host import _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import host_config
 from tests.unit_tests.test_research_subagents import ToolModel, _call
 
 if TYPE_CHECKING:
@@ -468,7 +468,7 @@ async def test_reply_after_the_turn_ends_starts_a_delivery_turn(
         model="test:parent", include_web_tools=False, skills=(), memory=(), assistant_dir=tmp_path
     )
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=runtime, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=runtime, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("chat", "ask the session"))

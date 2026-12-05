@@ -15,7 +15,6 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 
 from deepagents_talon.background import BackgroundSubagents
 from deepagents_talon.channels.slack import _convert_event
-from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.host import (
     _BACKGROUND_FOLLOW_UP,
@@ -33,7 +32,19 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
 )
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.conftest import RecordingChannel
+from tests.channel_helpers import RecordingChannel, wait_for_sent_count
+from tests.unit_tests.host_helpers import (
+    ApprovalAgent,
+    AuthorizationAgent,
+    BlockingAgent,
+    RoutedAgent,
+    StubBackground,
+    VoiceTranscriber,
+    cron_job,
+    host_config,
+    wait_for_request,
+)
+from tests.unit_tests.log_helpers import talon_events
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,7 +53,6 @@ import pytest
 
 from deepagents_talon.authorization import (
     AuthorizationBinding,
-    AuthorizationCompleted,
     AuthorizationURL,
     CallbackURLRequested,
     DeviceCode,
@@ -62,30 +72,6 @@ class RecordingScheduler:
         self.stopped = True
 
 
-class BlockingAgent:
-    def __init__(self) -> None:
-        self.started = False
-        self.stopped = False
-        self.requests: list[AgentRequest] = []
-        self.recoveries: list[str] = []
-        self.released = asyncio.Event()
-
-    async def start(self) -> None:
-        self.started = True
-
-    async def stop(self) -> None:
-        self.stopped = True
-
-    async def recover_interrupted(self, conversation_id: str) -> None:
-        self.recoveries.append(conversation_id)
-
-    async def invoke(self, request: AgentRequest) -> AgentResult:
-        self.requests.append(request)
-        if request.text == "block":
-            await self.released.wait()
-        return AgentResult(text=f"reply:{request.text}")
-
-
 class ExplodingAgent(BlockingAgent):
     async def invoke(self, request: AgentRequest) -> AgentResult:
         self.requests.append(request)
@@ -98,25 +84,6 @@ class FailingStopAgent(BlockingAgent):
         self.stopped = True
         message = "agent stop failed"
         raise RuntimeError(message)
-
-
-class StubBackground:
-    def __init__(self) -> None:
-        self.pending: set[str] = set()
-        self.requeued: list[str] = []
-
-    def owners(self) -> set[str]:
-        return set(self.pending)
-
-    def results(self, owner: str) -> dict[str, str]:
-        return {f"{owner}-task": "result"} if owner in self.pending else {}
-
-    async def cancel(self, owner: str | None = None) -> bool:
-        self.pending.discard(owner) if owner else self.pending.clear()
-        return True
-
-    def requeue(self, results: object) -> None:
-        self.requeued.extend(results)  # type: ignore[arg-type]
 
 
 class ArchiveAgent(BlockingAgent):
@@ -132,12 +99,6 @@ class ArchiveAgent(BlockingAgent):
             message = "archive backend unavailable"
             raise RuntimeError(message)
         self.cleared.append((channel, chat))
-
-
-class RoutedAgent(BlockingAgent):
-    def __init__(self) -> None:
-        super().__init__()
-        self.background = StubBackground()
 
 
 class BackgroundAgent(BlockingAgent):
@@ -226,12 +187,6 @@ class HistoryAgent:
         return AgentResult(text=f"seen:{seen}")
 
 
-class VoiceTranscriber:
-    async def transcribe(self, message: ChannelMessage) -> str | None:
-        del message
-        return "transcribed voice"
-
-
 class MediaAgent(BlockingAgent):
     def __init__(self, image: Path | str) -> None:
         super().__init__()
@@ -240,66 +195,6 @@ class MediaAgent(BlockingAgent):
     async def invoke(self, request: AgentRequest) -> AgentResult:
         del request
         return AgentResult(text=f"Here is the image.\n\n![chart]({self.image})")
-
-
-class ApprovalAgent(BlockingAgent):
-    def __init__(self, *, action_count: int = 1) -> None:
-        super().__init__()
-        self.approvals: list[ToolApprovalRequest] = []
-        self.action_count = action_count
-
-    async def invoke(self, request: AgentRequest) -> AgentResult:
-        self.requests.append(request)
-        if request.approval_handler is None:
-            msg = "approval handler was missing"
-            raise TypeError(msg)
-        approval = ToolApprovalRequest(
-            conversation_id=request.conversation_id,
-            interrupt_id="interrupt-1",
-            action_requests=(
-                {
-                    "name": "dangerous_tool",
-                    "args": {"path": "/secret"},
-                },
-            )
-            * self.action_count,
-        )
-        self.approvals.append(approval)
-        decision = await request.approval_handler(approval)
-        return AgentResult(text=f"decision:{decision}")
-
-
-class AuthorizationAgent(BlockingAgent):
-    def __init__(self, *, terminal: bool = False, redirect_uri: str | None = None) -> None:
-        super().__init__()
-        self.callbacks: list[str] = []
-        self.terminal = terminal
-        self.redirect_uri = redirect_uri
-
-    async def invoke(self, request: AgentRequest) -> AgentResult:
-        self.requests.append(request)
-        if request.authorization_handler is None:
-            msg = "authorization handler was missing"
-            raise TypeError(msg)
-        binding = AuthorizationBinding(
-            server_name="notion",
-            invocation_id="tool-call-1",
-            expires_at=asyncio.get_running_loop().time() + 30,
-            redirect_uri=self.redirect_uri,
-        )
-        await request.authorization_handler(
-            AuthorizationURL(
-                binding=binding,
-                url="https://auth.example/authorize?state=sensitive-state",
-            )
-        )
-        callback = await request.authorization_handler(CallbackURLRequested(binding=binding))
-        assert callback is not None
-        self.callbacks.append(callback)
-        await request.authorization_handler(
-            AuthorizationCompleted(binding=binding, terminal=self.terminal)
-        )
-        return AgentResult(text="authorization:completed")
 
 
 class CompletionFailingChannel(RecordingChannel):
@@ -375,15 +270,13 @@ class ConcurrentAuthorizationAgent(BlockingAgent):
         return AgentResult(text="authorization:pending")
 
 
-def _config(tmp_path: Path, env: dict[str, str] | None = None) -> TalonConfig:
-    return TalonConfig.from_env({"AGENT_ASSISTANT_ID": "test", **(env or {})}, base_home=tmp_path)
-
-
 async def test_host_starts_and_stops_components(tmp_path: Path) -> None:
     channel = RecordingChannel()
     scheduler = RecordingScheduler()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel], scheduler=scheduler)
+    host = TalonHost(
+        config=host_config(tmp_path), agent=agent, channels=[channel], scheduler=scheduler
+    )
 
     await host.start()
     await host.stop()
@@ -407,7 +300,7 @@ async def test_channel_authorization_intercepts_bound_callback_outside_model(
     other_channel = RecordingChannel(provider="telegram" if provider == "whatsapp" else "whatsapp")
     agent = AuthorizationAgent()
     host = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=agent,
         channels=[channel, other_channel],
     )
@@ -417,7 +310,7 @@ async def test_channel_authorization_intercepts_bound_callback_outside_model(
         channel,
         ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     callback = "http://localhost:3118/callback?code=sensitive-code&state=sensitive-state"
     await host.receive_message(
         channel,
@@ -433,7 +326,7 @@ async def test_channel_authorization_intercepts_bound_callback_outside_model(
         channel,
         ChannelMessage(conversation_id="chat", text=f"<{callback}>", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 4)
+    await wait_for_sent_count(channel, 4)
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["login"]
@@ -456,7 +349,7 @@ async def test_slack_labeled_callback_completes_authorization(
 ) -> None:
     channel = RecordingChannel(provider="slack")
     agent = AuthorizationAgent(redirect_uri=redirect_uri)
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     conversation_id = "C1:1700000000.000100"
@@ -464,7 +357,7 @@ async def test_slack_labeled_callback_completes_authorization(
         channel,
         ChannelMessage(conversation_id=conversation_id, text="login", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     inbound = _convert_event(
         {
             "type": "app_mention",
@@ -485,7 +378,7 @@ async def test_slack_labeled_callback_completes_authorization(
             sender_id=inbound.sender_id,
         ),
     )
-    await _wait_for_sent_count(channel, 3)
+    await wait_for_sent_count(channel, 3)
     await host.stop()
 
     assert agent.callbacks == [f"{redirect_uri}?code=example&state=state"]
@@ -500,12 +393,12 @@ async def test_custom_callback_requires_matching_endpoint_and_operator(tmp_path:
     channel = RecordingChannel(provider="telegram")
     redirect_uri = "http://127.0.0.1:6359/callback"
     agent = AuthorizationAgent(redirect_uri=redirect_uri)
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     await host.receive_message(
         channel, ChannelMessage(conversation_id="chat", text="login", sender_id="operator")
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     callback = f"{redirect_uri}?code=secret-code&state=secret-state"
     for conversation, sender, text in (
         ("other-chat", "operator", callback),
@@ -521,7 +414,7 @@ async def test_custom_callback_requires_matching_endpoint_and_operator(tmp_path:
     await host.receive_message(
         channel, ChannelMessage(conversation_id="chat", text=callback, sender_id="operator")
     )
-    await _wait_for_sent_count(channel, 8)
+    await wait_for_sent_count(channel, 8)
     await host.stop()
     assert agent.callbacks == [callback]
     assert [request.text for request in agent.requests] == ["login"]
@@ -530,7 +423,7 @@ async def test_custom_callback_requires_matching_endpoint_and_operator(tmp_path:
 async def test_unsolicited_custom_callback_never_reaches_model(tmp_path: Path) -> None:
     channel = RecordingChannel(provider="telegram")
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     await host.receive_message(
         channel,
@@ -550,20 +443,20 @@ async def test_terminal_channel_authorization_suppresses_redundant_agent_result(
 ) -> None:
     channel = RecordingChannel(provider="telegram")
     agent = AuthorizationAgent(terminal=True)
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     callback = "http://localhost:3000/callback?code=secret-code&state=secret-state"
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text=callback, sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert channel.sent == [
@@ -583,20 +476,20 @@ async def test_terminal_authorization_preserves_agent_result_when_notice_fails(
 ) -> None:
     channel = CompletionFailingChannel(provider="telegram")
     agent = AuthorizationAgent(terminal=True)
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     callback = "http://localhost:3000/callback?code=secret-code&state=secret-state"
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text=callback, sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert channel.sent[-1] == ("chat", "authorization:completed")
@@ -605,14 +498,14 @@ async def test_terminal_authorization_preserves_agent_result_when_notice_fails(
 async def test_stop_cancels_pending_channel_authorization(tmp_path: Path) -> None:
     channel = RecordingChannel(provider="telegram")
     agent = AuthorizationAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="/stop", sender_id="operator"),
@@ -626,14 +519,14 @@ async def test_stop_cancels_pending_channel_authorization(tmp_path: Path) -> Non
 async def test_follow_up_preserves_pending_device_authorization(tmp_path: Path) -> None:
     channel = RecordingChannel(provider="telegram")
     agent = DeviceAuthorizationAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     active = host._tasks["telegram:chat"]
     await host.receive_message(
         channel,
@@ -669,7 +562,7 @@ async def test_follow_up_preserves_pending_device_authorization(tmp_path: Path) 
 async def test_channel_authorization_expires_and_cleans_pending_state(tmp_path: Path) -> None:
     channel = RecordingChannel(provider="whatsapp")
     agent = ExpiringAuthorizationAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
@@ -677,7 +570,7 @@ async def test_channel_authorization_expires_and_cleans_pending_state(tmp_path: 
         ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
     )
     await asyncio.sleep(0.02)
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
 
     assert channel.sent[-1] == ("chat", "authorization:expired")
     assert host._pending_authorizations == {}
@@ -696,14 +589,14 @@ async def test_late_authorization_callback_expires_without_cancelling_turn(
     monkeypatch.setattr("deepagents_talon.host.asyncio.wait_for", wait_without_timeout)
     channel = RecordingChannel(provider="whatsapp")
     agent = ExpiringAuthorizationAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await asyncio.sleep(0.02)
     await host.receive_message(
         channel,
@@ -713,7 +606,7 @@ async def test_late_authorization_callback_expires_without_cancelling_turn(
             sender_id="operator",
         ),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
 
     assert channel.sent[-1] == ("chat", "authorization:expired")
     assert host._pending_authorizations == {}
@@ -723,14 +616,14 @@ async def test_late_authorization_callback_expires_without_cancelling_turn(
 async def test_host_interrupts_active_turn_and_continues_same_conversation(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="second"))
-    await _wait_for_request(agent, "second")
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_request(agent, "second")
+    await wait_for_sent_count(channel, 1)
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["block", "second"]
@@ -764,7 +657,7 @@ async def test_message_arriving_as_a_turn_finishes_starts_its_own_turn(
     monkeypatch.setattr("deepagents_talon.host._CANCEL_TIMEOUT_SECONDS", 1.0)
     channel = SlowToStopTypingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
@@ -773,8 +666,8 @@ async def test_message_arriving_as_a_turn_finishes_starts_its_own_turn(
     # The first turn's model call is done and it is stopping its typing indicator.
     await channel.typing_stopping.wait()
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="second"))
-    await _wait_for_request(agent, "second")
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_request(agent, "second")
+    await wait_for_sent_count(channel, 1)
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["block", "second"]
@@ -788,15 +681,15 @@ async def test_typing_indicator_refreshes_during_long_agent_turn(
     monkeypatch.setattr("deepagents_talon.host._TYPING_REFRESH_SECONDS", 0.01)
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     await _wait_for_typing_count(channel, 3)
 
     agent.released.set()
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.stop()
 
     assert len(channel.typing_calls) >= 3
@@ -806,11 +699,11 @@ async def test_typing_indicator_refreshes_during_long_agent_turn(
 async def test_stop_cancels_in_flight_conversation(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/stop"))
     await host.stop()
@@ -821,11 +714,11 @@ async def test_stop_cancels_in_flight_conversation(tmp_path: Path) -> None:
 async def test_stop_keeps_ack_when_recovery_fails(tmp_path: Path, caplog) -> None:
     channel = RecordingChannel()
     agent = FailingRecoveryAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/stop"))
     await host.stop()
 
@@ -837,14 +730,14 @@ async def test_stop_keeps_ack_when_recovery_fails(tmp_path: Path, caplog) -> Non
 async def test_new_command_starts_fresh_conversation_thread(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = HistoryAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="first"))
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/new"))
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="second"))
-    await _wait_for_sent_count(channel, 3)
+    await wait_for_sent_count(channel, 3)
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["first", "second"]
@@ -858,14 +751,14 @@ async def test_new_command_starts_fresh_conversation_thread(tmp_path: Path) -> N
 
 
 async def test_new_command_remains_active_after_restart(tmp_path: Path) -> None:
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     channel = RecordingChannel()
     first_agent = HistoryAgent()
     first_host = TalonHost(config=config, agent=first_agent, channels=[channel])
     await first_host.start()
 
     await first_host.receive_message(channel, ChannelMessage(conversation_id="chat", text="first"))
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await first_host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/new"))
     await first_host.stop()
 
@@ -881,7 +774,7 @@ async def test_new_command_remains_active_after_restart(tmp_path: Path) -> None:
         restarted_channel,
         ChannelMessage(conversation_id="chat", text="second"),
     )
-    await _wait_for_sent_count(restarted_channel, 1)
+    await wait_for_sent_count(restarted_channel, 1)
     await restarted_host.stop()
 
     assert restarted_agent.requests[0].conversation_id.startswith("test:chat:talon-reset:")
@@ -891,12 +784,12 @@ async def test_new_command_remains_active_after_restart(tmp_path: Path) -> None:
 async def test_new_command_accepts_telegram_bot_command_suffix(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = HistoryAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/new@TestBot"))
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hello"))
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["hello"]
@@ -910,14 +803,14 @@ async def test_new_command_accepts_telegram_bot_command_suffix(tmp_path: Path) -
 async def test_new_command_cancels_in_flight_conversation(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/new"))
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="second"))
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["block", "second"]
@@ -931,7 +824,7 @@ async def test_new_command_cancels_in_flight_conversation(tmp_path: Path) -> Non
 async def test_mcp_reload_command_reloads_without_invoking_agent(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = ReloadableAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
@@ -951,7 +844,7 @@ async def test_mcp_reload_command_hides_reload_errors(
 ) -> None:
     channel = RecordingChannel()
     agent = ReloadableAgent(fail_reload=True)
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
@@ -970,7 +863,7 @@ async def test_mcp_reload_command_hides_reload_errors(
 async def test_mcp_reload_command_reports_unavailable_runtime(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
@@ -986,14 +879,14 @@ async def test_mcp_reload_command_reports_unavailable_runtime(tmp_path: Path) ->
 async def test_new_recovers_old_thread_before_reset(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/new"))
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="second"))
-    await _wait_for_request(agent, "second")
+    await wait_for_request(agent, "second")
     await host.stop()
 
     assert agent.recoveries == ["test:chat"]
@@ -1003,13 +896,13 @@ async def test_new_recovers_old_thread_before_reset(tmp_path: Path) -> None:
 async def test_recovery_failure_starts_replacement_with_metadata(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = FailingRecoveryAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="second"))
-    await _wait_for_request(agent, "second")
+    await wait_for_request(agent, "second")
     await host.stop()
 
     assert agent.requests[1].metadata["interruption_recovery"] == "failed"
@@ -1021,11 +914,11 @@ async def test_cancellation_timeout_blocks_until_host_restart(
     monkeypatch.setattr("deepagents_talon.host._CANCEL_TIMEOUT_SECONDS", 0.01)
     channel = RecordingChannel()
     agent = CancellationResistantAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="second"))
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="third"))
     assert [request.text for request in agent.requests] == ["block"]
@@ -1040,15 +933,6 @@ async def test_cancellation_timeout_blocks_until_host_restart(
     await host.stop()
 
 
-def _cron_job(tmp_path: Path, *, prompt: str = "scan the market", channel: str | None = None):
-    store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "test" / "cron")
-    return store.create_job(
-        prompt=prompt,
-        schedule=CronSchedule.parse("in 5m"),
-        origin=CronOrigin(conversation_id="chat", channel=channel),
-    )
-
-
 async def test_scheduled_run_timeout_repairs_the_job_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1056,8 +940,8 @@ async def test_scheduled_run_timeout_repairs_the_job_thread(
     monkeypatch.setattr("deepagents_talon.host._SCHEDULED_RUN_TIMEOUT_SECONDS", 0.05)
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
-    job = _cron_job(tmp_path, prompt="block")
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
+    job = cron_job(tmp_path, prompt="block")
     await host.start()
     try:
         with pytest.raises(TimeoutError):
@@ -1075,12 +959,12 @@ async def test_scheduled_run_timeout_repairs_the_job_thread(
 async def test_two_runs_of_one_job_never_overlap(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
-    job = _cron_job(tmp_path, prompt="block")
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
+    job = cron_job(tmp_path, prompt="block")
     await host.start()
     try:
         first = asyncio.create_task(host.run_scheduled_job(job))
-        await _wait_for_request(agent, "block")
+        await wait_for_request(agent, "block")
         second = asyncio.create_task(host.run_scheduled_job(job))
         for _ in range(50):
             await asyncio.sleep(0)
@@ -1099,7 +983,7 @@ async def test_two_runs_of_one_job_never_overlap(tmp_path: Path) -> None:
 async def test_channel_background_turn_drops_interactive_authority(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = RoutedAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         agent.background.pending.add("test:chat")
@@ -1153,11 +1037,11 @@ async def test_superseded_turn_requeues_its_background_results(tmp_path: Path) -
     """
     channel = RecordingChannel()
     agent = BackgroundResultAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-        await _wait_for_request(agent, "block")
+        await wait_for_request(agent, "block")
         turn = host._tasks["test:chat"]
 
         async with host._conversation_lock("test:chat"):
@@ -1184,11 +1068,11 @@ async def test_turn_cancelled_awaiting_delivery_requeues_its_background_results(
     """
     channel = RecordingChannel()
     agent = BackgroundResultAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-        await _wait_for_request(agent, "block")
+        await wait_for_request(agent, "block")
         turn = host._tasks["test:chat"]
 
         async with host._conversation_lock("test:chat"):
@@ -1212,7 +1096,7 @@ async def test_turn_cancelled_stopping_typing_requeues_unsuppressed_results(
 ) -> None:
     channel = SlowToStopTypingChannel()
     agent = BackgroundResultAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         if suppressed:
@@ -1235,7 +1119,7 @@ async def test_turn_cancelled_stopping_typing_requeues_unsuppressed_results(
 async def test_delivered_turn_does_not_requeue_its_background_results(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BackgroundResultAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hello"))
@@ -1256,7 +1140,7 @@ async def test_deliberately_suppressed_turn_does_not_requeue(tmp_path: Path) -> 
     """
     channel = RecordingChannel()
     agent = BackgroundResultAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         host._terminal_authorizations.add("test:chat")
@@ -1282,12 +1166,12 @@ async def test_suppressed_turn_does_not_requeue_when_also_discarded(
     """
     channel = RecordingChannel()
     agent = BackgroundResultAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         host._terminal_authorizations.add("test:chat")
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-        await _wait_for_request(agent, "block")
+        await wait_for_request(agent, "block")
         turn = host._tasks["test:chat"]
 
         async with host._conversation_lock("test:chat"):
@@ -1315,14 +1199,14 @@ async def test_host_sends_markdown_image_refs_as_plain_text(tmp_path: Path) -> N
     (workspace / "result.png").write_bytes(b"image")
     agent = MediaAgent("result.png")
     host = TalonHost(
-        config=_config(tmp_path, {"DEEPAGENTS_TALON_WORKSPACE": str(workspace)}),
+        config=host_config(tmp_path, {"DEEPAGENTS_TALON_WORKSPACE": str(workspace)}),
         agent=agent,
         channels=[channel],
     )
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="draw"))
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.stop()
 
     assert channel.media == []
@@ -1343,12 +1227,12 @@ class FileAgent(BlockingAgent):
 async def test_host_sends_agent_files_to_the_originating_chat(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = FileAgent()
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="export"))
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert agent.results == [SendResult(success=True)]
@@ -1369,7 +1253,7 @@ async def test_host_passes_inbound_photo_as_model_content(tmp_path: Path) -> Non
     image = tmp_path / "inbound.png"
     image.write_bytes(b"image-bytes")
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
@@ -1384,7 +1268,7 @@ async def test_host_passes_inbound_photo_as_model_content(tmp_path: Path) -> Non
             },
         ),
     )
-    await _wait_for_request(agent, "look")
+    await wait_for_request(agent, "look")
     await host.stop()
 
     content = cast("list[dict[str, object]]", agent.requests[0].metadata["model_content"])
@@ -1398,7 +1282,7 @@ async def test_host_passes_inbound_video_path_in_text(tmp_path: Path) -> None:
     video = tmp_path / "inbound.mp4"
     video.write_bytes(b"video-bytes")
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
@@ -1413,7 +1297,7 @@ async def test_host_passes_inbound_video_path_in_text(tmp_path: Path) -> None:
             },
         ),
     )
-    await _wait_for_request(agent, f"watch this\n\n_(Received video attachment: {video}.)_")
+    await wait_for_request(agent, f"watch this\n\n_(Received video attachment: {video}.)_")
     await host.stop()
 
     request = agent.requests[0]
@@ -1516,19 +1400,19 @@ def test_approval_prompt_preserves_literal_placeholders_for_other_tools(args: ob
 async def test_host_routes_tool_approval_reply_to_pending_run(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="approve", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert len(agent.requests) == 1
@@ -1542,19 +1426,19 @@ async def test_host_routes_tool_approval_reply_to_pending_run(tmp_path: Path) ->
 async def test_host_routes_tool_approval_emoji_reply_to_pending_run(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="👍🏽", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert "Reply `👍` / `approve`" in channel.sent[0][1]
@@ -1564,19 +1448,19 @@ async def test_host_routes_tool_approval_emoji_reply_to_pending_run(tmp_path: Pa
 async def test_host_routes_tool_approval_emoji_reply_denial(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="👎️", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert channel.sent[1] == ("chat", "decision:reject")
@@ -1585,29 +1469,29 @@ async def test_host_routes_tool_approval_emoji_reply_denial(tmp_path: Path) -> N
 async def test_host_keeps_tool_approval_scoped_to_original_sender(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="approve", sender_id="other"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="maybe", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 3)
+    await wait_for_sent_count(channel, 3)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="deny", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 4)
+    await wait_for_sent_count(channel, 4)
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["run"]
@@ -1624,20 +1508,20 @@ async def test_host_routes_tool_approval_reaction_to_prompt_message(tmp_path: Pa
     channel = RecordingChannel()
     channel.next_message_id = "approval-prompt"
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction(
         "👍🏽",
         message_id="approval-prompt",
         sender_id="operator",
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert len(agent.requests) == 1
@@ -1652,7 +1536,7 @@ async def test_host_routes_tool_approval_reaction_denial(
     channel = RecordingChannel()
     channel.next_message_id = "approval-prompt"
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     caplog.set_level("INFO", logger="deepagents_talon.host")
     await host.start()
 
@@ -1660,16 +1544,16 @@ async def test_host_routes_tool_approval_reaction_denial(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction(
         "👎️",
         message_id="approval-prompt",
         sender_id="operator",
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
-    event = _talon_events(caplog, "tool_approval.reaction")[0]
+    event = talon_events(caplog, "tool_approval.reaction")[0]
     assert event["decision"] == "reject"
     assert event["match_status"] == "matched"
     assert event["resolution"] == "operator_reaction"
@@ -1683,7 +1567,7 @@ async def test_host_logs_tool_approval_reaction_without_sensitive_values(
     channel = RecordingChannel()
     channel.next_message_id = "approval-prompt-private"
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     caplog.set_level("INFO", logger="deepagents_talon.host")
     await host.start()
 
@@ -1695,7 +1579,7 @@ async def test_host_logs_tool_approval_reaction_without_sensitive_values(
             sender_id="sender-private",
         ),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await host.receive_reaction(
         channel,
         ChannelReaction(
@@ -1706,10 +1590,10 @@ async def test_host_logs_tool_approval_reaction_without_sensitive_values(
             metadata={"raw": "RAW_PROVIDER_METADATA"},
         ),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
-    event = _talon_events(caplog, "tool_approval.reaction")[0]
+    event = talon_events(caplog, "tool_approval.reaction")[0]
     assert event["provider"] == "test"
     assert event["emoji"] == "👍"
     assert event["decision"] == "approve"
@@ -1738,7 +1622,7 @@ async def test_host_logs_raw_reaction_ids_only_when_enabled(
     channel.next_message_id = "approval-prompt-private"
     agent = ApprovalAgent()
     host = TalonHost(
-        config=_config(tmp_path, {"DEEPAGENTS_TALON_APPROVAL_LOG_RAW_IDS": "true"}),
+        config=host_config(tmp_path, {"DEEPAGENTS_TALON_APPROVAL_LOG_RAW_IDS": "true"}),
         agent=agent,
         channels=[channel],
     )
@@ -1753,17 +1637,17 @@ async def test_host_logs_raw_reaction_ids_only_when_enabled(
             sender_id="sender-private",
         ),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction(
         "👍",
         message_id="approval-prompt-private",
         sender_id="sender-private",
         conversation_id="chat-private",
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
-    event = _talon_events(caplog, "tool_approval.reaction")[0]
+    event = talon_events(caplog, "tool_approval.reaction")[0]
     assert event["raw_channel_conversation_id"] == "chat-private"
     assert event["raw_prompt_message_id"] == "approval-prompt-private"
     assert event["raw_reacting_sender_id"] == "sender-private"
@@ -1775,14 +1659,14 @@ async def test_host_ignores_tool_approval_reaction_on_unrelated_message(
     channel = RecordingChannel()
     channel.next_message_id = "approval-prompt"
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction(
         "👍",
         message_id="unrelated",
@@ -1793,7 +1677,7 @@ async def test_host_ignores_tool_approval_reaction_on_unrelated_message(
         channel,
         ChannelMessage(conversation_id="chat", text="deny", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert channel.sent[1] == ("chat", "decision:reject")
@@ -1806,7 +1690,7 @@ async def test_host_logs_ignored_tool_approval_reaction_attempt(
     channel = RecordingChannel()
     channel.next_message_id = "approval-prompt"
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     caplog.set_level("INFO", logger="deepagents_talon.host")
     await host.start()
 
@@ -1814,7 +1698,7 @@ async def test_host_logs_ignored_tool_approval_reaction_attempt(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction(
         "👍",
         message_id="other-message",
@@ -1825,10 +1709,10 @@ async def test_host_logs_ignored_tool_approval_reaction_attempt(
         channel,
         ChannelMessage(conversation_id="chat", text="deny", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
-    event = _talon_events(caplog, "tool_approval.reaction")[0]
+    event = talon_events(caplog, "tool_approval.reaction")[0]
     assert event["decision"] == "approve"
     assert event["match_status"] == "ignored"
     assert event["resolution"] == "message_mismatch"
@@ -1841,14 +1725,14 @@ async def test_host_ignores_tool_approval_reaction_from_different_sender(
     channel = RecordingChannel()
     channel.next_message_id = "approval-prompt"
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction(
         "👍",
         message_id="approval-prompt",
@@ -1859,7 +1743,7 @@ async def test_host_ignores_tool_approval_reaction_from_different_sender(
         channel,
         ChannelMessage(conversation_id="chat", text="deny", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert channel.sent[1] == ("chat", "decision:reject")
@@ -1871,21 +1755,21 @@ async def test_host_ignores_senderless_tool_approval_reaction_when_sender_known(
     channel = RecordingChannel()
     channel.next_message_id = "approval-prompt"
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction("👍", message_id="approval-prompt")
     await asyncio.sleep(0)
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="deny", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert channel.sent[1] == ("chat", "decision:reject")
@@ -1896,14 +1780,14 @@ async def test_host_ignores_tool_approval_reaction_without_prompt_message_id(
 ) -> None:
     channel = RecordingChannel()
     agent = ApprovalAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(
         channel,
         ChannelMessage(conversation_id="chat", text="run", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 1)
+    await wait_for_sent_count(channel, 1)
     await channel.receive_reaction(
         "👍",
         message_id="approval-prompt",
@@ -1914,7 +1798,7 @@ async def test_host_ignores_tool_approval_reaction_without_prompt_message_id(
         channel,
         ChannelMessage(conversation_id="chat", text="approve", sender_id="operator"),
     )
-    await _wait_for_sent_count(channel, 2)
+    await wait_for_sent_count(channel, 2)
     await host.stop()
 
     assert channel.sent[1] == ("chat", "decision:approve")
@@ -1923,7 +1807,7 @@ async def test_host_ignores_tool_approval_reaction_without_prompt_message_id(
 async def test_host_logs_reaction_without_pending_approval(tmp_path: Path, caplog) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     caplog.set_level("INFO", logger="deepagents_talon.host")
     await host.start()
 
@@ -1939,7 +1823,7 @@ async def test_host_logs_reaction_without_pending_approval(tmp_path: Path, caplo
     )
     await host.stop()
 
-    event = _talon_events(caplog, "tool_approval.reaction")[0]
+    event = talon_events(caplog, "tool_approval.reaction")[0]
     assert event["decision"] is None
     assert event["match_status"] == "ignored"
     assert event["resolution"] == "no_pending_approval"
@@ -1949,7 +1833,7 @@ async def test_host_logs_reaction_without_pending_approval(tmp_path: Path, caplo
 async def test_host_runs_scheduled_job_and_delivers_result(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "test" / "cron")
     job = store.create_job(
         prompt="scheduled prompt",
@@ -1970,7 +1854,7 @@ async def test_host_runs_scheduled_job_and_delivers_result(tmp_path: Path) -> No
 async def test_scheduled_job_passes_its_pinned_skills(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "test" / "cron")
     job = store.create_job(
         prompt="scheduled prompt",
@@ -1990,7 +1874,7 @@ async def test_scheduled_job_passes_its_pinned_skills(tmp_path: Path) -> None:
 async def test_scheduled_job_runs_while_interactive_turn_remains_active(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "test" / "cron")
     job = store.create_job(
         prompt="scheduled prompt",
@@ -2000,7 +1884,7 @@ async def test_scheduled_job_runs_while_interactive_turn_remains_active(tmp_path
     await host.start()
 
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
-    await _wait_for_request(agent, "block")
+    await wait_for_request(agent, "block")
     text = await asyncio.wait_for(host.run_scheduled_job(job), timeout=1)
 
     assert text == "reply:scheduled prompt"
@@ -2017,7 +1901,7 @@ async def test_host_transcribes_voice_before_agent(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
     host = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=agent,
         channels=[channel],
         voice_transcriber=VoiceTranscriber(),
@@ -2032,30 +1916,11 @@ async def test_host_transcribes_voice_before_agent(tmp_path: Path) -> None:
             metadata={"media_type": "voice", "voice_path": "voice.ogg"},
         ),
     )
-    await _wait_for_request(agent, "transcribed voice")
+    await wait_for_request(agent, "transcribed voice")
     await host.stop()
 
     assert [request.text for request in agent.requests] == ["transcribed voice"]
     assert agent.requests[0].metadata["voice_transcribed"] is True
-
-
-async def _wait_for_request(agent: BlockingAgent, text: str) -> None:
-    for _ in range(100):
-        if any(request.text == text for request in agent.requests):
-            return
-        await asyncio.sleep(0)
-    msg = f"agent did not receive request: {text}"
-    raise AssertionError(msg)
-
-
-async def _wait_for_sent_count(channel: RecordingChannel, count: int) -> None:
-    deadline = asyncio.get_running_loop().time() + 2
-    while asyncio.get_running_loop().time() < deadline:
-        if len(channel.sent) >= count:
-            return
-        await asyncio.sleep(0)
-    msg = f"channel sent {len(channel.sent)} message(s), expected {count}"
-    raise AssertionError(msg)
 
 
 async def _wait_for_typing_count(channel: RecordingChannel, count: int) -> None:
@@ -2067,23 +1932,13 @@ async def _wait_for_typing_count(channel: RecordingChannel, count: int) -> None:
     raise AssertionError(msg)
 
 
-def _talon_events(caplog, event: str) -> list[dict[str, object]]:
-    return [
-        payload
-        for message in caplog.messages
-        if message.startswith("talon_event ")
-        for payload in [json.loads(message.removeprefix("talon_event "))]
-        if payload.get("event") == event
-    ]
-
-
 async def test_failed_turn_replies_without_leaking_the_error(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     channel = RecordingChannel()
     agent = ExplodingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     try:
@@ -2105,7 +1960,7 @@ async def test_start_unwinds_started_components_when_a_channel_fails(tmp_path: P
     agent = BlockingAgent()
     scheduler = RecordingScheduler()
     host = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=agent,
         channels=[first, second],
         scheduler=scheduler,
@@ -2127,7 +1982,7 @@ async def test_stop_completes_when_a_component_fails_to_stop(tmp_path: Path) -> 
     scheduler = RecordingScheduler()
     agent = FailingStopAgent()
     host = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=agent,
         channels=[channel],
         scheduler=scheduler,
@@ -2144,7 +1999,7 @@ async def test_stop_completes_when_a_component_fails_to_stop(tmp_path: Path) -> 
 async def test_stop_completes_when_the_background_loop_already_died(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BackgroundAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     assert host._background_loop is not None
     host._background_loop.cancel()
@@ -2170,7 +2025,7 @@ async def test_background_delivery_survives_a_failing_tick(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=BackgroundAgent(), channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=BackgroundAgent(), channels=[channel])
     ticks = 0
 
     async def dispatch() -> None:
@@ -2197,7 +2052,7 @@ async def test_one_locked_conversation_does_not_stall_delivery_for_others(
 ) -> None:
     channel = RecordingChannel()
     agent = RoutedAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         for owner in ("stuck", "waiting"):
@@ -2235,7 +2090,7 @@ async def test_one_locked_conversation_does_not_stall_delivery_for_others(
 async def test_finished_conversations_do_not_accumulate_state(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         for index in range(3):
@@ -2257,7 +2112,7 @@ async def test_history_reset_keeps_the_archive_when_the_counter_cannot_persist(
 ) -> None:
     channel = RecordingChannel()
     agent = ArchiveAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         message = "disk full"
@@ -2279,9 +2134,9 @@ async def test_conversation_root_is_channel_keyed_whatever_the_host_looks_like(
     tmp_path: Path,
 ) -> None:
     channel = RecordingChannel()
-    lone = TalonHost(config=_config(tmp_path), agent=BlockingAgent(), channels=[channel])
+    lone = TalonHost(config=host_config(tmp_path), agent=BlockingAgent(), channels=[channel])
     archiving = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=ArchiveAgent(),
         channels=[channel, RecordingChannel(provider="telegram")],
     )
@@ -2297,7 +2152,7 @@ async def test_channel_keyed_threads_still_reply_to_the_channel_conversation(
 ) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     try:
@@ -2318,7 +2173,7 @@ async def test_start_releases_the_channel_that_failed_partway_through(tmp_path: 
     never_reached = RecordingChannel(provider="telegram")
     agent = BlockingAgent()
     host = TalonHost(
-        config=_config(tmp_path),
+        config=host_config(tmp_path),
         agent=agent,
         channels=[failing, never_reached],
         scheduler=RecordingScheduler(),
@@ -2339,7 +2194,7 @@ async def test_start_releases_the_channel_that_failed_partway_through(tmp_path: 
 async def test_failed_history_clear_leaves_the_conversation_where_it_was(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = ArchiveAgent(failures=1)
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
 
@@ -2373,7 +2228,7 @@ async def test_reset_counter_rollback_failure_is_logged_and_still_reverted(
 ) -> None:
     channel = RecordingChannel()
     agent = ArchiveAgent(failures=1)
-    config = _config(tmp_path)
+    config = host_config(tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     original = _save_conversation_resets
     writes = 0
@@ -2405,28 +2260,28 @@ async def test_reset_counter_rollback_failure_is_logged_and_still_reverted(
 async def test_host_batch_reprompts_partial_reply(tmp_path: Path, reply: str) -> None:
     channel = RecordingChannel()
     agent = ApprovalAgent(action_count=2)
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(
             channel, ChannelMessage(conversation_id="chat", text="run", sender_id="operator")
         )
-        await _wait_for_sent_count(channel, 1)
+        await wait_for_sent_count(channel, 1)
         assert "run ALL actions" in channel.sent[0][1]
         await host.receive_message(
             channel, ChannelMessage(conversation_id="chat", text=reply, sender_id="other")
         )
-        await _wait_for_sent_count(channel, 2)
+        await wait_for_sent_count(channel, 2)
         assert "Only the operator" in channel.sent[1][1]
         await host.receive_message(
             channel, ChannelMessage(conversation_id="chat", text=f"{reply} 1", sender_id="operator")
         )
-        await _wait_for_sent_count(channel, 3)
+        await wait_for_sent_count(channel, 3)
         assert channel.sent[2] == channel.sent[0]
         await host.receive_message(
             channel, ChannelMessage(conversation_id="chat", text=reply, sender_id="operator")
         )
-        await _wait_for_sent_count(channel, 4)
+        await wait_for_sent_count(channel, 4)
         decision = "approve" if reply == "approve" else "reject"
         assert channel.sent[3] == ("chat", f"decision:{decision}")
         assert len(agent.requests) == 1
@@ -2467,7 +2322,7 @@ async def test_user_cancellation_feedback(tmp_path: Path, monkeypatch, tracing, 
             return AgentResult(text="done")
 
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=TracedAgent(), channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=TracedAgent(), channels=[channel])
     await host.start()
     await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
     await asyncio.wait_for(started.wait(), timeout=1)
@@ -2522,7 +2377,7 @@ async def test_failed_turn_reports_checkpointed_tool_activity(
 
     agent = FailedRuntime(model="test:model", include_web_tools=False)
     channel = RecordingChannel()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("chat", "hello"))
@@ -2540,7 +2395,7 @@ async def test_failed_turn_reports_checkpointed_tool_activity(
 async def test_second_mcp_authorization_tells_agent_to_wait(tmp_path: Path) -> None:
     channel = RecordingChannel(provider="telegram")
     agent = ConcurrentAuthorizationAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
 
     await host.receive_message(

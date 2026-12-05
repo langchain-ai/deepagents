@@ -14,8 +14,8 @@ from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.host import TalonHost, _Turn
 from deepagents_talon.interfaces import AgentRequest, AgentResult, SendResult
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config
 from tests.unit_tests.test_history_content import CountingEmbeddings, reopen
 from tests.unit_tests.test_history_vectors import SCOPE, settled, vector_store
 
@@ -139,7 +139,7 @@ async def test_host_indexes_only_acknowledged_final_delivery(tmp_path: Path, out
                 return SendResult(success=outcome != "failed")
 
         channel = Channel(provider="whatsapp")
-        host = TalonHost(config=_config(tmp_path), agent=Agent(), channels=[channel])
+        host = TalonHost(config=host_config(tmp_path), agent=Agent(), channels=[channel])
         host._generations["session"] = 2 if outcome == "superseded" else 1
         await archive.append(SCOPE, "session", "time", [AIMessage("final", id="reply")])
         await settled(archive)

@@ -15,7 +15,7 @@ from deepagents_talon.file_sending import (
 )
 from deepagents_talon.interfaces import AgentRequest, ChannelMedia, SendResult
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.conftest import RecordingChannel
+from tests.channel_helpers import RecordingChannel
 
 if TYPE_CHECKING:
     from pathlib import Path

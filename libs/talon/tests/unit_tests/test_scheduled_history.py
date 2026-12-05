@@ -12,8 +12,8 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage
 from deepagents_talon.runtime import _current_cron_origin
 from tests.archive_helpers import make_runtime, make_saver
-from tests.conftest import RecordingChannel
-from tests.test_host import BlockingAgent, _config
+from tests.channel_helpers import RecordingChannel
+from tests.unit_tests.host_helpers import BlockingAgent, host_config
 from tests.unit_tests.test_archive import OTHER, WHATSAPP, _save
 
 if TYPE_CHECKING:
@@ -46,7 +46,7 @@ async def test_scheduled_runs_start_with_fresh_checkpointed_history(tmp_path, mo
     async with make_saver(tmp_path / "history.sqlite") as saver:
         for _ in range(2):
             host = TalonHost(
-                config=_config(tmp_path), agent=make_runtime(saver, tmp_path), channels=[]
+                config=host_config(tmp_path), agent=make_runtime(saver, tmp_path), channels=[]
             )
             await host.start()
             try:
@@ -129,7 +129,7 @@ async def test_scheduled_job_receives_origin_history_scope(
             del channel, chat
 
     agent = HistoryAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[RecordingChannel()])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[RecordingChannel()])
     store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "test" / "cron")
     job = store.create_job(
         prompt="review",
@@ -166,7 +166,7 @@ async def test_scheduled_job_does_not_block_sibling_thread(tmp_path: Path) -> No
 
     agent = SlowHistoryAgent()
     channel = RecordingChannel("discord")
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=agent, channels=[channel])
     store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron")
     job = store.create_job(
         prompt="review",
@@ -225,7 +225,7 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
     channel = RecordingChannel(provider)
     async with make_saver(tmp_path / "history.sqlite") as saver:
         host = TalonHost(
-            config=_config(tmp_path), agent=make_runtime(saver, tmp_path), channels=[channel]
+            config=host_config(tmp_path), agent=make_runtime(saver, tmp_path), channels=[channel]
         )
         await host.start()
         try:
@@ -289,7 +289,7 @@ async def test_scheduled_history_preserves_whatsapp_archive_address(tmp_path, mo
     channel = RecordingChannel("whatsapp")
     async with make_saver(tmp_path / "history.sqlite") as saver:
         runtime = make_runtime(saver, tmp_path)
-        host = TalonHost(config=_config(tmp_path), agent=runtime, channels=[channel])
+        host = TalonHost(config=host_config(tmp_path), agent=runtime, channels=[channel])
         await host.start()
         try:
             await host.receive_message(
@@ -338,7 +338,7 @@ class _ThreadedChannel(RecordingChannel):
 async def test_scheduled_result_posts_to_the_thread_parent_by_choice(
     tmp_path: Path, channel: RecordingChannel, deliver_to: str, target: str
 ) -> None:
-    host = TalonHost(config=_config(tmp_path), agent=BlockingAgent(), channels=[channel])
+    host = TalonHost(config=host_config(tmp_path), agent=BlockingAgent(), channels=[channel])
     job = CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron").create_job(
         prompt="report",
         schedule=CronSchedule.parse("in 5m"),

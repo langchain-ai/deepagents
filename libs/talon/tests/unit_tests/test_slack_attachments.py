@@ -11,7 +11,7 @@ import pytest
 from deepagents_talon.channels import slack as slack_module
 from deepagents_talon.channels.slack import _SlackFile
 from deepagents_talon.speech import _voice_path, transcribe_voice_message
-from tests.channels.test_slack import _channel, _dm, _FakeResponse
+from tests.unit_tests.channels.test_slack import _channel, _dm, _FakeResponse
 
 if TYPE_CHECKING:
     from deepagents_talon.interfaces import ChannelMessage

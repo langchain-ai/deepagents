@@ -1839,6 +1839,75 @@ class TestSubAgents:
         task_tool_message = tool_messages[0]
         assert task_tool_message.content == "Plain text result without structured response"
 
+    @pytest.mark.parametrize("async_api", [False, True])
+    @pytest.mark.parametrize("child_answer", ["", "I counted 17."])
+    async def test_fork_result_excludes_inherited_assistant_text(self, *, async_api: bool, child_answer: str) -> None:
+        parent_text = "My earlier estimate was 14."
+        parent = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"name": "task", "args": {"description": "Check the estimate", "subagent_type": "worker"}, "id": "check"}],
+                    ),
+                    AIMessage(content="Finished"),
+                ]
+            )
+        )
+
+        def finish(state: dict) -> dict:
+            inherited = [msg.model_copy() for msg in state["messages"] if isinstance(msg, AIMessage)]
+            assert any(msg.content == parent_text for msg in inherited)
+            return {"messages": [*inherited, AIMessage(content=child_answer), HumanMessage(content="Handoff"), AIMessage(content="")]}
+
+        agent = create_deep_agent(
+            model=parent,
+            subagents=[CompiledSubAgent(name="worker", mode="fork", description="Check estimates", runnable=RunnableLambda(finish))],
+        )
+        inputs = {"messages": [HumanMessage(content="Estimate a count"), AIMessage(content=parent_text), HumanMessage(content="Verify it")]}
+        result = await agent.ainvoke(inputs) if async_api else agent.invoke(inputs)
+        result_message = next(msg for msg in result["messages"] if isinstance(msg, ToolMessage) and msg.tool_call_id == "check")
+        assert result_message.content == child_answer
+
+    @pytest.mark.parametrize("async_api", [False, True])
+    @pytest.mark.parametrize("output", ["in_place", "copied_parent_refusal", "child_refusal_then_parent"])
+    async def test_fork_result_belongs_to_worker(self, *, async_api: bool, output: str) -> None:
+        parent = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(
+                        content="", tool_calls=[{"name": "task", "args": {"description": "Check a count", "subagent_type": "worker"}, "id": "check"}]
+                    ),
+                    AIMessage(content="Finished"),
+                ]
+            )
+        )
+        previous = AIMessage(content="", additional_kwargs={"refusal": "Count unavailable."}, response_metadata={"model_provider": "openai"})
+
+        def finish(state: dict) -> dict:
+            if output == "in_place":
+                state["messages"].extend([AIMessage(content="I counted 17."), AIMessage(content="")])
+                return state
+            inherited = next(msg for msg in state["messages"] if isinstance(msg, AIMessage) and msg.additional_kwargs.get("refusal")).model_copy()
+            if output == "child_refusal_then_parent":
+                refusal = AIMessage(
+                    content="", additional_kwargs={"refusal": "Child count unavailable."}, response_metadata={"model_provider": "openai"}
+                )
+                return {"messages": [refusal, inherited]}
+            return {"messages": [inherited]}
+
+        agent = create_deep_agent(
+            model=parent,
+            subagents=[CompiledSubAgent(name="worker", mode="fork", description="Check counts", runnable=RunnableLambda(finish))],
+        )
+        inputs = {"messages": [HumanMessage(content="Estimate a count"), previous, HumanMessage(content="Verify it")]}
+        result = await agent.ainvoke(inputs) if async_api else agent.invoke(inputs)
+        handoff = next(msg for msg in result["messages"] if isinstance(msg, ToolMessage) and msg.tool_call_id == "check")
+        if output == "child_refusal_then_parent":
+            assert "Child count unavailable." in handoff.content
+        else:
+            assert handoff.content == ("I counted 17." if output == "in_place" else "")
+
     def test_fallback_skips_trailing_empty_ai_message(self) -> None:
         """Skip a trailing empty AIMessage and use the last AIMessage with text.
 

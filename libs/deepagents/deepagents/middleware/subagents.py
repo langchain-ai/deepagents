@@ -291,7 +291,7 @@ class CompiledSubAgent(TypedDict):
     When the subagent completes, the parent reads the returned state:
     if `structured_response` is non-`None`, it is JSON-serialized and used as
     the `ToolMessage` content; otherwise, the last non-empty `AIMessage`
-    text is used.
+    text from the subagent is used.
 
     Examples:
         Using `create_agent` with `response_format`:
@@ -838,7 +838,9 @@ def _build_task_tool(  # noqa: C901, PLR0915
     # mirror tool (above) can reference these directly -- everything they
     # call is only looked up when actually invoked, long after this
     # function returns, so those don't need to exist yet.
-    def _return_command_with_state_update(result: dict, tool_call_id: str, inputs: dict, *, checkpoint_ns: str | None) -> Command:
+    def _return_command_with_state_update(
+        result: dict, tool_call_id: str, inputs: dict, inherited_ids: set[str | int], *, checkpoint_ns: str | None
+    ) -> Command:
         # Validate that the result contains a 'messages' key
         if "messages" not in result:
             error_msg = (
@@ -852,6 +854,10 @@ def _build_task_tool(  # noqa: C901, PLR0915
             k: v for k, v in result.items() if k not in _EXCLUDED_STATE_KEYS and k not in private_state_keys and not _is_unchanged(k, v, inputs)
         }
 
+        def from_parent(msg: object) -> bool:
+            return isinstance(msg, AIMessage) and (msg.id or id(msg)) in inherited_ids
+
+        last_message = next((msg for msg in reversed(result["messages"]) if not from_parent(msg)), None)
         structured = result.get("structured_response")
         if structured is not None:
             if hasattr(structured, "model_dump_json"):
@@ -860,7 +866,7 @@ def _build_task_tool(  # noqa: C901, PLR0915
                 content = json.dumps(dataclasses.asdict(structured))
             else:
                 content = json.dumps(structured)
-        elif refusal := _refusal_in(result["messages"][-1] if result["messages"] else None):
+        elif refusal := _refusal_in(last_message):
             content = _refusal_notice(refusal)
         else:
             # Walk back to the last AIMessage with non-empty text. Anthropic
@@ -869,7 +875,7 @@ def _build_task_tool(  # noqa: C901, PLR0915
             # as an empty ToolMessage.
             content = ""
             for msg in reversed(result["messages"]):
-                if isinstance(msg, AIMessage):
+                if isinstance(msg, AIMessage) and not from_parent(msg):
                     text = msg.text.rstrip() if msg.text else ""
                     if text:
                         content = text
@@ -904,7 +910,7 @@ def _build_task_tool(  # noqa: C901, PLR0915
         subagent_type: str,
         description: str,
         runtime: ToolRuntime,
-    ) -> tuple[Runnable, dict]:
+    ) -> tuple[Runnable, dict, set[str | int]]:
         """Prepare state for invocation."""
         subagent = subagents_by_name[subagent_type]
         subagent_runnable = _select_subagent(subagent_type, runtime)
@@ -933,7 +939,9 @@ def _build_task_tool(  # noqa: C901, PLR0915
         else:
             subagent_state = {key: value for key, value in runtime.state.items() if key not in _EXCLUDED_STATE_KEYS | private_state_keys}
             subagent_state["messages"] = [HumanMessage(content=description)]
-        return subagent_runnable, subagent_state
+        # A compiled runnable may append to its input in place. Capture provenance before handing it the list.
+        inherited_ids = {msg.id or id(msg) for msg in subagent_state["messages"] if isinstance(msg, AIMessage)}
+        return subagent_runnable, subagent_state, inherited_ids
 
     def task(
         description: str,
@@ -948,7 +956,7 @@ def _build_task_tool(  # noqa: C901, PLR0915
         if not runtime.tool_call_id:
             value_error_msg = "Tool call ID is required for subagent invocation"
             raise ValueError(value_error_msg)
-        subagent, subagent_state = _validate_and_prepare_state(
+        subagent, subagent_state, inherited_ids = _validate_and_prepare_state(
             subagent_type,
             description,
             runtime,
@@ -974,7 +982,7 @@ def _build_task_tool(  # noqa: C901, PLR0915
             if (notice := _refusal_notice_for(error)) is None:
                 raise
             return notice
-        return _return_command_with_state_update(result, runtime.tool_call_id, subagent_state, checkpoint_ns=checkpoint_ns)
+        return _return_command_with_state_update(result, runtime.tool_call_id, subagent_state, inherited_ids, checkpoint_ns=checkpoint_ns)
 
     async def atask(
         description: str,
@@ -989,7 +997,7 @@ def _build_task_tool(  # noqa: C901, PLR0915
         if not runtime.tool_call_id:
             value_error_msg = "Tool call ID is required for subagent invocation"
             raise ValueError(value_error_msg)
-        subagent, subagent_state = _validate_and_prepare_state(
+        subagent, subagent_state, inherited_ids = _validate_and_prepare_state(
             subagent_type,
             description,
             runtime,
@@ -1015,7 +1023,7 @@ def _build_task_tool(  # noqa: C901, PLR0915
             if (notice := _refusal_notice_for(error)) is None:
                 raise
             return notice
-        return _return_command_with_state_update(result, runtime.tool_call_id, subagent_state, checkpoint_ns=checkpoint_ns)
+        return _return_command_with_state_update(result, runtime.tool_call_id, subagent_state, inherited_ids, checkpoint_ns=checkpoint_ns)
 
     compiled_subagents = [_compile_spec(spec) for spec in subagents]
     subagents_by_name = {spec["name"]: spec for spec in subagents}

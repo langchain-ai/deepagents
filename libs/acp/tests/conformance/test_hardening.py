@@ -539,3 +539,18 @@ async def test_delete_claims_the_thread_like_an_open_does() -> None:
         session.session_id
     ]
     assert session.session_id not in server._sessions
+
+
+async def test_a_permission_request_names_a_path_the_tools_reject() -> None:
+    model = scripted_model(
+        reply("", call("write_file", {"file_path": "C:\\repo\\notes.txt", "content": "hi"})), "ok"
+    )
+    client = RecordingClient(permission_replies=["reject"])
+    harness = Harness.start(deep_agent(model, interrupt_on={"write_file": True}), client=client)
+    session_id = await harness.new_session(cwd="/repo")
+
+    await harness.prompt(session_id, "Write")
+
+    [request] = client.permission_requests
+    assert request.tool_call.title == "Write `C:\\repo\\notes.txt`"
+    assert not request.tool_call.locations

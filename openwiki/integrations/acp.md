@@ -24,10 +24,10 @@ sources:
     resource: repo://libs/code/tests/integration_tests/test_acp_mode.py
   - id: openwiki-source-e0e6f6b6ce0dbf7a671d682f
     resource: repo://libs/code/tests/unit_tests/test_main_acp_mode.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-04T08:03:42.846Z
+    at: 2026-12-05T08:03:33.385Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Agent Client Protocol Integration

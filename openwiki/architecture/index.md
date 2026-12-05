@@ -1,7 +1,7 @@
 # Files
 
 - [Deep Agents Code Architecture](code-agent.md) - dcode runs its Deep Agents graph in a managed LangGraph server while interactive, headless, and ACP clients own their presentation and session-specific interaction. This page describes launch readiness, workspace-scoped runtimes and model transport, private operations, offload safety, and Hooks v2 boundaries.
-- [SDK Middleware Assembly](middleware-stack.md) - Explains how Deep Agents assembles the main and subagent middleware stacks, applies profile policy, and projects synchronous task results. Covers fork state and history, checkpoint and tracing metadata, and provider prompt-caching adapters.
+- [SDK Middleware Assembly](middleware-stack.md) - Describes how create_deep_agent resolves model profiles, assembles protected middleware stacks, and applies profile filtering and selective-delegation policy. It also explains profile bootstrap and the supported extension boundaries.
 - [Repository Architecture Overview](overview.md) - Package ownership, published dependency contracts, checkout-only uv source substitutions, and lockfile reverse-consumer topology for the Deep Agents monorepo. Includes the evaluation suite's SDK, dcode, and QuickJS integration boundary.
 - [Runtime Behavior](runtime-behavior.md) - Cross-package lifecycle for Deep Agents construction and Talon turns, including filesystem and agent attachments, background work, channel settlement, persistence, and failure containment.
 - [SDK Construction and Execution](sdk-construction-execution.md) - How Deep Agents assembles a LangChain agent, defines state and middleware boundaries, and delegates local or remote subagent work. Covers state transfer, filesystem permissions, sandbox capabilities, skills, and execution ownership.

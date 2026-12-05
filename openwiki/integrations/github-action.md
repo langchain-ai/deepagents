@@ -3,6 +3,9 @@ type: composite-action integration
 title: GitHub Action Integration
 description: Run one bounded, headless dcode task from a GitHub Actions job. Covers the composite action contract, published deepagents-code runtime boundary, safety controls, state lifecycle, and verification.
 tags: [github-actions, dcode, deepagents-code, automation, memory, mcp, sandbox]
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-05T08:03:33.385Z
 sources:
   - id: openwiki-source-b1423dca16677f7643488f74
     resource: repo://.github/scripts/tests/workflows/test_github_action.py
@@ -16,10 +19,7 @@ sources:
     resource: repo://libs/code/deepagents_code/main.py
   - id: openwiki-source-7ba50bd13eb62341a2061ef9
     resource: repo://libs/code/pyproject.toml
-generated: { by: "openwiki/0.4.2", at: "2026-12-02T08:05:04.744Z" }
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-12-02T08:05:04.744Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
 ---
 
 # GitHub Action Integration
@@ -96,9 +96,20 @@ All `with:` values are strings. Empty optional value inputs are omitted; a `true
 | Integrations | `mcp_config`, `no_mcp`, `trust_project_mcp`, `interpreter`, `interpreter_tools`, `sandbox`, `sandbox_id`, `sandbox_snapshot_name`, `sandbox_setup` | Forward supported MCP, interpreter, and sandbox controls. |
 | Evaluation and memory | `rubric`, `rubric_model`, `rubric_max_iterations`, `enable_memory`, `memory_scope` | Configure rubric grading and persisted memory. |
 
+Do not collapse the following authority boundaries into one "trusted workflow" decision:
+
+| Authority source | What it controls | Operational treatment |
+| --- | --- | --- |
+| Action reference | The composite wrapper YAML and its input-to-CLI mapping | Pin `uses:` to a reviewed action commit. This does **not** select the dcode package release. |
+| `cli_version` | The published `deepagents-code` runtime resolved by `uvx` | Pin it separately, and check its optional-flag compatibility. An action update does not upgrade a pinned CLI. |
+| Repository and prompt | Workspace files and the task instructions supplied to the model | They are task input, not proof that commands, edits, or disclosures are safe. Bound the job token, shell list, model credentials, and execution environment. |
+| Skills and MCP configuration | Additional agent instructions and external tools or servers | Review and pin skill sources; use explicit MCP configuration deliberately; do not grant project MCP trust merely because the repository is checked out. |
+| Credentials | GitHub and model-provider authority exposed as environment variables | Supply only the minimum permissions and secrets needed by this invocation. |
+| Agent output | `response`, including combined stdout and stderr | Treat it as untrusted data; never execute it or interpolate it into later workflow commands without validation. |
+
 `--auto-approve` is deliberately not exposed: adding a dcode option does not expose it through the action unless `action.yml` declares and maps it. `--non-interactive` runs one task without human tool approvals, and can modify files and access the network. At the dcode boundary, no shell allow list disables shell access; a restrictive list enables and gates shell commands; `all` permits any command and auto-approves tools. An empty `sandbox` means local runner execution, not isolation.
 
-MCP is another execution boundary. An explicit MCP config has highest precedence over auto-discovered configuration, `no_mcp` disables MCP tool loading, and project stdio MCP remains disabled unless `trust_project_mcp` is set. Treat prompts, repository content, skills, MCP configuration, and agent output as untrusted input.
+MCP is another execution boundary. An explicit MCP config has highest precedence over auto-discovered configuration, `no_mcp` disables MCP tool loading, and project stdio MCP remains disabled unless `trust_project_mcp` is set. Treat prompts, repository content, skills, MCP configuration, and agent output as separate untrusted inputs with distinct authority consequences.
 
 ## Memory, skills, and outputs
 

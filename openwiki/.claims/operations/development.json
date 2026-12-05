@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:2cdf533148e7991e3b9e6b23021d4c9d8d81243a7a67c567f937712abd12f64e",
+  "pageVersion": "sha256:1b48922339b5c908d3dba69f8c5ab0b001fe6000f56867ebb8dd2ef58db7bb89",
   "claims": [
     {
       "id": "claim_7bfb4b9ffb164308a8b79f8100309931",
@@ -48,7 +48,7 @@
         },
         {
           "resource": "repo://libs/code/pyproject.toml#L26-L32",
-          "version": "repo-lines-v1:sha256:d4cb03ef83563a5746f05cc71e5d0dca71258c6abe9db63b819c3c2dcf12f0d8:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5NWY1ZTllZGUwMTgxNjA0M2MwNzk3YWNlOGRhMmFjNGU5OWE4YTZhNjEwZmE5ODU3MGVmMzRiOTM1NjEwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2Q2MjM3N2ZkNzljZDZjYjVlYjBmODNmMTVlOThjOGMzODVmMmJkMDYxZjdlODU3NWQ1NjlmNTk3MmQ0MTRhYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWFmZDBkOTg5MzkxYzAwN2E3ZDdhYzQ1YjQ5YmZjZjcyMTQ5Y2U2MDcxODM5MGJjZTQxNDMwNmQ0ZDhhNDZkNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDJmY2ZlNTQxNjczYzI0NDk2NmZiMzMxY2UyMjZhNWU5YzFjNDY2MWQ3MTQyMDBhNWVhNTkyYmViMTVhOTMxNyJ9"
+          "version": "repo-lines-v1:sha256:6718ca885cc228f0e137b0188dcd7ac7931e1d4ebfc0146e4de146ce84d55694:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5NWY1ZTllZGUwMTgxNjA0M2MwNzk3YWNlOGRhMmFjNGU5OWE4YTZhNjEwZmE5ODU3MGVmMzRiOTM1NjEwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTk4MWU2MTc2YjhiODlmOWYyOWMwNDA1ZjgyYWQ4MjM5Y2RmMzZhOThhZjA0ODgyOWI4OTBkMWQ2NTg4MDAyYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWFmZDBkOTg5MzkxYzAwN2E3ZDdhYzQ1YjQ5YmZjZjcyMTQ5Y2U2MDcxODM5MGJjZTQxNDMwNmQ0ZDhhNDZkNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDJmY2ZlNTQxNjczYzI0NDk2NmZiMzMxY2UyMjZhNWU5YzFjNDY2MWQ3MTQyMDBhNWVhNTkyYmViMTVhOTMxNyJ9"
         }
       ]
     },
@@ -231,10 +231,82 @@
           "version": "repo-lines-v1:sha256:1a00577b4fb0636848130905263bc07d08e272052614c0d203864c34996db920:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkMTMzYzg4OTFkNjgzMmZjNzFkMGI0Njk1ZmI3ODRiYzc4MzA1Y2M0ZTBkZjJhMDQ4MWFmYTYwMzg5MmQzN2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhMDZkYzAzZjcwMDJmMmI0N2MwNjNkMWZmY2M3NWQxMGQ0NGQzNWNjYjcwMDU5YzdjNTlkNmU4YWM0NTljZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4ZmE3MjFkMWEyN2JjMDRjNjI0MDZjZTRiZjAxNTFlYmU2NDk1NGEwZGUxYTYxYjEwNmI5MjU0YzQ2MmYxMTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5ZTlmNDc2NTllY2MwMjYzZGU3MGRmNDgwZWI4NjgwYmM3MmMyM2RhZGMyYWE5OTM2YzgwZmQ2OGI2YTI1NDgifQ"
         }
       ]
+    },
+    {
+      "id": "claim_f1a0fd98a97c4c089b485446b4994a93",
+      "statement": "ACP, QuickJS, and Talon use editable local-source mappings for sibling development, while their published project dependencies remain ordinary distribution requirements and ranges.",
+      "evidence": [
+        {
+          "resource": "repo://libs/acp/pyproject.toml#L25-L29",
+          "version": "repo-lines-v1:sha256:198a20b00f0b592ac9cbdc70fd1e7a9080394d5713dacea3ff4b07417905fff5:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5NWY1ZTllZGUwMTgxNjA0M2MwNzk3YWNlOGRhMmFjNGU5OWE4YTZhNjEwZmE5ODU3MGVmMzRiOTM1NjEwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjk0MTZlMDlmNzhiYTMxNmMwMzI1NjgyMTNiODU1ZWU3NTZlNDE1NjVkOTE4ZjA5NTE5YzgxZmQ2MjBmNDA2MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDc2MGQxM2FkMTViNWYxMmNmZmIzMTk0OTMyZTg0YmVkZTI1NGMwNmY5NDczY2Q4MmNjYjg1MGU4YjdjYzI3YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzRiNWJkMzhjZjQzNmI4OTc4NDk5OWQ0OGEwM2Q2OWNiMDIyMmZlMzYyNDUwYThmOGNhZmMxZGUzMTNmYzA3ZSJ9"
+        },
+        {
+          "resource": "repo://libs/acp/pyproject.toml#L61-L62",
+          "version": "repo-lines-v1:sha256:8ef04c0c5554b99df8103c2e2a99ee2073748ffaef46df558c400b0d18868ca8:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTZlZjAyYjBhNGFiNjg1M2FlNmIyYTI1YjNiMzU4ZmU1ODM3OTk3YjM0ZWU0MWY5MjI3Njc5YWExYzkwMWM4NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYmNhMjI4MzNlYzEzNzBiYmY2OTYzMjUyYTcwNTc1Mjc2NTJjNzgwOTM5YTcyNmIyYWM4YTJmYWM5MzZiNDc3YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWRlODZjNDc3NjBjZjg5NDRlYTE0MTJhNzVjNDYyODg3MDdhYzRkYzMxMzkzM2Q5ODYxZjdjZTZhNWViNDFkNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDdjYjkyODcyZjFmZmJkZmFhZmZlZDU2ZDRhYmVmZTA0NDZmNjhjZjZhY2JmNTYwZjc5ZjQyNzlkYWMwYjk4NiJ9"
+        },
+        {
+          "resource": "repo://libs/partners/quickjs/pyproject.toml#L25-L32",
+          "version": "repo-lines-v1:sha256:5983e030aea3fda7f2ea0d8a2311fae59f71221a1c144895a8ee6a1baf7356f7:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5NWY1ZTllZGUwMTgxNjA0M2MwNzk3YWNlOGRhMmFjNGU5OWE4YTZhNjEwZmE5ODU3MGVmMzRiOTM1NjEwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjk0MTZlMDlmNzhiYTMxNmMwMzI1NjgyMTNiODU1ZWU3NTZlNDE1NjVkOTE4ZjA5NTE5YzgxZmQ2MjBmNDA2MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTEzNWZlZmJlYzdiNWU2NjIxZmNhMTQ4YjMwOTIzODU4NWI2NWRhZjU3NmM1NDI4ZjZlYzJjNDg2NzM4YThmMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2U5MDhmODEyNzFjNWE2ZTUxODUwNWQ4OGZkYzZlOWUzZjhkOWQ4Y2M3NzgyMTM3YWU3MzgyYWJhMjFkYjJkNyJ9"
+        },
+        {
+          "resource": "repo://libs/partners/quickjs/pyproject.toml#L62-L63",
+          "version": "repo-lines-v1:sha256:b65d30bb6301b05eb7c29e648f556cd2662a009e8eb25b13c898b864c8e56637:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTZlZjAyYjBhNGFiNjg1M2FlNmIyYTI1YjNiMzU4ZmU1ODM3OTk3YjM0ZWU0MWY5MjI3Njc5YWExYzkwMWM4NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmM2MjNiY2Q2YTA0M2RjYzA4ZWZlNzEzMWNhYmM2NTJmZjU4NzAxZGMzODhhMWNmMzI1NDBhOTMxMzI0YjljMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2ZjNjk5ODcxZmJlMDliYzVhMGQxNjQ3YzhhODA5ZDA3N2E2MjEwYmI3NjgyNTA4MDE2NTI2YjJkZDUwMzdjZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDM3YWJiZDY0OTZjNDQ5ZWRjNzY0NDFkZTc1YTVhYWJhYWFhZjNjMzdiNGM2ZmM3ZGExMzY3YzFkYmM5NGUxNCJ9"
+        },
+        {
+          "resource": "repo://libs/talon/pyproject.toml#L146-L149",
+          "version": "repo-lines-v1:sha256:e87255dd6aff624fb0310d9700a0ecd6b047287ff78d318d19cf7088f9779017:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTZlZjAyYjBhNGFiNjg1M2FlNmIyYTI1YjNiMzU4ZmU1ODM3OTk3YjM0ZWU0MWY5MjI3Njc5YWExYzkwMWM4NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjcyNWMzNzA4NDVjMDA1OWQwMjZiZmNlZTRhMzRhYTc3YzMyMzU4ZDA2Y2Q1NjUxNDdlY2RlYjQyNmViZGMxYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDMxYWFiNDQ2YTRiN2M4YjdkOWUzYWJiMzczNDU2YzNlYzY1MzAxNmE4MzRkZDZlMmYxYjQzZGU4YTlkMTIzMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjM5YTM2OThmZGFlMjgxYTc1N2ExZDM2NzBlN2E5ZjgzODVmNDc3MGRhZjM3OGI4OWRkOWExY2UxMmM3MzRhZSJ9"
+        },
+        {
+          "resource": "repo://libs/talon/pyproject.toml#L22-L29",
+          "version": "repo-lines-v1:sha256:7a52b1ee241e2a93d35372a7fb223978bdfc9694b1e0f4de0fd09548713da353:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5NWY1ZTllZGUwMTgxNjA0M2MwNzk3YWNlOGRhMmFjNGU5OWE4YTZhNjEwZmE5ODU3MGVmMzRiOTM1NjEwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOWExNmQyNzM3NTFiZjU1MGUzNmU0OWQxNTBkY2FmNmQzMGI1NTRjOWUyY2ViNjVmZDYxNmZhZDIxZTdjYzFlYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDkzZWJmM2FlYTczODE3Y2ZlNDM2ZjhhNWE5YjE0ZWEwMjg2YTYyZWE0NGExZjJlOThmNTE4MGFlNTI4M2JjYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTczZDcyZjU1OTE3M2M4OThlM2UzNTZkMjVjMTYxYmExNzIzNWY0MzliOGI5MDk4NzEwODRlYTBmMTE4NTg4MyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b0826e9582d74e6795d1ac2635dc8417",
+      "statement": "Release-please configuration uses separate draft PRs, excludes tests and `uv.lock` from release attribution, and defines package version files, changelog paths, and `<package>==<version>` tags.",
+      "evidence": [
+        {
+          "resource": "repo://release-please-config.json#L205-L207",
+          "version": "repo-lines-v1:sha256:3ba339e8b3d0b4c53af69116b02754dd0d5f2138b8406f3052131d870f30d4be:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTRhN2NkZTliMTI1MzBjMjc0MjQxMTdmZmJkNTFhM2NjMGU5M2IxZjcxNWI5ZTM4ZmI3ZTQxMTY5ZjQzMmY4ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjYxMGM4ZDEzOGE1ZjJlNzA4OWUzOTU4MmRkNTI1Yjg4MjY2YTgyM2NlOTRhNGNhNjU0MDgxMTgwOWQyODY3NSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2EyZWJmY2QzMTA2ZDU1ZDlmNWVmODY3MGVmOTkxZjk5YTJhOTBhMTJmODdmMTZhOTQwNjFkYjUwNGMzYWY5NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjEsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSJ9"
+        },
+        {
+          "resource": "repo://release-please-config.json#L3-L7",
+          "version": "repo-lines-v1:sha256:49e66d1debf60d69eee6acd91e92109f2559358047d6b6459bf867407429be7c:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzJhMzlhNzA2NmIyYzI1ZmFlZDRhODBmYWJmMGJlMWM2ZGQzNDYyMmVmOWE1Y2I0ZDYwODMwY2E2MWI0ODYyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODA3ZmIzYTI4MGUyM2M3NjAxMzMyNDA4NjE3YjJlNjNlYWRkMzY2ODRiNWQxZGI4YzYwYmRmM2RlYzVjOGE3NCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjIsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2I2MzJhMTFlOWE0ZTEyYmVlYzVjOTlmNmYxMTY5OTg1Y2NiNjcyODAyNDlhZjQxMjhmOTA1Nzc2NmMyYjRjOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzc1MjgwNDhkZTMxMjJkYmJmN2RkYzlhM2RjYzA5MmNjYTE4ZWUxMmNlOTYyZTlkNTU3NzQ2YTEwMGVjODNiMCJ9"
+        },
+        {
+          "resource": "repo://release-please-config.json#L55-L74",
+          "version": "repo-lines-v1:sha256:6c5cdd16377a42e361442153f957127ca7eb5d5ca219495fc57b23ec7eeef710:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJlMWU1ZjJhZjk2MzI3YTRhNGZjZTRjY2MxMTdkOTBjMzI0MWYxZGYzOTVlZjllOWU1NjE5YzRkZGYwODlkMTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjIzOWIxYmQ4MmI4NWVkNTBjMThhYmU2YjhlOTk3ODc1NWRhYzZmZDgwNDA5MjRjOGE4ODBjNTJmMDY1ZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkODNjYTBiOGQ5MmM0NTlhOTBkYThmMjcxMDYwOGYxNTU0ZWJlMGU3NTE5OTY3ZTQ4ZWM1MDdiY2EzZWNkMjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhjZDdjNzQ0NGZiYjUwZmU3NmNhMDY0ZTE4OGQxYmJiZWE4ZGQyZjcxYjhlNGVhYzUyZDJhMWFhMmUzM2Q4NWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_11705464c84146999b882a1e30705c37",
+      "statement": "For a new release-please-managed package whose first source release is `0.0.1`, the release manifest should use a `0.0.0` baseline unless `0.0.1` was already released, preventing release-please from proposing `0.0.2` as the initial release.",
+      "evidence": [
+        {
+          "resource": "repo://.github/RELEASING.md#L245-L251",
+          "version": "repo-lines-v1:sha256:195fc86d7fbdf369a978fb6863fcdabf68e0c28a6514a0c689f7924f58517497:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmI3YmIzYWRlMDAzMjdkMDRlMjYzNTI1ZGFhMzU0MzdhNTE4MDU3ZGNkNWFhOTlmMDMyZTFmNTk4YWVlZjBiMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTJmZTU0MzIxNmVjMDVhNDA4NGYyM2Y0YTJjNzA3MDI3N2M4NWZjOGI3NWU1OGEwNGYzMjNiNTFiNTkzYTUwMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODgwOTE4YWM2NDMwNzA0MDMwMDQzMjc4YWJiMTY3MDAxYzY4MzQzZmM1YTNhZGY3ZjgyYjYxNjk1MjliODRhZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTJmOTNkMjIwZGFhMjlkYzdhY2M1NTgzZmJkOWQ4NTkzNjYyZDYxNmRiZTIzNDU5MGFhNDAxODc0NzJhYTI5MSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_54b3d563966d42869d4b6b2d584ad03f",
+      "statement": "The release-please workflow identifies a package release only when the merge commit has both the expected `release(<component>):` subject and that package's `CHANGELOG.md` among its changed files.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/release-please.yml#L119-L137",
+          "version": "repo-lines-v1:sha256:5b21cc89d20da4acf5ad69f084b6cd2ea95dbfa0fe10a9a6a147241a3a098758:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZlMjM5Zjg5YWViYzFkYjkyYTZjZTI0NjZiYjdlYTk4ZDkxMzVjMGJiZThmNTllOWI1NmJmZDM1MzRiNGU2YmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmNTU5NzljZTczMDIwMzNlNmIyZmQ3ZDg4ZjUzN2EzYjhlMDkxZWEzMDVjODExZmZhMTI3NGJmNTc2NGVhNWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwMjIwOGMxZDc2MmQxOTgwYjk5N2Y3MjRlMDI0YjVkMDZmMDE1MjUyOWRlZmZkYjgwZTFjMTQ3OWQ3M2YwMTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRjOTE4YjhkOTkxOTlhMTM4YTk1YmUzYmU0NDY3MGQ5ZWQzMmUxNjE1YmYzZmQyYjBkM2EyZGM5NGJlYzMwNGIifQ"
+        },
+        {
+          "resource": "repo://.github/workflows/release-please.yml#L147-L228",
+          "version": "repo-lines-v1:sha256:079dbb04a58962855863bfd406d5ccdd49a3c7b6541623139b5b4e9553a490c3:eyJzZWxlY3RlZExpbmVDb3VudCI6ODIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhZjEyNmYzMjFjMTgzMzA1ZmQ0ZDYzYTRmZDU0NTRhYTYxOGE0MjE5OTY3YTA1YjQ4ZjE0M2IzNDkyMjhhNWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjZmM2YWYxNzhlNTVjNjZhODhhMGY5NDg0OGMwNzNmYWYyYjMwZDc0OWRmNGRkNzlmOWNhZDA4YzVhMmFkMzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhZTBhYjlhZjBjZTU3MzNhNmZmZjk2ZDNkZTA0MDU3M2E0OTJlNjg1ZTVlNjc4ZjJhYTc4N2JiZmVhZGY4N2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMwNTlmZGJhYmJlNGE1NmYzNDI3YzA0YjVhMWY3MjAyNzY5ZGY1ZTQ4Y2MwMDUzODE5NmFiNmY3OTQ5OWIyOGEifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-02T08:05:04.744Z"
+    "at": "2026-12-05T08:03:33.385Z"
   }
 }

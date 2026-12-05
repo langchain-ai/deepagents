@@ -132,3 +132,16 @@ async def test_delete_removes_acp_sessions_only() -> None:
 
     assert (await harness.server.list_sessions()).sessions == []
     assert await checkpointer.aget_tuple({"configurable": {"thread_id": "tui-thread"}})
+
+
+async def test_load_accepts_the_same_cwd_spelled_differently() -> None:
+    checkpointer = MemorySaver()
+    first = _server(checkpointer)
+    session_id = await first.new_session(cwd="/repo")
+    await first.server.close_session(session_id=session_id)
+
+    listed = await first.server.list_sessions(cwd="/repo/")
+    await first.load_session(session_id, cwd="/repo/")
+
+    assert [info.session_id for info in listed.sessions] == [session_id]
+

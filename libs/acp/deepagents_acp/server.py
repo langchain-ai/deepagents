@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, TypeGuard, TypeVar, cast
@@ -172,6 +173,13 @@ _UNSUPPORTED_INTERRUPT = (
 )
 
 
+def _same_cwd(saved: object, cwd: str) -> bool:
+    """Return whether a saved cwd names `cwd`, ignoring the spelling differences the OS ignores."""
+    if not isinstance(saved, str):
+        return False
+    return os.path.normcase(os.path.normpath(saved)) == os.path.normcase(os.path.normpath(cwd))
+
+
 def _check_saved_session(session_id: str, cwd: str, metadata: Mapping[str, Any]) -> None:
     """Refuse to load a thread that isn't an ACP session or belongs to another cwd.
 
@@ -180,7 +188,7 @@ def _check_saved_session(session_id: str, cwd: str, metadata: Mapping[str, Any])
     """
     if metadata.get(_ACP_SESSION_METADATA_KEY) is not True:
         raise RequestError.resource_not_found(session_id)
-    if metadata.get("cwd") != cwd:
+    if not _same_cwd(metadata.get("cwd"), cwd):
         raise RequestError.invalid_params(
             {"cwd": "must match the working directory used to create the session"}
         )
@@ -584,7 +592,7 @@ class AgentServerACP(ACPAgent):
             )
             for thread_id, saved in latest.items()
             if isinstance(saved.metadata.get("cwd"), str)
-            and (cwd is None or saved.metadata["cwd"] == cwd)
+            and (cwd is None or _same_cwd(saved.metadata["cwd"], cwd))
         ]
         return sorted(sessions, key=lambda info: info.updated_at or "", reverse=True)
 

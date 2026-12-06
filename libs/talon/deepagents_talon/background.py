@@ -769,35 +769,35 @@ class BackgroundSubagents(AgentMiddleware):
         return SubagentApprovalContext(request_approval=request_approval)
 
     async def _run(self, job: _Job, request: ToolCallRequest, task_id: str) -> None:
-        _IN_SUBAGENT.set(True)
-        _CONSUMED_RESULTS.set(None)
-        _LISTING_STATE.set(None)
-        ACTIVE_CONTROL.set(job.control)
-        APPROVAL_OPERATOR.set(False)
-        # The copied context carries the host's history scope and cron origin, which the
-        # tools a subagent may hold require. It must not carry the authorization handler:
-        # a flow started once the originating turn has ended would outlive the host's
-        # `_clear_authorization`, stranding a pending prompt in the conversation. Enabling
-        # background authorization needs host-side cleanup first.
-        set_authorization_handler(None)
         config: RunnableConfig = {"configurable": {"thread_id": task_id}, "recursion_limit": 500}
         runtime = replace(request.runtime, config=config, state=dict(request.runtime.state))
         call = {**request.tool_call, "args": {**request.tool_call["args"], "runtime": runtime}}
         timeout = asyncio.timeout(
             self._task_timeout if self._task_timeout is not None else _TASK_TIMEOUT_SECONDS
         )
-        approval_token = ACTIVE_SUBAGENT_APPROVAL.set(
-            self._make_approval_context(job, task_id, timeout)
-        )
+        # The copied context carries the host's history scope and cron origin, which the
+        # tools a subagent may hold require. It must not carry the authorization handler:
+        # a flow started once the originating turn has ended would outlive the host's
+        # `_clear_authorization`, stranding a pending prompt in the conversation. Enabling
+        # background authorization needs host-side cleanup first.
         try:
-            async with timeout:
-                if request.tool_call["name"] == "start_async_task":
-                    job.result = await self._run_remote(request)
-                    return
-                if request.tool is None:
-                    job.result = "Subagent tool is unavailable"
-                    return
-                result = await request.tool.ainvoke(call, config)
+            with (
+                _IN_SUBAGENT.set(True),
+                _CONSUMED_RESULTS.set(None),
+                _LISTING_STATE.set(None),
+                ACTIVE_CONTROL.set(job.control),
+                APPROVAL_OPERATOR.set(False),
+                set_authorization_handler(None),
+                ACTIVE_SUBAGENT_APPROVAL.set(self._make_approval_context(job, task_id, timeout)),
+            ):
+                async with timeout:
+                    if request.tool_call["name"] == "start_async_task":
+                        job.result = await self._run_remote(request)
+                        return
+                    if request.tool is None:
+                        job.result = "Subagent tool is unavailable"
+                        return
+                    result = await request.tool.ainvoke(call, config)
             if isinstance(result, Command) and isinstance(result.update, dict):
                 if result.update.get("__interrupt__"):
                     job.result = "Subagent needs tool approval; the protected action has not run."
@@ -818,7 +818,6 @@ class BackgroundSubagents(AgentMiddleware):
             job.result = _TIMED_OUT_RESULT if timeout.expired() else _failure_summary(exc, job.name)
             job.control.record("timed_out" if timeout.expired() else "error")
         finally:
-            ACTIVE_SUBAGENT_APPROVAL.reset(approval_token)
             job.awaiting_approval = False
             job.control.record("finished")
             self._emit_lifecycle(

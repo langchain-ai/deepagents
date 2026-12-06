@@ -1402,11 +1402,6 @@ class FilesystemBackend(BackendProtocol):
                     continue
                 if not is_file:
                     continue
-                if self.virtual_mode:
-                    try:
-                        matched_path.resolve().relative_to(self.cwd)
-                    except (OSError, RuntimeError, ValueError):
-                        continue
                 abs_path = str(matched_path)
                 if not self.virtual_mode:
                     try:

@@ -2065,11 +2065,7 @@ class TestStringFormExcludedMiddleware:
 
 
 def _model_for_profile(provider: str, identifier: str) -> GenericFakeChatModel:
-    """Resolved model whose provider and identifier select `provider:identifier`.
-
-    A declarative subagent that omits `model` inherits this instance, and profile
-    lookup then uses the instance rather than the original model string.
-    """
+    """Build a fake model that resolves to `provider:identifier`."""
     model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
     object.__setattr__(model, "model_name", identifier)
 
@@ -2081,12 +2077,7 @@ def _model_for_profile(provider: str, identifier: str) -> GenericFakeChatModel:
 
 
 class TestInheritedSubagentExclusionCoverage:
-    """Main-stack exclusions stay valid when a subagent inherits the parent model.
-
-    The subagent stack does not carry memory, human-in-the-loop, or
-    unsupported-content middleware. Coverage for the shared profile is decided
-    from the main and general-purpose stacks, after those are filtered.
-    """
+    """Validate shared and subagent-only middleware exclusions."""
 
     _SUBAGENT: ClassVar[SubAgent] = {
         "name": "researcher",
@@ -2134,11 +2125,7 @@ class TestInheritedSubagentExclusionCoverage:
             _HARNESS_PROFILES.update(original)
 
     def test_merged_provider_profile_uses_value_equality(self) -> None:
-        """A provider default merged with the model profile is the same profile.
-
-        Each lookup returns a new merged object, so identity would treat the
-        subagent as a different profile and reject the exclusion early.
-        """
+        """Shared exclusions work when each lookup creates a merged profile."""
         original = dict(_HARNESS_PROFILES)
         try:
             register_harness_profile(

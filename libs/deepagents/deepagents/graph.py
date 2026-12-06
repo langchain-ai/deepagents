@@ -848,19 +848,13 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 matched_classes=_subagent_matched_classes,
                 matched_names=_subagent_matched_names,
             )
-            # The parent profile is verified once, after the main and
-            # general-purpose stacks are filtered. Memory, human-in-the-loop,
-            # and unsupported-content middleware are valid exclusions there and
-            # are not installed on this stack. A subagent whose model resolves
-            # a different profile has no later check, so it is verified here.
-            if _subagent_profile != _profile:
-                _verify_excluded_middleware_coverage(
-                    _subagent_profile,
-                    _subagent_matched_classes,
-                    _subagent_matched_names,
-                    required_classes=_REQUIRED_MIDDLEWARE_CLASSES,
-                    required_names=_REQUIRED_MIDDLEWARE_NAMES,
-                )
+            _verify_excluded_middleware_coverage(
+                _subagent_profile.excluded_middleware - _profile.excluded_middleware,
+                _subagent_matched_classes,
+                _subagent_matched_names,
+                required_classes=_REQUIRED_MIDDLEWARE_CLASSES,
+                required_names=_REQUIRED_MIDDLEWARE_NAMES,
+            )
             if _subagent_profile.excluded_tools:
                 subagent_middleware.append(_ToolExclusionMiddleware(excluded=_subagent_profile.excluded_tools))
 
@@ -1061,13 +1055,11 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         if isinstance(middleware_instance, SubAgentMiddleware):
             middleware_instance.private_state_keys = middleware_instance.private_state_keys | private_state_keys
     # Verify every main-profile exclusion matched at least one middleware in
-    # either the main agent stack or the GP subagent stack. Declarative
-    # subagents that resolved this same profile are not a separate gate: their
-    # stacks omit middleware that only the main agent installs. An entry that
+    # either the main agent stack or the GP subagent stack. An entry that
     # matched nothing across both is almost certainly a typo or a stale
     # profile.
     _verify_excluded_middleware_coverage(
-        _profile,
+        _profile.excluded_middleware,
         _main_matched_classes,
         _main_matched_names,
         required_classes=_REQUIRED_MIDDLEWARE_CLASSES,

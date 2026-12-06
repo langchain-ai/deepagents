@@ -99,15 +99,15 @@ async def open_sandbox(config: TalonConfig) -> AsyncGenerator[SandboxSession | N
 
 
 def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> CompositeBackend:
-    """Route everything to the sandbox except host-side skills, memory, and blobs.
+    """Route everything to the sandbox except host-side skills, memory, planner, and blobs.
 
-    Only `skills/`, `memory/`, and media blobs are routed to the host, so the
-    sandboxed agent cannot rewrite `tools.json` or other assistant state. Blobs
-    stay on the host so offloaded images outlive a recreated sandbox.
+    Only `skills/`, `memory/`, `planner/`, and media blobs are routed to the host,
+    so the sandboxed agent cannot rewrite `tools.json` or other assistant state.
+    Blobs stay on the host so offloaded images outlive a recreated sandbox.
 
     Args:
         sandbox: Started sandbox backend; also receives every `execute` call.
-        assistant_dir: Talon assistant directory holding skills and memory.
+        assistant_dir: Talon assistant directory holding skills, memory, and planner state.
 
     Returns:
         Composite backend for `DeepAgentRuntime`.
@@ -118,7 +118,7 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
     )
 
     routes: dict[str, BackendProtocol] = {}
-    for name in ("skills", "memory"):
+    for name in ("skills", "memory", "planner"):
         root = assistant_dir / name
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         routes[f"{root}/"] = FilesystemBackend(root_dir=root, virtual_mode=True)

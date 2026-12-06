@@ -2065,11 +2065,7 @@ class TestStringFormExcludedMiddleware:
 
 
 def _model_for_profile(provider: str, identifier: str) -> GenericFakeChatModel:
-    """Resolved model whose provider and identifier select `provider:identifier`.
-
-    A declarative subagent that omits `model` inherits this instance, and profile
-    lookup then uses the instance rather than the original model string.
-    """
+    """Build a fake model that resolves to `provider:identifier`."""
     model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
     object.__setattr__(model, "model_name", identifier)
 
@@ -2081,12 +2077,7 @@ def _model_for_profile(provider: str, identifier: str) -> GenericFakeChatModel:
 
 
 class TestInheritedSubagentExclusionCoverage:
-    """Main-stack exclusions stay valid when a subagent inherits the parent model.
-
-    The subagent stack does not carry memory, human-in-the-loop, or
-    unsupported-content middleware. Coverage for the shared profile is decided
-    from the main and general-purpose stacks, after those are filtered.
-    """
+    """Validate shared and subagent-only middleware exclusions."""
 
     _SUBAGENT: ClassVar[SubAgent] = {
         "name": "researcher",
@@ -2133,21 +2124,19 @@ class TestInheritedSubagentExclusionCoverage:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)
 
-    def test_merged_provider_profile_uses_value_equality(self) -> None:
-        """A provider default merged with the model profile is the same profile.
-
-        Each lookup returns a new merged object, so identity would treat the
-        subagent as a different profile and reject the exclusion early.
-        """
+    def test_shared_exclusion_with_merged_middleware_factory(self) -> None:
         original = dict(_HARNESS_PROFILES)
         try:
             register_harness_profile(
                 "covprov",
-                HarnessProfile(system_prompt_suffix="Keep answers short."),
+                HarnessProfile(extra_middleware=[PublicStubMW()]),
             )
             register_harness_profile(
                 "covprov:main-model",
-                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware"})),
+                HarnessProfile(
+                    excluded_middleware=frozenset({"UnsupportedContentMiddleware"}),
+                    extra_middleware=[OtherPublicStubMW()],
+                ),
             )
             parent_stack = self._parent_stack(subagents=[self._SUBAGENT])
             assert all(middleware.name != "UnsupportedContentMiddleware" for middleware in parent_stack)
@@ -2169,8 +2158,7 @@ class TestInheritedSubagentExclusionCoverage:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)
 
-    def test_different_subagent_profile_still_checks_its_own_stack(self) -> None:
-        """A subagent model with its own profile is not saved by the parent stack."""
+    def test_subagent_only_exclusion_still_requires_a_match(self) -> None:
         original = dict(_HARNESS_PROFILES)
         try:
             register_harness_profile(
@@ -2179,15 +2167,16 @@ class TestInheritedSubagentExclusionCoverage:
             )
             register_harness_profile(
                 "otherprov:worker",
-                HarnessProfile(excluded_middleware=frozenset({"DoesNotExistMiddleware"})),
+                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware", "DoesNotExistMiddleware"})),
             )
             worker: SubAgent = {
                 "name": "researcher",
                 "description": "Looks up sources for a question",
                 "model": "otherprov:worker",
             }
-            with pytest.raises(ValueError, match="DoesNotExistMiddleware"):
+            with pytest.raises(ValueError, match="DoesNotExistMiddleware") as exc:
                 self._parent_stack(subagents=[worker])
+            assert "UnsupportedContentMiddleware" not in str(exc.value)
         finally:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)

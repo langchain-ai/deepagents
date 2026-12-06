@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import logging
+import sqlite3
 import time
 from contextlib import aclosing, contextmanager
 from copy import copy
@@ -122,6 +124,7 @@ _SCHEDULED_INSTRUCTIONS = (
 
 
 _SERVER_ERROR_STATUSES = range(500, 600)
+_DISK_FULL_MESSAGES = ("disk is full", "no space left on device")
 _FAILURE_HINTS = {
     401: "authentication or permission problem; tell the operator",
     402: "billing/payment problem; retrying will not help — tell the operator",
@@ -132,7 +135,7 @@ _FAILURE_HINTS = {
 
 
 def _failure_summary(exc: BaseException, subagent_name: str) -> str:
-    """Describe recognized HTTP failures without exposing exception payloads."""
+    """Describe recognized failures without exposing exception payloads."""
     pending = [exc]
     seen: set[int] = set()
     while pending:
@@ -140,6 +143,14 @@ def _failure_summary(exc: BaseException, subagent_name: str) -> str:
         if id(current) in seen:
             continue
         seen.add(id(current))
+        if (isinstance(current, OSError) and current.errno == errno.ENOSPC) or (
+            isinstance(current, (sqlite3.OperationalError, OSError))
+            and any(message in str(current).lower() for message in _DISK_FULL_MESSAGES)
+        ):
+            return (
+                f"Subagent {subagent_name} failed because local storage is full. "
+                "Tell the operator and avoid retrying until space is freed."
+            )
         status = getattr(current, "status_code", None)
         if not isinstance(status, int):
             status = getattr(getattr(current, "response", None), "status_code", None)

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import logging
+import sqlite3
 from types import SimpleNamespace
 
 import httpx
@@ -1384,6 +1386,29 @@ async def test_provider_failure_is_actionable_without_sensitive_data(scheduled, 
             assert "tell the operator" in summary
     finally:
         _SCHEDULED_TURN.reset(token)
+
+
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        sqlite3.OperationalError("database or disk is full: secret"),
+        OSError("Disk is full: secret"),
+        OSError("No space left on device: secret"),
+        OSError(errno.ENOSPC, "secret"),
+    ],
+)
+def test_failure_summary_finds_wrapped_disk_full_without_payload(
+    link: str, error: Exception
+) -> None:
+    wrapper = RuntimeError("secret wrapper")
+    setattr(wrapper, link, error)
+    summary = _failure_summary(wrapper, "researcher")
+    assert "local storage is full" in summary
+    assert "researcher" in summary
+    assert "Tell the operator" in summary
+    assert "avoid retrying until space is freed" in summary
+    assert "secret" not in summary
 
 
 @pytest.mark.parametrize("link", ["__cause__", "__context__"])

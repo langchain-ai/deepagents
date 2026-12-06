@@ -849,7 +849,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 matched_names=_subagent_matched_names,
             )
             _verify_excluded_middleware_coverage(
-                _subagent_profile,
+                _subagent_profile.excluded_middleware - _profile.excluded_middleware,
                 _subagent_matched_classes,
                 _subagent_matched_names,
                 required_classes=_REQUIRED_MIDDLEWARE_CLASSES,
@@ -888,10 +888,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 processed["system_prompt"] = _apply_profile_prompt(_subagent_profile, spec.get("system_prompt", ""))
             if subagent_interrupt_on is not None:
                 processed["interrupt_on"] = subagent_interrupt_on
-            if is_forked:
-                inline_subagents.append(cast("SubAgent", processed))
-            else:
-                inline_subagents.append(cast("SubAgent", processed))
+            inline_subagents.append(cast("SubAgent", processed))
 
     # Auto-add the default general-purpose subagent unless the harness profile
     # disables it or the caller already supplied their own — an explicit spec
@@ -1062,7 +1059,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     # matched nothing across both is almost certainly a typo or a stale
     # profile.
     _verify_excluded_middleware_coverage(
-        _profile,
+        _profile.excluded_middleware,
         _main_matched_classes,
         _main_matched_names,
         required_classes=_REQUIRED_MIDDLEWARE_CLASSES,

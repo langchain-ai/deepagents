@@ -10,8 +10,9 @@ const pathArg = (p) => {
   if (typeof p === "string") return p;
   throw argError("ERR_INVALID_ARG_TYPE", 'The "path" argument must be of type string');
 };
+const encodingOf = (options) => (typeof options === "string" ? options : options?.encoding);
 const textOnly = (options) => {
-  const encoding = typeof options === "string" ? options : options?.encoding;
+  const encoding = encodingOf(options);
   if (encoding == null || /^utf-?8$/i.test(encoding)) return;
   throw argError("ERR_INVALID_ARG_VALUE", `fs reads and writes UTF-8 text only. Received encoding '${encoding}'`);
 };
@@ -24,6 +25,7 @@ const promised = (fn) => async (...args) => {
 
 const api = {
   readFile: promised(async (p, options) => {
+    if (/^base64$/i.test(encodingOf(options) ?? "")) return call("readFile", { path: pathArg(p), encoding: "base64" });
     textOnly(options);
     return call("readFile", { path: pathArg(p) });
   }),

@@ -1106,7 +1106,15 @@ class TalonHost:
         self._planner_epoch += 1
         for owner, route in tuple(self._background_routes.items()):
             if route.planner_delivery is not None:
-                del self._background_routes[owner]
+                self._background_routes[owner] = replace(
+                    route,
+                    planner_delivery=None,
+                    metadata={
+                        key: value
+                        for key, value in route.metadata.items()
+                        if key != "planner_delivery"
+                    },
+                )
                 self._background_retries.pop(owner, None)
 
     def _end_planner_transition(self) -> None:
@@ -1327,14 +1335,26 @@ class TalonHost:
     async def _cancel_planner_delivery_turns(self) -> bool:
         stopped = True
         for delivery, owner in tuple(self._planner_delivery_turns.items()):
-            if delivery.done():
-                continue
-            if self._tasks.get(owner) is delivery and not delivery.cancelling():
-                outcome = await self._cancel_active(owner, delivery, recover=True)
-                stopped &= outcome is not _CancelOutcome.TIMEOUT
-            else:
+            if self._tasks.get(owner) is not delivery:
                 _, pending = await asyncio.wait({delivery}, timeout=_CANCEL_TIMEOUT_SECONDS)
                 stopped &= not pending
+                continue
+            if delivery.done() and owner not in self._blocked:
+                continue
+            outcome = await self._cancel_active(
+                owner,
+                delivery,
+                recover=True,
+                request_cancel=not delivery.done() and not delivery.cancelling(),
+            )
+            if outcome is _CancelOutcome.TIMEOUT:
+                self._planner_delivery_turns[delivery] = owner
+                stopped = False
+            else:
+                self._planner_delivery_turns.pop(delivery, None)
+                if outcome is _CancelOutcome.SUCCESS:
+                    self._blocked.discard(owner)
+                    self._forget_idle_conversation(owner)
         return stopped
 
     async def _drain_planner_deliveries(self) -> None:
@@ -2340,9 +2360,11 @@ class TalonHost:
         *,
         recover: bool,
         user_interrupted: bool = False,
+        request_cancel: bool = True,
     ) -> _CancelOutcome:
-        self._generations[conversation_id] += 1
-        task.cancel(USER_INTERRUPTED if user_interrupted else None)
+        if request_cancel:
+            self._generations[conversation_id] += 1
+            task.cancel(USER_INTERRUPTED if user_interrupted else None)
         deadline = asyncio.get_running_loop().time() + _CANCEL_TIMEOUT_SECONDS
         try:
             done, _ = await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
@@ -3079,7 +3101,8 @@ class TalonHost:
         conversation_id: str,
         task: asyncio.Task[None],
     ) -> None:
-        self._planner_delivery_turns.pop(task, None)
+        if conversation_id not in self._blocked or self._tasks.get(conversation_id) is not task:
+            self._planner_delivery_turns.pop(task, None)
         tasks = self._conversation_tasks.get(conversation_id)
         if tasks is not None:
             tasks.discard(task)

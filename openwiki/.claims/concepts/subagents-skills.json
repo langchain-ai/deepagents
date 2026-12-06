@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:ec13aa6934d558b3403cbc395543d5556dbbe53bde37526bbf2d2b85043055fc",
+  "pageVersion": "sha256:f87804c5d55dcaa8a69a32d3b1668b95eaeb7350b904e256cae5e93553cfc026",
   "claims": [
     {
       "id": "claim_d9a256edfe23429a8486399beaaa4935",
@@ -148,7 +148,7 @@
         },
         {
           "resource": "repo://libs/deepagents/deepagents/middleware/skills.py",
-          "version": "repo-file-v1:sha256:d1b78c27d1efd2446e89ee97698cbfa070778734be0db695957d41a2ddaf560c"
+          "version": "repo-file-v1:sha256:5c6c2261fb6af07aaa8fc3ff6d0820a85d6a52ea0ca21903be1026b6498d3dbf"
         },
         {
           "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py#L54-L72",
@@ -177,10 +177,46 @@
           "version": "repo-file-v1:sha256:726d6c162ba7da873a7759c57e53aab9d333b26a2ddd2a8d0c5354b45bb00bd5"
         }
       ]
+    },
+    {
+      "id": "claim_8e62d0cb356a4d4f885915a85cb41883",
+      "statement": "A `SkillsMiddleware` source can be either a registry of immediate child skill directories or the directory of one skill containing `SKILL.md`; the single-skill form loads that directory and does not recursively discover nested skills.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L684-L742",
+          "version": "repo-lines-v1:sha256:c22072a8e54344aa45f5cf9a0a5d79c6df00bdc11d789f9718cad26af60053b5:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1MDk0NzcwNzBmMzMwNWNkNTgzYWY4N2NlODk4MmM3MjQ4MjA2ZGNjNjc2YTdhNjkzNDYyOGVmZjhkOTA4NTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1NDRjOWQwZTNhOGRiNTllMWU5ODk5NDNlMjUwM2ZiYThlNWIxMWJmZjIwMGU4MjcyMDdjZDEwODMwYWE4YmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVkMjE0ZDA4NWY3YWQ2OGE5NzlkOGVhNzc5Nzk4OWM4Mzc4YjE2OGE2YWJiNjM2ZWQ2NTkwNjIxMjliOTcxZDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNlZTA2ODgxNTNmMTEzMDg3ODU0YzFmNzgwMDg4NmRiNDgwYTFlMTVjYmYwN2VlZWY3ZjhhZTljZTc4NTkwMGYifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py#L662-L676",
+          "version": "repo-lines-v1:sha256:3db5e9feeddcef6bb28193ae000859d61338a21c759cfd641e8de0eca681de89:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1ZWMzOGE0ZDc2NTFkNWMwNmU3MWJiYzc2ZjY0MzZkMDM1NGFhNTI2YzYxMjZmNDFmNTNlODMxOGEyZGQwNjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyMDE3MTEyMzNiNGJmMDg5Zjc3ZWE1MGM4ZGIyMGI0NmQzMWE3Mzk3MjYwYjY0ZTkwYTc1MmMxYTNlYjJlMzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlhODJlYmU5ZWQ0MDdjM2E2YmE0YjAwMzQyOTJiYWE1MmMxMWNlNWFlMjg2MTA3NDAyZGU0NzkyZWVlY2FjZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEwMzA2ZDljYzg3YTdkOWMxM2FlNzhjNDEzZDQ3N2Y0YTFjODJhNTk0YjU5NTcxNmQ4YzNkOWRmNmU3OGM5YjIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3778e10561214dda9e9937ed293c59ca",
+      "statement": "A skill source accepts either a bare path or an explicit `(path, label)` pair. Bare-path labels are derived from the leaf, with special rendering for `built_in_skills` and a `skills` leaf that derives its label from the parent; explicit labels disambiguate otherwise-colliding locations in the prompt.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L1066-L1087",
+          "version": "repo-lines-v1:sha256:4fcaa5e3b23fa0ce350ca5f032aff52f0e6b762cc8bce91e24e5afbf498931e3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiODZlMzA0YzJkODY5NjdhNjkxYWRkODRmMGU5ZTRkNTAwYTYyNmVhNGUxNGJiNDk3NTJjMGFmYzJhYjlmYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5NmQzZTI2NmRmOTA2YzZiZmFlOThmMWQxNmI4NmM3OTBmNzEzMTVjZDgwNDAxZmRjNmQ5ZDJhMTgzOGM1ZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdlYWQ0MTQxZWYxODcwMTEwMTVmYTBkMDkyN2ZjZTFlZWJkYzYwZWViOTdhZDY0MzM1ZmM2NDFiNzgyYWRmMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhmYzc5N2NkMjVmN2U3MzM0NjYxMTA3MmRlYjEyYThmOGNmZWI3ZDNmZGZmNjZmZWE4ZWRkOTE0MTM2MDI0OGMifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L203-L211",
+          "version": "repo-lines-v1:sha256:a62683013ddb8aec8132f40b8e2399dd16cdc3379d48d740a6192765daa24882:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjhjODlkZjAyNzI0MjZlYWFkMWJjMjYxZGFmZGIxNGIyNTU2MGE2YTlkMjlkYTY1ZmI1MGJjYWE3YTZmMDFmNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTMwM2VjZGQ0YTRkMTBmMTljNzNmZDQyZmQxMjQzN2ZkMzM1NGE4MjY4MTYwNWRhNTI1NWE5N2EzOTA2OGRiYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjViNjcxZDkxZjk1NWM2Y2VlYTY2NTFiYzkxMmZkZmYxNzZlMDcwMjZmMmE0Mjk1MTlmMWNiOGQ5NTFhZDIzNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDhlOTQyMDJkM2I0YzE0YzJlYzgyMTQ5ZTY3MTY5NDIyZDJjMTI2ZGYyNjFhYmQwZTcyZDdjZmVmYjA5YmVlZSJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L246-L282",
+          "version": "repo-lines-v1:sha256:ad23a59a112c4d529ce45cf678d33db0623b9c0be7f07ce4079bc396c1427eef:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiNWRmNjhmOGNjYTdhMGQ4MjRhYzgyMGY0NWQyMTI5Nzg5Zjg3NTA4OWNhNDY4ZWFlOGY5Njg2ZDY5YTFjNzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkOWE5NzRkYjBhZTNjOWUxM2EzNGI4YzgxMDhjZGUwYzkzOGQ3NDRmNDE5Y2Y5NmM5NDhmZTcxMjNlYTc2YzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE2N2YwNjUxYTliZWZiYTMxMzJkN2Y1ZWMzNGRjYjBlMDYzZDU5NDI3NjUxYTRiODY4OGQ4Mzg1NDY2MTY3YWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEyY2RlOGRhNmViYmE5M2VjZDJlMTg5NTljZWQxYjIwZDljZDhlNWZmZTRhNTNkMzJhZjQ4ZTcxZDA0M2RlYTQifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py#L1019-L1051",
+          "version": "repo-lines-v1:sha256:534355591d8c6747ea2fe2475be31cbfd110d83fb6aa7b8c3b149ab82ef3d4c0:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkMDFjYWRiZThkZWM4ZmIwNzg2Y2ZhNzE4OTNjNDY1YTQ1OTc4YTJlYTQ2ZWJkYjgzNDExNmNiZDUyMDI4MjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiZDgzY2E2MGY1ODdjY2I4NDgyNWQwYTQzNTUzZTgwYTdmZmIxNDZiMGU3YmE5NDA0OGI3MTE2ZTM1MGE5NDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBmZmUzNDY0ZGNhMGYyMGQxZjE0MGE1MzVmOWIwYTk5MmU1Mzg5NzI5NTA3ODkwN2IxZWYzZmE5MDExNTU5YWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhMmVmYzg2OWM3OGIwNzlhODMzYjhjM2E4N2I1NDU4NjNmMGExNzQ1Y2NiMzVmMDQwYmVkMWIyODZmN2MyZGEifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-05T08:03:33.385Z"
+    "at": "2026-12-06T08:03:37.745Z"
   }
 }

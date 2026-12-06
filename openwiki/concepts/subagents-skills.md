@@ -20,6 +20,8 @@ sources:
     resource: repo://libs/deepagents/deepagents/profiles/harness/_openai_gpt_6_1_sol.py
   - id: openwiki-source-59612eea63cbfafbd628feda
     resource: repo://libs/deepagents/deepagents/profiles/harness/harness_profiles.py
+  - id: openwiki-source-af7d596fe143aa3ae75423b0
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py
   - id: openwiki-source-6ce85b02eabe462f99e0c912
     resource: repo://libs/deepagents/tests/unit_tests/test_async_subagents.py
   - id: openwiki-source-a53d305b0e8996a372f04276
@@ -34,10 +36,10 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
   - id: openwiki-source-ba64217fcf5745a7cb863296
     resource: repo://libs/talon/tests/unit_tests/test_subagent_reload.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-06T08:03:37.745Z" }
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-05T08:03:33.385Z
-generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
+    at: 2026-12-06T08:03:37.745Z
 ---
 
 # Subagents and Skills
@@ -192,7 +194,13 @@ The companion hardening model distinguishes three layers: explicit fresh-context
 
 ## Skills: disclosure is not permission, approval, or authority
 
-`SkillsMiddleware` indexes configured sources through the configured backend before an agent run; it does not require direct filesystem access. The model sees the skill name, description, optional annotations, and path in the system prompt; it must read `SKILL.md` to obtain the full instructions. The index is checkpointed: any list, including an empty list, is reused, while setting `skills_metadata` to `None` requests a reload. Sources are processed in order and later same-named skills replace earlier metadata. Pinning named skills appends their bodies without frontmatter as one-time messages before the next model call; unknown or unreadable names are skipped.
+### Sources identify either a registry or one skill
+
+A `SkillsMiddleware` source is a backend path, optionally paired with an explicit display label: `"/path/to/source"` or `("/path/to/source", "Label")`. A source can be a **registry** whose immediate child directories each contain `SKILL.md`, or it can be the directory of **one skill** containing `SKILL.md` itself. In the latter form, the middleware loads that directory as the skill and does not recursively discover a nested skill. This makes a single packaged or selected skill usable without creating a registry directory around it.
+
+The label affects the prompt's source heading, not lookup or precedence. A tuple supplies it verbatim; do not include the middleware's appended `Skills` suffix in that value. For a bare path, the final component is capitalized. `built_in_skills` is rendered as `Built-in`; for a final component literally named `skills`, the label is derived from its parent (with hyphens and underscores rendered as spaces), so `/home/me/.claude/skills` becomes `Claude Skills` rather than `Skills Skills`. Use explicit labels to distinguish otherwise ambiguous user and project directories such as separate `.claude/skills` sources. The last configured source is marked higher priority and later same-named skills replace earlier metadata.
+
+`SkillsMiddleware` indexes configured sources through the configured backend before an agent run; it does not require direct filesystem access. The model sees the skill name, description, optional annotations, and path in the system prompt; it must read `SKILL.md` to obtain the full instructions. The index is checkpointed: any list, including an empty list, is reused, while setting `skills_metadata` to `None` requests a reload. Pinning named skills appends their bodies without frontmatter as one-time messages before the next model call; unknown or unreadable names are skipped.
 
 A source-level listing failure does not prevent the remaining sources from loading. The middleware records load errors in private state, logs them, and—when its prompt fragment is enabled—renders a bounded, escaped warning section that explicitly labels the diagnostic text as untrusted. Invalid, inaccessible, oversized, non-UTF-8, or malformed individual `SKILL.md` files are skipped with warnings rather than becoming usable skills. A custom skill-system prompt must retain the locations, warnings, and listing placeholders; set it to `None` only when the application deliberately wants loading without the prompt fragment.
 
@@ -220,7 +228,7 @@ The focused tests make the intended boundaries executable:
 - `libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py` verifies the fork's inherited prompt prefix, task-local instructions, skill prohibition, state distinctions, recursion refusal, and that dynamic structured formats compile only declarative children; `middleware/test_fork_payload.py` additionally checks provider payload equivalence, inherited history, cache-control placement, and task-message boundaries. `middleware/test_fork_response_format.py` exercises synchronous and asynchronous fork calls across tool and provider response strategies, including dynamic-format precedence and the resulting child JSON tool result.
 - `libs/deepagents/tests/unit_tests/test_async_subagents.py` verifies tool construction and validation, task-state reduction, launch records, isolated versus fork launch payloads, and the remote task lifecycle. In particular, the launch-payload test is the boundary test for a fork being a snapshot of messages rather than inheritance of the parent graph.
 - `libs/deepagents/tests/unit_tests/test_selective_delegation_profiles.py` verifies that GPT-6.1 Sol and Kimi K3.1 Pro replace the `task` and default-general-purpose descriptions, while other model specs retain the defaults.
-- The skills middleware tests should cover the distinction between merely listed, read, and pinned skills; resolver failure or drift; deferred request tools; and provider-specific inline placement. The key invariant is that tool-time dispatch agrees with what the immediately preceding model call was actually shown.
+- `libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py` verifies registry loading, a source that is one skill (without recursively loading a nested skill), later-source override, and source-label rendering—including explicit `(path, label)` tuples and parent-derived labels for a `skills` leaf. The companion skill-tool tests cover the distinction between merely listed, read, and pinned skills; resolver failure or drift; deferred request tools; and provider-specific inline placement. The key invariant is that tool-time dispatch agrees with what the immediately preceding model call was actually shown.
 - `libs/talon/tests/unit_tests/test_background.py` covers owner isolation, capacity, cancellation, independent worker thread IDs, acknowledgement/requeue/drop delivery semantics, timeout and sanitized error behavior, result text projection, remote streaming, and scheduled inline fan-out.
 - `libs/talon/tests/unit_tests/test_research_subagents.py` covers fresh-context isolation, explicit configured and per-task attachments (including deliberately granted shell access), no implicit general-purpose role, recursive-delegation denial, approval behavior for fresh versus compiled children, and rejection of Talon fork mode.
 - `libs/talon/tests/unit_tests/test_configuration_hardening.py` verifies that missing packaged hardening files are installed with restrictive permissions without overwriting operator customizations, and that reload/inventory reporting distinguishes saved changes from active attachments while preserving unrelated role definitions.

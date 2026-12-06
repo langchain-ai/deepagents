@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:2dc7c57a7ca5fe04da4704a948ab4bb979f590f251bd4cb8cf845850113b22a0",
+  "pageVersion": "sha256:1d4eac145d5505e5878c9af505df5f2b091f182387d26a0c0d4ad2f1f2b421ee",
   "claims": [
     {
       "id": "claim_5ef39897fd084ab1ab8be36de0d9b51e",
@@ -20,7 +20,7 @@
         },
         {
           "resource": "repo://libs/deepagents/pyproject.toml",
-          "version": "repo-file-v1:sha256:da0bc72220d4b8eaef60d3a1594fafd1bc6d4f995a56e6fcf149630aee748f96"
+          "version": "repo-file-v1:sha256:76fe16872ec8354f06795e8d57bf90f5d8f38a20938a6d53be7e3721b359bf85"
         },
         {
           "resource": "repo://libs/evals/pyproject.toml",
@@ -241,10 +241,40 @@
           "version": "repo-lines-v1:sha256:bf4b1a2df29a5b004ec611bd044eb1514ffb956a24d1d976013cde0622c23dbd:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODNhMDA5ZjBjYTU2MzRiNzcwMjAyMDk0MmZkMTg5Y2RjZDg0YjE2N2FiODAxNTAxMjhlNmY1YjVkYmYyNDAzMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDlkNDY0OGZkY2RlMjIxYTAyZWZlMzRlODc4NTVjYjA2YjdlYmNhM2I0Njg5MjBjN2U3M2NiNWU2MTY3MDA0YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGE2NGYxMjM1OTY1YzdiNWJlYTFmNDM3OTllNmM3YTdjMmE4YjljN2Q0OTQ5NTIxNTBlOWY2YjkwMGFlZGQyNyJ9"
         }
       ]
+    },
+    {
+      "id": "claim_53bab51efb3a4349a8441d1553dd96b9",
+      "statement": "The SDK's published project metadata, importable version module, release manifest, and changelog baseline identify version 0.7.45, while dcode's published exact `deepagents==0.7.44` requirement remains its external compatibility contract; editable sibling resolution does not establish released dcode compatibility with 0.7.45.",
+      "evidence": [
+        {
+          "resource": "repo://.release-please-manifest.json#L1-L10",
+          "version": "repo-lines-v1:sha256:5995247de5af1af10e2b06abf60bff14b952fa632f411c85f4cc36cf44568893:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYzY2Q2M2IxYzg1MjkxZTZlODIyY2ZjNTI4ZDQ4MmUxMDIyYjE4NDhhZTI4MWFiZGZjYjdmYTRhNzg4MzA5ZjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEifQ"
+        },
+        {
+          "resource": "repo://libs/code/pyproject.toml#L224-L231",
+          "version": "repo-lines-v1:sha256:d17072bf7263abf884a8260ad4ae1059ed3b0302391e9a981c6677cba58f44ca:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTZlZjAyYjBhNGFiNjg1M2FlNmIyYTI1YjNiMzU4ZmU1ODM3OTk3YjM0ZWU0MWY5MjI3Njc5YWExYzkwMWM4NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjUyZmM1OGIzZjRiOTczNzM2YjNhZDc5ZDFkNzQ5NTEwNTIzMGY2NWUzZDk4NjM3YTQ2YWU4ZTJmZWEyOTUyZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzdjZGIzYzg4MWU5YzQ2NThmYzFkNTg3NGI5Nzk1MjQwZmNhM2YwMmY3YWU3MmQyYWI2ZWNmMGM4MzFjOTczMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMWQ1ZjFmODhjMzhlM2YzMTg2ZmE2OGJmYmNjNWY2ZWMyZjM1NmQ5NWE2OTUyMjY5YmQ0NDQ1N2ZkZWM4Yjk4YyJ9"
+        },
+        {
+          "resource": "repo://libs/code/pyproject.toml#L26-L32",
+          "version": "repo-lines-v1:sha256:6718ca885cc228f0e137b0188dcd7ac7931e1d4ebfc0146e4de146ce84d55694:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5NWY1ZTllZGUwMTgxNjA0M2MwNzk3YWNlOGRhMmFjNGU5OWE4YTZhNjEwZmE5ODU3MGVmMzRiOTM1NjEwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTk4MWU2MTc2YjhiODlmOWYyOWMwNDA1ZjgyYWQ4MjM5Y2RmMzZhOThhZjA0ODgyOWI4OTBkMWQ2NTg4MDAyYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWFmZDBkOTg5MzkxYzAwN2E3ZDdhYzQ1YjQ5YmZjZjcyMTQ5Y2U2MDcxODM5MGJjZTQxNDMwNmQ0ZDhhNDZkNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDJmY2ZlNTQxNjczYzI0NDk2NmZiMzMxY2UyMjZhNWU5YzFjNDY2MWQ3MTQyMDBhNWVhNTkyYmViMTVhOTMxNyJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/CHANGELOG.md#L3-L25",
+          "version": "repo-lines-v1:sha256:b7acff0563d070c6204d8dc3f235ef2d3bbae201d0b8f0455c70aa2c8ca5bc47:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzYTdhYmYyM2RmMDUzNDdhNjE3ODczNDRlMGE1OTAxNjYwYzFlN2VhNmY2ODA4YzNkZGRhZjYwMTFjNjUzYzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwMDdmYzRhZmJlZWUxMjZjYjVmZjZmZWQ3MGRmMTQ4ZmUxNTJmMDEwMjAzYWQzNDc3MGRhZTQ2ZDg4ZmVjZTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmYzY2YmYzNGJlNzYwOGQxZWMzODQ2OGE4NmUxOTMwZWY5NjgyNjc0ZDJmMDgwZDYwOGZiYmJkMDQwZjA2NmIifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/_version.py#L17-L21",
+          "version": "repo-lines-v1:sha256:889ccc5ba093fa53e8864ef46ff5eeddfdd37a89107ed0db21dfae71e7edd52e:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDIyZDU3MGFhNzFmZWY4ZGIwNTAxNzdiMzRlMTBhM2VjYzhjNTNjMTg3ZGZjMDFiMmIzZTIwZjBiZmFjYTFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTEzNjU4NTRmMDQ5OTRlNjMyOWUyM2Q3NjEzMmNjZTRjOTAyMzYxYzg0OTgxNjljZWZlNzI4NjE5MmQ3ZjE1YyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTVjMWM0NjJlMmEzOWQ3NDc1OWY1ZTFiMTI2Zjc2ODNhMmI3MzAxMThlMThmNTEyMmIwOGNlZGVlYjY1MGUyMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTliNTJlYWM1YWEyZWM2Y2JiMWFiNGM3NmIwMTYyODk0ZWExODMwMjIwN2E1MmMyMDRhMjFlNjAzNGM1MDA5MSJ9"
+        },
+        {
+          "resource": "repo://libs/deepagents/pyproject.toml#L1-L31",
+          "version": "repo-lines-v1:sha256:c1ea0f9bff6db84b1907534b9b159b28d636907892a8b6e4f3191f0031428b5a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMmE4MWMzODM2ZWRlZjJkMGJhMTFkMjM1M2ZiNmRhYmM3NzcxNTBhN2NhODNlYTBkOWU5YTcwMzEzZmVhYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY5NDE2ZTA5Zjc4YmEzMTZjMDMyNTY4MjEzYjg1NWVlNzU2ZTQxNTY1ZDkxOGYwOTUxOWM4MWZkNjIwZjQwNjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIyZWRhZGJlOTdlYWM0Y2I0MzgzOTU5ZWQxNGE4Mjg4MWVlMTljZDE0ODA4ZTdiOWQyNTUzYjRkMDM3NTI5YWMifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-05T08:03:33.385Z"
+    "at": "2026-12-06T08:03:37.745Z"
   }
 }

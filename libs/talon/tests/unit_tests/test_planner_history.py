@@ -623,10 +623,10 @@ async def test_reset_all_history_cancels_planner_workers_approvals_and_preserves
             )
         )
         for _ in range(50):
-            if host._pending_planner_approvals:
+            if host._approval_broker.pending:
                 break
             await asyncio.sleep(0.01)
-        assert host._pending_planner_approvals
+        assert host._approval_broker.pending
 
         await host.receive_message(
             channel,
@@ -641,7 +641,7 @@ async def test_reset_all_history_cancels_planner_workers_approvals_and_preserves
             await approval_task
 
         assert runtime.cancelled_workers == 1
-        assert host._pending_planner_approvals == {}
+        assert not host._approval_broker.pending
         assert host.planner_state.thread_generation == 1
         assert host.planner_state.last_wake_at == last_wake
         assert host.planner_state.in_flight_workers == ()

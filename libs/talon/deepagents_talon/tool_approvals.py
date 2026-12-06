@@ -114,31 +114,77 @@ ACTIVE_SUBAGENT_APPROVAL: ContextVar[SubagentApprovalContext | None] = ContextVa
 DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS = 20
 
 
+@dataclass(frozen=True, slots=True)
+class ApprovalBatch:
+    """Validated HITL actions and any separately handled interrupt responses."""
+
+    actions: dict[str, tuple[Mapping[str, object], ...]]
+    other_responses: dict[str, object]
+
+    def request_args(self) -> tuple[str, tuple[Mapping[str, object], ...]]:
+        """Return the first HITL interrupt ID and the actions shown in one prompt."""
+        return next(iter(self.actions)), tuple(
+            action for batch in self.actions.values() for action in batch
+        )
+
+    def resume(
+        self, decision: ToolApprovalDecision, reject_message: str | None
+    ) -> dict[str, object]:
+        """Apply one operator decision to every action, preserving interrupt boundaries."""
+        return {
+            **self.other_responses,
+            **{
+                interrupt_id: {
+                    "decisions": approval_decision_payload(
+                        decision, count=len(batch), reject_message=reject_message
+                    )
+                }
+                for interrupt_id, batch in self.actions.items()
+            },
+        }
+
+
 def extract_approval_batch(
     interrupts: Sequence[object],
-) -> dict[str, tuple[Mapping[str, object], ...]]:
-    """Extract unique resumable HITL approval batches from LangGraph interrupts."""
+    *,
+    other_response: Callable[[object], object | None] | None = None,
+) -> ApprovalBatch:
+    """Extract unique resumable HITL batches and optionally handle other interrupt types."""
     actions: dict[str, tuple[Mapping[str, object], ...]] = {}
+    other_responses: dict[str, object] = {}
     for interrupt in interrupts:
         interrupt_id = getattr(interrupt, "id", None)
-        if not isinstance(interrupt_id, str) or not interrupt_id or interrupt_id in actions:
-            msg = "subagent returned approval interrupts without unique resumable ids"
+        if (
+            not isinstance(interrupt_id, str)
+            or not interrupt_id
+            or interrupt_id in actions
+            or interrupt_id in other_responses
+        ):
+            msg = "agent returned approval interrupts without unique resumable ids"
             raise RuntimeError(msg)
         value = getattr(interrupt, "value", None)
-        requests = value.get("action_requests") if isinstance(value, Mapping) else None
-        if (
-            not isinstance(requests, Sequence)
-            or isinstance(requests, (str, bytes, bytearray))
-            or not requests
-            or any(not isinstance(item, Mapping) for item in requests)
-        ):
-            msg = "Received malformed tool approval action requests"
-            raise ValueError(msg)
-        actions[interrupt_id] = tuple(cast("Mapping[str, object]", item) for item in requests)
-    if not actions:
-        msg = "subagent returned approval interrupts without resumable ids"
+        response = other_response(value) if other_response is not None else None
+        if response is None:
+            actions[interrupt_id] = _action_requests(value)
+        else:
+            other_responses[interrupt_id] = response
+    if not actions and not other_responses:
+        msg = "agent returned approval interrupts without resumable ids"
         raise RuntimeError(msg)
-    return actions
+    return ApprovalBatch(actions, other_responses)
+
+
+def _action_requests(value: object) -> tuple[Mapping[str, object], ...]:
+    requests = value.get("action_requests") if isinstance(value, Mapping) else None
+    if (
+        not isinstance(requests, Sequence)
+        or isinstance(requests, (str, bytes, bytearray))
+        or not requests
+        or any(not isinstance(item, Mapping) for item in requests)
+    ):
+        msg = "Received malformed tool approval action requests"
+        raise ValueError(msg)
+    return tuple(cast("Mapping[str, object]", item) for item in requests)
 
 
 def approval_decision_payload(

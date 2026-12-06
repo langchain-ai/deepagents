@@ -32,7 +32,6 @@ from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
     DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
-    approval_decision_payload,
     extract_approval_batch,
 )
 
@@ -384,20 +383,10 @@ def _extract_thread_id(config: RunnableConfig) -> str | None:
 async def _resolve_subagent_approval(
     remaining: Sequence[object],
     approval_ctx: SubagentApprovalContext,
-) -> dict[str, dict[str, object]]:
-    actions = extract_approval_batch(remaining)
-    decision, reject_message = await approval_ctx.request_approval(
-        next(iter(actions)),
-        tuple(action for batch in actions.values() for action in batch),
-    )
-    return {
-        interrupt_id: {
-            "decisions": approval_decision_payload(
-                decision, count=len(batch), reject_message=reject_message
-            )
-        }
-        for interrupt_id, batch in actions.items()
-    }
+) -> dict[str, object]:
+    batch = extract_approval_batch(remaining)
+    decision, reject_message = await approval_ctx.request_approval(*batch.request_args())
+    return batch.resume(decision, reject_message)
 
 
 async def _invoke_fresh_graph(

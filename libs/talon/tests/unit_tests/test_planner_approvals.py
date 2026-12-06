@@ -628,7 +628,7 @@ async def test_host_planner_approval_expires_and_clears_pending_prompt(tmp_path:
             timed_out = True
         assert timed_out is True
         # Pending prompt was cleaned up so a late "approve" does not get swallowed as an approval.
-        assert host._pending_planner_approvals == {}
+        assert not host._approval_broker.pending
     finally:
         await host.stop()
 
@@ -1035,7 +1035,7 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
         )
 
         # Owner approves via reaction on the approval prompt.
-        pending_prompt = next(iter(host._pending_planner_approvals.values()))
+        pending_prompt = next(iter(host._approval_broker.pending.values()))
         assert pending_prompt.prompt_message_id is not None
         await host.receive_reaction(
             channel,
@@ -1145,7 +1145,7 @@ async def test_worker_approval_expiry_emits_resumed_lifecycle_event() -> None:
     await asyncio.wait_for(done.wait(), timeout=2)
 
 
-@pytest.mark.parametrize("command", ["/planner on", "/planner reset"])
+@pytest.mark.parametrize("command", ["/planner on", "/planner off", "/planner reset"])
 async def test_lifecycle_change_invalidates_visible_and_queued_planner_approvals(
     tmp_path: Path,
     command: str,
@@ -1195,10 +1195,10 @@ async def test_lifecycle_change_invalidates_visible_and_queued_planner_approvals
             for i in range(2)
         ]
         for _ in range(50):
-            if host._pending_planner_approvals:
+            if host._approval_broker.pending:
                 break
             await asyncio.sleep(0.01)
-        assert host._pending_planner_approvals
+        assert host._approval_broker.pending
         assert host.planner_state.pending_planner_approval_tools == ("deploy_fix",)
 
         rebound = command == "/planner on"
@@ -1223,12 +1223,17 @@ async def test_lifecycle_change_invalidates_visible_and_queued_planner_approvals
         assert sum("deploy_fix" in text for _, text in channel.sent) == 1
         assert host.planner_state.home is not None
         assert host.planner_state.home.conversation_id == target
+        assert host.planner_state.enabled is (command != "/planner off")
         assert host.planner_state.pending_planner_approval_tools == ()
+        assert not host._approval_broker.pending
     finally:
         await host.stop()
 
 
-async def test_home_turn_can_request_approval_while_worker_waits(tmp_path: Path) -> None:
+@pytest.mark.parametrize("planner_reply", [False, True])
+async def test_home_turn_can_request_approval_while_worker_waits(
+    tmp_path: Path, *, planner_reply: bool
+) -> None:
     main_done = asyncio.get_running_loop().create_future()
 
     class Runtime(_ApprovalTestRuntime):
@@ -1250,9 +1255,12 @@ async def test_home_turn_can_request_approval_while_worker_waits(tmp_path: Path)
         config=TalonConfig(assistant_id="test", home=tmp_path), agent=Runtime(), channels=[channel]
     )
 
-    async def send(text: str) -> None:
+    async def send(text: str, *, quote: str | None = None) -> None:
         await host.receive_message(
-            channel, ChannelMessage("D_HOME", text, "U_OWNER", metadata={"is_dm": True})
+            channel,
+            ChannelMessage(
+                "D_HOME", text, "U_OWNER", metadata={"is_dm": True, "quoted_message_id": quote}
+            ),
         )
 
     async def wait_for_prompt(tool_name: str) -> None:
@@ -1279,15 +1287,18 @@ async def test_home_turn_can_request_approval_while_worker_waits(tmp_path: Path)
         channel.next_message_id = "main-prompt"
         await send("Yes please check the build")
         await wait_for_prompt("check_build")
-        # Bare "approve" resolves ONLY the interactive Main Agent approval, leaving Worker pending.
+        if planner_reply:
+            await send("deny", quote="worker-prompt")
+            assert await asyncio.wait_for(worker, 1) == "reject"
+            assert not main_done.done()
         await send("approve")
         assert await asyncio.wait_for(main_done, 1) == "approve"
-        assert not worker.done()
-        # Reaction on the Worker's prompt resolves the Worker approval.
-        await channel.receive_reaction(
-            "👎", conversation_id="D_HOME", message_id="worker-prompt", sender_id="U_OWNER"
-        )
-        assert await asyncio.wait_for(worker, 1) == "reject"
+        if not planner_reply:
+            assert not worker.done()
+            await channel.receive_reaction(
+                "👎", conversation_id="D_HOME", message_id="worker-prompt", sender_id="U_OWNER"
+            )
+            assert await asyncio.wait_for(worker, 1) == "reject"
     finally:
         await host.stop()
 

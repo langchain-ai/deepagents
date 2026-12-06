@@ -149,6 +149,7 @@ from deepagents_talon.tool_approvals import (
     APPROVAL_OPERATOR,
     ApprovalSnapshot,
     ToolApprovalStore,
+    extract_approval_batch,
 )
 
 if TYPE_CHECKING:
@@ -1732,28 +1733,21 @@ class DeepAgentRuntime:
         request: AgentRequest,
         interrupts: Sequence[object],
     ) -> Command:
-        actions, payload = _approval_batch(interrupts)
-        if not actions:
-            return Command(resume=payload)
+        batch = extract_approval_batch(interrupts, other_response=_cancel_mcp_elicitation)
+        if not batch.actions:
+            return Command(resume=batch.other_responses)
         audits = [
-            _approval_audit_context(request, interrupt_id, batch)
-            for interrupt_id, batch in actions.items()
+            _approval_audit_context(request, interrupt_id, actions)
+            for interrupt_id, actions in batch.actions.items()
         ]
         for audit in audits:
             _log_approval_interrupt(audit)
         decision, reject_message, resolution = await _approval_decision(
-            request,
-            next(iter(actions)),
-            tuple(action for batch in actions.values() for action in batch),
+            request, *batch.request_args()
         )
         for audit in audits:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
-            payload[audit.interrupt_id] = {
-                "decisions": _decision_payload(
-                    decision, count=audit.action_count, reject_message=reject_message
-                )
-            }
-        return Command(resume=payload)
+        return Command(resume=batch.resume(decision, reject_message))
 
     def _resolve_system_prompt(self) -> str | None:
         prompt = self._base_system_prompt()
@@ -1896,46 +1890,6 @@ def _interrupts_from_state(state: object) -> tuple[object, ...]:
     return tuple(interrupts)
 
 
-def _interrupt_id(interrupt: object) -> str | None:
-    value = getattr(interrupt, "id", None)
-    return value if isinstance(value, str) and value else None
-
-
-def _approval_batch(
-    interrupts: Sequence[object],
-) -> tuple[dict[str, tuple[Mapping[str, object], ...]], dict[str, object]]:
-    actions: dict[str, tuple[Mapping[str, object], ...]] = {}
-    payload: dict[str, object] = {}
-    for interrupt in interrupts:
-        interrupt_id = _interrupt_id(interrupt)
-        if interrupt_id is None or interrupt_id in actions or interrupt_id in payload:
-            msg = "agent returned approval interrupts without unique resumable ids"
-            raise RuntimeError(msg)
-        elicitation = _cancel_mcp_elicitation(getattr(interrupt, "value", None))
-        if elicitation is not None:
-            payload[interrupt_id] = elicitation
-        else:
-            actions[interrupt_id] = _action_requests_from_interrupt(interrupt)
-    if not actions and not payload:
-        msg = "agent returned approval interrupts without resumable ids"
-        raise RuntimeError(msg)
-    return actions, payload
-
-
-def _action_requests_from_interrupt(interrupt: object) -> tuple[Mapping[str, object], ...]:
-    value = getattr(interrupt, "value", None)
-    requests = value.get("action_requests") if isinstance(value, Mapping) else None
-    if (
-        not isinstance(requests, Sequence)
-        or isinstance(requests, (str, bytes, bytearray))
-        or not requests
-        or any(not isinstance(item, Mapping) for item in requests)
-    ):
-        msg = "Received malformed tool approval action requests"
-        raise ValueError(msg)
-    return tuple(cast("Mapping[str, object]", item) for item in requests)
-
-
 async def _approval_decision(
     request: AgentRequest,
     interrupt_id: str,
@@ -2071,19 +2025,6 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
     finally:
         PLANNER_MESSAGE_HANDLER.reset(handler_token)
         PLANNER_HOME_ACTIVE.reset(home_token)
-
-
-def _decision_payload(
-    decision: ToolApprovalDecision,
-    *,
-    count: int,
-    reject_message: str | None,
-) -> list[dict[str, str]]:
-    if decision == "approve":
-        return [{"type": "approve"} for _ in range(count)]
-    if reject_message:
-        return [{"type": "reject", "message": reject_message} for _ in range(count)]
-    return [{"type": "reject"} for _ in range(count)]
 
 
 def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) -> CompositeBackend:

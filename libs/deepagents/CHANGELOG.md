@@ -4,19 +4,17 @@
 
 ## [0.7.45](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.44...deepagents==0.7.45) (2026-12-06)
 
-
 ### Features
 
-* **sdk:** add selective delegation harness profiles for GPT-6.1 Sol and Kimi K3.1 Pro ([#8165](https://github.com/langchain-ai/deepagents/issues/8165)) ([84e2d0d](https://github.com/langchain-ai/deepagents/commit/84e2d0d93de145e14e8652f2e3dfe129cd19c117))
-* **sdk:** load a skill source that is one skill ([#8188](https://github.com/langchain-ai/deepagents/issues/8188)) ([c35a68b](https://github.com/langchain-ai/deepagents/commit/c35a68b1ae67725db72cd163171ec79a9ead92e2))
-
+- Added selective delegation harness profiles for GPT-6.1 Sol and Kimi K3.1 Pro ([#8165](https://github.com/langchain-ai/deepagents/pull/8165)).
+- Added support for loading a skill source containing a single skill ([#8188](https://github.com/langchain-ai/deepagents/pull/8188)).
 
 ### Bug Fixes
 
-* **sdk:** cap the output reservation when `max_tokens` fills the whole input budget ([#8176](https://github.com/langchain-ai/deepagents/issues/8176)) ([e1d78c4](https://github.com/langchain-ai/deepagents/commit/e1d78c4196b115a1024ad0263b9ba8de8bf2edc3))
-* **sdk:** check async subagent threads without downloading their state ([#8096](https://github.com/langchain-ai/deepagents/issues/8096)) ([ffde1ac](https://github.com/langchain-ai/deepagents/commit/ffde1ac97211c08599ad032719162e957efdba26))
-* **sdk:** keep offloaded blob references in a content block's `extras` ([#8145](https://github.com/langchain-ai/deepagents/issues/8145)) ([07e95bf](https://github.com/langchain-ai/deepagents/commit/07e95bf7362f20e171342982352a00e27c6e8fdf))
-* **sdk:** recover from rejected media in any tool result ([#8115](https://github.com/langchain-ai/deepagents/issues/8115)) ([3086686](https://github.com/langchain-ai/deepagents/commit/3086686a1a4f5857707e4e406cfeaf505967d6ed))
+- Capped the output reservation when `max_tokens` fills the entire input budget ([#8176](https://github.com/langchain-ai/deepagents/pull/8176)).
+- Fixed recovery from rejected media in any tool result ([#8115](https://github.com/langchain-ai/deepagents/pull/8115)).
+- Preserved offloaded blob references in content blocks' `extras` ([#8145](https://github.com/langchain-ai/deepagents/pull/8145)).
+- Fixed async subagent thread checks to avoid downloading thread state ([#8096](https://github.com/langchain-ai/deepagents/pull/8096)).
 
 ### Dependencies
 

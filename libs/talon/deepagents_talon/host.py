@@ -65,9 +65,8 @@ from deepagents_talon.interfaces import (
     InboundMediaRuntime,
     MCPReloadableRuntime,
     ModelSelectableRuntime,
-    PlannerApprovalRuntime,
-    PlannerLifecycleRuntime,
     PlannerRuntime,
+    PlannerWorkerHandlers,
     PlannerWorkerRuntime,
     ProgressMessageHandler,
     ReactionChannelAdapter,
@@ -642,12 +641,8 @@ class TalonHost:
             self._background_loop.cancel()
             await asyncio.gather(self._background_loop, return_exceptions=True)
         self._approval_broker.cancel(planner_only=True)
-        if isinstance(self.agent, PlannerLifecycleRuntime):
-            self.agent.set_planner_worker_lifecycle_handler(None)
-        if isinstance(self.agent, PlannerApprovalRuntime):
-            self.agent.set_planner_approval_handler(None)
         if isinstance(self.agent, PlannerWorkerRuntime):
-            self.agent.set_planner_worker_handler(None)
+            self.agent.set_planner_worker_handlers(None)
             await self._stop_component(self._stop_planner_workers, "planner workers")
         await self._planner_runner.stop()
         if not await self._cancel_planner_deliveries():
@@ -1213,18 +1208,14 @@ class TalonHost:
         return binding is None or self._planner_binding_is_current(binding)
 
     def _bind_planner_worker_handlers(self) -> None:
-        binding = self._planner_binding()
         if isinstance(self.agent, PlannerWorkerRuntime):
-            self.agent.set_planner_worker_handler(
-                partial(self._on_planner_worker_complete, registered=binding)
-            )
-        if isinstance(self.agent, PlannerApprovalRuntime):
-            self.agent.set_planner_approval_handler(
-                partial(self._on_planner_worker_approval, registered=binding)
-            )
-        if isinstance(self.agent, PlannerLifecycleRuntime):
-            self.agent.set_planner_worker_lifecycle_handler(
-                partial(self._on_planner_worker_lifecycle, registered=binding)
+            binding = self._planner_binding()
+            self.agent.set_planner_worker_handlers(
+                PlannerWorkerHandlers(
+                    on_complete=partial(self._on_planner_worker_complete, registered=binding),
+                    on_approval=partial(self._on_planner_worker_approval, registered=binding),
+                    on_lifecycle=partial(self._on_planner_worker_lifecycle, registered=binding),
+                )
             )
 
     def _planner_worker_is_current(self, registered: _PlannerBinding) -> bool:
@@ -1418,8 +1409,6 @@ class TalonHost:
     async def _drain_planner_deliveries(self) -> None:
         while self._planner_deliveries:
             binding, text = self._planner_deliveries.popleft()
-            if not self._planner_binding_is_current(binding):
-                continue
             try:
                 await self._deliver_planner_message(binding, text)
             except asyncio.CancelledError:
@@ -1460,26 +1449,38 @@ class TalonHost:
             logger.warning("Planner Home Conversation channel %s not found", home.channel)
             return
         channel, provider = resolved
-        while self._planner_binding_is_current(binding):
-            owner_id = self._agent_conversation_id(home.conversation_root)
-            active = self._tasks.get(owner_id)
-            if active is not None and not active.done():
-                await asyncio.wait({active})
-                continue
-            async with self._conversation_lock(home.conversation_root):
-                if not self._planner_binding_is_current(binding):
-                    return
-                owner_id = self._agent_conversation_id(home.conversation_root)
-                active = self._tasks.get(owner_id)
-                if active is not None and not active.done():
-                    continue
-                route = self._build_planner_delivery_route(
-                    channel, provider, home, text, binding=binding
-                )
-                delivery_task = await self._replace_agent_turn(route)
-            if delivery_task is not None:
-                await asyncio.wait({delivery_task})
+        async with self._idle_delivery(home.conversation_root, binding=binding) as owner:
+            if owner is None:
+                return
+            route = self._build_planner_delivery_route(
+                channel, provider, home, text, binding=binding
+            )
+            delivery_task = await self._replace_agent_turn(route)
+        if delivery_task is not None:
+            await asyncio.wait({delivery_task})
+
+    @asynccontextmanager
+    async def _idle_delivery(
+        self, root: str, *, binding: _PlannerBinding | None = None
+    ) -> AsyncGenerator[str | None]:
+        """Lock an idle conversation, waiting only for epoch-bound Planner deliveries."""
+        control = self._locks.get(root)
+        if binding is None and control is not None and control.holders:
+            yield None
             return
+        while self._planner_delivery_is_current(binding):
+            async with self._conversation_lock(root):
+                if not self._planner_delivery_is_current(binding):
+                    break
+                owner = self._agent_conversation_id(root)
+                active = self._tasks.get(owner)
+                if active is None or active.done():
+                    yield owner
+                    return
+            if binding is None:
+                break
+            await asyncio.wait({active})
+        yield None
 
     def _turn_model_selection(self) -> tuple[str | None, str | None]:
         model = self._model_selections.get(_GLOBAL_MODEL_KEY)
@@ -1671,24 +1672,14 @@ class TalonHost:
             scope = self._history_roots.get(root)
             if scope is not None and self._history_locks[scope].locked():
                 continue
-            control = self._locks.get(root)
-            # Nothing may await between this check and the acquire below. A scheduled
-            # job holds its conversation lock for the whole of a run that can last
-            # minutes, so a suspension point here would let this sequential loop block
-            # on that lock and stall delivery for every other conversation.
-            if control is not None and control.lock.locked():
-                # A turn or a command owns this conversation, and cancelling one can
-                # take 30 seconds. Leave it and retry on the next tick.
-                continue
-            async with self._conversation_lock(root):
-                active = self._tasks.get(owner)
-                if active is not None and not active.done():
+            async with self._idle_delivery(root) as idle_owner:
+                if idle_owner is None:
                     continue
                 if owner not in self.agent.background.owners():
                     self._background_routes.pop(owner, None)
                     self._background_retries.pop(owner, None)
                     continue
-                if owner in self._blocked or self._agent_conversation_id(root) != owner:
+                if owner in self._blocked or idle_owner != owner:
                     continue
                 if not self.agent.background.results(owner):
                     self._background_retries.pop(owner, None)
@@ -2116,37 +2107,35 @@ class TalonHost:
 
     def _dispatch_planner_wake(self, job: CronJob) -> str:
         """Offer a due wake in memory; a lifecycle change may discard it."""
-        if not self._planner_accepts_work():
-            return SILENT_SENTINEL
-        now_fn = getattr(self.scheduler, "now", None)
-        raw_now = now_fn() if callable(now_fn) else None
-        now_utc = (
-            raw_now.astimezone(UTC).replace(microsecond=0)
-            if isinstance(raw_now, datetime)
-            else datetime.now(UTC).replace(microsecond=0)
-        )
         label = f" ({job.name})" if job.name else ""
         text = f"Scheduled wake {job.id}{label}: {job.prompt}"
         if self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal)):
-            updated = replace(self._planner_state, last_wake_at=now_utc.isoformat())
-            self._persist_planner_state(updated)
+            clock = getattr(self.scheduler, "now", None)
+            now = clock() if callable(clock) else None
+            now = now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
+            self._persist_planner_state(
+                replace(self._planner_state, last_wake_at=now.isoformat(timespec="seconds"))
+            )
         return SILENT_SENTINEL
 
     async def deliver_scheduled_result(
         self,
-        channel: ChannelAdapter,
+        channel: ChannelAdapter | None,
         job: CronJob,
         text: str,
     ) -> None:
-        """Deliver a scheduled job result to its origin conversation.
+        """Route scheduled output to chat, or send wake notices directly to Planner.
 
         Args:
-            channel: Channel that should deliver the result.
-            job: Cron job that produced the result.
+            channel: Delivery channel, or `None` to resolve the job's origin.
+            job: Scheduled job that produced the output.
             text: Message text to send.
         """
         if job.planner_wake:
             self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
+            return
+        if channel is None and (channel := await self.origin_channel(job.origin)) is None:
+            logger.warning("No channel serves cron job %s; dropping its result", job.id)
             return
         target = _scheduled_target(channel, job)
         result = await send_with_retry(lambda: channel.send_message(target, text))

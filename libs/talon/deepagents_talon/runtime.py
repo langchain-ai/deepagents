@@ -57,10 +57,8 @@ from deepagents_talon.background import (
     _INLINE_TIMEOUT_SECONDS,
     _MAX_RUNNING,
     _SCHEDULED_TURN,
-    BackgroundCompletionHandler,
     BackgroundJobInfo,
     BackgroundSubagents,
-    WorkerLifecycleHandler,
     _track_consumed_results,
 )
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
@@ -91,6 +89,7 @@ from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
     ChannelMessage,
+    PlannerWorkerHandlers,
     ToolApprovalDecision,
     ToolApprovalHandler,
     ToolApprovalRequest,
@@ -886,17 +885,11 @@ class DeepAgentRuntime:
         self._planner_attachments = attachments
         return graph
 
-    def set_planner_worker_handler(self, handler: BackgroundCompletionHandler | None) -> None:
-        """Register the host callback invoked when a Planner Worker finishes or fails."""
-        self.planner_background.set_completion_handler(handler)
-
-    def set_planner_approval_handler(self, handler: ToolApprovalHandler | None) -> None:
-        """Register the host callback invoked when a Planner Worker hits a gated tool."""
-        self.planner_background.set_approval_handler(handler)
-
-    def set_planner_worker_lifecycle_handler(self, handler: WorkerLifecycleHandler | None) -> None:
-        """Register the host callback invoked on Planner Worker lifecycle transitions."""
-        self.planner_background.set_lifecycle_handler(handler)
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        """Replace or clear the host callbacks for Planner Workers."""
+        self.planner_background.set_completion_handler(handlers.on_complete if handlers else None)
+        self.planner_background.set_approval_handler(handlers.on_approval if handlers else None)
+        self.planner_background.set_lifecycle_handler(handlers.on_lifecycle if handlers else None)
 
     def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
         """Return currently active Planner Workers across all Goals."""

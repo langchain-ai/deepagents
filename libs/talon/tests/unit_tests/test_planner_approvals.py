@@ -26,7 +26,6 @@ from deepagents_talon.interfaces import (
     ChannelMessage,
     ChannelReaction,
     ToolApprovalDecision,
-    ToolApprovalHandler,
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
 )
@@ -50,6 +49,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from langchain_core.runnables import Runnable
+
+    from deepagents_talon.background import BackgroundCompletionHandler, WorkerLifecycleHandler
+    from deepagents_talon.interfaces import PlannerWorkerHandlers, ToolApprovalHandler
 
 
 class _BindingFakeModel(FakeMessagesListChatModel):
@@ -417,7 +419,8 @@ class _ApprovalTestRuntime:
 
     def __init__(self) -> None:
         self.approval_handler: ToolApprovalHandler | None = None
-        self.worker_handler = None
+        self.worker_handler: BackgroundCompletionHandler | None = None
+        self.lifecycle_handler: WorkerLifecycleHandler | None = None
         self.planner_requests: list[AgentRequest] = []
         self.planner_called = asyncio.Event()
         self.active_workers: list[BackgroundJobInfo] = []
@@ -443,11 +446,10 @@ class _ApprovalTestRuntime:
     async def recover_planner_interrupted(self, conversation_id: str) -> None:
         del conversation_id
 
-    def set_planner_worker_handler(self, handler: object) -> None:
-        self.worker_handler = handler
-
-    def set_planner_approval_handler(self, handler: ToolApprovalHandler | None) -> None:
-        self.approval_handler = handler
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        self.approval_handler = handlers.on_approval if handlers else None
+        self.worker_handler = handlers.on_complete if handlers else None
+        self.lifecycle_handler = handlers.on_lifecycle if handlers else None
 
     def list_planner_workers(self) -> list[BackgroundJobInfo]:
         return list(self.active_workers)
@@ -737,23 +739,12 @@ async def test_planner_turn_surfaces_approval_while_user_cron_still_auto_denies(
         await runtime.stop()
 
 
-class _RestartApprovalRuntime(_ApprovalTestRuntime):
-    """Runtime double that also captures Worker lifecycle callback for restart tests."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.lifecycle_handler = None
-
-    def set_planner_worker_lifecycle_handler(self, handler: object) -> None:
-        self.lifecycle_handler = handler
-
-
 async def test_restart_wakes_planner_for_interrupted_workers_and_never_auto_approves(
     tmp_path: Path,
 ) -> None:
     config = TalonConfig(assistant_id="test", home=tmp_path / "home")
     channel1 = _owner_channel("U_OWNER")
-    runtime1 = _RestartApprovalRuntime()
+    runtime1 = _ApprovalTestRuntime()
     host1 = TalonHost(
         config=config,
         agent=runtime1,
@@ -821,7 +812,7 @@ async def test_restart_wakes_planner_for_interrupted_workers_and_never_auto_appr
 
     # Start host2 from the same assistant home while /planner is still on.
     channel2 = _owner_channel("U_OWNER")
-    runtime2 = _RestartApprovalRuntime()
+    runtime2 = _ApprovalTestRuntime()
     host2 = TalonHost(
         config=config,
         agent=runtime2,
@@ -844,7 +835,7 @@ async def test_restart_wakes_planner_for_interrupted_workers_and_never_auto_appr
 
     # Restarting host3 now should NOT trigger another recovery wake.
     channel3 = _owner_channel("U_OWNER")
-    runtime3 = _RestartApprovalRuntime()
+    runtime3 = _ApprovalTestRuntime()
     host3 = TalonHost(
         config=config,
         agent=runtime3,
@@ -864,7 +855,7 @@ async def test_restart_does_not_wake_planner_when_disabled_or_after_normal_compl
 ) -> None:
     config = TalonConfig(assistant_id="test", home=tmp_path / "home")
     channel1 = _owner_channel("U_OWNER")
-    runtime1 = _RestartApprovalRuntime()
+    runtime1 = _ApprovalTestRuntime()
     host1 = TalonHost(
         config=config,
         agent=runtime1,
@@ -909,7 +900,7 @@ async def test_restart_does_not_wake_planner_when_disabled_or_after_normal_compl
     await host1.stop()
 
     channel2 = _owner_channel("U_OWNER")
-    runtime2 = _RestartApprovalRuntime()
+    runtime2 = _ApprovalTestRuntime()
     host2 = TalonHost(
         config=config,
         agent=runtime2,
@@ -1391,7 +1382,7 @@ async def test_late_worker_callbacks_cannot_target_rebound_home(tmp_path: Path) 
         source_label="Planner Worker `worker` (subagent-old)",
     )
 
-    class _LateWorkerRuntime(_RestartApprovalRuntime):
+    class _LateWorkerRuntime(_ApprovalTestRuntime):
         late_callback: asyncio.Task[ToolApprovalDecision] | None = None
 
         async def invoke_planner(self, request: AgentRequest) -> AgentResult:

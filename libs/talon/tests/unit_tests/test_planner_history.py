@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
     from deepagents_talon.archive import SearchPage
+    from deepagents_talon.interfaces import PlannerWorkerHandlers
     from deepagents_talon.store_archive import StoreConversationArchive
 
 
@@ -582,7 +583,6 @@ class _FakeResetRuntime:
     def __init__(self) -> None:
         self.cleared: list[tuple[str, str]] = []
         self.cancelled_workers = 0
-        self.worker_handler: object = None
 
     async def start(self) -> None:
         return None
@@ -596,8 +596,8 @@ class _FakeResetRuntime:
     async def clear_history(self, channel: str, chat: str) -> None:
         self.cleared.append((channel, chat))
 
-    def set_planner_worker_handler(self, handler: object) -> None:
-        self.worker_handler = handler
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        del handlers
 
     def list_planner_workers(self) -> list[object]:
         return []

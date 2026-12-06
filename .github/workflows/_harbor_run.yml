@@ -1245,6 +1245,15 @@ jobs:
               esac
               ;;
           esac
+          # Copilot assumes a 128K prompt limit for models outside its catalog.
+          case "$HARBOR_AGENT_IMPL:$HARBOR_MODEL" in
+            copilot-cli:openai:gpt-6.1-sol)
+              agent_env_args+=(
+                --agent-env COPILOT_PROVIDER_MAX_PROMPT_TOKENS=922000
+                --agent-env COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=128000
+              )
+              ;;
+          esac
           # Headless CLIs can start their first turn before task MCP servers
           # connect, leaving the turn without the task's tools (APEX `world`).
           case "$HARBOR_AGENT_IMPL" in

@@ -570,6 +570,82 @@ async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool
         await runtime.stop()
 
 
+async def test_worker_completion_can_start_a_followup_planner_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planner_model = RecordingToolModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "task",
+                        "id": "follow-up",
+                        "args": {"subagent_type": "worker", "description": "Verify the result"},
+                    }
+                ],
+            ),
+            AIMessage(content="Handled worker result."),
+        ]
+    )
+    worker_model = RecordingToolModel(responses=[AIMessage(content="Verified the result.")])
+    monkeypatch.setattr(
+        "deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: planner_model
+    )
+    monkeypatch.setattr(
+        "deepagents_talon.subagents.create_agent",
+        lambda **kwargs: create_agent(**{**kwargs, "model": worker_model}),
+    )
+    runtime = DeepAgentRuntime(
+        model="test:planner",
+        assistant_dir=tmp_path,
+        backend=FilesystemBackend(root_dir=tmp_path),
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        env={},
+    )
+    planner_turn: asyncio.Future[asyncio.Task[bool]] = asyncio.get_running_loop().create_future()
+    followup: asyncio.Future[BackgroundJobInfo] = asyncio.get_running_loop().create_future()
+
+    async def run_planner(info: BackgroundJobInfo) -> bool:
+        in_subagent = _IN_SUBAGENT.get()
+        await runtime.invoke_planner(
+            AgentRequest(conversation_id="planner:0", text=f"[worker] {info.result}")
+        )
+        return in_subagent
+
+    def on_complete(info: BackgroundJobInfo) -> None:
+        if not planner_turn.done():
+            planner_turn.set_result(asyncio.create_task(run_planner(info)))
+        else:
+            followup.set_result(info)
+
+    @tool
+    async def first_worker(description: str, subagent_type: str) -> str:
+        """Return a result for Planner to verify."""
+        return f"{subagent_type}: {description} is ready for verification."
+
+    runtime.set_planner_worker_handlers(PlannerWorkerHandlers(on_complete=on_complete))
+    await runtime.start()
+    try:
+        await runtime.planner_background.awrap_tool_call(
+            _make_task_request(first_worker, "planner:0", description="Initial work"),
+            _unused_handler,
+        )
+        turn = await asyncio.wait_for(planner_turn, timeout=5)
+        in_subagent = await asyncio.wait_for(turn, timeout=5)
+        task_result = next(
+            message
+            for message in planner_model._seen_messages[-1]
+            if isinstance(message, ToolMessage) and message.tool_call_id == "follow-up"
+        )
+        assert in_subagent is False, task_result.text
+        assert "Started background subagent" in task_result.text
+        assert (await asyncio.wait_for(followup, timeout=5)).result == "Verified the result."
+    finally:
+        await runtime.stop()
+
+
 async def test_host_routes_planner_worker_results_exclusively_to_planner_and_groups_status(
     tmp_path: Path,
 ) -> None:

@@ -8,10 +8,7 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
-
-if TYPE_CHECKING:
-    from deepagents_talon.deadlines import Deadline
+from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,19 +96,6 @@ class AuthorizationAttempt:
     binding: AuthorizationBinding | None = None
     completed: bool = False
     terminal: bool = field(default=False, kw_only=True)
-    deadline: Deadline | None = field(default=None, init=False, repr=False, compare=False)
-
-    def bind(self, binding: AuthorizationBinding) -> None:
-        """Pause the tool deadline while this prompt is outstanding."""
-        if self.deadline is not None:
-            self.deadline.pause()
-        self.binding = binding
-
-    def complete(self) -> None:
-        """Resume the tool deadline once credentials are persisted."""
-        self.completed = True
-        if self.deadline is not None:
-            self.deadline.resume()
 
 
 _AUTHORIZATION_HANDLER: contextvars.ContextVar[AuthorizationHandler | None] = (

@@ -1413,7 +1413,7 @@ async def test_remote_connection_configures_bounded_transport_timeouts(
     )
     assert isinstance(transport, expected_cls)
     if isinstance(transport, SSETransport):
-        assert transport.sse_read_timeout == timedelta(seconds=mcp.MCP_CALL_TIMEOUT_SECONDS)
+        assert transport.sse_read_timeout == timedelta(seconds=mcp._MCP_READ_TIMEOUT_SECONDS)
 
     factory = transport.httpx_client_factory
     assert factory is not None
@@ -1423,9 +1423,10 @@ async def test_remote_connection_configures_bounded_transport_timeouts(
     tighter_client = factory(timeout=httpx2.Timeout(5.0, read=20.0))
     unbounded_client = factory(timeout=httpx2.Timeout(None))
     try:
+        assert default_client.headers["X-Test"] == "1"
         for client in (default_client, clamped_client, unbounded_client):
             assert client.timeout.connect == mcp._MCP_CONNECT_TIMEOUT_SECONDS
-            assert client.timeout.read == mcp.MCP_CALL_TIMEOUT_SECONDS
+            assert client.timeout.read == mcp._MCP_READ_TIMEOUT_SECONDS
             assert client.timeout.write == mcp._MCP_CONNECT_TIMEOUT_SECONDS
             assert client.timeout.pool == mcp._MCP_CONNECT_TIMEOUT_SECONDS
             assert client.follow_redirects is False

@@ -39,7 +39,6 @@ from deepagents_talon.authorization import (
     set_authorization_attempt,
     set_authorization_invocation,
 )
-from deepagents_talon.deadlines import Deadline, run_with_utc_deadline
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
     FileTokenStorage,
@@ -76,7 +75,7 @@ logger = logging.getLogger(__name__)
 _MCP_CONFIG_ENV = "DEEPAGENTS_TALON_MCP_CONFIG"
 _MCP_LOAD_TIMEOUT_SECONDS = 30
 _MCP_CONNECT_TIMEOUT_SECONDS = 15.0
-MCP_CALL_TIMEOUT_SECONDS = 90.0
+_MCP_READ_TIMEOUT_SECONDS = 90.0
 _DEFAULT_MCP_CONFIG = Path(".deepagents/.mcp.json")
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^{}]*))?\}")
 _SERVER_NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -350,7 +349,6 @@ class MCPToolProvider:
                     force_authorization=reauthenticate,
                 ),
                 attempt=attempt,
-                timeout_seconds=None,
             )
             if not opened:
                 return {"status": "failed", "server_name": server_name}
@@ -431,11 +429,8 @@ async def load_mcp_tools(config: TalonConfig) -> MCPTools:
         try:
             connection, transport = await _connection(name, server)
             adapter = MCPAdapter(connection)
-            loaded = await run_with_utc_deadline(
-                adapter.list_tools,
-                timeout_seconds=_MCP_LOAD_TIMEOUT_SECONDS,
-                timeout_message=f"MCP server {name!r} tool discovery timed out",
-            )
+            async with asyncio.timeout(_MCP_LOAD_TIMEOUT_SECONDS):
+                loaded = await adapter.list_tools()
             for tool in loaded:
                 tool.name = f"{name}_{tool.name}"
                 tool.metadata = {
@@ -642,17 +637,12 @@ async def _run_authorized[AuthorizedResult](
     operation: Callable[[], Awaitable[AuthorizedResult]],
     *,
     attempt: AuthorizationAttempt | None = None,
-    timeout_seconds: float | None = MCP_CALL_TIMEOUT_SECONDS,
 ) -> AuthorizedResult:
     attempt = attempt or AuthorizationAttempt()
     invocation_token = set_authorization_invocation(invocation_id)
     attempt_token = set_authorization_attempt(attempt)
     try:
-        if timeout_seconds is None:
-            result = await operation()
-        else:
-            attempt.deadline = Deadline(timeout_seconds, "MCP tool call timed out")
-            result = await attempt.deadline.run(operation)
+        result = await operation()
     except asyncio.CancelledError:
         await _finish_authorization(
             attempt,
@@ -672,7 +662,6 @@ async def _run_authorized[AuthorizedResult](
         await _finish_authorization(attempt)
         return result
     finally:
-        attempt.deadline = None
         reset_authorization_attempt(attempt_token)
         reset_authorization_invocation(invocation_token)
 
@@ -940,7 +929,7 @@ async def _remote_connection(  # noqa: PLR0913  # keeps distinct OAuth modes exp
             "url": url,
             "transport": "sse" if transport == "sse" else "http",
             "headers": headers or {},
-            "sse_read_timeout": MCP_CALL_TIMEOUT_SECONDS,
+            "sse_read_timeout": _MCP_READ_TIMEOUT_SECONDS,
         }
     )
     remote.auth = auth
@@ -962,7 +951,7 @@ def _mcp_http_client(
 ) -> httpx2.AsyncClient:
     """Build an httpx2 client with bounded connect/read timeouts."""
     connect = _MCP_CONNECT_TIMEOUT_SECONDS
-    read = MCP_CALL_TIMEOUT_SECONDS
+    read = _MCP_READ_TIMEOUT_SECONDS
     bounded = httpx2.Timeout(
         connect=_clamp_timeout(None if timeout is None else timeout.connect, connect),
         read=_clamp_timeout(None if timeout is None else timeout.read, read),

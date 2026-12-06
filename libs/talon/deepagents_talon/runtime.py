@@ -1056,9 +1056,7 @@ class DeepAgentRuntime:
 
     async def recover_planner_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the Planner's latest checkpoint."""
-        planner_graph, _ = self._planner_state_cache
-        if planner_graph is None:
-            return
+        planner_graph, _ = await self._planner_graph_snapshot()
         await self._recover_graph_interrupted(planner_graph, conversation_id)
 
     async def _recover_graph_interrupted(self, graph: object, conversation_id: str) -> None:

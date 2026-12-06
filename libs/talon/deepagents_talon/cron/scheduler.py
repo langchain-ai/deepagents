@@ -181,6 +181,7 @@ class PersistentCronScheduler:
             )
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
+        """Record a Planner wake as ok after best-effort enqueue, not turn completion."""
         claimed = self.store.advance_next_run(job.id, now=now)
         if claimed is None:
             return

@@ -15,7 +15,7 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.background import _IN_SUBAGENT
+from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.effort import ACTIVE_EFFORT
@@ -483,6 +483,7 @@ class _PlannerCapableAgent:
         self.main_requests: list[AgentRequest] = []
         self.planner_requests: list[AgentRequest] = []
         self.recovered_planner: list[str] = []
+        self.recovered_main: list[str] = []
         self.default_model = "anthropic:claude-sonnet-4-6"
         self.on_main: object = None
         self.on_planner: object = None
@@ -511,7 +512,7 @@ class _PlannerCapableAgent:
         return AgentResult(text=f"Main: {request.text}")
 
     async def recover_interrupted(self, conversation_id: str) -> None:
-        del conversation_id
+        self.recovered_main.append(conversation_id)
 
     async def invoke_planner(self, request: AgentRequest) -> AgentResult:
         self.planner_requests.append(request)
@@ -603,7 +604,16 @@ async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path
         await host.stop()
 
 
-@pytest.mark.parametrize("command", [None, "/planner off", "/planner reset"])
+async def _assert_stale_handoff_rejected(agent: _PlannerCapableAgent) -> None:
+    stale_handoff = agent.main_requests[0].planner_message_handler
+    stale_delivery = agent.planner_requests[0].planner_main_agent_handler
+    assert stale_handoff is not None
+    assert stale_delivery is not None
+    assert "Queued" not in await stale_handoff("stale handoff")
+    assert "Queued" not in await stale_delivery("stale delivery")
+
+
+@pytest.mark.parametrize("command", [None, "/planner off", "/planner reset", "/planner on"])
 async def test_host_planner_delivery_waits_for_active_human_turn_without_interrupting(
     tmp_path: Path,
     command: str | None,
@@ -643,14 +653,15 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
         await host.receive_message(channel, _dm("owner-1", "long question", "dm-home"))
         await asyncio.wait_for(human_started.wait(), timeout=2)
         await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
-        await asyncio.sleep(0.05)
 
         # Delivery must NOT have interrupted or started while human turn is still running.
         assert order == ["human_start"]
 
         human_turn = host._tasks[agent.main_requests[0].conversation_id]
         if command is not None:
-            await host.receive_message(channel, _dm("owner-1", command))
+            target = "dm-new-home" if command == "/planner on" else "dm-home"
+            await host.receive_message(channel, _dm("owner-1", command, target))
+            await _assert_stale_handoff_rejected(agent)
         release_human.set()
         await asyncio.wait_for(human_turn, timeout=2)
         if command is not None:
@@ -728,4 +739,176 @@ async def test_host_planner_off_cancels_in_flight_and_reset_vs_new_are_isolated(
         assert agent.main_requests[-1].conversation_id != main_id_before
         assert agent.planner_requests[-1].conversation_id == "planner:1"
     finally:
+        await host.stop()
+
+
+@pytest.mark.parametrize("command", ["/planner on", "/planner reset"])
+async def test_lifecycle_change_cancels_spawned_delivery_turn(tmp_path: Path, command: str) -> None:
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    delivery_started = asyncio.Event()
+    delivery_cancelled = asyncio.Event()
+    progress_suppressed = asyncio.Event()
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        assert request.metadata.get("planner_delivery")
+        delivery_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            delivery_cancelled.set()
+            assert request.message_handler is not None
+            if not (await request.message_handler("Stale progress")).success:
+                progress_suppressed.set()
+        return AgentResult(text="Stale final reply")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        assert request.planner_main_agent_handler is not None
+        await request.planner_main_agent_handler("Start delivery")
+        await request.planner_main_agent_handler("Leave a second delivery queued")
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+    host = TalonHost(
+        config=TalonConfig.from_env({}, base_home=tmp_path), agent=agent, channels=[channel]
+    )
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-old"))
+        assert host.enqueue_planner_event(PlannerEvent(source="wake", text="Dispatch"))
+        await asyncio.wait_for(delivery_started.wait(), timeout=2)
+
+        rebound = command == "/planner on"
+        await host.receive_message(
+            channel, _dm("owner-1", command, "dm-new" if rebound else "dm-old")
+        )
+        assert delivery_cancelled.is_set()
+        assert progress_suppressed.is_set()
+        assert len(agent.main_requests) == 1
+        assert not any("Stale" in text for _, text in channel.sent)
+        assert planner_thread_id(host.planner_state) == ("planner:0" if rebound else "planner:1")
+    finally:
+        await host.stop()
+
+
+async def _queue_planner_delivery(request: AgentRequest) -> AgentResult:
+    assert request.planner_main_agent_handler is not None
+    await request.planner_main_agent_handler("Planner update")
+    return AgentResult(text="")
+
+
+@pytest.mark.parametrize("command", ["/planner off", "/planner reset"])
+async def test_main_background_result_reaches_home_after_planner_delivery(
+    tmp_path: Path, command: str
+) -> None:
+    channel = _operator_channel("owner-1")
+
+    class Agent(_PlannerCapableAgent):
+        background = BackgroundSubagents()
+
+    agent = Agent()
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if request.metadata.get("background_delivery"):
+            assert "planner_delivery" not in request.metadata
+            results = agent.background.results(request.conversation_id)
+            assert list(results.values()) == ["Main worker finished"]
+            agent.background.acknowledge(results)
+            return AgentResult(text="Main worker finished")
+        if request.metadata.get("planner_delivery"):
+            agent.delivery_done.set()
+        return AgentResult(text="OK")
+
+    agent.on_planner = _queue_planner_delivery
+    agent.on_main = handle_main
+    host = TalonHost(
+        config=TalonConfig.from_env({}, base_home=tmp_path), agent=agent, channels=[channel]
+    )
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on"))
+        await host.receive_message(channel, _dm("owner-1", "Start a background task"))
+        assert host.enqueue_planner_event(PlannerEvent(source="wake", text="Dispatch"))
+        await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
+        assert host._planner_delivery_task is not None
+        await asyncio.wait_for(host._planner_delivery_task, timeout=2)
+        owner = agent.main_requests[0].conversation_id
+        assert agent.background.deliver(owner, "worker", "Main worker finished")
+
+        await host.receive_message(channel, _dm("owner-1", command))
+        await host._dispatch_background_results()
+        if follow_up := host._tasks.get(owner):
+            await asyncio.wait_for(follow_up, timeout=2)
+
+        assert ("dm-home", "Main worker finished") in channel.sent
+    finally:
+        await host.stop()
+
+
+@pytest.mark.parametrize("finish_before_retry", [False, True])
+async def test_planner_off_retry_recovers_timed_out_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, finish_before_retry: bool
+) -> None:
+    channel = _operator_channel("owner-1")
+    release = asyncio.Event()
+    retry_waiting = asyncio.Event()
+
+    agent = _PlannerCapableAgent()
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if not request.metadata.get("planner_delivery"):
+            return AgentResult(text="Main is available")
+        agent.delivery_done.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            await release.wait()
+        return AgentResult(text="Stale delivery")
+
+    agent.on_main = handle_main
+    agent.on_planner = _queue_planner_delivery
+    host = TalonHost(
+        config=TalonConfig.from_env({}, base_home=tmp_path), agent=agent, channels=[channel]
+    )
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on"))
+        assert host.enqueue_planner_event(PlannerEvent(source="wake", text="Dispatch"))
+        await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
+        owner = agent.main_requests[0].conversation_id
+        delivery = host._tasks[owner]
+        off = _dm("owner-1", "/planner off")
+
+        monkeypatch.setattr("deepagents_talon.host._CANCEL_TIMEOUT_SECONDS", 0.02)
+        await host.receive_message(channel, off)
+        assert host.planner_state.enabled
+        assert "Could not stop all Planner work" in channel.sent[-1][1]
+        assert not delivery.done()
+        assert not agent.recovered_main
+
+        monkeypatch.setattr("deepagents_talon.host._CANCEL_TIMEOUT_SECONDS", 2)
+        cancel_turns = host._cancel_planner_delivery_turns
+
+        async def observe_retry() -> bool:
+            retry_waiting.set()
+            return await cancel_turns()
+
+        monkeypatch.setattr(host, "_cancel_planner_delivery_turns", observe_retry)
+        if finish_before_retry:
+            release.set()
+            await asyncio.wait_for(delivery, timeout=2)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(host.receive_message(channel, off))
+            await asyncio.wait_for(retry_waiting.wait(), timeout=2)
+            release.set()
+
+        assert not host.planner_state.enabled
+        assert agent.recovered_main == [owner]
+        assert not any(text == "Stale delivery" for _, text in channel.sent)
+        await host.receive_message(channel, _dm("owner-1", "Continue in Home"))
+        await asyncio.wait_for(host._tasks[owner], timeout=2)
+        assert ("dm-home", "Main is available") in channel.sent
+    finally:
+        release.set()
         await host.stop()

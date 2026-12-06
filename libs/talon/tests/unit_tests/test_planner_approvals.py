@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+import pytest
 from deepagents.backends import StateBackend
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -1144,10 +1145,12 @@ async def test_worker_approval_expiry_emits_resumed_lifecycle_event() -> None:
     await asyncio.wait_for(done.wait(), timeout=2)
 
 
-async def test_rebinding_home_rejects_visible_and_queued_planner_approvals(
+@pytest.mark.parametrize("command", ["/planner on", "/planner reset"])
+async def test_lifecycle_change_invalidates_visible_and_queued_planner_approvals(
     tmp_path: Path,
+    command: str,
 ) -> None:
-    """A rebind denies outstanding requests without moving prompts or cancelling jobs."""
+    """A lifecycle change settles outstanding requests without sending stale prompts."""
     channel = _owner_channel("U_OWNER")
     config = TalonConfig(assistant_id="test", home=tmp_path)
 
@@ -1198,21 +1201,28 @@ async def test_rebinding_home_rejects_visible_and_queued_planner_approvals(
         assert host._pending_planner_approvals
         assert host.planner_state.pending_planner_approval_tools == ("deploy_fix",)
 
+        rebound = command == "/planner on"
+        target = "D_NEW" if rebound else "D_OLD"
         await host.receive_message(
             channel,
             ChannelMessage(
-                conversation_id="D_NEW",
-                text="/planner on",
+                conversation_id=target,
+                text=command,
                 sender_id="U_OWNER",
                 metadata={"is_dm": True},
             ),
         )
-        assert await asyncio.wait_for(asyncio.gather(*pending_tasks), 1) == ["reject", "reject"]
-        assert not any(chat == "D_NEW" and "deploy_fix" in text for chat, text in channel.sent)
-
-        assert host._pending_planner_approvals == {}
+        visible, queued = await asyncio.wait_for(
+            asyncio.gather(*pending_tasks, return_exceptions=True), 1
+        )
+        if rebound:
+            assert visible == "reject"
+        else:
+            assert isinstance(visible, asyncio.CancelledError)
+        assert queued == "reject"
+        assert sum("deploy_fix" in text for _, text in channel.sent) == 1
         assert host.planner_state.home is not None
-        assert host.planner_state.home.conversation_id == "D_NEW"
+        assert host.planner_state.home.conversation_id == target
         assert host.planner_state.pending_planner_approval_tools == ()
     finally:
         await host.stop()
@@ -1357,4 +1367,70 @@ async def test_bare_yes_reaches_main_agent_and_does_not_approve_worker(tmp_path:
         assert await asyncio.wait_for(worker, timeout=1.0) == "approve"
         assert len(received_texts) == 5
     finally:
+        await host.stop()
+
+
+async def test_late_worker_callbacks_cannot_target_rebound_home(tmp_path: Path) -> None:
+    channel = _owner_channel("U_OWNER")
+    release_worker = asyncio.Event()
+    stale_approval = ToolApprovalRequest(
+        conversation_id="subagent-old",
+        interrupt_id="int-old",
+        action_requests=({"name": "old_tool", "args": {}},),
+        source_label="Planner Worker `worker` (subagent-old)",
+    )
+
+    class _LateWorkerRuntime(_RestartApprovalRuntime):
+        late_callback: asyncio.Task[ToolApprovalDecision] | None = None
+
+        async def invoke_planner(self, request: AgentRequest) -> AgentResult:
+            if self.late_callback is None:
+                self.late_callback = asyncio.create_task(self._emit_late_callbacks())
+            return await super().invoke_planner(request)
+
+        async def _emit_late_callbacks(self) -> ToolApprovalDecision:
+            await release_worker.wait()
+            assert self.worker_handler is not None
+            assert self.lifecycle_handler is not None
+            assert self.approval_handler is not None
+            self.lifecycle_handler(
+                WorkerLifecycleEvent(kind="resumed", task_id="subagent-old", name="worker")
+            )
+            self.worker_handler(
+                BackgroundJobInfo(
+                    "subagent-old", "planner:0", "worker", "finished", result="old result"
+                )
+            )
+            return await self.approval_handler(stale_approval)
+
+    runtime = _LateWorkerRuntime()
+    config = TalonConfig(assistant_id="test", home=tmp_path)
+    host = TalonHost(config=config, agent=runtime, channels=[channel], planner_debounce_seconds=0)
+    await host.start()
+    try:
+        for target in ("D_OLD", "D_NEW"):
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    target, "/planner on", sender_id="U_OWNER", metadata={"is_dm": True}
+                ),
+            )
+            if target == "D_OLD":
+                assert host.enqueue_planner_event(PlannerEvent(source="wake", text="start worker"))
+                await asyncio.wait_for(runtime.planner_called.wait(), 1)
+                runtime.planner_called.clear()
+        assert runtime.late_callback is not None
+        release_worker.set()
+        assert await asyncio.wait_for(runtime.late_callback, 1) == "reject"
+        assert host.planner_state.in_flight_workers == ()
+        assert not any("old_tool" in text for _, text in channel.sent)
+        assert host.enqueue_planner_event(PlannerEvent(source="wake", text="new Home wake"))
+        await asyncio.wait_for(runtime.planner_called.wait(), 1)
+        assert len(runtime.planner_requests) == 2
+        assert "old result" not in runtime.planner_requests[1].text
+        assert runtime.planner_requests[1].conversation_id == "planner:0"
+    finally:
+        if runtime.late_callback is not None and not runtime.late_callback.done():
+            runtime.late_callback.cancel()
+            await asyncio.gather(runtime.late_callback, return_exceptions=True)
         await host.stop()

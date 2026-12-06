@@ -1,0 +1,673 @@
+"""Unit tests for searchable Planner history and Home Conversation archive access."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import ToolException
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.store.memory import InMemoryStore
+from pydantic import Field
+
+from deepagents_talon.archive import ArchiveScope, conversation_tools, planner_history_tools
+from deepagents_talon.archive_saver import ConversationSaver
+from deepagents_talon.background import _IN_SUBAGENT
+from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.config import TalonConfig
+from deepagents_talon.host import TalonHost
+from deepagents_talon.interfaces import (
+    AgentRequest,
+    AgentResult,
+    ChannelMessage,
+)
+from deepagents_talon.planner import (
+    PLANNER_ARCHIVE_SCOPE,
+    PLANNER_HOME_ACTIVE,
+    PlannerEvent,
+    PlannerState,
+    current_planner_history_scope,
+    planner_thread_id,
+)
+from deepagents_talon.runtime import DeepAgentRuntime
+from tests.archive_helpers import make_runtime, make_saver, open_vector_archive
+from tests.conftest import RecordingChannel
+from tests.store_archive_contract import StaticEmbeddings
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+    from langchain_core.runnables import Runnable
+    from langchain_core.tools import BaseTool
+
+    from deepagents_talon.archive import SearchPage
+    from deepagents_talon.store_archive import StoreConversationArchive
+
+
+class _RecordingModel(BaseChatModel):
+    seen_tools: list[list[str]] = Field(default_factory=list)
+    bound_tools: list[str] = Field(default_factory=list)
+    reply: str = "ack"
+
+    def __hash__(self) -> int:
+        return object.__hash__(self)
+
+    @property
+    def _llm_type(self) -> str:
+        return "recording-planner-history"
+
+    def bind_tools(
+        self,
+        tools: Sequence[dict[str, object] | type | object | BaseTool],
+        *,
+        tool_choice: str | None = None,
+        **kwargs: object,
+    ) -> Runnable:
+        del tool_choice, kwargs
+        names: list[str] = []
+        for item in tools:
+            name = getattr(item, "name", None)
+            if isinstance(name, str):
+                names.append(name)
+            elif isinstance(item, dict) and isinstance(item.get("name"), str):
+                names.append(str(item["name"]))
+        return self.model_copy(update={"bound_tools": names})
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: object = None,
+        **kwargs: object,
+    ) -> ChatResult:
+        del messages, stop, run_manager, kwargs
+        self.seen_tools.append(list(self.bound_tools))
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.reply))])
+
+
+async def _wait_for_vectors(archive: StoreConversationArchive) -> None:
+    assert archive.vectors is not None
+    async with asyncio.timeout(3):
+        while True:
+            if not await archive.index_pending(PLANNER_ARCHIVE_SCOPE):
+                break
+            await asyncio.sleep(0.01)
+    async with archive.vectors.lock:
+        pass
+
+
+async def _wait_for_host_turns(host: TalonHost) -> None:
+    tasks = list(host._tasks.values())
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_planner_turns_archive_under_planner_scope_and_survive_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def planner_factory(**kwargs: object):
+        async def reply(state: MessagesState):
+            prompt = state["messages"][-1].text
+            return {"messages": [AIMessage(f"planned: {prompt}")]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("reply", reply)
+        graph.add_edge(START, "reply")
+        graph.add_edge("reply", END)
+        return graph.compile(checkpointer=kwargs["checkpointer"])
+
+    monkeypatch.setattr("deepagents_talon.runtime.create_agent", planner_factory)
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", planner_factory)
+
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        runtime = make_runtime(saver, tmp_path)
+        runtime.env = {}
+        await runtime.start()
+        try:
+            gen0 = planner_thread_id(PlannerState(enabled=True, thread_generation=0))
+            gen1 = planner_thread_id(PlannerState(enabled=True, thread_generation=1))
+            home_meta = {
+                "trigger": "planner",
+                "history_channel": "slack",
+                "history_chat": "DHOME",
+            }
+            await runtime.invoke_planner(
+                AgentRequest(gen0, "[main_agent]\nTrack CVE-2026-0001", metadata=home_meta)
+            )
+            await runtime.invoke_planner(
+                AgentRequest(gen1, "[worker | goal: cve]\nPatched in v2", metadata=home_meta)
+            )
+        finally:
+            await runtime.stop()
+
+        sessions = await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE)
+        assert set(sessions) == {gen0, gen1}
+        # Planner turns must not leak into the Home Conversation archive.
+        home_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
+        assert await saver.archive.sessions(home_scope) == []
+
+        page = await saver.archive.search_page(PLANNER_ARCHIVE_SCOPE, query="CVE-2026-0001")
+        assert any("CVE-2026-0001" in hit["text"] for hit in page["results"])
+        assert any(hit["session_id"] == gen0 for hit in page["results"])
+
+        entries = await saver.archive.entries(PLANNER_ARCHIVE_SCOPE, session_id=gen1)
+        assert any("Patched in v2" in entry["text"] for entry in entries)
+        assert any("planned:" in entry["text"] for entry in entries)
+        assert PLANNER_HOME_ACTIVE.get() is False
+
+
+async def test_planner_history_vector_search_indexes_planner_turns(tmp_path: Path) -> None:
+    index = {"dims": 2, "embed": StaticEmbeddings(), "fields": ["text"]}
+    vector_store = InMemoryStore(index=index)
+    async with open_vector_archive(tmp_path / "archive.sqlite", store=vector_store) as archive:
+        saver = ConversationSaver(InMemorySaver(), archive=archive)
+        model = _RecordingModel(reply="scheduled garage inspection for the vehicle")
+        runtime = DeepAgentRuntime(
+            model=model,
+            checkpointer=saver,
+            assistant_dir=tmp_path,
+            include_web_tools=False,
+            skills=(),
+            memory=(),
+            env={},
+        )
+        await runtime.start()
+        try:
+            gen0 = planner_thread_id(PlannerState(enabled=True, thread_generation=0))
+            await runtime.invoke_planner(
+                AgentRequest(
+                    gen0,
+                    "[main_agent]\nTrack automobile maintenance",
+                    metadata={
+                        "trigger": "planner",
+                        "history_channel": "slack",
+                        "history_chat": "DHOME",
+                    },
+                )
+            )
+            await _wait_for_vectors(archive)
+            page = await archive.search_page(PLANNER_ARCHIVE_SCOPE, query="car")
+            assert page["semantic_status"] == "completed"
+            assert any("automobile maintenance" in hit["text"] for hit in page["results"])
+        finally:
+            await runtime.stop()
+
+
+async def test_planner_history_tools_are_home_only_and_search_across_reset(tmp_path: Path) -> None:
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        model = _RecordingModel(reply="ok")
+        runtime = DeepAgentRuntime(
+            model=model,
+            checkpointer=saver,
+            assistant_dir=tmp_path,
+            include_web_tools=False,
+            skills=(),
+            memory=(),
+            env={},
+        )
+        await runtime.start()
+        try:
+            gen0 = planner_thread_id(PlannerState(enabled=True, thread_generation=0))
+            gen1 = planner_thread_id(PlannerState(enabled=True, thread_generation=1))
+            meta = {"trigger": "planner", "history_channel": "slack", "history_chat": "DHOME"}
+            await runtime.invoke_planner(
+                AgentRequest(gen0, "[main_agent]\nalpha goal", metadata=meta)
+            )
+            await runtime.invoke_planner(AgentRequest(gen1, "[worker]\nbeta result", metadata=meta))
+
+            # Home Conversation turn sees all three planner history tools.
+            await runtime.invoke(
+                AgentRequest(
+                    "slack:DHOME:0",
+                    "what did the planner do?",
+                    metadata={"history_channel": "slack", "history_chat": "DHOME"},
+                    planner_home=True,
+                )
+            )
+            home_tools = set(model.seen_tools[-1])
+            assert {
+                "search_planner_history",
+                "read_planner_history",
+                "list_planner_history",
+            } <= home_tools
+
+            # Non-Home Conversation turn hides all three planner history tools.
+            await runtime.invoke(
+                AgentRequest(
+                    "slack:CGROUP:0",
+                    "status?",
+                    metadata={"history_channel": "slack", "history_chat": "CGROUP"},
+                    planner_home=False,
+                )
+            )
+            other_tools = set(model.seen_tools[-1])
+            assert not (
+                {
+                    "search_planner_history",
+                    "read_planner_history",
+                    "list_planner_history",
+                }
+                & other_tools
+            )
+
+            # Direct tool behavior searches and reads across /planner reset.
+            tools = {
+                item.name: item
+                for item in planner_history_tools(
+                    saver.archive,
+                    lambda: PLANNER_ARCHIVE_SCOPE,
+                )
+            }
+            page = await tools["search_planner_history"].ainvoke({"query": "alpha"})
+            assert [hit["session_id"] for hit in page["results"]] == [gen0]
+            listed = await tools["list_planner_history"].ainvoke({"limit": 10})
+            assert {item["session_id"] for item in listed} == {gen0, gen1}
+            read = await tools["read_planner_history"].ainvoke({"session_id": gen1})
+            assert any("beta result" in entry["text"] for entry in read)
+        finally:
+            await runtime.stop()
+
+
+async def test_planner_reads_home_conversation_archive_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ToolException, match="Home Conversation"):
+        current_planner_history_scope()
+    home_token = PLANNER_HOME_ACTIVE.set(True)
+    sub_token = _IN_SUBAGENT.set(True)
+    try:
+        with pytest.raises(ToolException, match="Home Conversation"):
+            current_planner_history_scope()
+    finally:
+        _IN_SUBAGENT.reset(sub_token)
+        PLANNER_HOME_ACTIVE.reset(home_token)
+
+    tools: dict[str, BaseTool] = {}
+    search_hits: list[dict[str, object]] = []
+    listed_sessions: list[dict[str, object]] = []
+    foreign_entries: list[object] = []
+
+    def planner_factory(**kwargs: object):
+        tools.update({item.name: item for item in kwargs["tools"]})
+
+        async def reply(_state: MessagesState):
+            page = await tools["search_conversations"].ainvoke({"query": "roadmap"})
+            search_hits.extend(page["results"])
+            listed_sessions.extend(await tools["list_conversations"].ainvoke({"limit": 10}))
+            foreign_entries.extend(
+                await tools["read_conversation"].ainvoke({"session_id": "slack:COTHER:0"})
+            )
+            return {"messages": [AIMessage("checked home context")]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("reply", reply)
+        graph.add_edge(START, "reply")
+        graph.add_edge("reply", END)
+        return graph.compile(checkpointer=kwargs["checkpointer"])
+
+    monkeypatch.setattr("deepagents_talon.runtime.create_agent", planner_factory)
+
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        home_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
+        other_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="COTHER")
+        model = _RecordingModel(reply="got it")
+        runtime = DeepAgentRuntime(
+            model=model,
+            checkpointer=saver,
+            assistant_dir=tmp_path,
+            include_web_tools=False,
+            skills=(),
+            memory=(),
+            env={},
+        )
+        await runtime.start()
+        try:
+            await runtime.invoke(
+                AgentRequest(
+                    "slack:DHOME:0",
+                    "Our Q3 security roadmap prioritizes Talon planner",
+                    metadata={"history_channel": "slack", "history_chat": "DHOME"},
+                )
+            )
+            await runtime.invoke(
+                AgentRequest(
+                    "slack:COTHER:0",
+                    "Secret roadmap in another channel",
+                    metadata={"history_channel": "slack", "history_chat": "COTHER"},
+                )
+            )
+            await runtime.invoke_planner(
+                AgentRequest(
+                    planner_thread_id(PlannerState(enabled=True)),
+                    "[main_agent]\nReview Q3 roadmap",
+                    metadata={
+                        "trigger": "planner",
+                        "history_channel": "slack",
+                        "history_chat": "DHOME",
+                    },
+                )
+            )
+        finally:
+            await runtime.stop()
+
+        for main_tool in conversation_tools(saver.archive, lambda: home_scope):
+            assert tools[main_tool.name].description == main_tool.description
+            assert (
+                tools[main_tool.name].get_input_schema().model_json_schema()
+                == main_tool.get_input_schema().model_json_schema()
+            )
+        assert "delete_conversations" not in tools
+        assert not foreign_entries
+        assert [hit["session_id"] for hit in search_hits] == ["slack:DHOME:0"]
+        assert all("Secret roadmap" not in str(hit["text"]) for hit in search_hits)
+        assert [item["session_id"] for item in listed_sessions] == ["slack:DHOME:0"]
+        assert await saver.archive.sessions(home_scope) == ["slack:DHOME:0"]
+        assert await saver.archive.sessions(other_scope) == ["slack:COTHER:0"]
+
+
+async def test_reset_all_history_in_home_wipes_planner_history_but_other_chat_does_not(
+    tmp_path: Path,
+) -> None:
+    channel = RecordingChannel(provider="slack")
+    channel.config = type(
+        "Cfg",
+        (),
+        {"exposure": ChannelExposure(operator_ids=frozenset({"UOWNER"}))},
+    )()
+    config = TalonConfig(assistant_id="test", home=tmp_path, env={})
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        model = _RecordingModel(reply="recorded")
+        runtime = DeepAgentRuntime(
+            model=model,
+            checkpointer=saver,
+            assistant_dir=tmp_path,
+            include_web_tools=False,
+            skills=(),
+            memory=(),
+            env={},
+        )
+        host = TalonHost(config=config, agent=runtime, channels=[channel])
+        await host.start()
+        try:
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    conversation_id="DHOME",
+                    text="/planner on",
+                    sender_id="UOWNER",
+                    metadata={"is_dm": True},
+                ),
+            )
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    conversation_id="DHOME",
+                    text="Keep an eye on quarterly audits",
+                    sender_id="UOWNER",
+                    metadata={"is_dm": True},
+                ),
+            )
+            await _wait_for_host_turns(host)
+            await host._run_planner_turn([PlannerEvent(source="main_agent", text="Audit gen 0")])
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    conversation_id="DHOME",
+                    text="/planner reset",
+                    sender_id="UOWNER",
+                    metadata={"is_dm": True},
+                ),
+            )
+            await host._run_planner_turn([PlannerEvent(source="worker", text="Audit gen 1")])
+
+            assert set(await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE)) == {
+                "planner:0",
+                "planner:1",
+            }
+
+            # Resetting an unrelated chat must not wipe the Owner's Planner history.
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    conversation_id="COTHER",
+                    text="/reset-all-history",
+                    sender_id="UOTHER",
+                    metadata={"is_dm": False},
+                ),
+            )
+            assert set(await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE)) == {
+                "planner:0",
+                "planner:1",
+            }
+
+            # Resetting the bound Home Conversation wipes both chat and Planner history.
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    conversation_id="DHOME",
+                    text="/reset-all-history",
+                    sender_id="UOWNER",
+                    metadata={"is_dm": True},
+                ),
+            )
+            home_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
+            assert await saver.archive.sessions(home_scope) == []
+            assert await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE) == []
+            assert await saver.aget({"configurable": {"thread_id": "planner:0"}}) is None
+            assert await saver.aget({"configurable": {"thread_id": "planner:1"}}) is None
+            assert host.planner_state.thread_generation == 2
+        finally:
+            await host.stop()
+
+
+async def test_host_planner_turn_passes_home_history_scope_and_reloads_history_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_hits: list[str] = []
+    scope_errors: list[str] = []
+
+    def planner_factory(**kwargs: object):
+        tools = {item.name: item for item in kwargs["tools"]}
+
+        async def reply(_state: MessagesState):
+            page = await tools["search_conversations"].ainvoke({"query": "compliance"})
+            if isinstance(page, str):
+                scope_errors.append(page)
+            else:
+                seen_hits.extend(hit["text"] for hit in page["results"])
+            return {"messages": [AIMessage("reviewed compliance context")]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("reply", reply)
+        graph.add_edge(START, "reply")
+        graph.add_edge("reply", END)
+        return graph.compile(checkpointer=kwargs["checkpointer"])
+
+    monkeypatch.setattr("deepagents_talon.runtime.create_agent", planner_factory)
+    channel = RecordingChannel(provider="discord")
+    channel.config = type(
+        "Cfg",
+        (),
+        {"exposure": ChannelExposure(operator_ids=frozenset({"UOWNER"}))},
+    )()
+    config = TalonConfig(assistant_id="test", home=tmp_path, env={})
+
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        model = _RecordingModel(reply="noted")
+        runtime = DeepAgentRuntime(
+            model=model,
+            checkpointer=saver,
+            assistant_dir=tmp_path,
+            include_web_tools=False,
+            skills=(),
+            memory=(),
+            env={},
+        )
+        host = TalonHost(config=config, agent=runtime, channels=[channel])
+        await host.start()
+        try:
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    conversation_id="dm-1",
+                    text="/planner on",
+                    sender_id="UOWNER",
+                    metadata={"is_dm": True, "history_chat": "987654"},
+                ),
+            )
+            assert host.planner_state.home is not None
+            assert host.planner_state.home.archive_chat == "987654"
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    conversation_id="dm-1",
+                    text="SOC2 compliance evidence is due Friday",
+                    sender_id="UOWNER",
+                    metadata={"is_dm": True, "history_chat": "987654"},
+                ),
+            )
+            await _wait_for_host_turns(host)
+            events = [PlannerEvent(source="main_agent", text="check due date")]
+            await host._run_planner_turn(events)
+            assert any("SOC2 compliance evidence" in text for text in seen_hits)
+            seen_hits.clear()
+
+            search_page = saver.archive.search_page
+
+            async def search_across_reset(
+                scope: ArchiveScope, *, query: str, after: str, limit: int
+            ) -> SearchPage:
+                page = await search_page(scope, query=query, after=after, limit=limit)
+                await host.receive_message(
+                    channel,
+                    ChannelMessage(
+                        "dm-1", "/planner reset", sender_id="UOWNER", metadata={"is_dm": True}
+                    ),
+                )
+                return page
+
+            with monkeypatch.context() as patch:
+                patch.setattr(saver.archive, "search_page", search_across_reset)
+                await host._run_planner_turn(events)
+            assert not seen_hits
+            assert scope_errors == [
+                "Planner history is only available in the bound Home Conversation."
+            ]
+
+            await host._run_planner_turn(events)
+            assert any("SOC2 compliance evidence" in text for text in seen_hits)
+        finally:
+            await host.stop()
+
+        # Reloading planner state preserves history_chat.
+        reloaded = TalonHost(config=config, agent=runtime, channels=[channel])
+        assert reloaded.planner_state.home is not None
+        assert reloaded.planner_state.home.archive_chat == "987654"
+
+
+class _FakeResetRuntime:
+    history_enabled = True
+    default_model = "test:model"
+
+    def __init__(self) -> None:
+        self.cleared: list[tuple[str, str]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def invoke(self, _request: AgentRequest) -> object:
+        return type("R", (), {"text": "ok", "background_results": ()})()
+
+    async def clear_history(self, channel: str, chat: str) -> None:
+        self.cleared.append((channel, chat))
+
+
+async def test_home_history_reset_keeps_fence_through_quiesce_and_both_archive_clears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel = RecordingChannel(provider="slack")
+    channel.config = type(
+        "Cfg", (), {"exposure": ChannelExposure(operator_ids=frozenset({"UOWNER"}))}
+    )()
+    runner_cancelling = asyncio.Event()
+    release_runner = asyncio.Event()
+    retry = asyncio.Event()
+    chat_clear_started = asyncio.Event()
+    planner_clear_started = asyncio.Event()
+    release_chat_clear = asyncio.Event()
+    release_planner_clear = asyncio.Event()
+
+    class _BlockedResetRuntime(_FakeResetRuntime):
+        async def invoke_planner(self, request: AgentRequest) -> AgentResult:
+            return AgentResult(text=request.text)
+
+        async def recover_planner_interrupted(self, conversation_id: str) -> None:
+            del conversation_id
+
+        async def clear_history(self, channel: str, chat: str) -> None:
+            if channel == "planner":
+                planner_clear_started.set()
+                await release_planner_clear.wait()
+            else:
+                chat_clear_started.set()
+                await release_chat_clear.wait()
+            await super().clear_history(channel, chat)
+
+    config = TalonConfig(assistant_id="test", home=tmp_path, env={})
+    runtime = _BlockedResetRuntime()
+    host = TalonHost(config=config, agent=runtime, channels=[channel])  # type: ignore[arg-type]
+    cancel_in_flight = host.planner_runner.cancel_in_flight
+
+    async def cancel_runner() -> bool:
+        runner_cancelling.set()
+        await release_runner.wait()
+        return await cancel_in_flight() and retry.is_set()
+
+    monkeypatch.setattr(host.planner_runner, "cancel_in_flight", cancel_runner)
+
+    async def dm(command: str) -> None:
+        await host.receive_message(
+            channel, ChannelMessage("D_HOME", command, sender_id="UOWNER", metadata={"is_dm": True})
+        )
+
+    await host.start()
+    try:
+        await dm("/planner on")
+        initial_state = config.planner_state_path.read_bytes()
+        reset = asyncio.create_task(dm("/reset-all-history"))
+        await asyncio.wait_for(runner_cancelling.wait(), 1)
+        event = PlannerEvent(source="main_agent", text="queued handoff")
+        assert not host.enqueue_planner_event(event)
+        release_runner.set()
+        await asyncio.wait_for(reset, 1)
+        assert not host.enqueue_planner_event(event)
+        assert not chat_clear_started.is_set()
+        assert config.planner_state_path.read_bytes() == initial_state
+        assert "Planner is paused" in channel.sent[-1][1]
+
+        retry.set()
+        reset = asyncio.create_task(dm("/reset-all-history"))
+        await asyncio.wait_for(chat_clear_started.wait(), 1)
+        assert not host.enqueue_planner_event(event)
+        release_chat_clear.set()
+        await asyncio.wait_for(planner_clear_started.wait(), 1)
+        assert not host.enqueue_planner_event(event)
+        release_planner_clear.set()
+        await asyncio.wait_for(reset, 1)
+
+        assert runtime.cleared == [("slack", "D_HOME"), ("planner", "planner")]
+        assert host.planner_state.thread_generation == 1
+        assert host.enqueue_planner_event(event)
+    finally:
+        for signal in (retry, release_runner, release_chat_clear, release_planner_clear):
+            signal.set()
+        await host.stop()

@@ -280,22 +280,22 @@ def _selected(request: ModelRequest[Any]) -> ModelRequest[Any]:
     model = ACTIVE_MODEL.get()
     if model is not None:
         request = request.override(model=model)
-    settings = ACTIVE_EFFORT.get()
-    if settings and not _IN_SUBAGENT.get():
-        merged = {**request.model_settings, **settings}
-        if "extra_body" in settings:
-            previous = request.model_settings.get("extra_body") or {}
-            merged["extra_body"] = {
-                **previous,
-                **settings["extra_body"],
-            }
-            if "thinking" in settings["extra_body"]:
-                merged["extra_body"]["thinking"] = {
-                    **previous.get("thinking", {}),
-                    **settings["extra_body"]["thinking"],
-                }
-        request = request.override(model_settings=merged)
+    if not _IN_SUBAGENT.get() and (settings := ACTIVE_EFFORT.get()):
+        request = _with_effort(request, settings)
     return request
+
+
+def _with_effort(request: ModelRequest[Any], settings: Mapping[str, Any]) -> ModelRequest[Any]:
+    merged = {**request.model_settings, **settings}
+    if "extra_body" in settings:
+        previous = request.model_settings.get("extra_body") or {}
+        merged["extra_body"] = {**previous, **settings["extra_body"]}
+        if "thinking" in settings["extra_body"]:
+            merged["extra_body"]["thinking"] = {
+                **previous.get("thinking", {}),
+                **settings["extra_body"]["thinking"],
+            }
+    return request.override(model_settings=merged)
 
 
 def _summarization_middleware(

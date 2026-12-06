@@ -1,12 +1,15 @@
 import mimetypes
 import time
 import warnings
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain.tools import ToolRuntime
+from langchain_core.documents import Document
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -1972,7 +1975,16 @@ class TestFilesystemMiddleware:
         middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=1000)
 
         large_content = "x" * 5000
-        artifact_payload = {"structured_content": {"data": "x" * (10 * 1024**2)}} if large_artifact else {"checkpoint_ns": "tools:example"}
+        artifact_payload = (
+            {"structured_content": {"data": "x" * (10 * 1024**2)}}
+            if large_artifact
+            else {
+                "checkpoint_ns": "tools:example",
+                "id": UUID(int=1),
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "document": Document(page_content="short result"),
+            }
+        )
         tool_message = ToolMessage(
             content=large_content,
             tool_call_id="test_123",

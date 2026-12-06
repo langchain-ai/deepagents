@@ -1423,15 +1423,17 @@ class TalonHost:
                 await asyncio.wait({delivery_task})
             return
 
+    def _turn_model_selection(self) -> tuple[str | None, str | None]:
+        model = self._model_selections.get(_GLOBAL_MODEL_KEY)
+        effort_key = model or getattr(self.agent, "default_model", "")
+        effort = self._effort_selections.get(effort_key) if isinstance(effort_key, str) else None
+        return model, effort
+
     async def _run_planner_turn(self, events: Sequence[PlannerEvent]) -> None:
         if not self._planner_accepts_work() or not isinstance(self.agent, PlannerRuntime):
             return
         thread_id = planner_thread_id(self._planner_state)
-        selected_model = self._model_selections.get(_GLOBAL_MODEL_KEY)
-        effort_key = selected_model or getattr(self.agent, "default_model", "")
-        selected_effort = (
-            self._effort_selections.get(effort_key) if isinstance(effort_key, str) else None
-        )
+        selected_model, selected_effort = self._turn_model_selection()
         binding = self._planner_binding()
         home = binding.home
         planner_metadata: dict[str, object] = {"trigger": "planner"}
@@ -1566,6 +1568,7 @@ class TalonHost:
             self._background_routes[conversation_id] = route
         generation = self._generations[conversation_id] + 1
         self._generations[conversation_id] = generation
+        selected_model, selected_effort = self._turn_model_selection()
         task = asyncio.create_task(
             self._run_agent_turn(
                 route,
@@ -1575,11 +1578,8 @@ class TalonHost:
                     route.provider,
                     generation,
                     recovery_degraded,
-                    model=self._model_selections.get(_GLOBAL_MODEL_KEY),
-                    effort=self._effort_selections.get(
-                        self._model_selections.get(_GLOBAL_MODEL_KEY)
-                        or getattr(self.agent, "default_model", "")
-                    ),
+                    model=selected_model,
+                    effort=selected_effort,
                     planner_handoff=handoff,
                     planner_delivery=delivery,
                 ),

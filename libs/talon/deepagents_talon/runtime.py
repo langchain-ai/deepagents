@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, LocalShellBackend, StateBackend
+from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
@@ -884,6 +885,7 @@ class DeepAgentRuntime:
             tools=tools,
             system_prompt=planner_system_prompt(self._planner_dir()),
             middleware=middleware,
+            state_schema=DeepAgentState,
             checkpointer=self.checkpointer,
         )
         self._bind_planner_task_tools(graph, planner_task_tools, local_subagents, attachments)

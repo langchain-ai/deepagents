@@ -14,7 +14,9 @@ from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
+from langgraph.channels.delta import DeltaChannel
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.store.memory import InMemoryStore
 from pydantic import PrivateAttr
 
@@ -165,6 +167,78 @@ class _FakePlannerWorkerRuntime:
         self.planner_worker_cancelled += 1
         self.active_workers.clear()
         return True
+
+
+@pytest.mark.parametrize("role", ["planner", "worker"])
+async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes(
+    role: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = RecordingToolModel(
+        profile={"max_input_tokens": 4096},
+        responses=[
+            AIMessage(content=text)
+            for text in ("old reply", "legacy summary", "first reply", "second reply")
+        ],
+    )
+    old_messages = [f"old message {i}: " + "old context " * 400 for i in range(5)]
+    config = {"configurable": {"thread_id": f"{role}:0"}}
+    async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "checkpoints.sqlite")) as saver:
+        legacy = create_agent(model, checkpointer=saver)
+        await legacy.ainvoke(
+            {"messages": [{"role": "user", "content": text} for text in old_messages]}, config
+        )
+        seed = await saver.aget_tuple(config)
+        assert seed is not None
+        assert len(seed.checkpoint["channel_values"]["messages"]) == len(old_messages) + 1
+
+        if role == "planner":
+            runtime = DeepAgentRuntime(
+                model=model,
+                assistant_dir=tmp_path,
+                backend=FilesystemBackend(root_dir=tmp_path),
+                approval_store=ToolApprovalStore(tmp_path / "tools.json"),
+                checkpointer=saver,
+                include_web_tools=False,
+                env={},
+            )
+            graph = runtime._create_planner_graph(approvals=runtime.approval_store.ensure())
+            assert isinstance(graph.channels["messages"], DeltaChannel)
+            invoke = graph.ainvoke
+        else:
+
+            def compile_worker(**kwargs: object) -> object:
+                graph = create_agent(**kwargs)  # type: ignore[arg-type]
+                assert isinstance(graph.channels["messages"], DeltaChannel)
+                return graph
+
+            monkeypatch.setattr("deepagents_talon.subagents.create_agent", compile_worker)
+            prepared, _ = prepare_subagents(
+                [{"name": "worker", "description": "Delegated work", "system_prompt": "Work."}],
+                model,
+                interrupt_on={},
+                checkpointer=saver,
+            )
+            invoke = prepared[0]["runnable"].ainvoke
+
+        for question in ("first question", "second question"):
+            result = await invoke({"messages": [{"role": "user", "content": question}]}, config)
+        assert [message.text for message in result["messages"]] == [
+            *old_messages,
+            "old reply",
+            "first question",
+            "first reply",
+            "second question",
+            "second reply",
+        ]
+        assert any("legacy summary" in message.text for message in model._seen_messages[-1])
+        assert all(message.text not in old_messages for message in model._seen_messages[-1])
+        checkpoints = [
+            item.checkpoint
+            async for item in saver.alist(config)
+            if item.checkpoint["id"] > seed.checkpoint["id"]
+        ]
+        assert len({item["channel_versions"].get("messages") for item in checkpoints}) >= 3
+        assert all("messages" not in item["channel_values"] for item in checkpoints)
 
 
 async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_effort(

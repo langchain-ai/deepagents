@@ -2,6 +2,13 @@
 
 # Deep Agents Changelog
 
+## [0.7.46](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.45...deepagents==0.7.46) (2026-12-06)
+
+
+### Bug Fixes
+
+* **sdk:** allow main-stack middleware exclusions when a subagent inhe… ([#8190](https://github.com/langchain-ai/deepagents/issues/8190)) ([c5a5da3](https://github.com/langchain-ai/deepagents/commit/c5a5da376b962d4f3a7ad994237af2c446894783))
+
 ## [0.7.45](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.44...deepagents==0.7.45) (2026-12-06)
 
 ### Features

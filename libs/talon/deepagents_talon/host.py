@@ -15,6 +15,7 @@ from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from types import FrameType
@@ -42,7 +43,7 @@ from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.config import TalonConfigError
 from deepagents_talon.cron.errors import CronJobError
 from deepagents_talon.cron.jobs import CronJobStore
-from deepagents_talon.cron.scheduler import is_silent
+from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
 from deepagents_talon.interfaces import (
@@ -94,6 +95,7 @@ from deepagents_talon.pairing import (
     sender_jobs,
 )
 from deepagents_talon.planner import (
+    DEFAULT_PLANNER_DEBOUNCE_SECONDS,
     PLANNER_ARCHIVE_CHANNEL,
     PLANNER_ARCHIVE_CHAT,
     PLANNER_HISTORY_BINDING_CURRENT,
@@ -361,7 +363,7 @@ class TalonHost:
         scheduler: Optional cron scheduler managed by this host.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # host accepts optional collaborator and planner overrides
         self,
         *,
         config: TalonConfig,
@@ -369,6 +371,7 @@ class TalonHost:
         channels: Sequence[ChannelAdapter] = (),
         scheduler: CronScheduler | None = None,
         voice_transcriber: VoiceTranscriber | None = None,
+        planner_debounce_seconds: float = DEFAULT_PLANNER_DEBOUNCE_SECONDS,
     ) -> None:
         """Initialize the host without starting managed components."""
         self.config = config
@@ -395,6 +398,7 @@ class TalonHost:
         self._planner_runner = PlannerRunner(
             self._run_planner_turn,
             on_cancelled=self._recover_active_planner_thread,
+            debounce_seconds=planner_debounce_seconds,
         )
         self._planner_deliveries: deque[tuple[_PlannerBinding, str]] = deque()
         self._planner_delivery_turns: dict[asyncio.Task[None], str] = {}
@@ -954,6 +958,17 @@ class TalonHost:
         self._effort_selections = selections
         return f"Reasoning effort for {spec}: {argument}. Applies across chats from the next turn."
 
+    def _cron_store(self) -> CronJobStore | None:
+        for owner in (self.scheduler, self.agent):
+            store = (
+                getattr(owner, "store", None)
+                if owner is self.scheduler
+                else getattr(owner, "cron_store", None)
+            )
+            if isinstance(store, CronJobStore):
+                return store
+        return None
+
     async def _planner_command(
         self,
         channel: ChannelAdapter,
@@ -967,7 +982,9 @@ class TalonHost:
             return _PLANNER_OPERATOR_ONLY_MESSAGE
         argument = _command_argument(message.text).strip().lower()
         if not argument:
-            return format_planner_status(self._planner_state)
+            store = self._cron_store()
+            wakes = store.list_planner_wakes() if store is not None else ()
+            return format_planner_status(self._planner_state, wakes=wakes)
         if argument == "on":
             return await self._enable_planner(
                 channel, message, conversation_root=conversation_root, provider=provider
@@ -1015,6 +1032,8 @@ class TalonHost:
         updated = replace(self._planner_state, enabled=True, home=home)
         if not self._persist_planner_state(updated, create_workspace=True):
             return _PLANNER_SAVE_FAILURE_MESSAGE
+        if (store := self._cron_store()) is not None:
+            store.resume_planner_wakes()
         verb = "rebound" if rebound else "bound"
         return (
             f"Planner enabled. Home Conversation {verb} to {home.channel}:{home.conversation_id}."
@@ -1040,10 +1059,13 @@ class TalonHost:
                 thread_generation=(
                     previous.thread_generation if disable else previous.thread_generation + 1
                 ),
+                last_wake_at=previous.last_wake_at,
             )
             if not self._persist_planner_state(updated):
                 return _PLANNER_SAVE_FAILURE_MESSAGE
             if disable:
+                if (store := self._cron_store()) is not None:
+                    store.pause_planner_wakes()
                 return (
                     "Planner disabled. Workspace markdown files and thread history are preserved."
                 )
@@ -1822,13 +1844,14 @@ class TalonHost:
         )
 
     async def run_scheduled_job(self, job: CronJob) -> str:
-        """Invoke the agent for one scheduled job.
+        """Invoke the agent for one scheduled job, or dispatch a Planner Wake directly.
 
         Args:
             job: Claimed cron job to run.
 
         Returns:
-            Agent text output for scheduler delivery handling.
+            Agent text output for scheduler delivery handling, or `SILENT_SENTINEL`
+            for direct Planner Wakes.
 
         Raises:
             TimeoutError: If the run outlasts its bound, after the thread is repaired.
@@ -1836,6 +1859,8 @@ class TalonHost:
                 the job stopped the run, so the scheduler records it as failed
                 and delivers nothing.
         """
+        if job.planner_wake:
+            return self._dispatch_planner_wake(job)
         conversation_root = f"{job.id}{_CRON_THREAD_SUFFIX}"
         conversation_id = f"{conversation_root}:{uuid4().hex}"
         async with self._conversation_lock(conversation_root):
@@ -1904,23 +1929,42 @@ class TalonHost:
                 return channel
         return None
 
+    def _dispatch_planner_wake(self, job: CronJob) -> str:
+        """Offer a due wake in memory; a lifecycle change may discard it."""
+        label = f" ({job.name})" if job.name else ""
+        text = f"Scheduled wake {job.id}{label}: {job.prompt}"
+        if self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal)):
+            clock = getattr(self.scheduler, "now", None)
+            now = clock() if callable(clock) else None
+            now = now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
+            self._persist_planner_state(
+                replace(self._planner_state, last_wake_at=now.isoformat(timespec="seconds"))
+            )
+        return SILENT_SENTINEL
+
     async def deliver_scheduled_result(
         self,
-        channel: ChannelAdapter,
+        channel: ChannelAdapter | None,
         job: CronJob,
         text: str,
     ) -> None:
-        """Deliver a scheduled job result to its origin conversation.
+        """Route scheduled output to chat, or send wake notices directly to Planner.
 
         Args:
-            channel: Channel that should deliver the result.
-            job: Cron job that produced the result.
+            channel: Delivery channel, or `None` to resolve the job's origin.
+            job: Scheduled job that produced the output.
             text: Message text to send.
 
         Raises:
             ScheduledRunRevokedError: If the paired sender who created the job was
                 revoked before the result went out, so nothing was sent.
         """
+        if job.planner_wake:
+            self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
+            return
+        if channel is None and (channel := await self.origin_channel(job.origin)) is None:
+            logger.warning("No channel serves cron job %s; dropping its result", job.id)
+            return
         target = _scheduled_target(channel, job)
         result = await send_with_retry(
             lambda: self._send_scheduled_result(channel, job.origin, target, text)
@@ -2099,6 +2143,7 @@ class TalonHost:
                     enabled=previous_planner.enabled,
                     home=previous_planner.home,
                     thread_generation=previous_planner.thread_generation + 1,
+                    last_wake_at=previous_planner.last_wake_at,
                 )
                 save_planner_state(self.config.planner_state_path, next_planner)
                 self._planner_state = next_planner

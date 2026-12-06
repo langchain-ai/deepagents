@@ -80,11 +80,25 @@ class PersistentCronScheduler:
         tick, so it never removes a job that is mid-run.
         """
         current = self.now()
+        for job in self.store.claim_expired_planner_wakes(now=current):
+            await self._report_expired_planner_wake(job)
         self._discard_finished(current)
         jobs = self.store.due_jobs(now=current)
         log_event(logger, "cron.tick", due_count=len(jobs), now=current.isoformat())
         for job in jobs:
             await self._run_due_job(job, current)
+
+    async def _report_expired_planner_wake(self, job: CronJob) -> None:
+        text = f"Job {job.id} missed its deadline. Scheduled work stopped."
+        if job.claimed_at:
+            text += " The previous run was interrupted. Its effects need verification."
+        try:
+            await self.deliver_result(job, text)
+        except Exception as exc:
+            logger.exception("Could not report missed deadline for %s", job.id)
+            self.store.mark_job_run(job.id, status="error", error=str(exc), now=self.now())
+        else:
+            self.store.mark_job_run(job.id, status="ok", now=self.now())
 
     async def _ticker(self) -> None:
         """Scan for due jobs until stopped, surviving a failed scan.
@@ -131,6 +145,7 @@ class PersistentCronScheduler:
             )
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
+        """Record a Planner wake as ok after best-effort enqueue, not turn completion."""
         claimed = self.store.advance_next_run(job.id, now=now)
         if claimed is None:
             return

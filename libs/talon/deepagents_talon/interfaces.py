@@ -462,3 +462,18 @@ class PlannerRuntime(Protocol):
         Args:
             conversation_id: Persistent Planner thread identifier to repair.
         """
+
+
+def normalize_goal(raw: object) -> str | None:
+    """Normalize an optional Goal label, stripping whitespace and collapsing empty strings.
+
+    Args:
+        raw: Candidate Goal label value.
+
+    Returns:
+        Stripped non-empty Goal string, or `None` when absent or blank.
+    """
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned or None

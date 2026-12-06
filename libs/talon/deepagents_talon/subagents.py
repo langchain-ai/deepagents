@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import yaml
 from deepagents.backends import StateBackend
+from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
 from langchain.agents import create_agent
@@ -73,6 +74,10 @@ class Attachment(TypedDict):
     mode: str
     tools: list[str] | None
     selectable_tools: NotRequired[list[str]]
+
+
+class _FreshAgentState(FilesystemState, DeepAgentState):
+    """Filesystem state with delta-checkpointed messages."""
 
 
 # Mirrors the limit background workers use; a fresh agent has no checkpointer.
@@ -504,7 +509,7 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             tools=spec.get("tools", []),
             system_prompt=contract + "\n\n" + spec.get("system_prompt", ""),
             middleware=[*fresh_middleware, *middleware, *hook_middleware],
-            state_schema=FilesystemState,
+            state_schema=_FreshAgentState,
             checkpointer=effective_checkpointer,
         )
         worker_thread_id = _extract_thread_id(config)

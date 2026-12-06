@@ -2,6 +2,27 @@
 
 # Deep Agents Changelog
 
+## [0.7.45](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.44...deepagents==0.7.45) (2026-12-06)
+
+### Features
+
+- Added selective delegation harness profiles for GPT-6.1 Sol and Kimi K3.1 Pro ([#8165](https://github.com/langchain-ai/deepagents/pull/8165)).
+- Added support for loading a skill source containing a single skill ([#8188](https://github.com/langchain-ai/deepagents/pull/8188)).
+
+### Bug Fixes
+
+- Capped the output reservation when `max_tokens` fills the entire input budget ([#8176](https://github.com/langchain-ai/deepagents/pull/8176)).
+- Fixed recovery from rejected media in any tool result ([#8115](https://github.com/langchain-ai/deepagents/pull/8115)).
+- Preserved offloaded blob references in content blocks' `extras` ([#8145](https://github.com/langchain-ai/deepagents/pull/8145)).
+- Fixed async subagent thread checks to avoid downloading thread state ([#8096](https://github.com/langchain-ai/deepagents/pull/8096)).
+
+### Dependencies
+
+- `langchain-anthropic`: `>=1.7.13,<2.0.0` → `>=1.8.0,<2.0.0`
+- `langchain-core`: `>=1.8.5,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langgraph`: `>=1.2.24,<2.0.0` → `>=1.2.25,<2.0.0`
+- `langsmith`: `>=0.16.3` → `>=0.16.7`
+
 ## [0.7.44](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.43...deepagents==0.7.44) (2026-12-01)
 
 ### Features

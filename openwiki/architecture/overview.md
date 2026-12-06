@@ -1,11 +1,11 @@
 ---
 type: architecture overview
 title: Repository Architecture Overview
-description: Package ownership, published dependency contracts, checkout-only uv source substitutions, and lockfile reverse-consumer topology for the Deep Agents monorepo. Includes the evaluation suite's SDK, dcode, and QuickJS integration boundary.
+description: Package ownership, published dependency contracts, checkout-only uv source substitutions, and reverse local-source lockfile closure for the Deep Agents monorepo. Covers the released Deep Agents 0.7.45 SDK, dcode's retained 0.7.44 pin, and product runtime ownership.
 tags: [architecture, monorepo, python, dependencies, lockfiles, evaluations]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-05T08:03:33.385Z
+    at: 2026-12-06T08:03:37.745Z
 sources:
   - id: openwiki-source-9d81aa681a56a98960013750
     resource: repo://.github/scripts/checks/check_lockfiles_pre_commit.py
@@ -13,12 +13,18 @@ sources:
     resource: repo://.github/scripts/checks/refresh_lockfiles.py
   - id: openwiki-source-4c41a6c51a9e496667b5b5ae
     resource: repo://.github/scripts/tests/checks/test_refresh_lockfiles.py
+  - id: openwiki-source-5e59f90a38f5bdf9ed76984b
+    resource: repo://.release-please-manifest.json
   - id: openwiki-source-bb78950c8b36b7b9f6746e96
     resource: repo://libs/acp/pyproject.toml
   - id: openwiki-source-68ae2141dbec1e0915410ac3
     resource: repo://libs/ARCHITECTURE.md
   - id: openwiki-source-7ba50bd13eb62341a2061ef9
     resource: repo://libs/code/pyproject.toml
+  - id: openwiki-source-c9abc2e44d0ff92f3de72601
+    resource: repo://libs/deepagents/CHANGELOG.md
+  - id: openwiki-source-12de7d0f2ea1a44c1da4a0d9
+    resource: repo://libs/deepagents/deepagents/_version.py
   - id: openwiki-source-478a579b56d29c6928ec2320
     resource: repo://libs/deepagents/pyproject.toml
   - id: openwiki-source-f2bb883b9cbec377de535c00
@@ -49,7 +55,7 @@ sources:
     resource: repo://libs/talon/pyproject.toml
   - id: openwiki-source-fdd0c2c3830b8e9a88502a57
     resource: repo://libs/talon/README.md
-generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-06T08:03:37.745Z" }
 ---
 
 # Repository Architecture Overview
@@ -62,7 +68,7 @@ Related: [Source Map](./source-map.md), [ACP integration](../integrations/acp.md
 
 | Distribution | Python contract | Responsibility and entry point |
 | --- | --- | --- |
-| `deepagents` `0.7.44` | `>=3.11,<4.0` | Reusable, opinionated harness over LangChain `create_agent()` and LangGraph. `create_deep_agent()` is the construction boundary for middleware, backends, skills, memory, profiles, and delegation. |
+| `deepagents` `0.7.45` | `>=3.11,<4.0` | Reusable, opinionated harness over LangChain `create_agent()` and LangGraph. `create_deep_agent()` is the construction boundary for middleware, backends, skills, memory, profiles, and delegation. |
 | `deepagents-acp` `0.1.0` | `>=3.11,<4.0` | Agent Client Protocol integration. It publishes a dependency on `deepagents` and substitutes the sibling SDK while developing in this repository. |
 | `deepagents-code` / `dcode` `0.2.16` | `>=3.14,<3.15` | Terminal coding-agent product. Both `deepagents-code` and `dcode` scripts invoke `deepagents_code:cli_main`. |
 | `deepagents-talon` `0.1.2` | `>=3.14,<3.15` | Experimental local host for long-running channels, schedules, and an agent runtime. `deepagents-talon` invokes `deepagents_talon.__main__:main`. |
@@ -116,7 +122,7 @@ flowchart TD
 
 ACP publishes an unbounded `deepagents` requirement together with `agent-client-protocol>=1.0.0,<2.0.0`; it has exactly one checkout substitution, the editable sibling SDK. Therefore ACP's local SDK checkout is not a version constraint on an external ACP installation.
 
-Dcode publishes `deepagents==0.7.44`, `deepagents-acp>=0.1.0,<1.0.0`, and `langchain-quickjs>=0.4.0,<0.5.0`. Its exact SDK pin is a release-facing compatibility assertion, not a fact established by successful local development: update it in the change that first relies on newer SDK behavior. Dcode publishes its sandbox providers as optional extras (`daytona`, `modal`, `runloop`, and `vercel`, among others), while its `quickjs` extra is deliberately empty because QuickJS is already a normal dependency. Its `uv` configuration substitutes the SDK, ACP, and all five in-repository partner distributions editable for checkout work.
+The SDK's published project metadata, importable version module, release manifest, and changelog baseline all identify the current release as `0.7.45`. Dcode nevertheless publishes `deepagents==0.7.44`, alongside `deepagents-acp>=0.1.0,<1.0.0` and `langchain-quickjs>=0.4.0,<0.5.0`. Thus an external dcode installation is contractually pinned to the released `0.7.44` SDK rather than `0.7.45`; a sibling checkout resolving `../deepagents` is not release-compatibility evidence. Raise dcode's exact pin only in the change that intentionally adopts and validates the newer SDK release. Dcode publishes sandbox providers as optional extras (`daytona`, `modal`, `runloop`, and `vercel`, among others), while its `quickjs` extra is deliberately empty because QuickJS is already a normal dependency. Its `uv` configuration substitutes the SDK, ACP, and all five in-repository partner distributions editable for checkout work.
 
 Talon publishes lower-bound requirements `deepagents>=0.7.44` and `deepagents-code>=0.2.16,<1.0.0`, but its checkout maps those two siblings editable. Its optional extras add local, Voyage, or OpenAI-compatible semantic history; MongoDB or PostgreSQL persistence; OpenShell; and media support. `media` and `media-cpu` conflict. On Linux, `media-cpu` resolves `torch` and `torchaudio` from the explicit `pytorch-cpu` index.
 
@@ -154,6 +160,10 @@ For the current library topology, direct local-source consumers are:
 | `libs/code` | Talon and evals | A dcode manifest edit refreshes dcode itself plus Talon and evals; evals remains included despite its non-editable dcode source. |
 | `libs/partners/quickjs` | dcode and evals | Both direct consumers are refreshed. |
 | A Daytona, Modal, Runloop, or Vercel partner | dcode | The provider package is also a dcode checkout source even though the dcode wheel exposes it only through an extra. |
+
+### SDK 0.7.45 manifest closure
+
+For a change to `libs/deepagents/pyproject.toml`, the refresh helper's fixed point contains the SDK owner plus every package or example that maps a local source path to it. The sorted closure is `examples/async-subagent-server`, `examples/llm-wiki`, `libs/acp`, `libs/code`, `libs/deepagents`, `libs/evals`, `libs/partners/daytona`, `libs/partners/modal`, `libs/partners/quickjs`, `libs/partners/runloop`, `libs/partners/vercel`, and `libs/talon`. No additional package enters through dcode: its two local consumers, Talon and evals, already directly source the SDK. The helper prints one `<directory>/uv.lock` path for each successfully refreshed member; a failed `uv lock` raises immediately, so later members are not refreshed.
 
 Run the refresh from the repository root and pass manifest paths, not guessed lockfiles:
 

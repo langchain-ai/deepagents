@@ -785,11 +785,14 @@ class _BrokenResponse(_FakeResponse):
         return super().read(size)
 
 
+@pytest.mark.parametrize("existing", [False, True])
 def test_download_failure_mid_body_leaves_no_partial_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, existing: bool
 ) -> None:
     _use_opener(monkeypatch, _BrokenResponse(b"x" * 70_000))
     destination = tmp_path / "out.bin"
+    if existing:
+        destination.write_bytes(b"previous")
     with pytest.raises(ConnectionResetError):
         download_slack_file(
             "https://files.slack.com/a",
@@ -798,7 +801,9 @@ def test_download_failure_mid_body_leaves_no_partial_file(
             timeout=1,
             max_bytes=1_000_000,
         )
-    assert not destination.exists()
+    if existing:
+        assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == ([destination] if existing else [])
 
 
 def test_truncated_download_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

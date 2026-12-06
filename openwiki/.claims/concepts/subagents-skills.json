@@ -1,100 +1,176 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:957c62832c54365bf80a69522605813d19de4da053d779fff055c7d6e98c8ee5",
+  "pageVersion": "sha256:f87804c5d55dcaa8a69a32d3b1668b95eaeb7350b904e256cae5e93553cfc026",
   "claims": [
     {
-      "id": "claim_6bdfb8742f1343cf8ba28d8db535656f",
-      "statement": "Talon's `BackgroundSubagents` detaches local `task` and remote `start_async_task` calls for ordinary conversational turns into owner-scoped in-memory jobs, blocks nested delegation and approvals in workers, enforces job and concurrency limits, and exposes only a bounded text result to the owning conversation.",
+      "id": "claim_d9a256edfe23429a8486399beaaa4935",
+      "statement": "Talon applies changed local or remote role definitions only after explicit reload and on a subsequent turn; an in-flight turn continues on its original graph, and failed parsing or compilation leaves the previously active configuration available.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_subagent_reload.py#L52-L163",
+          "version": "repo-lines-v1:sha256:d96e0a1e347dc1f0b6e709c535fd00838feea3969f7c2b40b09849f6d1000f55:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyZmYyNjQ5YzYzODMzMjA3MTY2ZTQzNDAwZDIzYTQ1NDRkNWRiNGU0MzkwMjJmOGNkZjQxYzdiMjU3N2VhZDFlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1MjVhNjI0ZTkyN2MwOGEwZDc1N2U3MGM0NGUyMTU2N2QwZTRlYjZjZjYwODFiYjU1N2UzODE4ZDVlYjQzOGYyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3NTlmMWRkOWVmYWYzNjYwYzA4YWRkZmU1YTQ5ZmRiOTJlODFhODgzNGI4Nzk1ZGUwYjBlNzRmMWZmZDI1ZGIyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyNjMyOTVhNGU1NmYwNjIxODNjYzk3NjBhMzk4YjUyNDE4YTM1M2M2ZGZmY2U2OTY1YmIzOTY3ZDZlMDZjMWRmIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_a343e3bc5d3f4e4d9c56edf2f40b8626",
+      "statement": "`create_deep_agent` separates declarative and compiled synchronous subagents from `AsyncSubAgent` specifications: the former are exposed through `SubAgentMiddleware`'s local `task` path, while the latter install `AsyncSubAgentMiddleware` and its separate remote-task tools; the auto-added `general-purpose` child is controlled independently by the active harness profile.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L765-L789",
+          "version": "repo-lines-v1:sha256:5a1b64199d6b670e0d582c0a65352ef6e2633c9e67a77a8a9996a738f34e4482:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc1YzE3NTk4ODYyNTRhOGJhZjE2YWI1ZjRkNGRlZWYyYjkwY2UwNWU0YzE0NTc5ZjZhZmI5ZDM1ZmVhNTVmZWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3MzQ4ZjMyOTUyMTZhZjcxZTEwNDNmZGZkODIzMDJkMzU3YWIxYTY2MmM5ZDE2NjJkYzk0MGM5OWQ5ZTJiN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM3ZGM3YzhmZWYyNzlhMjlmOTM5MGI1OWE1ZTExMzBjNzllMmMzMDRmZjg5ODJlZjY1MmMzMGNkM2NkYzUyYWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1MjY5NjRjZTg2ODFhNjExNDc2ZjM5ZWRmYmUwYjBjYjhiNDgyZTkyMDk4OWYwY2EyZGY3M2YzMTFmOTQzODAifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L896-L1001",
+          "version": "repo-lines-v1:sha256:b142c1fc68156f79c19f5e553d26a3dc541d24f685953ee41d28ecfccddcdc67:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MThkZWI1M2QzMDI5OTkyMDlmMzEzMTI0ZjE5NDU5ZDdkMDU5OWRhOTkyMWEzMWJkMjE1MGU5N2UxYTUwYWI4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxMDY2NzMxYzFmNzE2YzNkM2FhMjczZDBkZmRhYWQ2OTBkODJjYTU0MDZhMTg0NWFiOGFhNzdmNDM0ZDBjZjFmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkMWYwNWEzMjZkMGQyYmMyYjUxMTk3ZDc5M2ExYjczY2EyMTMyY2RkNzk3ZTZjNTg0ZjUwZjc0NTk5Y2Y4ZDQyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2MzZmY2JmZDkyMWVhYTM4ODE3NjI4NGEyZGE3ZjYzYWM4MDBiY2I4YzlhYzMwNjhlYjMzZTYxYjM5NmU1NDViIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_1dc1c6eec6e249dc9e7369d52844d124",
+      "statement": "A harness profile is runtime configuration applied after model construction, distinct from provider-model construction configuration; it can shape prompts, tool descriptions and visibility, middleware, and the auto-added general-purpose subagent.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L710-L744",
+          "version": "repo-lines-v1:sha256:ba15b70a10855b31f7278b0bc7fb7886f5edcd7e2d82fb97433c469483a31c1f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjZWE3M2JiM2E5NGVlNjQ5NTMzNzNmZTY1ODRlYWU4ZGU4ZjgxNTgzMzdhMGM4Y2E1OTI5ODU5Njg1N2U3MDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyZmE0NjFlNTdhYTVhMWI3Mjc3ZjdhYjYwY2JlNTE2ZGQ3YWZiOWRkOWZhZDlmYjY3ZDRkMDQyZjMzYmIxMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUyOTM1ZGJmN2JhNTZhN2EzZjliM2VmZjNhZWY3MDM3ZWM5OTI4ODllMDYyZjBjYmU0ZWRmNzNjNTMyNWUwNzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjljYzlmZDc1ZjVkNDhhMmU1YzA5ZmIyOThmZTIwNDA1NzQ5Yjg5ZTY2Yjg3YTQyNDk1Y2Y1ZWEyZWJkZWQ3NjIifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/profiles/harness/harness_profiles.py#L82-L135",
+          "version": "repo-lines-v1:sha256:c92883b5fd136811c8a208efeef95c6cc70b8c929139b4e9522b51c2d6a1beef:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2OWExMzk3NWMyNTZlYzgzMjBlMjAxNjA4M2M5NmRmNjM3Y2EzZDM1YmViZGUyMzE0YmVlM2E0NzExYjU2Y2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlZjAyZGFlYWM3ZDQ3ZTJiMzRlOTEzYTQ3NjQ0MjRjYjI5YTEyYjY5ZWI1ZTQyNjdhNGRlZDAwMzQzZjQzZDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJlYjYzMDM0M2IzNTQxY2U1NmZkM2QwMjUwMzg2N2EyYTE3ZjNmN2I0NDk3ZGFhZmM2MzRhYjU5NjQyZTdkYjIifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/profiles/harness/harness_profiles.py#L9-L17",
+          "version": "repo-lines-v1:sha256:695753c5081ca7b1fc318fb0f2bb77d84814ccd1fa7aa88ac541b9314ef2e008:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDAwYjM3OTA3YmZjODE0M2E0NDExNDgwMTNkZjUxNDBiYjRhYmQzODY0MGJiZjgxN2IyZDcxZTkzZTE0MzllYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmYyZGMwNmM5YzM1YzM1ZmRhYzRjMGE3M2UwMDk5YTVhZTE4YWEwZjc0ZDQ2YzZkODc2YjVlYWZjMmNmNmFiNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDEyOWIzMDk2Y2NkOWZhZGQyMTQ3ZmFmYWUwMTI5NzllMjcxNDE2YzYzYmVjZGMxMjI3YjBkNjA5MzY2OTI3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMWFhZjc2MzdjYjZlN2U1ZGI4NWQ2MzQyNzQ2MDE0ZGYwNDFjY2Q1NThhOTIwYjI5ZWI2YWM3MTlkN2JhZjVjMiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_d1028a1046064139a5e1b470ae1c539e",
+      "statement": "The built-in `openai:gpt-6.1-sol` and `fireworks:accounts/fireworks/models/kimi-k3p1-pro` harness profiles use the same replacement `task` and general-purpose descriptions, which direct the parent to reserve delegation for substantial independent work and keep reviews, verification, routine direct-tool work, and tightly coupled steps with the parent.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/profiles/harness/_fireworks_kimi_k3p1_pro.py#L1-L26",
+          "version": "repo-lines-v1:sha256:d5f4ab4a8a33d093afdad1f6614ad00b3485c29fc25a08ef61df5b6fa8886598:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxNjU2MjEyZjZjNDRkNWMxZDMyYzY5NWQ1ZjYzYWMyMDY0MGQ0YWZlMjVkNWUwMjU2MDE3NDE0MWJhNjRmNjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk0MzNkMGVhOWVjZjJmMzljOWE1MDQwNzM5NWVlNDExNzJmZTY4MmM5Yzg4NWEzNTA4Zjc1YmRlZTE1MWVmZmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/profiles/harness/_openai_gpt_6_1_sol.py#L17-L51",
+          "version": "repo-lines-v1:sha256:dcd5c7578a30b503b1bf3bb1ed83a685302de61f84ab8e97277e211f6c041758:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2Mzk4YWU1MzJiZWY2MTZiNWM2OTU1NzBmY2RlNjkzM2M5ZWQ5MzA2ZDY4ZTcxMjllNThhNDAxZjUxNzkyZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk0MzNkMGVhOWVjZjJmMzljOWE1MDQwNzM5NWVlNDExNzJmZTY4MmM5Yzg4NWEzNTA4Zjc1YmRlZTE1MWVmZmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQxYWM0NTY1ZGY0NmNhZmFiNmVlYzQ2MTEzOTdkYzUxOTFjZmY1OTZhOTkwNThmZDllNGYyN2M2ODc0ZGQ2ZmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_selective_delegation_profiles.py#L8-L34",
+          "version": "repo-lines-v1:sha256:29b07d4c81885edea5fa9eb3b0154ed2e4b526e505f0943bce5e3b52cb9bb666:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjllNjM3MjQ2OTc1OTg3OTA1MjdmNDQ0NzBlOTgwNmEyYzc0YmE0MGNlOTRmOTcyMWE4ZTI2YzY4ZDg2NDFmMWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhYTMzMzQ4NzQyNTMzYjlmYzNkOWQ3YThiZDEzNDA2OTBhODkyNGEwYjczZDU3ZTk1YWVlMWZmOTliNDc4MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU0YjhhOTJhNmNkYzI4YTRmNWEyMTg5NmVlZmMzOWEwNDlmYTJjZDQ5MDBjNjQ3OTNjODA5NmMwMTE4Y2Y1ZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_920ba161c0784215814ff3d0d61d1724",
+      "statement": "Selective-delegation profile wording is model-facing guidance rather than an authorization, approval, credential, sandbox, or execution-isolation boundary: actual local permissions and HITL behavior are installed in the compiled graph, and remote async subagents configure their own boundary.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L510-L559",
+          "version": "repo-lines-v1:sha256:65509310198e043f5b7ab7321ffd46e419c5c84e32bd017d036aa52b1c8d8896:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEyMmM4ODIzMWJlNmI5NDExNmFmNTA0N2IwZmUyMjE5MDk1MTUwNTJmNGQwYThkY2Q1MTg4MDI0OWJlZjY1NjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1Y2I3OWE1NDM0NDRlODQzYWEwZGRlNjI4MTVhYTk0YTNlMjU0YjkyZmQwNTNiNWE0ODcxNTZiM2FlMzNmODkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg3MGYyM2M5NDY2YTM0MTVhNmQ3MTg5ZjM0ODBmZTQxMGRlZjc4YWY2MTY3YWQyYTliM2Q3OTc5NzUxMjg2Y2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4NGU2OGVhNGY2NzJhZjI4ZmMzOTZjMjAxMTc0ZmU5MTMyYWFmMTk1YWYyYjAwOGM2YmYzMGU5ZGY3N2I0ZjIifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L968-L1052",
+          "version": "repo-lines-v1:sha256:567da87a65601acb7fb5d6ffbd0d0da7d56a29b9957e0cb0bd7f03788d8892a9:eyJzZWxlY3RlZExpbmVDb3VudCI6ODUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczZDQyN2Q4MzdjM2M5NTZhNzA2NmQ5NTQ3Y2ZkNzNlYWFiNWJiZjM1MDlhNzI1OTJjMTE1OTg5NmFhOWNjODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmOGQyNGRhMjI3NGM2MTFiMDc5ZjFhMWIwYTMyMmRmMjg3MzVmNDIxMDhjZGNhNmJkMzkxM2YzMTlkYmEwZTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImExNjQ5YWQxOWU3NDQ1YWYwZjY0NDA0ZTBkMDViZGY1OWM5MTdhODU4ODMzMTU4ZGM4YjUwODM0ZjM3ZjllN2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1NzAxMmNhNDg0YWE3OTJhMTQ5YWVkYzIzZDRhODYyMTVhZTg0ZjcwY2VkODc4NjNhNWQ1MGUwOTgzMDY0MDYifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L66-L103",
+          "version": "repo-lines-v1:sha256:bb1ba056433f814e4eeea727fd34b9dddbbe07b740cb35ec7c85c0adee1c491f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5YWQwNWMxZGNjZDQ5OWU3OTgzYTI3OWQxMjQzMDg5NGE2MTgzMjViMzNlNGNmNjRhZWJmZWYxMjRkMmZmZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2YTcxNTI1NzJlZTg0ZjEwOTA2Yzc0YjlmMmE5MjQzNGRkYWIwZTNjNDI4MTNiMDRlNTk3ZWZjZWM5NTFiMjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyMDA5N2U0YWE1MDA2OGJhMTU3ZjlhMjczOWZhZDg2OTk1ZTFlMGNkY2NkYWRjNTg5N2MyMDM0Yzc0ZDNlZmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1YjRiMDA0ZDBkODUwZjYwMTJiNWMzNzg5MGMwYWQ0NTZkY2UxZjhmNzViM2MyY2NhZTA2Mjc2YmUyODM1YWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_90bbf03f97b54d1bac516ec79b7b77de",
+      "statement": "Synchronous declarative subagents are isolated by default and receive only the delegated task description; their filesystem rules and interrupt configuration inherit from the parent unless the declarative spec replaces them, whereas compiled runnables and remote async graphs do not inherit those settings.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L510-L559",
+          "version": "repo-lines-v1:sha256:65509310198e043f5b7ab7321ffd46e419c5c84e32bd017d036aa52b1c8d8896:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEyMmM4ODIzMWJlNmI5NDExNmFmNTA0N2IwZmUyMjE5MDk1MTUwNTJmNGQwYThkY2Q1MTg4MDI0OWJlZjY1NjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1Y2I3OWE1NDM0NDRlODQzYWEwZGRlNjI4MTVhYTk0YTNlMjU0YjkyZmQwNTNiNWE0ODcxNTZiM2FlMzNmODkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg3MGYyM2M5NDY2YTM0MTVhNmQ3MTg5ZjM0ODBmZTQxMGRlZjc4YWY2MTY3YWQyYTliM2Q3OTc5NzUxMjg2Y2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4NGU2OGVhNGY2NzJhZjI4ZmMzOTZjMjAxMTc0ZmU5MTMyYWFmMTk1YWYyYjAwOGM2YmYzMGU5ZGY3N2I0ZjIifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/graph.py#L784-L894",
+          "version": "repo-lines-v1:sha256:428c947008ac08c1050717f012983e5aa6a3a00fa306263c50bc85d8f00fcd89:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MGI0OGU2ZDlkNTExMDkzZmYzNTI3MGUxZTM3MDU0Y2U4NzEzMjAwNmM1OWZmNzQ5NDBmMzAwZWZlYmQ1YTkyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0OGNmODc5M2NmZGRhMGI4N2I0NjJmODdiYjA0YTE2OTZkNzg0OWFiYmQ2YTgwM2E1NGIyNDkwODYyYTUyNzNlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjYzhhMTIzZGIxY2VmNDdjNmY4YzdjMjJmZTMxNDY0NmNiZjRiZjRiN2VhYzZkNDgxNmFmNjA2YTY5NGJmZGI3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlNjk3NDBmNjFlODNjMTIzYzU2Yjg0ODVmOTY3YmZhNmM5NWJjNTE4MTU2NjM5MTFhMjEzNjNkMThhYzc2M2ViIn0"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py#L121-L208",
+          "version": "repo-lines-v1:sha256:6fcdf2aa9665affe221d7dca47ef60842d7f22139b987089f4e201d70ee5225c:eyJzZWxlY3RlZExpbmVDb3VudCI6ODgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5OTYyZDhiNDcwODY2MjU1YWI5ZmY0NmQ1YzgyOGYyOWY0NzM4M2IzMGIyZjYyOWNmNGEwMDliYTJhMWVjMzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxMzQ1ZWM5ZjNiZjAyMzNmYmNmNjMzMWNiMWZkMDg5NmQ3MmVlOTgyNWFkMDJkNzU5OWJjN2FkMWI3YWJlNjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3MDE0OWUwNjlhZDY3ZWNjZjQ3MzY0NmZmMWM3NTAwNTBkMzI5ZDExMDAxOGRjNTc2Njg3OGVhZmExZDYwN2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY2MGIwYzMyYjVkYWZiNjU4ZjVlYWVkZjE4OTdmOWZiNDYwOTkxYjgyMmM1Y2YwYjhiMjAwYTI0YTgyZmNhMzkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_2f19d254aa244bbeb2cfe9be1b2a2797",
+      "statement": "Remote `AsyncSubAgent` work is a separate Agent Protocol lifecycle: launch creates a remote thread and run, records a task keyed by its thread ID in `async_tasks`, and the middleware exposes start, check, update, cancel, and list tools; its isolated mode sends only the task while experimental fork mode sends a conversation snapshot.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L192-L245",
+          "version": "repo-lines-v1:sha256:b523cf9c29196319573719f6cd7da43b83d23103e32719e006fcf80c2f96c319:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZmZjQxYmQ2NzdjNTc3Y2VhZGM3MWZhYzdmYjE1OGE0NjM4ZTlkMDVhMjlhYjJjYWNkZDA0NzJkMGRmOTBhY2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNjhmZjQ4OTJiN2ZiNjM0NGUxZTJhZWE1ZTAyYmNlNzNhYmViZTJhY2ZlYzk5MTg4MGIwYWY5MWE2ZGU2N2YiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM4YWU2MGEwOWE3ODRiNDdlYTA4NTMxNmJmZjkyYzY4MDExZGQ2NzBkODlmMjhkYWY1ZGE5YmI2YWU0MWJjNDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYjI1NzhkODVmMDU0N2ZhOTE3ZGE3YjE4ZDIwNzg5OTE4MjlhNTM4MmM3OTEyOGJlMTZmNmYxMDg4ZjdhYjUifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L66-L103",
+          "version": "repo-lines-v1:sha256:bb1ba056433f814e4eeea727fd34b9dddbbe07b740cb35ec7c85c0adee1c491f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5YWQwNWMxZGNjZDQ5OWU3OTgzYTI3OWQxMjQzMDg5NGE2MTgzMjViMzNlNGNmNjRhZWJmZWYxMjRkMmZmZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2YTcxNTI1NzJlZTg0ZjEwOTA2Yzc0YjlmMmE5MjQzNGRkYWIwZTNjNDI4MTNiMDRlNTk3ZWZjZWM5NTFiMjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyMDA5N2U0YWE1MDA2OGJhMTU3ZjlhMjczOWZhZDg2OTk1ZTFlMGNkY2NkYWRjNTg5N2MyMDM0Yzc0ZDNlZmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1YjRiMDA0ZDBkODUwZjYwMTJiNWMzNzg5MGMwYWQ0NTZkY2UxZjhmNzViM2MyY2NhZTA2Mjc2YmUyODM1YWEifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_async_subagents.py#L108-L122",
+          "version": "repo-lines-v1:sha256:a459372745b5f73ef6bfc9cbd923829013db1be5d51700d51ab6a31b874c48ed:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwYWQyMzk4MDM1ZGQ4NzhjOTlkNGI0NGYwOGQyYjYyOTRhZTMyMzQ2MmRmODAyYjgwZDQ3NGVmNTNlMDA2MTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZiNGQ2MzQxNjU4NzE5MjFlMTdkYzI2MGM0ZGNjMGQ2NDQwMWZkMGQyOGEyYTc4MzljYjU3N2ZjNmQwOWQ2OGIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyMjQyNDExYjQzYjU0NTNmZmUzNzExMWNkODM1MTYzOGNmMzcxNWJkZTJkNjlkMmZiNTcyNWRhMzQ3N2Y5Y2YifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_async_subagents.py#L248-L303",
+          "version": "repo-lines-v1:sha256:8469d3f354332188a23ce4686c5d693598187c9285aba18ddb6ee6463d73617b:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMGMzNzQ1MWU2NTczZjlmOTA5NGZiOGJmZjU5MGMxYmQ1MWY2NzgxNjM5OTgxMWVlODZhOWFmOWVjNDk0YzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2MDgzYTkzYzViYTljMDVkNTE5MDA2ZDk5MDIzMjBiZThlYWNmZWY4MDE2YzNkY2Y0NThlMmE3YjAyYmNhN2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRkZjBjZGJlMzM2YzVkOWVlYTBkOTFkN2I3MjVmNDk5OGMzZjViZWZjYzI3NjQ4YTA3OWMzNWNjODZhNGMyMDMifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/test_async_subagents.py#L306-L370",
+          "version": "repo-lines-v1:sha256:54d91394bb390f4d1f2b3ee6ad16d1914d7b991b19de512dc1e930427f787d51:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmOGEwYzE1NGNlOWQzMDc5MzIzODU0ZWE0YjcyNmUyY2M4OTZiNjYyMjZiMDQxN2E2OWUwMzY5ZTNiYzJkNDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhmN2M5MjlkMDFmYjYzNDE3YTJkMTMxZDM3MjdkNDdiN2FhNWEwM2I0MzEzNjRhZDZjMzFiZTdmZDdmYjQyZjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIzZGYyYWNmMDZlOGMzZjAzYzcxMzVjNmU4YWM1YTljYTU0MzJhYmUwNmE3NGFjYTBmZGQ5YTUzYTAwOGY5ODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFmNzZjNjg4NGYzZGI2YTQ1MzFmZWZhYmM1NTIzOTY0NzU0MzRiYTRiYmNhZTRlMmI0NDIwMzQ2Mzg0ZjM4ODgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_9aec4f12466a4887931da2c1ec020911",
+      "statement": "An async-task update normally interrupts the active remote run, while `update_strategy=\"enqueue\"` queues a follow-up; a remote subagent paused for human input is represented as `waiting`, not success.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L130-L141",
+          "version": "repo-lines-v1:sha256:d5b8c269e1bcaa04831cccd2b77248f98f57b50ac13df1bac16dfb2d2ea0bd2e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImExOTZkZDVkNzUyZGQ2Mzk5ODg5MTc2ZmJhMWQzNzEzNTRkMmI0YzM0NjM3YTJhZGQ3NmM3Y2VjZDAwYjhiNGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2YTcxNTI1NzJlZTg0ZjEwOTA2Yzc0YjlmMmE5MjQzNGRkYWIwZTNjNDI4MTNiMDRlNTk3ZWZjZWM5NTFiMjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRlMTQxODE4NWM4Y2Y5NTQzNjc3YmYxZjA4MWUzMjc4ODI5YTcyZjZiOTIxODFhMzIxODRhNmZhNDBlNzhkYmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMxYzExYTExNjY1NzhiNDlmNWUxOTZjNTRhZmJhZGY1ZWJjYzFlNzMwZTk2NDYxNzY5Y2M1ODc5Yzk1ZDI3ZjIifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L174-L188",
+          "version": "repo-lines-v1:sha256:f2c02d7f3ba234f31e567f194b0f246b163f9eb5f559b4d0b3dce93691cb6a03:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIyZDZkMDQyMDFlOTZmMjgzYmQ0NmMwMTdiMjMwZDUxMjE1ODZjYWRjNzE1ZjBjZjM4NjU3OTNjNjNjMDJmY2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MWI4NmRlMWU0MzZmNTg3YmNmMDliZWRkZWNjMWRlOThjYTNkZDE4MzMwZjA0OWEzN2YyNzAzMjBhMmQ1MDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAyYjI1NzhkODVmMDU0N2ZhOTE3ZGE3YjE4ZDIwNzg5OTE4MjlhNTM4MmM3OTEyOGJlMTZmNmYxMDg4ZjdhYjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4YWU2MGEwOWE3ODRiNDdlYTA4NTMxNmJmZjkyYzY4MDExZGQ2NzBkODlmMjhkYWY1ZGE5YmI2YWU0MWJjNDIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_d627166323df4b07801c9cb1fad11d3c",
+      "statement": "Skills control progressive disclosure of instructions and optionally deferred tool schemas; they do not themselves grant filesystem access, credentials, approval, authorization, or authority, and isolated local children do not implicitly receive their parent's skill state.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/_skill_tools.py",
+          "version": "repo-file-v1:sha256:d095c3a3f310db529aa149cfc509b76a8ece7529040fc61ac4ff4040e9acead8"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py",
+          "version": "repo-file-v1:sha256:5c6c2261fb6af07aaa8fc3ff6d0820a85d6a52ea0ca21903be1026b6498d3dbf"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py#L54-L72",
+          "version": "repo-lines-v1:sha256:ab8aa1bef15977eb5223855a84c484fdbab1f864b9b75c43e602f0b266f53dc5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5NmQ5MTAyY2M4MjU2NGU0NTliYjIyNzU3MTFmZjUxZDA4OTdlMzZlMWZhMWZhMzY5NTBkYWUzYWY2YmIwOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEzMDNlY2RkNGE0ZDEwZjE5YzczZmQ0MmZkMTI0MzdmZDMzNTRhODI2ODE2MDVkYTUyNTVhOTdhMzkwNjhkYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEzYTRhNGIzMzEzYjliZDU3Y2NjYjUxMDk4NjFhMTA4OTU0OTEwZjViOWY0OTllZTc3ZjgzZWQxOGM1NGY5OTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhYTUyOWJlM2MzODI4ODczNWMyNjEyMTY4YTBmNjUzNjIxNDMyNzI3MWNhY2NlNTViZmZjM2U5YmNkZmVjM2YifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8013eb6982a24e39bd561f8d52ad7cc9",
+      "statement": "Talon runs configured local roles as freshly compiled graphs with explicit attachments rather than normal inherited SDK children, and uses owner-scoped in-memory background jobs for conversational delegation while scheduled work remains inline.",
       "evidence": [
         {
           "resource": "repo://libs/talon/deepagents_talon/background.py",
-          "version": "repo-file-v1:sha256:c77e8ac8b4016b5dcae4ac6246f136538142129bd123f2c72a74f28bc20c2b92"
+          "version": "repo-file-v1:sha256:bac40ae57326ffdb07bad377ce1c16b3af8da4e84ee4c461ffc1eb40b163a109"
         },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
-          "version": "repo-file-v1:sha256:82239c773f83f8b9c8ffa8e9af4066fa9799b188bba29a437158bb00b0d88d4c"
-        }
-      ]
-    },
-    {
-      "id": "claim_7fc78df2964e46a8ae9ae1919d50210d",
-      "statement": "Talon runs subagent delegation inline during scheduled turns because no later conversational turn can consume a detached result; inline calls leave no job, serializes failure or timeout as sanitized error output, queues fan-out beyond the inline concurrency ceiling, and keeps recursion blocked.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/background.py",
-          "version": "repo-file-v1:sha256:c77e8ac8b4016b5dcae4ac6246f136538142129bd123f2c72a74f28bc20c2b92"
-        },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
-          "version": "repo-file-v1:sha256:82239c773f83f8b9c8ffa8e9af4066fa9799b188bba29a437158bb00b0d88d4c"
-        }
-      ]
-    },
-    {
-      "id": "claim_ec47e4301ac743d78f256abdcf5e0548",
-      "statement": "`create_deep_agent` routes declarative and compiled synchronous subagents to `SubAgentMiddleware`'s `task` tool, routes `AsyncSubAgent` specifications to `AsyncSubAgentMiddleware`, and can add a default synchronous `general-purpose` child when permitted by the harness profile.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/graph.py",
-          "version": "repo-file-v1:sha256:537384e3872cdf646aa5a378865377206b1c9ba9f9c6418c19c5ebadf1638217"
-        }
-      ]
-    },
-    {
-      "id": "claim_21e1f3861374474482df6c128ac391c1",
-      "statement": "SDK local `task` calls require a tool-call ID and return a correlated result; isolated children receive a task message plus only non-excluded public state, while a declarative fork reconstructs effective parent history and inherits its prompt-producing context whereas a compiled fork excludes private state, and forked calls refuse nested delegation.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/graph.py",
-          "version": "repo-file-v1:sha256:537384e3872cdf646aa5a378865377206b1c9ba9f9c6418c19c5ebadf1638217"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py",
-          "version": "repo-file-v1:sha256:091aa7851dde6fb09dbcc5e2d457f8b5316d0574e86a427dfe860f4dbf063069"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py",
-          "version": "repo-file-v1:sha256:bf03b61de66d1997d305278cbd4d3200a13b691f485d547ccaf38507ff55be8f"
-        }
-      ]
-    },
-    {
-      "id": "claim_f65ed8969be44c1982132ba346055318",
-      "statement": "An SDK `AsyncSubAgent` is remote Agent Protocol work: its middleware returns task IDs, persists task records in `async_tasks`, and asynchronously observes unfinished tasks to inject changed outcomes into the parent.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py",
-          "version": "repo-file-v1:sha256:54ab6dc0dd51165f0ce5f8ef149c7b4f94117e5ffa112cefd6016b3f221b601b"
-        }
-      ]
-    },
-    {
-      "id": "claim_7361489c00164a769f943905299918c2",
-      "statement": "Declarative SDK children inherit parent filesystem permissions and `interrupt_on` unless they override those fields, whereas compiled runnables and remote async subagents do not inherit the top-level interrupt configuration.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/graph.py",
-          "version": "repo-file-v1:sha256:537384e3872cdf646aa5a378865377206b1c9ba9f9c6418c19c5ebadf1638217"
-        }
-      ]
-    },
-    {
-      "id": "claim_a5a55799b18f41e3a44c1f7d14daa6fb",
-      "statement": "When an explicit filesystem-tool allowlist is active, dcode injects restricted `FilesystemMiddleware` into synchronous declarative children and rejects compiled children because their middleware cannot be safely injected; remote async children use their own backend.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/agent.py",
-          "version": "repo-file-v1:sha256:ab8dfac669b4fba25c554d2d2f18c4db396903ce2c1961a2438831a1132a6623"
-        }
-      ]
-    },
-    {
-      "id": "claim_9f03eede52754c25ad5b48bfa1589980",
-      "statement": "Talon rejects fork mode and compiles local roles as fresh task-only graphs with explicitly attached tools and Talon approval/control middleware; it refuses an opaque compiled child when approval policy must be enforced inside it.",
-      "evidence": [
         {
           "resource": "repo://libs/talon/deepagents_talon/subagents.py",
-          "version": "repo-file-v1:sha256:d643fbb9cb5c8781a68f4cb5e87da5a566964d9dcf323c37ec33cb758b167a09"
+          "version": "repo-file-v1:sha256:da6c23ecef1348766a65c385c5a259a317b5790eff2fe35115835f387b43e9b2"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
+          "version": "repo-file-v1:sha256:d4247afc3232f2d41e9b0bad5eee94b7aaa049df51b02685e739cc5b1410eae8"
         },
         {
           "resource": "repo://libs/talon/tests/unit_tests/test_research_subagents.py",
@@ -103,230 +179,44 @@
       ]
     },
     {
-      "id": "claim_a892fbd2d32f4d1cbd81bba2e8af6e56",
-      "statement": "`SkillsMiddleware` caches a source-ordered, last-one-wins skill index in state; it exposes skill metadata first and can pin readable skill bodies before the next model call.",
+      "id": "claim_8e62d0cb356a4d4f885915a85cb41883",
+      "statement": "A `SkillsMiddleware` source can be either a registry of immediate child skill directories or the directory of one skill containing `SKILL.md`; the single-skill form loads that directory and does not recursively discover nested skills.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py",
-          "version": "repo-file-v1:sha256:fb910cc5a2587201378c082308dd06ead35a6b5a56def79445aa98bf98615a8d"
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L684-L742",
+          "version": "repo-lines-v1:sha256:c22072a8e54344aa45f5cf9a0a5d79c6df00bdc11d789f9718cad26af60053b5:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1MDk0NzcwNzBmMzMwNWNkNTgzYWY4N2NlODk4MmM3MjQ4MjA2ZGNjNjc2YTdhNjkzNDYyOGVmZjhkOTA4NTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1NDRjOWQwZTNhOGRiNTllMWU5ODk5NDNlMjUwM2ZiYThlNWIxMWJmZjIwMGU4MjcyMDdjZDEwODMwYWE4YmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVkMjE0ZDA4NWY3YWQ2OGE5NzlkOGVhNzc5Nzk4OWM4Mzc4YjE2OGE2YWJiNjM2ZWQ2NTkwNjIxMjliOTcxZDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNlZTA2ODgxNTNmMTEzMDg3ODU0YzFmNzgwMDg4NmRiNDgwYTFlMTVjYmYwN2VlZWY3ZjhhZTljZTc4NTkwMGYifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py#L662-L676",
+          "version": "repo-lines-v1:sha256:3db5e9feeddcef6bb28193ae000859d61338a21c759cfd641e8de0eca681de89:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1ZWMzOGE0ZDc2NTFkNWMwNmU3MWJiYzc2ZjY0MzZkMDM1NGFhNTI2YzYxMjZmNDFmNTNlODMxOGEyZGQwNjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyMDE3MTEyMzNiNGJmMDg5Zjc3ZWE1MGM4ZGIyMGI0NmQzMWE3Mzk3MjYwYjY0ZTkwYTc1MmMxYTNlYjJlMzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlhODJlYmU5ZWQ0MDdjM2E2YmE0YjAwMzQyOTJiYWE1MmMxMWNlNWFlMjg2MTA3NDAyZGU0NzkyZWVlY2FjZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEwMzA2ZDljYzg3YTdkOWMxM2FlNzhjNDEzZDQ3N2Y0YTFjODJhNTk0YjU5NTcxNmQ4YzNkOWRmNmU3OGM5YjIifQ"
         }
       ]
     },
     {
-      "id": "claim_ac945dca008547d49240be7ea5ddc9d1",
-      "statement": "A successful read or pin of a skill with `metadata.include_tools` can disclose its deferred or middleware-owned tools for the next model call, anchored at the first qualifying read; the middleware records only tools actually disclosed and admits an otherwise-unregistered call only through that latest recorded include-name path.",
+      "id": "claim_3778e10561214dda9e9937ed293c59ca",
+      "statement": "A skill source accepts either a bare path or an explicit `(path, label)` pair. Bare-path labels are derived from the leaf, with special rendering for `built_in_skills` and a `skills` leaf that derives its label from the parent; explicit labels disambiguate otherwise-colliding locations in the prompt.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/_skill_tools.py",
-          "version": "repo-file-v1:sha256:d095c3a3f310db529aa149cfc509b76a8ece7529040fc61ac4ff4040e9acead8"
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L1066-L1087",
+          "version": "repo-lines-v1:sha256:4fcaa5e3b23fa0ce350ca5f032aff52f0e6b762cc8bce91e24e5afbf498931e3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiODZlMzA0YzJkODY5NjdhNjkxYWRkODRmMGU5ZTRkNTAwYTYyNmVhNGUxNGJiNDk3NTJjMGFmYzJhYjlmYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5NmQzZTI2NmRmOTA2YzZiZmFlOThmMWQxNmI4NmM3OTBmNzEzMTVjZDgwNDAxZmRjNmQ5ZDJhMTgzOGM1ZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdlYWQ0MTQxZWYxODcwMTEwMTVmYTBkMDkyN2ZjZTFlZWJkYzYwZWViOTdhZDY0MzM1ZmM2NDFiNzgyYWRmMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhmYzc5N2NkMjVmN2U3MzM0NjYxMTA3MmRlYjEyYThmOGNmZWI3ZDNmZGZmNjZmZWE4ZWRkOTE0MTM2MDI0OGMifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py",
-          "version": "repo-file-v1:sha256:fb910cc5a2587201378c082308dd06ead35a6b5a56def79445aa98bf98615a8d"
-        }
-      ]
-    },
-    {
-      "id": "claim_3a3a79e81d484b95b5edc0073b60968d",
-      "statement": "Dcode orders built-in, plugin, user, project, and experimental Claude skill sources from lower to higher precedence, and logs plugin-discovery failure while continuing to add local sources.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/agent.py",
-          "version": "repo-file-v1:sha256:ab8dfac669b4fba25c554d2d2f18c4db396903ce2c1961a2438831a1132a6623"
-        }
-      ]
-    },
-    {
-      "id": "claim_cb2b5f17ce1541c7b969a386cc5ed3b2",
-      "statement": "`SubAgentMiddleware` serializes a structured child response as JSON or otherwise its last non-empty AI text, and converts recognized returned or raised model and structured-output refusals into an explanatory correlated task result rather than raising that refusal through the parent task call.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py",
-          "version": "repo-file-v1:sha256:091aa7851dde6fb09dbcc5e2d457f8b5316d0574e86a427dfe860f4dbf063069"
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L203-L211",
+          "version": "repo-lines-v1:sha256:a62683013ddb8aec8132f40b8e2399dd16cdc3379d48d740a6192765daa24882:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjhjODlkZjAyNzI0MjZlYWFkMWJjMjYxZGFmZGIxNGIyNTU2MGE2YTlkMjlkYTY1ZmI1MGJjYWE3YTZmMDFmNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTMwM2VjZGQ0YTRkMTBmMTljNzNmZDQyZmQxMjQzN2ZkMzM1NGE4MjY4MTYwNWRhNTI1NWE5N2EzOTA2OGRiYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjViNjcxZDkxZjk1NWM2Y2VlYTY2NTFiYzkxMmZkZmYxNzZlMDcwMjZmMmE0Mjk1MTlmMWNiOGQ5NTFhZDIzNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDhlOTQyMDJkM2I0YzE0YzJlYzgyMTQ5ZTY3MTY5NDIyZDJjMTI2ZGYyNjFhYmQwZTcyZDdjZmVmYjA5YmVlZSJ9"
         },
         {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_subagent_refusal.py",
-          "version": "repo-file-v1:sha256:7fff704a83edd9f730ceaa4f5c95511ab67a06b36a47428161efd2bbfd96eba3"
-        }
-      ]
-    },
-    {
-      "id": "claim_e517ae3d1165467db0b2c9d78c727dd1",
-      "statement": "For a checkpointing SDK local child, `task` places the child run's `checkpoint_ns` in the correlated `ToolMessage.artifact`; compiled graphs are streamed to identify the namespace that saved, nested calls retain namespace ancestry, and no artifact is produced when no child checkpoint was saved. A `.with_retry()` wrapper is a documented limitation because it must be invoked and can report the fallback namespace rather than the successful suffixed retry namespace.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py",
-          "version": "repo-file-v1:sha256:091aa7851dde6fb09dbcc5e2d457f8b5316d0574e86a427dfe860f4dbf063069"
+          "resource": "repo://libs/deepagents/deepagents/middleware/skills.py#L246-L282",
+          "version": "repo-lines-v1:sha256:ad23a59a112c4d529ce45cf678d33db0623b9c0be7f07ce4079bc396c1427eef:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiNWRmNjhmOGNjYTdhMGQ4MjRhYzgyMGY0NWQyMTI5Nzg5Zjg3NTA4OWNhNDY4ZWFlOGY5Njg2ZDY5YTFjNzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkOWE5NzRkYjBhZTNjOWUxM2EzNGI4YzgxMDhjZGUwYzkzOGQ3NDRmNDE5Y2Y5NmM5NDhmZTcxMjNlYTc2YzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE2N2YwNjUxYTliZWZiYTMxMzJkN2Y1ZWMzNGRjYjBlMDYzZDU5NDI3NjUxYTRiODY4OGQ4Mzg1NDY2MTY3YWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEyY2RlOGRhNmViYmE5M2VjZDJlMTg5NTljZWQxYjIwZDljZDhlNWZmZTRhNTNkMzJhZjQ4ZTcxZDA0M2RlYTQifQ"
         },
         {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_subagents.py",
-          "version": "repo-file-v1:sha256:d4658f2cb02fbb746696fc9399f5f86c9149722ee0f2ea8bacf91a9cf6801358"
-        }
-      ]
-    },
-    {
-      "id": "claim_bb323d6b2faf4c8e9d100350805d4671",
-      "statement": "An `AsyncSubAgent` can use experimental fork mode to launch a remote task with a snapshot of effective parent messages plus the delegated description, while isolated mode sends only that description; copying conversation does not make the remote graph inherit parent configuration, and a URL-less ASGI target can be launched only through an async parent entrypoint.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py",
-          "version": "repo-file-v1:sha256:54ab6dc0dd51165f0ce5f8ef149c7b4f94117e5ffa112cefd6016b3f221b601b"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/test_async_subagents.py",
-          "version": "repo-file-v1:sha256:205d068b3f29b1775ff5491578a489ad97668777d0ff59dc387f3a0c05c2329c"
-        }
-      ]
-    },
-    {
-      "id": "claim_b0feaef12a7444919177cea253e99830",
-      "statement": "Talon exposes owner-scoped job controls: listings suppress unchanged polls and repeated listed results, inspection returns only bounded metadata/activity and receipts, and messaging is a bounded cooperative inbox available only to Talon-built local workers that is consumed before their next model request.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/background.py",
-          "version": "repo-file-v1:sha256:c77e8ac8b4016b5dcae4ac6246f136538142129bd123f2c72a74f28bc20c2b92"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/subagent_control.py",
-          "version": "repo-file-v1:sha256:7edefacb94b86f7d957b4834efbd50104b6a7991d778f2674146ef1cab609f0e"
-        },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
-          "version": "repo-file-v1:sha256:82239c773f83f8b9c8ffa8e9af4066fa9799b188bba29a437158bb00b0d88d4c"
-        }
-      ]
-    },
-    {
-      "id": "claim_9b3775279b4948aca291fca2397b056b",
-      "statement": "`DeepAgentRuntime` constructs `BackgroundSubagents` with a positive `DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS` worker limit and an optional `DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT`, while the middleware keeps detached workers and scheduled inline calls under separate concurrency and timeout policies.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/background.py",
-          "version": "repo-file-v1:sha256:c77e8ac8b4016b5dcae4ac6246f136538142129bd123f2c72a74f28bc20c2b92"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py",
-          "version": "repo-file-v1:sha256:45da922467d5930a6aa7b830842d87978ccc490d99878d7f9afd0da26de42713"
-        },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
-          "version": "repo-file-v1:sha256:82239c773f83f8b9c8ffa8e9af4066fa9799b188bba29a437158bb00b0d88d4c"
-        }
-      ]
-    },
-    {
-      "id": "claim_e66c6b5e91a442579582442290bb178e",
-      "statement": "Tool disclosure uses provider-native inline blocks at the stable post-read conversation anchor when the model profile supports mid-conversation tools, preserving the cached prefix; otherwise disclosed tools are bound into the request tool list, and provider-rejected schemas are withheld from both the model and the dispatch record.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/_skill_tools.py",
-          "version": "repo-file-v1:sha256:d095c3a3f310db529aa149cfc509b76a8ece7529040fc61ac4ff4040e9acead8"
-        },
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/_tool_disclosure.py",
-          "version": "repo-file-v1:sha256:6b59b9a62f7e8ec3929b6562addc06015342123e29cb968c74cefeb4927f1eff"
-        }
-      ]
-    },
-    {
-      "id": "claim_3567c76c5b7342abb9812b1c8cad4a5f",
-      "statement": "Talon keeps conversational background completion separate from delivery: only the owner sees pending results, results are acknowledged after a successful main turn, discarded replies can requeue consumed IDs, and repeated failed deliveries are dropped after three attempts.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/background.py",
-          "version": "repo-file-v1:sha256:c77e8ac8b4016b5dcae4ac6246f136538142129bd123f2c72a74f28bc20c2b92"
-        },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_background.py",
-          "version": "repo-file-v1:sha256:82239c773f83f8b9c8ffa8e9af4066fa9799b188bba29a437158bb00b0d88d4c"
-        }
-      ]
-    },
-    {
-      "id": "claim_38475ab712ae4020afe3f763ac912506",
-      "statement": "Talon's delegation and fresh-worker contracts treat capability inventories and delegated findings as untrusted evidence, require research workers to report unavailable capabilities rather than inventing access, and preserve approval controls; explicit tool attachments can deliberately grant a fresh role a capability but do not make its findings or claimed approvals authoritative.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/subagents.py",
-          "version": "repo-file-v1:sha256:d643fbb9cb5c8781a68f4cb5e87da5a566964d9dcf323c37ec33cb758b167a09"
-        },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_research_subagents.py",
-          "version": "repo-file-v1:sha256:726d6c162ba7da873a7759c57e53aab9d333b26a2ddd2a8d0c5354b45bb00bd5"
-        }
-      ]
-    },
-    {
-      "id": "claim_0a5447f6488646108e87ac4c0a0c97ed",
-      "statement": "`SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY` supplies a per-task dynamic response format only for declarative subagents, overriding their static `response_format`; a compiled runnable rejects that override. A fork does not inherit its parent's response format, and differing child formats change provider tool or output configuration, reducing request equivalence needed for potential prompt-cache reuse.",
-      "evidence": [
-        {
-          "resource": "repo://libs/deepagents/deepagents/middleware/subagents.py#L681-L899",
-          "version": "repo-lines-v1:sha256:294d189439ee0ae11314c4de075fd058f7dbd30c08778cfc29b85663f39b7291:eyJzZWxlY3RlZExpbmVDb3VudCI6MjE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiMjIyN2M2NjFkYTRiNWNmNDRkNDMyZTYyMDA0ODU5MmE0MDQ1OTI5MTljZDU2NWJiZTM4YjAxMzNlYjk0NzExIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiY2ZmMjQzY2NjYmJkM2IzZTM1ZWNjMjk0Y2NkODE0YThkMWUwOTM3Y2JiMzc1YzJiNDg1ZTMwNDJiZTRhYzM4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiYjRkM2FiMmRhMWQxNzMzZTlkNTE1MmU4ODk5NzNkMWRlYWMwNGRmYjk0ZjU5NzNiZmUxZmNiMDgyNjY0OTU2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0NDdlOWNmY2U1YzJkNTRmYjFlYjcxYmM0NmY1MTZmN2UyMGEwZWQzMTg3OWRkNTk5ODMzNjc3MWNlODNlMTgzIn0"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_fork_response_format.py#L24-L120",
-          "version": "repo-lines-v1:sha256:b77d6f0c236a2ef7d9c32f0fa1e72a2ca9e0e803ff2b1a1df91b0ea207608406:eyJzZWxlY3RlZExpbmVDb3VudCI6OTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5YzkzOTNkZWUzYWFkZWIxMTY0MjNmYWRiNWU5OTNlOWI1ZTk5N2I4MTMyYTQxYzJlMjU2NzcxYTU5ZmY3YjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlZjlkZDEyN2U4MmMxMWM0Zjg2NmUxMzM1MDUwYzEzZGIzZjIzOTczMzY1ZjAyZjg1NjRlYmEzZmMyOTNkOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU4MmE1ODRjMzhhODBhMTE3NDIzZmVjMGU1OTMwNGY5NjhmMjI2MDEyMjQwYzU2N2VlZmE0NmQ1M2FiZWZkNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py#L608-L702",
-          "version": "repo-lines-v1:sha256:6b7d5d7f51c271ccff24ffd68897d2927a73b5d0c8747c86df9ff302944a258b:eyJzZWxlY3RlZExpbmVDb3VudCI6OTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzODAwNzQ4MTE0Njk4NWMxM2EwYTUzYjY1NDQ5ZTBlY2E5ZjY4NTQ3YmZkZTc3ZmFkZmQ2ZDRlY2YyZmFkZGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MDMyZTk2NGQwOTMyMzUxZTVkMTg1MjY5MjgxYjE3MWEzYTA5YjA4YjI4NmU2NjFlYTQ3MDMyM2M4MmViNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg4NjZhNjJlNDhkYjg4N2JhNTY1MzhiMGU0MDVjYTMyYzg4YmNmNTNjODExNmU2ZmNiNDcxNGU4NGQyZTI2M2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYTVmMDM1ZTYyMDBkODRjZmY4MmQ1MWE2MmQ2MjAxNWMwNmE5YWQ4OTY3NWVkMjVkNGQ4M2Y2YmM4NzI5M2IifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_df2ea366170240e8a8201f73dad4f4c2",
-      "statement": "During graph construction, Talon separates MCP tools marked skill-only from ordinary tools for gated skill disclosure, resolves local role attachments from the current catalog, and replaces the SDK subagent middleware with `TaskTools` so a valid main tool node can expose per-task local attachments.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L479-L517",
-          "version": "repo-lines-v1:sha256:e8fd6e20463746a557c0d62ee3d9e8010fe4e80770254eff8d991b9afe35e9fb:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxZmZjZThhNTcyMjg3YjA1OTFjZmRhMDMzYjY3M2E4ZDQ1NWFjZDIwY2ZmNTgwNTdkOWEyMmZjYzdiMzVmMWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2NDdmNmIyM2I5ZjBiZWJkODIxNmU5YjZhY2M5M2RjY2FhMTJjNTI5OGQ5Nzg0YjZkYTgzZDMyZDY2MDZlY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUzNDZiNDVjNzc3NjY1ODFjZTk2YzdkMzg2YmYxM2U3ZDcxZTM3NTI0NmFlZjkxMGI0Nzk5MWFjOTBmMjcxMTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU0OThmYWQ3YWFkYTliYWI3OWE4NjhjM2M2MGI0MGI0MDYyZThmNWQ3MDk0YTE0ZTRmY2UxZGFhNGE1MzMyODkifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L547-L624",
-          "version": "repo-lines-v1:sha256:4a818127d290c09aa379f4bb55f96859c5e43b9f2bdb9f8e95e213ca0c52eac7:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzZGI1MGM5NmM4ZDczZmMxZGM3YTRlODNjNjQxM2E4NTQzMjU2ZDFkNDAzODdmNmY4YjNjYmM4NDM4Mzc5MjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlMDU1Y2Q2MjU1OTIzNzBhNjVjNjExZWUzYWE4ZGRhNDkyZDZhNmNhYTNkMjFmMTJkNGVjOTQ4NTA5MjEyZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyYzQyYzIzZWRkMmU5ODM5MWZjMzA3NjcyNjVkNzYwNDU3YTc2NTVjZGM2YWQwOTc3OTliYzMzMzkyNjg2YmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA2NmQ5MjkwYWY4MTFiYzIwZjRmMmViMjE0YTA4NjI4YmQzZTA2NGNjZjJiNTgwMGViMGJmMzJiYTczMGRiNTgifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/subagents.py#L102-L245",
-          "version": "repo-lines-v1:sha256:e1548a809208ad95205ad74ea4d3a2772ac4e9cbd49e89948fc55d1ccdedc813:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQ0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyZDljM2ExZDdhMmRiNDRiZDE2OWQ2YmJjOGRlNTg5MzZhMDUwZmJmMzZmOWYzMTRlNTM5MGFmNmU1YWZjOGRkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3MWVhNjNhNjJmOTIxYWNmZTkxYTE3MjMxMTA5MjI5YzU5M2RlNzgzMWYwMWFmZGFmZDYwNTFjNTI2MTU0Y2U5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhOThiMDYzZDliNDdlNjUzNzk2MjU1NzJjY2UxOTc2NjlkNTc2N2UxMmMxOGJlMDc1NjUyYjhjZDk4MWNlOGQ1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwMDBiMDcyNmRiOWIxZTA4Mzg4NDU3NDg3OWZjOWU1ODJhYmUxMmYwNjNkMWZhZjdiNmNiNDFkMGI2Nzk2NDczIn0"
-        }
-      ]
-    },
-    {
-      "id": "claim_aa5f66acb5b446269a10606db2fe34ed",
-      "statement": "Talon packages the `configuration-hardening` skill and reference into an assistant home only when missing, preserving existing operator customizations; the resulting skill directs scoped capability review rather than granting configuration or approval authority.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md#L6-L31",
-          "version": "repo-lines-v1:sha256:328663703ce04c28c61fc2db1044c0025fad1ce3c84337173057114f27d8dc4f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2M2MxNjc4MzQ2ZDk4MmIwMjE0OGU4MjE1NWYyZmFlNTQzMzBmMjg3MzEyYTliMDI2MjJmMzUwOWY2YjJlMGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIxMjE2NjJjYmI0ZTE5NzJhMDc0MjdhYzU5OGFkZTQwZDIxZDkzZmY2N2NjN2FmNjZjYjE5NGM2NzllYmQxY2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmNjkxOGZmYWNmYjYxYWQ3M2YzMDU4MDFiOWY3NTE2ZWEwMDJiZTk1ZDE3NmI2NWVmMzI4ZmY3N2QyY2IxY2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_configuration_hardening.py#L18-L37",
-          "version": "repo-lines-v1:sha256:ea82cd41dbdac4789c6a5ea74f53c4915c253ae81a314a67f8890ee507b6e7b0:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxODNmYTBmYmJiNDQ5YWI4NmU0NTdkMjExZTdhY2ZiM2FlOGRhNGU2ZWMzNjk3MzQ3ZDY0MmM4ZmE0MGYwMjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0MzQ5ZGQ2NzkzNjg4YmM2YTYwNDA3YWE0MWMxNGZiMzMyMmIyZWViZTg4ZDlhZDY3NTY0NGQ2MzMwMmY1NWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY0MDQ1MDE5YjVmMjdiNGJjYWUzN2JjYTIxN2Q3ZDY1MGQzOTE1YWQzNzRmODE5NDVkN2Q2MTc5YmZhZGQ3ZmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRjYTgzOGEwNThkMmI4Y2RhYzc2ZTRjZjRlZTIwMzI3YzZiYzZmMWI5MGZjNTBkZDUwYWZhMzcxMTUzZDlhZWIifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_a38ea09989464d93a57d961c186b4270",
-      "statement": "The configuration-hardening guidance requires verification against effective attachments after a supported change, recognizes next-turn activation and failed reload retention of the previous graph, and treats workers already running with original capabilities as requiring completion or cancellation rather than claiming immediate revocation.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md#L23-L31",
-          "version": "repo-lines-v1:sha256:47a8b366cb2179e5c1e2671d75f7177655eb4caf9f0e5488ca2f37570a497019:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjQwMzg2NjEzZWM0MzdkMmUzMTcyYmEzZjA3OWY4MGMyMTFjY2Y2OGQxNDE1MDhlYTRlODZkMWRlMjY2OWVjMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjEyMTY2MmNiYjRlMTk3MmEwNzQyN2FjNTk4YWRlNDBkMjFkOTNmZjY3Y2M3YWY2NmNiMTk0YzY3OWViZDFjZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjRkYjZjMjJmYjc5NGQxNDdiZTZjMjQ2NjJkYzg2NjNjM2FlMzg0NDk1YWQzZmMzYTgwOTI0ODJjZTdiNDg4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/references/hardening-model.md#L25-L31",
-          "version": "repo-lines-v1:sha256:39f34c7a5da47f57658aa55c4a724f70832427af2d4d30f79cc9318ce6740d5f:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGUzNWVlZTAxMzE5ZjgyNjc1YzRiYjMzZWUxNzhmMzhiMTRiMDI3MzBlOTU2MDc0YjU0ZDdmOGZlZWU3MzNkOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTVhNmNkMDMyMDI1YjZhOGI1NWZkNzE3MWFhYmJhNmJjZTJkY2UzMDFlN2I0M2Q1YmYyN2ViZmI5MzcxNDQxYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODU5ZWI1NjNiOWYxZTA1MTA4ZGE0NmZmZDNjZDE2ZTBjMmRkMzI3N2YzYTQ2MDFiNDVjOTdjYzc4ZDQ2OTA2OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDllNDc0ZDgxNDk4MmM0ZmM4MDQ5Y2RkMWIyYjM1OGFlM2EzYWNiNzk2YmI4NTkzMjFlMTY5NzBmMmMzN2Q1ZiJ9"
-        },
-        {
-          "resource": "repo://libs/talon/tests/unit_tests/test_configuration_hardening.py#L53-L87",
-          "version": "repo-lines-v1:sha256:fffe0e9ec9e5e3b7d0e4a47b236260c533b2ee48db623e721ff1cf38b9d5b67a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliZTA1ODc3MjNlOGFiOGZhYzlhNGJhNGM2NDViNTViNTkxMjA0OGNlZmRlMzIzYmE4ZGY3M2I1ODA0ZjFkZjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MDAzYjVmMmM5MzI0MmQzY2I3YTU4OGM1MDllZTU0YWU0M2ZmODhjNjcwN2EzNjczNmZlY2E5MmM5NmI0YzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3OWFhNjlhNDZiZjg0MDg1ZjczMGRmNzc2YWY0YmNmM2U1OGI5Y2ZjMDY2ZDNhZDA0MzExZmE4NTgyOTNjMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1YmY2ODYwZTBkZjdjYmQ5MzM4OWYzOTE3MjBmZjRiNjYwY2NjZjNhYWFjZjk3OWRkMzgwZjZmNmFhYTE3NmMifQ"
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py#L1019-L1051",
+          "version": "repo-lines-v1:sha256:534355591d8c6747ea2fe2475be31cbfd110d83fb6aa7b8c3b149ab82ef3d4c0:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkMDFjYWRiZThkZWM4ZmIwNzg2Y2ZhNzE4OTNjNDY1YTQ1OTc4YTJlYTQ2ZWJkYjgzNDExNmNiZDUyMDI4MjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiZDgzY2E2MGY1ODdjY2I4NDgyNWQwYTQzNTUzZTgwYTdmZmIxNDZiMGU3YmE5NDA0OGI3MTE2ZTM1MGE5NDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBmZmUzNDY0ZGNhMGYyMGQxZjE0MGE1MzVmOWIwYTk5MmU1Mzg5NzI5NTA3ODkwN2IxZWYzZmE5MDExNTU5YWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhMmVmYzg2OWM3OGIwNzlhODMzYjhjM2E4N2I1NDU4NjNmMGExNzQ1Y2NiMzVmMDQwYmVkMWIyODZmN2MyZGEifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-30T08:04:23.793Z"
+    "at": "2026-12-06T08:03:37.745Z"
   }
 }

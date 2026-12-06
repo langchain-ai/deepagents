@@ -10,20 +10,18 @@ import contextlib
 import inspect
 import json
 import logging
-import os
 import signal
-import tempfile
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from deepagents_talon import commands as chat_commands
+from deepagents_talon._files import atomic_write_private_json
 from deepagents_talon.authorization import (
     AuthorizationBinding,
     AuthorizationCompleted,
@@ -69,6 +67,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
 )
 from deepagents_talon.mcp_auth import (
+    MCPAuthorizationError,
     extract_loopback_oauth_callback_url,
     extract_oauth_callback_url,
 )
@@ -96,6 +95,7 @@ from deepagents_talon.speech import _is_voice_message, transcribe_voice_message
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
@@ -1840,10 +1840,7 @@ class TalonHost:
         if event.binding.expires_at <= asyncio.get_running_loop().time():
             msg = "MCP authorization request expired"
             raise TimeoutError(msg)
-        existing = self._pending_authorizations.get(agent_conversation_id)
-        if existing is not None or agent_conversation_id in self._authorization_flows:
-            msg = "Another MCP authorization request is already pending"
-            raise RuntimeError(msg)
+        self._reject_concurrent_authorization(agent_conversation_id, event.binding)
         future = asyncio.get_running_loop().create_future()
         pending = _PendingAuthorization(
             future=future,
@@ -1988,6 +1985,32 @@ class TalonHost:
             )
         await send_with_retry(lambda: channel.send_message(message.conversation_id, text))
 
+    def _reject_concurrent_authorization(
+        self,
+        agent_conversation_id: str,
+        binding: AuthorizationBinding,
+    ) -> None:
+        """Refuse a second authorization while one is pending in the conversation.
+
+        The operator can complete only one callback per conversation, so the
+        error tells the agent how to sequence its logins instead of failing opaquely.
+
+        Raises:
+            MCPAuthorizationError: Another authorization is already pending.
+        """
+        flow = self._authorization_flows.get(agent_conversation_id)
+        pending = self._pending_authorizations.get(agent_conversation_id)
+        active = flow.binding if flow is not None else pending.binding if pending else None
+        if active is None:
+            return
+        msg = (
+            f"Authorization for MCP server `{active.server_name}` is still pending in this "
+            "conversation, and only one MCP server can be authorized at a time. Do not "
+            "authenticate MCP servers in parallel: wait for the user to finish the pending "
+            f"authorization, then retry `{binding.server_name}`."
+        )
+        raise MCPAuthorizationError(msg)
+
     def _register_authorization_flow(
         self,
         agent_conversation_id: str,
@@ -2000,9 +2023,7 @@ class TalonHost:
         if binding.expires_at <= asyncio.get_running_loop().time():
             msg = "MCP authorization request expired"
             raise TimeoutError(msg)
-        if agent_conversation_id in self._authorization_flows:
-            msg = "Another MCP authorization request is already pending"
-            raise RuntimeError(msg)
+        self._reject_concurrent_authorization(agent_conversation_id, binding)
         self._authorization_flows[agent_conversation_id] = _AuthorizationFlow(
             binding=binding,
             provider=provider,
@@ -2580,21 +2601,7 @@ def _save_conversation_resets(path: Path, resets: Mapping[str, int]) -> None:
 
 
 def _write_json_state(path: Path, state: Mapping[str, object]) -> None:
-    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temporary_path = Path(temporary_name)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            json.dump(state, file, sort_keys=True)
-            file.flush()
-            os.fsync(file.fileno())
-        temporary_path.replace(path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.close(descriptor)
-        with contextlib.suppress(OSError):
-            temporary_path.unlink()
-        raise
+    atomic_write_private_json(path, state, prefix=f".{path.name}.", sort_keys=True)
 
 
 def _parse_tool_approval_reply(text: str, *, batch: bool = False) -> ToolApprovalDecision | None:

@@ -3,6 +3,9 @@ type: configuration architecture
 title: dcode Configuration Layering
 description: How dcode resolves cached configuration generations, controls dotenv trust, preserves startup fast paths, and transfers typed invocation settings to its server process.
 tags: [configuration, deepagents-code, bootstrap, precedence, startup, server, security]
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-01T08:05:31.416Z
 sources:
   - id: openwiki-source-1728494bdd59604ce9b5f65b
     resource: repo://libs/code/deepagents_code/_server_config.py
@@ -28,9 +31,6 @@ sources:
     resource: repo://libs/code/tests/unit_tests/test_server_helpers.py
   - id: openwiki-source-0c1ad33c13d023a3467dbca9
     resource: repo://libs/code/tests/unit_tests/test_startup_fast_paths.py
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-29T08:04:04.517Z
 generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
 ---
 

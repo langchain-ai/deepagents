@@ -612,7 +612,7 @@ jobs:
 
   # Labeling runs beside `update-lockfiles` instead of inside `release-please`,
   # so the ~8 s of label API calls stay off the path to the lockfile refresh and
-  # release-notes dispatch. Nothing later in this workflow reads these labels.
+  # its release-notes dispatch. Nothing later in this workflow reads these labels.
   label-release-prs:
     name: Label release PRs
     # Same dependency and skip-gate handling as `update-lockfiles` below; see
@@ -685,6 +685,8 @@ jobs:
     name: Update lockfiles
     runs-on: ubuntu-latest
     permissions:
+      # `Dispatch release-notes check` runs `gh workflow run`.
+      actions: write
       contents: write
     concurrency:
       group: update-lockfiles-${{ matrix.pr.headBranchName }}
@@ -818,44 +820,26 @@ jobs:
           echo "::error::Push still rejected after 3 attempts on '${RELEASE_BRANCH}'."
           exit 1
 
-  # release-please and the lockfile updater use GITHUB_TOKEN, so their branch pushes
-  # emit no pull_request event and the required "curated release notes" check
-  # does not re-run on the new head on its own. This job dispatches the check workflow
-  # so it re-validates the release PR and posts its stale-notes warning comment when
-  # new generated entries appear. The dispatched workflow explicitly publishes
-  # the required check on the validated PR head, because the dispatch run's native
-  # job status belongs to main rather than to that release commit.
-  #
-  # `update-lockfiles` is in `needs` for SEQUENCING, not as a success precondition:
-  # it pushes lockfile commits to the release branch (moving the PR head), so we must
-  # wait for it before dispatching or the check would validate a stale head. The `if`
-  # deliberately does NOT gate on `needs.update-lockfiles.result` — combined with
-  # `always()`, a lockfile-update failure (which is loud on its own: that job goes red)
-  # still lets the gate fire against the current head rather than silently skipping it.
-  #
-  # `always()` alone would also run this job after a cancelled workflow and would
-  # tolerate a red `release-please`, so the same explicit checks as
-  # `update-lockfiles` are pinned alongside it: `release-please` must have
-  # succeeded, and `prs` must be positively non-empty.
-  dispatch-release-notes-check:
-    # `needs` must list every job the `if:` references (see update-lockfiles);
-    # `update-lockfiles` is sequencing-only, so its result is not checked.
-    needs: [release-please, update-lockfiles]
-    if: |
-      always() &&
-      !cancelled() &&
-      needs.release-please.result == 'success' &&
-      needs.release-please.outputs.prs != '[]' &&
-      needs.release-please.outputs.prs != ''
-    name: Dispatch release-notes check
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_PRS: ${{ needs.release-please.outputs.prs }}
-    steps:
-      - name: Dispatch checks for updated release PRs
+      # release-please and this job push with GITHUB_TOKEN, so the release
+      # branch pushes emit no pull_request event and the required "curated
+      # release notes" check does not re-run on the new head on its own. Dispatch
+      # the check workflow so it re-validates this release PR and posts its
+      # stale-notes warning comment when new generated entries appear. The
+      # dispatched workflow explicitly publishes the required check on the
+      # validated PR head, because the dispatch run's native job status belongs
+      # to main rather than to that release commit.
+      #
+      # Last step of the leg so it sees the head the lockfile push produced.
+      # `!cancelled()` rather than the implicit success(): a failed lockfile
+      # update (already red on its own) still re-validates the current head
+      # instead of silently skipping the check. Running per leg, not as a
+      # separate job after the whole matrix, saves a runner start-up and lets
+      # each PR's check start as soon as its own branch is pushed.
+      - name: Dispatch release-notes check
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_PR: ${{ toJson(matrix.pr) }}
         run: |
           set -euo pipefail
           # Match any component's release PR, mirroring releaseTarget() in
@@ -865,39 +849,29 @@ jobs:
           # regex) avoids having to escape component names like
           # `langchain-vercel-sandbox`. This filter only avoids pointless dispatches
           # — the dispatched workflow re-validates the PR itself.
-          #
-          # Capture jq output separately: a jq failure inside `mapfile < <(...)`
-          # process substitution does not trip `set -e` (mapfile itself returns 0),
-          # so an unparseable prs payload would otherwise silently dispatch nothing.
-          if ! numbers=$(jq -r '
+          if ! number=$(jq -r '
               "release-please--branches--main--components--" as $prefix
-              | .[]
               | select(.headBranchName | startswith($prefix))
               | . as $pr
               | ($pr.headBranchName | ltrimstr($prefix)) as $component
               | select($component != "")
               | select($pr.title | startswith("release(" + $component + "): "))
               | select($pr.title | test("^release\\([^()]+\\): [0-9A-Za-z][0-9A-Za-z.+-]*$"))
-              | $pr.number' <<< "$RELEASE_PRS"); then
-            echo "::error::Failed to parse release-please prs output for curated-notes dispatch."
+              | $pr.number' <<< "$RELEASE_PR"); then
+            echo "::error::Failed to parse the release PR for the curated-notes dispatch."
             exit 1
           fi
-          mapfile -t RELEASES <<< "$numbers"
-
-          # Attempt every matched PR even if one dispatch fails, then fail the step
-          # if any did, so a single error cannot silently skip the rest.
-          failed=0
-          for number in "${RELEASES[@]}"; do
-            [ -n "$number" ] || continue
-            if ! gh workflow run release_notes_check.yml \
-              --repo "$GITHUB_REPOSITORY" \
-              --ref main \
-              -f "pr_number=$number"; then
-              echo "::error::Failed to dispatch curated release-notes check for PR #${number}."
-              failed=1
-            fi
-          done
-          exit "$failed"
+          if [ -z "$number" ]; then
+            echo "Not a component release PR; no curated-notes check to dispatch."
+            exit 0
+          fi
+          if ! gh workflow run release_notes_check.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f "pr_number=$number"; then
+            echo "::error::Failed to dispatch curated release-notes check for PR #${number}."
+            exit 1
+          fi
 
   # Dispatch release.yml for each merged release PR.
   #

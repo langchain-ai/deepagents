@@ -1,11 +1,8 @@
 ---
 type: security operations guide
-title: Security and Trust Boundaries
+title: Security Operations
 description: Operational security guidance for Talon's request-scoped authority, unattended work, untrusted attachments, sandbox staging, backend-to-channel file transfer, integrations, and CI credentials. It distinguishes input handling and convenience controls from authorization and containment boundaries.
 tags: [security, operations, talon, trust-boundaries, approvals, credentials, mcp]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-30T08:04:23.793Z
 sources:
   - id: openwiki-source-ce9e844e8d33dbc3e766d8f1
     resource: repo://.github/scripts/tests/workflows/test_workflow_secret_scoping.py
@@ -45,6 +42,8 @@ sources:
     resource: repo://libs/talon/deepagents_talon/mcp_config.py
   - id: openwiki-source-ccdb88feadbc25be2fc7b63b
     resource: repo://libs/talon/deepagents_talon/media.py
+  - id: openwiki-source-26b7e102f81f5c7bcfdc2424
+    resource: repo://libs/talon/deepagents_talon/pairing.py
   - id: openwiki-source-665a21e2fbd09a89d3f13ac0
     resource: repo://libs/talon/deepagents_talon/runtime.py
   - id: openwiki-source-2d1f686d24d8182f60108ae7
@@ -69,10 +68,13 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_tool_approval_authorization.py
   - id: openwiki-source-242a21b2da46507f58415265
     resource: repo://libs/talon/tests/unit_tests/test_tool_approval_runtime.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-03T08:05:09.116Z
 ---
 
-# Security and Trust Boundaries
+# Security Operations
 
 > **Experimental local host, not a security product.** Talon is alpha software and is not intended for production or enterprise use. Its documented limitations include incomplete production-grade HITL policy, channel-administrator controls, and multi-tenant boundaries. A channel admitted to Talon should be treated as access to the operator's agent, model credentials, enabled MCP tools, and—when using the default backend—local host resources. Do not mistake a prompt, model instruction, tool-approval dialog, pairing code, or sandbox selection for complete authorization or containment.
 

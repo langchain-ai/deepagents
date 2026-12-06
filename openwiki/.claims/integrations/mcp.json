@@ -1,144 +1,14 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:6bb496e84877eeed268c7206ba5be519473a19d443ee18f8c4bd0fb5bc15f234",
+  "pageVersion": "sha256:60a05f64d6dd122b348d1d56b658a75fdf5dd18cb31d2a98cdf989e8b652294d",
   "claims": [
-    {
-      "id": "claim_d196102288bc4d979618e57e9c913130",
-      "statement": "dcode and Talon enforce a per-server status invariant: `ok` has no error, non-`ok` states have an error and no tools, and dcode permits its `pending_reconnect` flag only for disabled servers.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L174-L208",
-          "version": "repo-lines-v1:sha256:cd249e6dcadcaa7c334d53402d0a570a4fe325d3c6169b16785c0fdbe89ed05d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmZTQ3NzMwMTdjZTIzMzI5YmVmZmFjY2NmMGY5ZGFjZWE1NmE2YmYwNmYxNmIyNzdmNGJkZjE1NzNiOGMxYjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1YWJhNDI4N2NkYjk1NjFkNGUxYjIyNDUzOGUyNTJhYWI0MDc0ZDE0MjI4Yjc2NDQ5MjBmZWQ1NTg5N2M1NDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY4YWQ0NmNiZGEzZGNjNmQ5OTFlNDJjOTk1OGRiMWY5ZTlhOGI2YjE1MjdlMWUxYzZlZjc0YmI4ZTJiMGQzZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY5NDVhZjRmYmFhMzU2NWM0ZmJjNGQ5NTA5OTRmMzM0OTRkMWY0ZjljODNkODc3NzMyODE1NWYxYzZmYjFiMmUifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L143-L176",
-          "version": "repo-lines-v1:sha256:53bc0043b77c6af5123dc1668f7eda9920f679e7e74eda668276ae6bda50fbe4:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlM2ZiMWU1OGZiYzkwNDc5NGQ1MDczMTRmYTkxYzlmMmYxOThjODhkM2ZmMzk1ZTAwODI4OTAxYzM3ZGM5MWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwOWVmYjdkY2EyMTkyZjk4OWE1ODkyZGMyYzM4ODdmZDM4OTMyMDhjNTk3MTJjYzk5N2RhNzg4N2M1YWNjMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzZDE3MWRlNzU0MzFhMDIxYTBkOTRmYTc2ZmFiZjBkNzEzOWM4OThjMWEwYjQ0YjQzY2E2MDkwM2ZhMWI4NDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhOGI5Y2MwZmJmZGU2Y2ZlMGRiNjFlMTBjOGFmYTkzNzg4NDkxZTY5ZWViZGRhMjJkNWZjOWUzODkxODNlMzYifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_203cef82b39842439551338bb5e1ab38",
-      "statement": "dcode discovers user and project MCP definitions in ascending precedence, merges winners by server name, makes an explicit configuration highest precedence with fatal load errors, and applies project trust only after that resolution; scoped approval or whole-project trust can enable a winner, explicit deny wins, and unreadable policy disables whole-project trust.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L1079-L1116",
-          "version": "repo-lines-v1:sha256:610aac6766826db49abbb510896311079a84d7a4501b9988235f3b5505e1a701:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczOTg5MWI5NGJlZmM4YWExNjU1OTNiMDcwNDhlZWYwODJkMTkzMzVhOTA2ODRjZDFjNTZhOTNmZWU2MzcwMGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1NzU3NGNmYzVjZTgxNGExYzM4NjdmMGE2NTNmZmUzMGJiZDU1ODI1YjVkOTc4OGJhY2QxNjViODhmNjUwOTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI5ZWQ5MDE5ODFjNTM3YWE0NjVjMzVlMmFhMWNiYzI5NGM4NmNhNzQ4MmY4OTU0ZjIwYjQ0YWQzNzNiYWIyNDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhOGI5Y2MwZmJmZGU2Y2ZlMGRiNjFlMTBjOGFmYTkzNzg4NDkxZTY5ZWViZGRhMjJkNWZjOWUzODkxODNlMzYifQ"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2770-L2861",
-          "version": "repo-lines-v1:sha256:ab4dfd33fb1ce297675d2eb2a231ff36ca0484cb52d6beddac19ce1754da5294:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2ZGJjZmI4ZjE3N2E5MTdjZTE0OTAwMDliYjI2NjhiNTlkOTFiYTBlOGMwZTY2NzkxYjJhNmFiZTBhZDQ5N2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE2ZjVkYzk1NmQ2NTBhM2QzYjA5NGNhM2JjY2Q5NDNiNDAyN2FkYzMzMmVkMDYwMzM3YWQ5ZTdkZDU2OTI2NmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEzZDRhYzZhYmEzMDFmNjU3ODA4MGJkNDUxYmZkZmQyMmY2ZjQ2MWMwOTUwMDY4NGUwNzNhN2M1MTlhNWExNmYifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_58410f50d59940ad987cb4c172617740",
-      "statement": "dcode treats project MCP and dotenv input as untrusted: its persistent name-based disabled-server policy prevents connection and fails closed if unreadable, while project dotenv cannot set execution-affecting or project-MCP trust/approval controls.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/config.py#L240-L345",
-          "version": "repo-lines-v1:sha256:9c66345eb6af59c0bc7e9f06ea03aa9f385652468c378cc1d728356a0819bc23:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiMjBjZTZjYzYzYmU1NmQ1MDkxMDliMDE3ODk4M2JhYTM5MWUxZmZiNDc3YjJmZmY3OGQ0ZmFmOGMwOTFjMjFkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmOGNhNWRmOWUyM2NkMzAxNTNkOWJjZjE1NzFhMzU3NDk3ZWE1MjhiMjg0NmI0MDliY2E4MDJhYzgyZmFkNTIwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4ZTEwYTI4ZTIxNGRmZTk3YWQ1YTU5OTI5ZjFiZDY5NGM5Njk4YzhmMmVlM2VkNmIyMzhmOTdhN2I2YTY5MWVmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxYjk4N2ExZTAxYTI0ZDg1NTBkZjI0Y2ExNDEwNzdiYWY5OTYxNmY4NTYzNGE3OGE4MmZhZTljYjU2NDZmZWM1In0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/config.py#L775-L905",
-          "version": "repo-lines-v1:sha256:bd190b10c6a041f3bc835461d1c6773bad5a861d5f16ed90dd34749fd4647ac8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNDYyMDA1ODIyMzVkZDc2YzU0NzdkNmMzMjBkYzNlY2EwODQyMTA4NDZiN2RmYmU3MjFhODkxNDllMmRiMDczIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1OTA5YTUzYTYxOGQwMjhlMWQzMDAwYzBhN2FiY2VlY2JlNWZiMzdmNGU1MTFlZmU0NjY0M2ZhZDZlNjY4NzJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzOTk4MzdhZWYyMDYyMTQwMTEwNDI2MzM4MmQ1NzVlOGYyNzFlMjA0MTJhNzExZjY2NTViMjA1NTFjNGY0ODBkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwOGMwNWNmZjJiMmYwZmY1ZDg0MmYzNGI2YjQ3ZDQ5NTY0ZmE1NjQxN2E1ZTc2N2E1MzQzOGJhZWM1NDQ0NDJlIn0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2873-L2939",
-          "version": "repo-lines-v1:sha256:5d3ec0ffea8a458e23dd66f6257ed7d9aa8ab7281fcac8adcb7fa5a51dd2e529:eyJzZWxlY3RlZExpbmVDb3VudCI6NjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwOWJiOWVjYWZmMmFhOTdjZDU4ZTQ5MmE2OGMxOTZkNGViMWI4NjRmZmQyZjE3Y2JiNDdiOTMxZDM3NjY0ZGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3Yzc2NTAxNGQ4ZWNmMWFjYTIxNGFjMzdkYjgwNWM0MDhkODVhNmExYzAzZGVlZTcxYTQ0NjBjYzhjZmVkZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ1MjIxMjlhYzMyNjNkOTQ5ZTdiNjZkOWRiMDk4MjE3NjJiMTA4NTMxODY4ZmEzMDQzMjBjYzIyY2FkYzZhZDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhNWMyMzVlMzQzNTMwMjU5ZTlhY2FlMGQ4NzRlYjRkYmY0MzhiMGE5MmVhYTg3YWM0YjcwMTE0MjQyMTQyOTkifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_9491f91e467b421ab458e3bda885488c",
-      "statement": "dcode resolves only braced environment references in a copied MCP definition, rejects malformed or required-unset values, constrains explicit OAuth settings to Slack OAuth configuration, and isolates environment, preflight, connection, and tool-adaptation failures as per-server status outcomes with secret-safe redaction for interpolated configurations.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_config.py#L130-L219",
-          "version": "repo-lines-v1:sha256:afe72ef17c34494385509e083dd19d8a19867c1beb8fcda94212e55491ab07f6:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA0MmNkNDRlODQ2ZDMzMmEwNDg1NDk1MmI3ZWJmNDExMWJmOWIwYmNlYjlmZTg1MDg2OTA4NTgzNjdhMGM2NGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2MWUzYmZlZjJjZDZhZjhhZTUyYmYxYzNiYjllM2NiYTViYmYwZDI4ZDg1MTBlM2YzYWFjZGI2MWM4ZGJhNWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmYmQwMDkzMTRiYzI3MDg0MTY3MzRhMDJhZTVmZjM5YTFlNDhhMDUwYmU5MWY0M2IyZmFhOTIwMDJjNjJiZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_config.py#L19-L88",
-          "version": "repo-lines-v1:sha256:763c3fe1c698f2a5992a04b3fbca21d36b84731c17aa9c37f79fe817f9869286:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2NjBkNWMyOWM0NDIyZjA5MDE5ZDQ5YWQ4Mjg2OWUwYjg3MGNkNTY1NDM4ZjBjMjc5NjRiZjM2YWQyNTFlMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk2MGMxYWMyNTZmN2MzYjk0ZjIwZDQyMDcyNGM2N2E1ODA4NGQ3ZWZkYjAwZjNkOTE2NGY2MDlmZWU0MjY1N2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI5ZWRkY2ZjYTc3ZGVmZWZmZGEwNGI2MGM1MmQ0YmIyMDAxYWRhN2U0NmZjYzhhYWEzYzU2MzNkMDJhYjRmNWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMzNjk3ZjA2OGE1MWNlODM2YjZhYjk1ZmEwZTE0MTJhOTU3MTc0YTZhMzc2Y2Y4OGZkOTNmY2JlOTk1YjgwMWQifQ"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2096-L2277",
-          "version": "repo-lines-v1:sha256:b30fa67f8122a72304ec68e5f7a23c4df3ad04d046fe1842a6591bf50d790472:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNTQ2MWQ1YzE2ODYxYzRmMmFiMDYwM2M2NDNiMGY5OGVmMDkwMDlhOGRiYjY2M2NlNzgxZTRjYTdjYmZlOTJiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0YWI1ZTUzMTdmZDU3ZWI5MjhiNmE3MmJjOWJlMjcwODI3YjZlYzhiZDVmZjJlNzljYzIxZjllOTE4YjllNzRiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlYWQzZDkzOWIzZTAzZmYwZTdiZGU3NTVmMzMyNGJhYTgzNmVlOGI5MDRmY2E2ZjVjZjc5NTljMzYwMmE5ZTc2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4MzAwZWI3YzkyNzM5NDRkODViOGYzNmRmNjc0ZDZhNDU3NWUwOGMwOTE2OGU3YjI3Nzc0NTdmNjY0MGExNWRjIn0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2292-L2379",
-          "version": "repo-lines-v1:sha256:9fdbe1b2718ad86bb999bb34372412d919ecbff13fc7a6e329fc3e873d8e9391:eyJzZWxlY3RlZExpbmVDb3VudCI6ODgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM1ZjBmZjg0MmFmMzllMmRiMWI1YTEwZWE5NzNiNjczMjZiZDQzZTJjOTgwYzI2YzkyNjYwNTExMGQzMWE1OTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEyYzg1MzhiNjMwOGNlYjE2M2Y5MWZmMDE3ODU3YTZkZjE2YzgxYTY1MWQ5OTczZDMzMTliOWZiNzAxM2FjY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1Yzc0OTk4YjQxN2MyNGFiNDEwNTMwMjVmZjg2N2RjYjFlNzE5M2Y2M2VjYjBkYWRlN2M0ZDQ1YTdhNTc4YjMifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_eb8ac298ed2a4b0990b39293c61fec7d",
-      "statement": "dcode uses static Authorization ahead of OAuth, marks explicit OAuth without a stored token unauthenticated without connecting, exports deterministic provider-safe tool names retaining original identities, and filters one allow or deny list using literal or glob matches.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L1507-L1567",
-          "version": "repo-lines-v1:sha256:445916dadc8dd14d7fa867fcad35ad7838dc91f59257722f63d374c4ca3076d5:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1ZGNlOTYyODgxOWUyNTYyOGY0YTJjOWE5Mzc2OTJmZmQ4Y2YxNDRiZGQ4OWUwZTI0MjAyNmQ2MjA5NzExNzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE1MmNmNDRjNmViZDhmNTg4MTgwMDkwODM1M2MzZTI0Y2Y2MWRlNTg2ZTBmYjkxMjA3Yzk1ODMwOTY0NzZlYzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNmODcxODhlYTg3ZmIzMmVhYWUxYzk2M2VjMDg0NjY2ODAwZDU2OGFlZTZmMmU4N2E4NDUzNDRmYWEyMTU1OTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIwNDg0ZTIwOTUyOTdmYTY1MDQ1ZjU3ODkzY2EwNmUzMzI0M2E1ZjBmZGE4Yjk3MWJkNGRjZjE4ODBiMWNkMGEifQ"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L1656-L1713",
-          "version": "repo-lines-v1:sha256:d3778157d0e4a42cbd8afe193e37ed6237519d2a8266e9443b0bc42646325bb5:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmMzg0N2NhZmQ4YTE0MzAyNmJjYzlhODRiNzRjYzU3MDU2NzU3NmMzNmYzNjI5N2JmMGZhNzMwYTg3ZmQ2MGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkZDI0NDU4MmI2ZmIwM2QyM2I4NDE1YWJlY2QzNDZiMGM5ZjQ2NmI2Zjc1MmIwNjgxODljZTdlOWEyZGMzNTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUyYzIwZWQ5YzNmNzhjNTYwYmVlYjJmOGZiMGM3ZmYyMjZmMjdjZmUwYzZkMzY0OWZhM2UwMDIzZmM4YjJjMTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM4NzE5ZDY0YjdmNzQwMTZiNjA0MzY3MGJhNWZkYzI4ZDE4ODVjZmM5MjMxNjEzYWYxNDliZGI1NjdhMDg3OGMifQ"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2202-L2249",
-          "version": "repo-lines-v1:sha256:d4f783326c84cdb9ddca64683b18dc20ad618c9efae0bd0c8ec212d25a2054a0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlZDMzNGFiN2YzM2U0MTc2YTg4OGZiYzkxZDI5MTI3NGM0MjEwMWM5MjlhMjg5NmY3OGZlNjhlOWNjYzI0YWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxMDM0ODFjNTdkMGYwZGMwZjc2Y2QyY2M4YjM2MDRjNGU4Mjk2ZGE0MTIyYWRkMTllODE3NDVkYzdlMzMxYTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhhYzgxZDEzNjhjMzZiNDQ0NThkYWQ4MTEzMjQ2M2I5ODNjMmQ2NTE1MWM5NjdiYjdiYjJiMWM5YjU1ZGExYTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg3Yjk3MjMyMGY0ODRkZDI0ZDk1OGM2NmFkMDRjYzBmMTU3YWVlMWI4OGVmNDgxMzdmNTE0YTQwMTdiNmZkMjIifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_52f2474ed24a494198fb211cb12b3a5e",
-      "statement": "dcode bounds MCP invocation time, normalizes optional empty-string arguments, warns that timed-out work may continue server-side, and preserves FastMCP resources across reloads while stateless tools reconnect per invocation.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_middleware.py#L39-L170",
-          "version": "repo-lines-v1:sha256:805278d59c77acda0e1a7368de8fd2d44a836bd26e7a6a0c5e44c729fb671e76:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4YWE4MjNmODU4ZTk5ZjkxOTgxYWViOWVhYjg4OTJjNjMxZTAzOTNiNGVlNjJhN2E1NzA4YjRmNWU4ZTMwZDhmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzYzNmYTQ1ODBkOGQwZDQ0MWQxMDgzNmM1MjkxYTZlZmIxZDcwODJjMThhMDU3ODE0MWM2NDZlZGY2NTMwZGYwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyYjdjMzcyNWY5ZjhkNjAxMGJlMjg3NDkxYWQ4ODYwNTY2NzY3MmJiZmNhZDJmYzA3ZmYwZGU1ZjAyN2UyMjE5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwNDM0Mzk5YWI4NjBkMjliZmY1ZWUzMTgyNWY1ZDJlNGRmNDdiZWFhNmFhYmM0NmMxODJkODMwMzIyNmJhMGJhIn0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2096-L2129",
-          "version": "repo-lines-v1:sha256:bba7aeebfc1c55b11616ff71addfb7fc56852155be6261d979b3d40f72403b7e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1NDYxZDVjMTY4NjFjNGYyYWIwNjAzYzY0M2IwZjk4ZWYwOTAwOWE4ZGJiNjYzY2U3ODFlNGNhN2NiZmU5MmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwNGM4NDEzMzk5M2FmNzQyMzM3NDMyYmRiZDM5ZDJkYTdjZjRhOTMyYjM0OTM5ZWYxZGI2OThlYzY1MjYxNjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhZDNkOTM5YjNlMDNmZjBlN2JkZTc1NWYzMzI0YmFhODM2ZWU4YjkwNGZjYTZmNWNmNzk1OWMzNjAyYTllNzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxNDIxZWE0MTU5OTRmYWVjMzhkNTljMjU1NjVhNTEwZmYzNzdjZDI2YTg3NTI1MThkYWUwNTBiNjlkNDlkMjAifQ"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2403-L2450",
-          "version": "repo-lines-v1:sha256:f2e20fa3d1e53c073193b1e6bdf0ed1ae73c02db0168036d300308b820de1487:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhZjkzZTRhNTdjM2FhMjZlN2EzMTM2NGI1ODhkMGYxZjI3MWIwMzBlMWI4YzRhOTUxNTcxNzZhNzdjYTE5MmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg2NDJkY2M1OTBkNzY5ZjNiNjdlMTZhZjQ5ZTZiYmU3NmVkY2JjNWYzOGNmZDM2MTZkNWU3ZTA3NjQwZmNlZDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBmNTUyMjQxZTY3MzM3ODhkMjdkN2QyYTFmNWIyYmRlNGVjYTBiMWFlYWEyZjdiZGJmNzg2OTUwMDQ2OTc3YjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzMTgwNDM4Njg1NTFjZDQxYmRjYjRjZjljMGJjMmY0MThhM2VhZGQ0ODA4ZTJjMzg2NjgzNTUxODhjMjEyZGYifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_3382f06ff4244abfa65bef52a9b8b984",
-      "statement": "dcode stores OAuth state by safe server and endpoint/client identity with atomic serialized persistence and expiry-aware, cross-process-locked refresh; local login resolves trusted effective configuration, and the local MCP viewer mediates login, disable toggles, and reconnect/restart behavior.",
-      "evidence": [
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_auth.py#L1358-L1471",
-          "version": "repo-lines-v1:sha256:538a25d67a2559907e93b8d0617299f967429bd7a0df41bf8b0115083300966a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzYTIxZTFhYTFiY2YwYjk2MmE0M2RhZmEwZGQ0ZTA2MmExNDI3NWQ2ODFiNjBjNGYzNWVjMGY1Njk5OGNhM2FlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MjNjOTQzNGExNzFhMDUwNzM0YmQ3ZGM4OTUyMjE1NzQ3MTM3MTNiZTI0MWUyMTI4OWE3Mzk3NjkwNjdiMmViIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0YjAxNDMwOWU2YTAwYzZlMzhjNjRhODI4YmJkN2Q0MGMxNzllZDI5NmJmNjg2NTI3YjhkZTExNWU1YjU0MjBkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkZDJmOWE4NTIwM2NiN2FiNGIwZWQ4OTg3NDVkNjIwZjBlNjJkZjU1OWFmZTQyNDkzYzM5M2I4ZTY0OGYwOTIxIn0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_auth.py#L1648-L1756",
-          "version": "repo-lines-v1:sha256:f94c7c40eaadfa335d67f3f52d7717399584e7f91d08633ce4bfb49456cbf82c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmZGUzNzY2N2I1ZmRlMzA2Zjg4OTZiOWQ2ZDAwM2IzYjc2NmYyNGYyNGZhZDkxNGQzOWI3MDEyMWY5YTQxYjQxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiOWIxNDg2OTgxZTM5ZmZjMzEyZmU3ZTlkOGNiNTQ5YTBiOWZjZWJlMGY2MDUxMzhhYmY1MjFmMDg3OTc1MDAxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2NGY1YzA1NWEzY2E3ZDFhN2VlNTZiNjgyZmZhN2Q1YjgwMTE5ODVkMTgyOTFjZDkzNjJjOWU3YTBhOWY1ZjUwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NjU2ODg1NmJmOTU5NWJhNGM5YmJlZjg1ZDgyYWQ2MDFmMDFmMzkyNzkxMzdkMWQzYzFiODBmOTNhMzUwZTZiIn0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/mcp_auth.py#L248-L425",
-          "version": "repo-lines-v1:sha256:db65bc11ab52352f5cda36d3dc1dad57d3e982414c7045bcc4cd913d610ce64a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkNWI1Y2Y3OTNkNWYyOWEwYTEyZTk4MzRhM2U2MTNiYmY5ZjEzYmMxZDE5NjhkNjBkY2UxN2M2MWRjNDQ5NzNmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5NjNiYzUwYjhhNjY0NDY1ZjMwODgwM2ZiODBhYmYyZGYwODhhODk4ZDMxOGVjZWIzMWJmM2M4M2UxMjI2OTJjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlOTZkYTdiOTAwY2ExNDNhNGUwZTY4ZmZkMWNkNThhMzU0NzAzYTMwMGE3M2I4MzRmMGViNDFjZGJiODk3Nzg2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNjY3NWU0NzRhYjA2ZTk1ZjFiODU3ZDI2Mjk1MzcxNDIzY2Y3NGE2YzhiOTE5MzU1NThmNWU3ZDVjOTMyYzE4In0"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/tui/widgets/mcp_viewer.py#L758-L813",
-          "version": "repo-lines-v1:sha256:9993bba2e933a6643e36a60e1640f37432ea9093dacf5fb35c5dd5d7ef83b1b7:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkODhkNGMzYmY4OTNiOGM1M2JmOTZkNzI4YTBhNjAxMTIwNDE2ZGZmMDQxNTU2YjJjODRjZjgyYzZiYzNhMTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkZDI0NDU4MmI2ZmIwM2QyM2I4NDE1YWJlY2QzNDZiMGM5ZjQ2NmI2Zjc1MmIwNjgxODljZTdlOWEyZGMzNTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI5NjAzNmViYTY2MmI0MGUwNTBjNDI0YTJlZjIwNDRiNmQ1NTY0YzVlMmM0YzE3OTk1YmVlZTExYzFhZTA3MDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlkNjI1ZGVmYzkwM2RiOTFhZmY1MTEzNGY2NGUyMzg4YWY5YWY1ZmY3YzY3ZDI4YWM5NjQzOTNhZjFlMWJlNjcifQ"
-        }
-      ]
-    },
     {
       "id": "claim_26f14db2157741bc859c153c13afc21a",
       "statement": "Talon loads one selected JSON MCP configuration, resolves enabled definitions but leaves disabled ones unresolved and disconnected, supports stdio, SSE, and streamable HTTP, and contains each server failure as error or unauthenticated so siblings load.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L399-L488",
-          "version": "repo-lines-v1:sha256:bf9308834bfc06d39fbf21ef6406259b6e6663283c313d5b0c44702995445668:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjOGM2OTMzM2Q2NWU0ZjU3ZTdhZjVjZjJiODQ2YWFlNWIzOTI0YjcwZTMwOWU1ZWE2NDcyZDcyZDg4YTJlODEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0ZGFlODg2MzgxNGUyZjk4MTU0YmQ0YmI0Nzc1ODRmYWIxMTNjNDBhN2ZmNzhiYzg5ZGM1YTliYmRjNjEyYWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFmY2E5NjEwNDZkYWYxYmIxODMzMmZjNWI2NmI5MjJiODU1ZjYwOTUwMTMzY2ZlMmMwNjFhZDkxNmEwMjEzYjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNkYjE3NzMyMWU3MDUzYjJhNjE3MDI2Mzk5YzZmN2UyYTBlZDEyZDVhMDAyYjAxNWYwYjRhZmVkODk1ZTJiOTIifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L695-L837",
-          "version": "repo-lines-v1:sha256:d4a5fb5edc4ab04dd965f680898ac9fe51464f015254487e92d6af02e03cfd04:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzODZkNTM4MmMyZWJhZjBjYjVlMDMxZWE5NjQ4NmI0NWQwODU0MDE0NTIyZThkZjdlNmE5MjM5N2IwNzQ2NjQ2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiODEwMzgxZDAxOTVkM2Q2ZDlkODk3YTUwOTg0NjZlNjdjNTE2MGZiMzYwZjVjZTAwZWY4MmUwZTVhMzIwNjliIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0NTEwY2YzNjEzNDIzMzZjMTQyNDA2MzlmNDMxYjE3NjUxMjQ0ZDAyYzhkNjllYzNlZjk3NjY2OTA5NzBkOTRiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZmYyNTViZjliZDAyOGI1YWU1N2E0NWFmNzI2OWMwYWRlZDdhMDA5MWFiYjA1MmZiMzlkYmEwNTgzNWQ2ZTc2In0"
+          "resource": "repo://libs/talon/deepagents_talon/mcp.py",
+          "version": "repo-file-v1:sha256:9d875dee0acd389268ac8720d200e6c67cb1b87b69f181684df14f55cc6f53fb"
         }
       ]
     },
@@ -147,30 +17,8 @@
       "statement": "Talon rejects dangerous stdio environment variables and OAuth plus static Authorization, and its provider supplies management tools whose revision-based reload retries cancellation but not a non-cancellation failure.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L187-L264",
-          "version": "repo-lines-v1:sha256:5742a4330e93680a94cd81fa0923464b3e9260286e884606630cb522ce89c706:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzMzM0MzQwNzM2ZDg5MzRkNGRjNWU1OTE0ZTI1NjY4ZDdiZWNkNjBiNDY5YjE2N2Y5NzMwNzVlMTM1N2E0ZmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiZDQ3MWQzNTNkNDczZWRmZGFiMTI1ZTY2YzhlOGIxNzc0MzAyZTNkYmUzYjJlYjkzZDYyYjMxNGIxZjFiYzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkNGYyYzllY2ZlYTBjNTg3ZjFhMjU3MTgyMzM1YjVmNzdhNTkzN2Q1YmUyOTNlYzczZDdkNWI3ZjVjYmZmNDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUwY2NmZTA5ZTY4NzZhNDNiYjZiYzdlYTMyMzI2OWFiZTFkNzEyMzY3MDgxODY1OGIxNzA2N2Y0YjY0NjI3OGUifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L825-L910",
-          "version": "repo-lines-v1:sha256:2a6018d19f5fef27440236b30c2f42b7c160137f2ef3f2463649031cccf86a42:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmZTg1NTM5MGZlOTIwZWVmYjI5ZTk1ZjAwMjI0ZmE4YzA4ODVmODdiYTllYjdkZmJjYjNhMjNkNDRkMjA2NWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4MDY1OTQ0YjBhNjRiOTk4YTM0ODZlMzk1MDJiMzQ4MWVlMWUxNzNmNDc3NmZiMmFiZDgxZjE5NjJhMDBlYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRhZTI5ODAwNzE4ZWUxYjAwOGJjYmY3MGVjZTA1NmQyODdiYzA2NWUwMTIzZDNhNWQ2MTU3ZjhjMjIwMjZmZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5MDY1MTNmMjNkMmU1OTEyYjFkYTYxMTFiODk3MzcxMWZlOTVjZWYxNzZhMzJlYzY1ZjYzMDkzN2U4NzcyOGQifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_1f3165906c6f473d912f0be330985b6f",
-      "statement": "Talon's MCP configuration store offers redacted HMAC-revision reads and locked no-follow atomic compare-and-swap updates; preserving a redacted secret in an auto-approved update permits only tool-filter changes, and neither redaction nor workspace warnings creates process containment.",
-      "evidence": [
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp_config.py#L101-L137",
-          "version": "repo-lines-v1:sha256:c6d7b49da846d0d5f85f78ac51d48e7557d494cff636b93b9e6ba397186d21ba:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlODFmZTg5YWY2NGNkZjZkNWRkZTI1YTAzZDc2MDA5OWEyYWNiMGJmZmRjMjAzYmFjZGM5MWE1ODY5ZTFmMTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUwNmExMDZhYzgzMjVlN2E1Njc1NTk0ZTExNGQ3YTFlOTFjYzI4MzgwMWFlMzNlMTExYWNlMjQ4MDY2MmEwZTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjMmEwNjYxNWViZTgwNGE0MWU5ZmQ3ZDhmMjA2NjRhNDQzMDY4ZjhjOWIyOGUxMWRmODk2MmM2YjY5ODNmOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAwNDZjMmMzYzY4MGY1MmMzMDdjZGJiYmQ3MjdmYzZjM2E2ODdhNmNlYjY1ODdlMDJmY2MzYTdiYjJiMzc4YTIifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp_config.py#L201-L270",
-          "version": "repo-lines-v1:sha256:5b84ce0d21aa80f7ad3b99afaddfbce58a9d4a4663e261f3629b65d98beec820:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2Y2M5MDdkODRlYjMzNDFkYTM5OTlhMzJiOTFhZTliOTgyY2JjODJmZTZiZTI1YzMxYzg3NWI3YTVkNDM3YTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmNGI0MTU3Zjg3OTc4MjcwZWIwZmUyYmQxYjdhZjc3NGExZjhlM2M2ZmFkYTUzYTZkODZlZDc5MjVjOTZkMWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU4N2Q4MTBiNDFiZTk2YWFjZGZjMDU5MjIzNDIyNjc2ZWJmMGMxMDBiNTQ2M2Y5YmU0OWY5MjFjMDViZTlmOTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5N2I4YTg4ZTYzYTY2NGQwM2U1NzU2YWJjOGJhMTkwYTcyZWRjNDU1OTMwN2YzYWZiNDJhNzFhZjNjYzMxNzEifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp_config.py#L333-L390",
-          "version": "repo-lines-v1:sha256:b845296ebab0f8743e681fe00446198fab88bbe057eaaf658e8a7a8afa580e74:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0NTAwY2IzNGRmZDgyNGRkOTJiNzg5YTExOWNlNjVhNzhiYTE2MTZhZTVkODA5NzJmY2NlNTljZjEzZTY2OWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3MjBiZTkwZTBlZTdjN2ExODg4N2JkY2EwNDRmZWY4YWEwMWU3ODdjM2E2ZTdkZTdlYjM5YWY1MTBkNzQ0ZDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1YjcyODNhMDdlYzcwMTk4NDg0YTkxNDIwNmY1M2FhN2Q5ZjhkZmNlODE2YjkzZTFkYWFhNGY2Y2EwMDI1ZjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1NTc2N2UyYjZhMjQzZjZhOTY4ZjkwNTA4NjdlMTQwM2FlYTY1ZDQ2YjA4ZjlmMDJjNzFjZGRiYWM4OGYxZmQifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp.py",
+          "version": "repo-file-v1:sha256:9d875dee0acd389268ac8720d200e6c67cb1b87b69f181684df14f55cc6f53fb"
         }
       ]
     },
@@ -179,12 +27,8 @@
       "statement": "Talon isolates OAuth credential files by endpoint and settings, persists with owner-only modes and atomic locking, and uses a proxy-ignoring HTTPS-only SSRF-safe OAuth client that rejects redirects and validates endpoints.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py#L164-L350",
-          "version": "repo-lines-v1:sha256:1bd3463af1e2e58464ae77ceaf8b971474c6e063e1917108a5a937cc416cb804:eyJzZWxlY3RlZExpbmVDb3VudCI6MTg3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MjgxOWNiYTUyNDdiN2M3ZDc1ZWUxMjRlYTE2NWJkYzZlZmZhZGM3YjU5YTk2YjFiYzg1ODJjMzBkNmZkMDg5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiMjljNTI0NDM0YzAwOWFhZjBkN2ZlOWUyZmZlNzIyYjE3MGNmOGViMWM4YzE1NzVlNGUzYmQ1MWU5MjZjNzFiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxYTRmMzE2ZWI4MzJjMjdhMzFlYWU3MGZlZjAyMDQ1NGI5Y2Q5MjI5ZjI2NDZhNzAyNTgyZjg1NTI1NmY2MGU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzYjVhMGZlYTc1NWE0MzViZWMyNGNkNjU0ZTQ5YzlmMzMzNjI1MmEyNzVmZWUzNDY2YWRiOGZkMmQ4NTA0ZTYzIn0"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py#L722-L815",
-          "version": "repo-lines-v1:sha256:dc848d06ce5e33a773088bf0a64693756be02bd7e45ff01ef1d658165e8fd4cc:eyJzZWxlY3RlZExpbmVDb3VudCI6OTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyMDc5OGM1YTVhNzgyZmIzNDM2Mzk1ZDFkZmMzNDhjNjBhZTM0NTg2YWU0MmE1NGNlODljODU5NWU0MGI0NGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkZTkxY2IyY2ViZWI1MGQ3MDJjNDUyMzFkYTFjYWMwMTdhMTg1NTdjMDRmOTRkNDM5ODNhZjMxYTViNGMyZTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgxYzg3Mjg2N2VlNTYyMTkzNTdkZmNhNmJlMjk0MjFiMzU1YTc3MWY1MjJlMTlkYzM0MmViY2JkMjY5MTg0NzQifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py",
+          "version": "repo-file-v1:sha256:ca1747b58b7c73aeaf04b4a159b7e1cdc345afc4cf42f8ba241c7611fca4303c"
         }
       ]
     },
@@ -193,82 +37,96 @@
       "statement": "Talon binds attended OAuth authorization to an invocation and channel handler, schedules reload after persisted credentials despite later delivery or teardown errors, and directs unattended work to terminal login instead of prompting interactively.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L317-L392",
-          "version": "repo-lines-v1:sha256:ed000184375588ee2d769290af8fe41ececd97059411dbe93c8eafa5dfb01e47:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzY2E3OWIxZmUxMjZiZDBjZTllMjUxYjM4Y2RkNTIwNzc2YTc5ZmUyYTFkY2QyMmEyZjYzMTY1YjVhODNmOTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5MjExZDk4ZTk5YTM5NmU5ODdjNzFkZWMwOGUzYjdkODI4YjJjZjEzYmViZGQyOTdkZTQ4MWY0NmQ2MmM0YzQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiM2Q3ZWQ1YmYxYzNhNDhjZjgzODc1MzVmYzAyY2ZmMDlmMGYwNWE0YWJhYTNjZTRjN2M2NDk0ZmFjNjQ3OTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzYWRmYmY5ZTMxMzRkM2FiZjRiZDFlMzk0ZjAwMTc2M2UwYjk2MjU1OWEzYjViMmJjMTE2NTM2ZTA5YmM2ODYifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp.py",
+          "version": "repo-file-v1:sha256:9d875dee0acd389268ac8720d200e6c67cb1b87b69f181684df14f55cc6f53fb"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L628-L679",
-          "version": "repo-lines-v1:sha256:98f72817f9a4291d8b1ea30a45739c806f61740519fd36da5e89d818bce2edf2:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjZDk5ZjgyYmNiMDMzNDZiOWJhNjIyMWQzNjM3MjVlNTUzNmM3NjIyMTBhMzM3NjQ2ODBhODUxYWExZTAzNTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFiNWM4MjYzMmZjODJkNGIyYzM0MGY0MjU1OGJhM2RmYTMxYzc2NTVkZjZmY2MxNjhiNGZkY2U1N2ZhYzYwNDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0YjgxNmUxM2U2ZDBlMmNlYjFjZWExYzljYTY3NzExMzgzY2FmZTM5MDlhYjc0NmIxMzAzZjRmM2E4N2JkNTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE1YjgwZWY3NDg1NGEyNDBhYTU0ZDhiMWUzMGRlMjBmMThlYjllYjBhNjQwNWVhM2NmNzUzMzJlMTZhYWY4MGYifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py#L556-L587",
-          "version": "repo-lines-v1:sha256:4b0e49d9db2f1fc675483dabf8ac5cc93924fffc8758926685e43a67d514f2e8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4MmNjYjZiYjk1MzUxMGNjMWMwMTAzYzIyMTk3MDg0NDVhMTJmMzg0YTI2MDFkMGZkZTYwODZjODIzY2UzMjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwZmZlOTgwNGQyNzJkMTVkMjlmODA5YTlkNzVjNzYyMTNiYTk4ZTNlYTg1YWFmMGYzZTI3NWQwMDA5MWRjZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBlNWU0N2Q2YWIxY2U2M2QwYTkxMzRmZGFiMTJiYjdjY2QxNzJkZjY2YzQ1YWM0ZjhhODE4MDE4ZmZjZWQ0MDQifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py",
+          "version": "repo-file-v1:sha256:ca1747b58b7c73aeaf04b4a159b7e1cdc345afc4cf42f8ba241c7611fca4303c"
         }
       ]
     },
     {
-      "id": "claim_3ca1c92fa5f04288825ca4e63898dfd0",
-      "statement": "When dcode renders MCP status in local model context, it omits untrusted project servers and sanitizes untrusted error text by removing deceptive or control content, flattening it to a bounded line, and delimiting it as error detail.",
+      "id": "claim_2909be072ec54511a4da05889a121824",
+      "statement": "Talon's MCP configuration store offers redacted HMAC-revision reads and locked no-follow atomic compare-and-swap updates; preserving a redacted secret in an auto-approved update permits only tool-filter changes, and neither redaction nor workspace warnings creates process containment.",
       "evidence": [
         {
-          "resource": "repo://libs/code/deepagents_code/local_context.py#L145-L186",
-          "version": "repo-lines-v1:sha256:06f0912071a3b1e26cb397a74bd98f8bd704a380752efd8588801e48fb8e6cb3:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRmYzhhZjAyZTFlNjZlZTk4MjcyN2Y5ODJiNGVlOTY3ODYwZmY0OWEwNjEwM2YyNGM1YzNkZmJjYmVhYzc4OTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIxYTMwZTJiNjJhOTBhMjFmZDNmMjExNTNhZjJkMDY5ODU5NThiZjQwOTEyYmQ3YTlhNjA4YmFjYTU1MjMwNTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1YzhjZTA5ZDA1YzhmMTYwODY2ZDRkYzJlOGRkYzRiODc3ZGY2NzllNTg1MWEzYjIxNTJiMjUwYTlkOTNkMGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ4MjJkZDdiNzRhOWNkNTNjNjk5MTA4NDgxZGI3ZTNlMDNjODMzZjM1MzZmM2FlOTMwY2U3MTZhN2E2ZWU2ZWYifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp_config.py#L133-L166",
+          "version": "repo-lines-v1:sha256:be67de556fa9050d0b60a074521d291f2ae329b088d243856a3bb6480946c32c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZiYTU1NDIwMWNjMWQwMTliYmNhMTY3MmJiM2NiMjg0NDkyMzc2NDJiYmE4MDY0MjVhOGM2Yzg5MDEzNzlmNDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhhYzJiZjIwZjg4NGNiN2UzNzk2YzhiNmU1MzhlN2Q3Y2FhZTZlNjdmNjA2ODFjMDNmMjNmMzU0MjUwYjliZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM5OTgzN2FlZjIwNjIxNDAxMTA0MjYzMzgyZDU3NWU4ZjI3MWUyMDQxMmE3MTFmNjY1NWIyMDU1MWM0ZjQ4MGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ2ZjE1MmZmYjU5YmQyNjZiMjM0NTViYWI0MmZmNDUyZmE5MmY4MTJiZjM3MDcxYTZkZGMwMmQzMzZhYmM3N2UifQ"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/local_context.py#L91-L111",
-          "version": "repo-lines-v1:sha256:2ba5f50407d197682e41c517929bba94afc9845b0b0e43c074e21213c209bfb0:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMmMwYTMzZTdlZDI3MTVjZmQ0N2Q2YmRjMzAyZjc4YmY1NWFlM2ZiMTc3NjdmNmFmZTNmM2EwNGVmZDI5ODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1MWZjM2RiMDNlYzkxNmU4ODdmZmM1NGZhYmIwNDU2MTNjOWMxOWMzMmEzMzU5MmFhZWJmN2NmZjM2MDQ4MzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1Y2NhYzMwMWZkYWQzMjczMDRjOTAzYjcyODk1ZDM5ZmUyMWUxZjQzZmVkYjQ2NTFiZGQ1YjIxOGU2NjNhNjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBjMTZlMDZkNGMyMmEyNmVkOWI3Y2Y5OGM1ZGIxNTUxYzRhYjJjZGMxMTE4MDE5MGY4MDRjMzgzZmFiMGE5N2UifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp_config.py#L208-L276",
+          "version": "repo-lines-v1:sha256:ae2d4ce0d6fdc83d7dab4ef05095b3d37756ea3e5c76725a838c641c32c7b882:eyJzZWxlY3RlZExpbmVDb3VudCI6NjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2Y2M5MDdkODRlYjMzNDFkYTM5OTlhMzJiOTFhZTliOTgyY2JjODJmZTZiZTI1YzMxYzg3NWI3YTVkNDM3YTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmNGI0MTU3Zjg3OTc4MjcwZWIwZmUyYmQxYjdhZjc3NGExZjhlM2M2ZmFkYTUzYTZkODZlZDc5MjVjOTZkMWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU4N2Q4MTBiNDFiZTk2YWFjZGZjMDU5MjIzNDIyNjc2ZWJmMGMxMDBiNTQ2M2Y5YmU0OWY5MjFjMDViZTlmOTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjViMzg4MjczNTA1OTNiOTBkMDkyMTJkZTk3YzU4ZmE3ODdiOTJmNTE1OGEzNDgwMzRhNDljYjdmODFkYWQ0MzMifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/mcp_config.py#L293-L350",
+          "version": "repo-lines-v1:sha256:b845296ebab0f8743e681fe00446198fab88bbe057eaaf658e8a7a8afa580e74:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0NTAwY2IzNGRmZDgyNGRkOTJiNzg5YTExOWNlNjVhNzhiYTE2MTZhZTVkODA5NzJmY2NlNTljZjEzZTY2OWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3MjBiZTkwZTBlZTdjN2ExODg4N2JkY2EwNDRmZWY4YWEwMWU3ODdjM2E2ZTdkZTdlYjM5YWY1MTBkNzQ0ZDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1YjcyODNhMDdlYzcwMTk4NDg0YTkxNDIwNmY1M2FhN2Q5ZjhkZmNlODE2YjkzZTFkYWFhNGY2Y2EwMDI1ZjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1NTc2N2UyYjZhMjQzZjZhOTY4ZjkwNTA4NjdlMTQwM2FlYTY1ZDQ2YjA4ZjlmMDJjNzFjZGRiYWM4OGYxZmQifQ"
         }
       ]
     },
     {
-      "id": "claim_5020e5c82ccb47b4982d1bd88a0cf53a",
-      "statement": "dcode accepts `mcp.tool_timeout` only as a finite floating-point value from 1 to 900 seconds; an invalid higher-precedence value is skipped so resolution can fall through to another source or the default.",
+      "id": "claim_5c68f3cb23d64868a3666b7a53062f54",
+      "statement": "Talon's runtime installs MCP middleware and provider refresh hooks, serializes reload with its tool lock, and swaps tools only after it successfully constructs a replacement graph, preserving the active graph after a failed reload.",
       "evidence": [
         {
-          "resource": "repo://libs/code/deepagents_code/config_manifest.py#L1654-L1706",
-          "version": "repo-lines-v1:sha256:25ac2252aa1512959fb1ff3f515e367e2bcad0db64d8318125ee9987d0bc629f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMjM3MTY3NTQ0ZmVkZjQ1Y2E1ZmFlNjJjMDkzNTU2NjI0Nzg3OTM5Zjg5YjIxYTRhMjg2NmEyNzU2MWRkODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk2OGZkNGFmZmUzZTk3ZDhjNTRjZjI5NzUyYzBhNWE2NzJhYmYxYWRjNjAxOWQ1NDY1ZTg5NzBmMjY4NjdlY2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI5ZWUxOTMyODRlODJmYjc2YWY0ZjRmNTgzZTQzZjA1MDdiNWYxMzJiMTY0ZTZkMzUyM2JhZmI5NGMwYzdiMWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0ZTJkYWU2MDliNmE0MTI5Yzg3ZjE0Mzk1Y2MwZGRkZjBjYzdlZTY1MmU2YjliZWI5M2RmNmE0YmQyMmE4MzUifQ"
+          "resource": "repo://libs/talon/deepagents_talon/__main__.py#L295-L315",
+          "version": "repo-lines-v1:sha256:be624e9d4123fcbac4c17739e1e2d3047892b8e7c5e81b6ef55c8d86853b3d29:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyYmU1ODNkZTJjODVlMDdkNWRlZTIxMTVmMjI3NWU0MjUyMDg2Njg4OTQ0MzZmNGNmMTI0NDQ4YWQ0MmVmY2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgzOGIyNWJjZGZhNjRkYmY2YTZjODkxOTk4MDg5ODZkMWNiOThlODg2MGVjYjgyOTUzYWU4MjEwZTIzNjY1MTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0NWRjY2NiN2JmYmEwYTZjNzI0MjNlYTE2NjdiMjMwNTBjNzY5MzM1MmEzOTU1YjZhNmNhYWRmMTVkZTA3NmUifQ"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/config_manifest.py#L3060-L3069",
-          "version": "repo-lines-v1:sha256:475b2d31c6fada05ab1224380b093dd36a78d47586f297a6458d1f15659436ed:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMmNmMzc3NTk5ZWFiYmYwYmI4ZDcxOTQzMGE4OGM2OTE5ODExN2E1MTcwYjRmMTkwY2FiMjIyZWJjNDk5NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMmM0MTRiNTRjZjg2ZGZiNGY5MGRmZTdkN2JkYmZhNjY2YjdkZGRkMzJmMTI4NmYyMzBhNWI1MzI0MTgxOGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE3ZTVmNzI2NDkzMmVjZGZiMjdkN2Q0ZGZjMjkzYjY1MTU4ZmJjNTk3MmJmNGVlYWE2ODVhZDhkZmRkMGJlNjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRlNjliYTdjMmYyMzNiN2NjYzk5NWUzM2E0NWJkMTBjM2Q2YjkwMjRjZWU4YjZiNDkyYWM1OTA3ODBjNGQ1ZGUifQ"
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L965-L997",
+          "version": "repo-lines-v1:sha256:3222767b52b52356d31c2ed32882c40796e8d49d4ec52d59fdf47549ed7a367c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1YjNlNTQxMmMzZjNiMzA0M2E3YWY0Y2E0ODBhOTIwY2Y1ZDk2NTM5NmVhZDAwYjg0MTg5Y2U1ZDBkZDI5MmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlZTEzODU1MTgxMmVmMTUxNTU0YTA4YzQxZmY1Y2QxNjk4OGU3MzgyYWUzNWM3OTJjNzExYTIxZDExNDZhYmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxNDU5N2Y5ODMzYmFjYmJlMDAwZTU3MTNkMmZmZjAyNWI1ZTY1MTUzMDg5Mzk5MTBmNWI2MzhmMDllZmRiZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFmMjBmNzYzOTNlZmE3YWU1ZmFiNzlmZTYwNWE1MDhmMDIzYTJkYzQ0ZWZlNDI3MmY1MjdhNmEwODEyNDMwMjYifQ"
         }
       ]
     },
     {
-      "id": "claim_2925108773394c3ea759b3638283dd6b",
-      "statement": "dcode's MCP resolver is used by local startup and the LangGraph server; server mode requests stateless discovery with an externally owned process-wide session manager, whereas local metadata preload cleans up its temporary manager.",
+      "id": "claim_19951bbcd26a47f0a4a2222434319d40",
+      "statement": "Talon's MCP middleware preserves marked MCP schemas for compatible OpenAI tool-search or Responses requests, binds MCP calls to their invocation ID, normalizes only optional empty string arguments, and returns protocol errors without their data payload.",
       "evidence": [
         {
-          "resource": "repo://libs/code/deepagents_code/main.py#L2191-L2244",
-          "version": "repo-lines-v1:sha256:094a5dccee61859c42a07a27c9f2da6b5812035e0dfd300d6ee531f25cf45247:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1MWQzNzJkYjJmZTM3NjVmN2Q1NjcwNDYxNzQ1OWJjOWJjYjJjODFmMjU0M2JhYTdiMDMwNjFmNWUzY2QzZTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxMDM0ODFjNTdkMGYwZGMwZjc2Y2QyY2M4YjM2MDRjNGU4Mjk2ZGE0MTIyYWRkMTllODE3NDVkYzdlMzMxYTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyNmVmMTVhNjQxN2QzYWJiMDBmMzQ0M2UzNWNjZGM2ZDU0OTdhMjVjNWYyZjZkMjZlODQ2YWJmMjY5YzZmZTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY2MWU4Mjc5YjM3NTkxYWY0NTNkZDZiNzdiZmM0NjY1MTg0MGViNWMxZGM0NTAyZWI2YWYxZDY1NjMwZTQ5OWEifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L602-L664",
+          "version": "repo-lines-v1:sha256:b1084fcc73edb7406241c93a208a1782d4d69d4f8fd4c94f8d3037cdc4faa638:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg2NzEyZGQxNzlmOWE5ZDUwMzUwZGU2YWZmNDEyZmU3MGQ0MDg5ZGZmY2M5MTU3ZDQ4MTg1MzJiYzRiZGRkOWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRlNzU3NWMzYjc3NzZjZjJmOWMyYmZiY2E0NGYyMTQ4MTNhNzgyN2VhYTljMzg0NTRjNzAzYjY4OWE3NDQzODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhmYWIwNDVmY2NlZmNmZDMxY2M5ODQyMWJhY2E5OWM3NzU5YjMzZDE3NjA4Yzk0Y2NmZDE2MWJmNTA5ZmFlYjYifQ"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2096-L2129",
-          "version": "repo-lines-v1:sha256:bba7aeebfc1c55b11616ff71addfb7fc56852155be6261d979b3d40f72403b7e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1NDYxZDVjMTY4NjFjNGYyYWIwNjAzYzY0M2IwZjk4ZWYwOTAwOWE4ZGJiNjYzY2U3ODFlNGNhN2NiZmU5MmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwNGM4NDEzMzk5M2FmNzQyMzM3NDMyYmRiZDM5ZDJkYTdjZjRhOTMyYjM0OTM5ZWYxZGI2OThlYzY1MjYxNjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhZDNkOTM5YjNlMDNmZjBlN2JkZTc1NWYzMzI0YmFhODM2ZWU4YjkwNGZjYTZmNWNmNzk1OWMzNjAyYTllNzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxNDIxZWE0MTU5OTRmYWVjMzhkNTljMjU1NjVhNTEwZmYzNzdjZDI2YTg3NTI1MThkYWUwNTBiNjlkNDlkMjAifQ"
-        },
-        {
-          "resource": "repo://libs/code/deepagents_code/server_graph.py#L236-L276",
-          "version": "repo-lines-v1:sha256:fe8daa6f529ecff6cbbd306295a9fef045db93909a9a2457f8a59117402926c1:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk1YTljNzI4ZWMwMDJhOTk0MGJlZjUyZjVjZTUwNGY0MzE5NjRkM2JmMTFkZjllY2U3ZWQxMjY1MjdhMDk5YzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxMWRmMjllNzZkZjZiNzgzNDY1MDYzZGY2M2Q1YWY0NzBkZjQ1OWRlNzMzNTQ5MzY1MjhlNWI5NGM0ZmY3ZTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlhMmU3ZDA5ZTA0NWE0MTEwNjM2NmQwMjQ0YzYwOGQxYWZiOGI1ZDIzODUzMTBhM2Q0MjI3MWIwMWI5YmRjNjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJkNjliYzcxZThjYTFlYTRjYjg1NjhhNmZmYmNkNGNkZWYzYTg3NGQxODIwMDBlMzFkNTVmZWI1ODQ3MDVlZjUifQ"
+          "resource": "repo://libs/talon/deepagents_talon/mcp_middleware.py#L32-L114",
+          "version": "repo-lines-v1:sha256:43cf7fbb3cc5262dde12a61ecfa3598a7ed455e84f48a8c3d87056c25006a19d:eyJzZWxlY3RlZExpbmVDb3VudCI6ODMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyMzBmZGQyMTg3MGIxYzA1OWZhMzAzMTk4ZDkwZjZmZDdjZTA1MDUzM2NhMTU1NTI2ZDUwNWVhNWE0MDdjZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzMWIzZDdkNDI3NDVjMjE1NDg5ZTc4YzE0YzYyMWViYWZlNWE4MTFlYTMzZDc2YWVjZDg5N2M4ZWI2ZmFmYTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkNGJkODI1OGE0NzBhM2FmZTM2ZWNjNDk0ZTg0MDI3ZTc5M2ZlMzQzY2Q4NjQxN2NhYTAzYmJiY2ZkMmJlZjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQyM2U3NjY3OTM2YzYwMTE1ZTcyOTM2MDQxNDdhNjQxMmNhNDNjYzQ5MjlkNzc0OTQ0NmZlNzdmZGVmN2RlN2MifQ"
         }
       ]
     },
     {
-      "id": "claim_2d8a6d4ee25d4da6b34371045a54dfe1",
-      "statement": "dcode layers user configuration, trusted plugin definitions subject to user deny policy, project definitions, and an explicit configuration in that order; `--no-mcp` short-circuits loading.",
+      "id": "claim_cacf0caf11bb4eb59dd61a9d272eb127",
+      "statement": "For a confidential MCP OAuth client, Talon requires the raw configuration secret to be a complete environment reference, excludes the resolved secret from repr, storage identity, and persisted client information, and attaches it only to a matching registered client ID.",
       "evidence": [
         {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2605-L2754",
-          "version": "repo-lines-v1:sha256:4c0d1ec2169af107c9c7e24f4af1349f7d7193cf2b43c5930400e930f4182f4a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwYTlkOWE3YTdiNTgzNzZjOWRhZTA4M2MxNWRmMTU3MmIxYjgzZWU5Y2M4YzA5YjJjOGUzYWM1MWFlZGZlZTc3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NTAzMmU5NjRkMDkzMjM1MWU1ZDE4NTI2OTI4MWIxNzFhM2EwOWIwOGIyODZlNjYxZWE0NzAzMjNjODJlYjRkIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmYWNlMmU4ZjViNDgyMDBlY2M1M2FkNGMwMmI5OGFhZDgxM2VlYjhkMjlkM2Q3ZGI4ODc3YzM2YjNlYmZkZDllIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzNGYzOTY1ZDZmYjM1OTU5MmRhZWI1NDU2MjdlZmYwODQ0YzM4N2M4YjY3NDljYTkzYTg5YjVkNTFmYjUxNGZmIn0"
+          "resource": "repo://libs/talon/deepagents_talon/mcp.py#L764-L778",
+          "version": "repo-lines-v1:sha256:48acb80a9c197e6d1e76269fe3b63c71f5b954ca781cf462268149fe8e0fc762:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkZTJlMjFjODA5NmEwOGE3NTQ5MjlmZGJkYjU4ODYzYjc0Y2U4MTdjZWY4YjZhYWFjYzhlMjcwZGNmNjhhYWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM5OTgzN2FlZjIwNjIxNDAxMTA0MjYzMzgyZDU3NWU4ZjI3MWUyMDQxMmE3MTFmNjY1NWIyMDU1MWM0ZjQ4MGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhYThlODFiZmM2OTBlYTJkODUyOTBmYzRjOTk4MzZkYTlmNTJkNTY5ZDJmZGI2N2E2NThmOGE0NDBlY2MyMDgifQ"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/mcp_tools.py#L2767-L2871",
-          "version": "repo-lines-v1:sha256:b95d861dbd8e43760d5f451d5776249fd9eaf89c674013212c5097cf25496124:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5MGIyMmIzNmM2MzYxYzZhYmQwMGQ0Nzg4MGJhNGJjODMyNjhjNDJkMzM2ZjI1NDFiZWI1ZjRkMzk5MjlmNjM3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjZjViYTE0MDVlYjgxMzY3Yjc4ZjY2OTJhNzUxZTUzNTBkMGQ3ZDc3NTA3Y2ZiNDRjZGU0NWQ3OTU0ZjgwY2VlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMTk4MjIzMTQ4YWI2ODA5MGNhOGY0ZjU1MzFhYmZhYzM2NGE0YTY2M2M0ZmQ0ZTQ5NjllOTdkMGRmNDgzNjgwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5MDgwNWY3NzIzZWU1ODYxNTYxMGRiOGMzMjIxZGI4N2Q1MzEwNjdjZmM0ZWQzZTFmNjgzNWI5ODVkMzYwYmEzIn0"
+          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py#L268-L297",
+          "version": "repo-lines-v1:sha256:e713346a20fa511690f4804502379a9db520c33c25ce78941454186134b56741:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzNTlhZjI4NzVjZjNhMjkwYjU2OWFiYTNiNWRmNjA5OTQxMjZiZTgyZTgyYmI3MDNlYzlhMmI4OWRkMjliNWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2Nzk1MGNjZWQ2MjBiZWQ2OGU3N2ZkMWQxYzFmNGYwNTA1M2QyNjMwZjk0NTZhYWEwMGZmMWY1Njk1MDdiYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEyZTYxZmFjZGE4NWZlNGJiNjMzMWVmMzkxOTgwMjkxYzA1NDU5MTg0NjM2YWZhODU4ZTgwN2M1MzZiYjdmYjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3ZDdjNTUzZTg1ODM4YTJlNjlmZjk1OGI0ZDNmNzk1YjcxNzk3YWUxNjI2Zjc4Zjc3N2E3NDgzMjQ1MmZiYWQifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/mcp_oauth.py#L30-L75",
+          "version": "repo-lines-v1:sha256:25a3fa77994a3f66bf9ec81ef4123581476dd9e57b605aecd4340a9fa3371949:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2OWExMzk3NWMyNTZlYzgzMjBlMjAxNjA4M2M5NmRmNjM3Y2EzZDM1YmViZGUyMzE0YmVlM2E0NzExYjU2Y2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkZDRkZGE3NTJjODg0NWFiYTNlZTQ1OTU3N2MxZmMzODE1MzljOGQyMWI3ZDNjN2Q0N2YwMzAwNzhlNTdmMjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3ZTlkYTc3OTI1NjRmNDMzZDg3OGVhZjM3MjU5NjQxNWUzZmZlMDAzNzQ0MmI5YjZjYzIxY2I0MGM0MjI4NjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyMmI2ZTFiY2E1MDJhZjI1NDc5YjQ4ZGRmYzExYTIwZmI2OWEzYmU5YWQ3YWRlZjZlYmFhNzljMTAyOGY0YmMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_20c324ad15b946c4b2db416afc60c028",
+      "statement": "Talon preserves an old refresh token when a refresh response omits it but does not carry it into a new interactive grant, and it persists an absolute expiry so the OAuth provider can restore expiry-aware behavior after restart.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py#L219-L266",
+          "version": "repo-lines-v1:sha256:224b9ec8112eb2dfc8e2142657c82f80b03c953921594f2ce6030d715678d020:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjODM1OGNlN2JmMzY1NGUxMWI2NjNmMDA0YWQ1YWU3OTU1NzZiNjg4ODhmZGI1NDgwZGM1MDNhZTIyODc3ZDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1YzE4Mjc5OTMwNjJjNWRjNTRmMTk1ZGRhOTllZWM4ZGI0NzBiNTk5Zjc0MGM2MmJlNjY4ZDI0YTgyNzNjMDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ2MmY2ZDM2ZjBhNDE5MjFlZGVhNzEwNDhjOGRjMTQ2MDNiOTU1MDA5MzhhYmQxMDlmN2MyOWNiMzg0NTk0ZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFkMzYyOWE5NDg0YjUxODk0MTQ0NWJhMjIwMjVlY2RlNjA1NjFlYmMwZjk1MjA2ZDQyYzI4NjhmNGUwZmY1YjkifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/mcp_auth.py#L336-L351",
+          "version": "repo-lines-v1:sha256:edb31f577b5ceea90da0d09bef1d32d99247a62e017a76f1eb75f36378e83f37:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNDEwNTU1MmNjYzNlYjc4OGYzZTdmMzg4ZjJjZjY3MTFjNDQwMTg0OTc0MzFiMjJjNWY5OTIwZWRiOWNmZmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjMjA3YjA3NzRkNWMzMmYyNzQyODhkOGYwZjU0ZjJiMmRlMWY0OTkyYTg0YzhiNjUyNzg0NzMyNjE2YmY0NjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZhZTVmY2ZhMDE1YzY4M2FlNGQ5ZWEyMTA2NzFhZjc4NjE0NGViZDMzN2FiYWFiMDk0NzI1OTY4ZTEzOTFmYTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVmNjVmYmJmNWIzMzhkMmZmZTA3ZWJjMmQwOTFlOWRiMDU2NTZhYjJiZGViOGVkNTg4OTIyNDk4Mjc2ZDAyNmUifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-29T08:04:04.517Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

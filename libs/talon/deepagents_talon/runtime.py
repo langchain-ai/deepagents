@@ -11,7 +11,6 @@ import contextvars
 import json
 import logging
 import os
-import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -20,7 +19,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 from uuid import uuid4
 
-import yaml
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, LocalShellBackend, StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
@@ -43,8 +41,7 @@ from langsmith import get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
-from deepagents_talon.archive import ArchiveScope, conversation_tools
-from deepagents_talon.archive_saver import ConversationSaver
+from deepagents_talon._files import ensure_private_directory
 from deepagents_talon.attachments import stage_documents
 from deepagents_talon.authorization import (
     reset_authorization_handler,
@@ -80,13 +77,15 @@ from deepagents_talon.dcode_sessions import (
 )
 from deepagents_talon.effort import ACTIVE_EFFORT, effort_levels, effort_settings
 from deepagents_talon.file_sending import build_send_file_tool, file_scope
+from deepagents_talon.history.archive import conversation_tools
+from deepagents_talon.history.checkpoints import ConversationSaver
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.hooks import ACTIVE_HOOKS, TalonHooks, hook_approval_required
 from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
     ChannelMessage,
     ToolApprovalDecision,
-    ToolApprovalHandler,
     ToolApprovalRequest,
 )
 from deepagents_talon.mcp import _cancel_mcp_elicitation
@@ -95,7 +94,7 @@ from deepagents_talon.mcp_middleware import (
     TalonMCPMiddleware,
     mcp_tool_search,
 )
-from deepagents_talon.memory import TalonMemoryMiddleware
+from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
@@ -119,6 +118,8 @@ from deepagents_talon.subagents import (
     Attachment,
     LocalSubAgent,
     TaskTools,
+    _load_local_subagents,
+    _resolve_local_tools,
     _tool_map,
     prepare_subagents,
 )
@@ -491,7 +492,7 @@ class DeepAgentRuntime:
         tools = [item for item in tools if id(item) not in skill_tool_ids]
         tools.extend(self.approval_store.tools(snapshot))
         interrupt_on = self._interrupt_on(snapshot)
-        context_size = _context_size_from_env(self.env)
+        context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
         for spec in resolved:
             if (
@@ -555,8 +556,9 @@ class DeepAgentRuntime:
         )
         middleware.append(task_tools)
         middleware.append(background)
-        if context_size is not None and not _has_summarization_tool_middleware(
-            [*middleware, *self.middleware]
+        if context_size is not None and not any(
+            isinstance(item, SummarizationToolMiddleware)
+            for item in (*middleware, *self.middleware)
         ):
             middleware.append(create_summarization_tool_middleware(model, self.backend))
         diagnostics = ContextDoctor(
@@ -583,7 +585,9 @@ class DeepAgentRuntime:
                 [
                     *self.middleware,
                     diagnostics.tool_search,
-                    AnthropicPromptCachingMiddleware(ttl="1h", unsupported_model_behavior="ignore"),
+                    AnthropicPromptCachingMiddleware(
+                        ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
+                    ),
                 ],
                 key=lambda layer: isinstance(layer, TalonMCPMiddleware),
             )
@@ -1052,7 +1056,7 @@ class DeepAgentRuntime:
 
     def _build_model(self, spec: str) -> BaseChatModel:
         resolved = _resolve_model_from_env(
-            spec, self.env, context_size=_context_size_from_env(self.env)
+            spec, self.env, context_size=_positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         )
         if isinstance(resolved, str):
             return init_chat_model(resolved, **apply_provider_profile(resolved))
@@ -1581,7 +1585,7 @@ async def _approval_decision(
         )
         return "reject", _CRON_AUTO_DENY_MESSAGE, "cron_auto_deny"
 
-    handler = _approval_handler_from_request(request)
+    handler = request.approval_handler
     if handler is None or request.metadata.get("background_delivery") is True:
         logger.warning(
             "Auto-denying %d tool approval request(s) for conversation %s without approval handler",
@@ -1659,10 +1663,6 @@ def _approval_action_names(
     return tuple(names)
 
 
-def _approval_handler_from_request(request: AgentRequest) -> ToolApprovalHandler | None:
-    return request.approval_handler
-
-
 def _question_handler_from_request(request: AgentRequest) -> QuestionHandler | None:
     if request.metadata.get("trigger") == "cron" or request.metadata.get("background_delivery"):
         return None
@@ -1698,12 +1698,7 @@ def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) 
 
 def _prepare_artifacts(home: Path) -> str:
     artifacts = home.expanduser().resolve() / "artifacts"
-    artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(artifacts, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fchmod(descriptor, 0o700)
-    finally:
-        os.close(descriptor)
+    ensure_private_directory(artifacts)
     return str(artifacts)
 
 
@@ -1735,35 +1730,23 @@ def _resolve_model_from_env(
     *,
     context_size: int | None = None,
 ) -> str | BaseChatModel:
-    base_url = env.get("OPENAI_BASE_URL")
-    unified_gateway = (
-        isinstance(model, str)
-        and _is_openai_model(model)
-        and "/" in model
-        and gateway_connection(env)
-    )
-    if (
-        context_size is None
-        and (not base_url or not _is_openai_model(model))
-        and not unified_gateway
-    ):
+    is_openai = isinstance(model, str) and model.startswith("openai:")
+    base_url = env.get("OPENAI_BASE_URL") if is_openai else None
+    unified_gateway = gateway_connection(env) if is_openai and "/" in model else None
+    if context_size is None and not base_url and not unified_gateway:
         return model
 
     init_kwargs = apply_provider_profile(model)
     if unified_gateway:
         init_kwargs["base_url"], init_kwargs["api_key"] = unified_gateway
         init_kwargs["use_responses_api"] = False
-    elif base_url and _is_openai_model(model):
+    elif base_url:
         init_kwargs["base_url"] = base_url
 
     resolved = init_chat_model(model, **init_kwargs)
     if context_size is not None:
         _apply_context_size(resolved, context_size)
     return resolved
-
-
-def _context_size_from_env(env: Mapping[str, str]) -> int | None:
-    return _positive_int_from_env(env, CONTEXT_SIZE_ENV_KEY)
 
 
 def _recursion_limit_from_env(env: Mapping[str, str], fallback: int) -> int:
@@ -1810,12 +1793,6 @@ def _positive_int_from_env(env: Mapping[str, str], key: str) -> int | None:
     return value
 
 
-def _has_summarization_tool_middleware(
-    middleware: Sequence[AgentMiddleware[Any, Any, Any]],
-) -> bool:
-    return any(isinstance(item, SummarizationToolMiddleware) for item in middleware)
-
-
 def _apply_context_size(model: BaseChatModel, context_size: int) -> None:
     profile = getattr(model, "profile", None)
     merged = (
@@ -1828,10 +1805,6 @@ def _apply_context_size(model: BaseChatModel, context_size: int) -> None:
     except (AttributeError, TypeError, ValueError) as exc:
         msg = f"Could not apply {CONTEXT_SIZE_ENV_KEY} to model profile"
         raise ValueError(msg) from exc
-
-
-def _is_openai_model(model: str) -> bool:
-    return model.startswith("openai:")
 
 
 def _current_cron_origin() -> CronOrigin:
@@ -1921,88 +1894,6 @@ def _manifest_memory_paths(assistant_dir: Path) -> list[str]:
     return paths
 
 
-def _load_local_subagents(assistant_dir: Path) -> list[SubAgent]:
-    agents_dir = assistant_dir / "agents"
-    if not agents_dir.is_dir():
-        return []
-    subagents: dict[str, SubAgent] = {}
-    for directory in sorted(agents_dir.iterdir(), key=lambda path: path.name):
-        path = directory / "AGENTS.md"
-        if not directory.is_dir() or not path.is_file():
-            continue
-        subagent = _parse_local_subagent(path, fallback_name=directory.name)
-        if subagent is None or subagent["name"] in subagents:
-            msg = "Invalid or duplicate local subagent definition"
-            raise ValueError(msg)
-        subagents[subagent["name"]] = subagent
-    return list(subagents.values())
-
-
-def _parse_local_subagent(path: Path, *, fallback_name: str) -> SubAgent | None:
-    try:
-        content = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        logger.warning("Skipping Talon subagent %s: could not read file (%s)", path, exc)
-        return None
-    match = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", content, re.DOTALL)
-    if match is None:
-        logger.warning("Skipping Talon subagent %s: missing YAML frontmatter", path)
-        return None
-    try:
-        frontmatter = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
-        logger.warning("Skipping Talon subagent %s: invalid YAML frontmatter", path)
-        return None
-    return _subagent_from_frontmatter(path, frontmatter, match.group(2), fallback_name)
-
-
-def _subagent_from_frontmatter(
-    path: Path, frontmatter: object, prompt: str, fallback_name: str
-) -> SubAgent | None:
-    if not isinstance(frontmatter, dict):
-        logger.warning("Skipping Talon subagent %s: frontmatter must be a mapping", path)
-        return None
-    metadata = _normalize_subagent_metadata(
-        frontmatter.get("name", fallback_name),
-        frontmatter.get("description"),
-        frontmatter.get("model"),
-    )
-    if metadata is None:
-        logger.warning("Skipping Talon subagent %s: invalid name, description, or model", path)
-        return None
-    name, description, model = metadata
-    subagent: SubAgent = {
-        "name": name,
-        "description": description,
-        "system_prompt": prompt.strip(),
-    }
-    if model:
-        subagent["model"] = model
-    _local_subagent_options(cast("LocalSubAgent", subagent), cast("dict[str, object]", frontmatter))
-    return subagent
-
-
-def _local_subagent_options(spec: LocalSubAgent, frontmatter: dict[str, object]) -> None:
-    if frontmatter.get("mode", "fresh") != "fresh":
-        msg = "Talon subagents use fresh context; remove the mode setting"
-        raise ValueError(msg)
-    names = frontmatter.get("tools", [])
-    if (
-        not isinstance(names, list)
-        or any(not isinstance(name, str) or not name.strip() for name in names)
-        or len(names) != len(set(names))
-    ):
-        msg = "Local subagent tools must be unique, nonempty exact names"
-        raise ValueError(msg)
-    spec["tool_names"] = cast("list[str]", names)
-    web = frontmatter.get("web", False)
-    if not isinstance(web, bool):
-        msg = "Local subagent web must be true or false"
-        raise ValueError(msg)  # noqa: TRY004  # invalid frontmatter is one ValueError contract
-    if web:
-        spec["web"] = True
-
-
 class _TalonSkillsMiddleware(SkillsMiddleware):
     """Disclose tools before Talon's MCP authorization wrapper runs."""
 
@@ -2013,38 +1904,6 @@ def _skill_middleware(
     if not tools or not sources:
         return []
     return [_TalonSkillsMiddleware(backend=backend, sources=list(sources), tools=tools)]
-
-
-def _resolve_local_tools(
-    spec: LocalSubAgent,
-    catalog: Mapping[str, BaseTool],
-    web_tools: Mapping[str, BaseTool],
-) -> None:
-    web = bool(spec.pop("web", False))
-    available = {**catalog, **web_tools} if web else catalog
-    if "tool_names" in spec:
-        names = spec.pop("tool_names")
-        if any(name not in available for name in names):
-            msg = (
-                "Subagent attachment is unavailable in the configuration catalog; "
-                "previous configuration retained"
-            )
-            raise ValueError(msg)
-        spec["tools"] = [available[name] for name in names]
-    if web:
-        spec["tools"] = list({**_tool_map(spec.get("tools", [])), **web_tools}.values())
-
-
-def _normalize_subagent_metadata(
-    name: object, description: object, model: object
-) -> tuple[str, str, str | None] | None:
-    if not isinstance(name, str) or not name.strip():
-        return None
-    if not isinstance(description, str) or not description.strip():
-        return None
-    if model is not None and not isinstance(model, str):
-        return None
-    return name.strip(), description.strip(), model
 
 
 def _prepare_memory_path(raw: str) -> str | None:

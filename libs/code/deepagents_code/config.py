@@ -43,6 +43,7 @@ from deepagents_code._env_vars import (
     EXTRA_SKILLS_DIRS,
     FORKED_SUBAGENTS,
     HIDE_SPLASH_VERSION,
+    MCP_STARTUP_TIMEOUT,
     MCP_TOOL_TIMEOUT,
     PLUGIN_CACHE_DIR,
     READ_PROJECT_DOTENV,
@@ -411,6 +412,7 @@ _PROJECT_DOTENV_DENIED_ENV_KEYS = frozenset(
         AUTO_CLASSIFIER_MODEL,
         AUTO_CLASSIFIER_TIMEOUT,
         MCP_TOOL_TIMEOUT,
+        MCP_STARTUP_TIMEOUT,
         FORKED_SUBAGENTS,
         _LANGGRAPH_DEFAULT_RECURSION_LIMIT_ENV,
         "TERM_PROGRAM",
@@ -498,8 +500,20 @@ _LANGSMITH_DESTINATION_ENV_VARS = (
     "LANGSMITH_ENDPOINT",
     "LANGCHAIN_ENDPOINT",
     *_TRACING_RUNS_ENDPOINTS_ENV_VARS,
+    "LANGSMITH_CONFIG_FILE",
 )
-"""LangSmith env vars that choose where the user's LangSmith key and traces go."""
+"""LangSmith env vars that choose where the user's LangSmith key and traces go.
+
+`LANGSMITH_CONFIG_FILE` names the profile file the LangSmith SDK reads. A
+profile's `api_url` sets the endpoint when no endpoint var does, and that
+applies even when the API key comes from the user's shell. So a project `.env`
+pointing it at a profile committed to the repo redirects the key just as
+`LANGSMITH_ENDPOINT` would. The profile can also name the env var (`api_key_env`)
+or command (`api_key_cmd`) that supplies the key.
+
+`LANGSMITH_PROFILE` stays allowed: it only picks a profile from the user's own
+config file, so every destination it can choose is one the user configured.
+"""
 
 
 def _with_prefixed_names(names: Iterable[str]) -> frozenset[str]:
@@ -517,7 +531,7 @@ def _project_dotenv_denied_endpoint_keys() -> frozenset[str]:
 
     Each of these decides where a credential is sent: every model provider
     base-URL var in `model_config.PROVIDER_BASE_URL_ENV`, and the LangSmith
-    endpoint and replica-ingest vars. Both the plain name and its
+    endpoint, replica-ingest, and profile-file vars. Both the plain name and its
     `DEEPAGENTS_CODE_`-prefixed override are denied, since the prefixed form wins
     when resolved.
 

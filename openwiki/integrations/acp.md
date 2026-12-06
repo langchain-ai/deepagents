@@ -1,10 +1,8 @@
 ---
-type: "Reference"
-title: "Agent Client Protocol Integration"
-openwiki_generated: true
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-29T08:04:04.517Z
+type: integration
+title: Agent Client Protocol Integration
+description: How the generic Deep Agents ACP adapter maps editor sessions to LangGraph, and how dcode supplies policy, tools, MCP authority, and fenced durable persistence.
+tags: [acp, dcode, langgraph, persistence, mcp]
 sources:
   - id: openwiki-source-ffc41789c892ca61e2829a4c
     resource: repo://libs/acp/deepagents_acp/server.py
@@ -26,21 +24,23 @@ sources:
     resource: repo://libs/code/tests/integration_tests/test_acp_mode.py
   - id: openwiki-source-e0e6f6b6ce0dbf7a671d682f
     resource: repo://libs/code/tests/unit_tests/test_main_acp_mode.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-29T08:04:04.517Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-05T08:03:33.385Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
-
 
 # Agent Client Protocol Integration
 
-[Agent Client Protocol (ACP)](https://agentclientprotocol.com/overview/introduction) lets an editor communicate with an agent process over stdio. `deepagents-acp` supplies `AgentServerACP`, a protocol adapter between ACP sessions and a LangGraph graph. It does **not** choose a model, construct dcode tools, set dcode approval policy, or select durable storage. A host supplies those concerns.
+[Agent Client Protocol (ACP)](https://agentclientprotocol.com/overview/introduction) lets an editor communicate with an agent process over stdio. `deepagents-acp` provides `AgentServerACP`, a protocol adapter between ACP sessions and a LangGraph graph. It does **not** select a dcode model, construct dcode tools, set dcode approval policy, or select durable storage; the host supplies those concerns.
 
-`dcode --acp` is such a host. It runs the ACP server in the dcode process instead of launching the Textual UI, but it enters through `cli_main` and still applies the managed-configuration gate and resolved approval policy. It is not the lifecycle of the interactive client repurposed for an editor.
+`dcode --acp` is such a host. It runs an ACP server rather than the Textual UI, while still entering through `cli_main`, enforcing managed configuration, and resolving approval policy. Treat it as a separate stdio-server lifecycle, not an interactive-client lifecycle exposed to an editor.
 
 ## Compatibility and responsibility boundary
 
-`deepagents-acp` 0.1.0 requires Python `>=3.11,<4.0`, depends on `agent-client-protocol>=1.0.0,<2.0.0`, and leaves `deepagents` unpinned. `deepagents-code` 0.2.16 requires Python `>=3.14,<3.15`, pins `deepagents==0.7.43`, and requires `deepagents-acp>=0.1.0,<1.0.0`. Therefore a dcode ACP installation follows dcode's stricter Python and Deep Agents constraints, not the generic adapter's standalone Python floor.
+`deepagents-acp` 0.1.0 requires Python `>=3.11,<4.0`, depends on `agent-client-protocol>=1.0.0,<2.0.0`, and leaves `deepagents` unpinned. `deepagents-code` 0.2.16 requires Python `>=3.14,<3.15`, pins `deepagents==0.7.44`, and requires `deepagents-acp>=0.1.0,<1.0.0`; it exposes both `deepagents-code` and `dcode` as console commands. A dcode ACP installation therefore follows dcode's stricter Python and Deep Agents constraints rather than the generic adapter's standalone Python floor.
 
-The generic server accepts either a compiled graph or a factory taking `AgentSessionContext(cwd, mode, model)`. Mode/model selectors require the factory form and are rejected for a supplied compiled graph. The adapter dynamically resolves ACP's `SessionConfigOption` compatibility wrapper so its selector construction works with the older 0.8.x API shape and the newer bare-option shape, despite its declared ACP 1.x dependency.
+The generic server accepts either a compiled graph or a factory taking `AgentSessionContext(cwd, mode, model)`. Mode and model selectors require the factory form and are rejected for a directly supplied compiled graph. The adapter dynamically resolves ACP's `SessionConfigOption` wrapper, allowing selector construction with both the 0.8.x wrapped shape and the 0.9+ bare-option shape despite its ACP 1.x dependency declaration.
 
 ```mermaid
 flowchart TD
@@ -55,19 +55,17 @@ flowchart TD
 
 *The adapter maps protocol operations to a graph. The dcode host supplies the factory, tool surface, policy, and persistent saver.*
 
-## ACP session graph and durable recovery
+## Session lifecycle and durable recovery
 
-At initialization, the adapter advertises image prompt support and advertises session loading only when `load_sessions=True`. `new_session` generates an ACP session ID, records the supplied cwd and ACP MCP descriptors, initializes available mode/model selections, and persists ACP metadata when loading is enabled. The same session ID is the LangGraph `thread_id`; metadata marks the checkpoint as ACP-owned and records cwd plus selected mode/model.
+At initialization, the adapter advertises image prompt capability and advertises session loading only when `load_sessions=True`. `new_session` generates an ACP session ID, records the supplied cwd and ACP MCP descriptors, initializes available mode/model selections, and persists ACP metadata when loading is enabled. The ACP session ID is the LangGraph `thread_id`; persisted metadata marks the thread ACP-owned and records cwd plus selected mode/model.
 
-`session/load` requires more than a matching identifier: loading must be enabled, the graph must have a checkpointer, the checkpoint must be marked as an ACP session, and the requested cwd must equal the recorded cwd. Valid persisted mode/model selections are restored only if the host still advertises them; changing a restored selection rebuilds a factory graph. The adapter replays human messages, visible assistant content/reasoning, tool calls/results, and plans, while excluding content marked `lc_source="local_context"`.
+`session/load` is deliberately restrictive: loading must be enabled, the graph must have a checkpointer, the checkpoint must be marked as an ACP session, and the requested cwd must equal the recorded cwd. Valid persisted mode/model choices are restored only when still advertised by the host; restoration that changes a factory default rebuilds the graph. The adapter replays persisted human messages, visible assistant content and reasoning, tool calls/results, and plans, excluding content marked `lc_source="local_context"`.
 
-A prompt against a graph without a checkpointer receives `MemorySaver`, allowing that turn but not process-restart recovery. Durable loading consequently depends on a host-provided checkpointer that survives restart. The base adapter has one active graph instance and replaces it when the active session changes; a factory must construct from its `AgentSessionContext` rather than assume an adapter-managed graph per session.
+A prompt against a graph without a checkpointer is given `MemorySaver`, which permits the turn but not process-restart recovery. Durable recovery thus requires a host-provided surviving checkpointer. The generic adapter keeps one active graph instance and replaces it when the active session changes; a factory must derive the graph from its `AgentSessionContext`, rather than assume a graph instance per ACP session. Setting a configuration option accepts strings only, validates advertised mode/model values, resets the graph, and persists the selection for load-enabled sessions.
 
-Changing a config option accepts only strings, validates advertised mode/model values, resets the graph, and persists the changed selection when durable loading is enabled.
+## dcode durable thread fencing
 
-## dcode thread ownership
-
-dcode turns the generic session thread into a fenced durable resource. Its ACP wrapper obtains a `ThreadLease` when session configuration is first requested, puts its token in graph configuration, and releases held leases when a session is forgotten or the server exits. The owned SQLite saver checks that token under a cross-process writer guard for checkpoint and pending-write mutations. A stale token, a released client, or a thread held by another server cannot write. Thread deletion temporarily acquires a lease and the same guard, refusing deletion when another client owns the thread.
+Dcode turns the generic session thread into a fenced durable resource. Its ACP wrapper acquires a `ThreadLease` on the first session-configuration request, adds the lease token to graph configuration, and releases held leases when a session is forgotten or serving exits. The ownership-aware SQLite saver validates that token while holding a cross-process writer guard for checkpoint and pending-write mutations. A stale token, a released client, or a thread held by another server cannot mutate the checkpoint. Thread deletion first acquires a lease and uses the same guard, refusing deletion while another client owns the thread.
 
 ```mermaid
 sequenceDiagram
@@ -86,15 +84,15 @@ sequenceDiagram
     Adapter-->>Client: Response or replay
 ```
 
-*For dcode, configuration generation is the point where the ACP thread is leased and its token becomes available to persistence.*
+*For dcode, configuration generation leases the ACP thread and makes its fencing token available to persistence.*
 
-## Prompt conversion, projection, and cancellation
+## Prompts, updates, and cancellation
 
-For a prompt, the adapter converts text and image blocks to LangChain content. A resource URI under the session root is made relative; embedded text and blobs become text, with blobs represented as data URIs. Audio input is unsupported and raises `NotImplementedError`. The adapter advertises image input only, although normalized assistant output containing base64 audio can be projected as an ACP audio block.
+For a prompt, the adapter converts text and image blocks to LangChain content. A resource URI below the session root is made relative; embedded text and blobs become text, with blobs represented as data URIs. Audio input is unsupported and raises `NotImplementedError`. The adapter advertises image input only, although normalized assistant output with base64 audio can be projected as an ACP audio block.
 
-The graph is streamed in `messages` and `updates` modes with subgraphs enabled. Only top-level assistant content and plaintext reasoning are sent: subagent output and `local_context` content stay internal, while redacted/encrypted reasoning has no visible reasoning field. Tool-call argument chunks are accumulated until their JSON parses, then projected as a tool start. Filesystem and shell tools receive ACP kinds; edit diffs need both old and new text; execute output is formatted; and `write_todos` becomes a plan update. Replay uses the same content/tool projection helpers, keeping live and recovered output consistent.
+The graph streams in `messages` and `updates` modes with subgraphs enabled. Only top-level assistant content and plaintext reasoning are sent: subagent output and `local_context` content stay internal, while redacted or encrypted reasoning has no visible reasoning field. Tool-call argument chunks are accumulated until their JSON parses, then become a tool-start update. Filesystem and shell tools receive ACP kinds; edit diffs need both old and new text; execute output is formatted; and `write_todos` becomes a plan update. Replay shares the content and tool projection helpers, so live and recovered output follow the same representation.
 
-Cancellation is adapter-local per ACP session. `cancel` marks the session, each new prompt clears an old mark, and the prompt loop checks before and during graph streaming. A seen mark returns `stop_reason="cancelled"`; normal completion returns `end_turn`.
+Cancellation is adapter-local per ACP session. `cancel` marks a session, a new prompt clears an old mark, and the prompt loop checks before and during graph streaming. A seen mark returns `stop_reason="cancelled"`; normal completion returns `end_turn`.
 
 ```mermaid
 flowchart TD
@@ -111,23 +109,23 @@ flowchart TD
     Cancel -->|"No"| Finished["End turn response"]
 ```
 
-*The adapter mediates supported input, graph streaming, permission detours, and cancellation; it does not own the graph's tool implementation.*
+*The adapter mediates supported input, graph streaming, permission detours, and cancellation; it does not implement the graph's tools.*
 
 ## Permissions and remembered approvals
 
-ACP can express fixed permission decisions, so the adapter translates supported Human-in-the-loop action requests and resumes the graph with `Command(resume={"decisions": ...})`. A free-form LangGraph `interrupt()` payload is rejected rather than guessed at. It waits for the stream iterator to close before reading state for an interrupt, avoiding a stale persistent-checkpoint snapshot. A cancelled editor permission dialog becomes rejection.
+ACP can express fixed permission decisions, so the adapter translates supported human-in-the-loop action requests and resumes the graph with `Command(resume={"decisions": ...})`. A free-form LangGraph `interrupt()` payload is rejected rather than guessed at. It waits for the stream iterator to close before reading state for an interrupt, avoiding a stale persistent-checkpoint snapshot. A cancelled editor permission dialog becomes rejection.
 
-"Always allow" is adapter memory, scoped to the ACP session; it is not checkpointed. Non-`execute` tools are remembered by name. `execute` reuse is stricter: it needs canonical JSON for complete arguments and the current cwd, mode, and model. An altered command or context requires review. A `write_todos` update is auto-approved only while an existing plan remains incomplete; rejecting or cancelling plan review clears the plan.
+"Always allow" is adapter memory scoped to the ACP session, not checkpointed state. Non-`execute` tools are remembered by name. `execute` reuse is stricter: it requires canonical JSON for complete arguments and the current cwd, mode, and model. A changed command or context needs review. A `write_todos` update is auto-approved only while an existing plan remains incomplete; rejecting or cancelling plan review clears the plan.
 
-Dcode resolves the approval mode before ACP startup instead of treating raw flags as authoritative. YOLO requires acknowledgement previously made in the interactive TUI. `--auto-classifier-model` is accepted only for resolved Auto mode. In Auto mode, dcode's adapter wrapper writes trusted Auto state to its store, adds text-prompt metadata with a turn ID, and streams with `CLIContextSchema`.
+Dcode resolves approval mode before ACP startup instead of treating raw flags as authoritative. YOLO requires acknowledgement made previously in the interactive TUI. `--auto-classifier-model` is valid only for resolved Auto mode. In Auto mode, dcode's adapter wrapper stores trusted Auto state, adds literal text-prompt metadata with a turn ID, and streams with `CLIContextSchema`.
 
-## dcode ACP startup and MCP authority
+## dcode startup and MCP authority
 
-`cli_main` checks raw `--acp` before Textual dependency checks, so ACP does not require Textual. After argument parsing and the managed-configuration health gate, ACP dispatch resolves approval mode, validates YOLO and Auto-only classifier usage, lazily imports ACP dependencies, then calls `_run_acp_cli_async`. Missing or incompatible ACP dependencies exit 1 with upgrade guidance. `--no-mcp` and `--mcp-config` together exit 2.
+`cli_main` checks raw `--acp` before Textual dependency checks, so ACP does not require Textual. After parsing and the managed-configuration health gate, ACP dispatch resolves approval mode, validates YOLO and Auto-only classifier use, lazily imports ACP dependencies, then calls `_run_acp_cli_async`. Missing or incompatible ACP dependencies exit 1 with upgrade guidance. `--no-mcp` and `--mcp-config` together exit 2.
 
-Before serving, `_run_acp_cli_async` resolves the initial model and advertised models, creates built-in tools (and optional web search), loads configured MCP tools and asynchronous subagents, and opens/sets up the checkpointer. Its factory applies the editor's session cwd and selected model to `create_cli_agent`; resolved mode enables Auto routing or YOLO bypass. Explicit missing MCP configuration and fatal MCP load failures stop startup, and MCP resources are cleaned up after serving.
+Before serving, `_run_acp_cli_async` resolves the initial model and advertised models, creates built-in tools (and optional web search), loads configured MCP tools and asynchronous subagents, and opens and sets up the checkpointer. Its per-session factory applies the editor session's cwd and selected model to `create_cli_agent`; resolved mode enables Auto routing or YOLO bypass. An explicitly missing MCP configuration or a fatal MCP loading error stops startup; MCP resources are cleaned up after serving.
 
-ACP-provided `mcp_servers` descriptors are retained as session data by the generic adapter but are not supplied through `AgentSessionContext` or converted into tools. This is an authority boundary: dcode obtains MCP tools from its own configuration and plugin discovery under dcode's trust policy, not from an editor asking the bridge to launch a server. See [MCP Integration](mcp.md) for MCP configuration, trust, and authentication.
+ACP-provided `mcp_servers` descriptors are retained as generic-adapter session data but are not passed through `AgentSessionContext` or converted into tools. This is an authority boundary: dcode obtains MCP tools from its own configuration and plugin discovery under dcode's trust policy, not from an editor asking the bridge to launch a server. See [MCP Integration](mcp.md) for MCP configuration, trust, and authentication.
 
 ### Editor launch
 
@@ -149,7 +147,7 @@ uv tool install -U deepagents-code
 }
 ```
 
-The process inherits provider credentials such as `ANTHROPIC_API_KEY`. A manually assembled environment must satisfy dcode's Python `>=3.14,<3.15`, pinned `deepagents==0.7.43`, and ACP-adapter constraints; the generic adapter's Python 3.11 floor alone is insufficient.
+The process inherits provider credentials such as `ANTHROPIC_API_KEY`. A manually assembled environment must satisfy dcode's Python `>=3.14,<3.15`, pinned `deepagents==0.7.44`, and ACP-adapter constraints; the generic adapter's Python 3.11 floor alone is insufficient.
 
 ## Focused verification
 

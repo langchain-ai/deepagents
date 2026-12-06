@@ -21,17 +21,15 @@ import asyncio
 import hmac
 import json
 import logging
-import os
 import secrets
-import stat
-import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from typing import TYPE_CHECKING
 
-from deepagents_talon.mcp_config import locked_path
+from deepagents_talon._files import atomic_write, locked_path, open_regular, read_bounded
+from deepagents_talon._flags import PAIRING_FLAGS, parse_flag
 from deepagents_talon.observability import log_debug_event
 
 if TYPE_CHECKING:
@@ -57,8 +55,6 @@ the operator's own account, so it would reply to everyone who texts the operator
 _VERSION = 1
 _MAX_BYTES = 1_048_576
 _MAX_ID_CHARS = 256
-_TRUTHY = frozenset({"1", "true", "yes", "on", "enabled"})
-_FALSY = frozenset({"0", "false", "no", "off", "disabled"})
 
 
 class PairingStoreError(ValueError):
@@ -190,18 +186,13 @@ class PairingStore:
             PairingStoreError: If the file is too large or its content is invalid.
         """
         try:
-            descriptor = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stream = open_regular(
+                self._path, PairingStoreError("Pairing store must be a regular file.")
+            )
         except FileNotFoundError:
             return {}
-        with os.fdopen(descriptor, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                msg = "Pairing store must be a regular file."
-                raise PairingStoreError(msg)
-            raw = stream.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
-            msg = "Pairing store is too large."
-            raise PairingStoreError(msg)
+        with stream:
+            raw = read_bounded(stream, _MAX_BYTES, PairingStoreError("Pairing store is too large."))
         return _decode(raw)
 
     def paired(self, provider: str, sender_id: str) -> PairedSender | None:
@@ -350,15 +341,7 @@ class PairingStore:
         if self._path.is_symlink():
             msg = "Pairing store must not be a symlink."
             raise PairingStoreError(msg)
-        descriptor, temporary = tempfile.mkstemp(prefix=".pairing-", dir=self._path.parent)
-        try:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            Path(temporary).replace(self._path)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+        atomic_write(self._path, raw, prefix=".pairing-")
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,13 +652,9 @@ def env_sender_ids(env: Mapping[str, str], env_prefix: str) -> frozenset[str]:
 
 def _flag(env: Mapping[str, str], name: str, *, default: bool) -> bool:
     value = env.get(name)
-    if value is None or not value.strip():
-        return default
-    normalized = value.strip().lower()
-    if normalized in _TRUTHY:
-        return True
-    if normalized in _FALSY:
-        return False
+    parsed = parse_flag(value, tokens=PAIRING_FLAGS, blank=default)
+    if parsed is not None:
+        return parsed
     msg = f"{name} must be one of: enabled, disabled, true, false"
     raise ValueError(msg)
 

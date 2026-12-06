@@ -137,6 +137,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_OUTPUT_RESERVE_CAP_DIVISOR = 4
+"""Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
+
 
 class CompactConversationSchema(BaseModel):
     """Input schema for the `compact_conversation` tool."""
@@ -1537,7 +1540,13 @@ A condensed summary follows:
         raise ContextOverflowError(msg) from error
 
     def _input_budget(self, request: ModelRequest) -> int | None:
-        """Reserve configured output and 5% headroom from the advertised input limit."""
+        """Reserve configured output and 5% headroom from the advertised input limit.
+
+        When the configured output is at least the whole budget, such as a
+        provider default that sets `max_tokens` to a model's full window, the
+        reservation is capped at a quarter of the limit instead of leaving no
+        room for input at all.
+        """
         profile = request.model.profile
         limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
         if not isinstance(limit, int) or isinstance(limit, bool):
@@ -1547,7 +1556,9 @@ A condensed summary follows:
             value = request.model_settings.get(key, getattr(request.model, key, None))
             if isinstance(value, int) and not isinstance(value, bool):
                 output = max(output, value)
-        return max(0, int(limit * 0.95) - output)
+        headroom = int(limit * 0.95)
+        reserved = output if output < headroom else min(output, limit // _OUTPUT_RESERVE_CAP_DIVISOR)
+        return max(0, headroom - reserved)
 
     def _over_budget(self, request: ModelRequest, total_tokens: int | None = None) -> bool:
         budget = self._input_budget(request)

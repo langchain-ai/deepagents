@@ -1,4 +1,4 @@
-"""Unit tests for direct Planner Wakes and debounced event coalescing."""
+"""Unit tests for direct Planner Wakes and fixed-window event coalescing."""
 
 from __future__ import annotations
 
@@ -318,7 +318,7 @@ async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) 
         await runtime.stop()
 
 
-async def test_planner_runner_debounces_and_caps_sliding_bursts() -> None:
+async def test_planner_runner_coalesces_events_during_fixed_window() -> None:
     batches: list[list[tuple[str, str, str | None]]] = []
     done = asyncio.Event()
 
@@ -326,14 +326,12 @@ async def test_planner_runner_debounces_and_caps_sliding_bursts() -> None:
         batches.append([(e.source, e.text, e.goal) for e in events])
         done.set()
 
-    runner = PlannerRunner(run_turn, debounce_seconds=0.06, max_debounce_seconds=0.14)
+    runner = PlannerRunner(run_turn, debounce_seconds=0.1)
     try:
         runner.enqueue(PlannerEvent(source="wake", text="wake 1", goal="goal-a"))
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0)
         runner.enqueue(PlannerEvent(source="main_agent", text="steer"))
-        await asyncio.sleep(0.03)
         runner.enqueue(PlannerEvent(source="wake", text="wake 2", goal="goal-b"))
-
         await asyncio.wait_for(done.wait(), timeout=1.0)
         assert batches == [
             [
@@ -342,19 +340,37 @@ async def test_planner_runner_debounces_and_caps_sliding_bursts() -> None:
                 ("wake", "wake 2", "goal-b"),
             ]
         ]
-
-        # Continuous trickle hits max_debounce_seconds instead of starving forever.
-        batches.clear()
-        done.clear()
-        for index in range(6):
-            runner.enqueue(PlannerEvent(source="wake", text=f"trickle-{index}", goal="g"))
-            await asyncio.sleep(0.035)
-            if done.is_set():
-                break
-        await asyncio.wait_for(done.wait(), timeout=1.0)
-        assert len(batches) >= 1
-        assert batches[0][0][1] == "trickle-0"
     finally:
+        await runner.stop()
+
+
+async def test_planner_runner_retry_does_not_interrupt_cancellation_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("deepagents_talon.planner._CANCEL_TIMEOUT_SECONDS", 0.05)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    recovered = asyncio.Event()
+
+    async def run_turn(_events: Sequence[PlannerEvent]) -> None:
+        started.set()
+        await asyncio.Future()
+
+    async def recover() -> None:
+        await release.wait()
+        recovered.set()
+
+    runner = PlannerRunner(run_turn, on_cancelled=recover)
+    try:
+        runner.enqueue(PlannerEvent(source="wake", text="active"))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        assert not await runner.cancel_in_flight()
+        assert not recovered.is_set()
+        release.set()
+        assert await runner.cancel_in_flight()
+        assert recovered.is_set()
+    finally:
+        release.set()
         await runner.stop()
 
 
@@ -403,7 +419,7 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
 
     async def deliver(job: CronJob, text: str) -> None:
         delivered_to_channel.append((job.id, text))
-        await host.deliver_scheduled_result(channel, job, text)
+        await host.deliver_scheduled_result(None, job, text)
 
     scheduler = PersistentCronScheduler(
         store=store,
@@ -454,7 +470,26 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
         # Last wake timestamp is recorded and persisted.
         assert host.planner_state.last_wake_at is not None
         reloaded = load_planner_state(config.planner_state_path)
+        assert reloaded.last_wake_at == host.planner_state.last_wake_at == clock[0].isoformat()
+
+        expired = store.create_planner_wake(
+            prompt="Do not run expired work",
+            schedule=CronSchedule.parse("every 5m"),
+            goal="expired-goal",
+            until=clock[0] + timedelta(minutes=10),
+            now=clock[0],
+        )
+        agent.planner_done.clear()
+        clock[0] += timedelta(hours=1)
+        await scheduler.tick_once()
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        notice = f"Job {expired.id} missed its deadline. Scheduled work stopped."
+        assert delivered_to_channel == [(expired.id, notice)]
+        assert "[wake | goal: expired-goal]" in agent.planner_requests[-1].text
+        assert notice in agent.planner_requests[-1].text
         assert reloaded.last_wake_at == host.planner_state.last_wake_at
+        assert agent.main_requests == []
+        assert len(channel.sent) == sent_before
     finally:
         await host.stop()
 

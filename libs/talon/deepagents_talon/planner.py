@@ -49,6 +49,10 @@ PLANNER_MAIN_AGENT_HANDLER: contextvars.ContextVar[PlannerMessageHandler | None]
     contextvars.ContextVar("talon_planner_main_agent_handler", default=None)
 )
 
+PLANNER_HISTORY_BINDING_CURRENT: contextvars.ContextVar[Callable[[], bool] | None] = (
+    contextvars.ContextVar("talon_planner_history_binding_current", default=None)
+)
+
 _MAX_HANDOFF_CHARS = 12_000
 _CANCEL_TIMEOUT_SECONDS = 10.0
 DEFAULT_PLANNER_DEBOUNCE_SECONDS = 0.5
@@ -114,6 +118,72 @@ class HomeConversation:
 
 
 @dataclass(frozen=True, slots=True)
+class InFlightWorkerRecord:
+    """Minimal persisted record of an in-flight Planner Worker for restart recovery.
+
+    Args:
+        task_id: Unique Worker task identifier.
+        name: Subagent type name.
+        goal: Optional Goal label associated with the Worker.
+        status: Whether the Worker was `running` or `awaiting_approval`.
+        pending_tools: Tool names awaiting Owner approval (never args or secrets).
+    """
+
+    task_id: str
+    name: str
+    goal: str | None = None
+    status: Literal["running", "awaiting_approval"] = "running"
+    pending_tools: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the record to JSON-compatible primitives."""
+        data: dict[str, object] = {
+            "task_id": self.task_id,
+            "name": self.name,
+            "status": self.status,
+        }
+        if self.goal is not None:
+            data["goal"] = self.goal
+        if self.pending_tools:
+            data["pending_tools"] = list(self.pending_tools)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object], *, path: Path) -> InFlightWorkerRecord:
+        """Validate and deserialize an in-flight Worker record."""
+        task_id = data.get("task_id")
+        name = data.get("name")
+        goal = data.get("goal")
+        status = data.get("status", "running")
+        raw_tools = data.get("pending_tools", [])
+        if status == "awaiting_approval":
+            resolved_status: Literal["running", "awaiting_approval"] = "awaiting_approval"
+        elif status == "running":
+            resolved_status = "running"
+        else:
+            msg = f"invalid planner in_flight_workers entry in {path}"
+            raise RuntimeError(msg)
+        if (
+            not isinstance(task_id, str)
+            or not task_id
+            or not isinstance(name, str)
+            or not name
+            or (goal is not None and (not isinstance(goal, str) or not goal))
+            or not isinstance(raw_tools, list)
+            or any(not isinstance(item, str) or not item for item in raw_tools)
+        ):
+            msg = f"invalid planner in_flight_workers entry in {path}"
+            raise RuntimeError(msg)
+        return cls(
+            task_id=task_id,
+            name=name,
+            goal=goal,
+            status=resolved_status,
+            pending_tools=tuple(raw_tools),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class PlannerState:
     """Persisted Planner toggle, Home Conversation binding, and thread generation.
 
@@ -122,12 +192,16 @@ class PlannerState:
         home: Bound DM Home Conversation, or `None` before `/planner on` runs.
         thread_generation: Monotonic counter incremented by `/planner reset`.
         last_wake_at: ISO-8601 UTC timestamp of the most recent Planner Wake, if any.
+        in_flight_workers: Workers still active or awaiting approval if Talon stops.
+        pending_planner_approval_tools: Tool names the Planner itself was waiting on.
     """
 
     enabled: bool = False
     home: HomeConversation | None = None
     thread_generation: int = 0
     last_wake_at: str | None = None
+    in_flight_workers: tuple[InFlightWorkerRecord, ...] = ()
+    pending_planner_approval_tools: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         """Serialize Planner state for atomic JSON persistence."""
@@ -138,6 +212,10 @@ class PlannerState:
         }
         if self.last_wake_at is not None:
             payload["last_wake_at"] = self.last_wake_at
+        if self.in_flight_workers:
+            payload["in_flight_workers"] = [item.to_dict() for item in self.in_flight_workers]
+        if self.pending_planner_approval_tools:
+            payload["pending_planner_approval_tools"] = list(self.pending_planner_approval_tools)
         return payload
 
 
@@ -335,6 +413,39 @@ def format_planner_worker_event(info: BackgroundJobInfo) -> str:
     )
 
 
+def format_planner_restart_recovery(
+    workers: Sequence[InFlightWorkerRecord],
+    pending_planner_tools: Sequence[str] = (),
+) -> str:
+    """Format a concise startup recovery summary for interrupted Planner work.
+
+    Args:
+        workers: Planner Workers that were active or awaiting approval before restart.
+        pending_planner_tools: Tool names the Planner itself was awaiting approval for.
+
+    Returns:
+        Summary telling the Planner what was interrupted and that nothing was auto-approved.
+    """
+    lines = [
+        "Talon restarted while Planner work was in progress. "
+        "No pending tool approvals were auto-approved. Review and decide whether to retry or drop:"
+    ]
+    if pending_planner_tools:
+        tools_text = ", ".join(f"`{name}`" for name in pending_planner_tools)
+        lines.append(f"- Planner turn was awaiting Owner approval for: {tools_text}")
+    for record in workers:
+        goal_part = f" (goal: {record.goal})" if record.goal else ""
+        if record.status == "awaiting_approval" and record.pending_tools:
+            tools_text = ", ".join(f"`{name}`" for name in record.pending_tools)
+            detail = f"awaiting Owner approval for {tools_text}"
+        elif record.status == "awaiting_approval":
+            detail = "awaiting Owner approval"
+        else:
+            detail = "running"
+        lines.append(f"- Worker `{record.name}` ({record.task_id}){goal_part}: was {detail}")
+    return "\n".join(lines)
+
+
 def _parse_planner_home(home_raw: object, *, enabled: bool, path: Path) -> HomeConversation | None:
     if home_raw is None:
         if enabled:
@@ -347,10 +458,18 @@ def _parse_planner_home(home_raw: object, *, enabled: bool, path: Path) -> HomeC
     raise RuntimeError(msg)
 
 
+def _parse_nonempty_strings(raw: object, *, path: Path) -> tuple[str, ...]:
+    if not isinstance(raw, list) or any(not isinstance(item, str) or not item for item in raw):
+        msg = f"invalid planner state in {path}"
+        raise RuntimeError(msg)
+    return tuple(raw)
+
+
 def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
     enabled = raw.get("enabled", False) if isinstance(raw, dict) else None
     generation = raw.get("thread_generation", 0) if isinstance(raw, dict) else None
     last_wake_raw = raw.get("last_wake_at") if isinstance(raw, dict) else None
+    workers_raw = raw.get("in_flight_workers", []) if isinstance(raw, dict) else None
     if (
         not isinstance(raw, dict)
         or not isinstance(enabled, bool)
@@ -358,15 +477,23 @@ def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
         or isinstance(generation, bool)
         or generation < 0
         or (last_wake_raw is not None and not isinstance(last_wake_raw, str))
+        or not isinstance(workers_raw, list)
+        or any(not isinstance(item, dict) for item in workers_raw)
     ):
         msg = f"invalid planner state in {path}"
         raise RuntimeError(msg)
     home = _parse_planner_home(raw.get("home"), enabled=enabled, path=path)
+    planner_tools = _parse_nonempty_strings(
+        raw.get("pending_planner_approval_tools", []), path=path
+    )
+    workers = tuple(InFlightWorkerRecord.from_dict(item, path=path) for item in workers_raw)
     return PlannerState(
         enabled=enabled,
         home=home,
         thread_generation=generation,
         last_wake_at=last_wake_raw,
+        in_flight_workers=workers,
+        pending_planner_approval_tools=planner_tools,
     )
 
 
@@ -464,134 +591,80 @@ class PlannerRunner:
         *,
         on_cancelled: Callable[[], Awaitable[None]] | None = None,
         debounce_seconds: float = 0.0,
-        max_debounce_seconds: float | None = None,
     ) -> None:
-        """Initialize the serialized Planner runner.
-
-        Args:
-            run_turn: Async callback invoked with each drained batch of events.
-            on_cancelled: Optional async hook invoked after an in-flight turn is cancelled.
-            debounce_seconds: Quiet window before draining newly queued events.
-            max_debounce_seconds: Upper bound on sliding debounce extensions.
-        """
+        """Set up the mailbox with a fixed coalescing window."""
         if debounce_seconds < 0:
             msg = "debounce_seconds must be non-negative"
             raise ValueError(msg)
-        resolved_max = (
-            debounce_seconds * 4 if max_debounce_seconds is None else max_debounce_seconds
-        )
-        if resolved_max < debounce_seconds:
-            msg = "max_debounce_seconds must be at least debounce_seconds"
-            raise ValueError(msg)
         self._run_turn = run_turn
         self._on_cancelled = on_cancelled
-        self._debounce_seconds = debounce_seconds
-        self._max_debounce_seconds = resolved_max
+        self._coalesce_seconds = debounce_seconds
         self._queue: deque[PlannerEvent] = deque()
-        self._wakeup = asyncio.Event()
-        self._debounce_changed = asyncio.Event()
-        self._loop_task: asyncio.Task[None] | None = None
-        self._active_turn: asyncio.Task[None] | None = None
-        self._stopped = False
+        self._task: asyncio.Task[None] | None = None
+        self._active = False
+        self._cancel_requested = False
 
     @property
     def active(self) -> bool:
         """Whether a Planner turn is currently executing."""
-        return self._active_turn is not None and not self._active_turn.done()
+        return self._active
 
     def enqueue(self, event: PlannerEvent) -> None:
-        """Queue `event` for the next serialized Planner turn.
-
-        Args:
-            event: Planner event to process.
-        """
-        self._stopped = False
+        """Queue an event for the next serialized Planner turn."""
         self._queue.append(event)
-        self._wakeup.set()
-        self._debounce_changed.set()
-        if self._loop_task is None or self._loop_task.done():
-            self._loop_task = asyncio.create_task(self._drain_loop(), name="talon:planner-runner")
+        if self._task is None or self._task.done():
+            self._start_drain()
+
+    def _start_drain(self) -> None:
+        self._cancel_requested = False
+        self._task = asyncio.create_task(self._drain(), name="talon:planner-runner")
+        self._task.add_done_callback(self._on_drained)
+
+    def _on_drained(self, task: asyncio.Task[None]) -> None:
+        if self._task is task and self._queue:
+            self._start_drain()
 
     async def cancel_in_flight(self) -> bool:
-        """Cancel the active Planner turn and discard queued events.
-
-        Returns:
-            `True` when no Planner turn remains running.
-        """
+        """Discard queued events and report whether the runner finished cancelling."""
         self._queue.clear()
-        self._wakeup.clear()
-        self._debounce_changed.set()
-        active = self._active_turn
-        if active is None or active.done():
+        task = self._task
+        if task is None or task.done():
             return True
-        active.cancel()
-        _done, pending = await asyncio.wait({active}, timeout=_CANCEL_TIMEOUT_SECONDS)
-        if pending:
-            return False
-        if self._on_cancelled is not None:
-            with contextlib.suppress(Exception):
-                await self._on_cancelled()
-        return True
+        if not self._cancel_requested:
+            self._cancel_requested = True
+            task.cancel()
+        _, pending = await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
+        return not pending
 
     async def stop(self) -> None:
-        """Stop the background runner loop and cancel any in-flight Planner turn."""
-        self._stopped = True
-        self._queue.clear()
-        self._wakeup.set()
-        self._debounce_changed.set()
-        await self.cancel_in_flight()
-        loop_task = self._loop_task
-        self._loop_task = None
-        if loop_task is not None and not loop_task.done():
-            loop_task.cancel()
-            await asyncio.gather(loop_task, return_exceptions=True)
+        """Stop the runner without waiting indefinitely for cancellation."""
+        if not await self.cancel_in_flight():
+            logger.warning("Planner runner did not stop within the cancellation timeout")
 
-    async def _drain_loop(self) -> None:
-        while not self._stopped:
-            if not self._queue:
-                self._wakeup.clear()
-                if not self._queue:
-                    await self._wakeup.wait()
-                continue
-            if self._debounce_seconds > 0:
-                await self._wait_for_debounce()
-            if self._stopped or not self._queue:
-                continue
+    async def _drain(self) -> None:
+        while self._queue and not self._cancel_requested:
+            if self._coalesce_seconds:
+                await asyncio.sleep(self._coalesce_seconds)
             batch = tuple(self._queue)
             self._queue.clear()
-            turn = asyncio.create_task(self._execute_batch(batch), name="talon:planner-turn")
-            self._active_turn = turn
-            try:
-                await turn
-            except asyncio.CancelledError:
-                if self._stopped:
-                    raise
-            except Exception:
-                logger.exception("Planner turn failed")
-            finally:
-                if self._active_turn is turn:
-                    self._active_turn = None
+            await self._run_batch(batch)
 
-    async def _wait_for_debounce(self) -> None:
-        loop = asyncio.get_running_loop()
-        now = loop.time()
-        max_deadline = now + self._max_debounce_seconds
-        deadline = min(now + self._debounce_seconds, max_deadline)
-        while not self._stopped and self._queue:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                return
-            self._debounce_changed.clear()
-            try:
-                await asyncio.wait_for(self._debounce_changed.wait(), timeout=remaining)
-            except TimeoutError:
-                return
-            if self._stopped or not self._queue:
-                return
-            deadline = min(loop.time() + self._debounce_seconds, max_deadline)
-
-    async def _execute_batch(self, batch: Sequence[PlannerEvent]) -> None:
-        await self._run_turn(batch)
+    async def _run_batch(self, batch: Sequence[PlannerEvent]) -> None:
+        self._active = True
+        try:
+            await self._run_turn(batch)
+        except asyncio.CancelledError:
+            if not self._cancel_requested:
+                raise
+        except Exception:
+            logger.exception("Planner turn failed")
+        finally:
+            self._active = False
+            if self._cancel_requested and self._on_cancelled is not None:
+                try:
+                    await self._on_cancelled()
+                except Exception:
+                    logger.exception("Failed to repair interrupted Planner turn")
 
 
 PLANNER_HOME_ONLY_TOOLS = frozenset(

@@ -11,7 +11,7 @@ from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
+from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, wrap_model_call
 from langchain.chat_models import init_chat_model
 from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
 from langchain_core.messages import AIMessage, ToolMessage
@@ -23,15 +23,17 @@ from langgraph.types import Command  # tool schemas resolve return annotations
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_talon.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
+from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.hooks import ACTIVE_HOOKS
 from deepagents_talon.mcp_middleware import mcp_tool_search, talon_mcp_middleware
-from deepagents_talon.model_selection import (
-    ACTIVE_MODEL,
-    ModelSelectionMiddleware,
-    _summary_trim_limit,
-)
+from deepagents_talon.model_selection import ACTIVE_MODEL, _summary_trim_limit, _with_effort
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
+from deepagents_talon.tool_approvals import (
+    ACTIVE_SUBAGENT_APPROVAL,
+    DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
+    extract_approval_batch,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
     from langgraph.types import Checkpointer
 
     from deepagents_talon.hooks import TalonHooks
+    from deepagents_talon.tool_approvals import SubagentApprovalContext
 
 
 class LocalSubAgent(SubAgent):
@@ -377,6 +380,15 @@ def _extract_thread_id(config: RunnableConfig) -> str | None:
     return raw if isinstance(raw, str) and raw else None
 
 
+async def _resolve_subagent_approval(
+    remaining: Sequence[object],
+    approval_ctx: SubagentApprovalContext,
+) -> dict[str, object]:
+    batch = extract_approval_batch(remaining)
+    decision, reject_message = await approval_ctx.request_approval(*batch.request_args())
+    return batch.resume(decision, reject_message)
+
+
 async def _invoke_fresh_graph(
     graph: object,
     state: dict[str, object],
@@ -388,30 +400,45 @@ async def _invoke_fresh_graph(
     child_graph = cast("CompiledStateGraph[Any, Any, Any, Any]", graph)
     if hooks is None and checkpointer is False:
         return await child_graph.ainvoke(_task_only(state))
-    child_config: RunnableConfig = {
-        "configurable": {
-            "thread_id": thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
-        },
+    resolved_thread_id = thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
+    run_config: RunnableConfig = {
+        "configurable": {"thread_id": resolved_thread_id},
         "recursion_limit": _FRESH_AGENT_RECURSION_LIMIT,
     }
     if (scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
-        child_config["metadata"] = {**scope, "talon_history_read_only": True}
-    if hooks is None:
-        return await child_graph.ainvoke(_task_only(state), child_config)
-    result = await child_graph.ainvoke(_task_only(state), child_config, context=hooks.context)
-    for _ in range(_FRESH_AGENT_RECURSION_LIMIT):
-        hooks.record(result)
+        run_config["metadata"] = {**scope, "talon_history_read_only": True}
+    invoke_kwargs: dict[str, Any] = {"context": hooks.context} if hooks is not None else {}
+    result = await child_graph.ainvoke(_task_only(state), run_config, **invoke_kwargs)
+    approval_rounds = 0
+    for _ in range(max(_FRESH_AGENT_RECURSION_LIMIT, DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS)):
+        if hooks is not None:
+            hooks.record(result)
         interrupts = result.get("__interrupt__", ())
         if not interrupts:
             return result
-        remaining, responses = await hooks.resume(interrupts)
+        remaining, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
         if remaining:
-            return result
-        result = await child_graph.ainvoke(
-            Command(resume=responses), child_config, context=hooks.context
-        )
-    msg = "Subagent exceeded its hook resume limit"
+            approval_ctx = ACTIVE_SUBAGENT_APPROVAL.get()
+            if approval_ctx is None or checkpointer is False:
+                return result
+            if approval_rounds >= DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS:
+                break
+            approval_rounds += 1
+            responses.update(await _resolve_subagent_approval(remaining, approval_ctx))
+        result = await child_graph.ainvoke(Command(resume=responses), run_config, **invoke_kwargs)
+    msg = "Subagent exceeded its hook or tool approval resume limit"
     raise RuntimeError(msg)
+
+
+def _worker_effort(settings: Mapping[str, Any]) -> AgentMiddleware[Any, Any, Any]:
+    @wrap_model_call
+    async def apply_effort(
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any]:
+        return await handler(_with_effort(request, settings))
+
+    return apply_effort
 
 
 def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpointer/contract explicit
@@ -436,9 +463,13 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
     if approvals:
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=approvals))
     contract = _SUBAGENT_CONTRACT if subagent_contract is None else subagent_contract
-    pinned_model = "model" in spec
+    inherit = inherit_model_selection and "model" not in spec
 
     async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:
+        effective_model = (ACTIVE_MODEL.get() if inherit else None) or spec.get("model", model)
+        settings = ACTIVE_EFFORT.get() if inherit else None
+        if isinstance(effective_model, str):
+            effective_model = init_chat_model(effective_model)
         parent = ACTIVE_HOOKS.get()
         hooks = parent.child(spec["name"]) if parent is not None else None
         hook_middleware: list[AgentMiddleware[Any, Any, Any]] = (
@@ -450,13 +481,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             if hooks
             else []
         )
-        effective_model: str | BaseChatModel = (
-            spec["model"]
-            if pinned_model
-            else (ACTIVE_MODEL.get() if inherit_model_selection else None) or model
-        )
-        if isinstance(effective_model, str):
-            effective_model = init_chat_model(effective_model)
         storage = backend if backend is not None else StateBackend()
         fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [
             create_summarization_middleware(
@@ -465,8 +489,8 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
                 trim_tokens_to_summarize=_summary_trim_limit(effective_model),
             )
         ]
-        if inherit_model_selection and not pinned_model:
-            fresh_middleware.append(ModelSelectionMiddleware(apply_in_subagent=True))
+        if settings:
+            fresh_middleware.append(_worker_effort(settings))
         if available and not isinstance(storage, StateBackend):
             fresh_middleware.append(ToolResultPaging(storage, has_reader="read_file" in available))
         effective_checkpointer: Checkpointer = (

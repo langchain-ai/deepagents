@@ -224,8 +224,9 @@ class CodeInterpreterMiddleware(
 
             Tools with `extras["defer_loading"]` stay callable from code but
             are left out of the prompt's API reference until tool search
-            finds them. `ProviderToolSearchMiddleware` sets that flag per
-            model call, so list it before this middleware.
+            finds them, and out of `Object.keys(tools)`.
+            `ProviderToolSearchMiddleware` sets that flag per model call, so
+            list it before this middleware.
         fs: Backend for a Node-style `fs` global in code: `readFile`,
             `writeFile`, `readdir`, `access`, and `rm`, also under
             `fs.promises`. `None` (default) gives code no `fs`. `True` uses

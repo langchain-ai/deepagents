@@ -984,7 +984,9 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
     `create_agent` by hand, include `FilesystemMiddleware`, whose `read_file`
     the model uses to read skills. Put this middleware after summarization and
     any model fallback or routing middleware, so it sees the compacted
-    conversation and the model actually called, and before prompt caching:
+    conversation and the model actually called, and before prompt caching.
+    A middleware that removes tools from the request, such as client-side tool
+    search, goes after this one, or a skill can't disclose a tool it removed:
 
     ```python
     create_agent(

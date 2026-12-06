@@ -36,7 +36,7 @@ from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.messages import HumanMessage
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, ToolException, tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command
@@ -123,6 +123,7 @@ from deepagents_talon.observability import (
 )
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
+    PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_ACTIVE,
     PLANNER_HOME_ONLY_TOOLS,
     PLANNER_MAIN_AGENT_HANDLER,
@@ -701,7 +702,7 @@ class DeepAgentRuntime:
     def _build_planner_tools(self) -> list[BaseTool | Callable[..., object]]:
         tools: list[BaseTool | Callable[..., object]] = [current_time, message_main_agent]
         if isinstance(self.checkpointer, ConversationSaver):
-            tools.extend(conversation_tools(self.checkpointer.archive, _current_history_scope))
+            tools.extend(conversation_tools(self.checkpointer.archive, _current_planner_home_scope))
         if self.cron_store is not None:
             tools.extend(PlannerWakeTools(store=self.cron_store).as_langchain_tools())
         return tools
@@ -2573,6 +2574,14 @@ def _current_history_scope() -> ArchiveScope:
         msg = "Conversation tools require a channel and chat supplied by the host"
         raise RuntimeError(msg)
     return scope
+
+
+def _current_planner_home_scope() -> ArchiveScope:
+    is_current = PLANNER_HISTORY_BINDING_CURRENT.get()
+    if is_current is not None and not is_current():
+        msg = "Planner history is only available in the bound Home Conversation."
+        raise ToolException(msg)
+    return _current_history_scope()
 
 
 def _transcript_saver(saver: Checkpointer | None, home: Path) -> Checkpointer:

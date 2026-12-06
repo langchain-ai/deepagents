@@ -1,0 +1,13 @@
+{
+  "dependencies": [
+    "deepagents>=0.7.44",
+    "langchain-anthropic>=1.7.13",
+    "langchain-openai>=1.8.5",
+    "langgraph-sdk>=0.4.14"
+  ],
+  "graphs": {
+    "grep": "./agent.py:make_grep_graph",
+    "sql": "./agent.py:make_sql_graph",
+    "full": "./agent.py:make_full_graph"
+  }
+}

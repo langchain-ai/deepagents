@@ -1,4 +1,4 @@
-"""Unit tests for direct Planner Wakes and debounced event coalescing."""
+"""Unit tests for direct Planner Wakes and fixed-window event coalescing."""
 
 from __future__ import annotations
 
@@ -318,7 +318,7 @@ async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) 
         await runtime.stop()
 
 
-async def test_planner_runner_debounces_and_caps_sliding_bursts() -> None:
+async def test_planner_runner_coalesces_events_during_fixed_window() -> None:
     batches: list[list[tuple[str, str, str | None]]] = []
     done = asyncio.Event()
 
@@ -326,14 +326,12 @@ async def test_planner_runner_debounces_and_caps_sliding_bursts() -> None:
         batches.append([(e.source, e.text, e.goal) for e in events])
         done.set()
 
-    runner = PlannerRunner(run_turn, debounce_seconds=0.06, max_debounce_seconds=0.14)
+    runner = PlannerRunner(run_turn, debounce_seconds=0.1)
     try:
         runner.enqueue(PlannerEvent(source="wake", text="wake 1", goal="goal-a"))
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0)
         runner.enqueue(PlannerEvent(source="main_agent", text="steer"))
-        await asyncio.sleep(0.03)
         runner.enqueue(PlannerEvent(source="wake", text="wake 2", goal="goal-b"))
-
         await asyncio.wait_for(done.wait(), timeout=1.0)
         assert batches == [
             [
@@ -342,19 +340,37 @@ async def test_planner_runner_debounces_and_caps_sliding_bursts() -> None:
                 ("wake", "wake 2", "goal-b"),
             ]
         ]
-
-        # Continuous trickle hits max_debounce_seconds instead of starving forever.
-        batches.clear()
-        done.clear()
-        for index in range(6):
-            runner.enqueue(PlannerEvent(source="wake", text=f"trickle-{index}", goal="g"))
-            await asyncio.sleep(0.035)
-            if done.is_set():
-                break
-        await asyncio.wait_for(done.wait(), timeout=1.0)
-        assert len(batches) >= 1
-        assert batches[0][0][1] == "trickle-0"
     finally:
+        await runner.stop()
+
+
+async def test_planner_runner_retry_does_not_interrupt_cancellation_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("deepagents_talon.planner._CANCEL_TIMEOUT_SECONDS", 0.05)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    recovered = asyncio.Event()
+
+    async def run_turn(_events: Sequence[PlannerEvent]) -> None:
+        started.set()
+        await asyncio.Future()
+
+    async def recover() -> None:
+        await release.wait()
+        recovered.set()
+
+    runner = PlannerRunner(run_turn, on_cancelled=recover)
+    try:
+        runner.enqueue(PlannerEvent(source="wake", text="active"))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        assert not await runner.cancel_in_flight()
+        assert not recovered.is_set()
+        release.set()
+        assert await runner.cancel_in_flight()
+        assert recovered.is_set()
+    finally:
+        release.set()
         await runner.stop()
 
 

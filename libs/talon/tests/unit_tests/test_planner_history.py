@@ -21,7 +21,12 @@ from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest, ChannelMessage, ToolApprovalRequest
+from deepagents_talon.interfaces import (
+    AgentRequest,
+    AgentResult,
+    ChannelMessage,
+    ToolApprovalRequest,
+)
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HOME_ACTIVE,
@@ -643,4 +648,90 @@ async def test_reset_all_history_cancels_planner_workers_approvals_and_preserves
         assert host.planner_state.pending_planner_approval_tools == ()
         assert ("planner", "planner") in runtime.cleared
     finally:
+        await host.stop()
+
+
+@pytest.mark.parametrize("failure", ["worker", "runner"])
+async def test_home_history_reset_keeps_fence_through_quiesce_and_both_archive_clears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    channel = RecordingChannel(provider="slack")
+    channel.config = type(
+        "Cfg", (), {"exposure": ChannelExposure(operator_ids=frozenset({"UOWNER"}))}
+    )()
+    worker_cancelling = asyncio.Event()
+    release_worker = asyncio.Event()
+    retry = asyncio.Event()
+    chat_clear_started = asyncio.Event()
+    planner_clear_started = asyncio.Event()
+    release_chat_clear = asyncio.Event()
+    release_planner_clear = asyncio.Event()
+
+    class _BlockedResetRuntime(_FakeResetRuntime):
+        async def cancel_planner_workers(self) -> bool:
+            worker_cancelling.set()
+            await release_worker.wait()
+            return failure != "worker" or retry.is_set()
+
+        async def invoke_planner(self, request: AgentRequest) -> AgentResult:
+            return AgentResult(text=request.text)
+
+        async def recover_planner_interrupted(self, conversation_id: str) -> None:
+            del conversation_id
+
+        async def clear_history(self, channel: str, chat: str) -> None:
+            if channel == "planner":
+                planner_clear_started.set()
+                await release_planner_clear.wait()
+            else:
+                chat_clear_started.set()
+                await release_chat_clear.wait()
+            await super().clear_history(channel, chat)
+
+    config = TalonConfig(assistant_id="test", home=tmp_path, env={})
+    runtime = _BlockedResetRuntime()
+    host = TalonHost(config=config, agent=runtime, channels=[channel], planner_debounce_seconds=0)  # type: ignore[arg-type]
+    cancel_in_flight = host.planner_runner.cancel_in_flight
+
+    async def cancel_runner() -> bool:
+        return await cancel_in_flight() and (failure != "runner" or retry.is_set())
+
+    monkeypatch.setattr(host.planner_runner, "cancel_in_flight", cancel_runner)
+
+    async def dm(command: str) -> None:
+        await host.receive_message(
+            channel, ChannelMessage("D_HOME", command, sender_id="UOWNER", metadata={"is_dm": True})
+        )
+
+    await host.start()
+    try:
+        await dm("/planner on")
+        initial_state = config.planner_state_path.read_bytes()
+        reset = asyncio.create_task(dm("/reset-all-history"))
+        await asyncio.wait_for(worker_cancelling.wait(), 1)
+        event = PlannerEvent(source="wake", text="due wake")
+        assert not host.enqueue_planner_event(event)
+        release_worker.set()
+        await asyncio.wait_for(reset, 1)
+        assert not host.enqueue_planner_event(event)
+        assert not chat_clear_started.is_set()
+        assert config.planner_state_path.read_bytes() == initial_state
+        assert "Planner is paused" in channel.sent[-1][1]
+
+        retry.set()
+        reset = asyncio.create_task(dm("/reset-all-history"))
+        await asyncio.wait_for(chat_clear_started.wait(), 1)
+        assert not host.enqueue_planner_event(event)
+        release_chat_clear.set()
+        await asyncio.wait_for(planner_clear_started.wait(), 1)
+        assert not host.enqueue_planner_event(event)
+        release_planner_clear.set()
+        await asyncio.wait_for(reset, 1)
+
+        assert runtime.cleared == [("slack", "D_HOME"), ("planner", "planner")]
+        assert host.planner_state.thread_generation == 1
+        assert host.enqueue_planner_event(event)
+    finally:
+        for signal in (retry, release_worker, release_chat_clear, release_planner_clear):
+            signal.set()
         await host.stop()

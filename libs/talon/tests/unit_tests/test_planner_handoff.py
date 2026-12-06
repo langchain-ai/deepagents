@@ -603,7 +603,16 @@ async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path
         await host.stop()
 
 
-@pytest.mark.parametrize("command", [None, "/planner off", "/planner reset"])
+async def _assert_stale_handoff_rejected(agent: _PlannerCapableAgent) -> None:
+    stale_handoff = agent.main_requests[0].planner_message_handler
+    stale_delivery = agent.planner_requests[0].planner_main_agent_handler
+    assert stale_handoff is not None
+    assert stale_delivery is not None
+    assert "Queued" not in await stale_handoff("stale handoff")
+    assert "Queued" not in await stale_delivery("stale delivery")
+
+
+@pytest.mark.parametrize("command", [None, "/planner off", "/planner reset", "/planner on"])
 async def test_host_planner_delivery_waits_for_active_human_turn_without_interrupting(
     tmp_path: Path,
     command: str | None,
@@ -643,14 +652,15 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
         await host.receive_message(channel, _dm("owner-1", "long question", "dm-home"))
         await asyncio.wait_for(human_started.wait(), timeout=2)
         await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
-        await asyncio.sleep(0.05)
 
         # Delivery must NOT have interrupted or started while human turn is still running.
         assert order == ["human_start"]
 
         human_turn = host._tasks[agent.main_requests[0].conversation_id]
         if command is not None:
-            await host.receive_message(channel, _dm("owner-1", command))
+            target = "dm-new-home" if command == "/planner on" else "dm-home"
+            await host.receive_message(channel, _dm("owner-1", command, target))
+            await _assert_stale_handoff_rejected(agent)
         release_human.set()
         await asyncio.wait_for(human_turn, timeout=2)
         if command is not None:
@@ -727,5 +737,55 @@ async def test_host_planner_off_cancels_in_flight_and_reset_vs_new_are_isolated(
         await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
         assert agent.main_requests[-1].conversation_id != main_id_before
         assert agent.planner_requests[-1].conversation_id == "planner:1"
+    finally:
+        await host.stop()
+
+
+@pytest.mark.parametrize("command", ["/planner on", "/planner reset"])
+async def test_lifecycle_change_cancels_spawned_delivery_turn(tmp_path: Path, command: str) -> None:
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    delivery_started = asyncio.Event()
+    delivery_cancelled = asyncio.Event()
+    progress_suppressed = asyncio.Event()
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        assert request.metadata.get("planner_delivery")
+        delivery_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            delivery_cancelled.set()
+            assert request.message_handler is not None
+            if not (await request.message_handler("Stale progress")).success:
+                progress_suppressed.set()
+        return AgentResult(text="Stale final reply")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        assert request.planner_main_agent_handler is not None
+        await request.planner_main_agent_handler("Start delivery")
+        await request.planner_main_agent_handler("Leave a second delivery queued")
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+    host = TalonHost(
+        config=TalonConfig.from_env({}, base_home=tmp_path), agent=agent, channels=[channel]
+    )
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-old"))
+        assert host.enqueue_planner_event(PlannerEvent(source="wake", text="Dispatch"))
+        await asyncio.wait_for(delivery_started.wait(), timeout=2)
+
+        rebound = command == "/planner on"
+        await host.receive_message(
+            channel, _dm("owner-1", command, "dm-new" if rebound else "dm-old")
+        )
+        assert delivery_cancelled.is_set()
+        assert progress_suppressed.is_set()
+        assert len(agent.main_requests) == 1
+        assert not any("Stale" in text for _, text in channel.sent)
+        assert planner_thread_id(host.planner_state) == ("planner:0" if rebound else "planner:1")
     finally:
         await host.stop()

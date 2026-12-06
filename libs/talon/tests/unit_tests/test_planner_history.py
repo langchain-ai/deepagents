@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import Runnable
     from langchain_core.tools import BaseTool
 
+    from deepagents_talon.archive import SearchPage
     from deepagents_talon.store_archive import StoreConversationArchive
 
 
@@ -290,18 +291,21 @@ async def test_planner_reads_home_conversation_archive_read_only(
         _IN_SUBAGENT.reset(sub_token)
         PLANNER_HOME_ACTIVE.reset(home_token)
 
-    planner_tool_names: list[str] = []
+    tools: dict[str, BaseTool] = {}
     search_hits: list[dict[str, object]] = []
     listed_sessions: list[dict[str, object]] = []
+    foreign_entries: list[object] = []
 
     def planner_factory(**kwargs: object):
-        tools = {item.name: item for item in kwargs["tools"]}
-        planner_tool_names.extend(tools)
+        tools.update({item.name: item for item in kwargs["tools"]})
 
         async def reply(_state: MessagesState):
             page = await tools["search_conversations"].ainvoke({"query": "roadmap"})
             search_hits.extend(page["results"])
             listed_sessions.extend(await tools["list_conversations"].ainvoke({"limit": 10}))
+            foreign_entries.extend(
+                await tools["read_conversation"].ainvoke({"session_id": "slack:COTHER:0"})
+            )
             return {"messages": [AIMessage("checked home context")]}
 
         graph = StateGraph(MessagesState)
@@ -355,10 +359,15 @@ async def test_planner_reads_home_conversation_archive_read_only(
         finally:
             await runtime.stop()
 
-        assert {"search_conversations", "read_conversation", "list_conversations"} <= set(
-            planner_tool_names
-        )
-        assert "delete_conversations" not in planner_tool_names
+        for name in ("search_conversations", "read_conversation", "list_conversations"):
+            main_tool = runtime._full_tool_catalog[name]
+            assert tools[name].description == main_tool.description
+            assert (
+                tools[name].get_input_schema().model_json_schema()
+                == main_tool.get_input_schema().model_json_schema()
+            )
+        assert "delete_conversations" not in tools
+        assert not foreign_entries
         assert [hit["session_id"] for hit in search_hits] == ["slack:DHOME:0"]
         assert all("Secret roadmap" not in str(hit["text"]) for hit in search_hits)
         assert [item["session_id"] for item in listed_sessions] == ["slack:DHOME:0"]
@@ -465,13 +474,17 @@ async def test_host_planner_turn_passes_home_history_scope_and_reloads_history_c
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen_hits: list[str] = []
+    scope_errors: list[str] = []
 
     def planner_factory(**kwargs: object):
         tools = {item.name: item for item in kwargs["tools"]}
 
         async def reply(_state: MessagesState):
             page = await tools["search_conversations"].ainvoke({"query": "compliance"})
-            seen_hits.extend(hit["text"] for hit in page["results"])
+            if isinstance(page, str):
+                scope_errors.append(page)
+            else:
+                seen_hits.extend(hit["text"] for hit in page["results"])
             return {"messages": [AIMessage("reviewed compliance context")]}
 
         graph = StateGraph(MessagesState)
@@ -524,11 +537,37 @@ async def test_host_planner_turn_passes_home_history_scope_and_reloads_history_c
                 ),
             )
             await _wait_for_host_turns(host)
-            await host._run_planner_turn([PlannerEvent(source="main_agent", text="check due date")])
+            events = [PlannerEvent(source="main_agent", text="check due date")]
+            await host._run_planner_turn(events)
+            assert any("SOC2 compliance evidence" in text for text in seen_hits)
+            seen_hits.clear()
+
+            search_page = saver.archive.search_page
+
+            async def search_across_reset(
+                scope: ArchiveScope, *, query: str, after: str, limit: int
+            ) -> SearchPage:
+                page = await search_page(scope, query=query, after=after, limit=limit)
+                await host.receive_message(
+                    channel,
+                    ChannelMessage(
+                        "dm-1", "/planner reset", sender_id="UOWNER", metadata={"is_dm": True}
+                    ),
+                )
+                return page
+
+            with monkeypatch.context() as patch:
+                patch.setattr(saver.archive, "search_page", search_across_reset)
+                await host._run_planner_turn(events)
+            assert not seen_hits
+            assert scope_errors == [
+                "Planner history is only available in the bound Home Conversation."
+            ]
+
+            await host._run_planner_turn(events)
+            assert any("SOC2 compliance evidence" in text for text in seen_hits)
         finally:
             await host.stop()
-
-        assert any("SOC2 compliance evidence" in text for text in seen_hits)
 
         # Reloading planner state preserves history_chat.
         reloaded = TalonHost(config=config, agent=runtime, channels=[channel])

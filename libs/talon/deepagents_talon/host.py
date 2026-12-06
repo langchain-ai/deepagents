@@ -104,6 +104,7 @@ from deepagents_talon.planner import (
     DEFAULT_PLANNER_DEBOUNCE_SECONDS,
     PLANNER_ARCHIVE_CHANNEL,
     PLANNER_ARCHIVE_CHAT,
+    PLANNER_HISTORY_BINDING_CURRENT,
     HomeConversation,
     InFlightWorkerRecord,
     PlannerEvent,
@@ -1500,11 +1501,16 @@ class TalonHost:
         self._active_planner_thread_id = thread_id
         token = self._planner_worker_binding.set(binding)
         try:
-            with langsmith_trace_context(
-                self.config.env,
-                assistant_id=self.config.assistant_id,
-                conversation_id=thread_id,
-                metadata={"trigger": "planner"},
+            with (
+                PLANNER_HISTORY_BINDING_CURRENT.set(
+                    partial(self._planner_binding_is_current, binding)
+                ),
+                langsmith_trace_context(
+                    self.config.env,
+                    assistant_id=self.config.assistant_id,
+                    conversation_id=thread_id,
+                    metadata={"trigger": "planner"},
+                ),
             ):
                 await self.agent.invoke_planner(
                     AgentRequest(

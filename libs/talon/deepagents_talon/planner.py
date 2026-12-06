@@ -49,6 +49,10 @@ PLANNER_MAIN_AGENT_HANDLER: contextvars.ContextVar[PlannerMessageHandler | None]
     contextvars.ContextVar("talon_planner_main_agent_handler", default=None)
 )
 
+PLANNER_HISTORY_BINDING_CURRENT: contextvars.ContextVar[Callable[[], bool] | None] = (
+    contextvars.ContextVar("talon_planner_history_binding_current", default=None)
+)
+
 _MAX_HANDOFF_CHARS = 12_000
 _CANCEL_TIMEOUT_SECONDS = 10.0
 DEFAULT_PLANNER_DEBOUNCE_SECONDS = 0.5

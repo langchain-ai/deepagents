@@ -1965,13 +1965,14 @@ class TestFilesystemMiddleware:
         assert isinstance(result, ToolMessage)
         assert result.name == "example_tool"
 
-    def test_intercept_long_toolmessage_preserves_artifact_and_metadata(self):
-        """Test that ToolMessage artifact and metadata fields are preserved after eviction."""
+    @pytest.mark.parametrize("large_artifact", [False, True])
+    def test_intercept_long_toolmessage_artifact_and_metadata(self, *, large_artifact: bool) -> None:
+        """Keep small artifacts and message metadata, but drop oversized artifacts."""
         backend, _ = _make_backend()
         middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=1000)
 
         large_content = "x" * 5000
-        artifact_payload = {"urls": ["https://example.com"], "ids": [42]}
+        artifact_payload = {"structured_content": {"data": "x" * (10 * 1024**2)}} if large_artifact else {"checkpoint_ns": "tools:example"}
         tool_message = ToolMessage(
             content=large_content,
             tool_call_id="test_123",
@@ -1985,13 +1986,14 @@ class TestFilesystemMiddleware:
         result = middleware._intercept_large_tool_result(tool_message)
 
         assert isinstance(result, ToolMessage)
-        processed_message = result
-        assert isinstance(processed_message, ToolMessage)
-        assert processed_message.artifact == artifact_payload
-        assert processed_message.id == "tool_msg_1"
-        assert processed_message.status == "error"
-        assert processed_message.additional_kwargs == {"source": "unit-test"}
-        assert processed_message.response_metadata == {"provider": "mock"}
+        assert "Tool result too large" in result.content
+        assert result.artifact == (None if large_artifact else artifact_payload)
+        assert result.tool_call_id == "test_123"
+        assert result.name == "example_tool"
+        assert result.id == "tool_msg_1"
+        assert result.status == "error"
+        assert result.additional_kwargs == {"source": "unit-test"}
+        assert result.response_metadata == {"provider": "mock"}
 
     def test_intercept_command_with_short_toolmessage(self):
         """Test that Commands with small messages pass through unchanged."""

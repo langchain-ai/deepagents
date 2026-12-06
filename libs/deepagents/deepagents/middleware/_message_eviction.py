@@ -11,6 +11,7 @@ Used by:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, cast
 from uuid import uuid4
@@ -52,6 +53,7 @@ describes what the model sees.
 """
 
 _VISIBLE_TOOL_CALL_ID_LIMIT: Final = 32
+_MAX_EVICTED_ARTIFACT_BYTES: Final = 4096
 _PREVIEW_NOTE_PLAIN = "Here is a preview of the {subject}"
 _PREVIEW_NOTE_HEAD_TAIL = "Here is a preview showing the head and tail of the {subject}"
 
@@ -197,13 +199,21 @@ def _build_evicted_content(message: ToolMessage, replacement_text: str) -> str |
 
 
 def _build_evicted_tool_message(message: ToolMessage, evicted_content: str | list[ContentBlock]) -> ToolMessage:
-    """Build a replacement `ToolMessage` carrying `evicted_content`, preserving identity fields."""
+    """Build a replacement `ToolMessage`, retaining identity and small JSON artifacts."""
+    artifact = message.artifact
+    if artifact is not None:
+        try:
+            if len(json.dumps(artifact)) > _MAX_EVICTED_ARTIFACT_BYTES:
+                artifact = None
+        except (TypeError, ValueError, RecursionError):
+            artifact = None
+
     return ToolMessage(
         content=cast("str | list[str | dict]", evicted_content),
         tool_call_id=message.tool_call_id,
         name=message.name,
         id=message.id,
-        artifact=message.artifact,
+        artifact=artifact,
         status=message.status,
         additional_kwargs=dict(message.additional_kwargs),
         response_metadata=dict(message.response_metadata),

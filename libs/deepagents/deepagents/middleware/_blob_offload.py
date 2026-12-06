@@ -124,6 +124,11 @@ def _stub_block(block: dict[str, Any], digest: str, data_url_mime: str | None) -
     if data_url_mime is None:
         return _with_ref({key: value for key, value in block.items() if key != "base64"}, digest)
     if block.get("type") == "image_url":
+        image_url = block.get("image_url")
+        if isinstance(image_url, dict) and "detail" in image_url:
+            # Standard image blocks do not carry OpenAI's `detail` into the request, so keep the
+            # `image_url` shape (minus the payload) and rebuild the data URL on rehydration.
+            return _with_ref({"type": "image_url", "image_url": {"detail": image_url["detail"]}, "mime_type": data_url_mime}, digest)
         return _with_ref({"type": "image", "mime_type": data_url_mime}, digest)
     stub = {key: value for key, value in block.items() if key != "url"}
     stub.setdefault("mime_type", data_url_mime)
@@ -296,7 +301,11 @@ def _restore_payloads(messages: Sequence[AnyMessage], payloads: dict[str, str]) 
         payload = payloads.get(ref) if isinstance(ref, str) else None
         if payload is None:
             return {"type": "text", "text": _MISSING_BLOB_TEXT}
-        return _without_ref(block) | {"base64": payload}
+        restored = _without_ref(block)
+        if restored.get("type") == "image_url" and isinstance(restored.get("image_url"), dict):
+            mime_type = restored.pop("mime_type", "application/octet-stream")
+            return restored | {"image_url": {**restored["image_url"], "url": f"data:{mime_type};base64,{payload}"}}
+        return restored | {"base64": payload}
 
     result = []
     for message in messages:

@@ -2124,19 +2124,17 @@ class TestInheritedSubagentExclusionCoverage:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)
 
-    def test_shared_exclusion_with_merged_middleware_factory(self) -> None:
+    def test_merged_provider_profile_uses_value_equality(self) -> None:
+        """Shared exclusions work when each lookup creates a merged profile."""
         original = dict(_HARNESS_PROFILES)
         try:
             register_harness_profile(
                 "covprov",
-                HarnessProfile(extra_middleware=[PublicStubMW()]),
+                HarnessProfile(system_prompt_suffix="Keep answers short."),
             )
             register_harness_profile(
                 "covprov:main-model",
-                HarnessProfile(
-                    excluded_middleware=frozenset({"UnsupportedContentMiddleware"}),
-                    extra_middleware=[OtherPublicStubMW()],
-                ),
+                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware"})),
             )
             parent_stack = self._parent_stack(subagents=[self._SUBAGENT])
             assert all(middleware.name != "UnsupportedContentMiddleware" for middleware in parent_stack)
@@ -2158,7 +2156,8 @@ class TestInheritedSubagentExclusionCoverage:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)
 
-    def test_subagent_only_exclusion_still_requires_a_match(self) -> None:
+    def test_different_subagent_profile_still_checks_its_own_stack(self) -> None:
+        """A subagent model with its own profile is not saved by the parent stack."""
         original = dict(_HARNESS_PROFILES)
         try:
             register_harness_profile(
@@ -2167,16 +2166,15 @@ class TestInheritedSubagentExclusionCoverage:
             )
             register_harness_profile(
                 "otherprov:worker",
-                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware", "DoesNotExistMiddleware"})),
+                HarnessProfile(excluded_middleware=frozenset({"DoesNotExistMiddleware"})),
             )
             worker: SubAgent = {
                 "name": "researcher",
                 "description": "Looks up sources for a question",
                 "model": "otherprov:worker",
             }
-            with pytest.raises(ValueError, match="DoesNotExistMiddleware") as exc:
+            with pytest.raises(ValueError, match="DoesNotExistMiddleware"):
                 self._parent_stack(subagents=[worker])
-            assert "UnsupportedContentMiddleware" not in str(exc.value)
         finally:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)

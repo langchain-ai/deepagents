@@ -115,7 +115,9 @@ def _apply_excluded_middleware(
     the impl class (e.g. `SummarizationMiddleware` for
     `_DeepAgentsSummarizationMiddleware`).
 
-    The optional match sets track coverage across stacks for later validation.
+    When `matched_classes` / `matched_names` are supplied, matches are
+    recorded there so `_verify_excluded_middleware_coverage` can confirm
+    each audited exclusion matched at least one stack.
 
     Args:
         stack: Fully assembled middleware list for a single agent/subagent.
@@ -179,7 +181,27 @@ def _verify_excluded_middleware_coverage(
     required_classes: frozenset[type[AgentMiddleware[Any, Any, Any]]],
     required_names: frozenset[str],
 ) -> None:
-    """Raise if an exclusion matched none of the audited stacks."""
+    """Raise `ValueError` if any exclusion matched nothing.
+
+    Run after every stack has been filtered so the accumulated `matched_*`
+    sets reflect matches anywhere. An entry that matched nothing is almost
+    always a typo or stale profile. Required-scaffolding and `_`-prefixed
+    entries are skipped — rejected earlier by
+    `_validate_excluded_middleware_config`.
+
+    Args:
+        excluded: Middleware exclusions to audit.
+        matched_classes: Accumulated class matches across filter calls.
+        matched_names: Accumulated name matches across filter calls.
+        required_classes: Scaffolding classes; subtracted from unmatched so
+            scaffolding exclusions (already rejected upstream) don't surface
+            here as defense-in-depth.
+        required_names: Scaffolding `.name` values; same purpose as
+            `required_classes`.
+
+    Raises:
+        ValueError: If any entry is missing from the corresponding `matched_*` set.
+    """
     if not excluded:
         return
 

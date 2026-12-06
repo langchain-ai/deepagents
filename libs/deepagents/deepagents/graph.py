@@ -1054,6 +1054,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     for middleware_instance in deepagent_middleware:
         if isinstance(middleware_instance, SubAgentMiddleware):
             middleware_instance.private_state_keys = middleware_instance.private_state_keys | private_state_keys
+    # Verify every main-profile exclusion matched at least one middleware in
+    # either the main agent stack or the GP subagent stack. An entry that
+    # matched nothing across both is almost certainly a typo or a stale
+    # profile.
     _verify_excluded_middleware_coverage(
         _profile.excluded_middleware,
         _main_matched_classes,

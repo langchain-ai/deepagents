@@ -11,6 +11,12 @@
 * **quickjs:** state the output limit in the interpreter prompt ([#8146](https://github.com/langchain-ai/deepagents/issues/8146)) ([7053b25](https://github.com/langchain-ai/deepagents/commit/7053b25f9e6caa3665de8b0b1b8d5f75b5da59ef))
 * **quickjs:** tell the model to run one `eval` at a time ([#8142](https://github.com/langchain-ai/deepagents/issues/8142)) ([0d3dc47](https://github.com/langchain-ai/deepagents/commit/0d3dc4792bfed8d2c64dec1dade797d72f437932))
 
+### Dependencies
+
+- `deepagents`: `>=0.7.40,<0.8.0` → `>=0.7.44,<0.8.0`
+- `langchain-core`: `>=1.8.3,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langgraph`: `>=1.2.22,<2.0.0` → `>=1.2.25,<2.0.0`
+
 ## [0.4.0](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.3.12...langchain-quickjs==0.4.0) (2026-11-19)
 
 langchain-quickjs 0.4.0 is out! Code mode gets a real filesystem, tools that actually update your agent's state, and a much lighter footprint.

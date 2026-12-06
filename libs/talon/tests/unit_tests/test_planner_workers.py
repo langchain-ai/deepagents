@@ -29,6 +29,7 @@ from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
     ChannelMessage,
+    PlannerWorkerHandlers,
     PlannerWorkerRuntime,
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL
@@ -154,8 +155,8 @@ class _FakePlannerWorkerRuntime:
     async def recover_planner_interrupted(self, conversation_id: str) -> None:
         del conversation_id
 
-    def set_planner_worker_handler(self, handler: BackgroundCompletionHandler | None) -> None:
-        self.worker_handler = handler
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        self.worker_handler = handlers.on_complete if handlers else None
 
     def list_planner_workers(self) -> list[BackgroundJobInfo]:
         return list(self.active_workers)
@@ -528,7 +529,7 @@ async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool
         completed.append(info)
         done.set()
 
-    runtime.set_planner_worker_handler(on_complete)
+    runtime.set_planner_worker_handlers(PlannerWorkerHandlers(on_complete=on_complete))
 
     await runtime.start()
     try:

@@ -479,34 +479,27 @@ class PlannerRuntime(Protocol):
         """
 
 
+@dataclass(frozen=True, slots=True)
+class PlannerWorkerHandlers:
+    """Callbacks for completion, tool approvals, and lifecycle of Planner Workers."""
+
+    on_complete: BackgroundCompletionHandler | None = None
+    on_approval: ToolApprovalHandler | None = None
+    on_lifecycle: WorkerLifecycleHandler | None = None
+
+
 @runtime_checkable
 class PlannerWorkerRuntime(Protocol):
     """Optional runtime capability for Planner-delegated checkpointed Workers."""
 
-    def set_planner_worker_handler(self, handler: BackgroundCompletionHandler | None) -> None:
-        """Register the host callback invoked when a Planner Worker finishes or fails."""
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        """Replace or clear the host callbacks for Planner Workers."""
 
     def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
         """Return currently active Planner Workers across all Goals."""
 
     async def cancel_planner_workers(self) -> bool:
         """Cancel all in-flight Planner Workers without touching Main Agent subagents."""
-
-
-@runtime_checkable
-class PlannerApprovalRuntime(Protocol):
-    """Optional runtime capability for surfacing Planner Worker approvals to the Owner."""
-
-    def set_planner_approval_handler(self, handler: ToolApprovalHandler | None) -> None:
-        """Register the host callback invoked when a Planner Worker hits a gated tool."""
-
-
-@runtime_checkable
-class PlannerLifecycleRuntime(Protocol):
-    """Optional runtime capability for tracking Planner Worker lifecycle across restarts."""
-
-    def set_planner_worker_lifecycle_handler(self, handler: WorkerLifecycleHandler | None) -> None:
-        """Register the host callback invoked on Planner Worker lifecycle transitions."""
 
 
 def normalize_goal(raw: object) -> str | None:

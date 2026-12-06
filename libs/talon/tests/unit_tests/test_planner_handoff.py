@@ -628,8 +628,11 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
     async def handle_main(request: AgentRequest) -> AgentResult:
         if request.metadata.get("planner_delivery"):
             order.append("delivery_start")
-            agent.delivery_done.set()
-            return AgentResult(text="Planner follow-up")
+            return AgentResult(
+                text="Planner follow-up 1"
+                if "Update one" in request.text
+                else "Planner follow-up 2"
+            )
         order.append("human_start")
         assert request.planner_message_handler is not None
         await request.planner_message_handler("kick planner")
@@ -640,7 +643,8 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
 
     async def handle_planner(request: AgentRequest) -> AgentResult:
         assert request.planner_main_agent_handler is not None
-        await request.planner_main_agent_handler("Update ready")
+        await request.planner_main_agent_handler("Update one")
+        await request.planner_main_agent_handler("Update two")
         return AgentResult(text="")
 
     agent.on_main = handle_main
@@ -669,13 +673,11 @@ async def test_host_planner_delivery_waits_for_active_human_turn_without_interru
             assert ("dm-home", "Human reply") in channel.sent
             return
 
-        await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
-        await asyncio.sleep(0.05)
-        assert order == ["human_start", "human_end", "delivery_start"]
+        assert host._planner_delivery_task is not None
+        await asyncio.wait_for(host._planner_delivery_task, timeout=2)
+        assert order == ["human_start", "human_end", "delivery_start", "delivery_start"]
         sent_texts = [text for chat, text in channel.sent if chat == "dm-home"]
-        assert "Human reply" in sent_texts
-        assert "Planner follow-up" in sent_texts
-        assert sent_texts.index("Human reply") < sent_texts.index("Planner follow-up")
+        assert sent_texts[-3:] == ["Human reply", "Planner follow-up 1", "Planner follow-up 2"]
     finally:
         await host.stop()
 

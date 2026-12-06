@@ -419,7 +419,7 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
 
     async def deliver(job: CronJob, text: str) -> None:
         delivered_to_channel.append((job.id, text))
-        await host.deliver_scheduled_result(channel, job, text)
+        await host.deliver_scheduled_result(None, job, text)
 
     scheduler = PersistentCronScheduler(
         store=store,
@@ -470,7 +470,26 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
         # Last wake timestamp is recorded and persisted.
         assert host.planner_state.last_wake_at is not None
         reloaded = load_planner_state(config.planner_state_path)
+        assert reloaded.last_wake_at == host.planner_state.last_wake_at == clock[0].isoformat()
+
+        expired = store.create_planner_wake(
+            prompt="Do not run expired work",
+            schedule=CronSchedule.parse("every 5m"),
+            goal="expired-goal",
+            until=clock[0] + timedelta(minutes=10),
+            now=clock[0],
+        )
+        agent.planner_done.clear()
+        clock[0] += timedelta(hours=1)
+        await scheduler.tick_once()
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        notice = f"Job {expired.id} missed its deadline. Scheduled work stopped."
+        assert delivered_to_channel == [(expired.id, notice)]
+        assert "[wake | goal: expired-goal]" in agent.planner_requests[-1].text
+        assert notice in agent.planner_requests[-1].text
         assert reloaded.last_wake_at == host.planner_state.last_wake_at
+        assert agent.main_requests == []
+        assert len(channel.sent) == sent_before
     finally:
         await host.stop()
 

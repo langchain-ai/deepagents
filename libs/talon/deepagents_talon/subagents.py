@@ -11,7 +11,7 @@ from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
+from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, wrap_model_call
 from langchain.chat_models import init_chat_model
 from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
 from langchain_core.messages import AIMessage, ToolMessage
@@ -23,13 +23,10 @@ from langgraph.types import Command  # tool schemas resolve return annotations
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_talon.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
+from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.hooks import ACTIVE_HOOKS
 from deepagents_talon.mcp_middleware import mcp_tool_search, talon_mcp_middleware
-from deepagents_talon.model_selection import (
-    ACTIVE_MODEL,
-    ModelSelectionMiddleware,
-    _summary_trim_limit,
-)
+from deepagents_talon.model_selection import ACTIVE_MODEL, _summary_trim_limit, _with_effort
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
@@ -444,6 +441,17 @@ async def _invoke_fresh_graph(
     raise RuntimeError(msg)
 
 
+def _worker_effort(settings: Mapping[str, Any]) -> AgentMiddleware[Any, Any, Any]:
+    @wrap_model_call
+    async def apply_effort(
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any]:
+        return await handler(_with_effort(request, settings))
+
+    return apply_effort
+
+
 def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpointer/contract explicit
     spec: LocalSubAgent,
     model: str | BaseChatModel,
@@ -466,9 +474,13 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
     if approvals:
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=approvals))
     contract = _SUBAGENT_CONTRACT if subagent_contract is None else subagent_contract
-    pinned_model = "model" in spec
+    inherit = inherit_model_selection and "model" not in spec
 
     async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:
+        effective_model = (ACTIVE_MODEL.get() if inherit else None) or spec.get("model", model)
+        settings = ACTIVE_EFFORT.get() if inherit else None
+        if isinstance(effective_model, str):
+            effective_model = init_chat_model(effective_model)
         parent = ACTIVE_HOOKS.get()
         hooks = parent.child(spec["name"]) if parent is not None else None
         hook_middleware: list[AgentMiddleware[Any, Any, Any]] = (
@@ -480,13 +492,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             if hooks
             else []
         )
-        effective_model: str | BaseChatModel = (
-            spec["model"]
-            if pinned_model
-            else (ACTIVE_MODEL.get() if inherit_model_selection else None) or model
-        )
-        if isinstance(effective_model, str):
-            effective_model = init_chat_model(effective_model)
         storage = backend if backend is not None else StateBackend()
         fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [
             create_summarization_middleware(
@@ -495,8 +500,8 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
                 trim_tokens_to_summarize=_summary_trim_limit(effective_model),
             )
         ]
-        if inherit_model_selection and not pinned_model:
-            fresh_middleware.append(ModelSelectionMiddleware(apply_in_subagent=True))
+        if settings:
+            fresh_middleware.append(_worker_effort(settings))
         if available and not isinstance(storage, StateBackend):
             fresh_middleware.append(ToolResultPaging(storage, has_reader="read_file" in available))
         effective_checkpointer: Checkpointer = (

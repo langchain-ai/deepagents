@@ -52,10 +52,7 @@ from deepagents_talon.archive import (
 )
 from deepagents_talon.archive_saver import ConversationSaver
 from deepagents_talon.attachments import stage_documents
-from deepagents_talon.authorization import (
-    reset_authorization_handler,
-    set_authorization_handler,
-)
+from deepagents_talon.authorization import set_authorization_handler
 from deepagents_talon.background import (
     _INLINE_TIMEOUT_SECONDS,
     _MAX_RUNNING,
@@ -1056,7 +1053,7 @@ class DeepAgentRuntime:
 
     async def recover_planner_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the Planner's latest checkpoint."""
-        planner_graph, _ = await self._planner_graph_snapshot()
+        planner_graph, _ = await self._graph_snapshot(planner=True)
         await self._recover_graph_interrupted(planner_graph, conversation_id)
 
     async def _recover_graph_interrupted(self, graph: object, conversation_id: str) -> None:
@@ -1130,78 +1127,20 @@ class DeepAgentRuntime:
         Raises:
             RuntimeError: If the runtime has not been started.
         """
-        if self._graph is None:
-            msg = "DeepAgentRuntime must be started before invoke"
-            raise RuntimeError(msg)
-
-        await self._refresh_runtime_tools()
-        async with self._tools_lock:
-            snapshot = self.approval_store.read()
-            if snapshot != self._active_approvals:
-                graph = self._create_graph(approvals=snapshot)
-                self._graph = graph
-                self._active_approvals = snapshot
-            graph_token = self._invocation_graph.set(self._graph)
-            policy_token = ACTIVE_APPROVALS.set(snapshot)
-        operator_token = APPROVAL_OPERATOR.set(
-            request.metadata.get("tool_approval_operator") is True
-            and request.metadata.get("trigger") != "cron"
-            and request.metadata.get("background_delivery") is not True
-            and request.metadata.get("planner_delivery") is not True
-        )
+        graph, snapshot = await self._graph_snapshot()
         pending = self.background.results(request.conversation_id)
-        pending_token = self._pending_results.set(pending.copy())
         activity = self._activity_callback(request)
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
-        token = _CRON_ORIGIN.set(_cron_origin_from_request(request))
-        # Covers a job's own run and any later turn on its thread, both of which carry the
-        # same scheduled metadata. A chat delivery turn is excluded: it has a user waiting,
-        # so its delegations keep detaching.
-        scheduled_token = _SCHEDULED_TURN.set(request.metadata.get("trigger") == "cron")
-        authorization_token = set_authorization_handler(request.authorization_handler)
-        breakout_token = BREAKOUT_HANDLER.set(request.breakout_handler)
-        hooks_token = self._hooks.set(None)
         try:
-            self._hooks.set(
-                await asyncio.to_thread(
-                    TalonHooks.load,
-                    self.assistant_dir or TalonConfig.from_env(self.env).home,
-                    Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
-                    request.conversation_id,
-                )
-            )
-            with (
-                _track_consumed_results(request.conversation_id, pending),
-                progress_messages(request.message_handler, self.verbosity),
-                question_scope(_question_handler_from_request(request)),
-                file_scope(request.file_handler),
-                _planner_home_scope(request),
-                _history_context(request),
-            ):
-                async with (
-                    self.checkpointer.protect_session(request.conversation_id)
-                    if isinstance(self.checkpointer, ConversationSaver)
-                    else contextlib.nullcontext(),
-                    self._turn_models(request),
-                ):
-                    text = await self._invoke_until_text(request, activity)
+            async with self._turn_scope(request, graph, snapshot, pending=pending):
+                text = await self._invoke_until_text(request, activity)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
             if not isinstance(error, asyncio.CancelledError):
                 self.background.record_delivery_failure(pending)
             raise
-        finally:
-            self._hooks.reset(hooks_token)
-            APPROVAL_OPERATOR.reset(operator_token)
-            ACTIVE_APPROVALS.reset(policy_token)
-            reset_authorization_handler(authorization_token)
-            BREAKOUT_HANDLER.reset(breakout_token)
-            _SCHEDULED_TURN.reset(scheduled_token)
-            _CRON_ORIGIN.reset(token)
-            self._invocation_graph.reset(graph_token)
-            self._pending_results.reset(pending_token)
         if activity is not None:
             activity.run_completed(text)
         self.background.acknowledge(pending)
@@ -1210,47 +1149,100 @@ class DeepAgentRuntime:
         # knows whether the reply it is holding actually gets delivered.
         return AgentResult(text=text, background_results=tuple(pending))
 
-    async def _planner_graph_snapshot(self) -> tuple[object, ApprovalSnapshot]:
+    async def _graph_snapshot(self, *, planner: bool = False) -> tuple[object, ApprovalSnapshot]:
+        if not planner:
+            if self._graph is None:
+                msg = "DeepAgentRuntime must be started before invoke"
+                raise RuntimeError(msg)
+            await self._refresh_runtime_tools()
         async with self._tools_lock:
             snapshot = self.approval_store.read()
-            planner_graph, cached_approvals = self._planner_state_cache
-            if planner_graph is None or snapshot != cached_approvals:
-                planner_graph = self._create_planner_graph(approvals=snapshot)
-                self._planner_state_cache = (planner_graph, snapshot)
-            return planner_graph, snapshot
+            if planner:
+                graph, cached_approvals = self._planner_state_cache
+                if graph is None or snapshot != cached_approvals:
+                    graph = self._create_planner_graph(approvals=snapshot)
+                    self._planner_state_cache = (graph, snapshot)
+                return graph, snapshot
+            if snapshot != self._active_approvals:
+                self._graph = self._create_graph(approvals=snapshot)
+                self._active_approvals = snapshot
+            return self._graph, snapshot
+
+    @contextlib.asynccontextmanager
+    async def _turn_scope(
+        self,
+        request: AgentRequest,
+        graph: object,
+        snapshot: ApprovalSnapshot,
+        *,
+        planner: bool = False,
+        pending: dict[str, str] | None = None,
+    ) -> AsyncGenerator[None]:
+        main_request = None if planner else request
+        scheduled = not planner and request.metadata.get("trigger") == "cron"
+        operator = (
+            not planner
+            and request.metadata.get("tool_approval_operator") is True
+            and not scheduled
+            and request.metadata.get("background_delivery") is not True
+            and request.metadata.get("planner_delivery") is not True
+        )
+        with (
+            self._invocation_graph.set(graph),
+            ACTIVE_APPROVALS.set(snapshot),
+            APPROVAL_OPERATOR.set(operator),
+            PLANNER_MAIN_AGENT_HANDLER.set(request.planner_main_agent_handler)
+            if planner
+            else contextlib.nullcontext(),
+            self._pending_results.set(None if pending is None else pending.copy()),
+            _CRON_ORIGIN.set(None if planner else _cron_origin_from_request(request)),
+            _SCHEDULED_TURN.set(scheduled),
+            set_authorization_handler(request.authorization_handler),
+            BREAKOUT_HANDLER.set(None if planner else request.breakout_handler),
+            self._hooks.set(None),
+        ):
+            if not planner:
+                self._hooks.set(await self._load_turn_hooks(request))
+            with (
+                _track_consumed_results(request.conversation_id, pending)
+                if pending is not None
+                else contextlib.nullcontext(),
+                progress_messages(None if planner else request.message_handler, self.verbosity),
+                question_scope(None if planner else _question_handler_from_request(request)),
+                file_scope(None if planner else request.file_handler),
+                _planner_home_scope(main_request),
+                _planner_history_context(request) if planner else _history_context(request),
+            ):
+                async with (
+                    self.checkpointer.protect_session(request.conversation_id)
+                    if isinstance(self.checkpointer, ConversationSaver)
+                    else contextlib.nullcontext(),
+                    self._turn_models(request),
+                ):
+                    yield
+
+    async def _load_turn_hooks(self, request: AgentRequest) -> TalonHooks | None:
+        return await asyncio.to_thread(
+            TalonHooks.load,
+            self.assistant_dir or TalonConfig.from_env(self.env).home,
+            Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
+            request.conversation_id,
+        )
 
     async def _run_planner_turn(
         self,
         request: AgentRequest,
         activity: AgentActivityCallback | None,
     ) -> str:
-        with (
-            progress_messages(None, self.verbosity),
-            question_scope(None),
-            file_scope(None),
-            _planner_home_scope(None),
-            _planner_history_context(request),
-        ):
-            async with (
-                self.checkpointer.protect_session(request.conversation_id)
-                if isinstance(self.checkpointer, ConversationSaver)
-                else contextlib.nullcontext(),
-                self._turn_models(request),
-            ):
-                state = await self._invoke_until_unblocked(
-                    _request_model_content(request),
-                    request,
-                    activity,
-                    source="planner",
-                )
-                text = _last_text(state)
-                if isinstance(self.checkpointer, ConversationSaver) and text:
-                    await self.checkpointer.archive.record_delivery(
-                        PLANNER_ARCHIVE_SCOPE,
-                        request.conversation_id,
-                        text,
-                    )
-                return text
+        state = await self._invoke_until_unblocked(
+            _request_model_content(request), request, activity, source="planner"
+        )
+        text = _last_text(state)
+        if isinstance(self.checkpointer, ConversationSaver) and text:
+            await self.checkpointer.archive.record_delivery(
+                PLANNER_ARCHIVE_SCOPE, request.conversation_id, text
+            )
+        return text
 
     async def invoke_planner(self, request: AgentRequest) -> AgentResult:
         """Invoke the dedicated orchestrator-only Planner graph for one turn.
@@ -1268,37 +1260,17 @@ class DeepAgentRuntime:
             msg = "DeepAgentRuntime must be started before invoke_planner"
             raise RuntimeError(msg)
 
-        planner_graph, snapshot = await self._planner_graph_snapshot()
-        graph_token = self._invocation_graph.set(planner_graph)
-        policy_token = ACTIVE_APPROVALS.set(snapshot)
-        operator_token = APPROVAL_OPERATOR.set(False)
-        to_main_token = PLANNER_MAIN_AGENT_HANDLER.set(request.planner_main_agent_handler)
-        pending_token = self._pending_results.set(None)
-        cron_token = _CRON_ORIGIN.set(None)
-        scheduled_token = _SCHEDULED_TURN.set(False)
-        auth_token = set_authorization_handler(request.authorization_handler)
-        breakout_token = BREAKOUT_HANDLER.set(None)
-        hooks_token = self._hooks.set(None)
+        graph, snapshot = await self._graph_snapshot(planner=True)
         activity = self._activity_callback(request)
         if activity is not None:
             activity.run_started(request.metadata.get("trigger") or "planner")
         try:
-            text = await self._run_planner_turn(request, activity)
+            async with self._turn_scope(request, graph, snapshot, planner=True):
+                text = await self._run_planner_turn(request, activity)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
             raise
-        finally:
-            self._hooks.reset(hooks_token)
-            APPROVAL_OPERATOR.reset(operator_token)
-            PLANNER_MAIN_AGENT_HANDLER.reset(to_main_token)
-            ACTIVE_APPROVALS.reset(policy_token)
-            reset_authorization_handler(auth_token)
-            BREAKOUT_HANDLER.reset(breakout_token)
-            _SCHEDULED_TURN.reset(scheduled_token)
-            _CRON_ORIGIN.reset(cron_token)
-            self._invocation_graph.reset(graph_token)
-            self._pending_results.reset(pending_token)
         if activity is not None:
             activity.run_completed(text)
         return AgentResult(text=text)

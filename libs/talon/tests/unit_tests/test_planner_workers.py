@@ -6,6 +6,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import pytest
 from deepagents.backends import FilesystemBackend
 from langchain.agents import create_agent
 from langchain.tools import ToolRuntime
@@ -18,6 +19,7 @@ from langgraph.store.memory import InMemoryStore
 from pydantic import PrivateAttr
 
 from deepagents_talon.archive_saver import ConversationSaver
+from deepagents_talon.authorization import current_authorization_handler
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo, BackgroundSubagents, _Job
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
@@ -30,7 +32,7 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL
-from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
+from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.store_archive import StoreConversationArchive
 from deepagents_talon.subagents import (
@@ -39,17 +41,17 @@ from deepagents_talon.subagents import (
     planner_subagent_contract,
     prepare_subagents,
 )
-from deepagents_talon.tool_approvals import ToolApprovalStore
+from deepagents_talon.tool_approvals import ACTIVE_APPROVALS, APPROVAL_OPERATOR, ToolApprovalStore
 from tests.conftest import RecordingChannel
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    import pytest
     from langchain_core.outputs import ChatResult
     from langchain_core.runnables import Runnable
 
+    from deepagents_talon.authorization import AuthorizationEvent
     from deepagents_talon.background import BackgroundCompletionHandler
 
 
@@ -165,9 +167,9 @@ class _FakePlannerWorkerRuntime:
 
 
 async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_effort(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Planner Workers persist checkpoints under task_id and inherit model and effort."""
+    """Planner Workers persist checkpoints and keep the model and effort chosen at launch."""
     executed: list[str] = []
 
     @tool
@@ -212,6 +214,12 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
         inherit_model_selection=True,
     )
 
+    def compile_child(**kwargs: object) -> object:
+        ACTIVE_MODEL.set(default_model)
+        ACTIVE_EFFORT.set({"reasoning": {"effort": "low"}})
+        return create_agent(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("deepagents_talon.subagents.create_agent", compile_child)
     model_token = ACTIVE_MODEL.set(selected_model)
     effort_token = ACTIVE_EFFORT.set({"reasoning": {"effort": "high"}})
     sub_token = _IN_SUBAGENT.set(True)
@@ -229,7 +237,10 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
     assert "Summary: applied change ok." in result["messages"][-1].text
     assert len(default_model._seen_messages) == 0
     assert len(selected_model._seen_messages) == 2
-    assert selected_model._seen_kwargs[0].get("reasoning") == {"effort": "high"}
+    assert [kwargs.get("reasoning") for kwargs in selected_model._seen_kwargs] == [
+        {"effort": "high"},
+        {"effort": "high"},
+    ]
     system_messages = [
         msg for msg in selected_model._seen_messages[0] if isinstance(msg, SystemMessage)
     ]
@@ -717,6 +728,89 @@ def _owner_dm(text: str) -> ChannelMessage:
         sender_id="U_OWNER",
         metadata={"is_dm": True},
     )
+
+
+@pytest.mark.parametrize("selected", [None, "openai:gpt-6-sol"])
+async def test_host_main_and_planner_use_the_same_model_and_effort(
+    tmp_path: Path, selected: str | None
+) -> None:
+    class RecordingRuntime(_FakePlannerWorkerRuntime):
+        default_model = "openai:gpt-5.6"
+        main_request: AgentRequest | None = None
+
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            self.main_request = request
+            return await super().invoke(request)
+
+    channel = _owner_channel()
+    runtime = RecordingRuntime()
+    host = TalonHost(
+        config=TalonConfig(assistant_id="test", home=tmp_path, env={}),
+        agent=runtime,
+        channels=[channel],
+    )
+    if selected is not None:
+        host._model_selections["__default__"] = selected
+    host._effort_selections = {runtime.default_model: "low", "openai:gpt-6-sol": "high"}
+    await host.start()
+    try:
+        await host.receive_message(channel, _owner_dm("/planner on"))
+        await host.receive_message(channel, _owner_dm("hello"))
+        await asyncio.wait_for(asyncio.gather(*host._tasks.values()), timeout=2)
+        await host._run_planner_turn([PlannerEvent(source="main_agent", text="wake")])
+        assert runtime.main_request is not None
+        planner_request = runtime.planner_requests[-1]
+        expected_effort = "low" if selected is None else "high"
+        assert (runtime.main_request.model, runtime.main_request.effort) == (
+            selected,
+            expected_effort,
+        )
+        assert (planner_request.model, planner_request.effort) == (selected, expected_effort)
+    finally:
+        await host.stop()
+
+
+async def test_main_and_planner_bind_and_restore_turn_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def authorize(_event: AuthorizationEvent) -> str | None:
+        return None
+
+    store = ToolApprovalStore(tmp_path / "tools.json")
+    runtime = DeepAgentRuntime(
+        model="test:model", assistant_dir=tmp_path, approval_store=store, env={}
+    )
+
+    def graph_for(*, approvals: object, planner: bool) -> SimpleNamespace:
+        async def invoke(_payload: object, config: dict[str, object]) -> dict[str, object]:
+            assert config["configurable"] == {"thread_id": "test"}
+            assert ACTIVE_APPROVALS.get() == approvals == store.read()
+            assert APPROVAL_OPERATOR.get() is not planner
+            assert current_authorization_handler() is authorize
+            return {"messages": [AIMessage(content="planner" if planner else "main")]}
+
+        return SimpleNamespace(ainvoke=invoke)
+
+    monkeypatch.setattr(runtime, "_create_graph", lambda **kw: graph_for(**kw, planner=False))
+    monkeypatch.setattr(
+        runtime, "_create_planner_graph", lambda **kw: graph_for(**kw, planner=True)
+    )
+    await runtime.start()
+    try:
+        assert store.update({"example": True}, store.read().revision)["status"] == "updated"
+        request = AgentRequest(
+            conversation_id="test",
+            text="hello",
+            metadata={"tool_approval_operator": True},
+            authorization_handler=authorize,
+        )
+        for invoke, expected in [(runtime.invoke, "main"), (runtime.invoke_planner, "planner")]:
+            assert (await invoke(request)).text == expected
+            assert current_authorization_handler() is None
+            assert ACTIVE_APPROVALS.get() is None
+            assert not APPROVAL_OPERATOR.get()
+    finally:
+        await runtime.stop()
 
 
 async def test_runtime_and_host_isolate_planner_and_main_worker_pools_and_catalog(

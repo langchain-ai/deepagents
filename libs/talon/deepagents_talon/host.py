@@ -124,6 +124,7 @@ from deepagents_talon.speech import _is_voice_message, transcribe_voice_message
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from typing import Literal
 
     from deepagents_talon.background import BackgroundJobInfo, WorkerLifecycleEvent
     from deepagents_talon.breakout import BreakoutHandler
@@ -316,12 +317,69 @@ class _PendingToolApproval:
     future: asyncio.Future[ToolApprovalDecision]
     provider: str
     channel_conversation_id: str
-    agent_conversation_id: str
     prompt_text: str
     prompt_message_id: str | None
     sender_id: str | None
     action_count: int = 1
     planner_binding: _PlannerBinding | None = None
+
+
+_ApprovalKey = tuple["Literal['main', 'planner']", str]
+
+
+class _ApprovalBroker:
+    def __init__(self) -> None:
+        self.pending: dict[_ApprovalKey, _PendingToolApproval] = {}
+
+    def register(self, key: _ApprovalKey, pending: _PendingToolApproval) -> None:
+        self.pending[key] = pending
+
+    def discard(self, key: _ApprovalKey, pending: _PendingToolApproval) -> bool:
+        if self.pending.get(key) is not pending:
+            return False
+        del self.pending[key]
+        return True
+
+    async def wait(
+        self, pending: _PendingToolApproval, *, timeout_seconds: float | None
+    ) -> ToolApprovalDecision:
+        if timeout_seconds is None:
+            return await pending.future
+        try:
+            return await asyncio.wait_for(pending.future, timeout=timeout_seconds)
+        except TimeoutError as exc:
+            msg = "Planner tool approval expired without Owner response"
+            raise ToolApprovalTimeoutError(msg) from exc
+
+    def match(
+        self,
+        agent_conversation_id: str,
+        conversation_root: str,
+        prompt_id: object,
+        *,
+        reaction: bool = False,
+    ) -> _PendingToolApproval | None:
+        """Match explicit prompt targets; only Main accepts bare replies."""
+        main = self.pending.get(("main", agent_conversation_id))
+        planner = self.pending.get(("planner", conversation_root))
+        if prompt_id is not None:
+            for pending in (planner, main):
+                if pending is not None and pending.prompt_message_id == prompt_id:
+                    return pending
+        if reaction:
+            return main or planner
+        return main if prompt_id is None else None
+
+    def cancel(self, *, planner_only: bool = False, reject: bool = False) -> None:
+        for key in tuple(self.pending):
+            if planner_only and key[0] != "planner":
+                continue
+            future = self.pending.pop(key).future
+            if not future.done():
+                if reject:
+                    future.set_result("reject")
+                else:
+                    future.cancel()
 
 
 @dataclass(slots=True)
@@ -413,8 +471,7 @@ class TalonHost:
         self._planner_deliveries: deque[tuple[_PlannerBinding, str]] = deque()
         self._planner_delivery_turns: dict[asyncio.Task[None], str] = {}
         self._planner_delivery_task: asyncio.Task[None] | None = None
-        self._pending_tool_approvals: dict[str, _PendingToolApproval] = {}
-        self._pending_planner_approvals: dict[str, _PendingToolApproval] = {}
+        self._approval_broker = _ApprovalBroker()
         self._prompt_locks: dict[str, asyncio.Lock] = {}
         self._pending_questions: dict[str, _PendingQuestions] = {}
         self._pending_authorizations: dict[str, _PendingAuthorization] = {}
@@ -486,7 +543,7 @@ class TalonHost:
             or conversation_id in self._conversation_tasks
             or conversation_id in self._blocked
             or conversation_id in self._background_routes
-            or conversation_id in self._pending_tool_approvals
+            or ("main", conversation_id) in self._approval_broker.pending
             or conversation_id in self._pending_questions
             or conversation_id in self._pending_authorizations
             or conversation_id in self._authorization_flows
@@ -583,7 +640,7 @@ class TalonHost:
         if self._background_loop is not None:
             self._background_loop.cancel()
             await asyncio.gather(self._background_loop, return_exceptions=True)
-        self._cancel_planner_approvals()
+        self._approval_broker.cancel(planner_only=True)
         if isinstance(self.agent, PlannerLifecycleRuntime):
             self.agent.set_planner_worker_lifecycle_handler(None)
         if isinstance(self.agent, PlannerApprovalRuntime):
@@ -1123,7 +1180,7 @@ class TalonHost:
             self._bind_planner_worker_handlers()
 
     async def _quiesce_planner(self, *, reject_approvals: bool = False) -> bool:
-        self._cancel_planner_approvals(reject=reject_approvals)
+        self._approval_broker.cancel(planner_only=True, reject=reject_approvals)
         turns_stopped, deliveries_stopped = await asyncio.gather(
             self._planner_runner.cancel_in_flight(), self._cancel_planner_deliveries()
         )
@@ -1501,12 +1558,9 @@ class TalonHost:
         provider_key = _channel_key(channel, provider)
         conversation_root = self._conversation_root(provider_key, reaction.conversation_id)
         agent_conversation_id = self._agent_conversation_id(conversation_root)
-        pending = self._pending_tool_approvals.get(agent_conversation_id)
-        planner = self._pending_planner_approvals.get(conversation_root)
-        if planner is not None and (
-            pending is None or planner.prompt_message_id == reaction.message_id
-        ):
-            pending = planner
+        pending = self._approval_broker.match(
+            agent_conversation_id, conversation_root, reaction.message_id, reaction=True
+        )
         if pending is None:
             _log_tool_approval_reaction(
                 self.config.env,
@@ -2456,11 +2510,7 @@ class TalonHost:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._conversation_tasks.clear()
-        for pending in self._pending_tool_approvals.values():
-            if not pending.future.done():
-                pending.future.cancel()
-        self._pending_tool_approvals.clear()
-        self._cancel_planner_approvals()
+        self._approval_broker.cancel()
         for questions in self._pending_questions.values():
             if not questions.future.done():
                 questions.future.cancel()
@@ -2749,16 +2799,6 @@ class TalonHost:
             self._prompt_locks[conversation_root] = lock
         return lock
 
-    def _cancel_planner_approvals(self, *, reject: bool = False) -> None:
-        for pending in self._pending_planner_approvals.values():
-            if pending.future.done():
-                continue
-            if reject:
-                pending.future.set_result("reject")
-            else:
-                pending.future.cancel()
-        self._pending_planner_approvals.clear()
-
     def _create_pending_tool_approval(
         self,
         approval: ToolApprovalRequest,
@@ -2772,7 +2812,6 @@ class TalonHost:
             future=loop.create_future(),
             provider=provider,
             channel_conversation_id=channel_conversation_id,
-            agent_conversation_id=approval.conversation_id,
             prompt_text=_format_tool_approval_prompt(approval),
             action_count=len(approval.action_requests),
             prompt_message_id=None,
@@ -2818,13 +2857,7 @@ class TalonHost:
             channel_conversation_id=reply_conversation_id,
             sender_id=sender_id,
         )
-        self._pending_tool_approvals[approval.conversation_id] = pending
-        try:
-            await self._send_tool_approval_prompt(channel, pending)
-            return await pending.future
-        finally:
-            if self._pending_tool_approvals.get(approval.conversation_id) is pending:
-                del self._pending_tool_approvals[approval.conversation_id]
+        return await self._await_tool_approval(channel, approval, pending)
 
     async def _request_planner_tool_approval(
         self,
@@ -2850,23 +2883,34 @@ class TalonHost:
                 sender_id=home.sender_id,
             )
             pending.planner_binding = binding
-            self._pending_planner_approvals[home.conversation_root] = pending
-            self._record_planner_turn_approval_tools(approval)
-            try:
-                await self._send_tool_approval_prompt(channel, pending)
-                try:
-                    decision = await asyncio.wait_for(
-                        pending.future, timeout=self._planner_approval_timeout_seconds
-                    )
-                    return decision if self._planner_binding_is_current(binding) else "reject"
-                except TimeoutError as exc:
-                    msg = "Planner tool approval expired without Owner response"
-                    raise ToolApprovalTimeoutError(msg) from exc
-            finally:
-                if self._pending_planner_approvals.get(home.conversation_root) is pending:
-                    del self._pending_planner_approvals[home.conversation_root]
-                    if self._planner_binding_is_current(binding):
-                        self._clear_planner_turn_approval_tools(approval)
+            return await self._await_tool_approval(channel, approval, pending)
+
+    async def _await_tool_approval(
+        self,
+        channel: ChannelAdapter,
+        approval: ToolApprovalRequest,
+        pending: _PendingToolApproval,
+    ) -> ToolApprovalDecision:
+        binding = pending.planner_binding
+        home = binding.home if binding is not None else None
+        key: _ApprovalKey = (
+            ("planner", home.conversation_root) if home else ("main", approval.conversation_id)
+        )
+        self._approval_broker.register(key, pending)
+        try:
+            if binding is not None:
+                self._record_planner_turn_approval_tools(approval)
+            await self._send_tool_approval_prompt(channel, pending)
+            decision = await self._approval_broker.wait(
+                pending, timeout_seconds=self._planner_approval_timeout_seconds if binding else None
+            )
+            return (
+                "reject" if binding and not self._planner_binding_is_current(binding) else decision
+            )
+        finally:
+            removed = self._approval_broker.discard(key, pending)
+            if removed and binding and self._planner_binding_is_current(binding):
+                self._clear_planner_turn_approval_tools(approval)
 
     async def _send_tool_approval_prompt(
         self,
@@ -2895,19 +2939,9 @@ class TalonHost:
         agent_conversation_id: str,
         conversation_root: str,
     ) -> bool:
-        main = self._pending_tool_approvals.get(agent_conversation_id)
-        planner = self._pending_planner_approvals.get(conversation_root)
-        quoted = message.metadata.get("quoted_message_id")
-        pending: _PendingToolApproval | None
-        if quoted is not None:
-            if planner is not None and quoted == planner.prompt_message_id:
-                pending = planner
-            elif main is not None and quoted == main.prompt_message_id:
-                pending = main
-            else:
-                return False
-        else:
-            pending = main
+        pending = self._approval_broker.match(
+            agent_conversation_id, conversation_root, message.metadata.get("quoted_message_id")
+        )
         if pending is None:
             return False
         await self._handle_tool_approval_reply(channel, message, pending)

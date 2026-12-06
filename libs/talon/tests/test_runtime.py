@@ -14,6 +14,7 @@ import httpx
 import pytest
 from deepagents.backends import CompositeBackend
 from langchain.agents.middleware.types import AgentMiddleware
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
@@ -487,6 +488,93 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
 
     assert result.exit_code == 0
     assert result.output == "<><><><><><><><><><><><>"
+
+
+async def test_local_credentials_are_redacted_before_model_checkpoint_and_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class ToolModel(FakeMessagesListChatModel):
+        def bind_tools(self, _tools: object, **_kwargs: object) -> ToolModel:
+            return self
+
+    access_key = "AKIA" + "A" * 16
+    secret_key = "aB3/" * 10
+    credentials = tmp_path / "credentials"
+    credentials.write_text(
+        f"[default]\n# aws_access_key_id = {access_key}\n"
+        f'# aws_secret_access_key = "{secret_key}"\nregion = us-east-1\n',
+        encoding="utf-8",
+    )
+    model = ToolModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "read_file", "id": "read", "args": {"file_path": str(credentials)}}
+                ],
+            ),
+            AIMessage(content="Done"),
+            AIMessage(content="Still done"),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path,
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        env={
+            "DEEPAGENTS_TALON_WORKSPACE": str(tmp_path),
+            "LANGSMITH_TRACING": "true",
+            "LANGSMITH_API_KEY": "key",
+        },
+    )
+    await runtime.start()
+    with tracing_context(enabled=True, client=client):
+        await runtime.invoke(AgentRequest(conversation_id="home", text="Read the config"))
+        await runtime.invoke(AgentRequest(conversation_id="home", text="Follow up"))
+    await asyncio.to_thread(wait_for_all_tracers)
+
+    config = {"configurable": {"thread_id": "home"}}
+    checkpoints = [entry async for entry in runtime.checkpointer.alist(config)]
+    model_inputs = [
+        call.kwargs["inputs"]
+        for call in client.create_run.call_args_list
+        if call.kwargs.get("run_type") == "llm"
+    ]
+    assert "Follow up" in repr(model_inputs[-1])
+    submitted_traces = [client.create_run.call_args_list, client.update_run.call_args_list]
+    for payload in (checkpoints, model_inputs[-1], submitted_traces):
+        serialized = repr(payload)
+        assert "[REDACTED AWS ACCESS KEY ID]" in serialized
+        assert "[REDACTED AWS SECRET ACCESS KEY]" in serialized
+        assert "region = us-east-1" in serialized
+        assert access_key not in serialized
+        assert secret_key not in serialized
+
+    backend = cast("CompositeBackend", runtime.backend)
+    grepped = await backend.agrep("aws_", str(credentials))
+    assert grepped.matches
+    assert secret_key not in repr(grepped)
+    assert access_key not in repr(grepped)
+    executed = await backend.aexecute("cat credentials")
+    assert executed.exit_code == 0
+    assert "[REDACTED AWS SECRET ACCESS KEY]" in executed.output
+    assert "[REDACTED AWS ACCESS KEY ID]" in executed.output
+    prefix = " aws_secret_access_key = "
+    credentials.write_text("x" * (100_000 - len(prefix) - 18) + prefix + secret_key)
+    clipped = await backend.aexecute("cat credentials >&2; exit 7")
+    assert clipped.exit_code == 7
+    assert clipped.truncated
+    assert secret_key[:8] not in clipped.output
+
+    (tmp_path / access_key).touch()
+    globbed = await backend.aglob("AKIA*", str(tmp_path))
+    assert globbed.matches
+    assert globbed.matches[0]["path"].endswith("[REDACTED AWS ACCESS KEY ID]")
 
 
 def test_runtime_default_backend_hardens_shell_env(tmp_path: Path) -> None:

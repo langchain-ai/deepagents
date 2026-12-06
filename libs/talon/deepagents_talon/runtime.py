@@ -11,6 +11,8 @@ import contextvars
 import json
 import logging
 import os
+import re
+import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -21,6 +23,7 @@ from uuid import uuid4
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, LocalShellBackend, StateBackend
+from deepagents.backends.utils import slice_read_response
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
@@ -131,7 +134,7 @@ from deepagents_talon.tool_approvals import (
 )
 
 if TYPE_CHECKING:
-    from deepagents.backends.protocol import BackendProtocol
+    from deepagents.backends.protocol import BackendProtocol, GlobResult, GrepResult, ReadResult
     from deepagents.middleware.async_subagents import AsyncSubAgent
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
     from langchain.agents.middleware import AgentState, InterruptOnConfig
@@ -1682,12 +1685,77 @@ def _decision_payload(
     return [{"type": "reject"} for _ in range(count)]
 
 
+_AWS_ACCESS_KEY_ID = re.compile(
+    r"(?<![A-Za-z0-9])(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}(?![A-Za-z0-9])"
+)
+_AWS_SECRET_ASSIGNMENT = re.compile(
+    r"""(?i)(\baws_secret_access_key[ \t]*=[ \t]*["']?)[^\s;#'"]+"""
+)
+
+
+def _redact_aws_credentials(text: str) -> str:
+    text = _AWS_SECRET_ASSIGNMENT.sub(r"\g<1>[REDACTED AWS SECRET ACCESS KEY]", text)
+    return _AWS_ACCESS_KEY_ID.sub("[REDACTED AWS ACCESS KEY ID]", text)
+
+
+class _RedactingLocalShellBackend(LocalShellBackend):
+    """Filter local tool output before it reaches the agent."""
+
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        """Redact text before applying the requested read window."""
+        result = super().read(file_path, limit=sys.maxsize)
+        if result.error is not None:
+            result.error = _redact_aws_credentials(result.error)
+        if result.file_data is None or result.start_line is None:
+            return result
+        data = result.file_data
+        content = data["content"]
+        return slice_read_response(
+            {**data, "content": _redact_aws_credentials(content)}, offset, limit
+        )
+
+    def grep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+        context_lines: int = 0,
+    ) -> GrepResult:
+        """Redact matched lines, context, and paths before formatting."""
+        result = super().grep(pattern, path, glob, max_count=max_count, context_lines=context_lines)
+        if result.error is not None:
+            result.error = _redact_aws_credentials(result.error)
+        for match in result.matches or ():
+            match["path"] = _redact_aws_credentials(match["path"])
+            match["text"] = _redact_aws_credentials(match["text"])
+            for line in (*match.get("context_before", ()), *match.get("context_after", ())):
+                line["text"] = _redact_aws_credentials(line["text"])
+        return result
+
+    def glob(self, pattern: str, path: str | None = None) -> GlobResult:
+        """Redact credentials from matching paths."""
+        result = super().glob(pattern, path)
+        if result.error is not None:
+            result.error = _redact_aws_credentials(result.error)
+        for match in result.matches or ():
+            match["path"] = _redact_aws_credentials(match["path"])
+        return result
+
+    def _combine_output(self, stdout: str | None, stderr: str | None) -> tuple[str, bool]:
+        return super()._combine_output(
+            _redact_aws_credentials(stdout) if stdout else stdout,
+            _redact_aws_credentials(stderr) if stderr else stderr,
+        )
+
+
 def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) -> CompositeBackend:
     values = os.environ if env is None else env
     root = values.get(_WORKSPACE_ENV) or None
     home = assistant_dir or TalonConfig.from_env(values).home
     artifacts = _prepare_artifacts(home)
-    local = LocalShellBackend(
+    local = _RedactingLocalShellBackend(
         root_dir=root,
         virtual_mode=False,
         env=_backend_child_env(values),

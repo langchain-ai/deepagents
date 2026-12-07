@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import ToolException, tool
 
 from deepagents_talon.archive import ArchiveScope
@@ -770,6 +770,11 @@ def _append_system_text(system_message: SystemMessage | None, text: str) -> Syst
     return SystemMessage(content_blocks=[*blocks, {"type": "text", "text": text}])
 
 
+def _goals_message(path: str, goals_text: str | None) -> HumanMessage:
+    body = goals_text or "(No goals recorded yet.)"
+    return HumanMessage(content=f'<planner_goals path="{path}">\n{body}\n</planner_goals>')
+
+
 class PlannerHomeMiddleware(AgentMiddleware):
     """Expose `GOALS.md` and Planner tools only in the bound Home Conversation."""
 
@@ -816,12 +821,11 @@ class PlannerHomeMiddleware(AgentMiddleware):
             tools = [item for item in tools if getattr(item, "name", "") != "message_planner"]
 
         guidance = _HOME_PLANNER_INSTRUCTIONS.format(planner_dir=self._planner_dir)
-        body = f"\n{goals_text}\n" if goals_text else "(No goals recorded yet.)"
-        block = f'{guidance}\n\n<planner_goals path="{self._goals_path}">{body}</planner_goals>'
         return await handler(
             request.override(
                 tools=tools,
-                system_message=_append_system_text(request.system_message, block),
+                system_message=_append_system_text(request.system_message, guidance),
+                messages=[*request.messages, _goals_message(self._goals_path, goals_text)],
             )
         )
 
@@ -844,10 +848,10 @@ class PlannerGoalsMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        """Inject the latest `GOALS.md` index into the Planner system prompt."""
+        """Supply fresh goals without changing the cached system prompt."""
         goals_text = await _aread_goals_text(self._backend, self._goals_path)
-        body = goals_text or "(No goals recorded yet.)"
-        block = f'<planner_goals path="{self._goals_path}">\n{body}\n</planner_goals>'
         return await handler(
-            request.override(system_message=_append_system_text(request.system_message, block))
+            request.override(
+                messages=[*request.messages, _goals_message(self._goals_path, goals_text)]
+            )
         )

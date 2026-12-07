@@ -21,11 +21,11 @@ classifiers = [
 ]
 dependencies = [
     "langchain>=1.5.2,<2.0.0",
-    "langchain-core>=1.9.1,<2.0.0",
+    "langchain-core>=1.9.2,<2.0.0",
     "langchain-anthropic>=1.9.0,<2.0.0",
     "langchain-google-genai>=4.4.3,<5.0.0",
     "langgraph>=1.2.25,<2.0.0",
-    "langsmith>=0.16.8",
+    "langsmith>=0.16.9",
     "packaging>=23.2",
     "wcmatch>=11.0",
 ]

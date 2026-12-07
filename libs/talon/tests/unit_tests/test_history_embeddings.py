@@ -35,6 +35,7 @@ async def test_local_models_share_cache(tmp_path: Path, monkeypatch, assistant_i
     download = Mock(return_value=str(tmp_path / "snapshot"))
     modules = {
         "sentence_transformers": SimpleNamespace(SentenceTransformer=constructor),
+        "torch": SimpleNamespace(set_num_threads=Mock()),
         "huggingface_hub": SimpleNamespace(snapshot_download=download),
         "transformers": SimpleNamespace(pipeline=Mock(), AutoModel=Mock(), AutoProcessor=Mock()),
     }
@@ -59,13 +60,71 @@ def test_embeddings_default_to_environment_cache(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(
         embedding_module.importlib,
         "import_module",
-        lambda _: SimpleNamespace(SentenceTransformer=constructor),
+        lambda _: SimpleNamespace(SentenceTransformer=constructor, set_num_threads=Mock()),
     )
     embeddings = HistoryEmbeddings()
     assert embeddings.embed_documents(["hello"]) == [[1.0]]
     assert constructor.call_args.kwargs["cache_folder"] == str(
         tmp_path / "cache" / "models" / "huggingface"
     )
+    asyncio.run(embeddings.aclose())
+
+
+async def test_local_inference_shares_one_dedicated_worker(monkeypatch) -> None:
+    threads = set()
+
+    def encode(*_args: object, **_kwargs: object):
+        threads.add(threading.current_thread())
+        return Mock(tolist=lambda: [[1.0]])
+
+    constructor = Mock(return_value=Mock(encode=encode))
+    torch = Mock()
+    modules = {"torch": torch, "sentence_transformers": Mock(SentenceTransformer=constructor)}
+    monkeypatch.setattr(embedding_module.importlib, "import_module", modules.__getitem__)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+    first, second = HistoryEmbeddings(), HistoryEmbeddings()
+    try:
+        default_worker = await asyncio.to_thread(threading.current_thread)
+        assert await asyncio.gather(
+            first.aembed_documents(["one"]), asyncio.to_thread(second.embed_documents, ["two"])
+        ) == [[[1.0]], [[1.0]]]
+        assert len(threads) == 1
+        assert default_worker not in threads
+        assert threading.current_thread() not in threads
+        assert constructor.call_args.kwargs["model_kwargs"] == {"dtype": "float32"}
+        assert all(call.args == (2,) for call in torch.set_num_threads.call_args_list)
+        assert torch.set_num_threads.call_count == 2
+    finally:
+        await first.aclose()
+        await second.aclose()
+
+
+async def test_local_embeddings_reload_after_idle_eviction(monkeypatch) -> None:
+    evicted = threading.Event()
+    evict = HistoryEmbeddings._evict
+
+    def signal_eviction(self) -> None:
+        evict(self)
+        evicted.set()
+
+    constructor = Mock()
+    constructor.return_value.encode.return_value.tolist.return_value = [[1.0]]
+    monkeypatch.setattr(HistoryEmbeddings, "_evict", signal_eviction)
+    monkeypatch.setattr(
+        embedding_module.importlib,
+        "import_module",
+        lambda _: SimpleNamespace(SentenceTransformer=constructor, set_num_threads=Mock()),
+    )
+    config = TalonConfig.from_env({"DEEPAGENTS_TALON_HISTORY_EMBED_IDLE_TTL_SECONDS": "0.01"})
+    embeddings = HistoryEmbeddings(config=config)
+    try:
+        assert await embeddings.aembed_documents(["one"]) == [[1.0]]
+        assert await asyncio.to_thread(evicted.wait, 2)
+        assert await embeddings.aembed_documents(["two"]) == [[1.0]]
+        assert constructor.call_count == 2
+    finally:
+        await embeddings.aclose()
 
 
 @pytest.mark.parametrize("completed", [False, True])
@@ -82,7 +141,7 @@ async def test_cancelled_embedding_retry_reuses_inference(monkeypatch, *, comple
         return [[1.0]]
 
     embeddings = HistoryEmbeddings()
-    monkeypatch.setattr(embeddings, "embed_documents", encode)
+    monkeypatch.setattr(embeddings, "_encode", encode)
     try:
         first = asyncio.create_task(embeddings.aembed_documents(["hello"]))
         await asyncio.wait_for(started.wait(), 2)
@@ -91,7 +150,8 @@ async def test_cancelled_embedding_retry_reuses_inference(monkeypatch, *, comple
             await first
         if completed:
             release.set()
-            await embeddings.aclose()
+            assert embeddings._pending is not None
+            await embeddings._pending
         retry = asyncio.create_task(embeddings.aembed_documents(["hello"]))
         await asyncio.sleep(0)
         release.set()
@@ -107,7 +167,7 @@ async def test_cancelled_embedding_retry_reuses_inference(monkeypatch, *, comple
 async def test_failed_embedding_can_retry(monkeypatch) -> None:
     embeddings = HistoryEmbeddings()
     monkeypatch.setattr(
-        embeddings, "embed_documents", Mock(side_effect=[RuntimeError("inference failed"), [[1.0]]])
+        embeddings, "_encode", Mock(side_effect=[RuntimeError("inference failed"), [[1.0]]])
     )
     with pytest.raises(RuntimeError, match="inference failed"):
         await embeddings.aembed_documents(["hello"])

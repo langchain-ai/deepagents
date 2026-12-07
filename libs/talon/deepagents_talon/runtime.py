@@ -390,7 +390,7 @@ class DeepAgentRuntime:
             When set, the system prompt tells the agent its tools run there.
     """
 
-    def __init__(  # noqa: PLR0913  # runtime construction mirrors graph wiring knobs
+    def __init__(  # noqa: PLR0913, PLR0915  # runtime construction mirrors graph wiring knobs
         self,
         *,
         model: str,
@@ -780,15 +780,13 @@ class DeepAgentRuntime:
 
         return get_agent_tools
 
-    def _planner_middleware(  # noqa: PLR0913  # assembles the orchestrator-only Planner middleware stack
+    def _planner_middleware(
         self,
         *,
-        model: str | BaseChatModel,
         default_model: Callable[[], BaseChatModel],
         interrupt_on: dict[str, bool | InterruptOnConfig],
         planner_task_tools: TaskTools,
         planner_background: BackgroundSubagents,
-        context_size: int | None,
     ) -> list[AgentMiddleware[Any, Any, Any]]:
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             FilesystemMiddleware(
@@ -804,10 +802,6 @@ class DeepAgentRuntime:
             PatchToolCallsMiddleware(),
             PlannerGoalsMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
         ]
-        if context_size is not None and not any(
-            isinstance(item, SummarizationToolMiddleware) for item in middleware
-        ):
-            middleware.append(create_summarization_tool_middleware(model, self.backend))
         middleware.append(
             AnthropicPromptCachingMiddleware(ttl="1h", unsupported_model_behavior="ignore")
         )
@@ -869,12 +863,10 @@ class DeepAgentRuntime:
         )
         tools = [*self._build_planner_tools(), self._planner_attachment_tool(attachments)]
         middleware = self._planner_middleware(
-            model=model,
             default_model=default_model,
             interrupt_on=interrupt_on,
             planner_task_tools=planner_task_tools,
             planner_background=planner_background,
-            context_size=context_size,
         )
         graph = create_agent(
             model=model,

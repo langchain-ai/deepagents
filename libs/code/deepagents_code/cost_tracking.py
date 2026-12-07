@@ -793,7 +793,9 @@ def _build_price_updater(update_prices_cls: type[UpdatePrices]) -> UpdatePrices:
             )
             raise ValueError(msg)
 
-    return _GuardedUpdatePrices()
+    return _GuardedUpdatePrices(
+        url="https://raw.githubusercontent.com/pydantic/genai-prices/refs/heads/main/prices/new_data/v2/data.json",
+    )
 
 
 def _prices_auto_update_enabled() -> bool:
@@ -822,8 +824,8 @@ def _prices_auto_update_enabled() -> bool:
 def _start_price_updater() -> None:
     """Start the genai-prices background catalog refresh once per process.
 
-    `UpdatePrices` fetches the pricing catalog from
-    `https://genai-prices.pydantic.dev/v1/prices` hourly and installs it via
+    `UpdatePrices` fetches the upstream `data.json` from
+    `raw.githubusercontent.com` hourly and installs it via
     `set_custom_snapshot`, after which every `calc_price` call transparently
     uses the fresher catalog. `_build_price_updater` guards what may be
     installed.

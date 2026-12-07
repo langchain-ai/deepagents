@@ -583,7 +583,7 @@ class PlannerHomeMiddleware(AgentMiddleware):
             request.override(
                 tools=tools,
                 system_message=_append_system_text(request.system_message, guidance),
-                messages=[*request.messages, _goals_message(self._goals_path, goals_text)],
+                messages=[_goals_message(self._goals_path, goals_text), *request.messages],
             )
         )
 
@@ -610,6 +610,6 @@ class PlannerGoalsMiddleware(AgentMiddleware):
         goals_text = await _aread_goals_text(self._backend, self._goals_path)
         return await handler(
             request.override(
-                messages=[*request.messages, _goals_message(self._goals_path, goals_text)]
+                messages=[_goals_message(self._goals_path, goals_text), *request.messages]
             )
         )

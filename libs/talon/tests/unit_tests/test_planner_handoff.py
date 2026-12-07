@@ -236,12 +236,13 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
             "read_file",
             "message_planner",
         ]
-        assert "Ship planner" in seen[-1].messages[-1].text
+        assert "Ship planner" in seen[-1].messages[0].text
+        assert seen[-1].messages[1:] == base_request.messages
 
         # Fresh reload on subsequent turns.
         goals_file.write_text("# Goals\n- Updated goal\n", encoding="utf-8")
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
-        assert "Updated goal" in seen[-1].messages[-1].text
+        assert "Updated goal" in seen[-1].messages[0].text
 
         # Inside a subagent: hidden even when outer home token is True.
         sub_token = _IN_SUBAGENT.set(True)
@@ -262,7 +263,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     try:
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
         assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
-        assert "Updated goal" in seen[-1].messages[-1].text
+        assert "Updated goal" in seen[-1].messages[0].text
     finally:
         PLANNER_HOME_CHECK.reset(home_token)
 
@@ -281,12 +282,12 @@ async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file
         return "ok"
 
     await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
-    assert "no goals" in seen[-1].messages[-1].text.lower()
+    assert "no goals" in seen[-1].messages[0].text.lower()
 
     goals_file.parent.mkdir()
     goals_file.write_text("# Goals\n- Goal alpha\n", encoding="utf-8")
     await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
-    assert "Goal alpha" in seen[-1].messages[-1].text
+    assert "Goal alpha" in seen[-1].messages[0].text
     assert all(item.system_message is request.system_message for item in seen)
     assert not request.messages
 
@@ -413,10 +414,11 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
             assert forbidden not in planner_tools
 
         assert "<planner_goals" not in model.system_prompts[0]
-        assert "Track release" in model.model_messages[0][-1].text
-        assert isinstance(model.model_messages[0][-1], HumanMessage)
-        assert isinstance(model.model_messages[1][-2], ToolMessage)
-        assert "Track release" in model.model_messages[1][-1].text
+        assert "Track release" in model.model_messages[0][1].text
+        assert isinstance(model.model_messages[0][1], HumanMessage)
+        assert model.model_messages[0][-1].text == "[main_agent]\nTrack release"
+        assert "Track release" in model.model_messages[1][1].text
+        assert isinstance(model.model_messages[1][-1], ToolMessage)
         (planner_dir / "GOALS.md").write_text("Follow up on v2.0", encoding="utf-8")
 
         # Second turn on the same persistent thread sees checkpointed history.
@@ -429,7 +431,7 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         )
         assert second.text == "noted"
         assert model.system_prompts[0] == model.system_prompts[-1]
-        assert "Follow up on v2.0" in model.model_messages[-1][-1].text
+        assert "Follow up on v2.0" in model.model_messages[-1][1].text
         await _assert_goals_not_checkpointed(runtime, "planner:0")
     finally:
         await runtime.stop()
@@ -484,9 +486,9 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert guidance not in other_prompt
         assert guidance in before_edit
         assert "<planner_goals" not in before_edit
-        assert "Secret owner goal" in model.model_messages[-1][-1].text
-        assert isinstance(model.model_messages[-1][-1], HumanMessage)
-        assert isinstance(model.model_messages[-1][-2], HumanMessage)
+        assert "Secret owner goal" in model.model_messages[-1][1].text
+        assert isinstance(model.model_messages[-1][1], HumanMessage)
+        assert model.model_messages[-1][-1].text == "hi"
 
         (planner_dir / "GOALS.md").write_text("Updated owner goal", encoding="utf-8")
         await runtime.invoke(
@@ -498,7 +500,8 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             )
         )
         assert model.system_prompts[-1] == before_edit
-        assert "Updated owner goal" in model.model_messages[-1][-1].text
+        assert "Updated owner goal" in model.model_messages[-1][1].text
+        assert model.model_messages[-1][-1].text == "next"
         assert not any("Secret owner goal" in msg.text for msg in model.model_messages[-1])
         await _assert_goals_not_checkpointed(runtime, "home:0")
     finally:

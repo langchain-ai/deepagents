@@ -1601,7 +1601,7 @@ You should almost ALWAYS use this tool before using the read_file or edit_file t
 _READ_FILE_TOOL_DESCRIPTION_TEMPLATE = """Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.
 
 Usage:
-- {first_line}. Use `offset`/`limit` to page through large files instead of reading them whole.
+- {first_line}.
 - A status header, `@@ field | field | ... @@`, sits above the file content, and every line after it is verbatim file content. When content is truncated, there may be an explanation before the header. Never include the header when editing.
 - Speculatively batch multiple `read_file` calls in one response when several files may be useful.
 - An empty file returns a system-reminder warning in place of contents.

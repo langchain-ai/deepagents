@@ -11,6 +11,7 @@ from fastmcp.client.transports import FastMCPTransport
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
 from deepagents_talon import mcp
@@ -26,10 +27,14 @@ if TYPE_CHECKING:
 
 
 class ToolRecorder(FakeMessagesListChatModel):
-    schemas: list[list[str]] = Field(default_factory=list)
+    bindings: list[list[dict]] = Field(default_factory=list)
+
+    @property
+    def schemas(self) -> list[list[str]]:
+        return [[item["function"]["name"] for item in binding] for binding in self.bindings]
 
     def bind_tools(self, tools: list, **_kwargs: object) -> ToolRecorder:
-        self.schemas.append([item.name for item in tools])
+        self.bindings.append([convert_to_openai_tool(item) for item in tools])
         return self
 
 
@@ -225,6 +230,60 @@ async def test_exact_mcp_selection(
     ]
     assert approvals == [{"query": "real", "optional": ""}]
     assert effects == ([("real", "default", "records_search")] if decision == "approve" else [])
+
+
+async def test_keyword_mcp_search_does_not_load_schemas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @tool
+    def find_records(query: str) -> str:
+        """Search customer records."""
+        return query
+
+    @tool
+    def export_records(format_name: str) -> str:
+        """Export customer records."""
+        return format_name
+
+    for item in (find_records, export_records):
+        item.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_mcp_server": "crm"}
+    model = ToolRecorder(
+        responses=[
+            call("search_mcp_tools", query="customer records"),
+            call("select_mcp_tools", names=["find_records"]),
+            AIMessage(content="done"),
+        ]
+    )
+    monkeypatch.setenv("DEEPAGENTS_TALON_DEFERRED_MCP_TOOLS", "1")
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path,
+        tools=[find_records, export_records],
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "find tools for customer records"))
+        state = await runtime._graph.aget_state({"configurable": {"thread_id": "chat"}})
+    finally:
+        await runtime.stop()
+
+    search = next(
+        msg
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "search_mcp_tools"
+    )
+    assert sorted(json.loads(search.content), key=lambda match: match["name"]) == [
+        {"name": "export_records", "summary": "Export customer records."},
+        {"name": "find_records", "summary": "Search customer records."},
+    ]
+    before, after_search, after_selection = model.bindings
+    assert not {"find_records", "export_records"}.intersection(model.schemas[0])
+    assert before == after_search
+    assert after_selection == [*before, convert_to_openai_tool(find_records)]
 
 
 @pytest.mark.parametrize("value", ["true", 1, None, []])

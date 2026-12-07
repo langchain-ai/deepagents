@@ -21,6 +21,7 @@ from langchain_openai.chat_models.base import BaseChatOpenAI
 from mcp.shared.exceptions import MCPError
 
 from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
+from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
 
 if TYPE_CHECKING:
@@ -62,17 +63,23 @@ DEFERRED_MCP_TURN: ContextVar[DeferredMCPTurn | None] = ContextVar(
 
 
 class DeferredMCPMiddleware(AgentMiddleware):
-    """List and select ordinary MCP tools without binding their schemas upfront."""
+    """Discover and select ordinary MCP tools without binding their schemas upfront."""
 
     def __init__(self, tools: Iterable[object]) -> None:
         super().__init__()
         self.catalog: dict[str, list[str]] = {}
         self.names: set[str] = set()
+        eligible = []
         for item in _ordinary_mcp_tools(tools):
             server = (item.metadata or {}).get("_deepagents_talon_mcp_server", "MCP")
             self.catalog.setdefault(server, []).append(item.name)
             self.names.add(item.name)
-        self.tools = [self._list_tool(), self._select_tool()] if self.names else []
+            eligible.append((item, server))
+        self.tools = (
+            [self._list_tool(), self._search_tool(MCPKeywordIndex(eligible)), self._select_tool()]
+            if eligible
+            else []
+        )
 
     def _list_tool(self) -> BaseTool:
         @tool
@@ -82,10 +89,18 @@ class DeferredMCPMiddleware(AgentMiddleware):
 
         return list_mcp_tools
 
+    def _search_tool(self, index: MCPKeywordIndex) -> BaseTool:
+        @tool
+        def search_mcp_tools(query: str, limit: int = 5) -> list[dict[str, str]]:
+            """Find MCP tools by keyword (+term is required), then use select_mcp_tools."""
+            return index.search(query, limit)
+
+        return search_mcp_tools
+
     def _select_tool(self) -> BaseTool:
         @tool
         async def select_mcp_tools(names: list[str]) -> dict[str, str]:
-            """Select exact names from list_mcp_tools so their schemas load on the next request."""
+            """Load exact tool names from search or listing on the next request."""
             turn = DEFERRED_MCP_TURN.get()
             results: dict[str, str] = {}
             for name in dict.fromkeys(names):

@@ -36,9 +36,10 @@ if TYPE_CHECKING:
 _MAX_MESSAGES = 10_000
 
 
-def _initial_tools(
+def _active_tools(
     graph: object,
     deferred: frozenset[str],
+    values: Mapping[str, object],
 ) -> tuple[list[ToolEntry] | None, str]:
     entries = collect_tools_from_agent(graph)
     if not entries:
@@ -50,14 +51,18 @@ def _initial_tools(
         if isinstance(tool, BaseTool) and (tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
     ]
     hidden = {tool.name for tool in mcp if (tool.metadata or {}).get(MCP_SKILL_ONLY_METADATA_KEY)}
-    excluded = hidden | deferred
-    initial = [entry for entry in entries if entry.name not in excluded]
+    selected = cast("list[str]", values.get("talon_mcp_selection", []))
+    pending = deferred.difference(selected)
+    excluded = hidden | pending
+    active = [entry for entry in entries if entry.name not in excluded]
     details = []
-    if deferred:
-        details.append(f"deferred MCP tools: {len(deferred)}")
+    if mcp:
+        details.append(f"active MCP tools: {sum(tool.name not in excluded for tool in mcp)}")
+    if pending:
+        details.append(f"deferred MCP tools: {len(pending)}")
     if hidden:
         details.append(f"skill-only tools: {len(hidden)}")
-    return initial, ", ".join(details)
+    return active, ", ".join(details)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,9 +102,10 @@ class ContextDoctor:
         memory = await self._memory(values)
         skills = await self._skills(values)
         tools, tool_detail = await asyncio.to_thread(
-            _initial_tools,
+            _active_tools,
             graph,
             self.deferred_mcp_names,
+            values,
         )
         conversation, provider = await asyncio.to_thread(_usage, values)
         report = build_context_doctor_report(
@@ -121,7 +127,7 @@ class ContextDoctor:
         detail = "" if tool_row.detail == "sent with every request" else tool_row.detail
         rows[3] = replace(
             tool_row,
-            label=tool_row.label.replace("Built-in", "Initial"),
+            label=tool_row.label.replace("Built-in", "Active"),
             detail=", ".join(filter(None, (detail, tool_detail))),
         )
         rows = [replace(row, detail=" ".join(row.detail.split())[:240]) for row in rows]

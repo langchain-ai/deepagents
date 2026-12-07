@@ -1483,9 +1483,13 @@ async function checkCuratedState({
   // True when the generated changelog has drifted from the curated override.
   // Reused for the new-entries warning below and for the missing-vs-unapplied
   // split in the !applied branch.
+  // A draft revised after an apply leaves the bot's earlier curated prose in the
+  // changelog; that needs a plain re-apply (as prepareApply allows), not a
+  // re-draft that would discard the maintainer's edit.
   const generatedEntriesChanged =
     currentSection !== expectedSection &&
-    currentFingerprint !== override.metadata['changelog-fingerprint'];
+    currentFingerprint !== override.metadata['changelog-fingerprint'] &&
+    !(await currentSectionIsPriorApply({ github, owner, repo, comments, override, pr, currentSection, component, version, login, id }));
   // Warn (idempotently; deduped by head+fingerprint) when the changelog has moved
   // away from the curated override. Invoked at both the pre-applied miss and the
   // post-applied mismatch below.

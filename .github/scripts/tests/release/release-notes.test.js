@@ -1230,6 +1230,26 @@ test('required check rejects in-flight bypass and comment revisions', async () =
   assert.match(revisedCore.failed, /comments changed while/);
 });
 
+test('required check asks only for apply when the draft is revised after an apply', async () => {
+  const pr = releasePr({
+    head: { ...releasePr().head, sha: APPLIED_HEAD },
+    body: `Release notes preview\n\n${CURATED_SECTION}\n_End release notes preview._\n`,
+  });
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  const run = makeGithub({
+    pr,
+    comments: [overrideComment({ section: edited, updatedAt: '2026-07-09T12:01:00Z' }), appliedComment()],
+  });
+  const core = makeCore();
+  const result = await releaseNotes.checkCuratedState({ github: run.github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core, number: 123, ...BOT_AUTH });
+  assert.equal(result.status, 'failed');
+  assert.match(core.failed, /override changed after apply/);
+  assert.match(core.failed, /Run @release-bot apply\.$/);
+  assert.doesNotMatch(core.failed, /draft/);
+  // No "new generated entries" warning: nothing new was generated.
+  assert.equal(run.calls.createComment.length, 0);
+});
+
 test('required check fails after override edit and after release-please overwrite', async () => {
   const pr = releasePr({
     head: { ...releasePr().head, sha: APPLIED_HEAD },

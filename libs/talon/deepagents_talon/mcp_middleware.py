@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from langchain.agents.middleware.types import (
@@ -13,7 +15,7 @@ from langchain.agents.middleware.types import (
     omit_payload,
 )
 from langchain_core.messages import ToolMessage
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai.chat_models.base import BaseChatOpenAI
 from mcp.shared.exceptions import MCPError
@@ -31,17 +33,113 @@ MCP_TOOL_METADATA_KEY = "_deepagents_talon_mcp"
 MCP_SKILL_ONLY_METADATA_KEY = "_deepagents_talon_skill_only"
 
 
+def _ordinary_mcp_tools(tools: Iterable[object]) -> list[BaseTool]:
+    return [
+        item
+        for item in tools
+        if isinstance(item, BaseTool)
+        and (metadata := item.metadata or {}).get(MCP_TOOL_METADATA_KEY)
+        and not metadata.get(MCP_SKILL_ONLY_METADATA_KEY)
+    ]
+
+
 def mcp_tool_search(tools: Iterable[object]) -> MCPProviderToolSearchMiddleware:
     """Defer ordinary MCP tools while skills control their own tool disclosure."""
-    return MCPProviderToolSearchMiddleware(
-        [
-            tool
-            for tool in tools
-            if isinstance(tool, BaseTool)
-            and (metadata := tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
-            and not metadata.get(MCP_SKILL_ONLY_METADATA_KEY)
-        ]
-    )
+    return MCPProviderToolSearchMiddleware(_ordinary_mcp_tools(tools))
+
+
+@dataclass
+class DeferredMCPTurn:
+    """Hold selections and the last model binding for one invocation."""
+
+    selected: dict[str, None] = field(default_factory=dict)
+    active: frozenset[str] = frozenset()
+
+
+DEFERRED_MCP_TURN: ContextVar[DeferredMCPTurn | None] = ContextVar(
+    "talon_deferred_mcp_turn", default=None
+)
+
+
+class DeferredMCPMiddleware(AgentMiddleware):
+    """List and select ordinary MCP tools without binding their schemas upfront."""
+
+    def __init__(self, tools: Iterable[object]) -> None:
+        super().__init__()
+        self.catalog: dict[str, list[str]] = {}
+        self.names: set[str] = set()
+        for item in _ordinary_mcp_tools(tools):
+            server = (item.metadata or {}).get("_deepagents_talon_mcp_server", "MCP")
+            self.catalog.setdefault(server, []).append(item.name)
+            self.names.add(item.name)
+        self.tools = [self._list_tool(), self._select_tool()] if self.names else []
+
+    def _list_tool(self) -> BaseTool:
+        @tool
+        def list_mcp_tools() -> dict[str, list[str]]:
+            """List exact MCP tool names by server. Use select_mcp_tools before calling them."""
+            return self.catalog
+
+        return list_mcp_tools
+
+    def _select_tool(self) -> BaseTool:
+        @tool
+        async def select_mcp_tools(names: list[str]) -> dict[str, str]:
+            """Select exact names from list_mcp_tools so their schemas load on the next request."""
+            turn = DEFERRED_MCP_TURN.get()
+            results: dict[str, str] = {}
+            for name in dict.fromkeys(names):
+                if turn is None or name not in self.names:
+                    results[name] = "unavailable"
+                elif name in turn.selected:
+                    results[name] = "already selected"
+                else:
+                    turn.selected[name] = None
+                    results[name] = "selected"
+            return results
+
+        return select_mcp_tools
+
+    def is_pending(self, name: str) -> bool:
+        """Check whether a deferred name was absent from the last model binding."""
+        turn = DEFERRED_MCP_TURN.get()
+        return name in self.names and (turn is None or name not in turn.active)
+
+    def _bind(self, request: ModelRequest) -> ModelRequest:
+        tools = []
+        deferred = {}
+        for item in request.tools:
+            if isinstance(item, BaseTool) and item.name in self.names:
+                deferred[item.name] = item
+            else:
+                tools.append(item)
+        if (turn := DEFERRED_MCP_TURN.get()) is not None:
+            selected = [deferred[name] for name in turn.selected if name in deferred]
+            turn.active = frozenset(item.name for item in selected)
+            tools.extend(selected)
+        return request.override(tools=tools)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        return await handler(self._bind(request))
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage]],
+    ) -> ToolMessage:
+        name = request.tool_call["name"]
+        if self.is_pending(name):
+            return ToolMessage(
+                content=f"Select {name} with select_mcp_tools before calling it.",
+                name=name,
+                tool_call_id=request.tool_call["id"],
+                status="error",
+            )
+        return await handler(request)
 
 
 def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:
@@ -51,14 +149,14 @@ def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:
     if not request.model.use_responses_api and {"type": "tool_search"} not in request.tools:
         return request
     tools = []
-    for tool in request.tools:
-        if isinstance(tool, BaseTool) and (tool.metadata or {}).get(MCP_TOOL_METADATA_KEY):
-            definition = convert_to_openai_tool(tool, strict=False)
-            if (tool.extras or {}).get("defer_loading"):
+    for item in request.tools:
+        if isinstance(item, BaseTool) and (item.metadata or {}).get(MCP_TOOL_METADATA_KEY):
+            definition = convert_to_openai_tool(item, strict=False)
+            if (item.extras or {}).get("defer_loading"):
                 definition["defer_loading"] = True
             tools.append(definition)
         else:
-            tools.append(tool)
+            tools.append(item)
     return request.override(tools=tools)
 
 

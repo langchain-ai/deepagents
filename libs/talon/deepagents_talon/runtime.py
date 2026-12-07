@@ -94,7 +94,10 @@ from deepagents_talon.interfaces import (
 )
 from deepagents_talon.mcp import _cancel_mcp_elicitation
 from deepagents_talon.mcp_middleware import (
+    DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
+    DeferredMCPMiddleware,
+    DeferredMCPTurn,
     TalonMCPMiddleware,
     mcp_tool_search,
 )
@@ -158,7 +161,7 @@ if TYPE_CHECKING:
     from deepagents.middleware.async_subagents import AsyncSubAgent
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
     from langchain.agents.middleware import AgentState, InterruptOnConfig
-    from langchain.agents.middleware.types import AgentMiddleware
+    from langchain.agents.middleware.types import AgentMiddleware, ToolCallRequest
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langgraph.types import Checkpointer
@@ -188,6 +191,7 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
     }
 )
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
+_DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFERRED_MCP_TOOLS"
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
 _SANDBOX_PROMPT = (
@@ -539,6 +543,7 @@ class DeepAgentRuntime:
         skill_tool_ids = {id(item) for item in skill_tools}
         tools = [item for item in tools if id(item) not in skill_tool_ids]
         tools.extend(self.approval_store.tools(snapshot))
+        deferred = DeferredMCPMiddleware(tools) if self.env.get(_DEFERRED_MCP_ENV) == "1" else None
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
@@ -582,7 +587,10 @@ class DeepAgentRuntime:
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]
-        middleware.append(HumanInTheLoopMiddleware(interrupt_on=interrupt_on))
+        main_interrupt_on = (
+            self._interrupt_on(snapshot, deferred=deferred) if deferred else interrupt_on
+        )
+        middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
         # after_model runs in reverse order: hooks must resolve before approval.
         middleware.append(
             ServerHooksMiddleware(
@@ -626,12 +634,14 @@ class DeepAgentRuntime:
                 *_skill_middleware(self.backend, diagnostics.skills, skill_tools),
             ]
         )
-        # Filter tools before adding provider search, then convert the remaining MCP schemas.
+        mcp_middleware = list(self.middleware)
+        if deferred and not any(isinstance(layer, TalonMCPMiddleware) for layer in mcp_middleware):
+            mcp_middleware.append(TalonMCPMiddleware())
         middleware.extend(
             sorted(
                 [
-                    *self.middleware,
-                    diagnostics.tool_search,
+                    *mcp_middleware,
+                    deferred or diagnostics.tool_search,
                     AnthropicPromptCachingMiddleware(
                         ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
                     ),
@@ -650,7 +660,15 @@ class DeepAgentRuntime:
             memory=list(diagnostics.memory) or None,
             checkpointer=self.checkpointer,
         )
-        self._bind_main_delegation(graph, task_tools, local_subagents, attachments)
+        self._bind_main_delegation(
+            graph,
+            task_tools,
+            local_subagents,
+            attachments,
+            excluded_tools=frozenset(item.name for item in deferred.tools)
+            if deferred
+            else frozenset(),
+        )
         self._attachments = attachments
         self._context_diagnostics = diagnostics
         return graph
@@ -661,6 +679,8 @@ class DeepAgentRuntime:
         task_tools: TaskTools,
         local_subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent],
         attachments: list[Attachment],
+        *,
+        excluded_tools: frozenset[str],
     ) -> None:
         node = getattr(getattr(graph, "nodes", {}).get("tools"), "bound", None)
         if not isinstance(node, ToolNode):
@@ -671,9 +691,13 @@ class DeepAgentRuntime:
             )
             self._full_tool_catalog = {}
         else:
-            self._full_tool_catalog = dict(node.tools_by_name)
-            if "task" in node.tools_by_name:
-                selectable = task_tools.bind(node.tools_by_name)
+            self._full_tool_catalog = {
+                name: item
+                for name, item in node.tools_by_name.items()
+                if name not in excluded_tools
+            }
+            if "task" in self._full_tool_catalog:
+                selectable = task_tools.bind(self._full_tool_catalog)
                 local_names = {spec["name"] for spec in local_subagents}
                 for attachment in attachments:
                     if attachment["name"] in local_names:
@@ -1123,8 +1147,10 @@ class DeepAgentRuntime:
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
         try:
-            async with self._turn_scope(request, graph, snapshot, pending=pending):
-                text = await self._invoke_until_text(request, activity)
+            selection = DeferredMCPTurn() if self.env.get(_DEFERRED_MCP_ENV) == "1" else None
+            with DEFERRED_MCP_TURN.set(selection):
+                async with self._turn_scope(request, graph, snapshot, pending=pending):
+                    text = await self._invoke_until_text(request, activity)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1411,8 +1437,19 @@ class DeepAgentRuntime:
             return None
         return AgentActivityCallback(logger, request.conversation_id)
 
-    def _interrupt_on(self, snapshot: ApprovalSnapshot) -> dict[str, bool | InterruptOnConfig]:
+    def _interrupt_on(
+        self, snapshot: ApprovalSnapshot, *, deferred: DeferredMCPMiddleware | None = None
+    ) -> dict[str, bool | InterruptOnConfig]:
+        def approval_required(request: ToolCallRequest) -> bool:
+            name = request.tool_call["name"]
+            return (deferred is None or not deferred.is_pending(name)) and hook_approval_required(
+                request
+            )
+
         policy = snapshot.interrupt_on
+        if deferred is not None:
+            for item in deferred.tools:
+                policy.pop(item.name, None)
         for name, bridge in (
             (SEND_TOOL, self.claude_sessions),
             (CODEX_SEND_TOOL, self.codex_sessions),
@@ -1427,7 +1464,7 @@ class DeepAgentRuntime:
                     if isinstance(config, dict)
                     else {"allowed_decisions": ["approve", "reject"]}
                 )
-                approval["when"] = hook_approval_required
+                approval["when"] = approval_required
                 policy[name] = approval
         return policy
 

@@ -212,6 +212,7 @@ async def test_load_mcp_tools_uses_standard_config(
     assert [tool.name for tool in result.tools] == ["remote_read"]
     assert result.tools[0].metadata == {
         "_deepagents_talon_mcp": True,
+        "_deepagents_talon_mcp_server": "remote",
     }
     assert [server.name for server in result.servers] == ["remote"]
     assert result.servers[0].tools[0].input_schema == {

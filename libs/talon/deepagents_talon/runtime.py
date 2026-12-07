@@ -24,10 +24,6 @@ from deepagents.backends import CompositeBackend, LocalShellBackend, StateBacken
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
-from deepagents.middleware.summarization import (
-    SummarizationToolMiddleware,
-    create_summarization_tool_middleware,
-)
 from deepagents.profiles.provider.provider_profiles import apply_provider_profile
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.chat_models import init_chat_model
@@ -559,11 +555,6 @@ class DeepAgentRuntime:
         )
         middleware.append(task_tools)
         middleware.append(background)
-        if context_size is not None and not any(
-            isinstance(item, SummarizationToolMiddleware)
-            for item in (*middleware, *self.middleware)
-        ):
-            middleware.append(create_summarization_tool_middleware(model, self.backend))
         diagnostics = ContextDoctor(
             default_model=default_model,
             tool_search=mcp_tool_search(tools),

@@ -161,6 +161,46 @@ def test_planner_wake_allows_schedules_meeting_five_minute_floor(
     assert wake.next_run_at is not None
 
 
+@pytest.mark.parametrize(
+    "schedule_text",
+    [
+        "cron 0,59 1,3 * * * America/New_York",
+        "cron 1,30 2,3 * * * America/New_York",
+        "cron 30,59 1,2 * * * Australia/Lord_Howe",
+    ],
+)
+def test_planner_wake_rejects_short_resolved_gaps_at_spring_forward(
+    tmp_path: Path, schedule_text: str
+) -> None:
+    store = _store(tmp_path)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    with pytest.raises(CronJobError, match="5 minutes"):
+        store.create_planner_wake(
+            prompt="Too frequent at spring-forward",
+            schedule=CronSchedule.parse(schedule_text),
+            now=now,
+        )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["0,59 1,3 * * mon-fri", "0,5 2,3 * * *"],
+)
+def test_planner_wake_allows_valid_spacing_at_spring_forward(
+    tmp_path: Path, expression: str
+) -> None:
+    store = _store(tmp_path)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    wake = store.create_planner_wake(
+        prompt="Valid cadence at spring-forward",
+        schedule=CronSchedule.parse(f"cron {expression} America/New_York"),
+        now=now,
+    )
+    assert wake.next_run_at is not None
+
+
 def test_planner_wake_edit_also_enforces_five_minute_spacing(tmp_path: Path) -> None:
     store = _store(tmp_path)
     now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)

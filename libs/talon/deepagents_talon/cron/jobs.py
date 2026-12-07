@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
     from zoneinfo import ZoneInfo
 
+    from deepagents_talon.cron.expression import CronExpression
+
 logger = logging.getLogger(__name__)
 
 CRON_STORE_VERSION = 1
@@ -59,6 +61,9 @@ _MAX_MINUTE = 59
 _ISO_DATE_LENGTH = 10
 _DAILY_LOOKAHEAD_DAYS = 3
 """Local dates probed when resolving the next daily fire; two always suffice."""
+
+_WAKE_TRANSITION_PROBE_DAYS = 50 * 366
+"""Bound on forward offset checks, covering the cron expression search horizon."""
 
 _GAP_PROBE_MINUTES = 1440
 """Bound on the forward probe across a nonexistent local time; real gaps are under 2h."""
@@ -1708,19 +1713,75 @@ def _check_planner_wake_spacing(
     expr = parse_expression(cast("str", schedule.expression))
     if any(b - a < MIN_PLANNER_WAKE_MINUTES for a, b in itertools.pairwise(expr.minutes)):
         raise CronJobError(msg)
-    wrap_gap = (60 - expr.minutes[-1]) + expr.minutes[0]
-    if wrap_gap >= MIN_PLANNER_WAKE_MINUTES:
-        return
-    if any(b - a == 1 for a, b in itertools.pairwise(expr.hours)):
-        raise CronJobError(msg)
-    if (
-        _MAX_HOUR in expr.hours
-        and 0 in expr.hours
-        and has_consecutive_matching_days(
-            expr, now.astimezone(_resolve_zone(cast("str", schedule.timezone))).date()
-        )
+    zone = _resolve_zone(cast("str", schedule.timezone))
+    if _has_short_cron_wall_gap(expr, now.astimezone(zone).date()) or (
+        zone.key != "UTC" and _has_short_cron_transition_gap(expr, zone, next_run_at)
     ):
         raise CronJobError(msg)
+
+
+def _has_short_cron_wall_gap(expr: CronExpression, local_date: date) -> bool:
+    """Check ordinary hour and day boundaries before looking at offset changes."""
+    wrap_gap = (60 - expr.minutes[-1]) + expr.minutes[0]
+    return wrap_gap < MIN_PLANNER_WAKE_MINUTES and (
+        any(b - a == 1 for a, b in itertools.pairwise(expr.hours))
+        or (
+            _MAX_HOUR in expr.hours
+            and 0 in expr.hours
+            and has_consecutive_matching_days(expr, local_date)
+        )
+    )
+
+
+def _has_short_cron_transition_gap(expr: CronExpression, zone: ZoneInfo, first: datetime) -> bool:
+    """Probe days with forward offset changes, which can compress wake gaps."""
+    day = timedelta(days=1)
+    spacing = timedelta(minutes=MIN_PLANNER_WAKE_MINUTES)
+    left = max(first, datetime.min.replace(tzinfo=UTC) + day) - spacing
+    offset = cast("timedelta", left.astimezone(zone).utcoffset())
+    days = min(_WAKE_TRANSITION_PROBE_DAYS, (date.max - left.date()).days - 1)
+    for _ in range(days):
+        right = left + day
+        new_offset = cast("timedelta", right.astimezone(zone).utcoffset())
+        if new_offset > offset:
+            before, after = _bracket_offset_change(zone, left, right, offset)
+            if _has_short_resolved_cron_gap(expr, zone, before - spacing, after + spacing, first):
+                return True
+        left, offset = right, new_offset
+    return False
+
+
+def _bracket_offset_change(
+    zone: ZoneInfo, before: datetime, after: datetime, offset: timedelta
+) -> tuple[datetime, datetime]:
+    """Narrow a sampled offset change to a window at most one minute wide."""
+    while after - before > timedelta(minutes=1):
+        middle = before + (after - before) // 2
+        if middle.astimezone(zone).utcoffset() == offset:
+            before = middle
+        else:
+            after = middle
+    return before, after
+
+
+def _has_short_resolved_cron_gap(
+    expr: CronExpression, zone: ZoneInfo, start: datetime, end: datetime, first: datetime
+) -> bool:
+    """Compare distinct UTC fire times using the scheduler's gap and fold rules."""
+    spacing = timedelta(minutes=MIN_PLANNER_WAKE_MINUTES)
+    local_start = max(start, first).astimezone(zone).replace(tzinfo=None)
+    local_end = end.astimezone(zone).replace(tzinfo=None)
+    previous = first
+    for candidate in iter_local_matches(expr, local_start):
+        if candidate > local_end:
+            break
+        instant = _localize(candidate, zone).astimezone(UTC)
+        if instant <= previous:
+            continue
+        if instant - previous < spacing:
+            return True
+        previous = instant
+    return False
 
 
 def _check_until(schedule: CronSchedule, next_run_at: datetime, until: datetime | None) -> None:

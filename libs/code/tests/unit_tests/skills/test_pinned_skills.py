@@ -1,9 +1,11 @@
 """Server-side skill pinning resolves, trust-checks, and reads the skill."""
 
+import logging
 from typing import TYPE_CHECKING, cast
 
 import pytest
 from deepagents.backends.filesystem import FilesystemBackend
+from deepagents.backends.protocol import LsResult
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
@@ -17,9 +19,11 @@ from deepagents_code.plugins.adapters import skills_middleware
 from deepagents_code.plugins.adapters.skills_middleware import PluginSkillsMiddleware
 from deepagents_code.skills import trust
 from deepagents_code.skills.invocation import build_skill_invocation_envelope
+from deepagents_code.skills.load_errors import skills_load_errors_from_event
 from deepagents_code.tui.widgets.message_store import MessageType
 
 if TYPE_CHECKING:
+    from os import stat_result
     from pathlib import Path
 
     from deepagents.middleware.skills import SkillsState
@@ -74,6 +78,63 @@ async def _pin(
 @pytest.fixture(params=["sync", "async"])
 def mode(request: pytest.FixtureRequest) -> str:
     return request.param
+
+
+@pytest.mark.parametrize("error", [None, "permission_denied", "path_not_found"])
+async def test_skill_source_errors(
+    tmp_path: Path,
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: str | None,
+) -> None:
+    """Only genuine source errors reach both the model state and user stream."""
+    source = tmp_path / "optional-skills"
+    backend = FilesystemBackend(virtual_mode=False)
+    middleware = PluginSkillsMiddleware(
+        backend=backend, sources=[(str(source), "Optional")]
+    )
+    events: list[object] = []
+    monkeypatch.setattr(skills_middleware, "get_stream_writer", lambda: events.append)
+    stat = type(source).stat
+
+    def probe(path: Path, *, follow_symlinks: bool = True) -> stat_result:
+        if path == source:
+            msg = "Permission denied"
+            raise PermissionError(msg)
+        return stat(path, follow_symlinks=follow_symlinks)
+
+    if error is not None:
+        monkeypatch.setattr(type(source), "stat", probe)
+        monkeypatch.setattr(
+            backend,
+            "ls",
+            lambda path: LsResult(error=f"Path '{path}': {error}"),
+        )
+
+    with caplog.at_level(logging.DEBUG):
+        update = (
+            await middleware.abefore_agent({"messages": []}, Runtime(), {})
+            if mode == "async"
+            else middleware.before_agent({"messages": []}, Runtime(), {})
+        )
+
+    assert update is not None
+    errors = update["skills_load_errors"]
+    if error is not None:
+        assert len(errors) == 1
+        assert errors[0].endswith(f": {error}")
+        assert [skills_load_errors_from_event(event) for event in events] == [errors]
+    else:
+        assert errors == []
+        assert events == []
+        diagnostics = [
+            record
+            for record in caplog.records
+            if "path_not_found" in record.getMessage()
+        ]
+        assert diagnostics
+        assert all(record.levelno == logging.DEBUG for record in diagnostics)
 
 
 async def test_pinning_asks_to_trust_an_outside_directory(

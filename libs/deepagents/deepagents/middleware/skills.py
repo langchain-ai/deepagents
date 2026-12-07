@@ -715,7 +715,8 @@ def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tupl
     ls_result = backend.ls(source_path)
     if isinstance(ls_result, LsResult) and ls_result.error:
         msg = _format_skills_source_error(source_path, ls_result.error)
-        logger.warning("%s", msg)
+        log = logger.debug if ls_result.error.endswith(": path_not_found") else logger.warning
+        log("%s", msg)
         source_error = msg
 
     items = ls_result.entries if isinstance(ls_result, LsResult) else ls_result
@@ -775,7 +776,8 @@ async def _alist_skills_with_errors(backend: BackendProtocol, source_path: str) 
     ls_result = await backend.als(source_path)
     if isinstance(ls_result, LsResult) and ls_result.error:
         msg = _format_skills_source_error(source_path, ls_result.error)
-        logger.warning("%s", msg)
+        log = logger.debug if ls_result.error.endswith(": path_not_found") else logger.warning
+        log("%s", msg)
         source_error = msg
 
     items = ls_result.entries if isinstance(ls_result, LsResult) else ls_result

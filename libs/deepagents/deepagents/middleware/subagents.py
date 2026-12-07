@@ -585,6 +585,8 @@ class _ForkedContextState(TypedDict):
     """
 
     _deepagents_forked_context: NotRequired[Annotated[bool, OmitFromSchema(input=False, output=True)]]
+    skills_load_errors: NotRequired[Annotated[list[str], OmitFromSchema(input=False, output=True)]]
+    """Inherited warnings needed when the fork skips loading inherited skill metadata."""
 
 
 class _ForkTaskToolMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
@@ -912,10 +914,11 @@ def _build_task_tool(  # noqa: C901, PLR0915
         if _is_forked_subagent(subagent) or _is_forked_compiled_subagent(subagent):
             # The event is folded into the message list above to support compiled subagents
             if _is_forked_subagent(subagent):
-                # A declarative fork runs the same graph shape as its parent, so
-                # private channels carry over and its own middleware can rebuild
-                # what the parent built from them.
+                # The fork's input schema admits the internal fields it needs
+                # to rebuild the parent's model request.
                 inherited = {key: value for key, value in runtime.state.items() if key not in _FORK_EXCLUDED_STATE_KEYS}
+                if inherited.get("skills_metadata") is None:
+                    inherited.pop("skills_load_errors", None)
                 inherited[_FORKED_CONTEXT_KEY] = True
             else:
                 # A compiled runnable is opaque -- it may not declare these

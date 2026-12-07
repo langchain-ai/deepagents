@@ -3,6 +3,7 @@
 import json
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, get_type_hints
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +20,7 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.graph import START, MessagesState, StateGraph
 
+from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.state import StateBackend
 from deepagents.graph import create_deep_agent
 from deepagents.middleware.memory import MemoryMiddleware
@@ -467,6 +469,51 @@ class TestSubagentMiddlewareInit:
         # same composed message rather than seeing only the configured prompt.
         worker_system_message = worker_model.call_history[0]["messages"][0]
         assert worker_system_message.text == "PARENT_PROMPT\n\nDYNAMIC_PROMPT"
+
+    def test_forked_general_purpose_inherits_skill_load_warning(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The first fork request preserves the parent's system message with skill warnings."""
+        (tmp_path / "invalid-source").touch()
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+        requests: list[SystemMessage] = []
+        modify_request = SkillsMiddleware.modify_request
+
+        def capture_request(middleware: SkillsMiddleware, request: ModelRequest) -> ModelRequest:
+            modified = modify_request(middleware, request)
+            assert modified.system_message is not None
+            requests.append(modified.system_message)
+            return modified
+
+        monkeypatch.setattr(SkillsMiddleware, "modify_request", capture_request)
+        parent_model = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(
+                        tool_calls=[
+                            {
+                                "name": "task",
+                                "args": {"description": "continue", "subagent_type": "general-purpose"},
+                                "id": "call_worker",
+                            }
+                        ],
+                        content="",
+                    ),
+                    AIMessage(content="parent done"),
+                ]
+            ),
+        )
+        worker_model = GenericFakeChatModel(messages=iter([AIMessage(content="worker done")]))
+        agent = create_deep_agent(
+            model=parent_model,
+            backend=backend,
+            middleware=[SkillsMiddleware(backend=backend, sources=["/invalid-source"])],
+            subagents=[{**GENERAL_PURPOSE_SUBAGENT, "model": worker_model, "mode": "fork"}],
+        )
+
+        agent.invoke({"messages": [HumanMessage(content="start")]})
+
+        parent, fork, _ = requests
+        assert "not_a_directory" in parent.text
+        assert fork.model_dump_json(exclude={"id"}).encode() == parent.model_dump_json(exclude={"id"}).encode()
 
     def test_forked_subagent_replaces_repeated_prompt_updates(self) -> None:
         class _AppendPromptMiddleware(AgentMiddleware):

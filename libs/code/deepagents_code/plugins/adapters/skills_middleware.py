@@ -237,13 +237,18 @@ def _has_skill_file(entries: list[FileInfo], root: str) -> bool:
     return False
 
 
-def _missing(path: str) -> bool:
-    """Return whether `path` does not exist, so its listing error is expected."""
-    try:
-        return not Path(path).exists()
-    except OSError:
-        # Cannot be checked, for example a parent without search permission.
+def _missing(path: str, errors: list[str]) -> bool:
+    """Return whether a missing-path diagnostic is for an absent source."""
+    if not errors or any(not error.endswith(": path_not_found") for error in errors):
         return False
+    try:
+        Path(path).stat()
+    except FileNotFoundError:
+        logger.debug("Optional skill source missing: %s", errors)
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _report_unreadable(errors: list[str]) -> None:
@@ -555,20 +560,9 @@ class PluginSkillsMiddleware(SkillsMiddleware):
     def _state_update(
         all_skills: dict[str, sdk_skills.SkillMetadata],
         errors: list[str],
-        unreadable: list[str],
         state: sdk_skills.SkillsState,
     ) -> _SkillsStateUpdate:
-        """Build the middleware state update, logging any load errors.
-
-        Args:
-            all_skills: Merged skill metadata keyed by name.
-            errors: Every source error, shown to the model.
-            unreadable: Errors for sources that exist, also shown to the user.
-            state: State whose pending pins are trimmed.
-
-        Returns:
-            The state update carrying merged skill metadata and any errors.
-        """
+        """Return merged skills and errors after excluding missing optional sources."""
         # Always write the errors so warnings from an earlier load are cleared.
         update = _SkillsStateUpdate(
             skills_metadata=list(all_skills.values()),
@@ -579,7 +573,7 @@ class PluginSkillsMiddleware(SkillsMiddleware):
             update["pinned_skills"] = pins
         if errors:
             logger.warning("Skills load errors: %s", errors)
-        _report_unreadable(unreadable)
+        _report_unreadable(errors)
         return update
 
     def _load_source(
@@ -635,7 +629,6 @@ class PluginSkillsMiddleware(SkillsMiddleware):
         all_skills: dict[str, sdk_skills.SkillMetadata] = {}
         merged_source_labels: dict[str, str | None] = {}
         errors: list[str] = []
-        unreadable: list[str] = []
 
         # `self.sources`, `self.source_labels`, and `self._namespaces` are all
         # built from the same source sequence at the same indices (see
@@ -646,10 +639,8 @@ class PluginSkillsMiddleware(SkillsMiddleware):
             self.sources, self.source_labels, self._namespaces, strict=True
         ):
             source_skills, source_errors = self._load_source(source_path, namespace)
-            errors.extend(source_errors)
-            # Optional skill directories often do not exist; that is not news.
-            if source_errors and not _missing(source_path):
-                unreadable.extend(source_errors)
+            if not _missing(source_path, source_errors):
+                errors.extend(source_errors)
             for skill in source_skills:
                 merge_skill(
                     all_skills,
@@ -658,7 +649,7 @@ class PluginSkillsMiddleware(SkillsMiddleware):
                     source_label=source_label,
                 )
 
-        return self._state_update(all_skills, errors, unreadable, state)
+        return self._state_update(all_skills, errors, state)
 
     async def abefore_agent(
         self,
@@ -679,7 +670,6 @@ class PluginSkillsMiddleware(SkillsMiddleware):
         all_skills: dict[str, sdk_skills.SkillMetadata] = {}
         merged_source_labels: dict[str, str | None] = {}
         errors: list[str] = []
-        unreadable: list[str] = []
 
         # See `before_agent`: the three sequences are index-aligned by
         # construction, and `strict=True` guards against future length drift.
@@ -689,9 +679,10 @@ class PluginSkillsMiddleware(SkillsMiddleware):
             source_skills, source_errors = await self._aload_source(
                 source_path, namespace
             )
-            errors.extend(source_errors)
-            if source_errors and not await asyncio.to_thread(_missing, source_path):
-                unreadable.extend(source_errors)
+            if source_errors and not await asyncio.to_thread(
+                _missing, source_path, source_errors
+            ):
+                errors.extend(source_errors)
             for skill in source_skills:
                 merge_skill(
                     all_skills,
@@ -700,4 +691,4 @@ class PluginSkillsMiddleware(SkillsMiddleware):
                     source_label=source_label,
                 )
 
-        return self._state_update(all_skills, errors, unreadable, state)
+        return self._state_update(all_skills, errors, state)

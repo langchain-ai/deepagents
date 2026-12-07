@@ -161,7 +161,7 @@ Each checkpoint row stores the value of every graph state channel inline. The SQ
 
 Why: one 58 KB value written on each model call made checkpoints about 2× larger and made resume and state reads slower.
 
-Private channels do not cross the subagent `task` tool boundary. The tool strips them in both directions, so a subagent does not see or return the parent's private state.
+Private channels are excluded from ordinary subagent `task` inputs and outputs. A declarative fork's input schema can admit specific internal fields, such as skill-load warnings needed to reconstruct the parent's model request.
 
 ## CLI help screen
 

@@ -18,7 +18,7 @@ from fastmcp.tools.function_tool import FunctionTool
 from langchain.agents.middleware import wrap_model_call
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -268,8 +268,14 @@ async def test_mcp_binding_preserves_optional_nested_schema(
     ("provider", "responses"),
     [("openai", None), ("openai", True), ("openai", False), ("anthropic", None)],
 )
+@pytest.mark.parametrize("setting", [None, "1", "0"])
 async def test_runtime_discovers_and_executes_mcp_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, *, responses: bool | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    setting: str | None,
+    *,
+    responses: bool | None,
 ) -> None:
     server = FastMCP("records")
     events: list[str] = []
@@ -298,26 +304,37 @@ async def test_runtime_discovers_and_executes_mcp_tool(
     ) -> ChatResult:
         payload = self._get_request_payload(messages, tools=kwargs["tools"])
         definitions = payload["tools"]
-        deferred = responses is not False
-        assert (
-            any(item["type"].startswith("tool_search") for item in definitions if "type" in item)
-            is deferred
-        )
+        assert all(not item.get("type", "").startswith("tool_search") for item in definitions)
         functions = {
             fn["name"]: fn for item in definitions if (fn := item.get("function", item)).get("name")
         }
-        assert not functions["read_file"].get("defer_loading")
-        remote = functions["remote_search"]
-        assert bool(remote.get("defer_loading")) is deferred
-        if deferred and provider == "openai":
-            assert remote["strict"] is False
-        message = (
-            AIMessage(content="done")
-            if events
-            else AIMessage(
+        assert {"read_file", "ls", "get_agent_tools"} <= functions.keys()
+        discovery = {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        selected = any(
+            isinstance(msg, ToolMessage) and msg.tool_call_id == "select" for msg in messages
+        )
+        assert discovery.intersection(functions) == (discovery if setting != "0" else set())
+        assert ("remote_search" in functions) is (setting == "0" or selected)
+        assert not any(fn.get("defer_loading") for fn in functions.values())
+        if "remote_search" in functions and responses is True:
+            assert functions["remote_search"]["strict"] is False
+        if events:
+            message = AIMessage(content="done")
+        elif "remote_search" not in functions:
+            message = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "select",
+                        "name": "select_mcp_tools",
+                        "args": {"names": ["remote_search"]},
+                    }
+                ],
+            )
+        else:
+            message = AIMessage(
                 content="", tool_calls=[{"id": "lookup", "name": "remote_search", "args": {}}]
             )
-        )
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     monkeypatch.setattr(type(model), "_agenerate", generate)
@@ -327,6 +344,7 @@ async def test_runtime_discovers_and_executes_mcp_tool(
     runtime = DeepAgentRuntime(
         model="test:model",
         assistant_dir=tmp_path,
+        env={} if setting is None else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": setting},
         tools=loaded.tools,
         middleware=(talon_mcp_middleware(),),
         include_web_tools=False,
@@ -376,14 +394,39 @@ async def test_search_only_defers_visible_mcp_tools(
         self: ChatOpenAI, messages: list[BaseMessage], **kwargs: object
     ) -> ChatResult:
         definitions = self._get_request_payload(messages, tools=kwargs["tools"])["tools"]
-        assert any(tool["type"] == "tool_search" for tool in definitions) is grant_read
-        remote = {
-            tool["name"]: tool for tool in definitions if tool.get("name", "").startswith("remote_")
+        assert all(item["type"] != "tool_search" for item in definitions)
+        names = {item["name"] for item in definitions}
+        assert "remote_write" not in names
+        discovery = {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        assert discovery.intersection(names) == (discovery if grant_read else set())
+        outputs = {
+            msg.tool_call_id: json.loads(msg.content)
+            for msg in messages
+            if isinstance(msg, ToolMessage)
         }
-        assert set(remote) == ({"remote_lookup"} if grant_read else set())
-        if grant_read:
-            assert remote["remote_lookup"]["defer_loading"] is True
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="done"))])
+        if "select" in outputs:
+            assert outputs["list"] == {"remote": ["remote_lookup"]}
+            assert outputs["select"] == {"remote_lookup": "selected", "remote_write": "unavailable"}
+            assert "remote_lookup" in names
+        else:
+            assert "remote_lookup" not in names
+        calls = (
+            [
+                {"name": "list_mcp_tools", "id": "list", "args": {}},
+                {
+                    "name": "select_mcp_tools",
+                    "id": "select",
+                    "args": {"names": ["remote_lookup", "remote_write"]},
+                },
+            ]
+            if grant_read and not outputs
+            else []
+        )
+        return ChatResult(
+            generations=[
+                ChatGeneration(message=AIMessage(content="" if calls else "done", tool_calls=calls))
+            ]
+        )
 
     monkeypatch.setattr(ChatOpenAI, "_agenerate", generate)
     monkeypatch.setattr(
@@ -394,7 +437,9 @@ async def test_search_only_defers_visible_mcp_tools(
     async def filter_tools(
         request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     ) -> ModelResponse:
-        names = {"read_file", "remote_lookup"} if grant_read else {"read_file"}
+        names = {"read_file", "list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        if grant_read:
+            names.add("remote_lookup")
         allowed = [
             tool for tool in request.tools if isinstance(tool, BaseTool) and tool.name in names
         ]

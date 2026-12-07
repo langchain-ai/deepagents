@@ -25,13 +25,13 @@ from langchain_openai.chat_models.base import BaseChatOpenAI
 from langgraph.types import Command, Overwrite
 from mcp.shared.exceptions import MCPError
 
-from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
 from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
+    from langchain.agents.middleware import InterruptOnConfig
     from langchain.agents.middleware.types import ToolCallRequest
     from langgraph.runtime import Runtime
 
@@ -50,9 +50,14 @@ def _ordinary_mcp_tools(tools: Iterable[object]) -> list[BaseTool]:
     ]
 
 
-def mcp_tool_search(tools: Iterable[object]) -> MCPProviderToolSearchMiddleware:
-    """Defer ordinary MCP tools while skills control their own tool disclosure."""
-    return MCPProviderToolSearchMiddleware(_ordinary_mcp_tools(tools))
+def deferred_mcp_middleware(
+    tools: Iterable[object], *, enabled: bool
+) -> DeferredMCPMiddleware | None:
+    """Install local discovery only for a nonempty eligible catalog."""
+    if not enabled:
+        return None
+    middleware = DeferredMCPMiddleware(tools)
+    return middleware if middleware.tools else None
 
 
 def _merge_selections(current: list[str], added: list[str]) -> list[str]:
@@ -68,6 +73,7 @@ class DeferredMCPTurn:
     """Hold the last model binding for one invocation."""
 
     active: frozenset[str] = frozenset()
+    available: frozenset[str] | None = None
 
 
 DEFERRED_MCP_TURN: ContextVar[DeferredMCPTurn | None] = ContextVar(
@@ -91,24 +97,40 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
             self.names.add(item.name)
             eligible.append((item, server))
         self.tools = (
-            [self._list_tool(), self._search_tool(MCPKeywordIndex(eligible)), self._select_tool()]
+            [self._list_tool(), self._search_tool(eligible), self._select_tool()]
             if eligible
             else []
         )
+
+    def _visible_names(self) -> set[str] | frozenset[str]:
+        turn = DEFERRED_MCP_TURN.get()
+        return turn.available if turn is not None and turn.available is not None else self.names
 
     def _list_tool(self) -> BaseTool:
         @tool
         def list_mcp_tools() -> dict[str, list[str]]:
             """List exact MCP tool names by server. Use select_mcp_tools before calling them."""
-            return self.catalog
+            visible = self._visible_names()
+            return {
+                server: matches
+                for server, names in self.catalog.items()
+                if (matches := [name for name in names if name in visible])
+            }
 
         return list_mcp_tools
 
-    def _search_tool(self, index: MCPKeywordIndex) -> BaseTool:
+    def _search_tool(self, eligible: list[tuple[BaseTool, str]]) -> BaseTool:
+        index = MCPKeywordIndex(eligible)
+
         @tool
         def search_mcp_tools(query: str, limit: int = 5) -> list[dict[str, str]]:
             """Find MCP tools by keyword (+term is required), then use select_mcp_tools."""
-            return index.search(query, limit)
+            visible = self._visible_names()
+            if visible == self.names:
+                return index.search(query, limit)
+            return MCPKeywordIndex(
+                [(item, server) for item, server in eligible if item.name in visible]
+            ).search(query, limit)
 
         return search_mcp_tools
 
@@ -117,9 +139,10 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         async def select_mcp_tools(names: list[str], runtime: ToolRuntime) -> Command:
             """Load exact tool names from search or listing on the next request."""
             selected = runtime.state.get("talon_mcp_selection", [])
+            visible = self._visible_names()
             results = {
                 name: "unavailable"
-                if name not in self.names
+                if name not in visible
                 else "already selected"
                 if name in selected
                 else "selected"
@@ -151,6 +174,23 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         turn = DEFERRED_MCP_TURN.get()
         return name in self.names and (turn is None or name not in turn.active)
 
+    def guard_approval(self, *, config: bool | InterruptOnConfig) -> InterruptOnConfig:
+        """Keep the existing approval predicate for tools actually bound to the model."""
+        policy: InterruptOnConfig = (
+            config.copy()
+            if isinstance(config, dict)
+            else {"allowed_decisions": ["approve", "edit", "reject", "respond"]}
+        )
+        when = policy.get("when")
+
+        def required(request: ToolCallRequest) -> bool:
+            return not self.is_pending(request.tool_call["name"]) and (
+                when is None or when(request)
+            )
+
+        policy["when"] = required
+        return policy
+
     def _bind(self, request: ModelRequest) -> ModelRequest:
         tools = []
         deferred = {}
@@ -160,10 +200,13 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
             else:
                 tools.append(item)
         if (turn := DEFERRED_MCP_TURN.get()) is not None:
+            turn.available = frozenset(deferred)
             selected = request.state.get("talon_mcp_selection", [])
             bindings = [deferred[name] for name in selected if name in deferred]
             turn.active = frozenset(item.name for item in bindings)
             tools.extend(bindings)
+        if not deferred:
+            tools = [item for item in tools if item not in self.tools]
         return request.override(tools=tools)
 
     async def awrap_model_call(
@@ -192,16 +235,12 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
 def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:
     if not isinstance(request.model, BaseChatOpenAI):
         return request
-    # Native search also selects Responses when the model uses automatic routing.
-    if not request.model.use_responses_api and {"type": "tool_search"} not in request.tools:
+    if not request.model.use_responses_api:
         return request
     tools = []
     for item in request.tools:
         if isinstance(item, BaseTool) and (item.metadata or {}).get(MCP_TOOL_METADATA_KEY):
-            definition = convert_to_openai_tool(item, strict=False)
-            if (item.extras or {}).get("defer_loading"):
-                definition["defer_loading"] = True
-            tools.append(definition)
+            tools.append(convert_to_openai_tool(item, strict=False))
         else:
             tools.append(item)
     return request.override(tools=tools)

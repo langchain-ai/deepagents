@@ -572,6 +572,8 @@ arrives as that command's own response; see [Discord](#discord) below.
 
 ## MCP Tools
 
+The Main Agent and its Workers discover ordinary MCP tools through Talon's local catalog and load tool schemas after selection, regardless of model provider. Set `DEEPAGENTS_TALON_DEFER_MCP_TOOLS=0` before starting Talon to bind ordinary MCP tools eagerly across agents. Skill-only tools remain outside this catalog.
+
 Talon loads MCP servers from `~/.deepagents/.mcp.json`. Set `DEEPAGENTS_TALON_MCP_CONFIG` to use a different path. For user-level MCP servers, edit the standard file:
 
 ```json

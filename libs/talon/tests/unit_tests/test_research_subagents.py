@@ -262,6 +262,7 @@ async def test_local_subagents_retain_mcp_protections(
     )
     child = ToolModel(
         responses=[
+            AIMessage(content="", tool_calls=[_call("select_mcp_tools", names=["remote_search"])]),
             AIMessage(content="", tool_calls=[_call("remote_search", query="", optional="")]),
             AIMessage(content="Research complete"),
         ]

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, cast
 
 from deepagents.middleware.memory import MEMORY_SYSTEM_PROMPT, MemoryState
 from deepagents.middleware.skills import SkillsMiddleware, SkillsState
-from langchain.agents.middleware.types import ModelRequest
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import BaseTool
@@ -28,12 +27,10 @@ from deepagents_talon.mcp_middleware import (
 from deepagents_talon.memory import TalonMemoryMiddleware
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
     from deepagents.backends.protocol import BackendProtocol
-    from langchain_core.language_models import BaseChatModel
 
-    from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
     from deepagents_code.skills.load import ExtendedSkillMetadata
 
 _MAX_MESSAGES = 10_000
@@ -41,8 +38,7 @@ _MAX_MESSAGES = 10_000
 
 def _initial_tools(
     graph: object,
-    resolve_model: Callable[[], BaseChatModel],
-    tool_search: MCPProviderToolSearchMiddleware,
+    deferred: frozenset[str],
 ) -> tuple[list[ToolEntry] | None, str]:
     entries = collect_tools_from_agent(graph)
     if not entries:
@@ -54,17 +50,6 @@ def _initial_tools(
         if isinstance(tool, BaseTool) and (tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
     ]
     hidden = {tool.name for tool in mcp if (tool.metadata or {}).get(MCP_SKILL_ONLY_METADATA_KEY)}
-    ordinary = [tool for tool in mcp if tool.name not in hidden]
-    deferred: set[str] = set()
-    search = []
-    if ordinary:
-        request = ModelRequest(model=resolve_model(), messages=[], tools=[*ordinary])
-        prepared = tool_search._prepare(request)  # noqa: SLF001  # Apply the graph's real loader without invoking the model.
-        for definition in prepared.tools:
-            if isinstance(definition, dict):
-                search.append(ToolEntry(definition["type"], "", definition))
-            elif (definition.extras or {}).get("defer_loading"):
-                deferred.add(definition.name)
     excluded = hidden | deferred
     initial = [entry for entry in entries if entry.name not in excluded]
     details = []
@@ -72,7 +57,7 @@ def _initial_tools(
         details.append(f"deferred MCP tools: {len(deferred)}")
     if hidden:
         details.append(f"skill-only tools: {len(hidden)}")
-    return [*initial, *search], ", ".join(details)
+    return initial, ", ".join(details)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,26 +69,21 @@ class ContextDoctor:
         system_prompt: Resolved authored system instructions.
         skills: Configured skill sources, in precedence order.
         memory: Configured memory paths.
-        tool_search: Native search middleware installed on the graph.
-        default_model: Resolve the graph's default model for tool discovery.
+        deferred_mcp_names: MCP schemas omitted until the model selects them.
     """
 
     backend: BackendProtocol
     system_prompt: str | None
     skills: tuple[str, ...]
     memory: tuple[str, ...]
-    default_model: Callable[[], BaseChatModel]
-    tool_search: MCPProviderToolSearchMiddleware
+    deferred_mcp_names: frozenset[str]
 
-    async def render(
-        self, graph: object, conversation_id: str, *, model: BaseChatModel | None = None
-    ) -> str:
+    async def render(self, graph: object, conversation_id: str) -> str:
         """Inspect a checkpoint and format a bounded report without changing it.
 
         Args:
             graph: Active compiled graph belonging to this configuration.
             conversation_id: Host-resolved thread identifier.
-            model: Host-selected model override.
 
         Returns:
             Estimated token counts without source contents or paths.
@@ -119,8 +99,7 @@ class ContextDoctor:
         tools, tool_detail = await asyncio.to_thread(
             _initial_tools,
             graph,
-            self.default_model if model is None else lambda: model,
-            self.tool_search,
+            self.deferred_mcp_names,
         )
         conversation, provider = await asyncio.to_thread(_usage, values)
         report = build_context_doctor_report(

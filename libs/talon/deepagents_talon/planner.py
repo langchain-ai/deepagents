@@ -711,7 +711,14 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
     "answers to Planner questions. Use `search_planner_history`, `read_planner_history`, and "
     "`list_planner_history` to inspect past Planner activity (including before `/planner reset`). "
-    "Read per-goal markdown notes under `{planner_dir}` on demand."
+    "Read per-goal markdown notes under `{planner_dir}` on demand. "
+    "The `planner_goals` block is the Planner's last-written snapshot of `GOALS.md` and "
+    "may be stale. "
+    "When using a row to answer what is current or needs the Owner's attention, verify the "
+    "relevant external state live first. Batch related read-only checks when practical. "
+    "If live verification is unavailable or inconclusive, label relevant snapshot details "
+    "as historical and unverified, give the last verified time if known, and omit those "
+    "items from the current action list."
 )
 
 _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestrator.

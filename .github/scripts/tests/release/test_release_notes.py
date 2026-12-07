@@ -311,7 +311,12 @@ def test_mutation_workflow_commands_are_target_only() -> None:
         acknowledge = next(
             step for step in job["steps"] if step.get("id") == "acknowledge"
         )
-        assert acknowledge["if"] == "github.event_name == 'issue_comment'"
+        expected_acknowledge_if = "github.event_name == 'issue_comment'"
+        if job_name == "apply":
+            # A chained apply after `@release-bot draft` must leave the draft
+            # command's reactions alone.
+            expected_acknowledge_if += " && needs.validate.outputs.command == 'apply'"
+        assert acknowledge["if"] == expected_acknowledge_if
         assert acknowledge["continue-on-error"] is True
         assert acknowledge["with"]["retries"] == 3
         assert "acknowledgeCommand" in acknowledge["with"]["script"]
@@ -341,6 +346,28 @@ def test_mutation_workflow_commands_are_target_only() -> None:
             if job_name == "draft"
             else "Validate override and prepare changelog/body edits"
         )
+
+    # Apply runs automatically after every successful draft, bound to the head
+    # the draft was generated against, and still runs for a manual apply (when
+    # draft is skipped, which is why the condition needs `!cancelled()`).
+    draft_job = workflow["jobs"]["draft"]
+    apply_job = workflow["jobs"]["apply"]
+    assert draft_job["outputs"]["head"] == "${{ steps.post.outputs.head }}"
+    assert apply_job["needs"] == ["validate", "draft"]
+    apply_if = apply_job["if"]
+    assert apply_if.startswith("!cancelled() &&")
+    assert "needs.validate.outputs.command == 'apply'" in apply_if
+    assert "needs.validate.outputs.command == 'draft'" in apply_if
+    assert "needs.draft.result == 'success'" in apply_if
+    assert "needs.draft.outputs.head != ''" in apply_if
+    apply_heads = {
+        step["env"]["PR_HEAD"]
+        for step in apply_job["steps"]
+        if "PR_HEAD" in step.get("env", {})
+    }
+    assert apply_heads == {
+        "${{ needs.draft.outputs.head || needs.validate.outputs.head }}"
+    }
 
     # No long-lived bot PAT: repository mutations go through short-lived App tokens.
     # This also covers the old DCODE_RELEASE_BOT_TOKEN name as a substring.

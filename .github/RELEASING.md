@@ -311,10 +311,9 @@ The [release workflow (`.github/workflows/release.yml`)](https://github.com/lang
 
 1. **Setup** - Resolves package name to working directory
 2. **Build** - Creates distribution package
-3. **Release Notes** + **Pre-release Checks** - Run in parallel; release notes extracts the changelog, appends a collapsible package-scoped Git log (newest commit first, up to 100 commits, truncated further if the log grows large), collects contributor shoutouts, and adds a **Special thanks** section crediting the users who filed the issues the release's PRs closed; pre-release checks run tests against the built package. When CI on the release PR already passed this package's unit tests on identical code (curated changelog aside, and main unchanged since) and the wheel ships those source files byte for byte, the checks reuse that result instead of re-running the suite; the run's summary links the CI results it relied on. Dispatch with `full-unit-tests=true` to always run the suite
-4. **Test PyPI** - Publishes to test.pypi.org for validation (after pre-release checks pass)
-5. **Publish** - Publishes to PyPI (requires Test PyPI to succeed)
-6. **Mark Release** - Creates a published GitHub release with the built artifacts; updates PR labels. For the SDK (`libs/deepagents`), we set it as the repository's `latest` (unless it's a pre-release).
+3. **Release Notes** + **Pre-release Checks** + **Test PyPI** - Run in parallel; release notes extracts the changelog, appends a collapsible package-scoped Git log (newest commit first, up to 100 commits, truncated further if the log grows large), collects contributor shoutouts, and adds a **Special thanks** section crediting the users who filed the issues the release's PRs closed; pre-release checks run tests against the built package. When CI on the release PR already passed this package's unit tests on identical code (curated changelog aside, and main unchanged since) and the wheel ships those source files byte for byte, the checks reuse that result instead of re-running the suite; the run's summary links the CI results it relied on. Dispatch with `full-unit-tests=true` to always run the suite; Test PyPI publishes to test.pypi.org for validation
+4. **Publish** - Publishes to PyPI (requires pre-release checks and Test PyPI to succeed)
+5. **Mark Release** - Creates a published GitHub release with the built artifacts; updates PR labels. For the SDK (`libs/deepagents`), we set it as the repository's `latest` (unless it's a pre-release).
 
 ### Release PR Labels
 
@@ -973,7 +972,7 @@ The source of truth for release notes is the merged package `CHANGELOG.md`. For 
 
 ### Release Failed: Pre-release Checks
 
-The `pre-release-checks` job runs after the package is built but before anything is published. If it fails, nothing reached PyPI or GitHub Releases, but the release PR is already merged. release-please will not retry on its own. This is **Case A** in the [Hotfix Protocol](#case-a--release-failed-before-pypi-publish).
+The `pre-release-checks` job runs after the package is built and gates the PyPI publish. If it fails, nothing reached PyPI or GitHub Releases (the build may already be on TestPyPI, which runs in parallel; that's harmless), but the release PR is already merged. release-please will not retry on its own. This is **Case A** in the [Hotfix Protocol](#case-a--release-failed-before-pypi-publish).
 
 **Steps:**
 

@@ -1691,7 +1691,7 @@ _EXECUTE_TOOL_DESCRIPTION_TEMPLATE = """Executes a shell command in an isolated 
 Usage:
 - Quote paths containing spaces (e.g. cd "/path/with spaces").
 - Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); use newlines only in quoted strings or quoted heredocs.
-- Use a quoted heredoc for multiline Python. Backslash-escaped quote delimiters in f-string expressions cause a SyntaxError. Use ordinary quotes as shown, with the closing EOF on a line by itself:
+- For multiline Python, use a quoted heredoc:
 python3 - <<'EOF'
 r = {{'id': 1}}
 print(f"ID: {{r['id']}}")

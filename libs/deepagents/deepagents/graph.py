@@ -313,6 +313,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     debug: bool = False,
     name: str | None = None,
     cache: BaseCache | None = None,
+    default_prompt_caching: bool = True,
 ) -> CompiledStateGraph[AgentState[ResponseT], ContextT, InputAgentState, OutputAgentState[ResponseT]]:  # ty: ignore[invalid-type-arguments]  # ty can't verify generic TypedDicts satisfy StateLike bound
     r"""Create a deep agent.
 
@@ -813,9 +814,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             if subagent_skills is not None:
                 subagent_middleware.append(SkillsMiddleware(backend=backend, sources=subagent_skills))
 
-            append_prompt_caching_middleware(subagent_middleware)
+            if default_prompt_caching:
+                append_prompt_caching_middleware(subagent_middleware)
             if is_forked and memory is not None:
-                subagent_middleware.append(MemoryMiddleware(backend=backend, sources=memory, add_cache_control=True))
+                subagent_middleware.append(MemoryMiddleware(backend=backend, sources=memory, add_cache_control=default_prompt_caching))
             subagent_middleware.append(ModelRefusalMiddleware())
 
             _subagent_matched_classes: set[type[AgentMiddleware[Any, Any, Any]]] = set()
@@ -912,7 +914,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         if skills is not None:
             gp_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
 
-        append_prompt_caching_middleware(gp_middleware)
+        if default_prompt_caching:
+            append_prompt_caching_middleware(gp_middleware)
         gp_middleware.append(ModelRefusalMiddleware())
         _gp_original_name_to_index = {m.name: i for i, m in enumerate(gp_middleware)}
         gp_middleware = _apply_excluded_middleware(
@@ -1010,7 +1013,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         # routing middleware). Kept out of `_main_core_names` so novel user
         # middleware still lands ahead of it.
         deepagent_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
-    append_prompt_caching_middleware(deepagent_middleware)
+    if default_prompt_caching:
+        append_prompt_caching_middleware(deepagent_middleware)
     if memory is not None:
         # MemoryMiddleware applies the cache_control breakpoint only when the
         # request model is Anthropic, making it safe to enable unconditionally.
@@ -1018,7 +1022,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             MemoryMiddleware(
                 backend=backend,
                 sources=memory,
-                add_cache_control=True,
+                add_cache_control=default_prompt_caching,
             )
         )
     main_interrupt_on = _merge_fs_interrupt_on(

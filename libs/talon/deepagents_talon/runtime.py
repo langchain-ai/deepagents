@@ -33,8 +33,10 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
+from langchain_core.callbacks import AsyncCallbackManager
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool, ToolException, tool
+from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command
@@ -110,6 +112,7 @@ from deepagents_talon.observability import (
     AgentActivityCallback,
     UserInterruptionCallback,
     agent_activity_logging_enabled,
+    close_cancelled_model_runs,
     langsmith_trace_context,
     langsmith_tracing_enabled,
     log_event,
@@ -152,7 +155,7 @@ if TYPE_CHECKING:
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
     from langchain.agents.middleware import AgentState, InterruptOnConfig
     from langchain.agents.middleware.types import AgentMiddleware
-    from langchain_core.callbacks import AsyncCallbackHandler
+    from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langgraph.types import Checkpointer
     from langsmith.run_trees import RunTree
@@ -1424,7 +1427,6 @@ class DeepAgentRuntime:
             }
         if activity is not None:
             config["callbacks"] = [activity]
-        self._add_interruption_callback(config)
         tracing = get_tracing_context()
         tracing["enabled"] = True
         with (
@@ -1443,11 +1445,15 @@ class DeepAgentRuntime:
                 else contextlib.nullcontext()
             ) as turn,
         ):
+            tracer = self._configure_turn_callbacks(config) if turn is not None else None
             try:
                 state = await self._invoke_payload_attempts(payload, conversation_id, config, turn)
             except asyncio.CancelledError as exc:
-                if turn is not None:
-                    await UserInterruptionCallback().on_chain_error(exc, run_id=turn.id)
+                with contextlib.suppress(asyncio.CancelledError):
+                    if turn is not None:
+                        if tracer is not None:
+                            await asyncio.to_thread(close_cancelled_model_runs, tracer, turn, exc)
+                        await UserInterruptionCallback().on_chain_error(exc, run_id=turn.id)
                 raise
             if turn is not None:
                 turn.end(outputs=state if isinstance(state, dict) else {"output": state})
@@ -1496,11 +1502,15 @@ class DeepAgentRuntime:
         msg = "agent invocation retry loop exited unexpectedly"
         raise RuntimeError(msg)
 
-    def _add_interruption_callback(self, config: dict[str, object]) -> None:
-        """Observe root cancellation only when LangSmith tracing is enabled."""
-        if langsmith_tracing_enabled(self.env):
-            callbacks = cast("list[AsyncCallbackHandler]", config.setdefault("callbacks", []))
-            callbacks.append(UserInterruptionCallback())
+    def _configure_turn_callbacks(self, config: dict[str, object]) -> LangChainTracer | None:
+        """Keep the turn's tracer available for cancellation cleanup."""
+        callbacks = cast("list[BaseCallbackHandler]", config.setdefault("callbacks", []))
+        callbacks.append(UserInterruptionCallback())
+        manager = AsyncCallbackManager.configure(inheritable_callbacks=callbacks)
+        config["callbacks"] = manager
+        return next(
+            (handler for handler in manager.handlers if isinstance(handler, LangChainTracer)), None
+        )
 
     def _graph_invoke(self) -> Callable[..., Awaitable[object]]:
         graph = self._invocation_graph.get()

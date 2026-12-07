@@ -1497,6 +1497,47 @@ def test_grep_supports_legacy_backends_across_routes() -> None:
     assert capped.truncated is True
 
 
+def test_grep_ignore_case_reaches_every_route() -> None:
+    """`ignore_case` is forwarded to the default backend and to routed backends."""
+    mem_store = InMemoryStore()
+    default = StoreBackend(store=mem_store, namespace=lambda _rt: ("default",))
+    routed = StoreBackend(store=mem_store, namespace=lambda _rt: ("routed",))
+    comp = CompositeBackend(default=default, routes={"/docs/": routed})
+    comp.write("/notes.txt", "Break Costs apply")
+    comp.write("/docs/terms.txt", "BREAK COSTS are defined")
+
+    exact = comp.grep("break costs", path="/")
+    folded = comp.grep("break costs", path="/", ignore_case=True)
+    routed_only = comp.grep("break costs", path="/docs/", ignore_case=True)
+
+    assert exact.matches == []
+    assert folded.matches is not None
+    assert sorted(m["path"] for m in folded.matches) == ["/docs/terms.txt", "/notes.txt"]
+    assert routed_only.matches is not None
+    assert [m["path"] for m in routed_only.matches] == ["/docs/terms.txt"]
+
+
+def test_grep_ignore_case_errors_on_backend_without_support() -> None:
+    """A route whose `grep` predates `ignore_case` errors instead of matching case-sensitively."""
+
+    class LegacyBackend(BackendProtocol):
+        def grep(  # ty: ignore[invalid-method-override]  # Intentionally models the old public signature.
+            self,
+            pattern: str,
+            path: str | None = None,
+            glob: str | None = None,
+        ) -> GrepResult:
+            return GrepResult(matches=[{"path": "/legacy.txt", "line": 1, "text": pattern}])
+
+    comp = CompositeBackend(default=LegacyBackend(), routes={})
+
+    assert comp.grep("needle", path="/").matches == [{"path": "/legacy.txt", "line": 1, "text": "needle"}]
+    result = comp.grep("needle", path="/", ignore_case=True)
+    assert result.matches is None
+    assert result.error is not None
+    assert "ignore_case" in result.error
+
+
 def test_glob_path_stripping_matches_get_backend_and_key() -> None:
     """Verify glob strips route prefix the same way as _get_backend_and_key."""
     mem_store = InMemoryStore()

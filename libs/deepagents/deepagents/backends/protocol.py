@@ -503,6 +503,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> "GrepResult":
         """Search for a literal text pattern in files.
 
@@ -540,6 +541,13 @@ class BackendProtocol(abc.ABC):  # noqa: B024
                 `max_count` matches with none dropped is reported complete
                 (`truncated=False`). Interpreted as a total cap, not a per-file
                 cap.
+            ignore_case: Match `pattern` case-insensitively, still as a literal
+                string.
+
+                Backends written before this option was added don't accept it.
+                Callers that go through the middleware or `CompositeBackend`
+                get an error result for those backends instead of a silent
+                case-sensitive search.
 
         Examples:
             - `'*.py'` - only search Python files
@@ -562,6 +570,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> "GrepResult":
         """Async version of `grep`.
 
@@ -574,8 +583,13 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         are trimmed afterward. Either way the return value is always passed
         through `_apply_grep_max_count` (a no-op when already within the cap), so
         callers get the same guarantee regardless of which path runs.
+
+        `ignore_case` is forwarded the same way; a `grep` that doesn't accept it
+        gets an error result rather than a silent case-sensitive search.
         """
-        grep_kwargs = {"max_count": max_count} if _method_accepts_max_count(type(self), "grep") else {}
+        grep_kwargs = _grep_call_kwargs(type(self), "grep", max_count=max_count, ignore_case=ignore_case)
+        if grep_kwargs is None:
+            return GrepResult(error=_GREP_IGNORE_CASE_UNSUPPORTED_ERROR)
         grep_call = partial(self.grep, pattern, path, glob, **grep_kwargs)
         try:
             result = await asyncio.wait_for(
@@ -957,6 +971,60 @@ class SandboxBackendProtocol(BackendProtocol):
         if timeout is not None and execute_accepts_timeout(type(self)):
             return await asyncio.to_thread(self.execute, command, timeout=timeout)
         return await asyncio.to_thread(self.execute, command)
+
+
+class _GrepKwargs(TypedDict, total=False):
+    """Optional keywords forwarded to a backend's `grep` or `agrep`."""
+
+    max_count: int | None
+    ignore_case: bool
+
+
+_GREP_IGNORE_CASE_UNSUPPORTED_ERROR: Final = "Error: this backend does not support case-insensitive search. Retry without `ignore_case`."
+"""Returned when `ignore_case=True` reaches a backend whose `grep` predates the option."""
+
+
+@lru_cache(maxsize=256)
+def _method_accepts_ignore_case(cls: type[BackendProtocol], method_name: Literal["grep", "agrep"]) -> bool:
+    """Check whether a backend method accepts the optional `ignore_case` keyword."""
+    try:
+        sig = inspect.signature(getattr(cls, method_name))
+    except (AttributeError, ValueError, TypeError):
+        logger.warning(
+            "Could not inspect signature of %s.%s; assuming ignore_case is not supported.",
+            cls.__qualname__,
+            method_name,
+            exc_info=True,
+        )
+        return False
+    return "ignore_case" in sig.parameters or any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in sig.parameters.values())
+
+
+def _grep_call_kwargs(
+    cls: type[BackendProtocol],
+    method_name: Literal["grep", "agrep"],
+    *,
+    max_count: int | None,
+    ignore_case: bool,
+) -> "_GrepKwargs | None":
+    """Build the optional keywords a backend's `grep` or `agrep` accepts.
+
+    `ignore_case` is only sent when requested, so backends that predate it keep
+    working for case-sensitive searches.
+
+    Returns:
+        The keyword arguments, or `None` when `ignore_case` is requested but the
+        backend cannot honor it. Callers turn `None` into an error result:
+        unlike `max_count`, case folding cannot be applied after the search.
+    """
+    kwargs: _GrepKwargs = {}
+    if _method_accepts_max_count(cls, method_name):
+        kwargs["max_count"] = max_count
+    if ignore_case:
+        if not _method_accepts_ignore_case(cls, method_name):
+            return None
+        kwargs["ignore_case"] = True
+    return kwargs
 
 
 @lru_cache(maxsize=256)

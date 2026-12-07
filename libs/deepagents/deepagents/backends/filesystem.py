@@ -663,11 +663,9 @@ class FilesystemBackend(BackendProtocol):
                 returned via that tool never carry context.
             ignore_case: Match the literal pattern case-insensitively.
 
-                Like `context_lines`, this is a backend-level API that is not
-                exposed through the agent-facing `grep` tool. ripgrep uses
-                simple case folding while the Python fallback uses
-                `str.casefold`, so the two engines can disagree on characters
-                whose full folding expands, such as `ß` and `ss`.
+                ripgrep uses simple case folding while the Python fallback
+                uses `str.casefold`, so the two engines can disagree on
+                characters whose full folding expands, such as `ß` and `ss`.
 
         Returns:
             `GrepResult` with matches or error. When `context_lines > 0` and some
@@ -901,8 +899,8 @@ class FilesystemBackend(BackendProtocol):
         if context_lines < 0:
             msg = "context_lines must be non-negative"
             raise ValueError(msg)
-        if context_lines == 0 and not ignore_case:
-            return await super().agrep(pattern, path, glob, max_count=max_count)
+        if context_lines == 0:
+            return await super().agrep(pattern, path, glob, max_count=max_count, ignore_case=ignore_case)
         try:
             return await asyncio.wait_for(
                 asyncio.to_thread(

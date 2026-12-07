@@ -39,8 +39,11 @@ PlannerMessageHandler = Callable[[str], Awaitable[str]]
 PlannerTurnCallback = Callable[["Sequence[PlannerEvent]"], Awaitable[None]]
 PlannerEventSource = Literal["main_agent", "wake", "worker", "restart"]
 
-PLANNER_HOME_ACTIVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "talon_planner_home_active", default=False
+PLANNER_HOME_CHECK: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
+    "talon_planner_home_check", default=None
+)
+PLANNER_TURN_ACTIVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "talon_planner_turn_active", default=False
 )
 PLANNER_MESSAGE_HANDLER: contextvars.ContextVar[PlannerMessageHandler | None] = (
     contextvars.ContextVar("talon_planner_message_handler", default=None)
@@ -527,13 +530,26 @@ PLANNER_HOME_ONLY_TOOLS = frozenset(
 """Tool names exposed to the Main Agent only inside the bound Home Conversation."""
 
 
+def _planner_home_is_active() -> bool:
+    check = PLANNER_HOME_CHECK.get()
+    return not _IN_SUBAGENT.get() and check is not None and check()
+
+
+def can_access_planner_workspace() -> bool:
+    """Allow the Planner graph and its Workers, or the current Home Agent."""
+    if PLANNER_TURN_ACTIVE.get():
+        check = PLANNER_HISTORY_BINDING_CURRENT.get()
+        return check is None or check()
+    return _planner_home_is_active()
+
+
 def current_planner_history_scope() -> ArchiveScope:
     """Return the Planner archive scope when running in the bound Home Conversation.
 
     Raises:
         ToolException: If invoked outside the bound Home Conversation or from a subagent.
     """
-    if _IN_SUBAGENT.get() or not PLANNER_HOME_ACTIVE.get():
+    if not _planner_home_is_active():
         msg = "Planner history is only available in the bound Home Conversation."
         raise ToolException(msg)
     return PLANNER_ARCHIVE_SCOPE
@@ -628,7 +644,12 @@ class PlannerHomeMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         """Filter Planner tools and inject fresh `GOALS.md` only in the Home Conversation."""
-        if _IN_SUBAGENT.get() or not PLANNER_HOME_ACTIVE.get():
+        goals_text = (
+            await _aread_goals_text(self._backend, self._goals_path)
+            if _planner_home_is_active()
+            else None
+        )
+        if not _planner_home_is_active():
             filtered = [
                 item
                 for item in request.tools
@@ -640,7 +661,6 @@ class PlannerHomeMiddleware(AgentMiddleware):
         if PLANNER_MESSAGE_HANDLER.get() is None:
             tools = [item for item in tools if getattr(item, "name", "") != "message_planner"]
 
-        goals_text = await _aread_goals_text(self._backend, self._goals_path)
         guidance = _HOME_PLANNER_INSTRUCTIONS.format(planner_dir=self._planner_dir)
         body = f"\n{goals_text}\n" if goals_text else "(No goals recorded yet.)"
         block = f'{guidance}\n\n<planner_goals path="{self._goals_path}">{body}</planner_goals>'

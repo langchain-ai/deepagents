@@ -11,10 +11,11 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
+from deepagents_talon.archive import planner_history_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
@@ -28,7 +29,8 @@ from deepagents_talon.interfaces import (
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.planner import (
-    PLANNER_HOME_ACTIVE,
+    PLANNER_ARCHIVE_SCOPE,
+    PLANNER_HOME_CHECK,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
     PlannerEvent,
@@ -36,11 +38,13 @@ from deepagents_talon.planner import (
     PlannerHomeMiddleware,
     PlannerRunner,
     PlannerState,
+    current_planner_history_scope,
     message_main_agent,
     message_planner,
     planner_thread_id,
 )
-from deepagents_talon.runtime import DeepAgentRuntime
+from deepagents_talon.runtime import DeepAgentRuntime, _planner_home_scope
+from tests.archive_helpers import open_archive
 from tests.conftest import RecordingChannel
 
 if TYPE_CHECKING:
@@ -48,6 +52,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from langchain_core.runnables import Runnable
+
+    from deepagents_talon.archive import ArchiveScope, SearchPage
 
 
 def test_planner_thread_id_tracks_thread_generation() -> None:
@@ -212,7 +218,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     async def noop(text: str) -> str:
         return text
 
-    home_token = PLANNER_HOME_ACTIVE.set(True)
+    home_token = PLANNER_HOME_CHECK.set(lambda: True)
     handler_token = PLANNER_MESSAGE_HANDLER.set(noop)
     try:
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
@@ -237,17 +243,17 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
             _IN_SUBAGENT.reset(sub_token)
     finally:
         PLANNER_MESSAGE_HANDLER.reset(handler_token)
-        PLANNER_HOME_ACTIVE.reset(home_token)
+        PLANNER_HOME_CHECK.reset(home_token)
 
     # Inside Home Conversation without message handler (relay turn): GOALS.md loaded,
     # message_planner hidden so relay turns don't ping-pong back to Planner.
-    home_token = PLANNER_HOME_ACTIVE.set(True)
+    home_token = PLANNER_HOME_CHECK.set(lambda: True)
     try:
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
         assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
         assert "Updated goal" in seen[-1].system_message.text  # type: ignore[union-attr]
     finally:
-        PLANNER_HOME_ACTIVE.reset(home_token)
+        PLANNER_HOME_CHECK.reset(home_token)
 
 
 async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file(
@@ -445,7 +451,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             AgentRequest(
                 conversation_id="home:0",
                 text="hi",
-                planner_home=True,
+                planner_home_check=lambda: True,
                 planner_message_handler=to_planner,
             )
         )
@@ -538,7 +544,7 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
         if request.metadata.get("planner_delivery"):
             agent.delivery_done.set()
             return AgentResult(text="Owner update: goal tracked.")
-        assert request.planner_home is True
+        assert request.planner_home_check is not None
         assert request.planner_message_handler is not None
         await request.planner_message_handler("Track quarterly audit")
         return AgentResult(text="Sent to Planner.")
@@ -571,7 +577,7 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
 
         delivery_reqs = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
         assert len(delivery_reqs) == 1
-        assert delivery_reqs[0].planner_home is True
+        assert delivery_reqs[0].planner_home_check is not None
         assert delivery_reqs[0].planner_message_handler is None
         assert "Audit goal recorded in GOALS.md" in delivery_reqs[0].text
         assert ("dm-home", "Owner update: goal tracked.") in channel.sent
@@ -594,11 +600,11 @@ async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path
         await asyncio.sleep(0.05)
 
         by_text = {req.text: req for req in agent.main_requests}
-        assert by_text["in shared"].planner_home is False
+        assert by_text["in shared"].planner_home_check is None
         assert by_text["in shared"].planner_message_handler is None
-        assert by_text["in other dm"].planner_home is False
+        assert by_text["in other dm"].planner_home_check is None
         assert by_text["in other dm"].planner_message_handler is None
-        assert by_text["in home"].planner_home is True
+        assert by_text["in home"].planner_home_check is not None
         assert by_text["in home"].planner_message_handler is not None
     finally:
         await host.stop()
@@ -961,3 +967,78 @@ async def test_planner_off_retry_recovers_timed_out_delivery(
     finally:
         release.set()
         await host.stop()
+
+
+async def test_old_home_loses_planner_history_access_during_rebind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    captured_search = asyncio.Event()
+    release_search = asyncio.Event()
+    denied: list[str] = []
+    calls = {
+        "search_planner_history": {"query": "private update"},
+        "read_planner_history": {"session_id": "planner:0"},
+        "list_planner_history": {},
+    }
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    async with open_archive(tmp_path / "history.sqlite") as archive:
+        tools = {
+            item.name: item
+            for item in planner_history_tools(archive, current_planner_history_scope)
+        }
+        for item in tools.values():
+            item.handle_tool_error = False
+        search_page = archive.search_page
+
+        async def paused_search(
+            scope: ArchiveScope, *, query: str = "", after: str = "", limit: int = 5
+        ) -> SearchPage:
+            captured_search.set()
+            await release_search.wait()
+            return await search_page(scope, query=query, after=after, limit=limit)
+
+        monkeypatch.setattr(archive, "search_page", paused_search)
+
+        async def handle_main(request: AgentRequest) -> AgentResult:
+            if request.text == "new home question":
+                assert request.planner_message_handler is not None
+                await request.planner_message_handler("Record a private update")
+            else:
+                with _planner_home_scope(request):
+                    search = tools["search_planner_history"]
+                    with pytest.raises(ToolException, match="Home Conversation"):
+                        await search.ainvoke(calls[search.name])
+                    denied.append("in-flight search")
+                    for name, arguments in calls.items():
+                        with pytest.raises(ToolException, match="Home Conversation"):
+                            await tools[name].ainvoke(arguments)
+                        denied.append(name)
+            return AgentResult(text="done")
+
+        async def handle_planner(request: AgentRequest) -> AgentResult:
+            await archive.record_delivery(
+                PLANNER_ARCHIVE_SCOPE, request.conversation_id, "private update"
+            )
+            return AgentResult(text="")
+
+        agent.on_main = handle_main
+        agent.on_planner = handle_planner
+        await host.start()
+        try:
+            await host.receive_message(channel, _dm("owner-1", "/planner on"))
+            await host.receive_message(channel, _dm("owner-1", "old home question"))
+            await asyncio.wait_for(captured_search.wait(), timeout=2)
+            old_turn = host._tasks[agent.main_requests[0].conversation_id]
+            await host.receive_message(channel, _dm("owner-1", "/planner on", "new-home"))
+            await host.receive_message(channel, _dm("owner-1", "new home question", "new-home"))
+            await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+            page = await search_page(PLANNER_ARCHIVE_SCOPE, query="private update")
+            assert any("private update" in hit["text"] for hit in page["results"])
+            release_search.set()
+            await asyncio.wait_for(old_turn, timeout=2)
+            assert denied == ["in-flight search", *calls]
+        finally:
+            await host.stop()

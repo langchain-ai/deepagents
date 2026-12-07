@@ -2,6 +2,20 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.18](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.17...deepagents-code==0.2.18) (2026-12-07)
+
+
+### Features
+
+* **code:** show live progress while the startup auto-update installs ([#8232](https://github.com/langchain-ai/deepagents/issues/8232)) ([b883073](https://github.com/langchain-ai/deepagents/commit/b8830736c4d16d0c00883f1305d7f9d239f9c6ca))
+
+
+### Bug Fixes
+
+* **code:** skip provider SDK imports in MCP tool search checks ([9c31a34](https://github.com/langchain-ai/deepagents/commit/9c31a34e4519e6886ea7bc9ee2d57a1ef5cac7ce))
+* **code:** surface provider refusals instead of ending turns empty ([#8072](https://github.com/langchain-ai/deepagents/issues/8072)) ([057d6f9](https://github.com/langchain-ai/deepagents/commit/057d6f9d2562e49b854de4005bddabe5d1d1a412))
+* **code:** upgrade `genai-prices` to 0.3 ([#8248](https://github.com/langchain-ai/deepagents/issues/8248)) ([294f7fc](https://github.com/langchain-ai/deepagents/commit/294f7fc6ad10f78d0733d0100823bedec81981a5))
+
 ## [0.2.17](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.16...deepagents-code==0.2.17) (2026-12-07)
 
 ### Bug Fixes

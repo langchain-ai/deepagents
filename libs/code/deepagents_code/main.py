@@ -14,7 +14,7 @@ import sys
 import traceback
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, override
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -3643,18 +3643,36 @@ async def run_textual_cli_async(
 
 
 def _owned_acp_server_class(
-    server_cls: type[Any], leases: dict[str, ThreadLease]
+    server_cls: type[Any],
+    leases: dict[str, ThreadLease],
+    *,
+    context_limits: Mapping[str | None, int | None] | None = None,
+    model_params: dict[str, Any] | None = None,
 ) -> type[Any]:
-    """Build the ownership-aware ACP adapter.
+    """Build dcode's ACP adapter over `server_cls`.
+
+    Args:
+        server_cls: ACP server class to extend.
+        leases: Thread leases held by this server, keyed by session ID.
+        context_limits: Context window of each session model the agent
+            factory built, keyed by `AgentSessionContext.model`.
+        model_params: `--model-params` overrides, used for title generation.
 
     Returns:
-        An adapter reserving sessions before restoration and checkpoint writes.
+        An adapter reserving sessions before restoration and checkpoint writes,
+            and reporting dcode's context usage, cost, and thread titles.
     """
+    from deepagents_code.client.session_cost import SessionCostTracker
+    from deepagents_code.model_config import load_thread_config
+    from deepagents_code.sessions import delete_thread
     from deepagents_code.thread_ownership import (
         OWNER_KEY,
         ThreadOwnershipError,
         try_acquire,
     )
+    from deepagents_code.thread_titles import generate_thread_name
+
+    limits = context_limits or {}
 
     class OwnedAgentServer(server_cls):
         def _session_config(self, session_id: str) -> RunnableConfig:
@@ -3669,10 +3687,46 @@ def _owned_acp_server_class(
             config["configurable"][OWNER_KEY] = lease.token
             return config
 
-        def _forget_session(self, session_id: str) -> None:
-            super()._forget_session(session_id)
+        @override
+        async def session_closed(self, session_id: str) -> None:
             if lease := leases.pop(session_id, None):
                 lease.release()
+
+        @override
+        async def delete_saved_session(self, session_id: str) -> None:
+            # `delete_thread` reserves the thread itself, and also removes its
+            # side-question costs, name, and offloaded history.
+            await self.session_closed(session_id)
+            await delete_thread(session_id)
+
+        @override
+        def context_window(self, context: AgentSessionContext) -> int | None:
+            return limits.get(context.model)
+
+        @override
+        def session_cost(self, values: Mapping[str, Any]) -> float | None:
+            tracker = SessionCostTracker()
+            tracker.update_graph(values.get("_session_cost_usd"), None)
+            return tracker.graph_total
+
+        @override
+        async def session_title(
+            self, context: AgentSessionContext, messages: Sequence[Any]
+        ) -> str | None:
+            config = load_thread_config()
+            spec = config.rename_model or context.model
+            if not config.auto_rename or not spec:
+                return await super().session_title(context, messages)
+            try:
+                return await generate_thread_name(
+                    spec,
+                    messages,
+                    thread_id=context.session_id,
+                    model_params=None if config.rename_model else model_params,
+                )
+            except Exception:  # fall back to the first-line title
+                logger.warning("Session title generation failed", exc_info=True)
+                return await super().session_title(context, messages)
 
     return OwnedAgentServer
 
@@ -3834,6 +3888,7 @@ async def _run_acp_cli_async(
             from langgraph.store.memory import InMemoryStore
 
             store = InMemoryStore() if auto else None
+            context_limits: dict[str | None, int | None] = {}
 
             def build_agent(
                 context: AgentSessionContext,
@@ -3850,6 +3905,7 @@ async def _run_acp_cli_async(
                     )
                 )
                 session_model.apply_to_runtime_state()
+                context_limits[context.model] = session_model.context_limit
                 classifier_model = resolve_auto_classifier_model_for_provider(
                     session_model.provider,
                     auto_classifier_model,
@@ -3885,17 +3941,28 @@ async def _run_acp_cli_async(
                 server_cls = agent_server_cls
                 server_kwargs = {}
             leases: dict[str, ThreadLease] = {}
-            server = _owned_acp_server_class(server_cls, leases)(
+            server = _owned_acp_server_class(
+                server_cls,
+                leases,
+                context_limits=context_limits,
+                model_params=model_params,
+            )(
                 build_agent,
                 models=models,
                 load_sessions=True,
+                checkpointer=checkpointer,
                 **server_kwargs,
             )
             try:
                 await run_acp_agent(server)
             finally:
-                for lease in leases.values():
-                    lease.release()
+                try:
+                    # Clients often exit without `session/close`; stop each
+                    # session's background work before the checkpointer closes.
+                    await server.aclose()
+                finally:
+                    for lease in leases.values():
+                        lease.release()
     except KeyboardInterrupt:
         pass
     except Exception as exc:

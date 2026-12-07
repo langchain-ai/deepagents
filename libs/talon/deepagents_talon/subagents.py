@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from dataclasses import replace
+from difflib import get_close_matches
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 from uuid import uuid4
 
@@ -167,6 +169,24 @@ _DELEGATION_TOOLS = frozenset(
 )
 
 
+def _tool_selection_error(tools: object, available: Mapping[str, BaseTool]) -> str | None:
+    if tools is None:
+        return None
+    if not isinstance(tools, (list, tuple)) or any(not isinstance(name, str) for name in tools):
+        return "Specify tools as a list of unique names from get_agent_tools."
+    errors = []
+    for name, count in Counter(tools).items():
+        if name not in available:
+            matches = get_close_matches(name, available, n=3, cutoff=0.6)
+            suggestion = f" Did you mean {', '.join(matches)}?" if matches else ""
+            errors.append(f"Unknown tool {name!r}.{suggestion}")
+        if count > 1:
+            errors.append(f"Duplicate tool {name!r}.")
+    if errors:
+        return " ".join([*errors, "Use unique names from get_agent_tools."])
+    return None
+
+
 class TaskTools(AgentMiddleware):
     """Let the main agent add local subagent capabilities for each task.
 
@@ -220,6 +240,7 @@ class TaskTools(AgentMiddleware):
         )
         self._locals = {spec["name"]: cast("LocalSubAgent", spec.copy()) for spec in subagents}
         self._task: BaseTool | None = None
+        self._available: dict[str, BaseTool] = {}
 
     def bind(
         self,
@@ -264,7 +285,7 @@ class TaskTools(AgentMiddleware):
                 runtime: ToolRuntime[dict[str, object]],
                 tools: list[str] | None = None,
                 goal: str | None = None,
-            ) -> str | Command:
+            ) -> str | Command | ToolMessage:
                 del goal  # Captured by BackgroundSubagents on the tool call args.
                 return await self._invoke_delegate(
                     description, subagent_type, runtime, tools, original, available
@@ -278,11 +299,12 @@ class TaskTools(AgentMiddleware):
                 subagent_type: str,
                 runtime: ToolRuntime[dict[str, object]],
                 tools: list[str] | None = None,
-            ) -> str | Command:
+            ) -> str | Command | ToolMessage:
                 return await self._invoke_delegate(
                     description, subagent_type, runtime, tools, original, available
                 )
 
+        self._available = available
         self._task = task
         return sorted(available)
 
@@ -294,7 +316,11 @@ class TaskTools(AgentMiddleware):
         tools: list[str] | None,
         original: BaseTool,
         available: Mapping[str, BaseTool],
-    ) -> str | Command:
+    ) -> str | Command | ToolMessage:
+        if error := _tool_selection_error(tools, available):
+            if runtime.tool_call_id is None:
+                return error
+            return ToolMessage(error, tool_call_id=runtime.tool_call_id, status="error")
         if not tools:
             return await original.ainvoke(
                 {
@@ -303,8 +329,6 @@ class TaskTools(AgentMiddleware):
                     "runtime": replace(runtime, context=None),
                 }
             )
-        if len(tools) != len(set(tools)) or any(name not in available for name in tools):
-            return "Specify tools as a list of unique names from get_agent_tools."
         if subagent_type not in self._locals:
             return "Additional tools require a named local subagent."
         spec = self._locals[subagent_type].copy()
@@ -375,6 +399,10 @@ class TaskTools(AgentMiddleware):
                 return ToolMessage(
                     "Delegate from the main agent.", tool_call_id=request.tool_call["id"]
                 )
+            if error := _tool_selection_error(
+                request.tool_call["args"].get("tools"), self._available
+            ):
+                return ToolMessage(error, tool_call_id=request.tool_call["id"], status="error")
             request = request.override(tool=self._task)
         return await handler(request)
 

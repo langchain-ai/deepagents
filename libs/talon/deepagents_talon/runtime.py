@@ -351,6 +351,7 @@ class DeepAgentRuntime:
             assistant-local memory file.
         checkpointer: Optional LangGraph checkpointer. Defaults to in-memory
             checkpointing so turns in the same conversation share chat history.
+        include_breakout: Whether an attached channel can start breakout threads.
         include_web_tools: Whether to attach built-in web tools to external research.
         recursion_limit: Per-invocation graph recursion limit.
         max_retries: Retries for transient provider, parse, context-limit, and
@@ -385,6 +386,7 @@ class DeepAgentRuntime:
         memory: Sequence[str] | None = None,
         checkpointer: Checkpointer | None = None,
         include_web_tools: bool = True,
+        include_breakout: bool = False,
         recursion_limit: int = DEFAULT_RECURSION_LIMIT,
         max_retries: int = DEFAULT_MAX_RETRIES,
         max_continuations: int = DEFAULT_MAX_CONTINUATIONS,
@@ -429,6 +431,7 @@ class DeepAgentRuntime:
         self.checkpointer = _transcript_saver(
             checkpointer, assistant_dir or TalonConfig.from_env(self.env).home
         )
+        self.include_breakout = include_breakout
         self.include_web_tools = include_web_tools
         self.recursion_limit = resolved_recursion_limit
         self.max_retries = max_retries
@@ -1096,10 +1099,11 @@ class DeepAgentRuntime:
     ) -> list[BaseTool | Callable[..., object]]:
         tools: list[BaseTool | Callable[..., object]] = [
             current_time,
-            breakout,
             ask_user,
             build_send_file_tool(self.backend, max_bytes=max_media_bytes_from_env(self.env)),
         ]
+        if self.include_breakout:
+            tools.append(breakout)
         if self.verbosity > 1:
             guidance = {
                 2: " Use extremely sparingly: only for significant updates while working, "

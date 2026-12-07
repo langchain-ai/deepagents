@@ -146,6 +146,53 @@ async def test_load_accepts_the_same_cwd_spelled_differently() -> None:
     assert [info.session_id for info in listed.sessions] == [session_id]
 
 
+async def test_a_quick_disconnect_keeps_the_first_line_title() -> None:
+    checkpointer = MemorySaver()
+    titling = asyncio.Event()
+
+    class Server(AgentServerACP):
+        async def session_title(self, context: AgentSessionContext, messages: Any) -> str:
+            titling.set()
+            await asyncio.Event().wait()
+            return "never"
+
+    def build(_context: AgentSessionContext) -> Any:
+        return deep_agent(scripted_model("ok"), checkpointer=checkpointer)
+
+    harness = Harness.start(
+        build, server_class=Server, load_sessions=True, checkpointer=checkpointer
+    )
+    session_id = await harness.new_session(cwd="/repo")
+    await harness.prompt(session_id, "Rename the loader\nand its tests")
+    await asyncio.wait_for(titling.wait(), timeout=2)
+    await asyncio.wait_for(harness.server.aclose(), timeout=2)
+
+    listed = await _server(checkpointer).server.list_sessions(cwd="/repo")
+    assert [info.title for info in listed.sessions] == ["Rename the loader"]
+
+
+async def test_a_generated_title_replaces_the_first_line_title() -> None:
+    checkpointer = MemorySaver()
+
+    class Server(AgentServerACP):
+        async def session_title(self, context: AgentSessionContext, messages: Any) -> str:
+            return "Loader rename"
+
+    def build(_context: AgentSessionContext) -> Any:
+        return deep_agent(scripted_model("ok"), checkpointer=checkpointer)
+
+    harness = Harness.start(
+        build, server_class=Server, load_sessions=True, checkpointer=checkpointer
+    )
+    session_id = await harness.new_session(cwd="/repo")
+    await harness.prompt(session_id, "Rename the loader")
+    await harness.settle()
+    await harness.server.aclose()
+
+    listed = await _server(checkpointer).server.list_sessions(cwd="/repo")
+    assert [info.title for info in listed.sessions] == ["Loader rename"]
+
+
 async def test_aclose_closes_every_open_session_and_its_background_work() -> None:
     checkpointer = MemorySaver()
     released: list[str] = []

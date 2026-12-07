@@ -194,6 +194,18 @@ def _check_saved_session(session_id: str, cwd: str, metadata: Mapping[str, Any])
         )
 
 
+def _first_line_title(messages: Sequence[Any]) -> str | None:
+    """Return the first line of the first user message, cut to 80 characters."""
+    for message in messages:
+        if getattr(message, "type", None) == "human":
+            text = " ".join(
+                block["text"] for block in message.content_blocks if block.get("type") == "text"
+            )
+            first_line = text.strip().splitlines()[0] if text.strip() else ""
+            return first_line[:80] or None
+    return None
+
+
 AgentFactory: TypeAlias = Callable[
     [AgentSessionContext], CompiledStateGraph | Awaitable[CompiledStateGraph]
 ]
@@ -1279,8 +1291,12 @@ class AgentServerACP(ACPAgent):
             )
         session = self._sessions.get(session_id)
         if session is not None and session.title is None:
-            session.title = ""
             messages = values.get("messages") or []
+            # Saved with the turn, so a client that disconnects before naming ends keeps it.
+            session.title = _first_line_title(messages) or ""
+            if session.title:
+                await self._persist_options(session_id)
+                await self._send_title(session_id, session.title)
             self._spawn(session_id, self._name_session(session_id, context, messages))
 
     def _spawn(self, session_id: str, work: Coroutine[Any, Any, None]) -> None:
@@ -1344,23 +1360,27 @@ class AgentServerACP(ACPAgent):
     async def _name_session(
         self, session_id: str, context: AgentSessionContext, messages: Sequence[Any]
     ) -> None:
-        """Generate a title in the background and tell the client."""
+        """Generate a title in the background to replace the first-line one."""
         try:
             title = await self.session_title(context, messages)
         except Exception:  # noqa: BLE001  # a title is cosmetic; any override failure must not surface
             logger.warning("Session title generation failed", exc_info=True)
             title = None
         session = self._sessions.get(session_id)
-        if not title or session is None:
+        if not title or session is None or title == session.title:
             return
         session.title = title
         await self._persist_options(session_id)
+        await self._send_title(session_id, title)
+
+    async def _send_title(self, session_id: str, title: str) -> None:
+        """Tell the client the session's title."""
         update = SessionInfoUpdate(
             session_update="session_info_update",
             title=title,
             updated_at=datetime.now(UTC).isoformat(),
         )
-        # The client may have disconnected while the title was generated.
+        # The client may have disconnected after the turn ended.
         with contextlib.suppress(ConnectionError):
             await self._send(session_id, update)
 
@@ -1410,17 +1430,12 @@ class AgentServerACP(ACPAgent):
     ) -> str | None:
         """Return a title for a session after its first turn.
 
-        Defaults to the first line of the first user message. Override to
-        generate a better one; it runs in the background.
+        Defaults to the first line of the first user message, which is saved
+        as soon as the turn ends. Override to generate a better one; it runs in
+        the background, replaces the first-line title if it finishes while the
+        session is open, and is cancelled when the session closes.
         """
-        for message in messages:
-            if getattr(message, "type", None) == "human":
-                text = " ".join(
-                    block["text"] for block in message.content_blocks if block.get("type") == "text"
-                )
-                first_line = text.strip().splitlines()[0] if text.strip() else ""
-                return first_line[:80] or None
-        return None
+        return _first_line_title(messages)
 
     def _remember_decision(
         self,

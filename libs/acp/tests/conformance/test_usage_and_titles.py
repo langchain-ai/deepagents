@@ -45,8 +45,8 @@ async def test_turn_reports_usage_cost_and_a_title() -> None:
     assert (usage.used, usage.size) == (1230, 200_000)
     assert usage.cost is not None
     assert (usage.cost.amount, usage.cost.currency) == (0.25, "USD")
-    [info] = [update for update in updates if isinstance(update, SessionInfoUpdate)]
-    assert info.title == "Fix the login bug"
+    titles = [update.title for update in updates if isinstance(update, SessionInfoUpdate)]
+    assert titles == ["Fix the login bug please", "Fix the login bug"]
 
 
 async def test_no_usage_without_a_context_window_and_default_title() -> None:

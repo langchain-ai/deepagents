@@ -70,10 +70,10 @@ dependencies = [
     # The local pricing overrides resolve through two *private* upstream names,
     # `genai_prices.types._providers_from_raw` and
     # `genai_prices.data_snapshot.find_provider_by_id`. Neither is covered by any
-    # compatibility promise, and this range spans every 0.1.x patch, so re-verify
+    # compatibility promise, even within a patch release, so re-verify
     # both against `cost_tracking._build_price_overrides` and
     # `cost_tracking._find_override_model` when widening it.
-    "genai-prices>=0.2.5,<0.3.0",
+    "genai-prices>=0.3.0,<0.4.0",
 
     # Clipboard
     "pyperclip>=1.11.0",

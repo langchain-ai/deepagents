@@ -822,8 +822,8 @@ def _prices_auto_update_enabled() -> bool:
 def _start_price_updater() -> None:
     """Start the genai-prices background catalog refresh once per process.
 
-    `UpdatePrices` fetches the upstream `data.json` from
-    `raw.githubusercontent.com` hourly and installs it via
+    `UpdatePrices` fetches the pricing catalog from
+    `https://genai-prices.pydantic.dev/v1/prices` hourly and installs it via
     `set_custom_snapshot`, after which every `calc_price` call transparently
     uses the fresher catalog. `_build_price_updater` guards what may be
     installed.
@@ -1282,9 +1282,8 @@ def _build_price_overrides(
     helper `UpdatePrices.fetch` uses for the hourly catalog. Depending on a
     private name is acceptable here because the pin is narrow, this fallback is
     non-essential, and the failure is loud. What it is *not* is safe by virtue
-    of the pin: `genai-prices>=0.1.1,<0.2.0` spans every `0.1.x` patch, so the
-    name can move on a lockfile refresh with `pyproject.toml` untouched, and no
-    project promises private names survive a patch. That is why
+    of the pin: the range admits patch releases, and private names can move on
+    a lockfile refresh with `pyproject.toml` untouched. That is why
     `_report_override_dependency` warns instead of assuming stability -- and why
     the place to look when it fires is upstream's changelog rather than our pin.
     Both sources use the raw provider-array schema of upstream's

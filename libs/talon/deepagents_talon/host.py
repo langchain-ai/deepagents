@@ -52,6 +52,7 @@ from deepagents_talon.interfaces import (
     AgentResult,
     AgentRuntime,
     BackgroundRuntime,
+    BreakoutRuntime,
     ChannelAdapter,
     ChannelMessage,
     ChannelReaction,
@@ -601,6 +602,10 @@ class TalonHost:
             return
 
         self.config.ensure_home()
+        if isinstance(self.agent, BreakoutRuntime):
+            self.agent.include_breakout = any(
+                isinstance(channel, (SlackChannel, DiscordChannel)) for channel in self.channels
+            )
         await self.agent.start()
         started: list[ChannelAdapter] = []
         scheduler: CronScheduler | None = None

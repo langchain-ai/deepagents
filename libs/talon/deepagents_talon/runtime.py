@@ -456,6 +456,7 @@ class DeepAgentRuntime:
         self.checkpointer = _transcript_saver(
             checkpointer, assistant_dir or TalonConfig.from_env(self.env).home
         )
+        self.include_breakout = False
         self.include_web_tools = include_web_tools
         self.recursion_limit = resolved_recursion_limit
         self.max_retries = max_retries
@@ -1444,11 +1445,12 @@ class DeepAgentRuntime:
     ) -> list[BaseTool | Callable[..., object]]:
         tools: list[BaseTool | Callable[..., object]] = [
             current_time,
-            breakout,
             ask_user,
             message_planner,
             build_send_file_tool(self.backend, max_bytes=max_media_bytes_from_env(self.env)),
         ]
+        if self.include_breakout:
+            tools.append(breakout)
         if self.verbosity > 1:
             guidance = {
                 2: " Use extremely sparingly: only for significant updates while working, "

@@ -47,7 +47,7 @@ from deepagents._api.deprecation import warn_deprecated
 from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend, StateBackend
 from deepagents.backends.composite import _route_for_path
 from deepagents.backends.protocol import (
-    _GREP_IGNORE_CASE_UNSUPPORTED_ERROR,
+    _GREP_IGNORE_CASE_UNSUPPORTED_NOTE,
     BackendProtocol,
     DeleteResult,
     EditResult,
@@ -869,13 +869,15 @@ def _grep_backend(
     max_count: int | None,
     *,
     ignore_case: bool,
-) -> GrepResult:
-    """Call `grep` without breaking backends that use the previous signature."""
-    kwargs = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
-    if kwargs is None:
-        return GrepResult(error=_GREP_IGNORE_CASE_UNSUPPORTED_ERROR)
+) -> tuple[GrepResult, bool]:
+    """Call `grep` without breaking backends that use the previous signature.
+
+    Returns:
+        The capped result, and whether `ignore_case` reached the backend.
+    """
+    kwargs, applied = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
     result = backend.grep(pattern, path=path, glob=glob, **kwargs)
-    return _apply_grep_max_count(result, max_count)
+    return _apply_grep_max_count(result, max_count), applied
 
 
 async def _agrep_backend(
@@ -886,13 +888,15 @@ async def _agrep_backend(
     max_count: int | None,
     *,
     ignore_case: bool,
-) -> GrepResult:
-    """Call `agrep` without breaking backends that use the previous signature."""
-    kwargs = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
-    if kwargs is None:
-        return GrepResult(error=_GREP_IGNORE_CASE_UNSUPPORTED_ERROR)
+) -> tuple[GrepResult, bool]:
+    """Call `agrep` without breaking backends that use the previous signature.
+
+    Returns:
+        The capped result, and whether `ignore_case` reached the backend.
+    """
+    kwargs, applied = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
     result = await backend.agrep(pattern, path=path, glob=glob, **kwargs)
-    return _apply_grep_max_count(result, max_count)
+    return _apply_grep_max_count(result, max_count), applied
 
 
 GREP_LINE_CHAR_LIMIT = 2000
@@ -937,6 +941,7 @@ def _format_grep_tool_result(
     *,
     backend_had_matches: bool,
     ignore_case: bool = False,
+    ignore_case_unsupported: bool = False,
 ) -> tuple[str, Literal["success", "error"]]:
     """Format a backend grep result for the tool boundary.
 
@@ -949,6 +954,9 @@ def _format_grep_tool_result(
     permission filtering, so the regex hint fires only on a genuine no-match —
     not when matches existed but were all redacted by read permissions (a
     redaction miss has nothing to do with regex syntax).
+
+    `ignore_case_unsupported` adds a note that the backend searched
+    case-sensitively, so a miss isn't read as the text being absent.
     """
     matches = [_clip_grep_match(match, pattern, ignore_case=ignore_case) for match in result.matches or []]
     if result.error and not matches:
@@ -967,6 +975,8 @@ def _format_grep_tool_result(
         notes.append(GREP_TRUNCATION_NOTE)
     if not result.truncated and not matches and not backend_had_matches and (hint := regex_literal_hint(pattern)):
         notes.append(hint)
+    if ignore_case_unsupported:
+        notes.append(_GREP_IGNORE_CASE_UNSUPPORTED_NOTE)
     if notes:
         formatted_notes = "\n\n".join(notes)
         return f"{formatted}\n\n{formatted_notes}", "success"
@@ -2985,7 +2995,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
+            grep_result, ignore_case_applied = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -2995,6 +3005,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 pattern,
                 backend_had_matches=bool(matches),
                 ignore_case=ignore_case,
+                ignore_case_unsupported=not ignore_case_applied,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside
@@ -3035,7 +3046,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = await _agrep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
+            grep_result, ignore_case_applied = await _agrep_backend(
+                resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case
+            )
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -3045,6 +3058,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 pattern,
                 backend_had_matches=bool(matches),
                 ignore_case=ignore_case,
+                ignore_case_unsupported=not ignore_case_applied,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside

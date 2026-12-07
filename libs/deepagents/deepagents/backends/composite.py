@@ -10,7 +10,6 @@ from collections.abc import Sequence
 from typing import cast
 
 from deepagents.backends.protocol import (
-    _GREP_IGNORE_CASE_UNSUPPORTED_ERROR,
     BackendProtocol,
     DeleteResult,
     EditResult,
@@ -438,9 +437,7 @@ class CompositeBackend(BackendProtocol):
         ignore_case: bool,
     ) -> GrepResult:
         """Call `grep` while supporting backends with the previous signature."""
-        kwargs = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
-        if kwargs is None:
-            return GrepResult(error=_GREP_IGNORE_CASE_UNSUPPORTED_ERROR)
+        kwargs, _ = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
         raw = backend.grep(pattern, path, glob, **kwargs)
         return _apply_grep_max_count(self._coerce_grep_result(raw), max_count)
 
@@ -455,9 +452,7 @@ class CompositeBackend(BackendProtocol):
         ignore_case: bool,
     ) -> GrepResult:
         """Call `agrep` while supporting backends with the previous signature."""
-        kwargs = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
-        if kwargs is None:
-            return GrepResult(error=_GREP_IGNORE_CASE_UNSUPPORTED_ERROR)
+        kwargs, _ = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
         raw = await backend.agrep(pattern, path, glob, **kwargs)
         return _apply_grep_max_count(self._coerce_grep_result(raw), max_count)
 
@@ -494,8 +489,8 @@ class CompositeBackend(BackendProtocol):
                 if those routes would have contributed nothing. The flag is thus
                 conservative — it may over-report truncation, never under-report.
             ignore_case: Match `pattern` case-insensitively on every routed
-                backend. A searched backend that doesn't support it returns an
-                error instead of a case-sensitive result.
+                backend. A backend that doesn't support it is searched
+                case-sensitively.
 
         Returns:
             `GrepResult` with matches or error.

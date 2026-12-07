@@ -1517,8 +1517,9 @@ def test_grep_ignore_case_reaches_every_route() -> None:
     assert [m["path"] for m in routed_only.matches] == ["/docs/terms.txt"]
 
 
-def test_grep_ignore_case_errors_on_backend_without_support() -> None:
-    """A route whose `grep` predates `ignore_case` errors instead of matching case-sensitively."""
+def test_grep_ignore_case_falls_back_on_backend_without_support() -> None:
+    """A route whose `grep` predates `ignore_case` is still searched, case-sensitively, with its cap."""
+    calls: list[dict[str, object]] = []
 
     class LegacyBackend(BackendProtocol):
         def grep(  # ty: ignore[invalid-method-override]  # Intentionally models the old public signature.
@@ -1526,16 +1527,19 @@ def test_grep_ignore_case_errors_on_backend_without_support() -> None:
             pattern: str,
             path: str | None = None,
             glob: str | None = None,
+            *,
+            max_count: int | None = None,
         ) -> GrepResult:
+            calls.append({"max_count": max_count})
             return GrepResult(matches=[{"path": "/legacy.txt", "line": 1, "text": pattern}])
 
     comp = CompositeBackend(default=LegacyBackend(), routes={})
 
-    assert comp.grep("needle", path="/").matches == [{"path": "/legacy.txt", "line": 1, "text": "needle"}]
-    result = comp.grep("needle", path="/", ignore_case=True)
-    assert result.matches is None
-    assert result.error is not None
-    assert "ignore_case" in result.error
+    result = comp.grep("needle", path="/", max_count=5, ignore_case=True)
+
+    assert result.error is None
+    assert result.matches == [{"path": "/legacy.txt", "line": 1, "text": "needle"}]
+    assert calls == [{"max_count": 5}]
 
 
 def test_glob_path_stripping_matches_get_backend_and_key() -> None:

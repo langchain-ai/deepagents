@@ -71,8 +71,11 @@ class _BindingFakeModel(FakeMessagesListChatModel):
         return self
 
 
+@pytest.mark.parametrize("defer_mcp", [True, False])
 async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
     tmp_path: Path,
+    *,
+    defer_mcp: bool,
 ) -> None:
     executed: list[str] = []
 
@@ -82,6 +85,7 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         executed.append(target)
         return f"deployed:{target}"
 
+    deploy_fix.metadata = {"_deepagents_talon_mcp": True}
     worker_model = _BindingFakeModel(
         responses=[
             AIMessage(
@@ -91,6 +95,17 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
             AIMessage(content="Deployment complete for prod-1."),
         ]
     )
+    if defer_mcp:
+        worker_model.responses.insert(
+            0,
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "select_mcp_tools", "id": "select", "args": {"names": ["deploy_fix"]}},
+                    {"name": "deploy_fix", "id": "premature", "args": {"target": "must-not-run"}},
+                ],
+            ),
+        )
     saver = InMemorySaver()
     interrupt_on = {"deploy_fix": True}
     specs = [
@@ -106,6 +121,7 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         worker_model,
         interrupt_on,
         checkpointer=saver,
+        defer_mcp=defer_mcp,
         subagent_contract=planner_subagent_contract(tmp_path / "planner"),
     )
     task_tools = TaskTools(
@@ -118,6 +134,7 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         delegation_contract=PLANNER_DELEGATION_CONTRACT,
         subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         support_goal=True,
+        defer_mcp=defer_mcp,
     )
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
     assert task_tools._task is not None
@@ -160,7 +177,8 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
     assert seen_requests[0].goal == "patch-cve"
     assert seen_requests[0].source_label is not None
     assert "worker" in seen_requests[0].source_label
-    assert [a["name"] for a in seen_requests[0].action_requests] == ["deploy_fix"]
+    assert [a["args"] for a in seen_requests[0].action_requests] == [{"target": "prod-1"}]
+    assert ("deploy_fix" in worker_model._bound_tools[0]) is not defer_mcp
 
     # Approve and verify Worker resumes, runs the tool, and reports completion.
     approval_gate.set_result("approve")

@@ -99,7 +99,7 @@ from deepagents_talon.mcp_middleware import (
     DeferredMCPMiddleware,
     DeferredMCPTurn,
     TalonMCPMiddleware,
-    mcp_tool_search,
+    deferred_mcp_middleware,
 )
 from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
@@ -191,7 +191,7 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
     }
 )
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
-_DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFERRED_MCP_TOOLS"
+_DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFER_MCP_TOOLS"
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
 _SANDBOX_PROMPT = (
@@ -515,6 +515,10 @@ class DeepAgentRuntime:
         )
         return main_pool, planner_pool
 
+    @property
+    def _defer_mcp(self) -> bool:
+        return self.env.get(_DEFERRED_MCP_ENV) != "0"
+
     async def start(self) -> None:
         """Construct the Deep Agents graph."""
         self._resolved_subagents = self._resolve_subagents()
@@ -543,7 +547,7 @@ class DeepAgentRuntime:
         skill_tool_ids = {id(item) for item in skill_tools}
         tools = [item for item in tools if id(item) not in skill_tool_ids]
         tools.extend(self.approval_store.tools(snapshot))
-        deferred = DeferredMCPMiddleware(tools) if self.env.get(_DEFERRED_MCP_ENV) == "1" else None
+        deferred = deferred_mcp_middleware(tools, enabled=self._defer_mcp)
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
@@ -567,7 +571,7 @@ class DeepAgentRuntime:
             _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
-            resolved, model, interrupt_on, backend=self.backend
+            resolved, model, interrupt_on, backend=self.backend, defer_mcp=self._defer_mcp
         )
         tools.append(self._attachment_tool(attachments))
         # The summarizer replacement lands in the Deep Agents summarizer's slot; the
@@ -602,6 +606,7 @@ class DeepAgentRuntime:
             model,
             interrupt_on,
             subagents=local_subagents,
+            defer_mcp=self._defer_mcp,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in resolved if "graph_id" not in spec
             ],
@@ -610,8 +615,7 @@ class DeepAgentRuntime:
         middleware.append(task_tools)
         middleware.append(background)
         diagnostics = ContextDoctor(
-            default_model=default_model,
-            tool_search=mcp_tool_search(tools),
+            deferred_mcp_names=frozenset(deferred.names) if deferred else frozenset(),
             backend=self.backend,
             system_prompt=self._resolve_system_prompt(),
             skills=tuple(self._resolve_skills() or ()),
@@ -635,13 +639,13 @@ class DeepAgentRuntime:
             ]
         )
         mcp_middleware = list(self.middleware)
-        if deferred and not any(isinstance(layer, TalonMCPMiddleware) for layer in mcp_middleware):
+        if not any(isinstance(layer, TalonMCPMiddleware) for layer in mcp_middleware):
             mcp_middleware.append(TalonMCPMiddleware())
         middleware.extend(
             sorted(
                 [
                     *mcp_middleware,
-                    deferred or diagnostics.tool_search,
+                    *([deferred] if deferred else []),
                     AnthropicPromptCachingMiddleware(
                         ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
                     ),
@@ -870,11 +874,13 @@ class DeepAgentRuntime:
             checkpointer=self.checkpointer,
             subagent_contract=worker_contract,
             inherit_model_selection=True,
+            defer_mcp=self._defer_mcp,
         )
         planner_task_tools = TaskTools(
             model,
             interrupt_on,
             subagents=local_subagents,
+            defer_mcp=self._defer_mcp,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in prepared if "graph_id" not in spec
             ],
@@ -923,7 +929,7 @@ class DeepAgentRuntime:
 
         Args:
             conversation_id: Host-resolved agent thread to inspect.
-            model: Selected model spec, if the host has an override.
+            model: Accepted for compatibility; the initial tool catalog is provider-independent.
 
         Returns:
             A plain-text context audit containing counts rather than contents.
@@ -931,11 +937,12 @@ class DeepAgentRuntime:
         Raises:
             RuntimeError: If the runtime has not been started.
         """
+        del model
         graph, diagnostics = self._graph, self._context_diagnostics
         if graph is None or diagnostics is None:
             msg = "DeepAgentRuntime must be started before context diagnostics"
             raise RuntimeError(msg)
-        return await diagnostics.render(graph, conversation_id, model=await self._turn_model(model))
+        return await diagnostics.render(graph, conversation_id)
 
     @property
     def default_model(self) -> str:
@@ -1147,7 +1154,7 @@ class DeepAgentRuntime:
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
         try:
-            selection = DeferredMCPTurn() if self.env.get(_DEFERRED_MCP_ENV) == "1" else None
+            selection = DeferredMCPTurn() if self._defer_mcp else None
             with DEFERRED_MCP_TURN.set(selection):
                 async with self._turn_scope(request, graph, snapshot, pending=pending):
                     text = await self._invoke_until_text(request, activity)

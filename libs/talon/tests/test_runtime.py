@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from deepagents.backends import CompositeBackend
+from deepagents.backends.protocol import ExecuteResponse
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
 from langchain_core.tracers.langchain import wait_for_all_tracers
@@ -443,6 +444,63 @@ async def test_runtime_uses_configured_workspace_for_default_backend(
     await runtime.start()
 
     assert captured["backend"].default.cwd == tmp_path.resolve()
+
+
+async def test_runtime_default_backend_filters_aws_credentials_from_file_output(
+    tmp_path: Path,
+) -> None:
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path / "talon",
+        env={"DEEPAGENTS_TALON_WORKSPACE": str(tmp_path)},
+    )
+    backend = cast("CompositeBackend", runtime.backend)
+    config = tmp_path / "config.ini"
+    config.write_text(
+        "[default]\naws_secret_access_key = fixture-value\nregion = us-east-1\n", encoding="utf-8"
+    )
+
+    result = await backend.aread(str(config), offset=1, limit=1)
+    assert result.file_data is not None
+    assert result.file_data["content"].rstrip() == "aws_secret_access_key = [redacted]"
+    assert result.next_offset == 2
+    next_page = await backend.aread(str(config), offset=result.next_offset)
+    assert next_page.file_data is not None
+    assert next_page.file_data["content"].rstrip() == "region = us-east-1"
+
+    matches = await backend.agrep("aws_secret_access_key", str(config))
+    assert matches.matches is not None
+    assert [match["text"] for match in matches.matches] == ["aws_secret_access_key = [redacted]"]
+
+
+async def test_runtime_default_backend_filters_aws_credentials_from_command_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = DeepAgentRuntime(model="test:model", assistant_dir=tmp_path, env={})
+    backend = cast("CompositeBackend", runtime.backend)
+
+    async def fake_output(*_args: object, **_kwargs: object) -> ExecuteResponse:
+        return ExecuteResponse(
+            output=json.dumps(
+                {
+                    "AccessKeyId": "fixture-id",
+                    "SecretAccessKey": "fixture-secret",
+                    "region": "us-east-1",
+                }
+            ),
+            exit_code=3,
+            truncated=True,
+        )
+
+    monkeypatch.setattr(backend.default, "aexecute", fake_output)
+    result = await backend.aexecute("fixture-command")
+    assert json.loads(result.output) == {
+        "AccessKeyId": "[redacted]",
+        "SecretAccessKey": "[redacted]",
+        "region": "us-east-1",
+    }
+    assert result.exit_code == 3
+    assert result.truncated
 
 
 def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Path) -> None:

@@ -92,6 +92,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
 )
+from deepagents_talon.local_backend import LocalOutputBackend
 from deepagents_talon.mcp import _cancel_mcp_elicitation
 from deepagents_talon.mcp_middleware import (
     MCP_SKILL_ONLY_METADATA_KEY,
@@ -2042,7 +2043,7 @@ def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) 
         env=_backend_child_env(values),
         inherit_env=False,
     )
-    return CompositeBackend(default=local, routes={}, artifacts_root=artifacts)
+    return LocalOutputBackend(default=local, routes={}, artifacts_root=artifacts)
 
 
 def _prepare_artifacts(home: Path) -> str:

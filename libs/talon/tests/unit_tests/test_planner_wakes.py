@@ -347,7 +347,7 @@ async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) 
             AgentRequest(
                 conversation_id="home:0",
                 text="Hi",
-                planner_home=True,
+                planner_home_check=lambda: True,
                 metadata={"channel": "slack", "conversation_id": "dm-home"},
             )
         )

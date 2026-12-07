@@ -11,13 +11,11 @@ import contextvars
 import json
 import logging
 import os
-from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
-from time import monotonic
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 from uuid import uuid4
 
@@ -195,8 +193,6 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
 _DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFER_MCP_TOOLS"
 _SKILL_SCAN_LIMIT = 500
-_SKILL_SCAN_TTL = 5.0
-_SKILL_SCAN_CACHE_LIMIT = 16
 _SKILLS_SEEN_LIMIT = 1024
 _SANDBOX_PROMPT = (
     "## Sandbox\n\n"
@@ -2323,23 +2319,7 @@ def _status_code(exc: BaseException) -> int | None:
     return None
 
 
-_skill_scans: OrderedDict[tuple[str, ...], tuple[float, SkillsFingerprint]] = OrderedDict()
-
-
 def _skills_fingerprint(sources: Sequence[str]) -> SkillsFingerprint:
-    """Reuse a recent skill scan for the same configured directories."""
-    key = tuple(sources)
-    now = monotonic()
-    cached = _skill_scans.pop(key, None)
-    if cached is None or now >= cached[0]:
-        cached = (now + _SKILL_SCAN_TTL, _scan_skills(key))
-    _skill_scans[key] = cached
-    if len(_skill_scans) > _SKILL_SCAN_CACHE_LIMIT:
-        _skill_scans.popitem(last=False)
-    return cached[1]
-
-
-def _scan_skills(sources: Sequence[str]) -> SkillsFingerprint:
     """Fingerprint every `<source>/<skill>/SKILL.md`, capped at `_SKILL_SCAN_LIMIT`."""
     entries: list[tuple[str, int, int]] = []
     for source in sources:

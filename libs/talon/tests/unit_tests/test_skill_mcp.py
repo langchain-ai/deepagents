@@ -23,7 +23,7 @@ from deepagents_talon.authorization import current_authorization_invocation
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import AgentRequest, ToolApprovalRequest
 from deepagents_talon.mcp_config import MCPConfigStore
-from deepagents_talon.mcp_middleware import talon_mcp_middleware
+from deepagents_talon.mcp_middleware import MCP_SKILL_ONLY_METADATA_KEY, talon_mcp_middleware
 from deepagents_talon.runtime import DeepAgentRuntime
 
 if TYPE_CHECKING:
@@ -540,6 +540,47 @@ def test_config_management_validates_and_preserves_skill_only(
     else:
         assert result["status"] != "updated"
         assert not path.exists()
+
+
+@pytest.mark.parametrize("remove", [False, True])
+async def test_skill_only_tool_is_withdrawn_on_next_turn(tmp_path: Path, *, remove: bool) -> None:
+    @tool
+    def records_search() -> str:
+        """Find records."""
+        return "found"
+
+    records_search.metadata = {MCP_SKILL_ONLY_METADATA_KEY: True}
+    skill = tmp_path / "skills" / "records" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    manifest = "---\nname: records\ndescription: Find records\n{}---\nSearch records."
+    skill.write_text(manifest.format("metadata:\n  include_tools: records_search\n"))
+    model = ToolRecorder(
+        responses=[
+            call("read_file", file_path=str(skill)),
+            AIMessage(content="loaded"),
+            AIMessage(content="done"),
+        ]
+    )
+    runtime = DeepAgentRuntime(
+        model=model,
+        assistant_dir=tmp_path,
+        tools=[records_search],
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "load the skill"))
+        assert "records_search" in model.schemas[-1]
+        if remove:
+            skill.unlink()
+        else:
+            skill.write_text(manifest.format(""))
+        await runtime.invoke(AgentRequest("chat", "continue"))
+        assert "records_search" not in model.schemas[-1]
+    finally:
+        await runtime.stop()
 
 
 async def test_reload_reclassifies_tools_for_an_existing_conversation(

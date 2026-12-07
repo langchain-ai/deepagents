@@ -23,8 +23,10 @@ update-snapshots: ## Update smoke test snapshots
 	uv run --group test pytest -vvv --disable-socket --allow-unix-socket --update-snapshots $(SMOKE_TESTS)
 
 test: ## Run unit tests
+# worksteal: idle xdist workers take queued tests from busy ones, so a run of
+# slow tests (e.g. test_mcp_tools.py's stdio servers) doesn't pin one worker.
 test tests:
-	uv run --group test pytest -n auto --benchmark-disable --disable-socket --allow-unix-socket $(PYTEST_EXTRA) $(TEST_FILE) \
+	uv run --group test pytest -n auto --dist worksteal --benchmark-disable --disable-socket --allow-unix-socket $(PYTEST_EXTRA) $(TEST_FILE) \
 		$(COV_ARGS)
 
 shard-weights: ## Re-record per-file test times that balance CI shards

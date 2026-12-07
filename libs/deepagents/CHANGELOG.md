@@ -11,6 +11,12 @@
 * **sdk:** drop redundant `read_file` pagination guidance ([#8082](https://github.com/langchain-ai/deepagents/issues/8082)) ([910eca4](https://github.com/langchain-ai/deepagents/commit/910eca49114e66620c976e28f2a3973afd0528af))
 * **sdk:** validate shared middleware exclusions once ([#8213](https://github.com/langchain-ai/deepagents/issues/8213)) ([1a78691](https://github.com/langchain-ai/deepagents/commit/1a78691df5d639707fc94a9b0a51a9e425c69dc1))
 
+### Dependencies
+
+- `langchain-anthropic`: `>=1.8.0,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langchain-core`: `>=1.9.0,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langsmith`: `>=0.16.7` → `>=0.16.8`
+
 ## [0.7.45](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.44...deepagents==0.7.45) (2026-12-06)
 
 ### Features

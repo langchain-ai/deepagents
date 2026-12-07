@@ -2,6 +2,19 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.17](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.16...deepagents-code==0.2.17) (2026-12-07)
+
+
+### Bug Fixes
+
+* **code:** detect updates for unversioned plugins ([#8199](https://github.com/langchain-ai/deepagents/issues/8199)) ([21e3f58](https://github.com/langchain-ai/deepagents/commit/21e3f581fa0e09cf2dca0b6ca037bca7548293d7))
+* **code:** stop project `.env` from selecting the LangSmith profile file ([#8084](https://github.com/langchain-ai/deepagents/issues/8084)) ([f3f2bec](https://github.com/langchain-ai/deepagents/commit/f3f2bec741aa14b289b04b193d8e1dc83c0a172a))
+
+
+### Performance Improvements
+
+* **code:** stop waiting on MCP discovery at startup and discover each server once ([#8075](https://github.com/langchain-ai/deepagents/issues/8075)) ([865eacb](https://github.com/langchain-ai/deepagents/commit/865eacb852b2a337b619d189bc7bd391e2eec069))
+
 ## [0.2.16](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.15...deepagents-code==0.2.16) (2026-11-28)
 
 ### Features

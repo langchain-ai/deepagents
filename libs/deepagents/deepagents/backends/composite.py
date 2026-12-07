@@ -437,7 +437,7 @@ class CompositeBackend(BackendProtocol):
         ignore_case: bool,
     ) -> GrepResult:
         """Call `grep` while supporting backends with the previous signature."""
-        kwargs, _ = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
+        kwargs = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
         raw = backend.grep(pattern, path, glob, **kwargs)
         return _apply_grep_max_count(self._coerce_grep_result(raw), max_count)
 
@@ -452,7 +452,7 @@ class CompositeBackend(BackendProtocol):
         ignore_case: bool,
     ) -> GrepResult:
         """Call `agrep` while supporting backends with the previous signature."""
-        kwargs, _ = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
+        kwargs = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
         raw = await backend.agrep(pattern, path, glob, **kwargs)
         return _apply_grep_max_count(self._coerce_grep_result(raw), max_count)
 

@@ -900,7 +900,7 @@ class TestFilesystemMiddleware:
         assert "BREAK COSTS" in result.content
 
     async def test_async_grep_tool_ignore_case_falls_back_on_legacy_backend(self):
-        """A backend whose `grep` predates `ignore_case` is searched case-sensitively, and the tool says so."""
+        """A backend whose `grep` predates `ignore_case` is searched case-sensitively instead of failing."""
 
         class LegacyBackend(StateBackend):
             def grep(self, pattern, path=None, glob=None):  # type: ignore[override]
@@ -913,7 +913,6 @@ class TestFilesystemMiddleware:
 
         assert result.status == "success"
         assert "/one.py" in result.content
-        assert "case-sensitive" in result.content
 
     @pytest.mark.parametrize("grep_max_count", [0, -1])
     def test_invalid_grep_max_count_raises(self, grep_max_count: int):

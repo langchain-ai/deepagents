@@ -546,7 +546,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
 
                 Backends written before this option was added don't accept it.
                 The middleware and `CompositeBackend` search those backends
-                case-sensitively instead, and the `grep` tool says so.
+                case-sensitively instead.
 
         Examples:
             - `'*.py'` - only search Python files
@@ -586,7 +586,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         `ignore_case` is forwarded when `grep` accepts it; otherwise the search
         runs case-sensitively.
         """
-        grep_kwargs, _ = _grep_call_kwargs(type(self), "grep", max_count=max_count, ignore_case=ignore_case)
+        grep_kwargs = _grep_call_kwargs(type(self), "grep", max_count=max_count, ignore_case=ignore_case)
         grep_call = partial(self.grep, pattern, path, glob, **grep_kwargs)
         try:
             result = await asyncio.wait_for(
@@ -977,20 +977,13 @@ class _GrepKwargs(TypedDict, total=False):
     ignore_case: bool
 
 
-_GREP_IGNORE_CASE_UNSUPPORTED_NOTE: Final = "Note: this backend does not support `ignore_case`, so the search was case-sensitive."
-"""Shown by the `grep` tool when the backend's `grep` predates `ignore_case`."""
-
-
 @lru_cache(maxsize=256)
 def _method_accepts_ignore_case(cls: type[BackendProtocol], method_name: Literal["grep", "agrep"]) -> bool:
     """Check whether a backend method accepts the optional `ignore_case` keyword.
 
     Logs once per backend class and method when it doesn't, since those searches
-    fall back to case-sensitive matching. The inherited `agrep` only forwards
-    `ignore_case` to a `grep` that accepts it, so it is judged by `grep`.
+    fall back to case-sensitive matching.
     """
-    if method_name == "agrep" and getattr(cls, "agrep", None) is BackendProtocol.agrep:
-        return _method_accepts_ignore_case(cls, "grep")
     try:
         sig = inspect.signature(getattr(cls, method_name))
     except (AttributeError, ValueError, TypeError):
@@ -1014,25 +1007,18 @@ def _grep_call_kwargs(
     *,
     max_count: int | None,
     ignore_case: bool,
-) -> tuple[_GrepKwargs, bool]:
+) -> _GrepKwargs:
     """Build the optional keywords a backend's `grep` or `agrep` accepts.
 
     `ignore_case` is only sent when requested and accepted, so backends that
     predate it keep working and fall back to a case-sensitive search.
-
-    Returns:
-        The keyword arguments, and `False` when `ignore_case` was requested but
-        the backend cannot honor it.
     """
     kwargs: _GrepKwargs = {}
     if _method_accepts_max_count(cls, method_name):
         kwargs["max_count"] = max_count
-    if not ignore_case:
-        return kwargs, True
-    if not _method_accepts_ignore_case(cls, method_name):
-        return kwargs, False
-    kwargs["ignore_case"] = True
-    return kwargs, True
+    if ignore_case and _method_accepts_ignore_case(cls, method_name):
+        kwargs["ignore_case"] = True
+    return kwargs
 
 
 @lru_cache(maxsize=256)

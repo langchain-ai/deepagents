@@ -2006,6 +2006,52 @@ test('an already-applied changelog does not create another commit', async t => {
   assert.equal(run.calls.updateRef.length, 0);
 });
 
+test('a draft revised after an earlier apply re-applies without re-drafting', async t => {
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  for (const mainHead of [null, MAIN_HEAD]) {
+    const workspace = tempWorkspace();
+    t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+    const run = makeGithub({
+      // HEAD is the bot's prior apply commit, so the changelog holds the
+      // previously applied curated prose rather than the generated entries.
+      comments: [overrideComment({ section: edited, mainHead, updatedAt: '2026-07-09T12:01:00Z' }), appliedComment({ appliedHead: HEAD })],
+      files: new Map([[HEAD, changelog(CURATED_SECTION)]]),
+    });
+    const state = await releaseNotes.prepareApply({
+      github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD,
+      changelogFile: workspace.file, stateFile: path.join(workspace.root, 'apply.json'), ...BOT_AUTH,
+    });
+    assert.equal(state.alreadyApplied, false);
+    assert.equal(state.contentHash, releaseNotes.sha256(edited));
+    assert.match(fs.readFileSync(workspace.file, 'utf8'), /excellent feature/);
+  }
+});
+
+test('re-applying a revised draft still refuses changelogs the bot did not apply', async t => {
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  const handEdited = CURATED_SECTION.replace('useful', 'hand-edited');
+  const cases = [
+    ['no prior apply', [overrideComment({ section: edited })], CURATED_SECTION, 'ahead'],
+    ['changelog differs from the prior apply', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD })], handEdited, 'ahead'],
+    ['prior apply used another baseline', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD, fingerprint: 'f'.repeat(64) })], CURATED_SECTION, 'ahead'],
+    ['prior apply was for another comment', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD, overrideId: 11 })], CURATED_SECTION, 'ahead'],
+    ['prior apply commit left the branch', [overrideComment({ section: edited }), appliedComment()], CURATED_SECTION, 'diverged'],
+  ];
+  for (const [name, comments, current, comparison] of cases) {
+    const workspace = tempWorkspace();
+    t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+    const run = makeGithub({ comments, comparison, files: new Map([[HEAD, changelog(current)]]) });
+    await assert.rejects(
+      releaseNotes.prepareApply({
+        github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD,
+        changelogFile: workspace.file, stateFile: path.join(workspace.root, 'apply.json'), ...BOT_AUTH,
+      }),
+      /New generated release entries appeared/,
+      name,
+    );
+  }
+});
+
 test('apply rejects a canonically-invisible PR-body edit via the exact hash', async t => {
   const workspace = tempWorkspace();
   t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));

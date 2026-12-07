@@ -1850,7 +1850,11 @@ class TalonHost:
                     message.conversation_id,
                     lambda: active and self._turn_reaches_chat(turn, agent_conversation_id),
                 ),
-                planner_home=is_home,
+                planner_home_check=(
+                    (lambda: active and self._planner_binding_is_current(handoff))
+                    if handoff is not None
+                    else None
+                ),
                 planner_message_handler=(
                     partial(self._enqueue_main_to_planner, binding=handoff)
                     if handoff is not None and is_home and not unattended
@@ -2216,7 +2220,7 @@ class TalonHost:
         breakout_handler: BreakoutHandler | None = None,
         question_handler: QuestionHandler | None = None,
         file_handler: FileSendHandler | None = None,
-        planner_home: bool = False,
+        planner_home_check: Callable[[], bool] | None = None,
         planner_message_handler: PlannerMessageHandler | None = None,
         effort: str | None = None,
     ) -> AgentResult:
@@ -2245,7 +2249,7 @@ class TalonHost:
                         breakout_handler=breakout_handler,
                         question_handler=question_handler,
                         file_handler=file_handler,
-                        planner_home=planner_home,
+                        planner_home_check=planner_home_check,
                         planner_message_handler=planner_message_handler,
                         model=model,
                         effort=effort,

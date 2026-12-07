@@ -201,7 +201,9 @@ class AgentRequest:
     file_handler: FileSendHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
-    planner_home: bool = field(default=False, kw_only=True)
+    planner_home_check: Callable[[], bool] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
     planner_message_handler: PlannerMessageHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )

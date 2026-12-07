@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.commands import COMMANDS_BY_NAME, build_help_message
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
+from deepagents_talon.planner import PLANNER_HOME_CHECK, PLANNER_TURN_ACTIVE
 from deepagents_talon.sandbox import sandbox_backend
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent
@@ -59,9 +61,10 @@ def test_sandbox_routes_planner_workspace_to_host_and_blocks_traversal(tmp_path:
     fake = _FakeSandbox()
     backend = sandbox_backend(fake, tmp_path)
 
-    backend.write(f"{tmp_path}/planner/GOALS.md", "# Goals\n")
-    with pytest.raises(ValueError, match="traversal"):
-        backend.write(f"{tmp_path}/planner/../tools.json", "{}")
+    with PLANNER_TURN_ACTIVE.set(True):
+        backend.write(f"{tmp_path}/planner/GOALS.md", "# Goals\n")
+        with pytest.raises(ValueError, match="traversal"):
+            backend.write(f"{tmp_path}/planner/../tools.json", "{}")
 
     assert (tmp_path / "planner" / "GOALS.md").read_text(encoding="utf-8") == "# Goals\n"
     assert not (tmp_path / "tools.json").exists()
@@ -266,3 +269,44 @@ async def test_planner_on_rejects_symlink_workspace_dir(tmp_path: Path) -> None:
         assert host.planner_state.enabled is False
     finally:
         await host.stop()
+
+
+@pytest.mark.parametrize(
+    ("home", "subagent", "planner", "allowed"),
+    [
+        (False, False, False, False),
+        (True, True, False, False),
+        (True, False, False, True),
+        (False, False, True, True),
+        (False, True, True, True),
+    ],
+    ids=["non-home", "main-subagent", "home", "planner", "worker"],
+)
+async def test_sandbox_planner_workspace_is_scoped_to_the_active_turn(
+    tmp_path: Path, *, home: bool, subagent: bool, planner: bool, allowed: bool
+) -> None:
+    backend = sandbox_backend(_FakeSandbox(), tmp_path)
+    directory = tmp_path / "planner"
+    goals = directory / "GOALS.md"
+    goals.write_text("Private goal", encoding="utf-8")
+    with (
+        PLANNER_HOME_CHECK.set(lambda: home),
+        _IN_SUBAGENT.set(subagent),
+        PLANNER_TURN_ACTIVE.set(planner),
+    ):
+        read = await backend.aread(str(goals))
+        listing = await backend.als(str(directory))
+        glob = await backend.aglob("GOALS.md", str(directory))
+        grep = await backend.agrep("Private goal", str(directory))
+        download = await backend.adownload_files([str(goals)])
+        edit = await backend.aedit(str(goals), "Private goal", "Edited goal")
+        write = await backend.awrite(str(goals), "Updated goal")
+
+    assert (read.file_data is not None) is allowed
+    assert bool(listing.entries) is allowed
+    assert bool(glob.matches) is allowed
+    assert bool(grep.matches) is allowed
+    assert (download[0].content is not None) is allowed
+    assert (edit.error is None) is allowed
+    assert (write.error is None) is allowed
+    assert goals.read_text(encoding="utf-8") == ("Updated goal" if allowed else "Private goal")

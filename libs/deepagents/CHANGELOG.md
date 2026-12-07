@@ -4,12 +4,10 @@
 
 ## [0.7.46](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.45...deepagents==0.7.46) (2026-12-07)
 
-
 ### Bug Fixes
 
-* **sdk:** allow main-stack middleware exclusions when a subagent inhe… ([#8190](https://github.com/langchain-ai/deepagents/issues/8190)) ([c5a5da3](https://github.com/langchain-ai/deepagents/commit/c5a5da376b962d4f3a7ad994237af2c446894783))
-* **sdk:** drop redundant `read_file` pagination guidance ([#8082](https://github.com/langchain-ai/deepagents/issues/8082)) ([910eca4](https://github.com/langchain-ai/deepagents/commit/910eca49114e66620c976e28f2a3973afd0528af))
-* **sdk:** validate shared middleware exclusions once ([#8213](https://github.com/langchain-ai/deepagents/issues/8213)) ([1a78691](https://github.com/langchain-ai/deepagents/commit/1a78691df5d639707fc94a9b0a51a9e425c69dc1))
+- Fixed main-stack middleware exclusion handling for subagents and ensured shared middleware exclusions are validated only once. ([#8190](https://github.com/langchain-ai/deepagents/pull/8190), [#8213](https://github.com/langchain-ai/deepagents/pull/8213))
+- Removed redundant `read_file` pagination guidance. ([#8082](https://github.com/langchain-ai/deepagents/pull/8082))
 
 ### Dependencies
 

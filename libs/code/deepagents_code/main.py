@@ -668,6 +668,7 @@ def _run_startup_auto_update(console: Console) -> None:
     from rich.markup import escape
 
     from deepagents_code._env_vars import DEBUG_UPDATE, RESTARTED_AFTER_UPDATE
+    from deepagents_code._update_progress import upgrade_progress_line
     from deepagents_code._version import __version__ as cli_version
     from deepagents_code.config import _is_editable_install
     from deepagents_code.update_check import (
@@ -858,16 +859,18 @@ def _run_startup_auto_update(console: Console) -> None:
                 # A notice can name a command to paste, so keep it on one line.
                 console.print(message, markup=False, highlight=False, soft_wrap=True)
 
-            success, output, _installed = asyncio.run(
-                perform_upgrade(
-                    on_notice=show_notice,
-                    log_path=log_path,
-                    target_version=latest,
-                    allow_python_migration=sole_session,
-                    on_migration_deferred=lambda: deferred.append(True),
-                    on_unverified_install=lambda: unverified.append(True),
+            with upgrade_progress_line(console) as on_progress:
+                success, output, _installed = asyncio.run(
+                    perform_upgrade(
+                        progress=on_progress,
+                        on_notice=show_notice,
+                        log_path=log_path,
+                        target_version=latest,
+                        allow_python_migration=sole_session,
+                        on_migration_deferred=lambda: deferred.append(True),
+                        on_unverified_install=lambda: unverified.append(True),
+                    )
                 )
-            )
         if success:
             pending_failure_version = None
             installed_version = latest

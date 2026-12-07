@@ -2,6 +2,19 @@
 
 # Deep Agents Changelog
 
+## [0.7.46](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.45...deepagents==0.7.46) (2026-12-07)
+
+### Bug Fixes
+
+- Fixed main-stack middleware exclusion handling for subagents and ensured shared middleware exclusions are validated only once. ([#8190](https://github.com/langchain-ai/deepagents/pull/8190), [#8213](https://github.com/langchain-ai/deepagents/pull/8213))
+- Removed redundant `read_file` pagination guidance. ([#8082](https://github.com/langchain-ai/deepagents/pull/8082))
+
+### Dependencies
+
+- `langchain-anthropic`: `>=1.8.0,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langchain-core`: `>=1.9.0,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langsmith`: `>=0.16.7` → `>=0.16.8`
+
 ## [0.7.45](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.44...deepagents==0.7.45) (2026-12-06)
 
 ### Features

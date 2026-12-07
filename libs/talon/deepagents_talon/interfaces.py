@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from deepagents_talon.background import BackgroundSubagents
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
+    from deepagents_talon.planner import PlannerMessageHandler
     from deepagents_talon.questions import QuestionHandler
 
 
@@ -183,6 +184,15 @@ class AgentRequest:
         default=None, kw_only=True, repr=False, compare=False
     )
     file_handler: FileSendHandler | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    planner_home_check: Callable[[], bool] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    planner_message_handler: PlannerMessageHandler | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    planner_main_agent_handler: PlannerMessageHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
     model: str | None = field(default=None, kw_only=True)
@@ -431,4 +441,26 @@ class ConversationHistoryRuntime(Protocol):
         Args:
             channel: Channel provider identifier.
             chat: Channel-specific conversation identifier.
+        """
+
+
+@runtime_checkable
+class PlannerRuntime(Protocol):
+    """Optional runtime capability for Talon's persistent Planner thread."""
+
+    async def invoke_planner(self, request: AgentRequest) -> AgentResult:
+        """Invoke the orchestrator-only Planner graph for one serialized turn.
+
+        Args:
+            request: Planner turn request targeting the persistent Planner thread.
+
+        Returns:
+            Optional internal text returned by the Planner turn.
+        """
+
+    async def recover_planner_interrupted(self, conversation_id: str) -> None:
+        """Record an interrupted Planner turn after its latest committed checkpoint.
+
+        Args:
+            conversation_id: Persistent Planner thread identifier to repair.
         """

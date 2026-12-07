@@ -13,6 +13,7 @@ from deepagents.backends import StateBackend
 from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
+from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware, wrap_model_call
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
@@ -508,7 +509,12 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             model=effective_model,
             tools=spec.get("tools", []),
             system_prompt=contract + "\n\n" + spec.get("system_prompt", ""),
-            middleware=[*fresh_middleware, *middleware, *hook_middleware],
+            middleware=[
+                *fresh_middleware,
+                *middleware,
+                *hook_middleware,
+                UnsupportedContentMiddleware(),
+            ],
             state_schema=_FreshAgentState,
             checkpointer=effective_checkpointer,
         )

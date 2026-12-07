@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import TYPE_CHECKING
 
 from langchain.agents.middleware.types import (
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
     from langchain.agents.middleware.types import ToolCallRequest
 
+MAX_TEXT_DOCUMENT_BYTES = 100 * 1024
 MCP_TOOL_METADATA_KEY = "_deepagents_talon_mcp"
 MCP_SKILL_ONLY_METADATA_KEY = "_deepagents_talon_skill_only"
 
@@ -58,6 +60,28 @@ def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:
         else:
             tools.append(tool)
     return request.override(tools=tools)
+
+
+def _decode_text_attachment(block: str | dict[str, object]) -> str | dict[str, object]:
+    if (
+        not isinstance(block, dict)
+        or block.get("type") != "file"
+        or block.get("mime_type") != "application/octet-stream"
+    ):
+        return block
+    payload = block.get("base64", block.get("data"))
+    if not isinstance(payload, str) or len(payload) > 4 * ((MAX_TEXT_DOCUMENT_BYTES + 2) // 3):
+        return block
+    try:
+        decoded = base64.b64decode(payload, validate=True)
+        if len(decoded) > MAX_TEXT_DOCUMENT_BYTES:
+            return block
+        text = decoded.decode("utf-8")
+    except ValueError:
+        return block
+    if any(char < " " and char not in "\t\r\n" for char in text):
+        return block
+    return {"type": "text", "text": text}
 
 
 class TalonMCPMiddleware(AgentMiddleware):
@@ -96,7 +120,7 @@ class TalonMCPMiddleware(AgentMiddleware):
         )
         request = request.override(tool_call={**request.tool_call, "args": arguments})
         try:
-            return await _run_authorized(
+            result = await _run_authorized(
                 request.tool_call["id"],
                 lambda: handler(request),
             )
@@ -107,6 +131,11 @@ class TalonMCPMiddleware(AgentMiddleware):
                 tool_call_id=request.tool_call["id"],
                 status="error",
             )
+        if isinstance(result.content, list):
+            return result.model_copy(
+                update={"content": [_decode_text_attachment(block) for block in result.content]}
+            )
+        return result
 
 
 def talon_mcp_middleware() -> AgentMiddleware:

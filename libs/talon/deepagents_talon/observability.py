@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from langchain_core.outputs import LLMResult
+    from langchain_core.tracers.langchain import LangChainTracer
+    from langsmith.run_trees import RunTree
 
 DEFAULT_LANGSMITH_PROJECT = "deepagents-talon"
 REDACTED_LOG_VALUE = "[redacted]"
@@ -87,6 +89,25 @@ class UserInterruptionCallback(AsyncCallbackHandler):
             )
         except Exception:  # noqa: BLE001  # Observability must not prevent cancellation.
             logging.getLogger(__name__).warning("Could not record user interruption feedback")
+
+
+def close_cancelled_model_runs(
+    tracer: LangChainTracer, turn: RunTree, error: asyncio.CancelledError
+) -> None:
+    """Finish model runs that missed their terminal callbacks during cancellation."""
+    prefix = f"{turn.dotted_order}."
+    for run in tracer.run_map.copy().values():
+        if (
+            run.run_type in {"llm", "chat_model"}
+            and run.end_time is None
+            and run.dotted_order.startswith(prefix)
+        ):
+            try:
+                tracer.on_llm_error(asyncio.CancelledError(*error.args), run_id=run.id)
+            except Exception:  # noqa: BLE001  # Tracing failures must not replace cancellation.
+                logging.getLogger(__name__).warning(
+                    "Could not close cancelled model run %s", run.id
+                )
 
 
 class AgentActivityCallback(AsyncCallbackHandler):

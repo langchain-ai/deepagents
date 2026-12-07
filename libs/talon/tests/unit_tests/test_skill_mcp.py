@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+import anyio
 import pytest
+from deepagents.backends import StateBackend
+from deepagents.middleware import SummarizationMiddleware, SummarizationToolMiddleware
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
 from deepagents_talon import mcp
@@ -284,6 +288,190 @@ async def test_keyword_mcp_search_does_not_load_schemas(
     assert not {"find_records", "export_records"}.intersection(model.schemas[0])
     assert before == after_search
     assert after_selection == [*before, convert_to_openai_tool(find_records)]
+
+
+@pytest.fixture
+def mcp_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    server = FastMCP("records")
+
+    @server.tool
+    async def lookup(query: str) -> str:
+        return query
+
+    async def connection(*_args: object) -> tuple[FastMCPTransport, str]:
+        return FastMCPTransport(server), "stdio"
+
+    monkeypatch.setattr(mcp, "_connection", connection)
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    name: {"command": "unused"}
+                    for name in ("first", "second", "removed", "disabled", "skill")
+                }
+            }
+        )
+    )
+    return path
+
+
+async def test_deferred_selection_survives_turns_checkpoint_and_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp_catalog: Path
+) -> None:
+    config = TalonConfig.from_env(
+        {"DEEPAGENTS_TALON_MCP_CONFIG": str(mcp_catalog)}, base_home=tmp_path
+    )
+    tools = (await mcp.load_mcp_tools(config)).tools
+    selected = ["second_lookup", "first_lookup"]
+    schemas = {item.name: convert_to_openai_tool(item) for item in tools}
+    compact = SummarizationToolMiddleware(
+        SummarizationMiddleware(
+            FakeMessagesListChatModel(responses=[AIMessage(content="Summary of prior turns")]),
+            backend=StateBackend(),
+            trigger=("messages", 6),
+            keep=("messages", 2),
+        )
+    )
+    checkpointer = InMemorySaver()
+    model = ToolRecorder(responses=[AIMessage(content="legacy")])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+
+    def make_runtime(*, deferred: bool = True) -> DeepAgentRuntime:
+        return DeepAgentRuntime(
+            model="test:model",
+            assistant_dir=tmp_path,
+            tools=tools,
+            middleware=(compact,),
+            checkpointer=checkpointer,
+            include_web_tools=False,
+            memory=(),
+            skills=(),
+            env={"DEEPAGENTS_TALON_DEFERRED_MCP_TOOLS": "1"} if deferred else {},
+        )
+
+    runtime = make_runtime(deferred=False)
+    await runtime.start()
+    await runtime.invoke(AgentRequest("legacy", "before deferred loading"))
+    await runtime.stop()
+
+    selection = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "select_mcp_tools", "id": name, "args": {"names": [name]}} for name in selected
+        ],
+    )
+    model = ToolRecorder(
+        responses=[
+            selection,
+            AIMessage(content="selected"),
+            AIMessage(content="continued"),
+            call("compact_conversation"),
+            AIMessage(content="compacted"),
+            AIMessage(content="new thread"),
+            AIMessage(content="legacy thread"),
+        ]
+    )
+    runtime = make_runtime()
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "select tools"))
+        await runtime.invoke(AgentRequest("chat", "continue"))
+    finally:
+        await runtime.stop()
+
+    resumed = make_runtime()
+    await resumed.start()
+    try:
+        await resumed.invoke(AgentRequest("chat", "compact and continue"))
+        await resumed.invoke(AgentRequest("new", "new thread"))
+        await resumed.invoke(AgentRequest("legacy", "resume without a selection"))
+        state = await resumed._graph.aget_state({"configurable": {"thread_id": "chat"}})
+    finally:
+        await resumed.stop()
+
+    assert any(
+        msg.content.startswith("Conversation compacted.")
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "compact_conversation"
+    )
+    actual = [
+        [schema for schema in binding if schema["function"]["name"] in schemas]
+        for binding in model.bindings
+    ]
+    expected = [schemas[name] for name in selected]
+    assert actual == [[], expected, expected, expected, expected, [], []]
+
+
+async def test_deferred_selection_prunes_tools_after_mcp_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp_catalog: Path
+) -> None:
+    config = TalonConfig.from_env(
+        {"DEEPAGENTS_TALON_MCP_CONFIG": str(mcp_catalog)}, base_home=tmp_path
+    )
+
+    async def reload_tools() -> tuple:
+        return (await mcp.load_mcp_tools(config)).tools
+
+    tools = await reload_tools()
+    names = ["second_lookup", "removed_lookup", "disabled_lookup", "first_lookup", "skill_lookup"]
+    unavailable = ["removed_lookup", "disabled_lookup", "skill_lookup"]
+    reselect = call("select_mcp_tools", names=unavailable)
+    reselect.tool_calls[0]["id"] = "reselect"
+    model = ToolRecorder(
+        responses=[
+            call("select_mcp_tools", names=names),
+            AIMessage(content="selected"),
+            reselect,
+            AIMessage(content="reloaded"),
+            AIMessage(content="restored"),
+        ]
+    )
+    monkeypatch.setenv("DEEPAGENTS_TALON_DEFERRED_MCP_TOOLS", "1")
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path,
+        tools=tools,
+        reload_tools=reload_tools,
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "select all"))
+        path = anyio.Path(mcp_catalog)
+        original = await path.read_text()
+        edited = json.loads(original)
+        servers = edited["mcpServers"]
+        del servers["removed"]
+        servers["disabled"]["enabled"] = False
+        servers["skill"]["skillOnly"] = True
+        await path.write_text(json.dumps(edited))
+        await runtime.reload_mcp_configuration()
+        await runtime.invoke(AgentRequest("chat", "retry the unavailable selections"))
+        await path.write_text(original)
+        await runtime.reload_mcp_configuration()
+        await runtime.invoke(AgentRequest("chat", "continue after restoring the catalog"))
+        state = await runtime._graph.aget_state({"configurable": {"thread_id": "chat"}})
+    finally:
+        await runtime.stop()
+
+    response = next(
+        msg
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "reselect"
+    )
+    assert json.loads(response.content) == dict.fromkeys(unavailable, "unavailable")
+    eligible = ["second_lookup", "first_lookup"]
+    assert [[name for name in binding if name in names] for binding in model.schemas] == [
+        [],
+        names,
+        eligible,
+        eligible,
+        eligible,
+    ]
 
 
 @pytest.mark.parametrize("value", ["true", 1, None, []])

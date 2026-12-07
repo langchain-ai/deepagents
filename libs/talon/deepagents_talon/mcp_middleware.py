@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import base64
+import json
 from contextvars import ContextVar
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, NotRequired
 
 from langchain.agents.middleware.types import (
     AgentMiddleware,
+    AgentState,
     ModelRequest,
     ModelResponse,
+    PrivateStateAttr,
     TracePolicy,
     omit_payload,
 )
+from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai.chat_models.base import BaseChatOpenAI
+from langgraph.types import Command, Overwrite
 from mcp.shared.exceptions import MCPError
 
 from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
@@ -28,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
     from langchain.agents.middleware.types import ToolCallRequest
+    from langgraph.runtime import Runtime
 
 MAX_TEXT_DOCUMENT_BYTES = 100 * 1024
 MCP_TOOL_METADATA_KEY = "_deepagents_talon_mcp"
@@ -49,11 +55,18 @@ def mcp_tool_search(tools: Iterable[object]) -> MCPProviderToolSearchMiddleware:
     return MCPProviderToolSearchMiddleware(_ordinary_mcp_tools(tools))
 
 
+def _merge_selections(current: list[str], added: list[str]) -> list[str]:
+    return list(dict.fromkeys([*current, *added]))
+
+
+class _DeferredMCPState(AgentState):
+    talon_mcp_selection: NotRequired[Annotated[list[str], PrivateStateAttr, _merge_selections]]
+
+
 @dataclass
 class DeferredMCPTurn:
-    """Hold selections and the last model binding for one invocation."""
+    """Hold the last model binding for one invocation."""
 
-    selected: dict[str, None] = field(default_factory=dict)
     active: frozenset[str] = frozenset()
 
 
@@ -62,8 +75,10 @@ DEFERRED_MCP_TURN: ContextVar[DeferredMCPTurn | None] = ContextVar(
 )
 
 
-class DeferredMCPMiddleware(AgentMiddleware):
+class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
     """Discover and select ordinary MCP tools without binding their schemas upfront."""
+
+    state_schema = _DeferredMCPState
 
     def __init__(self, tools: Iterable[object]) -> None:
         super().__init__()
@@ -99,21 +114,37 @@ class DeferredMCPMiddleware(AgentMiddleware):
 
     def _select_tool(self) -> BaseTool:
         @tool
-        async def select_mcp_tools(names: list[str]) -> dict[str, str]:
+        async def select_mcp_tools(names: list[str], runtime: ToolRuntime) -> Command:
             """Load exact tool names from search or listing on the next request."""
-            turn = DEFERRED_MCP_TURN.get()
-            results: dict[str, str] = {}
-            for name in dict.fromkeys(names):
-                if turn is None or name not in self.names:
-                    results[name] = "unavailable"
-                elif name in turn.selected:
-                    results[name] = "already selected"
-                else:
-                    turn.selected[name] = None
-                    results[name] = "selected"
-            return results
+            selected = runtime.state.get("talon_mcp_selection", [])
+            results = {
+                name: "unavailable"
+                if name not in self.names
+                else "already selected"
+                if name in selected
+                else "selected"
+                for name in dict.fromkeys(names)
+            }
+            return Command(
+                update={
+                    "talon_mcp_selection": [
+                        name for name, result in results.items() if result == "selected"
+                    ],
+                    "messages": [
+                        ToolMessage(content=json.dumps(results), tool_call_id=runtime.tool_call_id)
+                    ],
+                }
+            )
 
         return select_mcp_tools
+
+    async def abefore_model(
+        self, state: _DeferredMCPState, runtime: Runtime
+    ) -> dict[str, Overwrite] | None:
+        del runtime
+        selected = state.get("talon_mcp_selection", [])
+        eligible = [name for name in selected if name in self.names]
+        return {"talon_mcp_selection": Overwrite(eligible)} if eligible != selected else None
 
     def is_pending(self, name: str) -> bool:
         """Check whether a deferred name was absent from the last model binding."""
@@ -129,9 +160,10 @@ class DeferredMCPMiddleware(AgentMiddleware):
             else:
                 tools.append(item)
         if (turn := DEFERRED_MCP_TURN.get()) is not None:
-            selected = [deferred[name] for name in turn.selected if name in deferred]
-            turn.active = frozenset(item.name for item in selected)
-            tools.extend(selected)
+            selected = request.state.get("talon_mcp_selection", [])
+            bindings = [deferred[name] for name in selected if name in deferred]
+            turn.active = frozenset(item.name for item in bindings)
+            tools.extend(bindings)
         return request.override(tools=tools)
 
     async def awrap_model_call(

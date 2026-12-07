@@ -31,17 +31,18 @@ MCP_TOOL_METADATA_KEY = "_deepagents_talon_mcp"
 MCP_SKILL_ONLY_METADATA_KEY = "_deepagents_talon_skill_only"
 
 
-def mcp_tool_search(tools: Iterable[object]) -> MCPProviderToolSearchMiddleware:
-    """Defer ordinary MCP tools while skills control their own tool disclosure."""
-    return MCPProviderToolSearchMiddleware(
-        [
-            tool
-            for tool in tools
-            if isinstance(tool, BaseTool)
-            and (metadata := tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
-            and not metadata.get(MCP_SKILL_ONLY_METADATA_KEY)
-        ]
-    )
+def mcp_tool_search(
+    tools: Iterable[object], *, eager_tool_limit: int = 0
+) -> MCPProviderToolSearchMiddleware:
+    """Defer ordinary MCP tools when their count exceeds the eager limit."""
+    candidates = [
+        tool
+        for tool in tools
+        if isinstance(tool, BaseTool)
+        and (metadata := tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
+        and not metadata.get(MCP_SKILL_ONLY_METADATA_KEY)
+    ]
+    return MCPProviderToolSearchMiddleware(candidates if len(candidates) > eager_tool_limit else [])
 
 
 def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:

@@ -44,6 +44,7 @@ from deepagents_talon.mcp_middleware import (
     talon_mcp_middleware,
 )
 from deepagents_talon.runtime import DeepAgentRuntime
+from deepagents_talon.subagents import _compile_fresh
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -348,6 +349,64 @@ async def test_runtime_discovers_and_executes_mcp_tool(
         assert events == ["remote_search", "default"]
     finally:
         await runtime.stop()
+
+
+@pytest.mark.parametrize("count", [8, 9])
+async def test_scoped_worker_mcp_tool_binding(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
+    async def lookup() -> str:
+        pytest.fail("The protected MCP tool executed without approval")
+
+    tools = [
+        StructuredTool.from_function(
+            coroutine=lookup,
+            name=f"lookup_{index}",
+            description="Look up a record",
+            metadata={MCP_TOOL_METADATA_KEY: True},
+        )
+        for index in range(count)
+    ]
+    tools.append(
+        StructuredTool.from_function(
+            coroutine=lookup, name="local_lookup", description="Look up a local record"
+        )
+    )
+    model = ChatOpenAI(
+        model="gpt-5.4",
+        api_key="test",
+        base_url="https://api.openai.com/v1",
+        use_responses_api=True,
+    )
+
+    async def generate(
+        self: ChatOpenAI, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        definitions = self._get_request_payload(messages, tools=kwargs["tools"])["tools"]
+        assert any(item["type"] == "tool_search" for item in definitions) is (count == 9)
+        remote = {
+            item["name"]: item for item in definitions if item.get("name", "").startswith("lookup_")
+        }
+        assert set(remote) == {f"lookup_{index}" for index in range(count)}
+        assert all(bool(item.get("defer_loading")) is (count == 9) for item in remote.values())
+        message = (
+            AIMessage(content="done")
+            if count == 9
+            else AIMessage(
+                content="", tool_calls=[{"id": "lookup", "name": "lookup_0", "args": {}}]
+            )
+        )
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+    monkeypatch.setattr(ChatOpenAI, "_agenerate", generate)
+    worker = _compile_fresh(
+        {"name": "records", "description": "Look up records", "tools": tools},
+        model,
+        {"lookup_0": True},
+    )
+    result = await worker["runnable"].ainvoke({"messages": [HumanMessage("Find records")]})
+    if count == 8:
+        assert result["__interrupt__"][0].value["action_requests"][0]["name"] == "lookup_0"
+    else:
+        assert result["messages"][-1].content == "done"
 
 
 @pytest.mark.parametrize("grant_read", [True, False])

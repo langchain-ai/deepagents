@@ -66,6 +66,7 @@ class Attachment(TypedDict):
 
 # Mirrors the limit background workers use; a fresh agent has no checkpointer.
 _FRESH_AGENT_RECURSION_LIMIT = 500
+_EAGER_SCOPED_MCP_TOOL_LIMIT = 8
 
 _DELEGATION_CONTRACT = """
 Delegate a bounded question with relevant constraints and expected evidence. Check
@@ -281,7 +282,7 @@ def _compile_fresh(
         key: value for key, value in (interrupt_on or {}).items() if value and key in available
     }
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
-        mcp_tool_search(available.values()),
+        mcp_tool_search(available.values(), eager_tool_limit=_EAGER_SCOPED_MCP_TOOL_LIMIT),
         talon_mcp_middleware(),
         SubagentControlMiddleware(),
     ]

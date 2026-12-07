@@ -669,6 +669,7 @@ class SlackChannel:
         # Slack reports a reaction by channel and message timestamp only, so the
         # thread a bot message belongs to is remembered here to route approvals.
         self._sent_threads: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._approval_threads: dict[tuple[str, str], str] = {}
 
     def set_message_handler(self, handler: MessageHandler) -> None:
         """Register the host callback for inbound messages.
@@ -782,6 +783,26 @@ class SlackChannel:
             return await self.send_message(conversation_id, text)
         finally:
             _TOOL_APPROVAL_PROMPT.reset(token)
+
+    def track_tool_approval_prompt(self, conversation_id: str, message_id: str) -> None:
+        """Keep a pending prompt's reaction route independent of the send cache.
+
+        Args:
+            conversation_id: Slack conversation that received the prompt.
+            message_id: Slack timestamp of the prompt.
+        """
+        channel_id, _ = _parse_conversation_id(conversation_id)
+        self._approval_threads[channel_id, message_id] = conversation_id
+
+    def untrack_tool_approval_prompt(self, conversation_id: str, message_id: str) -> None:
+        """Release the reaction route for a prompt that is no longer pending.
+
+        Args:
+            conversation_id: Slack conversation that received the prompt.
+            message_id: Slack timestamp of the prompt.
+        """
+        channel_id, _ = _parse_conversation_id(conversation_id)
+        self._approval_threads.pop((channel_id, message_id), None)
 
     async def send_media(self, conversation_id: str, media: ChannelMedia) -> SendResult:
         """Upload media as a file with an optional caption.
@@ -1043,9 +1064,12 @@ class SlackChannel:
         await pairing.offer(message, self.send_message)
 
     async def _process_reaction(self, inbound: _SlackInboundReaction) -> None:
-        conversation_id = self._sent_threads.get(
-            (inbound.channel_id, inbound.message_ts),
-        ) or _reaction_conversation_id(inbound)
+        key = (inbound.channel_id, inbound.message_ts)
+        conversation_id = (
+            self._approval_threads.get(key)
+            or self._sent_threads.get(key)
+            or _reaction_conversation_id(inbound)
+        )
         reaction = ChannelReaction(
             conversation_id=conversation_id,
             message_id=inbound.message_ts,

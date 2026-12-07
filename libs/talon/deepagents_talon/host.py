@@ -2982,6 +2982,9 @@ class TalonHost:
                 "reject" if binding and not self._planner_binding_is_current(binding) else decision
             )
         finally:
+            if not pending.future.done():
+                pending.future.cancel()
+            self._set_tool_approval_prompt_id(channel, pending, None)
             removed = self._approval_broker.discard(key, pending)
             if removed and binding and self._planner_binding_is_current(binding):
                 self._clear_planner_turn_approval_tools(approval)
@@ -2999,12 +3002,32 @@ class TalonHost:
 
         async def send_prompt() -> SendResult:
             binding = pending.planner_binding
-            if binding is not None and not self._planner_binding_is_current(binding):
+            if pending.future.done() or (
+                binding is not None and not self._planner_binding_is_current(binding)
+            ):
                 return SendResult(success=False)
             return await send(pending.channel_conversation_id, pending.prompt_text)
 
         result = await send_with_retry(send_prompt)
-        pending.prompt_message_id = result.message_id
+        if pending.future.done():
+            return
+        if not result.success:
+            pending.future.set_result("reject")
+            return
+        self._set_tool_approval_prompt_id(channel, pending, result.message_id)
+
+    @staticmethod
+    def _set_tool_approval_prompt_id(
+        channel: ChannelAdapter, pending: _PendingToolApproval, message_id: str | None
+    ) -> None:
+        if isinstance(channel, SlackChannel):
+            if pending.prompt_message_id is not None:
+                channel.untrack_tool_approval_prompt(
+                    pending.channel_conversation_id, pending.prompt_message_id
+                )
+            if message_id is not None:
+                channel.track_tool_approval_prompt(pending.channel_conversation_id, message_id)
+        pending.prompt_message_id = message_id
 
     async def _intercept_tool_approval_reply(
         self,

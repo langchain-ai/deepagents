@@ -27,6 +27,7 @@ from deepagents_talon.interfaces import (
     AgentResult,
     ChannelMessage,
     ChannelReaction,
+    SendResult,
     ToolApprovalDecision,
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
@@ -589,6 +590,77 @@ async def test_host_surfaces_labeled_serialized_approvals_and_enforces_owner_onl
             ),
         )
         assert await asyncio.wait_for(t2, timeout=1.0) == "reject"
+    finally:
+        await host.stop()
+
+
+@pytest.mark.parametrize("resend", [False, True])
+async def test_failed_planner_approval_delivery_rejects_and_releases_next_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, resend: bool
+) -> None:
+    channel = _owner_channel()
+    host = TalonHost(
+        config=TalonConfig(assistant_id="test", home=tmp_path),
+        agent=_ApprovalTestRuntime(),
+        channels=[channel],
+    )
+    await host.start()
+    try:
+        await host.receive_message(
+            channel, ChannelMessage("D_HOME", "/planner on", "U_OWNER", metadata={"is_dm": True})
+        )
+        first_visible = asyncio.Event()
+        second_visible = asyncio.Event()
+        sending_failure = asyncio.Event()
+        release_failure = asyncio.Event()
+
+        async def send_prompt(conversation_id: str, text: str) -> SendResult:
+            assert conversation_id == "D_HOME"
+            if "first_tool" in text:
+                if resend and not first_visible.is_set():
+                    first_visible.set()
+                    return SendResult(success=True, message_id="first")
+                sending_failure.set()
+                await release_failure.wait()
+                return SendResult(success=False, message_id="failed", error="not permitted")
+            assert "second_tool" in text
+            second_visible.set()
+            return SendResult(success=True, message_id="second")
+
+        def request(tool_name: str) -> ToolApprovalRequest:
+            return ToolApprovalRequest(
+                conversation_id=tool_name,
+                interrupt_id=tool_name,
+                action_requests=({"name": tool_name},),
+            )
+
+        async def reply(text: str, prompt_id: str) -> None:
+            await host.receive_message(
+                channel,
+                ChannelMessage(
+                    "D_HOME",
+                    text,
+                    "U_OWNER",
+                    metadata={"is_dm": True, "quoted_message_id": prompt_id},
+                ),
+            )
+
+        monkeypatch.setattr(channel, "send_message", send_prompt)
+        async with asyncio.timeout(1), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(host._request_planner_tool_approval(request("first_tool")))
+            if resend:
+                await first_visible.wait()
+                tasks.create_task(reply("invalid decision", "first"))
+            await sending_failure.wait()
+            second = tasks.create_task(host._request_planner_tool_approval(request("second_tool")))
+            await asyncio.sleep(0)
+            assert not second_visible.is_set()
+
+            release_failure.set()
+            assert await first == "reject"
+            await second_visible.wait()
+            await reply("approve", "second")
+            assert await second == "approve"
     finally:
         await host.stop()
 

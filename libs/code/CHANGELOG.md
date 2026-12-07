@@ -16,6 +16,13 @@
 * **code:** surface provider refusals instead of ending turns empty ([#8072](https://github.com/langchain-ai/deepagents/issues/8072)) ([057d6f9](https://github.com/langchain-ai/deepagents/commit/057d6f9d2562e49b854de4005bddabe5d1d1a412))
 * **code:** upgrade `genai-prices` to 0.3 ([#8248](https://github.com/langchain-ai/deepagents/issues/8248)) ([294f7fc](https://github.com/langchain-ai/deepagents/commit/294f7fc6ad10f78d0733d0100823bedec81981a5))
 
+### Dependencies
+
+- `filelock`: `>=3.29.7,<4.3` → `>=4.3.0,<4.4`
+- `genai-prices`: `>=0.2.5,<0.3.0` → `>=0.3.0,<0.4.0`
+- `langchain-core`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langsmith`: `>=0.16.8` → `>=0.16.9`
+
 ## [0.2.17](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.16...deepagents-code==0.2.17) (2026-12-07)
 
 ### Bug Fixes

@@ -231,6 +231,7 @@ class _DiscordInboundMessage:
         parent_id: Parent channel of the thread the message was posted in, for
             public and private threads alike; `None` outside a thread.
         from_bot: Whether a bot account, this one or another, authored the message.
+        quoted_message_id: Discord message id referenced by this reply, if any.
     """
 
     channel_id: str
@@ -244,6 +245,7 @@ class _DiscordInboundMessage:
     mentioned: bool = False
     parent_id: str | None = None
     from_bot: bool = False
+    quoted_message_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1316,6 +1318,8 @@ def _convert_message(message: discord.Message, *, bot_id: str | None) -> _Discor
         mentioned = bool(role_ids) or any(str(user.id) == bot_id for user in message.mentions)
         if mentioned:
             text = _strip_bot_mentions(text, bot_id=bot_id, role_ids=role_ids)
+    reference = message.reference
+    quoted_id = reference.message_id if reference is not None else None
     return _DiscordInboundMessage(
         channel_id=str(message.channel.id),
         message_id=str(message.id),
@@ -1328,6 +1332,7 @@ def _convert_message(message: discord.Message, *, bot_id: str | None) -> _Discor
         mentioned=mentioned,
         parent_id=_thread_parent(message.channel),
         from_bot=message.author.bot,
+        quoted_message_id=str(quoted_id) if quoted_id is not None else None,
     )
 
 
@@ -1450,6 +1455,8 @@ def _message_metadata(inbound: _DiscordInboundMessage) -> dict[str, object]:
         "is_dm": inbound.is_dm,
         "from_self": inbound.from_self,
     }
+    if inbound.quoted_message_id is not None:
+        metadata["quoted_message_id"] = inbound.quoted_message_id
     if inbound.history_chat is not None:
         metadata["history_chat"] = inbound.history_chat
     if inbound.attachments:

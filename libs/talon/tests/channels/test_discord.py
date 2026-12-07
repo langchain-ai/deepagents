@@ -586,6 +586,7 @@ def test_discord_thread_history_scope(
     monkeypatch.setattr(discord_module.discord, "Thread", FakeThread)
     channel = FakeThread(parent_id) if is_thread else SimpleNamespace(id=100)
     message = SimpleNamespace(
+        reference=None,
         channel=channel,
         guild=SimpleNamespace(id=1),
         id=10,
@@ -1739,6 +1740,7 @@ async def test_allowlisted_channel_admits_its_threads(tmp_path):
 
 def _mention_message(content: str, *, mentions=(), role_mentions=(), bot: bool = False):
     return SimpleNamespace(
+        reference=None,
         channel=SimpleNamespace(id=100),
         guild=SimpleNamespace(id=1),
         id=10,

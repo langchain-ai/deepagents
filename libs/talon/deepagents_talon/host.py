@@ -2880,7 +2880,9 @@ class TalonHost:
             future=loop.create_future(),
             provider=provider,
             channel_conversation_id=channel_conversation_id,
-            prompt_text=_format_tool_approval_prompt(approval),
+            prompt_text=_format_tool_approval_prompt(
+                approval, reaction_only=provider == "slack" and ":" in channel_conversation_id
+            ),
             action_count=len(approval.action_requests),
             prompt_message_id=None,
             sender_id=sender_id,
@@ -3472,7 +3474,9 @@ def _tool_approval_header(approval: ToolApprovalRequest) -> str:
     return f"Tool approval required ({', '.join(context_parts)})."
 
 
-def _format_tool_approval_prompt(approval: ToolApprovalRequest) -> str:
+def _format_tool_approval_prompt(
+    approval: ToolApprovalRequest, *, reaction_only: bool = False
+) -> str:
     header = _tool_approval_header(approval)
     lines = [header]
     if approval.task_description:
@@ -3488,7 +3492,10 @@ def _format_tool_approval_prompt(approval: ToolApprovalRequest) -> str:
             lines.append(f"Args: `{_json_preview(args)}`")
         elif args not in (None, {}, []):
             lines.append(f"Args: `{args}`")
-    if approval.source_label:
+    if reaction_only:
+        actions = " ALL actions" if len(approval.action_requests) > 1 else ""
+        lines.append(f"React to this message with `👍` to run{actions} or `👎` to skip{actions}.")
+    elif approval.source_label:
         if len(approval.action_requests) > 1:
             lines.append(
                 "React to this message with `👍` or reply to it with `approve` to run ALL "

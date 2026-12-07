@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -18,6 +19,7 @@ from deepagents_talon.background import (
     BackgroundSubagents,
     WorkerLifecycleEvent,
 )
+from deepagents_talon.channels import discord, slack, telegram
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
@@ -1436,3 +1438,85 @@ async def test_late_worker_callbacks_cannot_target_rebound_home(tmp_path: Path) 
             runtime.late_callback.cancel()
             await asyncio.gather(runtime.late_callback, return_exceptions=True)
         await host.stop()
+
+
+def _approval_reply(provider: str, prompt_id: str) -> ChannelMessage:
+    if provider == "telegram":
+        message = telegram._parse_update(
+            {
+                "message": {
+                    "chat": {"id": 1, "type": "private"},
+                    "from": {"id": 2},
+                    "message_id": 30,
+                    "text": "approve",
+                    "reply_to_message": {"message_id": int(prompt_id)},
+                }
+            }
+        )
+        assert message is not None
+        return message
+    if provider == "discord":
+        inbound = discord._convert_message(
+            SimpleNamespace(
+                id=30,
+                channel=SimpleNamespace(id=1),
+                guild=None,
+                author=SimpleNamespace(id=2, bot=False),
+                content="approve",
+                attachments=[],
+                reference=SimpleNamespace(message_id=int(prompt_id)),
+            ),
+            bot_id=None,
+        )
+        metadata = discord._message_metadata(inbound)
+    else:
+        event = slack._convert_event(
+            {
+                "type": "message",
+                "channel_type": "im",
+                "channel": "1",
+                "user": "2",
+                "ts": "30",
+                "thread_ts": prompt_id,
+                "text": "approve",
+            },
+            bot_id=None,
+        )
+        assert event is not None
+        metadata = slack._message_metadata(event)
+    return ChannelMessage("1", "approve", "2", metadata=metadata)
+
+
+@pytest.mark.parametrize("provider", ["slack", "telegram", "discord"])
+async def test_adapter_reply_targets_only_its_approval(tmp_path: Path, provider: str) -> None:
+    channel = _owner_channel()
+    host = TalonHost(
+        config=TalonConfig(assistant_id="test", home=tmp_path),
+        agent=_ApprovalTestRuntime(),
+        channels=[channel],
+    )
+    approval = ToolApprovalRequest(
+        conversation_id="main", interrupt_id="test", action_requests=({"name": "run"},)
+    )
+    main = host._create_pending_tool_approval(
+        approval, provider=provider, channel_conversation_id="1", sender_id="2"
+    )
+    worker = host._create_pending_tool_approval(
+        approval, provider=provider, channel_conversation_id="1", sender_id="2"
+    )
+    main.prompt_message_id, worker.prompt_message_id = "10", "20"
+    host._approval_broker.register(("main", "main"), main)
+    host._approval_broker.register(("planner", "home"), worker)
+
+    assert not await host._intercept_tool_approval_reply(
+        channel, _approval_reply(provider, "99"), "main", "home"
+    )
+    assert await host._intercept_tool_approval_reply(
+        channel, _approval_reply(provider, "20"), "main", "home"
+    )
+    assert worker.future.result() == "approve"
+    assert not main.future.done()
+    assert await host._intercept_tool_approval_reply(
+        channel, _approval_reply(provider, "10"), "main", "home"
+    )
+    assert main.future.result() == "approve"

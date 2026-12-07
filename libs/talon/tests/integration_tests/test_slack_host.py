@@ -11,6 +11,7 @@ from deepagents_talon.channels.slack import (
     SlackChannelConfig,
     _SlackInboundCommand,
     _SlackInboundMessage,
+    _SlackInboundReaction,
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
@@ -65,8 +66,9 @@ class StubGateway:
         self.handle_command = None
 
     async def start(self, *, handle_message, handle_reaction, handle_connection, handle_command):
-        del handle_reaction, handle_connection
+        del handle_connection
         self.handle_message = handle_message
+        self.handle_reaction = handle_reaction
         self.handle_command = handle_command
 
     async def stop(self):
@@ -232,9 +234,9 @@ async def test_thread_context_does_not_interfere_with_commands(
         await host.stop()
 
 
-@pytest.mark.parametrize(("reply", "decision"), [("yes", "approve"), ("no", "reject")])
-async def test_thread_context_does_not_interfere_with_approval_replies(
-    tmp_path: Path, reply: str, decision: str
+@pytest.mark.parametrize(("reaction", "decision"), [("+1", "approve"), ("-1", "reject")])
+async def test_approval_inside_slack_thread_uses_reactions(
+    tmp_path: Path, reaction: str, decision: str
 ) -> None:
     host, gateway = _host(tmp_path)
     host.agent = ApprovalAgent()
@@ -245,9 +247,10 @@ async def test_thread_context_does_not_interfere_with_approval_replies(
             _mention("1700000000.000200", thread_ts="1700000000.000100", text="run"),
         )
         await _drain()
-        assert "Tool approval required." in gateway.posts[0][1]
-        await gateway.handle_message(
-            _mention("1700000000.000300", thread_ts="1700000000.000100", text=reply),
+        assert "React to this message" in gateway.posts[0][1]
+        assert "Reply" not in gateway.posts[0][1]
+        await gateway.handle_reaction(
+            _SlackInboundReaction("C1", "1700000100.000001", "UOP", reaction)
         )
         await _drain()
         assert len(host.agent.requests) == 1

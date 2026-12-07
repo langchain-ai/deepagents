@@ -1561,6 +1561,8 @@ def _message_metadata(inbound: _SlackInboundMessage) -> dict[str, object]:
         "is_dm": inbound.is_dm,
         "from_self": False,
     }
+    if inbound.thread_ts and inbound.thread_ts != inbound.ts:
+        metadata["quoted_message_id"] = inbound.thread_ts
     if not inbound.is_dm:
         metadata["history_chat"] = inbound.channel_id
     if inbound.files:

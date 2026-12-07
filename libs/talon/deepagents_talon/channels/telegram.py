@@ -1254,6 +1254,10 @@ def _message_metadata(msg: Mapping[str, object], *, chat_type: str) -> dict[str,
         "from_self": False,
     }
 
+    reply = msg.get("reply_to_message")
+    if isinstance(reply, dict) and isinstance(prompt_id := reply.get("message_id"), int):
+        metadata["quoted_message_id"] = str(prompt_id)
+
     media_info = _extract_media_info(msg)
     if media_info is not None:
         metadata["media_type"] = media_info.media_type

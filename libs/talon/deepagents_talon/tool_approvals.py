@@ -5,20 +5,25 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
-import tempfile
 import unicodedata
 from collections.abc import Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
+from functools import partial
+from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from langchain_core.tools import tool
 
-from deepagents_talon.mcp_config import locked_path
+from deepagents_talon._files import (
+    atomic_write,
+    locked_path,
+    open_regular,
+    read_bounded,
+    replace_non_symlink,
+)
 
 if TYPE_CHECKING:
     from langchain.agents.middleware import InterruptOnConfig
@@ -112,15 +117,10 @@ class ToolApprovalStore:
 
     def read(self) -> ApprovalSnapshot:
         """Read a bounded regular file without following symlinks; invalid policy raises."""
-        descriptor = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                msg = "Tool approvals must be a regular file."
-                raise ValueError(msg)
-            raw = stream.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
-            msg = "Tool approvals file is too large."
-            raise ValueError(msg)
+        with open_regular(
+            self._path, ValueError("Tool approvals must be a regular file.")
+        ) as stream:
+            raw = read_bounded(stream, _MAX_BYTES, ValueError("Tool approvals file is too large."))
         document = json.loads(raw, object_pairs_hook=_unique_entries)
         return ApprovalSnapshot(hashlib.sha256(raw).hexdigest(), _validate(document))
 
@@ -129,21 +129,14 @@ class ToolApprovalStore:
         if len(raw) > _MAX_BYTES:
             msg = "Tool approvals file is too large."
             raise ValueError(msg)
-        descriptor, temporary = tempfile.mkstemp(prefix=".tools-", dir=self._path.parent)
-        try:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if create:
-                os.link(temporary, self._path)
-            else:
-                if self._path.is_symlink():
-                    msg = "Tool approvals must not be a symlink."
-                    raise ValueError(msg)
-                Path(temporary).replace(self._path)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+        publish = (
+            os.link
+            if create
+            else partial(
+                replace_non_symlink, error=ValueError("Tool approvals must not be a symlink.")
+            )
+        )
+        atomic_write(self._path, raw, prefix=".tools-", publish=publish)
 
     def update(self, updates: dict[str, object], expected_revision: str) -> dict[str, object]:
         """Atomically merge a validated batch only when the persisted byte revision matches."""

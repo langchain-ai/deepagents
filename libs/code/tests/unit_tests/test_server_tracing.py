@@ -75,7 +75,6 @@ def _workspace(path: Path, environment: dict[str, str]) -> WorkspaceBinding:
         ("LANGSMITH_PROJECT", "other-project"),
         ("DEEPAGENTS_CODE_LANGSMITH_PROJECT", "other-project"),
         ("LANGSMITH_PROFILE", "other-profile"),
-        ("LANGSMITH_CONFIG_FILE", "/unused/profile.json"),
         ("LANGSMITH_WORKSPACE_ID", "other-workspace"),
         ("DEEPAGENTS_CODE_LANGSMITH_REDACT", "false"),
     ],

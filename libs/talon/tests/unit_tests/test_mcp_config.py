@@ -427,7 +427,7 @@ def test_unmanaged_fields_are_hidden_and_preserved_across_an_update(config_tools
 def test_update_reports_conflict_when_the_lock_is_held(config_tools, monkeypatch):
     """A stale holder used to wedge the tool call with nothing shown to the model."""
     path, view, update, updates = config_tools
-    monkeypatch.setattr("deepagents_talon.mcp_config._LOCK_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr("deepagents_talon._files._LOCK_TIMEOUT_SECONDS", 0.1)
     revision = view.invoke({})["revision"]
     holding = threading.Event()
     release = threading.Event()

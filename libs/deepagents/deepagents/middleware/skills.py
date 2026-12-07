@@ -136,7 +136,7 @@ from langchain.agents.middleware.types import (
 )
 from langgraph.types import Command, Overwrite
 
-from deepagents.backends.protocol import FILE_NOT_FOUND, FileDownloadResponse, LsResult
+from deepagents.backends.protocol import FILE_NOT_FOUND, FileDownloadResponse, FileInfo, LsResult
 from deepagents.backends.utils import to_posix_path
 from deepagents.middleware._skill_tools import (
     _INCLUDE_TOOLS_KEY,
@@ -681,6 +681,13 @@ def _format_skills_source_error(source_path: str, error: str) -> str:
     return f"Cannot load skills from '{source_path}': {error}"
 
 
+def _skill_dirs(items: Sequence[FileInfo], source_path: str) -> list[str]:
+    for item in items:
+        if not item.get("is_dir") and PurePosixPath(to_posix_path(item["path"])).name == "SKILL.md":
+            return [source_path]
+    return [item["path"] for item in items if item.get("is_dir")]
+
+
 def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tuple[list[SkillMetadata], str | None]:
     """List all skills from a backend source.
 
@@ -713,13 +720,7 @@ def _list_skills_with_errors(backend: BackendProtocol, source_path: str) -> tupl
 
     items = ls_result.entries if isinstance(ls_result, LsResult) else ls_result
 
-    # Find all skill directories (directories containing SKILL.md)
-    skill_dirs = []
-    for item in items or []:
-        if not item.get("is_dir"):
-            continue
-        skill_dirs.append(item["path"])
-
+    skill_dirs = _skill_dirs(items or [], source_path)
     if not skill_dirs:
         return [], source_error
 
@@ -779,13 +780,7 @@ async def _alist_skills_with_errors(backend: BackendProtocol, source_path: str) 
 
     items = ls_result.entries if isinstance(ls_result, LsResult) else ls_result
 
-    # Find all skill directories (directories containing SKILL.md)
-    skill_dirs = []
-    for item in items or []:
-        if not item.get("is_dir"):
-            continue
-        skill_dirs.append(item["path"])
-
+    skill_dirs = _skill_dirs(items or [], source_path)
     if not skill_dirs:
         return [], source_error
 
@@ -883,7 +878,7 @@ Skills follow a **progressive disclosure** pattern - you see their name and desc
 
 1. **Recognize when a skill applies**: Check if the user's task matches a skill's description
 2. **Read the skill's full instructions**: Use `read_file` on the path shown in the skill list above.
-    Pass `limit=1000` since the default of 100 lines is too small for most skill files.
+    Read the entire file, continuing with `offset`/`limit` if the result is truncated.
 3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples
 4. **Access supporting files**: Skills may include helper scripts, configs, or reference docs - use absolute paths
 

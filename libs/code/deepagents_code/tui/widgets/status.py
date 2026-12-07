@@ -718,6 +718,8 @@ class StatusBar(Vertical):
         self._spinner = Spinner()
         self._spinner_timer: Timer | None = None
         self._busy_message = ""
+        self._mcp_settled = 0
+        self._mcp_total = 0
         self.context_limit: int | None = None
         self.cache_input_tokens = 0
         self.cache_read_tokens = 0
@@ -887,7 +889,19 @@ class StatusBar(Vertical):
         Returns:
             `True` when a connection state or a busy message is active.
         """
-        return bool(self.connection_state) or bool(self._busy_message)
+        return (
+            bool(self.connection_state)
+            or bool(self._busy_message)
+            or self._mcp_pending()
+        )
+
+    def _mcp_pending(self) -> bool:
+        """Whether MCP servers are still connecting in the background.
+
+        Returns:
+            `True` while some of the reported servers have not settled.
+        """
+        return 0 <= self._mcp_settled < self._mcp_total
 
     def _sync_spinner(self) -> None:
         """Start or stop the shared spinner to match connection/busy state."""
@@ -935,6 +949,11 @@ class StatusBar(Vertical):
             parts.append(f"{self._spinner.current_frame()} Resuming")
         elif self.connection_state == "connecting":
             parts.append(f"{self._spinner.current_frame()} Connecting")
+        if not self.connection_state and self._mcp_pending():
+            parts.append(
+                f"{self._spinner.current_frame()} MCP "
+                f"{self._mcp_settled}/{self._mcp_total}"
+            )
         if self.queued_count > 0:
             label = "message" if self.queued_count == 1 else "messages"
             parts.append(f"{self.queued_count} {label} queued")
@@ -988,6 +1007,18 @@ class StatusBar(Vertical):
             msg = f"Unknown connection state: {state!r}"
             raise ValueError(msg)
         self.connection_state = state
+
+    def set_mcp_progress(self, settled: int, total: int) -> None:
+        """Show how many MCP servers have finished connecting.
+
+        Args:
+            settled: Servers whose discovery has finished.
+            total: Servers being discovered; `0` hides the indicator.
+        """
+        self._mcp_total = max(total, 0)
+        self._mcp_settled = min(max(settled, 0), self._mcp_total)
+        self._sync_spinner()
+        self._render_connection()
 
     def set_queued(self, count: int) -> None:
         """Set the number of messages waiting in the queue.

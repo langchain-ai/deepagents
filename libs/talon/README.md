@@ -616,29 +616,6 @@ reload it without restarting Talon. The agent can also call
 `reload_mcp_configuration` autonomously; that schedules the same reload before the
 next agent turn.
 
-Fleet zip exports can be materialized into a Talon-local agent directory before
-starting the host:
-
-```bash
-deepagents-talon import-fleet <fleet-export.zip> [--assistant-id <id>] [--target-dir <dir>]
-```
-
-From the repository root:
-
-```bash
-uv run --directory libs/talon deepagents-talon import-fleet ./fleet-export.zip \
-  --assistant-id local
-```
-
-By default, `import-fleet` writes into the selected assistant manifest directory:
-`~/.deepagents/<assistant_id>/`, with subagent prompts in
-`~/.deepagents/<assistant_id>/agents/`. The selected assistant id comes from
-`DEEPAGENTS_TALON_ASSISTANT_ID` or `AGENT_ASSISTANT_ID`; when neither is set,
-the importer uses the Fleet export filename stem. For example, `crowbar.zip`
-imports into `~/.deepagents/crowbar/`. Pass `--assistant-id <id>` to select a
-different assistant for the import, or `--target-dir <dir>` to write all
-imported files under an explicit directory.
-
 Talon loads local subagents from `agents/<name>/AGENTS.md` using YAML frontmatter:
 `description` is required, `name` defaults to the directory name, and `model` is
 optional.

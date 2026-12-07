@@ -20,9 +20,7 @@ def test_from_env_creates_assistant_home(tmp_path: Path) -> None:
         "LANGSMITH_TENANT_ID": "tenant",
         "LANGSMITH_ORGANIZATION_ID": "org",
         "LANGSMITH_USER_ID": "user",
-        "BUILTIN_MCP_URL": "https://tools.example/mcp",
         "LANGSMITH_HOST_URL": "https://langsmith.example/api",
-        "HOST_LANGCHAIN_API_URL": "https://langsmith.example/api-host",
     }
     config = TalonConfig.from_env({**env, "UNRELATED_SECRET": "ignored"}, base_home=tmp_path)
 

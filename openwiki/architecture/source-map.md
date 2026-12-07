@@ -1,109 +1,148 @@
 ---
 type: architecture source map
 title: Source Map
-description: Behavior-oriented routing for Talon invocation scope, host-owned channel delivery, model selection, MCP reload, and agent-to-channel file delivery.
-tags: [talon, runtime, host, model-selection, mcp, file-delivery, source-map]
+description: Task-oriented map of Deep Agents public surfaces, dcode client and server seams, and Talon runtime, history, and channel boundaries with focused tests.
+tags: [deepagents, dcode, sdk, langgraph, talon, runtime, source-map]
 sources:
-  - id: openwiki-source-fd3cc27f279ed4fb8aaca360
-    resource: repo://libs/talon/deepagents_talon/file_sending.py
-  - id: openwiki-source-6801a88de6305bc8cbdd259f
-    resource: repo://libs/talon/deepagents_talon/host.py
-  - id: openwiki-source-cebe4ea270e21dce4de9b074
-    resource: repo://libs/talon/deepagents_talon/interfaces.py
-  - id: openwiki-source-f04ce33d1db21a61b1e6e8b3
-    resource: repo://libs/talon/deepagents_talon/model_selection.py
-  - id: openwiki-source-665a21e2fbd09a89d3f13ac0
-    resource: repo://libs/talon/deepagents_talon/runtime.py
-  - id: openwiki-source-4d6726e17c8a0c78539a7d33
-    resource: repo://libs/talon/tests/test_runtime.py
-  - id: openwiki-source-1e472b2d67bd29dc25c17e85
-    resource: repo://libs/talon/tests/unit_tests/test_context_doctor.py
-  - id: openwiki-source-412987bb51db9ba8f655d511
-    resource: repo://libs/talon/tests/unit_tests/test_file_sending.py
-  - id: openwiki-source-817808ec0e85107297729a56
-    resource: repo://libs/talon/tests/unit_tests/test_model_selection.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-27T08:04:01.405Z" }
+  - id: openwiki-source-b7d66cbdbe9dae9f133a7c5e
+    resource: repo://libs/code/deepagents_code/client/remote_client.py
+  - id: openwiki-source-ef66a16bd57d322614dc349d
+    resource: repo://libs/talon/deepagents_talon/async_subagents.py
+  - id: openwiki-source-391fdc49bf40dbfb5144a04d
+    resource: repo://libs/talon/deepagents_talon/history/archive.py
+  - id: openwiki-source-53519f36c67aac364a6d2521
+    resource: repo://libs/talon/deepagents_talon/history/backends.py
+  - id: openwiki-source-e9ddf7c97f6606da7c08b9bd
+    resource: repo://libs/talon/deepagents_talon/history/checkpoints.py
+  - id: openwiki-source-8ca4576d19f02a613c296c83
+    resource: repo://libs/talon/tests/test_async_subagents.py
+  - id: openwiki-source-1b21a0f324fcb4ecf060f5eb
+    resource: repo://libs/talon/tests/unit_tests/test_history_backends.py
+  - id: openwiki-source-dc9116ca16bc5a6600e9b7a0
+    resource: repo://libs/talon/tests/unit_tests/test_history_visibility.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-27T08:04:01.405Z
+    at: 2026-12-03T08:05:09.116Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
 # Source Map
 
-Use this page to find the owner of a Talon state transition or delivery boundary before changing it. It is intentionally organized by observable behavior, rather than as a file inventory. For operating context, see [Talon Runtime Integration](../integrations/talon.md), [Profiles and Models](../concepts/profiles-models.md), [Talon Channel Admission](../concepts/talon-channel-admission.md), [Runtime Behavior](./runtime-behavior.md), and the [Testing Guide](../testing/testing-guide.md).
+Use this page to find the **owner of a behavior** before changing it. The reusable `deepagents` package constructs graphs; dcode owns an interactive CLI plus its local or remote server boundary; Talon owns long-running channel delivery, runtime-scoped authority, and durable conversation services. For architecture orientation see [Overview](./overview.md), [Runtime Behavior](./runtime-behavior.md), [Quickstart](../quickstart.md), and the [Testing Guide](../testing/testing-guide.md).
 
-## Change routing
+## Route a change by boundary
 
-| Change affects… | Start here | State owner and enforcement boundary | Focused coverage |
+| Change affects… | Start here | Owner and safe change boundary | Focused tests |
 | --- | --- | --- | --- |
-| A turn's graph, approval policy, request-scoped callbacks, hooks, model, or cleanup | `libs/talon/deepagents_talon/runtime.py` — `DeepAgentRuntime.invoke` | The runtime captures graph and approvals for one invocation, then binds and resets its context-local capabilities | `libs/talon/tests/test_runtime.py`, `unit_tests/test_tool_approval_runtime.py` |
-| Runtime-tool replacement or manual MCP activation | `runtime.py` — `_refresh_runtime_tools`, `reload_mcp_configuration`, `_replace_runtime_tools` | `_tools_lock` serializes replacement; compile the candidate graph before assigning the tool set and graph | `libs/talon/tests/test_runtime.py`, `unit_tests/test_mcp_config.py`, `unit_tests/test_skill_mcp.py` |
-| `/model` admission, persistence, or selected-model behavior | `host.py` — `_model_command`, then `model_selection.py` and `runtime.py` | The host owns global persisted selection; `ModelSelection` owns discovery/admission/build caching; middleware applies a turn override | `unit_tests/test_model_selection.py` |
-| `/mcp-reload` command presentation | `host.py` — `_reload_mcp_configuration`, plus the optional `MCPReloadableRuntime` protocol in `interfaces.py` | The host exposes only unavailable, success, or generic failure while the runtime owns reload mechanics | `tests/test_host.py`, `tests/test_runtime.py` |
-| Agent-created file delivery to the originating chat | `file_sending.py`, then `host.py` — `_file_handler` | The runtime supplies a turn-scoped handler; the host retains channel ownership, generation eligibility, staging directory, and upload | `unit_tests/test_file_sending.py`, `tests/test_host.py` |
-| Channel adapter contract or a new media-capable channel | `interfaces.py` — `ChannelAdapter`, `ChannelMedia`, `SendResult` | Adapters receive only a locally staged `ChannelMedia`; retry semantics live in the common channel helper | `unit_tests/test_file_sending.py`, channel-specific attachment tests |
-| Context diagnostics command behavior | `host.py` — `_context_doctor`, then `context_doctor.py` | Host command handling is bounded and content-safe; the runtime reads a checkpoint without invoking a model | `unit_tests/test_context_doctor.py` |
+| SDK imports, graph construction, middleware, synchronous or remote async subagents | `libs/deepagents/deepagents/__init__.py`, `graph.py`, `middleware/async_subagents.py` | `deepagents` is the supported construction surface. Keep graph assembly in `create_deep_agent`; use its declared middleware, backend, persistence, and subagent extension points rather than hand-building a partial graph. | `libs/deepagents/tests/unit_tests/test_graph.py`; async-subagent tests in the same package |
+| dcode package import or console startup | `libs/code/deepagents_code/__init__.py`, then `main.py:cli_main` | Package import installs the log buffer/configuration but lazily resolves `cli_main`, avoiding `main.py` startup machinery for library subimports. The CLI owns command dispatch, policy gating, signals, and stateful launch. | `libs/code/tests/unit_tests/` feature suite |
+| dcode remote server execution, workspace binding, streamed messages, state recovery, or offload | `libs/code/deepagents_code/client/remote_client.py` | `RemoteAgent` is the adapter over `RemoteGraph`: it binds a thread to a server-validated workspace, supplies that workspace as run context, translates streamed messages and interrupts for the Textual client, and owns client-side recovery behavior. | `libs/code/tests/unit_tests/test_remote_client.py` |
+| dcode server graph, workspace isolation, model/MCP/sandbox setup, or factory cache | `libs/code/deepagents_code/server_graph.py` | The server factory owns workspace-bound `ServerRuntime` construction and caching; `make_graph` requires both a thread ID and workspace context. | `libs/code/tests/unit_tests/test_server_graph.py` |
+| Talon process bootstrap, enabled channels, sandbox/checkpointer/archive lifetime, MCP tools, or configured async subagents | `libs/talon/deepagents_talon/__main__.py`, `async_subagents.py` | The executable assembles contexts and gives a runtime plus adapters to `TalonHost`. Talon's TOML loader turns `[async_subagents]` into SDK remote-agent specifications and fails closed on an invalid definition. | `libs/talon/tests/test_main.py`, `tests/test_async_subagents.py` |
+| Talon graph replacement, approvals, tools, local/remote subagents, or request-scoped bindings | `libs/talon/deepagents_talon/runtime.py` | `DeepAgentRuntime` alone compiles and publishes the graph. Preserve candidate-before-publish and per-turn context scoping. | `libs/talon/tests/test_runtime.py`, `unit_tests/test_subagent_reload.py` |
+| Channel commands, turn generations, delivery, optional runtime capabilities, or model selection | `libs/talon/deepagents_talon/host.py`, `interfaces.py`, `model_selection.py` | `TalonHost` owns channel-facing policy and final delivery; runtimes provide capabilities through narrow protocols. | `libs/talon/tests/test_host.py`, `unit_tests/test_context_doctor.py`, `unit_tests/test_model_selection.py` |
+| Agent-created file delivery | `libs/talon/deepagents_talon/file_sending.py`, then `host.py` | The runtime scopes the tool; the host decides whether a live turn may deliver and owns channel upload. | `unit_tests/test_file_sending.py` |
+| Assistant identity, home, approvals, local state, or checkpoint safety | `libs/talon/deepagents_talon/config.py` | `TalonConfig` validates and namespaces local assistant state. | `libs/talon/tests/test_config.py` |
+| Conversation history, checkpoints, semantic retrieval, embeddings, or history storage integrations | `libs/talon/deepagents_talon/history/` | The relocated `history` package owns checkpoint/archive coordination, URI-selected stores, embedding profiles, vector workers, and archive retrieval. Do not reintroduce this logic under former top-level history modules. | `unit_tests/test_history_backends.py`, `test_history_content.py`, `test_history_vectors.py`, `test_history_visibility.py`, `test_history_profiles.py` |
 
-## Invocation scope: capture before execution
+## Public construction and remote execution
 
-`DeepAgentRuntime.start()` resolves subagents, ensures an approval snapshot, and creates the initial graph. At the start of every `invoke()`, the runtime refreshes runtime tools, enters `_tools_lock`, reads approvals, recompiles only if the approval snapshot changed, and stores the graph and snapshot in context variables. Graph calls subsequently resolve through that captured invocation graph, so a reload or policy change after capture cannot mutate an active turn.
+`deepagents.__init__` re-exports `create_deep_agent`, state, filesystem/memory/rubric middleware, synchronous and asynchronous subagent types, and harness/provider profile registration. `create_deep_agent` is therefore the application construction seam: it assembles the middleware-backed graph and delegates the configured persistence and state options to LangChain `create_agent`.
 
-The request boundary then binds the operator-approval flag, pending background results, cron origin, authorization and breakout handlers, loaded hook session, progress handler, question handler, file handler, history context, checkpointer session protection, and selected model/effort. The `finally` block resets those bindings. New callback-like capabilities belong on `AgentRequest` in `interfaces.py`, must be bound around graph execution in `runtime.py`, and should be supplied only by `TalonHost` rather than channel metadata.
+The SDK's `AsyncSubAgent` supports Agent Protocol servers: starting one returns a task identifier rather than blocking the main agent. The task state is persisted in agent state, while the specification controls remote URL/headers, notification, update strategy, and isolated versus forked conversation context. That mechanism is distinct from Talon's small loader: `load_async_subagents()` reads `[async_subagents]` from `config.toml`, accepts only nonempty names, descriptions, graph IDs, and valid connection fields, and rejects the entire configuration on a malformed definition rather than silently dropping one agent.
 
 ```mermaid
 sequenceDiagram
-  participant Host as TalonHost
+  participant App as SDK application
+  participant SDK as create_deep_agent
+  participant Server as Agent Protocol server
+  participant Dcode as dcode RemoteAgent
+  participant Talon as Talon executable
   participant Runtime as DeepAgentRuntime
-  participant Refresh as tool refresh
-  participant Candidate as candidate graph
-  participant Graph as invocation graph
-  Host->>Runtime: invoke AgentRequest
-  Runtime->>Refresh: refresh supplied runtime tools
-  Refresh->>Candidate: compile before publish when tools changed
-  Candidate-->>Refresh: replacement graph
-  Runtime->>Runtime: lock and read approval snapshot
-  Runtime->>Candidate: compile if approval policy changed
-  Candidate-->>Runtime: replacement graph
-  Runtime->>Runtime: capture graph and approvals in context
-  Runtime->>Graph: invoke with request scoped bindings
-  Graph-->>Runtime: text or interrupt state
-  Runtime-->>Host: AgentResult and consumed result IDs
+  App->>SDK: construct graph configuration
+  SDK-->>App: compiled agent
+  SDK->>Server: start async subagent run
+  Server-->>SDK: task identifier
+  Dcode->>Server: stream bound thread run
+  Server-->>Dcode: messages and interrupts
+  Talon->>Runtime: construct with MCP and subagents
+  Runtime->>SDK: compile Talon graph
 ```
 
-*Replacement construction finishes before publication; the active turn resolves graph calls through its captured context rather than a later reload.*
+*Shared SDK graph construction serves both remote async delegation and Talon's locally hosted graph; dcode's `RemoteAgent` instead adapts a server-owned graph.*
 
-A failed automatic refresh logs the error, marks saved MCP changes inactive, and retains the old graph. Explicit `reload_mcp_configuration()` uses the same lock and replacement path, but re-raises to let the host present a generic failure. Subagent configuration follows the same compile-before-assignment rule, but must be explicitly reloaded; running turns and local tasks retain their original graphs. `get_agent_tools` reports this distinction through `saved_changes_inactive` and `current_turn_uses_previous_graph`.
+`RemoteAgent` lazily creates its `RemoteGraph`. For a stream it requires `configurable.thread_id`, prepares ownership mutation data, obtains the server-validated workspace for that thread, and sends the workspace in run context. It converts message dictionaries and interrupt payloads to client-facing forms, but leaves snapshots serialized. State updates handle a busy-thread conflict by cancelling active runs and retrying; abandoning pending work cancels runs, completes trailing unanswered tool calls with cancellation results where needed, ends the graph state, and verifies no pending work remains. Workspace operations are deliberately server-authoritative: a binding is cached per thread only after the `/workspace` response validates it, and switching workspaces clears obsolete cached bindings.
 
-## Model selection: host authority, runtime enforcement
+## Talon assembly, graph replacement, and delivery
 
-Model choice has three owners. `TalonHost` accepts `/model` listing from any caller, but permits a change only from an operator. Before writing the global selection file, it asks the runtime to validate and prepare the requested model; it clears persisted state for `default`. That global selection is passed on later requests as `AgentRequest.model`, not accepted from incoming channel metadata. A model switch that races with a turn already being prepared applies on the following turn.
+The Talon executable parses management commands before normal host boot. For model-backed operation it opens the sandbox, checkpoint store, and history archive as async contexts, wraps the checkpointer in `ConversationSaver`, loads MCP tools, and injects refresh/reload callbacks plus the async-subagent loader into `DeepAgentRuntime`. It then creates `TalonHost` with the selected channel adapters; without a configured model it deliberately uses `EchoAgentRuntime`. A persistent cron scheduler is attached only when channels are present.
 
-`ModelSelection` discovers only providers with usable credentials in Talon's environment, includes the startup default, requires an exact `provider:model` match, and lazily caches non-default models after successful construction. Gateway discovery is also constrained to the configured trusted endpoint and usable model credentials. A persisted selection that later becomes unavailable does not fail a conversation: the runtime logs it and uses the default model.
+```mermaid
+sequenceDiagram
+  participant Entry as Talon executable
+  participant Store as checkpoint and history contexts
+  participant Host as TalonHost
+  participant Runtime as DeepAgentRuntime
+  participant Graph as Talon graph
+  Entry->>Store: open sandbox checkpoint archive
+  Entry->>Runtime: load MCP tools and construct
+  Entry->>Host: attach runtime and channels
+  Host->>Runtime: invoke AgentRequest
+  Runtime->>Runtime: refresh tools and snapshot approvals
+  Runtime->>Graph: execute scoped turn
+  Graph-->>Runtime: text or interrupt state
+  Runtime-->>Host: AgentResult
+  Host->>Host: deliver result and confirm history
+  Host->>Runtime: stop after channels stop
+  Runtime->>Store: release only after workers stop
+```
 
-`DeepAgentRuntime._turn_models()` resolves the request's model and binds it with `ACTIVE_MODEL` only for that invocation. `ModelSelectionMiddleware` substitutes that model for main-agent calls, while `SelectedModelSummarization` constructs and caches a summarizer whose thresholds follow the selected model. This avoids graph recompilation and prevents a model with a smaller context budget from inheriting the startup model's budget; subagents retain the startup summarizer.
+*This shows the ownership handoff from process assembly to host delivery and runtime graph execution.*
 
-## MCP reload: activation is transactional, command output is not diagnostic
+`DeepAgentRuntime.start()` resolves subagents, ensures the approval snapshot, and creates the initial graph. At `invoke()` it refreshes tools, takes `_tools_lock` to compare approval policy and capture the graph plus approval snapshot, then binds per-turn authority through context-local scopes. Tool and subagent reloads compile a candidate before assignment, so a failed compile preserves the previous graph and already-active turns retain their captured graph. Automatic MCP refresh logs failure and retains the old graph; explicit MCP reload re-raises for the host to reduce to a safe status.
 
-MCP configuration may schedule saved changes, but saved and active configuration are distinct. At the next turn, optional refresh can construct a replacement from refreshed tools. `/mcp-reload` invokes the optional `MCPReloadableRuntime` capability for an immediate attempt. Both paths build the candidate graph before publishing `tools` and `_graph`; if construction fails, the previous graph remains usable and saved changes remain inactive.
+The scoped authority includes authorization, breakout, hooks, progress/questions, file sending, history context, session protection, selected model, effort, pending results, and cron origin. It is reset in `finally`, preventing a callback from crossing turns. Host-created turns snapshot the global model and effort before invoking the runtime; unattended background delivery omits interactive approval and authorization handlers. The result's consumed background IDs are acknowledged by the runtime, but the host requeues them if the final reply is not actually delivered.
 
-`TalonHost` is the channel-facing enforcement boundary. It routes the command while holding the conversation command path, detects runtimes without the optional capability, logs underlying exceptions, and returns only a success, unavailable, or generic failure message. Do not expose MCP config, credentials, or transport errors in this response. Add reload mechanics to the runtime protocol and runtime tests; add only presentation behavior to host tests.
+Talon's capability interfaces keep alternate runtimes possible: `AgentRuntime` is the lifecycle/invocation contract while context diagnostics, model choice, MCP reload, media preparation, and background work are optional runtime-checkable capabilities. `/context-doctor` uses the host-resolved thread and current selection under a ten-second limit without exposing runtime errors. `/mcp-reload` emits only capability/status-safe output. Only an operator may persist a global `/model` selection; `ModelSelection` admits the startup default or exact catalog names discovered for credentialed providers, caches successfully built non-default models, and the runtime applies the choice as a main-agent turn scope without recompilation.
 
-## Agent-to-channel file delivery
+`send_file` illustrates the host/runtime split. The tool reads via the agent backend only for a main-agent turn with a bound file handler, rejects subagents, enforces its byte limit, and returns generic channel-upload failures. For a live eligible turn, the host stages bytes in a private temporary directory, invokes `ChannelAdapter.send_media` with `ChannelMedia`, and removes the staging directory whether sending succeeds or fails.
 
-The main Talon graph always receives a `send_file` tool built over the same backend as its filesystem tools. On a call, the tool refuses subagent execution and turns with no bound handler; otherwise it downloads one backend file, enforces the configured byte ceiling, derives a safe display name, and calls the turn-local `FileSendHandler`. Backend read failures can be shown as tool text, but channel send failures are deliberately reduced to a generic message so transport details do not enter model context.
+`TalonConfig` accepts a restricted runtime environment and derives state under `DEEPAGENTS_TALON_HOME` or `~/.deepagents`. `ensure_home()` creates private directories and defaults without replacing a valid custom approvals file. Unsafe assistant identifiers and a symlinked assistant home during SQLite checkpoint resolution are rejected. Runtime shutdown is similarly fail-safe: it does not release graph/checkpointer resources until background workers stop; failed cancellation raises while intentionally retaining those resources.
 
-The host creates that handler for a live chat turn and passes it through `AgentRequest`. Before staging or uploading, the handler verifies that the turn remains eligible to reach its chat: a superseding message, reset, or terminal authorization prevents late delivery. It stages bytes under `outbound_media_dir` in a fresh private directory, writes the file with exclusive no-follow creation and private permissions, derives `ChannelMedia.media_type` from the sanitized path, sends with the shared retry helper, and removes the staging directory whether upload succeeds or fails. The channel adapter therefore owns the actual `send_media` transport, while no agent filesystem path is passed to it.
+## History, checkpoint, and retrieval boundary
 
-`display_filename()` preserves ordinary Unicode names and extensions where possible, but replaces path separators and control or formatting characters, rejects dot-only names, and bounds the UTF-8 name length. Keep these checks both at tool display-name creation and staging: the handler protocol is an integration boundary and should treat filenames as untrusted even if a future caller bypasses the model tool.
+The history implementation now lives entirely below `libs/talon/deepagents_talon/history/`:
 
-## Protocol boundaries and focused tests
+- `backends.py` opens the archive store selected by `DEEPAGENTS_TALON_HISTORY_URI` (or local checkpoint SQLite by default), opens the embedding and vector resources when enabled, and namespaces records by assistant. Built-in SQLite, PostgreSQL, and MongoDB schemes coexist with exact-one entry-point plugins. Backend startup redacts driver/URI details in user-facing configuration errors.
+- `checkpoints.py` owns `ConversationSaver`. It writes the LangGraph checkpoint first and then archives changed messages; an archive failure can be retried without duplicating revisions, because there is deliberately no cross-store transaction. Its session protection and deletion ordering prevent a running or still-owned conversation from being erased unsafely.
+- `archive.py`, `vectors.py`, `embeddings.py`, and `profiles.py` own durable transcript records, asynchronous indexing, retrieval, provider adapters, and embedding configuration. Metadata and vector stores must be separate instances. Keyword history remains usable while vector indexing catches up or retries; semantic vectors are restricted to real user input and host-confirmed final replies, not arbitrary internal/tool text.
 
-`interfaces.py` makes host/runtime coupling capability-based. `AgentRuntime` is required for lifecycle and invocation; context diagnostics, model switching, MCP reload, delivery recording, history, and inbound-media handling are optional runtime-checkable protocols. `AgentRequest` carries host-installed callbacks with `repr=False` and `compare=False`; its `model` documentation explicitly reserves population for the host. `ChannelAdapter.send_media()` accepts a local `ChannelMedia` and returns `SendResult`, including retryability, rather than exposing a transport exception to the runtime.
+```mermaid
+sequenceDiagram
+  participant Graph as LangGraph checkpoint
+  participant Saver as ConversationSaver
+  participant Archive as StoreConversationArchive
+  participant Index as HistoryVectorIndex
+  participant Host as TalonHost
+  Graph->>Saver: commit checkpoint
+  Saver->>Graph: persist checkpoint
+  Saver->>Archive: append changed messages
+  Archive->>Index: queue eligible text
+  Host->>Archive: confirm final delivery
+  Archive->>Index: promote delivered reply
+  Index-->>Archive: searchable vectors
+```
 
-Use the narrowest test suite that crosses the boundary being changed:
+*Checkpoint persistence precedes archive recording, while only host-confirmed final replies become semantically eligible.*
 
-- **Invocation and replacement:** `libs/talon/tests/test_runtime.py` covers initial construction, refresh, explicit MCP reload, approval-driven graph replacement, and failure retention. Pair new scoped capability bindings with `unit_tests/test_tool_approval_runtime.py` or the specific runtime suite.
-- **Models:** `libs/talon/tests/unit_tests/test_model_selection.py` covers operator gating, persistence across restart, default reset, concurrent-turn timing, credentialed catalog admission, one-time model construction, unavailable fallback, selected-model context limits, gateway catalog validation, and selected-model summarization.
-- **Host commands:** use `libs/talon/tests/test_host.py` for optional-runtime command routing and generic failure presentation. Keep `/context-doctor` coverage in `unit_tests/test_context_doctor.py` because it asserts the ten-second bound, selected-model forwarding, and content-safe diagnostics behavior.
-- **File delivery:** `libs/talon/tests/unit_tests/test_file_sending.py` covers backend reads, byte limits, subagent and no-chat denial, error redaction, filename sanitization, private staging and cleanup after success or failure, media typing, and runtime handler binding. Pair host wiring changes with the host test that verifies the request receives and invokes `file_handler`.
-- **Adapters:** pair a channel-specific upload change with that adapter's attachment suite as well as the shared file-sending tests. Preserve the `ChannelMedia` and `SendResult` contract rather than teaching the runtime a provider-specific upload API.
+An embedding profile fingerprint records vector-space-affecting settings but excludes credentials and query-time/throughput settings. If stored vectors use a changed profile, startup fails unless `DEEPAGENTS_TALON_HISTORY_REINDEX=1` explicitly permits rebuilding without deleting transcripts. Configured remote embedding endpoints must be credential-free HTTPS URLs with a routable host, protecting provider credentials from obvious local/private endpoint targets.
+
+## Focused verification
+
+Choose the smallest suite crossing the boundary you changed:
+
+- **SDK surface and async delegation:** the relevant `libs/deepagents/tests/unit_tests/` graph and async-subagent tests.
+- **dcode remote behavior:** `libs/code/tests/unit_tests/test_remote_client.py` for workspace binding, stream conversion, state recovery, and cancellation; pair server API changes with `test_server_graph.py`.
+- **Talon assembly and reload:** `libs/talon/tests/test_runtime.py`, `test_host.py`, `tests/test_async_subagents.py`, and `unit_tests/test_subagent_reload.py`.
+- **Talon command/model/file safety:** `unit_tests/test_context_doctor.py`, `unit_tests/test_model_selection.py`, and `unit_tests/test_file_sending.py`; configuration changes also require `tests/test_config.py`.
+- **History:** start with `unit_tests/test_history_backends.py` for URI/plugin/lifecycle behavior, `test_history_content.py` and `test_history_visibility.py` for indexing eligibility and delivery confirmation, `test_history_vectors.py` for async vector lifecycle and retrieval, and `test_history_profiles.py` for provider configuration and endpoint hardening.

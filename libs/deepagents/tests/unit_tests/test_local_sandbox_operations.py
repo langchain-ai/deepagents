@@ -1963,7 +1963,7 @@ class TestBinaryContentOffload:
         result = agent.invoke({"messages": [HumanMessage(content="Read the image")]})
 
         tool_message = next(m for m in result["messages"] if m.type == "tool")
-        assert tool_message.content == [{"type": "image", "mime_type": "image/png", "deepagents_blob": digest}]
+        assert tool_message.content == [{"type": "image", "mime_type": "image/png", "extras": {"deepagents_blob": digest}}]
         listing = self.sandbox.execute(f"sha256sum {VIRTUAL_SANDBOX_ROOT}/blobs/{digest}")
         assert listing.output.split()[0] == digest
         sent = next(m for m in model.call_history[1]["messages"] if m.type == "tool")

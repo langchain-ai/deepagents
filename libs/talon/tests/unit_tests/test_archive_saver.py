@@ -10,9 +10,9 @@ from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from deepagents_talon.archive import ArchiveScope
-from deepagents_talon.archive_saver import ConversationSaver
-from deepagents_talon.store_archive import StoreConversationArchive
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.checkpoints import ConversationSaver
+from deepagents_talon.history.records import ArchiveScope
 from tests.archive_helpers import open_archive
 from tests.unit_tests.test_store_archive import CountingStore
 
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
 
-    from deepagents_talon.archive import ArchiveEntry
+    from deepagents_talon.history.records import ArchiveEntry
 
 SCOPE = ArchiveScope(talon_history_channel="whatsapp", talon_history_chat="chat")
 OTHER = ArchiveScope(talon_history_channel="telegram", talon_history_chat="chat")
@@ -229,7 +229,11 @@ async def test_idless_occurrences_survive_checkpoint_retries_and_reopening(tmp_p
     path = str(tmp_path / "archive.sqlite")
     backend = InMemorySaver()
     first, second = _checkpoint(), _checkpoint()
-    messages = [HumanMessage("yes"), HumanMessage("yes"), HumanMessage("noted", id="stable")]
+    messages = [
+        HumanMessage("yes", id=None),
+        HumanMessage("yes", id=None),
+        HumanMessage("noted", id="stable"),
+    ]
     first["channel_values"]["messages"] = messages
     second["channel_values"]["messages"] = messages
     for checkpoint in (first, first, second, second):

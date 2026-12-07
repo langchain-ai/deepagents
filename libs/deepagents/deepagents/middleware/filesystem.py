@@ -277,13 +277,20 @@ def _replace_rejected_file_content(messages: list[AnyMessage]) -> list[AnyMessag
     """Replace only multimodal reads since the latest model response."""
     last_response = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), -1)
     return [
-        message.model_copy(update={"content": "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."})
+        _without_media(message)
         if index > last_response
-        and (_is_read_file_media_result(message) or (isinstance(message, ToolMessage) and message.name == "read_file"))
+        and (_is_read_file_media_result(message) or isinstance(message, ToolMessage))
         and any(block["type"] in _MULTIMODAL_BLOCK_TYPES for block in message.content_blocks)
         else message
         for index, message in enumerate(messages)
     ]
+
+
+def _without_media(message: AnyMessage) -> AnyMessage:
+    """Replace media with a notice, keeping a tool result's other blocks."""
+    notice = "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+    kept = [block for block in message.content_blocks if block["type"] not in _MULTIMODAL_BLOCK_TYPES] if isinstance(message, ToolMessage) else []
+    return message.model_copy(update={"content": [*kept, {"type": "text", "text": notice}] if kept else notice})
 
 
 def _handle_video_read(
@@ -407,7 +414,20 @@ class FilesystemPermission:
     """
 
     def __post_init__(self) -> None:
-        """Validate permission path patterns."""
+        """Validate permission modes, operations, and path patterns."""
+        if self.mode not in ("allow", "deny", "interrupt"):
+            msg = f"Permission mode must be 'allow', 'deny', or 'interrupt': {self.mode!r}"
+            raise ValueError(msg)
+        if isinstance(self.operations, str):
+            msg = "Permission operations must be a list, not a string; use ['read'] or ['write']"
+            raise TypeError(msg)
+        if not self.operations:
+            msg = "Permission operations must not be empty"
+            raise ValueError(msg)
+        for operation in self.operations:
+            if operation not in ("read", "write"):
+                msg = f"Permission operation must be 'read' or 'write': {operation!r}"
+                raise ValueError(msg)
         for path in self.paths:
             if not path.startswith("/"):
                 msg = f"Permission path must start with '/': {path!r}"
@@ -1166,7 +1186,7 @@ def _discard_task_result(task: asyncio.Future[Any]) -> None:
 
 
 DEFAULT_READ_OFFSET = 0
-DEFAULT_READ_LIMIT = 100
+DEFAULT_READ_LIMIT = 1000
 # Template for truncation message in read_file
 # {file_path} will be filled in at runtime
 READ_FILE_TRUNCATION_MSG = (
@@ -1581,7 +1601,7 @@ You should almost ALWAYS use this tool before using the read_file or edit_file t
 _READ_FILE_TOOL_DESCRIPTION_TEMPLATE = """Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.
 
 Usage:
-- {first_line}. Use `offset`/`limit` to page through large files instead of reading them whole.
+- {first_line}.
 - A status header, `@@ field | field | ... @@`, sits above the file content, and every line after it is verbatim file content. When content is truncated, there may be an explanation before the header. Never include the header when editing.
 - Speculatively batch multiple `read_file` calls in one response when several files may be useful.
 - An empty file returns a system-reminder warning in place of contents.
@@ -1600,15 +1620,15 @@ _IMAGE_PDF_PAGINATION_BULLET = "- For images and PDFs, pagination via `offset`/`
 """Multimodal bullet shared by both `read_file` descriptions (images/PDFs are not paginated)."""
 
 READ_FILE_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="By default, it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"By default, it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=_IMAGE_PDF_PAGINATION_BULLET,
 )
 
 READ_FILE_VIDEO_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="For text files, by default it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"For text files, by default it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=(
         f"{_IMAGE_PDF_PAGINATION_BULLET}\n"
-        "- For videos, `offset`/`limit` are interpreted as seconds (default window 100 s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
+        f"- For videos, `offset`/`limit` are interpreted as seconds (default window {DEFAULT_READ_LIMIT} s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
     ),
 )
 
@@ -2025,17 +2045,19 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 in any list. Backend capability checks for `execute` and
                 `delete` still apply; listing them when the backend does not
                 support them is a no-op.
-            offload_binary_content: Keep binary `read_file` content and inline
-                `HumanMessage` media out of message history.
+            offload_binary_content: Keep inline media in human messages and
+                tool results out of message history.
 
                 Payloads are written to `blobs/` under the artifacts root and
                 state keeps a content-addressed reference; model requests are
-                rehydrated from the backend. Inline `HumanMessage` media and
-                `read_file` results anywhere in the history, including imported
-                conversations, are replaced at the next model call. The original
-                input write stays in checkpoint history.
-                Useful with sandbox backends. Has no effect when `blobs/`
-                routes to a `StateBackend`.
+                rehydrated from the backend. Tool results are offloaded as they
+                are returned; inline media in human and tool messages anywhere in
+                the history, including imported conversations, is replaced at the
+                next model call. Media is inline when a block carries `base64` or
+                a base64 `data:` URL. The original input write stays in
+                checkpoint history. Useful with sandbox backends; route `blobs/`
+                to another backend with `CompositeBackend` to keep blobs
+                elsewhere. Has no effect when `blobs/` routes to a `StateBackend`.
             permissions: Filesystem rules enforced by this middleware's tools.
                 `create_deep_agent` supplies its rules when this list is empty;
                 conflicting non-empty rule lists raise `ValueError`.
@@ -3974,7 +3996,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             return error
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
+        if self._offload_binary_content:
             tool_result = _offload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:
@@ -4004,7 +4026,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             return error
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = await handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
+        if self._offload_binary_content:
             tool_result = await _aoffload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:

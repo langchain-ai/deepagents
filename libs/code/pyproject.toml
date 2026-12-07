@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deepagents-code"
-version = "0.2.16"
+version = "0.2.17"
 description = "Terminal coding agent built on the Deep Agents SDK - works with any model, with persistent memory, customizable skills, subagents, and approval controls."
 readme = "README.md"
 license = { text = "MIT" }
@@ -25,23 +25,23 @@ classifiers = [
 ]
 dependencies = [
     # Framework
-    "deepagents==0.7.43",
+    "deepagents==0.7.46",
     "langchain>=1.5.2,<2.0.0",
     # TODO: Remove this temporary floor once the pinned deepagents release
     # requires langchain-core>=1.7.2 for add_notification_metadata.
-    "langchain-core>=1.8.5,<2.0.0",
+    "langchain-core>=1.9.1,<2.0.0",
     "langgraph-checkpoint-sqlite>=3.1.3,<4.0.0",
 
     # Client-server architecture
     "langgraph-sdk>=0.4.14,<1.0.0",
-    "langgraph-cli[inmem]>=0.4.44,<1.0.0",
+    "langgraph-cli[inmem]>=0.4.45,<1.0.0",
     "langgraph-runtime-inmem>=0.39.0,<1.0.0",
     "httpx>=0.28.1",
 
     # Core model providers - others are added as optional
-    "langchain-anthropic>=1.7.13,<2.0.0",
+    "langchain-anthropic>=1.9.0,<2.0.0",
     "langchain-google-genai>=4.4.3,<5.0.0",
-    "langchain-openai>=1.8.5,<2.0.0",
+    "langchain-openai>=1.8.7,<2.0.0",
     # Require Pydantic 2.13+ explicitly to avoid Python 3.14 warnings from LangChain's v1 imports.
     "pydantic>=2.13.0,<3.0.0",
 
@@ -60,7 +60,7 @@ dependencies = [
     "markdownify>=1.2.3",
 
     # Sandbox integrations
-    "langsmith[sandbox]>=0.16.2",
+    "langsmith[sandbox]>=0.16.8",
 
     # Tools
     "tavily-python>=0.7.26",
@@ -96,7 +96,7 @@ dependencies = [
     # Capped below 3.30: it runs a blocking temp-dir probe at import time
     # (_probe_link_follow_symlinks), which trips Blockbuster's os.getcwd guard
     # on the async server graph startup path.
-    "filelock>=3.29.7,<4.3",
+    "filelock>=4.3.0,<4.4",
     # `CancelScope` shields MCP token writes/lock ops from cancellation in
     # mcp_auth.py. Always installed transitively via mcp/httpx; declared here
     # because we import it directly.
@@ -109,7 +109,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Model providers
-anthropic = ["langchain-anthropic>=1.7.13,<2.0.0"]
+anthropic = ["langchain-anthropic>=1.9.0,<2.0.0"]
 baseten = ["langchain-baseten>=0.2.7,<1.0.0"]
 bedrock = ["langchain-aws>=1.10.0,<2.0.0"]
 cohere = ["langchain-cohere>=0.6.0,<1.0.0"]
@@ -119,7 +119,7 @@ google-genai = ["langchain-google-genai>=4.4.3,<5.0.0"]
 groq = ["langchain-groq>=1.2.1,<2.0.0"]
 huggingface = ["langchain-huggingface>=1.3.0,<2.0.0"]
 ibm = ["langchain-ibm>=1.1.2,<2.0.0"]
-litellm = ["langchain-litellm>=0.11.2,<2.0.0"]
+litellm = ["langchain-litellm>=0.12.0,<2.0.0"]
 meta = ["langchain-meta>=0.5.0,<2.0.0"]
 mistralai = ["langchain-mistralai>=1.2.0,<2.0.0"]
 nvidia = [
@@ -127,7 +127,7 @@ nvidia = [
     "langchain-nvidia-ai-endpoints>=1.5.0,<2.0.0",
 ]
 ollama = ["langchain-ollama>=1.2.0,<2.0.0"]
-openai = ["langchain-openai>=1.8.5,<2.0.0"]
+openai = ["langchain-openai>=1.8.7,<2.0.0"]
 openrouter = ["langchain-openrouter>=0.3.0,<2.0.0"]
 perplexity = ["langchain-perplexity>=1.5.0,<2.0.0"]
 together = ["langchain-together>=0.4.0,<2.0.0"]
@@ -218,7 +218,7 @@ override-dependencies = [
     # Security fix in filelock 4.2.1. Every stable `litellm` caps `filelock<4.0`
     # (lifted in 1.109.0rc1), so an override is the only way to lock a patched
     # release without pulling a prerelease. Drop once a stable `litellm` allows 4.x.
-    "filelock>=4.2.1,<4.3",
+    "filelock>=4.3.0,<4.4",
 ]
 
 [tool.uv.sources]

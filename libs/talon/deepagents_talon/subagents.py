@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
+import yaml
 from deepagents.backends import StateBackend
 from deepagents.middleware.filesystem import FilesystemState
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware
-from deepagents.middleware.summarization import create_summarization_middleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.chat_models import init_chat_model
 from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
 from langchain_core.messages import AIMessage, ToolMessage
@@ -23,12 +26,13 @@ from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
 from deepagents_talon.hooks import ACTIVE_HOOKS
 from deepagents_talon.mcp_middleware import mcp_tool_search, talon_mcp_middleware
-from deepagents_talon.model_selection import _summary_trim_limit
+from deepagents_talon.model_selection import _summarization_middleware
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from pathlib import Path
 
     from deepagents.backends.protocol import BackendProtocol
     from deepagents.middleware.async_subagents import AsyncSubAgent
@@ -39,6 +43,8 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import RunnableConfig
     from langgraph.graph.state import CompiledStateGraph
+
+logger = logging.getLogger(__name__)
 
 
 class LocalSubAgent(SubAgent):
@@ -109,6 +115,8 @@ class TaskTools(AgentMiddleware):
     `task` description, so both are dropped: Talon passes neither today, but a
     harness profile registered for Talon's model would lose its override here.
     """
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     name = "SubAgentMiddleware"
 
@@ -295,12 +303,9 @@ def _compile_fresh(
         if isinstance(effective_model, str):
             effective_model = init_chat_model(effective_model)
         storage = backend if backend is not None else StateBackend()
-        summarization = create_summarization_middleware(
-            effective_model,
-            storage,
-            trim_tokens_to_summarize=_summary_trim_limit(effective_model),
-        )
-        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [summarization]
+        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [
+            _summarization_middleware(effective_model, storage)
+        ]
         if available and not isinstance(storage, StateBackend):
             fresh_middleware.append(ToolResultPaging(storage, has_reader="read_file" in available))
         graph = create_agent(
@@ -393,6 +398,113 @@ def prepare_subagents(
                 original if opaque else _compile_fresh(spec, model, interrupt_on, backend)
             )
     return prepared, inventory
+
+
+def _load_local_subagents(assistant_dir: Path) -> list[SubAgent]:
+    agents_dir = assistant_dir / "agents"
+    if not agents_dir.is_dir():
+        return []
+    subagents: dict[str, SubAgent] = {}
+    for directory in sorted(agents_dir.iterdir(), key=lambda path: path.name):
+        path = directory / "AGENTS.md"
+        if not directory.is_dir() or not path.is_file():
+            continue
+        subagent = _parse_local_subagent(path, fallback_name=directory.name)
+        if subagent is None or subagent["name"] in subagents:
+            msg = "Invalid or duplicate local subagent definition"
+            raise ValueError(msg)
+        subagents[subagent["name"]] = subagent
+    return list(subagents.values())
+
+
+def _parse_local_subagent(path: Path, *, fallback_name: str) -> SubAgent | None:
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Skipping Talon subagent %s: could not read file (%s)", path, exc)
+        return None
+    match = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", content, re.DOTALL)
+    if match is None:
+        logger.warning("Skipping Talon subagent %s: missing YAML frontmatter", path)
+        return None
+    try:
+        frontmatter = yaml.safe_load(match.group(1))
+    except yaml.YAMLError:
+        logger.warning("Skipping Talon subagent %s: invalid YAML frontmatter", path)
+        return None
+    return _subagent_from_frontmatter(path, frontmatter, match.group(2), fallback_name)
+
+
+def _subagent_from_frontmatter(
+    path: Path, frontmatter: object, prompt: str, fallback_name: str
+) -> SubAgent | None:
+    if not isinstance(frontmatter, dict):
+        logger.warning("Skipping Talon subagent %s: frontmatter must be a mapping", path)
+        return None
+    name, description, model = (
+        frontmatter.get("name", fallback_name),
+        frontmatter.get("description"),
+        frontmatter.get("model"),
+    )
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not isinstance(description, str)
+        or not description.strip()
+        or (model is not None and not isinstance(model, str))
+    ):
+        logger.warning("Skipping Talon subagent %s: invalid name, description, or model", path)
+        return None
+    subagent: SubAgent = {
+        "name": name.strip(),
+        "description": description.strip(),
+        "system_prompt": prompt.strip(),
+    }
+    if model:
+        subagent["model"] = model
+    _local_subagent_options(cast("LocalSubAgent", subagent), cast("dict[str, object]", frontmatter))
+    return subagent
+
+
+def _local_subagent_options(spec: LocalSubAgent, frontmatter: dict[str, object]) -> None:
+    if frontmatter.get("mode", "fresh") != "fresh":
+        msg = "Talon subagents use fresh context; remove the mode setting"
+        raise ValueError(msg)
+    names = frontmatter.get("tools", [])
+    if (
+        not isinstance(names, list)
+        or any(not isinstance(name, str) or not name.strip() for name in names)
+        or len(names) != len(set(names))
+    ):
+        msg = "Local subagent tools must be unique, nonempty exact names"
+        raise ValueError(msg)
+    spec["tool_names"] = cast("list[str]", names)
+    web = frontmatter.get("web", False)
+    if not isinstance(web, bool):
+        msg = "Local subagent web must be true or false"
+        raise ValueError(msg)  # noqa: TRY004  # invalid frontmatter is one ValueError contract
+    if web:
+        spec["web"] = True
+
+
+def _resolve_local_tools(
+    spec: LocalSubAgent,
+    catalog: Mapping[str, BaseTool],
+    web_tools: Mapping[str, BaseTool],
+) -> None:
+    web = bool(spec.pop("web", False))
+    available = {**catalog, **web_tools} if web else catalog
+    if "tool_names" in spec:
+        names = spec.pop("tool_names")
+        if any(name not in available for name in names):
+            msg = (
+                "Subagent attachment is unavailable in the configuration catalog; "
+                "previous configuration retained"
+            )
+            raise ValueError(msg)
+        spec["tools"] = [available[name] for name in names]
+    if web:
+        spec["tools"] = list({**_tool_map(spec.get("tools", [])), **web_tools}.values())
 
 
 def _tool_map(tools: Sequence[BaseTool | Callable[..., object]]) -> dict[str, BaseTool]:

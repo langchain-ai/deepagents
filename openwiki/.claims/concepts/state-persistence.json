@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:415804b04adc092053e3a5472b2123d3e76dab37039823181a3d6140f3be7c25",
+  "pageVersion": "sha256:a076d02f4ca4569d759578c4354d635b4191bd4b236ffebb6349ff4582dbe383",
   "claims": [
     {
       "id": "claim_6aacf0b3f58b455fa74a28b37e78cae1",
@@ -127,16 +127,16 @@
       "statement": "The server-owned offload boundary serializes each thread, requires an idle registered thread with no pending graph work, rechecks its checkpoint after compaction, and permits only OffloadStateUpdate channels so it cannot write messages against a later checkpoint.",
       "evidence": [
         {
-          "resource": "repo://libs/code/deepagents_code/offload_api.py#L1089-L1268",
-          "version": "repo-lines-v1:sha256:57787282a9cb63e1e67c87938b0114a73ce9c668571f18a3f39aa687358cb629:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5MTk1NGRhYjdiZjdkY2E2ZGFjZGRiZWQ0M2JlZjViYjY2MGQ3NmE5NmQ3ZTUwZDJmNDBkNmQ5ZjEzNDMzZGRhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1OTA5YTUzYTYxOGQwMjhlMWQzMDAwYzBhN2FiY2VlY2JlNWZiMzdmNGU1MTFlZmU0NjY0M2ZhZDZlNjY4NzJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlZjkwNGQ4OGRlN2ZiZTIwZDQ2ZTA5NzA0ZjFlNWY4ZmNkMzI1N2RlNjAzN2EwNDFhMzQ5NGQ5ZTgxZjZlOWFjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5NDBiZGY1OTU1NGY4NDQ4Njg1Zjg1ZmIwYTFhNTA4NzMwNDU0YzBjMjlhNWVhMzgyOTkxZGM5YTI2MmQ1MDM4In0"
+          "resource": "repo://libs/code/deepagents_code/offload_api.py#L1155-L1287",
+          "version": "repo-lines-v1:sha256:81d7e4f40ce9373284435c339d416928c86e2ab2b8e152ba8e67cc2591bd2d9a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0YjU4ODA4M2Y2Mzc5YmVhY2EwMzY2ZTQwNmZiOGUyZmZhYTk2ZDdlY2E0MTg5YzExMzA5ZjQ2NDU2NGJkNDMyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhNWZlNzhmOTBkNzdmYjFiYjlhOTVmNDYxMDY4MjkzOTgwNzNmOWJiNTU0OGQ3OGQ2NmNjYmRmN2M5YjQ4MjQzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzZDgwYzY0MTFiNTgzNTc1NzcxMDlmMTllZDIyZDU3MmQ4ODNmYWEyOTUyMzI3YjhhNmEzMzY1NTUxNTJhZTBjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5N2ZmOWIwOTMzZTdlY2Y4MmViMTE5NTVhOTRmNzI4YjA0NTFhZjUzNGY1MmEwYTRhZmUwNGUwYTc1NDIyNDg3In0"
         },
         {
-          "resource": "repo://libs/code/deepagents_code/offload_api.py#L73-L97",
-          "version": "repo-lines-v1:sha256:c2fc374293f4b5b497f7de2f374d775a9a54df6e4b6816e8097e9de0ac5d448e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2ZTNlZGYxMTRjMGJjNzNkMDc1OTM2YzQ0ZTc5NDRhMTIxZGI1OGJhYTlhNTFlNzAzMWE5ZGZjMmRhNjUzZjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3YmQ1Y2UzYzNjMTgxZDRmZTAxODlhZjIzYmM0Yjg5MDY3YTk3ZjYxMmU3MTM1NjlmMTFjNWU5NjQ1ZTlhMmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1YzFjNDYyZTJhMzlkNzQ3NTlmNWUxYjEyNmY3NjgzYTJiNzMwMTE4ZTE4ZjUxMjJiMDhjZWRlZWI2NTBlMjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyNzUzNjU0YzQwMTRkNWFjNTQ0YmIyZjJlOTlhZjExY2E4ZDI4MjdlMzYyZGY1Mzg2MDYyNzUxYWZhMzJhYTUifQ"
+          "resource": "repo://libs/code/deepagents_code/offload_api.py#L77-L97",
+          "version": "repo-lines-v1:sha256:877924590e182ccf1cf2a4064a8cc24e5708745c90b9617792d1b8af976e7dd4:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2ZTNlZGYxMTRjMGJjNzNkMDc1OTM2YzQ0ZTc5NDRhMTIxZGI1OGJhYTlhNTFlNzAzMWE5ZGZjMmRhNjUzZjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzZGFmMzI4MzA2Mzk3OWY3YzVmMWE0OWE3YTYwNzExNWZmOTA3ODEyYjQxOTJjMTgzZDdkNTA1OGI0OGFkOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1YzFjNDYyZTJhMzlkNzQ3NTlmNWUxYjEyNmY3NjgzYTJiNzMwMTE4ZTE4ZjUxMjJiMDhjZWRlZWI2NTBlMjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE0NmQxYjgzNjkzZjRhMGM4Yjg4OWMwNTZhMzNmZjU0ZDUzYTU4ODJhODFiMmVjNGMwMDc5YjJjODdjZWRiMTQifQ"
         },
         {
           "resource": "repo://libs/code/tests/unit_tests/test_offload_api.py#L2367-L2389",
-          "version": "repo-lines-v1:sha256:30ca407d9083d5c351253c83b43e4840dcfa2aa6f02065e053b9141d74c2e182:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlOWE3ZjI4YjY0MGIzOTNmNmI2OTViNWE1NWUwMzVmNzY1M2U4M2JkNWFkZmNkZTQwZjNmN2UyMDMxMWRmZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjODQ1Yzc1ZDE0ZTQ4MWJjMTRkMWYyOGQ3ODhhMGI2N2ZkYmUyYzczYmJhOGQ2ZjQzNTBhMmJiMDcwMWFhOWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdmNWU2OTQwNTg2NmEwN2EyN2Y5ODM4ZmUyMDlkYzU3ZWNmMTA5ZWFkNTgwMTViNmNjOGRlMGY5YzExMjA0Y2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdmZTc1ZDM0NzQ4OWI0YzY1MmIzM2Y4NWUwZGE2NTFmYTZmYmU5YTk2ODI2ODc5Nzg3Mzk4Y2M3ZDRmYzJhNjIifQ"
+          "version": "repo-lines-v1:sha256:ed54e897dc05bc1069bebdddb7b9e8ddc8f4ae90dbb935f7154d3ab3e3260f38:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmNDk1NTAxMzg3MzAwOGFjZjc3OTE5ZWIxYzE3M2Y2ZjY3YTNhMDk3ZWE1ZmUxNzExZjcxNWJkYzZjZTJlZTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjNjkyM2FmNzM2YmY2OTY2NzVmYzYxZDIyYTIwNzY5ODNkMjU4MTk4NDA3ZDBlOWE2YWJhMTkxNzY5N2UzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE3N2JjNzYyN2UzZjQzOTBkMGRiMTA4YzljODBmMDM4YjRiNGNkNTE4MWVmYjBlZmRiNjZhNDY0MDcxNzIyNzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc2ZjkzY2Y2ZDg2NzYzM2M0MTcyM2FkYmU3MmZmN2NmMjVkN2Y0NzE4YTIxZmY5YTNmOGJhNTk1NzE5M2VjOTEifQ"
         }
       ]
     },
@@ -349,10 +349,34 @@
           "version": "repo-lines-v1:sha256:a72136f5f5641ad19d97f7dee738f807618f94fae988bf972f70da0fbb415862:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5NjY0MzQwNzlhYjlkODdkMjhjZTA4MzAwZWI3NjY1NzkzNmEyZGUwZjEwOTUyYjEyMjlmN2QyZTcyNzQ0OGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5NzljYjNiMDM5MTBhMmJlMzM4ZTFlOWJkMWU2MTRkMzA4MGYyNzZlZDdhMDRjZmYzZTRlMzdiOWE2NmE4NzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdmYjdkYzE0NjdjZTZkODAxNzJjMDk5MjRiMDU2MDZhZjA0Y2RmNDBlZTk0MGVmMmEyMmY1MmQxZGQxYmFhYjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1MmExZGY5MjdhY2EwNmY5OGQ3MmU2NzZlYzk2MmI1MGFjNjdjYzE4MzU4OWMxMjI3NjUyM2NiODQ0ODcxNmIifQ"
         }
       ]
+    },
+    {
+      "id": "claim_2b9d75a65b944c249fb99f3a64a1345a",
+      "statement": "dcode completes a fenced ownership mutation even when its awaiting task is cancelled, then re-raises cancellation, so a caller does not interrupt a database mutation halfway through its protected operation.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/thread_ownership.py#L268-L279",
+          "version": "repo-lines-v1:sha256:4dfda05fba797c0b5f6eb8c5fcadffcca7c3c54d0e09e5e2adb69559b2a04761:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjNmY3Y2NlNTY1NGZlMDQ1NWM1NmYyN2Y2M2U3OTMwODRhNDQ2MTNiNjNlMjZmZTJmNzkyMDVmMGNiNTQ2YTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhMTFjMDU2N2QwYTVmOWU5YjEzNWY2NWNkMjUzNzJkZmQ2Mjg3NzVmN2MxZWQyNTNmOGJhZDQyZGQyZDY2NjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRlNzU3NWMzYjc3NzZjZjJmOWMyYmZiY2E0NGYyMTQ4MTNhNzgyN2VhYTljMzg0NTRjNzAzYjY4OWE3NDQzODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ3ZWRiOWMzNWZkZjExNWEyOWZlYzJmNmU2NmJjMWU3Yzc3YjA4NTcwYmYwZDA3YjZkYWMyOGM5MWU5ODljYmYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3c5f5dfb6b124a7ca0f20d9a60f6d211",
+      "statement": "Server offload lets a state/archive commit settle before re-raising a request cancellation, allowing its archive-link verification and rollback protocol to determine the durable outcome.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/deepagents_code/offload_api.py#L1014-L1075",
+          "version": "repo-lines-v1:sha256:e0f0d63aa38f1d85a2e7c39260a1aedb16edbfce49db2e2e7e5d48e13147ad09:eyJzZWxlY3RlZExpbmVDb3VudCI6NjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkYTVlNzEyNzliOGY2MDRjYTA4YTJkZThiMDIwN2IxNWE1ZjAwMDIxZjI5MTIyNTNlNzg1YTdkY2Y4Y2NlY2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAzY2FkOTY0OGVhNjViNTY4MWE3NjAwZmUzYjU2MjBmNmRlZDk2ZmVmZjZkYzljMDgzZWYzM2JiNDQzYmZjMmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQzYThmYWJhMTNiNGVhOWQxN2UwMTlkZjhjNDlhZDI3ODFmMzczNGQzMTIyMmUyMGE4OWU4YjgyMjJhOTczNTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjOWI0NDYwZDQ0MGVkOTcwNzkwNTM3OTIwOTU3ZTUwMTcyMGZkMmQ0NzJkOWY2NzA4N2FlNzM0MDA1ODZlOTMifQ"
+        },
+        {
+          "resource": "repo://libs/code/deepagents_code/offload_api.py#L1308-L1323",
+          "version": "repo-lines-v1:sha256:68813c4909601a78392757a608a31441f8004a2940579e2692b00bcecc9f02a5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjllMThhMDMxZjc2NzgxZDdhZTA4YThiNmM4NGMzYzE0ZTE2NDYyNzI0NjdhNzg2NDg3OGEwMmVlZGU3ZTZjYzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhN2RiNGQyY2RlM2YyNjUxMGVlNGNmYzJlNWRkZTdlMjM5N2E3ODY5YjE2MjQ4MjU5ODg3M2YxOWRlNTdkNzQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIzZGYyYWNmMDZlOGMzZjAzYzcxMzVjNmU4YWM1YTljYTU0MzJhYmUwNmE3NGFjYTBmZGQ5YTUzYTAwOGY5ODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0NmRmNGJkZGUyYTcwZDgwNzgzYzEwOGM1NTgzZmEyYTRlZjJlOWZkYjRlZmJkZTFmYjY3MTAxZDY0YWYxZDYifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-21T08:04:00.255Z"
+    "at": "2026-12-01T08:05:31.416Z"
   }
 }

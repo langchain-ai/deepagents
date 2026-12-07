@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     from deepagents import FsToolName
 
@@ -299,6 +299,52 @@ def _preflight_validate_mcp_config(
 # ------------------------------------------------------------------
 
 
+def graph_readiness_required(
+    *,
+    interactive: bool,
+    sandbox_type: str | None,
+    project_context: ProjectContext | None,
+    trust_project_extensions: bool,
+    extension_paths: Sequence[str],
+) -> bool:
+    """Return whether startup must wait for the full agent graph.
+
+    Interactive local sessions only need the resolved model to become ready;
+    MCP discovery and graph assembly finish in the background and report
+    through the server's status route. Headless runs, sandboxes (whose creation
+    errors exit the server) and sessions with authorized graph-bound extension
+    candidates still wait for the graph, as before.
+
+    Args:
+        interactive: Whether the session is interactive.
+        sandbox_type: Configured sandbox provider; `"none"` or `None` for none.
+        project_context: Launch workspace.
+        trust_project_extensions: Explicit one-run project extension trust.
+        extension_paths: Explicit one-run extension files or directories.
+
+    Returns:
+        `True` to wait for the graph, `False` to wait only for the model.
+    """
+    if not interactive or sandbox_type not in {None, "none"}:
+        return True
+    from deepagents_code._env_vars import EXPERIMENTAL, is_env_truthy
+
+    if not is_env_truthy(EXPERIMENTAL):
+        return False
+    from deepagents_code.extensions.runtime import has_extension_candidates
+
+    return has_extension_candidates(
+        cwd=project_context.user_cwd if project_context is not None else None,
+        project_root=(
+            project_context.project_root or project_context.user_cwd
+            if project_context is not None
+            else None
+        ),
+        project_trust_granted=trust_project_extensions,
+        cli_paths=tuple(Path(path) for path in extension_paths),
+    )
+
+
 async def start_server_and_get_agent(
     *,
     assistant_id: str,
@@ -453,7 +499,17 @@ async def start_server_and_get_agent(
     started = False
     try:
         await server.start(after_spawn=after_spawn)
-        await server.wait_for_graph_ready("agent")
+        if await asyncio.to_thread(
+            graph_readiness_required,
+            interactive=interactive,
+            sandbox_type=sandbox_type,
+            project_context=project_context,
+            trust_project_extensions=trust_project_extensions,
+            extension_paths=extension_paths,
+        ):
+            await server.wait_for_graph_ready("agent")
+        else:
+            await server.wait_for_model_ready()
         # Import after the spawn: `PrespawnedServer` runs this before first
         # paint, and only the spawn needs to happen that early.
         from deepagents_code.client.remote_client import RemoteAgent

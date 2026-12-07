@@ -640,6 +640,32 @@ async def test_revoke_stops_a_scheduled_run_in_progress(tmp_path: Path) -> None:
     ) in gateway.sent_text
 
 
+async def test_revoke_withholds_a_finished_scheduled_result_until_reapproval(
+    tmp_path: Path,
+) -> None:
+    host, gateway, _, cron = await _host(tmp_path, Clock())
+    channel = host.channels[0]
+    await gateway.deliver_message(_dm(STRANGER, "let me in"))
+    await gateway.deliver_message(_dm(OPERATOR, f"/pair approve {_issued_code(gateway)}"))
+    job = _job(cron, STRANGER_DM, STRANGER)
+    text = await host.run_scheduled_job(job)
+
+    await gateway.deliver_message(_dm(OPERATOR, f"/pair revoke {STRANGER}"))
+
+    with pytest.raises(ScheduledRunRevokedError):
+        await host.deliver_scheduled_result(channel, job, text)
+    with pytest.raises(ScheduledRunRevokedError):
+        await host.run_scheduled_job(job)
+    assert (STRANGER_DM, text) not in gateway.sent_text
+
+    gateway.sent_text.clear()
+    await gateway.deliver_message(_dm(STRANGER, "let me in"))
+    await gateway.deliver_message(_dm(OPERATOR, f"/pair approve {_issued_code(gateway)}"))
+    await host.deliver_scheduled_result(channel, job, text)
+    await host.stop()
+    assert (STRANGER_DM, text) in gateway.sent_text
+
+
 async def test_scheduled_run_passes_its_creator_to_jobs_it_creates(tmp_path: Path) -> None:
     host, _, agent, cron = await _host(tmp_path, Clock())
     job = cron.create_job(

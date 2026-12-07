@@ -1,12 +1,14 @@
 ---
 type: Talon model-selection concept
-title: Profiles and Models
-description: Explains how Talon admits selectable models, persists one host-wide model override, captures model and reasoning effort per turn, and safely falls back when a saved selection becomes unavailable.
+title: Profiles and Model Selection
+description: Explains how Talon discovers and admits selectable models, persists a host-wide model and reasoning-effort preference, and applies the captured choice to a main-agent turn.
 tags: [talon, models, model-selection, reasoning-effort, runtime]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-27T08:04:01.405Z
+    at: 2026-12-03T08:05:09.116Z
 sources:
+  - id: openwiki-source-81698d033a5726401d48b135
+    resource: repo://libs/talon/deepagents_talon/config.py
   - id: openwiki-source-9ee5b3034d091a886c8fdda4
     resource: repo://libs/talon/deepagents_talon/effort.py
   - id: openwiki-source-6801a88de6305bc8cbdd259f
@@ -19,52 +21,54 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_effort.py
   - id: openwiki-source-817808ec0e85107297729a56
     resource: repo://libs/talon/tests/unit_tests/test_model_selection.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-27T08:04:01.405Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
-# Profiles and Models
+# Profiles and Model Selection
 
-Talon model selection is a Talon host and runtime feature, not dcode policy and not a Deep Agents SDK profile system. `/model` chooses the main-agent client for later Talon turns from Talon's discovered catalog. `/effort` is a separate, model-specific control that contributes invocation settings; it neither admits nor selects a model. Neither command changes dcode allowlists, dcode credentials, dcode preferences, retry policy, or SDK provider and harness profiles.
+> **Experimental:** Talon is an experimental runtime and can change or be removed.
+
+Talon model selection is a Talon host and runtime capability, not dcode policy or a Deep Agents SDK profile system. `/model` selects the main-agent model for subsequent Talon turns from Talon's discovered catalog. `/effort` is an independent, model-specific invocation control: it neither admits nor selects a model.
 
 | Concern | Owner | Scope |
 | --- | --- | --- |
-| Catalog admission and cached client construction | `ModelSelection` in the runtime | A Talon runtime process |
-| Selected-model and effort middleware | `DeepAgentRuntime` | One invocation, through `ContextVar`s |
-| `/model` and `/effort` authorization and persistence | `TalonHost` | One assistant, across chats and restart |
-| Default model | The graph at runtime startup | Used when there is no override or a saved override is unavailable |
+| Catalog admission and lazy client cache | `ModelSelection` | Runtime process |
+| Selected model and effort bindings | `DeepAgentRuntime` | One invocation via `ContextVar`s |
+| Command authorization and durable preferences | `TalonHost` | One assistant, across all chats and restart |
+| Default model | Graph constructed at runtime startup | Used with no override or when an override is unavailable |
 
-## Catalog admission before construction
+## Catalog admission and construction
 
-`discover_models(env)` starts with the installed provider catalog and includes a provider only when its required credential is nonblank in the environment supplied to Talon. A key stored only in dcode does not qualify. The graph's startup `provider:model` is always added to the displayed catalog—even if it is not otherwise discovered—because choosing it means retaining the graph client rather than rebuilding one.
+`discover_models(env)` begins with the installed provider catalog and includes a provider only when its required credential is nonblank in the environment supplied to Talon. A credential available only to dcode does not make a Talon model selectable. The graph's startup `provider:model` is always included in the returned catalog: selecting it means retaining the already-built graph model rather than constructing an override.
 
-A configured LangSmith gateway may add models to the `openai` catalog. Talon accepts only an authenticated, HTTPS LangSmith gateway endpoint at exactly `/v1`, with no credentials in the URL, query, fragment, or nonstandard port. It fetches `/models` with a five-second request and no redirect following. The response must be a list; only safe model identifiers are retained, and entries which declare `supported_endpoints` must include `/v1/chat/completions`. Gateway identifiers are deduplicated against native OpenAI catalog entries.
+A LangSmith unified gateway can augment the `openai` entries. Talon accepts only an authenticated HTTPS LangSmith host at exactly `/v1`, with no URL credentials, query, fragment, or nonstandard port. It fetches `/models` with a five-second timeout and redirects disabled. The response must be an OpenAI-style object whose `object` is `list` and whose `data` is a list; only safe identifiers are retained, and an item that declares `supported_endpoints` must include `/v1/chat/completions`. Gateway identifiers are deduplicated against native OpenAI entries.
 
-`ModelSelection` is deliberately lazy. Creation does not discover or import providers. Before it calls the model builder, `resolve()` requires exact `provider:model` membership in the current catalog; a bare provider, a malformed spec, or an unlisted model raises `UnknownModelError`. The default spec returns `None`, signaling that middleware must keep the startup model. Every admitted nondefault model is built once under a lock and then cached. This makes the catalog an admission boundary for channel input rather than merely a user-interface list.
+`ModelSelection` is lazy: construction neither discovers provider metadata nor imports or builds a provider client. `resolve()` accepts the default as a special case and returns `None`; otherwise it requires exact `provider:model` catalog membership before calling the builder. A malformed, bare-provider, or unlisted request raises `UnknownModelError`. Valid nondefault clients are constructed once under a lock and cached. The catalog is therefore an input-admission boundary, not merely a presentation list.
 
 ```mermaid
 flowchart TD
     Command["Operator sends /model provider:model"] --> Host["TalonHost checks operator role"]
-    Host --> Runtime["Runtime prepares requested model"]
-    Runtime --> Admit{"Exact catalog membership"}
-    Admit -->|No| Reject["Return unavailable-model response"]
-    Admit -->|Yes| Build["Build or reuse cached client"]
-    Build --> Save["Persist global override"]
-    Save --> Capture["Next turn captures model and effort"]
+    Host --> Prepare["Runtime validates and builds selection"]
+    Prepare --> Admit{"Exact catalog membership"}
+    Admit -->|No| Reject["Report unavailable model"]
+    Admit -->|Yes| Cache["Build or reuse cached client"]
+    Cache --> Save["Persist global override"]
+    Save --> Capture["A later turn captures model and effort"]
     Capture --> Bind["Runtime binds invocation context"]
     Bind --> Graph["Main agent uses selected model"]
 ```
 
-*Selection is admitted and built before the host persists it; the resulting choice is captured by a later turn.*
+*Selection is admitted and built before it is persisted; a later turn captures the durable choice.*
 
-## Host-wide `/model` lifecycle
+## Host-wide command lifecycle
 
-`/model` without a spec, and `/model <provider>`, list available choices and may be used by any channel user. A change requires a channel operator. For a nondefault spec, the host calls `select_model()` first, which checks catalog membership and builds the client so that a construction failure is reported to the operator before state changes. Discovery and provider errors are logged but not disclosed to chat users.
+`/model` with no argument, or with a provider name, lists choices and can be used by any channel user. Changing to a model requires a channel operator. For a nondefault specification, the host calls `select_model()` before changing state, so unavailable models and construction failures are reported without changing the effective selection. Discovery and provider failures are logged rather than exposed in channel replies.
 
-The host stores at most one override under the global key in `models.json` in the assistant home. Therefore the choice applies to all conversations, including new conversations, and survives restart. `/model default`, or selecting the startup default explicitly, clears that JSON object and restores the graph default. A failed state write does not replace the host's in-memory selection.
+The host loads and writes one global override in `models.json` inside the assistant home. Thus it applies to existing and new conversations and survives restart. `/model default`, and explicitly selecting the startup default, writes an empty selection and restores the graph default. State is assigned in memory only after the JSON write succeeds; a failed write leaves the old selection in force.
 
-At the point a message becomes work, the host copies the current global model override and the effective model's saved effort setting into an immutable `_Turn`. A `/model` or `/effort` change made while transcription or other pre-invocation work is in progress applies only to the next turn. This capture, rather than a lookup during graph execution, prevents a host-wide change from altering an in-flight request.
+When work starts, the host copies the current global override and the saved effort for its effective model into an immutable `_Turn`. A change made during transcription or other pre-invocation work consequently affects the next turn, not one already in progress. Context diagnostics use the same selected-model resolution path as invocation.
 
-A previously valid saved selection can become stale—for example, when credentials or installed provider availability change. It remains visible as unavailable in `/model` output. On an invocation, the runtime attempts to resolve it in a worker thread; any failure is logged at warning level once per spec and then at debug level for repeated turns. It binds no override and the graph runs on its startup default. The same resolution path is used for context diagnostics, so a stale selection cannot prevent a context report.
+A saved choice may become unavailable after credentials or provider packages change. It remains identifiable as unavailable in `/model` output. At invocation, the runtime resolves the captured choice in a worker thread; failure is logged at warning level once per model and debug level thereafter, binds no override, and lets the graph use its startup default. That fallback also lets context diagnostics continue.
 
 ```mermaid
 sequenceDiagram
@@ -75,46 +79,45 @@ sequenceDiagram
     participant Graph as Deep Agents graph
 
     Operator->>Host: /model provider:model
-    Host->>Runtime: validate and build selection
-    Runtime->>Selection: exact catalog check
-    Selection-->>Runtime: cached model or rejection
-    Host->>Host: persist global model selection
+    Host->>Runtime: Validate and build selection
+    Runtime->>Selection: Check catalog and resolve
+    Selection-->>Runtime: Cached model or rejection
+    Host->>Host: Persist global selection
     Operator->>Host: /effort level
-    Host->>Host: validate for selected spec and persist override
-    Operator->>Host: message
-    Host->>Host: capture model and effort in new turn
+    Host->>Host: Validate and persist model setting
+    Operator->>Host: Send message
+    Host->>Host: Capture model and effort in new turn
     Host->>Runtime: AgentRequest
-    Runtime->>Selection: resolve selected model
-    Runtime->>Graph: bind model and effort for invocation
-    Graph-->>Runtime: selected main-agent call
+    Runtime->>Selection: Resolve captured model
+    Runtime->>Graph: Bind model and effort for invocation
 ```
 
-*The host validates and persists operator changes before a later turn captures them; runtime bindings last only for that invocation.*
+*Host preferences become request data at turn creation; runtime bindings do not outlive that invocation.*
 
-## Runtime binding and context sizing
+## Runtime binding, middleware order, and context capacity
 
-`DeepAgentRuntime` enters `_turn_models()` around graph invocation. It resolves the captured spec, derives effort settings only when the model is valid for the effective spec, sets `ACTIVE_MODEL` and `ACTIVE_EFFORT`, and resets both in `finally`. Context variables isolate simultaneous turns. Crucially, effort from a stale nondefault selection is not applied to the fallback startup model.
+`DeepAgentRuntime` encloses graph execution in `_turn_models()`. It resolves the captured model, derives effort settings only when they are valid for the effective model, sets `ACTIVE_MODEL` and `ACTIVE_EFFORT`, and resets both in `finally`. Context-local bindings isolate concurrent turns. In particular, effort saved for a stale nondefault selection is not applied to the fallback startup model.
 
-`ModelSelectionMiddleware` is installed in the main graph. On each main-agent model request it substitutes `ACTIVE_MODEL`, if present, without recompiling the graph. It is positioned so downstream middleware, including prompt caching, observes the selected client. The middleware also merges active effort settings into model settings without mutating the original request. It deep-merges `extra_body.thinking`, retaining unrelated `extra_body` and other settings. Delegated subagents do not receive the effort override.
+The graph installs `SelectedModelSummarization` in the Deep Agents summarizer slot, then `ModelSelectionMiddleware`. Deep Agents runs its summarizer ahead of ordinary custom middleware, so simply swapping the model later would size compaction against the startup model. The replacement exposes the standard summarizer name, selects a cached selected-model-specific summarizer, and substitutes the client before compaction. Its trim threshold is 80% of `profile["max_input_tokens"]`; absent, invalid, or nonpositive capacity falls back to 4,000 tokens. Without a selection—and in delegated subagents—it uses the cached startup summarizer.
 
-Changing a model also must change the context budget used for summarization. Deep Agents runs its summarizer before ordinary custom middleware, so Talon replaces that named slot with `SelectedModelSummarization`. For a selected main-agent client it creates and caches a summarizer for that client, substitutes the client in the request before compaction, and uses 80% of `profile["max_input_tokens"]` as the trim limit. Missing, invalid, or nonpositive capacity uses 4,000 tokens instead. With no selected client and within delegated subagents it uses the cached startup summarizer, so subagents retain startup model and context behavior.
+`ModelSelectionMiddleware` swaps `ACTIVE_MODEL` into each main-agent model request without recompiling the graph. It is installed so downstream layers such as prompt caching observe the selected client. It also overlays active effort settings without mutating the original request. For `extra_body.thinking`, it deep-merges the thinking object, preserving unrelated `extra_body` and other model settings. Delegated subagents do not receive the effort overlay and retain the startup model and summarization behavior.
 
-## `/effort`: model-specific invocation controls
+## `/effort`: model-specific reasoning controls
 
-`/effort` reads the selected global spec, or the startup default when there is no `/model` override. Anyone may inspect the current control and supported labels; only an operator may change a nonempty value. A requested label is normalized (`extra-high` and `x high` become `xhigh`) and must be in that model's supported-level allowlist before the host writes it. `/effort default` removes only the current model's entry.
+`/effort` operates on the selected global model, or on the startup default if there is no model override. Anyone can inspect supported settings; only an operator can submit a nonempty change. The command normalizes labels such as `extra-high` and `x high` to `xhigh`, validates the result against the current model's allowlist, and treats `default` as removal of only that model's saved entry.
 
-Overrides are stored by `provider:model` in `effort.json`, independently from `models.json`. Switching models restores the setting saved for that model; switching back to default restores the default model's separate setting. State is changed in memory only after its write succeeds. Like the model selection, the effective setting is captured for the next `_Turn`.
+Overrides live independently in `effort.json`, keyed by `provider:model`. Switching models restores each model's own setting, including the default model's distinct setting on a switch back. Persistence precedes the in-memory update, and the effective value is captured into the next `_Turn` with the model selection.
 
-`effort_levels()` recognizes supported controls from provider metadata and documented fallbacks, including normalized OpenAI gateway paths and special DeepSeek, Qwen, and GLM families. `effort_settings()` validates the requested label again before translating it: Qwen labels become a thinking budget and enable flag; DeepSeek and GLM use provider-specific thinking payloads; other supported models use `reasoning_effort`. This second allowlist check prevents arbitrary chat command text becoming provider invocation parameters.
+`effort_levels()` uses provider metadata where available and documented fallbacks where metadata is absent. It also recognizes normalized OpenAI gateway names and dedicated DeepSeek, Qwen, and GLM families. `effort_settings()` repeats allowlist validation before producing provider settings: Qwen maps presets to `thinking_budget` and, where appropriate, `enable_thinking`; DeepSeek and GLM use thinking payloads; other supported models receive `reasoning_effort`. This prevents untrusted command text from becoming arbitrary invocation parameters.
 
 ## Operations and focused tests
 
-- Configure credentials in Talon's own environment before expecting a provider's catalog entries to appear. The startup model remains usable as the default even if discovery does not list it.
-- Treat `models.json` and `effort.json` as assistant-wide state, not per-channel or per-conversation preferences. Their paths are constrained to the assistant home.
-- A stale persisted override is intentionally an availability condition: inspect logs and `/model` listing, but conversations continue on the startup model.
-- When adding a provider, gateway behavior, or selection path, preserve exact catalog admission before construction, lock-protected caching, and the fallback path. When modifying middleware ordering, verify selected-model context sizing as well as the final model call.
+- Put provider credentials in Talon's environment before expecting catalog entries. The startup model is still selectable as the default even when ordinary discovery would not list it.
+- Treat `models.json` and `effort.json` as assistant-wide state, not conversation preferences. Their configuration paths are constrained to the assistant home.
+- Treat a stale saved override as an availability condition: inspect logs and `/model`, while turns deliberately continue on the startup model.
+- When changing providers or selection plumbing, retain exact admission before construction, lock-protected caching, per-turn fallback, and selected-model compaction. Middleware ordering changes require tests for both context sizing and the final model call.
 
-The focused suites are `libs/talon/tests/unit_tests/test_model_selection.py` and `libs/talon/tests/unit_tests/test_effort.py`. They cover authorization, global persistence and reset, capture timing, credential-gated discovery, gateway validation, exact admission, build caching, stale fallback, selected-model summarization, effort persistence and validation, provider payload translation, deep settings merge, and concurrent turn isolation. Run them through the package workflow in the [Testing guide](/openwiki/testing/testing-guide.md), for example:
+The focused suites are `libs/talon/tests/unit_tests/test_model_selection.py` and `libs/talon/tests/unit_tests/test_effort.py`. They cover authorization, global persistence and reset, turn capture timing, credential-gated and gateway discovery, exact admission, build caching, unavailable-model fallback, selected-model summarization, effort persistence and validation, provider payload translation, deep settings merge, and concurrent-turn isolation.
 
 ```bash
 cd libs/talon
@@ -125,7 +128,7 @@ make test TEST_FILE=tests/unit_tests/test_effort.py
 
 ## Related pages
 
-- [Source map](/openwiki/architecture/source-map.md)
-- [Talon channel admission](/openwiki/concepts/talon-channel-admission.md)
+- [Runtime Behavior](/openwiki/architecture/runtime-behavior.md)
+- [dcode Configuration Layering](/openwiki/concepts/config-layering.md)
+- [Subagents and Skills](/openwiki/concepts/subagents-skills.md)
 - [Talon runtime integration](/openwiki/integrations/talon.md)
-- [Testing guide](/openwiki/testing/testing-guide.md)

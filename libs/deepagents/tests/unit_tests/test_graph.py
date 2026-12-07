@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Annotated, Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from langchain.agents.middleware import ModelFallbackMiddleware, TodoListMiddleware
+from langchain.agents.middleware import HumanInTheLoopMiddleware, ModelFallbackMiddleware, TodoListMiddleware
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, PrivateStateAttr
 from langchain_anthropic import ChatAnthropic
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
@@ -41,9 +41,11 @@ from deepagents.middleware._prompt_caching import (
 from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 from deepagents.middleware.async_subagents import AsyncSubAgentMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.middleware.subagents import SubAgent, SubAgentMiddleware, create_sub_agent
 from deepagents.middleware.summarization import SummarizationMiddleware, _DeepAgentsSummarizationMiddleware
+from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from deepagents.profiles import GeneralPurposeSubagentProfile, HarnessProfile, register_harness_profile
 from deepagents.profiles.harness.harness_profiles import (
     _HARNESS_PROFILES,
@@ -2057,6 +2059,122 @@ class TestStringFormExcludedMiddleware:
             merged = _get_harness_profile("strexcprov")
             assert merged is not None
             assert merged.excluded_middleware == frozenset({PublicStubMW, "OtherPublicStubMW"})
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+
+def _model_for_profile(provider: str, identifier: str) -> GenericFakeChatModel:
+    """Build a fake model that resolves to `provider:identifier`."""
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+    object.__setattr__(model, "model_name", identifier)
+
+    def _get_ls_params(**_kwargs: object) -> dict[str, str]:
+        return {"ls_provider": provider}
+
+    object.__setattr__(model, "_get_ls_params", _get_ls_params)
+    return model
+
+
+class TestInheritedSubagentExclusionCoverage:
+    """Validate shared and subagent-only middleware exclusions."""
+
+    _SUBAGENT: ClassVar[SubAgent] = {
+        "name": "researcher",
+        "description": "Looks up sources for a question",
+    }
+
+    def _parent_stack(self, **kwargs: Any) -> list[AgentMiddleware[Any, Any, Any]]:
+        """Build an agent whose resolved model reports `covprov:main-model`."""
+        fake_agent = MagicMock()
+        fake_agent.with_config.return_value = fake_agent
+        with (
+            patch("deepagents.graph.resolve_model", return_value=_model_for_profile("covprov", "main-model")),
+            patch("deepagents.graph.SubAgentMiddleware", new_callable=_mock_subagent_middleware),
+            patch("deepagents.graph.create_agent", return_value=fake_agent) as mock_create,
+        ):
+            create_deep_agent(model="covprov:main-model", **kwargs)
+        return mock_create.call_args.kwargs["middleware"]
+
+    @pytest.mark.parametrize(
+        ("excluded", "create_kwargs", "absent_name"),
+        [
+            ("UnsupportedContentMiddleware", {}, "UnsupportedContentMiddleware"),
+            (UnsupportedContentMiddleware, {}, "UnsupportedContentMiddleware"),
+            (MemoryMiddleware, {"memory": ["/AGENTS.md"]}, "MemoryMiddleware"),
+            (HumanInTheLoopMiddleware, {"interrupt_on": {"write_file": True}}, "HumanInTheLoopMiddleware"),
+        ],
+    )
+    def test_main_stack_exclusion_with_inherited_subagent(
+        self,
+        excluded: type[AgentMiddleware[Any, Any, Any]] | str,
+        create_kwargs: dict[str, Any],
+        absent_name: str,
+    ) -> None:
+        """Excluding middleware that only the parent installs still builds the agent."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({excluded})),
+            )
+            parent_stack = self._parent_stack(subagents=[self._SUBAGENT], **create_kwargs)
+            assert all(middleware.name != absent_name for middleware in parent_stack)
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+    def test_merged_provider_profile_uses_value_equality(self) -> None:
+        """Shared exclusions work when each lookup creates a merged profile."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov",
+                HarnessProfile(system_prompt_suffix="Keep answers short."),
+            )
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware"})),
+            )
+            parent_stack = self._parent_stack(subagents=[self._SUBAGENT])
+            assert all(middleware.name != "UnsupportedContentMiddleware" for middleware in parent_stack)
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+    def test_exclusion_missing_from_main_and_gp_still_raises(self) -> None:
+        """An exclusion that no main or general-purpose stack carries still fails."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({"DoesNotExistMiddleware"})),
+            )
+            with pytest.raises(ValueError, match="matched no middleware"):
+                self._parent_stack(subagents=[self._SUBAGENT])
+        finally:
+            _HARNESS_PROFILES.clear()
+            _HARNESS_PROFILES.update(original)
+
+    def test_different_subagent_profile_still_checks_its_own_stack(self) -> None:
+        """A subagent model with its own profile is not saved by the parent stack."""
+        original = dict(_HARNESS_PROFILES)
+        try:
+            register_harness_profile(
+                "covprov:main-model",
+                HarnessProfile(excluded_middleware=frozenset({"UnsupportedContentMiddleware"})),
+            )
+            register_harness_profile(
+                "otherprov:worker",
+                HarnessProfile(excluded_middleware=frozenset({"DoesNotExistMiddleware"})),
+            )
+            worker: SubAgent = {
+                "name": "researcher",
+                "description": "Looks up sources for a question",
+                "model": "otherprov:worker",
+            }
+            with pytest.raises(ValueError, match="DoesNotExistMiddleware"):
+                self._parent_stack(subagents=[worker])
         finally:
             _HARNESS_PROFILES.clear()
             _HARNESS_PROFILES.update(original)

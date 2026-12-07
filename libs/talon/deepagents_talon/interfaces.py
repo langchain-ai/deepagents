@@ -13,7 +13,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from deepagents_talon.authorization import AuthorizationHandler
-    from deepagents_talon.background import BackgroundSubagents
+    from deepagents_talon.background import (
+        BackgroundCompletionHandler,
+        BackgroundJobInfo,
+        BackgroundSubagents,
+        WorkerLifecycleHandler,
+    )
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
     from deepagents_talon.planner import PlannerMessageHandler
@@ -114,19 +119,29 @@ FileSendHandler = Callable[[bytes, str, str | None], Awaitable[SendResult]]
 ToolApprovalDecision = Literal["approve", "reject"]
 
 
+class ToolApprovalTimeoutError(TimeoutError):
+    """Raised when an Owner approval prompt expires without a response."""
+
+
 @dataclass(frozen=True, slots=True)
 class ToolApprovalRequest:
     """Tool approval request surfaced to a channel operator.
 
     Args:
-        conversation_id: Conversation whose run is waiting for approval.
+        conversation_id: Conversation or Worker thread whose run is waiting for approval.
         interrupt_id: First LangGraph interrupt identifier in this approval batch.
         action_requests: Tool calls awaiting one approve/reject decision.
+        source_label: Optional label identifying the requesting Planner or Worker.
+        goal: Optional Goal label associated with a Planner or Worker request.
+        task_description: Optional concise task summary for Worker approval prompts.
     """
 
     conversation_id: str
     interrupt_id: str
     action_requests: Sequence[Mapping[str, object]]
+    source_label: str | None = field(default=None, kw_only=True)
+    goal: str | None = field(default=None, kw_only=True)
+    task_description: str | None = field(default=None, kw_only=True)
 
 
 ToolApprovalHandler = Callable[[ToolApprovalRequest], Awaitable[ToolApprovalDecision]]
@@ -464,6 +479,29 @@ class PlannerRuntime(Protocol):
         Args:
             conversation_id: Persistent Planner thread identifier to repair.
         """
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerWorkerHandlers:
+    """Callbacks for completion, tool approvals, and lifecycle of Planner Workers."""
+
+    on_complete: BackgroundCompletionHandler | None = None
+    on_approval: ToolApprovalHandler | None = None
+    on_lifecycle: WorkerLifecycleHandler | None = None
+
+
+@runtime_checkable
+class PlannerWorkerRuntime(Protocol):
+    """Optional runtime capability for Planner-delegated checkpointed Workers."""
+
+    def set_planner_worker_handlers(self, handlers: PlannerWorkerHandlers | None) -> None:
+        """Replace or clear the host callbacks for Planner Workers."""
+
+    def list_planner_workers(self) -> Sequence[BackgroundJobInfo]:
+        """Return currently active Planner Workers across all Goals."""
+
+    async def cancel_planner_workers(self) -> bool:
+        """Cancel all in-flight Planner Workers without touching Main Agent subagents."""
 
 
 def normalize_goal(raw: object) -> str | None:

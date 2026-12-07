@@ -2430,7 +2430,7 @@ async def test_host_batch_reprompts_partial_reply(tmp_path: Path, reply: str) ->
         decision = "approve" if reply == "approve" else "reject"
         assert channel.sent[3] == ("chat", f"decision:{decision}")
         assert len(agent.requests) == 1
-        assert not host._pending_tool_approvals
+        assert not host._approval_broker.pending
     finally:
         await host.stop()
 

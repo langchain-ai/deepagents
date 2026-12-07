@@ -68,9 +68,9 @@ async def test_cancelled_planner_turn_recovers_after_main_tool_reload(tmp_path: 
             await turn
         await runtime.recover_planner_interrupted("planner:0")
 
-        checkpoint = saver.get({"configurable": {"thread_id": "planner:0"}})
-        assert checkpoint is not None
-        messages = checkpoint["channel_values"]["messages"]
+        graph, _ = await runtime._graph_snapshot(planner=True)
+        state = await graph.aget_state({"configurable": {"thread_id": "planner:0"}})
+        messages = state.values["messages"]
         assert isinstance(messages, list)
         assert isinstance(messages[-2], ToolMessage)
         assert messages[-2].tool_call_id == "call-1"

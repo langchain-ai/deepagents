@@ -8,7 +8,6 @@ import discord
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from deepagents_talon.__main__ import _agent_runtime
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.channels.discord import DiscordChannel, _DiscordPyGateway
@@ -18,6 +17,7 @@ from deepagents_talon.channels.whatsapp import WhatsAppChannel
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
+from deepagents_talon.runtime import DeepAgentRuntime
 from tests.channels.test_discord import RecordingGateway, _make_config
 from tests.channels.test_slack import _channel
 from tests.conftest import RecordingChannel
@@ -45,14 +45,18 @@ async def test_main_tool_inventory_matches_configured_capabilities(
     monkeypatch.setattr(
         "deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_kw: model
     )
-    runtime = await _agent_runtime(
-        config, channels=[MagicMock(spec=adapter) for adapter in adapters]
+    runtime = DeepAgentRuntime(model="test:model")
+    host = TalonHost(
+        config=config, agent=runtime, channels=[MagicMock(spec=adapter) for adapter in adapters]
     )
-    await runtime.start()
-    main = runtime._attachments[0]
-    assert main["name"] == "main"
-    assert ("breakout" in main["tools"]) is expected
-    assert "start_async_task" not in main["tools"]
+    await host.start()
+    try:
+        main = runtime._attachments[0]
+        assert main["name"] == "main"
+        assert ("breakout" in main["tools"]) is expected
+        assert "start_async_task" not in main["tools"]
+    finally:
+        await host.stop()
 
 
 @pytest.mark.parametrize(

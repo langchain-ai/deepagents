@@ -345,6 +345,13 @@ class AgentRuntime(Protocol):
 
 
 @runtime_checkable
+class BreakoutRuntime(Protocol):
+    """Runtime whose breakout tool can be enabled before startup."""
+
+    include_breakout: bool
+
+
+@runtime_checkable
 class ContextDoctorRuntime(Protocol):
     """Optional runtime capability for read-only context diagnostics."""
 

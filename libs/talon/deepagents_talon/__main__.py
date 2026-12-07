@@ -248,7 +248,6 @@ async def _run_model_host(
             cron_store=cron_store,
             checkpointer=ConversationSaver(checkpointer, archive=archive),
             sandbox=sandbox,
-            channels=channels,
         )
         await _run_host_with_agent(args, config, cron_store, channels, agent)
 
@@ -283,8 +282,6 @@ async def _agent_runtime(
     cron_store: CronJobStore | None = None,
     checkpointer: Checkpointer | None = None,
     sandbox: SandboxSession | None = None,
-    *,
-    channels: Sequence[ChannelAdapter] = (),
 ) -> AgentRuntime:
     from deepagents_talon.runtime import (  # noqa: PLC0415
         DeepAgentRuntime,
@@ -304,9 +301,6 @@ async def _agent_runtime(
             logger.info("MCP server %s loaded %d tool(s)", server.name, len(server.tools))
     return DeepAgentRuntime(
         model=config.model,
-        include_breakout=any(
-            isinstance(channel, (SlackChannel, DiscordChannel)) for channel in channels
-        ),
         tools=mcp.tools,
         refresh_tools=mcp_provider.refresh_if_needed,
         reload_tools=mcp_provider.reload,

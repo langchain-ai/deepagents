@@ -116,12 +116,43 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
         CompositeBackend,
         FilesystemBackend,
     )
+    from deepagents.backends.protocol import GlobResult, GrepResult  # noqa: PLC0415
+
+    from deepagents_talon.planner import can_access_planner_workspace  # noqa: PLC0415
+
+    class PlannerFilesystemBackend(FilesystemBackend):
+        def _resolve_path(self, key: str) -> Path:
+            if not can_access_planner_workspace():
+                msg = "Planner workspace access is not authorized in this turn."
+                raise PermissionError(msg)
+            return super()._resolve_path(key)
+
+        def glob(self, pattern: str, path: str | None = None) -> GlobResult:
+            if not can_access_planner_workspace():
+                return GlobResult(matches=[])
+            return super().glob(pattern, path)
+
+        def grep(
+            self,
+            pattern: str,
+            path: str | None = None,
+            glob: str | None = None,
+            *,
+            max_count: int | None = None,
+            context_lines: int = 0,
+        ) -> GrepResult:
+            if not can_access_planner_workspace():
+                return GrepResult(matches=[])
+            return super().grep(
+                pattern, path, glob, max_count=max_count, context_lines=context_lines
+            )
 
     routes: dict[str, BackendProtocol] = {}
     for name in ("skills", "memory", "planner"):
         root = assistant_dir / name
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        routes[f"{root}/"] = FilesystemBackend(root_dir=root, virtual_mode=True)
+        backend_type = PlannerFilesystemBackend if name == "planner" else FilesystemBackend
+        routes[f"{root}/"] = backend_type(root_dir=root, virtual_mode=True)
     # `FilesystemMiddleware` writes blobs under `<artifacts_root>/blobs`, and the
     # artifacts root defaults to `/`.
     blobs = assistant_dir / "artifacts" / "blobs"

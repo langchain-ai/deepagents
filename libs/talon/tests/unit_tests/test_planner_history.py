@@ -28,7 +28,7 @@ from deepagents_talon.interfaces import (
 )
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
-    PLANNER_HOME_ACTIVE,
+    PLANNER_HOME_CHECK,
     PlannerEvent,
     PlannerState,
     current_planner_history_scope,
@@ -159,7 +159,7 @@ async def test_planner_turns_archive_under_planner_scope_and_survive_reset(
         entries = await saver.archive.entries(PLANNER_ARCHIVE_SCOPE, session_id=gen1)
         assert any("Patched in v2" in entry["text"] for entry in entries)
         assert any("planned:" in entry["text"] for entry in entries)
-        assert PLANNER_HOME_ACTIVE.get() is False
+        assert PLANNER_HOME_CHECK.get() is None
 
 
 async def test_planner_history_vector_search_indexes_planner_turns(tmp_path: Path) -> None:
@@ -227,7 +227,7 @@ async def test_planner_history_tools_are_home_only_and_search_across_reset(tmp_p
                     "slack:DHOME:0",
                     "what did the planner do?",
                     metadata={"history_channel": "slack", "history_chat": "DHOME"},
-                    planner_home=True,
+                    planner_home_check=lambda: True,
                 )
             )
             home_tools = set(model.seen_tools[-1])
@@ -243,7 +243,6 @@ async def test_planner_history_tools_are_home_only_and_search_across_reset(tmp_p
                     "slack:CGROUP:0",
                     "status?",
                     metadata={"history_channel": "slack", "history_chat": "CGROUP"},
-                    planner_home=False,
                 )
             )
             other_tools = set(model.seen_tools[-1])
@@ -279,14 +278,14 @@ async def test_planner_reads_home_conversation_archive_read_only(
 ) -> None:
     with pytest.raises(ToolException, match="Home Conversation"):
         current_planner_history_scope()
-    home_token = PLANNER_HOME_ACTIVE.set(True)
+    home_token = PLANNER_HOME_CHECK.set(lambda: True)
     sub_token = _IN_SUBAGENT.set(True)
     try:
         with pytest.raises(ToolException, match="Home Conversation"):
             current_planner_history_scope()
     finally:
         _IN_SUBAGENT.reset(sub_token)
-        PLANNER_HOME_ACTIVE.reset(home_token)
+        PLANNER_HOME_CHECK.reset(home_token)
 
     tools: dict[str, BaseTool] = {}
     search_hits: list[dict[str, object]] = []

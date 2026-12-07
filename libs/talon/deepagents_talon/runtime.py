@@ -118,9 +118,10 @@ from deepagents_talon.observability import (
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HISTORY_BINDING_CURRENT,
-    PLANNER_HOME_ACTIVE,
+    PLANNER_HOME_CHECK,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
+    PLANNER_TURN_ACTIVE,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
     current_planner_history_scope,
@@ -1002,6 +1003,7 @@ class DeepAgentRuntime:
         )
         with (
             self._invocation_graph.set(graph),
+            PLANNER_TURN_ACTIVE.set(planner),
             ACTIVE_APPROVALS.set(snapshot),
             APPROVAL_OPERATOR.set(operator),
             PLANNER_MAIN_AGENT_HANDLER.set(request.planner_main_agent_handler)
@@ -1870,8 +1872,10 @@ def _question_handler_from_request(request: AgentRequest) -> QuestionHandler | N
 @contextlib.contextmanager
 def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
     """Bind Main Agent Home Conversation Planner context for one turn."""
-    active = (
-        request is not None and request.planner_home and request.metadata.get("trigger") != "cron"
+    check = (
+        request.planner_home_check
+        if request is not None and request.metadata.get("trigger") != "cron"
+        else None
     )
     handler = (
         None
@@ -1881,13 +1885,13 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
         or request.metadata.get("planner_delivery") is True
         else request.planner_message_handler
     )
-    home_token = PLANNER_HOME_ACTIVE.set(active)
+    home_token = PLANNER_HOME_CHECK.set(check)
     handler_token = PLANNER_MESSAGE_HANDLER.set(handler)
     try:
         yield
     finally:
         PLANNER_MESSAGE_HANDLER.reset(handler_token)
-        PLANNER_HOME_ACTIVE.reset(home_token)
+        PLANNER_HOME_CHECK.reset(home_token)
 
 
 def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) -> CompositeBackend:

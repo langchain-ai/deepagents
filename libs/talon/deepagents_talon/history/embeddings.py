@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import importlib
 import inspect
 import logging
 import math
+import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -19,6 +22,7 @@ from langchain_core.embeddings import Embeddings
 from pydantic import SecretStr
 
 from deepagents_talon._errors import TalonConfigError
+from deepagents_talon._idle import IdleTimer, seconds_setting
 from deepagents_talon.history.profiles import LOCAL_MODEL, LOCAL_PROMPT
 from deepagents_talon.history.records import load_driver
 
@@ -336,6 +340,7 @@ class _Encoder(Protocol):
 
 MODEL = LOCAL_MODEL
 QUERY_PROMPT = LOCAL_PROMPT
+_LOCAL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="talon-embedding")
 
 
 class HistoryEmbeddings(Embeddings):
@@ -379,8 +384,10 @@ class HistoryEmbeddings(Embeddings):
         self.query_prompt = query_prompt
         self._model: _Encoder | None = None
         self._lock = threading.Lock()
+        self._idle = IdleTimer(self._lock, self._evict)
+        self._idle_seconds = seconds_setting(config.env, _PREFIX + "IDLE_TTL_SECONDS", 600)
         self._async_lock = asyncio.Lock()
-        self._pending: asyncio.Task[list[list[float]]] | None = None
+        self._pending: asyncio.Future[list[list[float]]] | None = None
         self._pending_texts: tuple[str, ...] = ()
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -391,25 +398,51 @@ class HistoryEmbeddings(Embeddings):
         """
         if not texts:
             return []
+        return _LOCAL_EXECUTOR.submit(self._encode, texts).result()
+
+    def _encode(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
         with self._lock:
             if self._model is None:
-                module = importlib.import_module("sentence_transformers")
-                self._model = cast(
-                    "_Encoder",
-                    module.SentenceTransformer(
-                        self.model,
-                        trust_remote_code=False,
-                        device="cpu",
-                        cache_folder=str(self.config.huggingface_cache_dir),
-                    ),
-                )
-                self._model.max_seq_length = self.max_input_tokens
-            return self._model.encode(
-                texts,
-                batch_size=self.batch_size,
-                normalize_embeddings=True,
-                show_progress_bar=False,
-            ).tolist()
+                self._model = self._load_model()
+            try:
+                return self._model.encode(
+                    texts,
+                    batch_size=self.batch_size,
+                    normalize_embeddings=True,
+                    show_progress_bar=False,
+                ).tolist()
+            finally:
+                self._idle.touch(self._idle_seconds)
+
+    def _load_model(self) -> _Encoder:
+        torch = importlib.import_module("torch")
+        if not (os.environ.get("OMP_NUM_THREADS") or os.environ.get("MKL_NUM_THREADS")):
+            torch.set_num_threads(2)
+        module = importlib.import_module("sentence_transformers")
+        encoder = cast(
+            "_Encoder",
+            module.SentenceTransformer(
+                self.model,
+                trust_remote_code=False,
+                device="cpu",
+                model_kwargs={"dtype": self.config.env.get(_PREFIX + "DTYPE", "float32")},
+                cache_folder=str(self.config.huggingface_cache_dir),
+            ),
+        )
+        encoder.max_seq_length = self.max_input_tokens
+        return encoder
+
+    def _evict(self) -> None:
+        if self._model is not None:
+            self._model = None
+            gc.collect()
+
+    def _unload(self) -> None:
+        with self._lock:
+            self._idle.cancel()
+            self._evict()
 
     def embed_query(self, text: str) -> list[float]:
         """Embed a retrieval query using Qwen's instruction format.
@@ -431,8 +464,8 @@ class HistoryEmbeddings(Embeddings):
                 self._pending = None
             if self._pending is None:
                 self._pending_texts = tuple(texts)
-                self._pending = asyncio.create_task(
-                    asyncio.to_thread(self.embed_documents, list(texts))
+                self._pending = asyncio.get_running_loop().run_in_executor(
+                    _LOCAL_EXECUTOR, self._encode, list(texts)
                 )
                 self._pending.add_done_callback(_consume_exception)
             cancelled = False
@@ -456,11 +489,14 @@ class HistoryEmbeddings(Embeddings):
         return (await self.aembed_documents([self.query_prompt + text]))[0]
 
     async def aclose(self) -> None:
-        """Wait for inference still running after a cancelled search."""
+        """Drain cancelled inference and release the cached model."""
         if self._pending is not None:
             await asyncio.shield(asyncio.gather(self._pending, return_exceptions=True))
+            self._pending = None
+            self._pending_texts = ()
+        await asyncio.to_thread(self._unload)
 
 
-def _consume_exception(task: asyncio.Task[list[list[float]]]) -> None:
+def _consume_exception(task: asyncio.Future[list[list[float]]]) -> None:
     if not task.cancelled():
         task.exception()

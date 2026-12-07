@@ -4,6 +4,7 @@ import asyncio
 import logging
 import threading
 from contextlib import asynccontextmanager, suppress
+from unittest.mock import AsyncMock, Mock
 
 import aiosqlite
 import pytest
@@ -18,6 +19,7 @@ from deepagents_talon.history.backends import _HistorySqliteStore, open_history,
 from deepagents_talon.history.embeddings import QUERY_PROMPT, BoundedEmbeddings, HistoryEmbeddings
 from deepagents_talon.history.profiles import EmbeddingProfile
 from deepagents_talon.history.records import ArchiveScope
+from deepagents_talon.history.vectors import HistoryVectorIndex
 from tests.archive_helpers import open_vector_archive
 from tests.store_archive_contract import StaticEmbeddings as Embedding
 
@@ -59,6 +61,31 @@ async def settled(archive):
 
 async def append(archive, text, session="session", scope=SCOPE):
     await archive.append(scope, session, "2026-09-05T00:00:00Z", [HumanMessage(text)])
+
+
+@pytest.mark.parametrize("adapter", ["local", "openai-compatible"])
+async def test_only_local_indexing_pauses_between_batches(monkeypatch, adapter):
+    profile = EmbeddingProfile(adapter=adapter, batch_pause_seconds=0.35)
+    rows = [(1, "whatsapp", "one", "session", False, "car")]
+    archive = Mock()
+    index = HistoryVectorIndex(archive, Mock(), profile=profile)
+    events = []
+
+    async def acknowledge(_rows):
+        events.append("indexed")
+        if events.count("indexed") == 2:
+            index.stopping = True
+
+    async def backoff(delay):
+        if not index.stopping:
+            events.append(delay)
+
+    archive.index_rows = AsyncMock(return_value=rows)
+    archive.acknowledge_index = acknowledge
+    monkeypatch.setattr(index, "_batch", AsyncMock(return_value=[]))
+    monkeypatch.setattr(index, "_backoff", backoff)
+    await index._run()
+    assert events == (["indexed", 0.35, "indexed"] if adapter == "local" else ["indexed"] * 2)
 
 
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
@@ -564,7 +591,7 @@ async def test_embedding_cancellation_does_not_accumulate_inference_threads(monk
         release.wait(timeout=3)
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(HistoryEmbeddings, "embed_documents", embed)
+    monkeypatch.setattr(HistoryEmbeddings, "_encode", embed)
     embeddings = HistoryEmbeddings()
     try:
         first = asyncio.create_task(embeddings.aembed_documents(["first"]))

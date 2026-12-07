@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from deepagents_talon._errors import TalonConfigError
 from deepagents_talon._flags import BASIC_FLAGS, parse_flag
+from deepagents_talon._idle import seconds_setting
 from deepagents_talon.history.records import CHUNK_SIZE
 
 if TYPE_CHECKING:
@@ -50,6 +51,7 @@ class EmbeddingProfile:
     base_url: str = ""
     query_model: str = ""
     embed: Embeddings | None = field(default=None, repr=False, compare=False)
+    batch_pause_seconds: float = field(default=0.25, kw_only=True)
 
     @property
     def client_side(self) -> bool:
@@ -118,6 +120,9 @@ def parse_profile(env: Mapping[str, str]) -> EmbeddingProfile:
         query_prompt=env.get(_PREFIX + "QUERY_PROMPT", _default_prompt(adapter, model)),
         base_url=_endpoint(env, adapter),
         query_model=env.get(_PREFIX + "QUERY_MODEL", ""),
+        batch_pause_seconds=seconds_setting(env, _PREFIX + "BATCH_PAUSE_SECONDS", 0.25)
+        if local
+        else 0,
     )
     _validate_profile(profile)
     return profile

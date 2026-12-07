@@ -911,7 +911,6 @@ def _clip_grep_line(text: str, pattern: str, *, ignore_case: bool = False) -> st
     """
     if len(text) <= GREP_LINE_CHAR_LIMIT:
         return text
-    # `lower` rather than `casefold` keeps offsets aligned for almost all text.
     position = text.lower().find(pattern.lower()) if ignore_case else text.find(pattern)
     center = max(position, 0) + len(pattern) // 2
     start = min(max(center - GREP_LINE_CHAR_LIMIT // 2, 0), len(text) - GREP_LINE_CHAR_LIMIT)

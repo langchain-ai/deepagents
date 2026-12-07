@@ -1258,8 +1258,6 @@ class FilesystemBackend(BackendProtocol):
             return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 
         try:
-            # Fold once: `needle` is loop-invariant, only the per-line
-            # `haystack` is recomputed inside the walk.
             needle = pattern.casefold() if ignore_case else pattern
             files = root.rglob("*") if base_full == root else (base_full,)
             for fp in files:

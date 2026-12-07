@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
@@ -29,6 +29,7 @@ from deepagents_talon.interfaces import (
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.planner import (
+    _HOME_PLANNER_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HOME_CHECK,
     PLANNER_MAIN_AGENT_HANDLER,
@@ -177,12 +178,19 @@ async def test_planner_runner_cancels_in_flight_turn_and_drops_pending_events() 
 
 
 class _FakeModelRequest:
-    def __init__(self, tools: list[object], system_message: SystemMessage | None = None) -> None:
+    def __init__(
+        self,
+        tools: list[object],
+        system_message: SystemMessage | None = None,
+        messages: list[BaseMessage] | None = None,
+    ) -> None:
+        self.messages = [] if messages is None else messages
         self.tools = tools
         self.system_message = system_message
 
     def override(self, **kwargs: object) -> _FakeModelRequest:
         return _FakeModelRequest(
+            messages=kwargs.get("messages", self.messages),  # type: ignore[arg-type]
             tools=kwargs.get("tools", self.tools),  # type: ignore[arg-type]
             system_message=kwargs.get("system_message", self.system_message),  # type: ignore[arg-type]
         )
@@ -201,6 +209,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     base_request = _FakeModelRequest(
         tools=[other_tool, message_planner],
         system_message=SystemMessage(content="base"),
+        messages=[HumanMessage(content="Owner request")],
     )
 
     seen: list[_FakeModelRequest] = []
@@ -212,7 +221,8 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     # Outside Home Conversation: tool hidden and GOALS.md not injected.
     await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
     assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
-    assert "Ship planner" not in seen[-1].system_message.text  # type: ignore[union-attr]
+    assert seen[-1].system_message is base_request.system_message
+    assert seen[-1].messages == base_request.messages
 
     # Inside Home Conversation with handler bound: both tool and GOALS.md present.
     async def noop(text: str) -> str:
@@ -226,19 +236,20 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
             "read_file",
             "message_planner",
         ]
-        assert "Ship planner" in seen[-1].system_message.text  # type: ignore[union-attr]
+        assert "Ship planner" in seen[-1].messages[-1].text
 
         # Fresh reload on subsequent turns.
         goals_file.write_text("# Goals\n- Updated goal\n", encoding="utf-8")
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
-        assert "Updated goal" in seen[-1].system_message.text  # type: ignore[union-attr]
+        assert "Updated goal" in seen[-1].messages[-1].text
 
         # Inside a subagent: hidden even when outer home token is True.
         sub_token = _IN_SUBAGENT.set(True)
         try:
             await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
             assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
-            assert "Updated goal" not in seen[-1].system_message.text  # type: ignore[union-attr]
+            assert seen[-1].system_message is base_request.system_message
+            assert seen[-1].messages == base_request.messages
         finally:
             _IN_SUBAGENT.reset(sub_token)
     finally:
@@ -251,7 +262,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     try:
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
         assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
-        assert "Updated goal" in seen[-1].system_message.text  # type: ignore[union-attr]
+        assert "Updated goal" in seen[-1].messages[-1].text
     finally:
         PLANNER_HOME_CHECK.reset(home_token)
 
@@ -270,12 +281,14 @@ async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file
         return "ok"
 
     await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
-    assert "no goals" in seen[-1].system_message.text.lower()  # type: ignore[union-attr]
+    assert "no goals" in seen[-1].messages[-1].text.lower()
 
     goals_file.parent.mkdir()
     goals_file.write_text("# Goals\n- Goal alpha\n", encoding="utf-8")
     await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
-    assert "Goal alpha" in seen[-1].system_message.text  # type: ignore[union-attr]
+    assert "Goal alpha" in seen[-1].messages[-1].text
+    assert all(item.system_message is request.system_message for item in seen)
+    assert not request.messages
 
 
 class _ScriptedChatModel(BaseChatModel):
@@ -284,6 +297,7 @@ class _ScriptedChatModel(BaseChatModel):
     responses: list[AIMessage]
     bound_tool_names: list[list[str]] = Field(default_factory=list)
     system_prompts: list[str] = Field(default_factory=list)
+    model_messages: list[list[BaseMessage]] = Field(default_factory=list)
     seen_models: list[object] = Field(default_factory=list)
     seen_efforts: list[object] = Field(default_factory=list)
 
@@ -313,6 +327,7 @@ class _ScriptedChatModel(BaseChatModel):
         del stop, run_manager, kwargs
         sys_text = "\n".join(msg.text for msg in messages if isinstance(msg, SystemMessage))
         self.system_prompts.append(sys_text)
+        self.model_messages.append(messages.copy())
         self.seen_models.append(ACTIVE_MODEL.get())
         self.seen_efforts.append(ACTIVE_EFFORT.get())
         reply = self.responses.pop(0) if self.responses else AIMessage(content="done")
@@ -397,8 +412,12 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         ):
             assert forbidden not in planner_tools
 
-        assert "GOALS.md" in model.system_prompts[0]
-        assert "Track release" in model.system_prompts[0]
+        assert "<planner_goals" not in model.system_prompts[0]
+        assert "Track release" in model.model_messages[0][-1].text
+        assert isinstance(model.model_messages[0][-1], HumanMessage)
+        assert isinstance(model.model_messages[1][-2], ToolMessage)
+        assert "Track release" in model.model_messages[1][-1].text
+        (planner_dir / "GOALS.md").write_text("Follow up on v2.0", encoding="utf-8")
 
         # Second turn on the same persistent thread sees checkpointed history.
         second = await runtime.invoke_planner(
@@ -409,6 +428,9 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
             )
         )
         assert second.text == "noted"
+        assert model.system_prompts[0] == model.system_prompts[-1]
+        assert "Follow up on v2.0" in model.model_messages[-1][-1].text
+        await _assert_goals_not_checkpointed(runtime, "planner:0")
     finally:
         await runtime.stop()
 
@@ -441,7 +463,8 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         # Non-Home turn: neither GOALS.md nor message_planner is visible.
         await runtime.invoke(AgentRequest(conversation_id="other:0", text="hi"))
         assert "message_planner" not in model.bound_tool_names[-1]
-        assert "Secret owner goal" not in model.system_prompts[-1]
+        other_prompt = model.system_prompts[-1]
+        assert not any("<planner_goals" in msg.text for msg in model.model_messages[-1])
 
         # Home Conversation turn: both GOALS.md and message_planner are visible.
         async def to_planner(text: str) -> str:
@@ -456,9 +479,39 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             )
         )
         assert "message_planner" in model.bound_tool_names[-1]
-        assert "Secret owner goal" in model.system_prompts[-1]
+        before_edit = model.system_prompts[-1]
+        guidance = _HOME_PLANNER_INSTRUCTIONS.format(planner_dir=planner_dir)
+        assert guidance not in other_prompt
+        assert guidance in before_edit
+        assert "<planner_goals" not in before_edit
+        assert "Secret owner goal" in model.model_messages[-1][-1].text
+        assert isinstance(model.model_messages[-1][-1], HumanMessage)
+        assert isinstance(model.model_messages[-1][-2], HumanMessage)
+
+        (planner_dir / "GOALS.md").write_text("Updated owner goal", encoding="utf-8")
+        await runtime.invoke(
+            AgentRequest(
+                conversation_id="home:0",
+                text="next",
+                planner_home_check=lambda: True,
+                planner_message_handler=to_planner,
+            )
+        )
+        assert model.system_prompts[-1] == before_edit
+        assert "Updated owner goal" in model.model_messages[-1][-1].text
+        assert not any("Secret owner goal" in msg.text for msg in model.model_messages[-1])
+        await _assert_goals_not_checkpointed(runtime, "home:0")
     finally:
         await runtime.stop()
+
+
+async def _assert_goals_not_checkpointed(runtime: DeepAgentRuntime, thread_id: str) -> None:
+    graph, _ = await runtime._graph_snapshot(planner=thread_id.startswith("planner:"))
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = await graph.aget_state(config)
+    assert snapshot.values["messages"]
+    async for snapshot in graph.aget_state_history(config):
+        assert not any("<planner_goals" in msg.text for msg in snapshot.values.get("messages", []))
 
 
 def _operator_channel(*operators: str, provider: str = "slack") -> RecordingChannel:

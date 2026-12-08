@@ -1,4 +1,4 @@
-"""Tests for the session readiness check shared by `auth login` and ACP."""
+"""Tests for the session readiness check behind `auth login`."""
 
 from __future__ import annotations
 

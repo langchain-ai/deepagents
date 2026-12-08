@@ -58,6 +58,7 @@ PLANNER_HISTORY_BINDING_CURRENT: contextvars.ContextVar[Callable[[], bool] | Non
 
 _MAX_HANDOFF_CHARS = 12_000
 _CANCEL_TIMEOUT_SECONDS = 10.0
+_PLANNER_MODEL_TIMEOUT_SECONDS = 300.0
 DEFAULT_PLANNER_DEBOUNCE_SECONDS = 0.5
 
 PLANNER_ARCHIVE_CHANNEL = "planner"
@@ -520,11 +521,13 @@ class PlannerEvent:
         source: Event origin (`main_agent`, `wake`, `worker`, or `restart`).
         text: Event payload delivered to the Planner.
         goal: Optional Goal label associated with this event.
+        wake: Persisted wake claim, if this event requires acknowledgment.
     """
 
     source: PlannerEventSource
     text: str
     goal: str | None = None
+    wake: CronJob | None = None
 
 
 def format_planner_events(events: Sequence[PlannerEvent]) -> str:
@@ -603,6 +606,7 @@ class PlannerRunner:
         self._on_cancelled = on_cancelled
         self._coalesce_seconds = debounce_seconds
         self._queue: deque[PlannerEvent] = deque()
+        self._active_wake_ids: set[str] = set()
         self._task: asyncio.Task[None] | None = None
         self._active = False
         self._cancel_requested = False
@@ -614,6 +618,14 @@ class PlannerRunner:
 
     def enqueue(self, event: PlannerEvent) -> None:
         """Queue an event for the next serialized Planner turn."""
+        if event.wake is not None and (
+            event.wake.id in self._active_wake_ids
+            or any(
+                queued.wake is not None and queued.wake.id == event.wake.id
+                for queued in self._queue
+            )
+        ):
+            return
         self._queue.append(event)
         if self._task is None or self._task.done():
             self._start_drain()
@@ -654,6 +666,7 @@ class PlannerRunner:
 
     async def _run_batch(self, batch: Sequence[PlannerEvent]) -> None:
         self._active = True
+        self._active_wake_ids = {event.wake.id for event in batch if event.wake is not None}
         try:
             await self._run_turn(batch)
         except asyncio.CancelledError:
@@ -663,6 +676,7 @@ class PlannerRunner:
             logger.exception("Planner turn failed")
         finally:
             self._active = False
+            self._active_wake_ids.clear()
             if self._cancel_requested and self._on_cancelled is not None:
                 try:
                     await self._on_cancelled()
@@ -862,3 +876,23 @@ class PlannerGoalsMiddleware(AgentMiddleware):
                 messages=[*request.messages, _goals_message(self._goals_path, goals_text)]
             )
         )
+
+
+class PlannerModelTimeoutMiddleware(AgentMiddleware):
+    """Bound each Planner model call independently of tools and approvals."""
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        """Cancel the request on timeout so the scheduler can redeliver the wake."""
+        timeout = asyncio.timeout(_PLANNER_MODEL_TIMEOUT_SECONDS)
+        try:
+            async with timeout:
+                return await handler(request)
+        except TimeoutError as exc:
+            if not timeout.expired():
+                raise
+            msg = f"Planner model call exceeded {_PLANNER_MODEL_TIMEOUT_SECONDS:g} seconds"
+            raise RuntimeError(msg) from exc

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from deepagents.backends import FilesystemBackend
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from deepagents_talon.config import TalonConfig
@@ -30,6 +31,9 @@ from tests.unit_tests.test_planner_handoff import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+
+    from langchain_core.messages import BaseMessage
+    from langchain_core.outputs import ChatResult
 
 
 def _store(tmp_path: Path) -> CronJobStore:
@@ -532,6 +536,193 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
         assert len(channel.sent) == sent_before
     finally:
         await host.stop()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_unacknowledged_wakes_retry_after_interruption(
+    tmp_path: Path, *, restart: bool
+) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    start = datetime(2026, 12, 8, 1, 50, tzinfo=UTC)
+    clock = [start]
+
+    def make_host() -> tuple[TalonHost, PersistentCronScheduler]:
+        host = TalonHost(config=config, agent=agent, channels=[channel])
+        scheduler = PersistentCronScheduler(
+            store=CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir),
+            run_job=host.run_scheduled_job,
+            deliver_result=lambda job, text: host.deliver_scheduled_result(None, job, text),
+            now=lambda: clock[0],
+        )
+        return host, scheduler
+
+    host, scheduler = make_host()
+    entered = asyncio.Event()
+
+    async def stall(_request: AgentRequest) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    await host.start()
+    host.scheduler = scheduler
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        agent.on_planner = stall
+        host.enqueue_planner_event(PlannerEvent(source="main_agent", text="Already running"))
+        await entered.wait()
+        wakes = [
+            scheduler.store.create_planner_wake(
+                prompt=f"Check goal {minutes}",
+                schedule=CronSchedule.parse(f"in {minutes}m"),
+                now=start,
+            )
+            for minutes in (9, 35)
+        ]
+        clock[0] = start + timedelta(minutes=116)
+        await scheduler.tick_once()
+        await scheduler.tick_once()
+        assert len(agent.planner_requests) == 1
+        _assert_wakes_pending(scheduler.store, wakes, clock[0])
+
+        if restart:
+            await host.stop()
+            host, scheduler = make_host()
+            await host.start()
+            host.scheduler = scheduler
+        else:
+            assert await host.planner_runner.cancel_in_flight()
+
+        entered.clear()
+        await scheduler.tick_once()
+        await entered.wait()
+        await scheduler.tick_once()
+        assert len(agent.planner_requests) == 2
+        _assert_wakes_pending(scheduler.store, wakes, clock[0])
+        assert await host.planner_runner.cancel_in_flight()
+
+        agent.on_planner = None
+        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
+        assert len(agent.planner_requests) == 3
+        _assert_wakes_acknowledged(scheduler.store, wakes, agent.planner_requests[-1], clock[0])
+        await scheduler.tick_once()
+        assert scheduler.store.list_planner_wakes() == []
+    finally:
+        await host.stop()
+
+
+async def _tick_and_wait_for_planner(
+    scheduler: PersistentCronScheduler, done: asyncio.Event
+) -> None:
+    done.clear()
+    await scheduler.tick_once()
+    await asyncio.wait_for(done.wait(), timeout=2)
+
+
+def _assert_wakes_pending(store: CronJobStore, wakes: list[CronJob], claimed_at: datetime) -> None:
+    for wake in wakes:
+        pending = store.get_job(wake.id)
+        assert pending is not None
+        assert pending.claimed_at == claimed_at
+        assert pending.next_run_at == wake.next_run_at
+        assert pending.last_run_at is None
+
+
+def _assert_wakes_acknowledged(
+    store: CronJobStore, wakes: list[CronJob], request: AgentRequest, completed_at: datetime
+) -> None:
+    for wake in wakes:
+        assert request.text.count(wake.prompt) == 1
+        completed = store.get_job(wake.id)
+        assert completed is not None
+        assert completed.last_status == "ok"
+        assert completed.claimed_at is None
+        assert completed.last_run_at == completed_at
+
+
+def test_queued_wake_respects_pause_reschedule_and_removal(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    start = datetime(2026, 12, 8, 1, 50, tzinfo=UTC)
+    wake = store.create_planner_wake(
+        prompt="Check goal", schedule=CronSchedule.parse("in 9m"), now=start
+    )
+    due = start + timedelta(minutes=9)
+    claim = store.advance_next_run(wake.id, now=due)
+    assert claim is not None
+    store.pause_planner_wakes()
+    assert store.pending_planner_wake(claim, now=due) is None
+    store.resume_planner_wakes()
+    assert store.pending_planner_wake(claim, now=due) is not None
+    store.edit_planner_wake(wake.id, schedule=CronSchedule.parse("in 10m"), now=due)
+    assert store.pending_planner_wake(claim, now=due) is None
+    assert not store.acknowledge_planner_wakes([claim], now=due)
+    later = due + timedelta(minutes=10)
+    replacement = store.advance_next_run(wake.id, now=later)
+    assert replacement is not None
+    store.remove_planner_wake(wake.id)
+    assert store.pending_planner_wake(replacement, now=later) is None
+    assert not store.acknowledge_planner_wakes([replacement], now=later)
+
+
+def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    start = datetime(2026, 12, 8, 1, 50, tzinfo=UTC)
+    wake = store.create_planner_wake(
+        prompt="Check goal", schedule=CronSchedule.parse("every 5m"), repeat_times=2, now=start
+    )
+    due = start + timedelta(minutes=5)
+    claim = store.advance_next_run(wake.id, now=due)
+    assert claim is not None
+    reloaded = _store(tmp_path)
+    retry = reloaded.advance_next_run(wake.id, now=due + timedelta(minutes=15))
+    assert retry == claim
+    assert claim.repeat == wake.repeat
+    completed = due + timedelta(minutes=16)
+    assert reloaded.acknowledge_planner_wakes([claim], now=completed)
+    assert not reloaded.acknowledge_planner_wakes([claim], now=completed)
+    updated = reloaded.get_job(wake.id)
+    assert updated is not None
+    assert updated.repeat == wake.repeat.claim()
+    assert updated.next_run_at is not None
+    assert updated.next_run_at > completed
+
+
+async def test_stalled_planner_model_times_out_and_thread_can_continue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class StalledModel(_ScriptedChatModel):
+        async def _agenerate(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: object = None,
+            **kwargs: object,
+        ) -> ChatResult:
+            if not self.responses:
+                await asyncio.Event().wait()
+            return self._generate(messages, stop, run_manager, **kwargs)
+
+    monkeypatch.setattr("deepagents_talon.planner._PLANNER_MODEL_TIMEOUT_SECONDS", 0.03)
+    model = StalledModel(responses=[])
+    runtime = DeepAgentRuntime(
+        model=model,
+        env={},
+        assistant_dir=tmp_path,
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        request = AgentRequest(conversation_id="planner:0", text="Scheduled wake")
+        with pytest.raises(RuntimeError, match="Planner model call exceeded"):
+            await runtime.invoke_planner(request)
+        model.responses.append(AIMessage(content="done"))
+        assert (await runtime.invoke_planner(request)).text == "done"
+    finally:
+        await runtime.stop()
 
 
 async def test_planner_off_and_on_pauses_and_resumes_only_active_planner_wakes(

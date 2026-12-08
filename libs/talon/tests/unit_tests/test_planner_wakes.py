@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 from deepagents.backends import FilesystemBackend
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
 
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron.errors import CronJobError
@@ -305,8 +309,9 @@ async def test_planner_wake_tools_manage_wakes_and_enforce_spacing(tmp_path: Pat
     assert "5 minutes" in rejected["error"]
 
     listed = await tools["list_wakes"].ainvoke({"goal": "release-prep"})
-    assert [w["id"] for w in listed] == [created["id"]]
-    assert await tools["list_wakes"].ainvoke({"goal": "other"}) == []
+    assert [w["id"] for w in listed["wakes"]] == [created["id"]]
+    assert listed["count"] == 1
+    assert (await tools["list_wakes"].ainvoke({"goal": "other"}))["count"] == 0
 
     edited = await tools["edit_wake"].ainvoke(
         {"wake_id": created["id"], "enabled": False, "goal": "audit"}
@@ -316,7 +321,27 @@ async def test_planner_wake_tools_manage_wakes_and_enforce_spacing(tmp_path: Pat
 
     removed = await tools["remove_wake"].ainvoke({"wake_id": created["id"]})
     assert removed["id"] == created["id"]
-    assert await tools["list_wakes"].ainvoke({}) == []
+    assert await tools["list_wakes"].ainvoke({}) == {
+        "wakes": [],
+        "count": 0,
+        "message": "No scheduled wakes match the request.",
+    }
+
+
+async def test_empty_wakes_are_visible_in_tool_message(tmp_path: Path) -> None:
+    tools = PlannerWakeTools(store=_store(tmp_path)).as_langchain_tools()
+    graph = StateGraph(MessagesState).add_node("tools", ToolNode(tools))
+    graph.set_entry_point("tools")
+    call = AIMessage(content="", tool_calls=[{"name": "list_wakes", "args": {}, "id": "list"}])
+    result = await graph.compile().ainvoke({"messages": [call]})
+    message = result["messages"][-1]
+    assert isinstance(message, ToolMessage)
+    assert isinstance(message.content, str)
+    assert json.loads(message.content) == {
+        "wakes": [],
+        "count": 0,
+        "message": "No scheduled wakes match the request.",
+    }
 
 
 async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) -> None:

@@ -14,7 +14,7 @@ import os
 import tempfile
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -25,6 +25,7 @@ from langchain_core.tools import ToolException, tool
 from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
 from deepagents_talon.pairing import is_direct_message
+from deepagents_talon.proactive import ProactiveState
 
 if TYPE_CHECKING:
     from deepagents.backends.protocol import BackendProtocol
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 PlannerMessageHandler = Callable[[str], Awaitable[str]]
 PlannerTurnCallback = Callable[["Sequence[PlannerEvent]"], Awaitable[None]]
-PlannerEventSource = Literal["main_agent", "wake", "worker", "restart"]
+PlannerEventSource = Literal["main_agent", "wake", "worker", "restart", "proactive"]
 
 PLANNER_HOME_CHECK: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
     "talon_planner_home_check", default=None
@@ -197,6 +198,7 @@ class PlannerState:
         last_wake_at: ISO-8601 UTC timestamp of the most recent Planner Wake, if any.
         in_flight_workers: Workers still active or awaiting approval if Talon stops.
         pending_planner_approval_tools: Tool names the Planner itself was waiting on.
+        proactive: Review state and inbox belonging to Home.
     """
 
     enabled: bool = False
@@ -205,6 +207,7 @@ class PlannerState:
     last_wake_at: str | None = None
     in_flight_workers: tuple[InFlightWorkerRecord, ...] = ()
     pending_planner_approval_tools: tuple[str, ...] = ()
+    proactive: ProactiveState = field(default_factory=ProactiveState)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize Planner state for atomic JSON persistence."""
@@ -219,6 +222,8 @@ class PlannerState:
             payload["in_flight_workers"] = [item.to_dict() for item in self.in_flight_workers]
         if self.pending_planner_approval_tools:
             payload["pending_planner_approval_tools"] = list(self.pending_planner_approval_tools)
+        if self.proactive != ProactiveState():
+            payload["proactive"] = self.proactive.model_dump(mode="json")
         return payload
 
 
@@ -497,6 +502,7 @@ def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
         last_wake_at=last_wake_raw,
         in_flight_workers=workers,
         pending_planner_approval_tools=planner_tools,
+        proactive=ProactiveState.model_validate_json(json.dumps(raw.get("proactive", {}))),
     )
 
 
@@ -638,6 +644,16 @@ class PlannerRunner:
             task.cancel()
         _, pending = await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
         return not pending
+
+    def enqueue_proactive(self, epoch: int) -> None:
+        """Coalesce review signals, without changing wake or handoff enqueue semantics."""
+        event = PlannerEvent(source="proactive", text=str(epoch))
+        if event not in self._queue:
+            self.enqueue(event)
+
+    def discard_proactive(self) -> None:
+        """Remove queued review signals while leaving other Planner work untouched."""
+        self._queue = deque(event for event in self._queue if event.source != "proactive")
 
     async def stop(self) -> None:
         """Stop the runner without waiting indefinitely for cancellation."""

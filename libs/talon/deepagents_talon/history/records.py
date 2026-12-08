@@ -53,11 +53,13 @@ class TranscriptFilter:
         roles: Roles to keep; empty keeps every role.
         since: Keep chunks archived at or after this aware time.
         until: Keep chunks archived at or before this aware time.
+        operator_ref: Restrict review to the authenticated operator who sent the original turn.
     """
 
     roles: frozenset[str] = frozenset()
     since: datetime | None = None
     until: datetime | None = None
+    operator_ref: str | None = None
 
     def accepts(self, entry: ArchiveEntry) -> bool:
         """Return whether a visible chunk passes every configured criterion."""

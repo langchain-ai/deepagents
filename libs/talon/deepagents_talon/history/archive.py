@@ -115,6 +115,16 @@ def _chunks(messages: Sequence[BaseMessage], timestamp: str) -> Iterator[Record]
                 "role": message.type,
                 "text": text[start : start + CHUNK_SIZE],
                 "search_text": text if part == 0 else "",
+                **(
+                    {"operator_ref": operator}
+                    if isinstance(message, HumanMessage)
+                    and source == "user"
+                    and part == 0
+                    and isinstance(
+                        operator := message.additional_kwargs.get("talon_operator_ref"), str
+                    )
+                    else {}
+                ),
                 "indexable": (isinstance(message, HumanMessage) and source in {"user", "planner"})
                 or (isinstance(message, AIMessage) and source == "delivered"),
             }
@@ -328,6 +338,7 @@ class StoreConversationArchive:
             "message": message_key,
             "search_text": chunk["search_text"],
             "indexable": chunk["indexable"],
+            **({"operator_ref": chunk["operator_ref"]} if "operator_ref" in chunk else {}),
         }
         updated = self._summary_update(session, cursor, timestamp, str(chunk["text"]), fresh=fresh)
         writes: list[Write] = [
@@ -460,8 +471,15 @@ class StoreConversationArchive:
                     if entry is None or (session_id and entry["session_id"] != session_id):
                         continue
                     scanned = entry["cursor"]
-                    if (where is None or where.accepts(entry)) and _matches(
-                        str(record["search_text"]), query
+                    if _matches(str(record["search_text"]), query) and (
+                        where is None
+                        or (
+                            where.accepts(entry)
+                            and (
+                                where.operator_ref is None
+                                or record.get("operator_ref") == where.operator_ref
+                            )
+                        )
                     ):
                         hits.append(entry)
                         if len(hits) == limit:

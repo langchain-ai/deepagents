@@ -81,7 +81,7 @@ from deepagents_talon.history.archive import (
     planner_history_tools,
 )
 from deepagents_talon.history.checkpoints import ConversationSaver
-from deepagents_talon.history.records import ArchiveScope
+from deepagents_talon.history.records import ArchiveEntry, ArchiveScope, TranscriptFilter
 from deepagents_talon.hooks import ACTIVE_HOOKS, TalonHooks, hook_approval_required
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -136,6 +136,7 @@ from deepagents_talon.planner import (
     message_planner,
     planner_system_prompt,
 )
+from deepagents_talon.proactive import ProactiveState, ReviewItem, classify
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
     PLANNER_DELEGATION_CONTRACT,
@@ -1317,6 +1318,40 @@ class DeepAgentRuntime:
         """Whether this runtime uses the persistent conversation archive."""
         return isinstance(self.checkpointer, ConversationSaver)
 
+    async def proactive_entries(
+        self, scope: ArchiveScope, operator_ref: str, *, limit: int
+    ) -> list[ArchiveEntry]:
+        """Read recent authenticated Main turns from the host-provided Home scope."""
+        if not isinstance(self.checkpointer, ConversationSaver):
+            return []
+        return await self.checkpointer.archive.text_entries(
+            scope,
+            query="",
+            session_id="",
+            after=0,
+            limit=limit,
+            partial=True,
+            where=TranscriptFilter(roles=frozenset({"human"}), operator_ref=operator_ref),
+        )
+
+    async def proactive_review(
+        self, entries: list[ArchiveEntry], state: ProactiveState, goals: str, *, model: str | None
+    ) -> ReviewItem | None:
+        """Use the selected Planner model without granting it the Planner's tools."""
+        selected = await self._turn_model(model)
+        if selected is None:
+            default = _resolve_model_from_env(
+                self.model,
+                self.env,
+                context_size=_positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY),
+            )
+            selected = (
+                await asyncio.to_thread(self._build_model, default)
+                if isinstance(default, str)
+                else default
+            )
+        return await classify(selected, entries, state, goals)
+
     async def record_delivered_reply(
         self, conversation_id: str, channel: str, chat: str, text: str
     ) -> None:
@@ -1573,7 +1608,7 @@ class DeepAgentRuntime:
         conversation_id: str,
         activity: AgentActivityCallback | None,
         *,
-        source: str = "internal",
+        attribution: dict[str, str] | None = None,
         pinned_skills: Sequence[str] = (),
     ) -> object:
         payload: dict[str, object] = {
@@ -1591,7 +1626,7 @@ class DeepAgentRuntime:
                     "role": "user",
                     "content": content,
                     "id": str(uuid4()),
-                    "additional_kwargs": {"talon_history_source": source},
+                    "additional_kwargs": attribution or {"talon_history_source": "internal"},
                 },
             ]
         }
@@ -1762,8 +1797,16 @@ class DeepAgentRuntime:
         source: str = "internal",
         pinned_skills: Sequence[str] = (),
     ) -> object:
+        attribution = {"talon_history_source": source}
+        operator = request.metadata.get("talon_operator_ref")
+        if source == "user" and isinstance(operator, str):
+            attribution["talon_operator_ref"] = operator
         state = await self._invoke_with_retries(
-            content, request.conversation_id, activity, source=source, pinned_skills=pinned_skills
+            content,
+            request.conversation_id,
+            activity,
+            attribution=attribution,
+            pinned_skills=pinned_skills,
         )
         approval_rounds = 0
         for _ in range(max(self.recursion_limit, DEFAULT_MAX_APPROVAL_ROUNDS)):

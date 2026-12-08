@@ -5,9 +5,9 @@ A session can start when a saved default or recent model (or the launch
 not known to be missing. Nothing here picks a model from the available keys; a
 missing choice is reported, not guessed.
 
-Shared by `dcode auth login` and by ACP session setup, which turns a problem
-into an error that names what is missing. Login also confirms the model
-constructs (`construction_problem`) before it reports success.
+Used by `dcode auth login`, which also confirms the model constructs
+(`construction_problem`) before it reports success. ACP session setup is meant
+to reuse it to name what is missing.
 """
 
 from __future__ import annotations
@@ -129,19 +129,6 @@ def check_readiness(*, model_override: str | None = None) -> Readiness:
     if isinstance(parsed, str):
         return InvalidModelConfig(parsed)
     return _check_credentials(str(parsed), parsed.provider)
-
-
-def readiness_problem(*, model_override: str | None = None) -> NotReady | None:
-    """Return why a new session cannot start, or `None` when it can.
-
-    Args:
-        model_override: Launch-time `--model`, which outranks saved models.
-
-    Returns:
-        The problem to report, or `None` when a session can start.
-    """
-    result = check_readiness(model_override=model_override)
-    return None if isinstance(result, CanStart) else result
 
 
 def resolve_permitted_spec(config: ModelConfig, spec: str) -> ModelSpec | str:

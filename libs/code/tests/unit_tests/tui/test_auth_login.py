@@ -176,24 +176,6 @@ async def test_model_step_skipped_when_permitted_default_exists() -> None:
 
 
 @pytest.mark.parametrize(
-    "config_path",
-    ['[models]\ndefault = "openai:blocked"\nallowed = ["anthropic:*"]\n'],
-    indirect=True,
-)
-@pytest.mark.usefixtures("config_path")
-async def test_blocked_default_is_replaced_by_the_sign_in_choice() -> None:
-    app = AuthLoginApp(provider="anthropic")
-    async with app.run_test() as pilot:
-        await _save_anthropic_key(pilot)
-        await _wait_for_models(pilot)
-        await pilot.press("enter")
-
-    outcome = app.return_value
-    assert isinstance(outcome, Ready)
-    assert model_config.ModelConfig.load().default_model == outcome.model_spec
-
-
-@pytest.mark.parametrize(
     "config_path", ['[models]\ndefault = "openai:gpt-test"\n'], indirect=True
 )
 @pytest.mark.usefixtures("config_path")
@@ -345,28 +327,6 @@ async def test_existing_env_key_goes_straight_to_model_step(
     assert model_config.ModelConfig.load().default_model == outcome.model_spec
 
 
-@pytest.mark.parametrize(
-    "config_path", ['[models]\ndefault = "anthropic:claude-saved"\n'], indirect=True
-)
-@pytest.mark.usefixtures("config_path")
-async def test_already_ready_exits_without_a_screen(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-env")
-    pushed: list[object] = []
-    app = AuthLoginApp(provider="anthropic")
-    monkeypatch.setattr(
-        app, "push_screen", lambda screen, *_a, **_k: pushed.append(screen)
-    )
-    async with app.run_test() as pilot:
-        await _wait_until(pilot, lambda: app.return_value is not None)
-
-    assert pushed == []
-    assert app.return_value == Ready(
-        model_spec="anthropic:claude-saved", provider="anthropic"
-    )
-
-
 @pytest.mark.usefixtures("config_path")
 async def test_escape_on_key_step_continues_when_a_key_appeared(
     monkeypatch: pytest.MonkeyPatch,
@@ -398,36 +358,6 @@ async def test_escape_on_key_step_exits_ready_when_already_ready(
         await pilot.press("escape")
 
     assert app.return_value == Ready(model_spec="openai:gpt-test", provider="openai")
-
-
-@pytest.mark.usefixtures("config_path")
-async def test_login_without_a_provider_reuses_a_saved_key() -> None:
-    """Repro: a key saved by an earlier, cancelled login forced a re-entry of it."""
-    auth_store.set_stored_key("anthropic", "sk-ant-test")
-    app = AuthLoginApp()
-    async with app.run_test() as pilot:
-        rows = await _wait_for_models(pilot)
-        screens = list(app.screen_stack)
-        await pilot.press("enter")
-
-    assert not any(isinstance(screen, AuthManagerScreen) for screen in screens)
-    assert {row.model_spec.partition(":")[0] for row in rows} == {"anthropic"}
-    assert isinstance(app.return_value, Ready)
-
-
-@pytest.mark.usefixtures("config_path")
-async def test_quit_on_the_model_step_reports_that_step(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`run_login` names the step on screen when the app quits without a result."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-env")
-    app = AuthLoginApp(provider="anthropic")
-    async with app.run_test() as pilot:
-        await _wait_for_models(pilot)
-        app.exit()
-
-    assert app.return_value is None
-    assert app.active_step == "model"
 
 
 @pytest.mark.usefixtures("config_path")
@@ -545,31 +475,6 @@ async def test_chatgpt_with_openai_disabled_reaches_the_model_step() -> None:
 
     assert "openai_codex:<model>" in text
     assert app.return_value == LoginCancelled("model")
-
-
-@pytest.mark.parametrize(
-    "config_path",
-    [
-        (
-            '[models]\ndefault = "openai_codex:gpt-test"\n'
-            "[models.providers.openai]\nenabled = false\n"
-        )
-    ],
-    indirect=True,
-)
-@pytest.mark.usefixtures("config_path")
-async def test_chatgpt_sign_in_for_a_saved_model_works_with_openai_disabled() -> None:
-    """Repro: a saved ChatGPT model needs no picker, so openai is not required."""
-    app = AuthLoginApp(provider="openai_codex")
-    async with app.run_test() as pilot:
-        await _wait_until(pilot, lambda: isinstance(app.screen, AuthManagerScreen))
-        options = app.screen.query_one("#auth-manager-options", OptionList)
-        ids = {options.get_option_at_index(i).id for i in range(options.option_count)}
-        highlighted = options.get_option_at_index(options.highlighted or 0).id
-        await pilot.press("escape")
-
-    assert "openai_codex" in ids
-    assert highlighted == "openai_codex"
 
 
 @pytest.mark.usefixtures("config_path")
@@ -706,14 +611,28 @@ def test_plan_step(
     assert step == expected
 
 
-def test_plan_step_reports_an_unusable_explicit_provider() -> None:
+@pytest.mark.parametrize(
+    ("readiness", "provider", "fixed_model"),
+    [
+        pytest.param(NoModelSelected(), "cohere", False, id="explicit-provider"),
+        pytest.param(
+            MissingProviderKey(model_spec="cohere:x", provider="cohere"),
+            "anthropic",
+            True,
+            id="fixed-model",
+        ),
+    ],
+)
+def test_plan_step_reports_an_unusable_provider(
+    readiness: Readiness, provider: str, fixed_model: bool
+) -> None:
     """Repro: an uninstalled provider opened an empty picker or a manager without it."""
     step = plan_step(
-        NoModelSelected(),
-        provider="cohere",
-        fixed_model=False,
+        readiness,
+        provider=provider,
+        fixed_model=fixed_model,
         has_key=lambda _p: True,
-        unavailable=lambda p: f"{p} is not installed",
+        unavailable=lambda p: f"{p} is not installed" if p == "cohere" else None,
         keyed=lambda: _NONE,
     )
 

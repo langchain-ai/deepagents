@@ -127,12 +127,13 @@ def plan_step(
     ):
         return readiness
     missing = readiness.provider if isinstance(readiness, MissingProviderKey) else None
+    target = missing if fixed_model else provider
+    problem = unavailable(target) if target is not None else None
+    if problem is not None:
+        return InvalidModelConfig(problem)
     if fixed_model:
         return KeyStep(missing)
     if provider is not None:
-        problem = unavailable(provider)
-        if problem is not None:
-            return InvalidModelConfig(problem)
         return (
             ModelStep(frozenset({provider})) if has_key(provider) else KeyStep(provider)
         )
@@ -324,10 +325,9 @@ class AuthLoginApp(App[LoginOutcome]):
             else:
                 self.call_after_refresh(self._run, step)
             return
+        readiness = self._fresh_readiness()
         built = resolve_permitted_spec(ModelConfig.load(), result[0])
-        self.run_worker(
-            self._finish(self._fresh_readiness(), built=str(built)), exclusive=True
-        )
+        self.run_worker(self._finish(readiness, built=str(built)), exclusive=True)
 
 
 def _build_model_selector(
@@ -358,6 +358,7 @@ def _build_model_selector(
         default_scope=None,
         catalog_loader=partial(_load_catalog_for, providers),
         accept_selection=accept,
+        check_provider_requirements=False,
     )
 
 

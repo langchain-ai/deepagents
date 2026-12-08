@@ -19,7 +19,6 @@ from deepagents_code.model_readiness import (
     construction_problem,
     keyed_providers,
     provider_problem,
-    readiness_problem,
 )
 
 if TYPE_CHECKING:
@@ -43,7 +42,7 @@ def config_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
 
 @pytest.mark.usefixtures("config_path")
 def test_no_saved_model_names_no_model() -> None:
-    problem = readiness_problem()
+    problem = check_readiness()
 
     assert isinstance(problem, NoModelSelected)
     assert problem.message == "no model selected"
@@ -54,7 +53,7 @@ def test_model_without_key_names_the_provider(config_path: Path) -> None:
         '[models]\ndefault = "anthropic:claude-test"\n', encoding="utf-8"
     )
 
-    problem = readiness_problem()
+    problem = check_readiness()
 
     assert isinstance(problem, MissingProviderKey)
     assert problem.model_spec == "anthropic:claude-test"
@@ -71,7 +70,6 @@ def test_model_and_key_is_ready(config_path: Path) -> None:
     assert check_readiness() == Ready(
         model_spec="anthropic:claude-test", provider="anthropic"
     )
-    assert readiness_problem() is None
 
 
 def test_recent_model_counts_when_no_default(config_path: Path) -> None:
@@ -80,7 +78,7 @@ def test_recent_model_counts_when_no_default(config_path: Path) -> None:
     )
     auth_store.set_stored_key("anthropic", "sk-ant-test")
 
-    assert readiness_problem() is None
+    assert isinstance(check_readiness(), Ready)
 
 
 def test_disallowed_default_is_not_ready(config_path: Path) -> None:
@@ -90,14 +88,14 @@ def test_disallowed_default_is_not_ready(config_path: Path) -> None:
     )
     auth_store.set_stored_key("anthropic", "sk-ant-test")
 
-    assert isinstance(readiness_problem(), NoModelSelected)
+    assert isinstance(check_readiness(), NoModelSelected)
 
 
 def test_deny_all_policy_is_a_config_error(config_path: Path) -> None:
     """Signing in cannot fix a policy that allows nothing, so it is not auth."""
     config_path.write_text("[models]\nallowed = []\n", encoding="utf-8")
 
-    problem = readiness_problem()
+    problem = check_readiness()
 
     assert isinstance(problem, InvalidModelConfig)
     assert "allows no models" in problem.message
@@ -114,7 +112,6 @@ def test_unverifiable_provider_auth_can_start(config_path: Path) -> None:
         model_spec="nonexistent_provider:made-up-model",
         provider="nonexistent_provider",
     )
-    assert readiness_problem() is None
 
 
 @pytest.mark.usefixtures("config_path")
@@ -234,7 +231,7 @@ def test_model_override_outranks_saved_default(config_path: Path) -> None:
     )
     auth_store.set_stored_key("anthropic", "sk-ant-test")
 
-    problem = readiness_problem(model_override="openai:gpt-test")
+    problem = check_readiness(model_override="openai:gpt-test")
 
     assert problem == MissingProviderKey(
         model_spec="openai:gpt-test", provider="openai"
@@ -256,7 +253,7 @@ def test_model_override_outside_allowlist_is_a_config_error(
     config_path.write_text('[models]\nallowed = ["anthropic:*"]\n', encoding="utf-8")
     auth_store.set_stored_key("openai", "sk-openai-test")
 
-    problem = readiness_problem(model_override="openai:gpt-test")
+    problem = check_readiness(model_override="openai:gpt-test")
 
     assert isinstance(problem, InvalidModelConfig)
     assert "openai:gpt-test" in problem.message

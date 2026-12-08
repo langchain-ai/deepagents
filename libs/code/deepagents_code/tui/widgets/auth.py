@@ -1644,8 +1644,7 @@ class AuthManagerScreen(ModalScreen[None]):
                 lands on the just-installed provider ready for a key, rather
                 than resetting to the top of the list.
             sign_in_only: List only installed model providers (no services, no
-                install-on-select rows) and report a ChatGPT sign-in as a
-                saved credential. Used by `dcode auth login`, which runs
+                install-on-select rows). Used by `dcode auth login`, which runs
                 outside the main app and cannot install packages.
         """
         super().__init__()

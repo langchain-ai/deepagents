@@ -41,7 +41,7 @@ from langgraph.channels.untracked_value import UntrackedValue
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 from deepagents._api.deprecation import warn_deprecated
 from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend, StateBackend
@@ -1691,7 +1691,8 @@ _EXECUTE_TOOL_DESCRIPTION_TEMPLATE = """Executes a shell command in an isolated 
 Usage:
 - Quote paths containing spaces (e.g. cd "/path/with spaces").
 - Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); do not use newlines except inside quoted strings.
-- Use absolute paths and avoid `cd` so the working directory stays stable; use the optional timeout to override the default.
+- Use absolute paths and avoid `cd` so the working directory stays stable.
+- Override the default timeout with up to {{max_timeout}} seconds. For longer jobs, run them in the background and poll for completion.
 - {search_guidance}Use read_file rather than cat/head/tail.{glob_bad_example}{grep_bad_example}"""
 
 EXECUTE_TOOL_DESCRIPTION = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
@@ -3103,12 +3104,14 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         if custom_description:
             return custom_description
         if "grep" in visible_search_tools and "glob" in visible_search_tools:
-            return EXECUTE_TOOL_DESCRIPTION
-        if "grep" in visible_search_tools:
-            return _EXECUTE_TOOL_DESCRIPTION_WITH_GREP_ONLY
-        if "glob" in visible_search_tools:
-            return _EXECUTE_TOOL_DESCRIPTION_WITH_GLOB_ONLY
-        return _EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH
+            description = EXECUTE_TOOL_DESCRIPTION
+        elif "grep" in visible_search_tools:
+            description = _EXECUTE_TOOL_DESCRIPTION_WITH_GREP_ONLY
+        elif "glob" in visible_search_tools:
+            description = _EXECUTE_TOOL_DESCRIPTION_WITH_GLOB_ONLY
+        else:
+            description = _EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH
+        return description.format(max_timeout=self._max_execute_timeout)
 
     def _with_filtered_execute_description(
         self,
@@ -3130,10 +3133,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
 
         target_description = self._execute_tool_description(visible_search_tools=visible_search_tools)
         default_descriptions = {
-            EXECUTE_TOOL_DESCRIPTION,
-            _EXECUTE_TOOL_DESCRIPTION_WITH_GREP_ONLY,
-            _EXECUTE_TOOL_DESCRIPTION_WITH_GLOB_ONLY,
-            _EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH,
+            self._execute_tool_description(visible_search_tools=search_tools) for search_tools in ({"grep", "glob"}, {"grep"}, {"glob"}, set())
         }
         rewritten: list[BaseTool | dict[str, Any]] = []
         changed = False
@@ -3482,7 +3482,17 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             func=sync_execute,
             coroutine=async_execute,
             infer_schema=False,
-            args_schema=ExecuteSchema,
+            args_schema=create_model(
+                ExecuteSchema.__name__,
+                __base__=ExecuteSchema,
+                timeout=(
+                    int | None,
+                    Field(
+                        default=None,
+                        description=f"Optional timeout override in seconds, up to {self._max_execute_timeout} seconds.",
+                    ),
+                ),
+            ),
         )
 
     def _filter_unsupported_tools_and_apply_prompt(self, request: ModelRequest[ContextT]) -> ModelRequest[ContextT]:

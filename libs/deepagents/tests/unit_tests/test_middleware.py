@@ -3106,7 +3106,7 @@ class TestFilesystemMiddleware:
 
     def test_execute_description_rewrites_when_search_tools_are_filtered_from_request(self):
         """Runtime filtering corrects execute docs without mutating the registered tool."""
-        middleware = FilesystemMiddleware(backend=_SandboxBackend(), system_prompt="")
+        middleware = FilesystemMiddleware(backend=_SandboxBackend(), system_prompt="", max_execute_timeout=600)
         registered_execute = next(tool for tool in middleware.tools if tool.name == "execute")
         request = MagicMock()
         request.tools = [tool for tool in middleware.tools if tool.name not in {"grep", "glob"}]
@@ -3121,6 +3121,11 @@ class TestFilesystemMiddleware:
         assert "use the grep, glob tools to search" in registered_execute.description
         assert "grep" not in rewritten_execute.description
         assert "glob" not in rewritten_execute.description
+        assert "600 seconds" in registered_execute.description
+        assert "600 seconds" in rewritten_execute.description
+        schema = rewritten_execute.tool_call_schema.model_json_schema()
+        assert "600 seconds" in schema["properties"]["timeout"]["description"]
+        assert "timeout" not in schema["required"]
 
     def test_delete_invalid_path_returns_error(self):
         """The sync delete tool rejects a traversal path before deleting."""

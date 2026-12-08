@@ -33,9 +33,16 @@ class AgentSessionContext:
 
 @dataclass
 class _Session:
-    """Everything the server holds for one open session."""
+    """Everything the server holds for one open session.
+
+    A session is never reopened while its record exists, and closing waits for
+    its turn, so work started for a session ends with it.
+    """
 
     cwd: str
+    opening: asyncio.Task[Any] | None = None
+    """The load or resume still restoring the session; it takes no prompts yet."""
+    closing: bool = False
     mcp_servers: list[McpServer] = field(default_factory=list)
     mode: str | None = None
     mode_state: SessionModeState | None = None

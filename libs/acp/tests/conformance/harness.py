@@ -40,6 +40,7 @@ from deepagents import create_deep_agent
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolCall
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import BaseTool, tool
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 
@@ -146,14 +147,15 @@ def deep_agent(
     model: ScriptedChatModel,
     *,
     tools: Sequence[BaseTool] = (),
+    checkpointer: BaseCheckpointSaver | None = None,
     interrupt_on: dict[str, bool] | None = None,
 ) -> CompiledStateGraph:
     """Build a real Deep Agent around a scripted model."""
     return create_deep_agent(
         model=model,
         tools=list(tools),
+        checkpointer=checkpointer or MemorySaver(),
         interrupt_on=interrupt_on,
-        checkpointer=MemorySaver(),
     )
 
 
@@ -256,10 +258,15 @@ class Harness:
 
     @classmethod
     def start(
-        cls, agent: AgentSource, *, client: RecordingClient | None = None, **server_options: Any
+        cls,
+        agent: AgentSource,
+        *,
+        client: RecordingClient | None = None,
+        server_class: type[AgentServerACP] = AgentServerACP,
+        **server_options: Any,
     ) -> Harness:
         """Connect a server to a recording client; `server_options` go to the server."""
-        server = AgentServerACP(agent=agent, **server_options)
+        server = server_class(agent=agent, **server_options)
         client = client or RecordingClient()
         server.on_connect(client)
         return cls(server=server, client=client)
@@ -267,6 +274,9 @@ class Harness:
     async def new_session(self, cwd: str = "/tmp") -> str:
         response = await self.server.new_session(cwd=cwd, mcp_servers=[])
         return response.session_id
+
+    async def load_session(self, session_id: str, cwd: str = "/tmp") -> None:
+        await self.server.load_session(cwd=cwd, session_id=session_id, mcp_servers=[])
 
     async def prompt(self, session_id: str, text: str) -> PromptResponse:
         return await self.server.prompt(

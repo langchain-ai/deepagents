@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 from uuid import uuid4
 
 from acp import (
     Agent as ACPAgent,
+    DeleteSessionResponse,
     InitializeResponse,
     LoadSessionResponse,
     NewSessionResponse,
@@ -26,23 +28,33 @@ from acp.schema import (
     AgentMessageChunk,
     AudioContentBlock,
     ClientCapabilities,
+    CloseSessionResponse,
     EmbeddedResourceContentBlock,
     HttpMcpServer,
     ImageContentBlock,
     Implementation,
+    ListSessionsResponse,
     McpServerStdio,
     PromptCapabilities,
     ResourceContentBlock,
+    ResumeSessionResponse,
+    SessionCapabilities,
+    SessionCloseCapabilities,
     SessionConfigOptionBoolean,
     SessionConfigOptionSelect,
     SessionConfigSelectOption,
+    SessionDeleteCapabilities,
+    SessionInfo,
+    SessionListCapabilities,
     SessionModeState,
+    SessionResumeCapabilities,
     SseMcpServer,
     TextContentBlock,
 )
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from langchain_core.exceptions import ModelRefusalError
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
@@ -91,6 +103,8 @@ logger = logging.getLogger(__name__)
 _ACP_MODE_METADATA_KEY = "acp_mode"
 _ACP_MODEL_METADATA_KEY = "acp_model"
 _ACP_SESSION_METADATA_KEY = "acp_session"
+_SESSION_PAGE_SIZE = 50
+_CLOSE_DEADLINE_SECONDS = 5
 
 _UNSUPPORTED_INTERRUPT = (
     "ACP limitation: this agent raised a free-form LangGraph interrupt(), which ACP "
@@ -140,6 +154,13 @@ def _is_mcp_servers(
     return all(isinstance(server, _MCP_SERVER_TYPES) for server in mcp_servers)
 
 
+def _same_cwd(saved: object, cwd: str) -> bool:
+    """Return whether a saved cwd names `cwd` once both paths are normalized."""
+    if not isinstance(saved, str):
+        return False
+    return os.path.normcase(os.path.normpath(saved)) == os.path.normcase(os.path.normpath(cwd))
+
+
 def _check_saved_session(session_id: str, cwd: str, metadata: Mapping[str, Any]) -> None:
     """Refuse to load a thread that isn't an ACP session or belongs to another cwd.
 
@@ -148,7 +169,7 @@ def _check_saved_session(session_id: str, cwd: str, metadata: Mapping[str, Any])
     """
     if metadata.get(_ACP_SESSION_METADATA_KEY) is not True:
         raise RequestError.resource_not_found(session_id)
-    if metadata.get("cwd") != cwd:
+    if not _same_cwd(metadata.get("cwd"), cwd):
         raise RequestError.invalid_params(
             {"cwd": "must match the working directory used to create the session"}
         )
@@ -166,6 +187,7 @@ class AgentServerACP(ACPAgent):
         modes: SessionModeState | None = None,
         models: list[dict[str, str]] | None = None,
         load_sessions: bool = False,
+        checkpointer: BaseCheckpointSaver | None = None,
     ) -> None:
         """Initialize the ACP agent server with the given agent factory or compiled graph.
 
@@ -176,8 +198,12 @@ class AgentServerACP(ACPAgent):
               'description'
             load_sessions: Advertise and implement durable `session/load`. The agent graph
               must use a checkpointer that survives server restarts.
+            checkpointer: The checkpointer the agent graphs share, if any. Lets the
+              server list, read, and delete saved sessions without building an agent.
         """
         super().__init__()
+        self._checkpointer = checkpointer
+        self._lists_sessions = load_sessions and checkpointer is not None
         self._agent_factory = agent
         self._sessions: dict[str, _Session] = {}
         self._load_sessions = load_sessions
@@ -279,6 +305,12 @@ class AgentServerACP(ACPAgent):
                 prompt_capabilities=PromptCapabilities(
                     image=True,
                 ),
+                session_capabilities=SessionCapabilities(
+                    close=SessionCloseCapabilities(),
+                    resume=SessionResumeCapabilities() if self._load_sessions else None,
+                    list=SessionListCapabilities() if self._lists_sessions else None,
+                    delete=SessionDeleteCapabilities() if self._lists_sessions else None,
+                ),
             ),
         )
 
@@ -292,11 +324,9 @@ class AgentServerACP(ACPAgent):
         """Create a new agent session with the given working directory."""
         _, mcp_servers = _normalize_new_session_args(additional_directories, mcp_servers)
         session_id = uuid4().hex
-        session = self._sessions[session_id] = _Session(cwd=cwd, mcp_servers=mcp_servers)
+        session = self._begin_session(session_id, cwd)
+        session.mcp_servers = mcp_servers
         self._initialize_session_options(session)
-
-        if self._load_sessions:
-            await self._persist_session(session_id)
 
         # Build config options if we have modes or models
         config_options = None
@@ -304,11 +334,19 @@ class AgentServerACP(ACPAgent):
             config_options = self._build_config_options(session_id)
 
         # Return response with both modes (for backward compatibility) and config_options
-        return NewSessionResponse(
+        response = NewSessionResponse(
             session_id=session_id,
             modes=self._modes if self._modes is not None else None,
             config_options=config_options,
         )
+        # Last, so a session that fails to set up leaves nothing in history.
+        if self._load_sessions:
+            try:
+                await self._persist_session(session_id)
+            except BaseException:
+                await self._discard_session(session_id)
+                raise
+        return response
 
     async def load_session(  # ty: ignore[invalid-method-override]  # Keep our public positional order; the ACP router calls by keyword
         self,
@@ -319,33 +357,217 @@ class AgentServerACP(ACPAgent):
         **kwargs: Any,  # noqa: ARG002  # ACP protocol interface parameter
     ) -> LoadSessionResponse:
         """Restore and replay a persisted ACP session."""
-        if not self._load_sessions:
-            method = "session/load"
-            raise RequestError.method_not_found(method)
-
-        previous = self._sessions.get(session_id)
-        if previous is not None and previous.turn is not None:
-            raise RequestError.invalid_request(
-                {"message": "A prompt is already running in this session"}
-            )
-        session = self._sessions[session_id] = _Session(
-            cwd=cwd, mcp_servers=list(mcp_servers or [])
+        session = await self._open_saved_session(
+            "session/load", cwd, session_id, mcp_servers, replay=True
         )
-        self._initialize_session_options(session)
-        try:
-            agent = self._checkpointed_agent(session_id)
-            metadata = (await agent.aget_state(self._session_config(session_id))).metadata or {}
-            _check_saved_session(session_id, cwd, metadata)
-            if self._restore_session_options(session, metadata):
-                self._reset_agent(session_id)
-            await self._replay_session(session_id, agent)
-        except BaseException:
-            self._forget_session(session_id)
-            raise
         return LoadSessionResponse(
             modes=session.mode_state,
             config_options=self._build_config_options(session_id) or None,
         )
+
+    async def resume_session(
+        self,
+        session_id: str,
+        cwd: str,
+        additional_directories: list[str] | None = None,  # noqa: ARG002  # capability is not advertised
+        mcp_servers: list[McpServer] | None = None,
+        **kwargs: Any,  # noqa: ARG002  # ACP protocol interface parameter
+    ) -> ResumeSessionResponse:
+        """Reopen a persisted ACP session without replaying its history."""
+        session = await self._open_saved_session("session/resume", cwd, session_id, mcp_servers)
+        return ResumeSessionResponse(
+            modes=session.mode_state,
+            config_options=self._build_config_options(session_id) or None,
+        )
+
+    async def _open_saved_session(
+        self,
+        method: str,
+        cwd: str,
+        session_id: str,
+        mcp_servers: list[McpServer] | None,
+        *,
+        replay: bool = False,
+    ) -> _Session:
+        """Restore a saved session's options, build its agent, and optionally replay it.
+
+        Raises:
+            RequestError: `method_not_found` without durable sessions, `invalid_request`
+                for a session that is already open, or the saved-session errors.
+        """
+        if not self._load_sessions:
+            raise RequestError.method_not_found(method)
+        session = self._begin_session(session_id, cwd)
+        # A close meanwhile cancels this task, which discards the session below.
+        session.opening = asyncio.current_task()
+        try:
+            session.mcp_servers = list(mcp_servers or [])
+            self._initialize_session_options(session)
+            metadata = await self._session_metadata(session_id)
+            _check_saved_session(session_id, cwd, metadata)
+            context = self._session_context(session_id)
+            self._restore_session_options(session, metadata)
+            if self._session_context(session_id) != context:
+                session.agent = None
+            agent = self._checkpointed_agent(session_id)
+            if replay:
+                await self._replay_session(session_id, agent)
+        except BaseException:
+            await self._discard_session(session_id)
+            raise
+        session.opening = None
+        return session
+
+    def _begin_session(self, session_id: str, cwd: str) -> _Session:
+        """Add a record for a session that is not open.
+
+        Raises:
+            RequestError: `invalid_request` when the session is already open here.
+        """
+        if session_id in self._sessions:
+            raise RequestError.invalid_request(
+                {"message": "The session is already open; close it first"}
+            )
+        session = self._sessions[session_id] = _Session(cwd=cwd)
+        return session
+
+    async def _discard_session(self, session_id: str) -> None:
+        """Release and forget a session; a failing `session_closed` is logged, not raised."""
+        try:
+            await self.session_closed(session_id)
+        except Exception:  # noqa: BLE001  # cleanup must not mask the error being handled
+            logger.warning("Releasing session %s failed", session_id, exc_info=True)
+        finally:
+            self._forget_session(session_id)
+
+    async def list_sessions(
+        self,
+        cwd: str | None = None,
+        cursor: str | None = None,
+        **kwargs: Any,  # noqa: ARG002  # ACP protocol interface parameter
+    ) -> ListSessionsResponse:
+        """List saved ACP sessions, newest first, a page at a time."""
+        if not self._lists_sessions:
+            method = "session/list"
+            raise RequestError.method_not_found(method)
+        if cursor is not None and not (cursor.isascii() and cursor.isdigit()):
+            raise RequestError.invalid_params({"cursor": cursor})
+        sessions = await self.saved_sessions(cwd)
+        start = int(cursor or 0)
+        end = start + _SESSION_PAGE_SIZE
+        return ListSessionsResponse(
+            sessions=sessions[start:end],
+            next_cursor=str(end) if end < len(sessions) else None,
+        )
+
+    async def saved_sessions(self, cwd: str | None) -> list[SessionInfo]:
+        """Return the sessions created over ACP, newest first, optionally for one cwd.
+
+        Only threads this server marked as ACP sessions are listed, so every
+        listed session can be loaded. Override to read a faster index.
+        """
+        if self._checkpointer is None:
+            return []
+        latest: dict[str, Any] = {}
+        async for saved in self._checkpointer.alist(None, filter={_ACP_SESSION_METADATA_KEY: True}):
+            configurable = saved.config["configurable"]
+            thread_id = configurable["thread_id"]
+            if configurable.get("checkpoint_ns") or thread_id in latest:
+                continue
+            latest[thread_id] = saved
+        sessions = [
+            SessionInfo(
+                session_id=thread_id,
+                cwd=saved.metadata["cwd"],
+                updated_at=saved.checkpoint.get("ts"),
+            )
+            for thread_id, saved in latest.items()
+            if isinstance(saved.metadata.get("cwd"), str)
+            and (cwd is None or _same_cwd(saved.metadata["cwd"], cwd))
+        ]
+        return sorted(sessions, key=lambda info: info.updated_at or "", reverse=True)
+
+    async def close_session(
+        self,
+        session_id: str,
+        **kwargs: Any,  # noqa: ARG002  # ACP protocol interface parameter
+    ) -> CloseSessionResponse:
+        """Cancel the session's running turn and release everything it holds.
+
+        Waits for the turn to end, so nothing from this session runs after the
+        close returns. A session still opening is closed by cancelling its load
+        or resume, which then fails.
+        """
+        session = self._sessions.get(session_id)
+        if session is None:
+            return CloseSessionResponse()
+        if session.closing:
+            raise RequestError.invalid_request({"message": "The session is closing"})
+        if session.opening is not None:
+            session.opening.cancel()
+            await asyncio.wait({session.opening})
+            return CloseSessionResponse()
+        session.closing = True
+        try:
+            if (turn := session.turn) is not None:
+                await self.cancel(session_id)
+                await asyncio.wait({turn})
+            await self._save_before_close(session_id)
+        finally:
+            await self._discard_session(session_id)
+        return CloseSessionResponse()
+
+    async def aclose(self) -> None:
+        """Close every open session, for when the client connection ends.
+
+        Clients often exit without `session/close`. Await this after
+        `run_agent` returns and before closing what sessions use, such as the
+        checkpointer.
+        """
+        for session_id, session in list(self._sessions.items()):
+            if not session.closing:
+                await self.close_session(session_id)
+
+    async def _save_before_close(self, session_id: str) -> None:
+        """Save option changes a closing session hasn't written yet, within the deadline."""
+        if not self._sessions[session_id].unsaved_options:
+            return
+        try:
+            await asyncio.wait_for(
+                self._persist_session(session_id), timeout=_CLOSE_DEADLINE_SECONDS
+            )
+        except Exception:  # noqa: BLE001  # a failed save must not stop the close
+            logger.warning("Could not save options for closing session", exc_info=True)
+
+    async def delete_session(
+        self,
+        session_id: str,
+        **kwargs: Any,  # noqa: ARG002  # ACP protocol interface parameter
+    ) -> DeleteSessionResponse:
+        """Close a saved ACP session and delete its history."""
+        if not self._lists_sessions:
+            method = "session/delete"
+            raise RequestError.method_not_found(method)
+        metadata = await self._session_metadata(session_id)
+        if metadata.get(_ACP_SESSION_METADATA_KEY) is not True:
+            raise RequestError.resource_not_found(session_id)
+        await self.close_session(session_id)
+        # Held as closing while deleting, so the session can't be reopened meanwhile.
+        self._begin_session(session_id, str(metadata.get("cwd", ""))).closing = True
+        try:
+            await self.delete_saved_session(session_id)
+        finally:
+            self._forget_session(session_id)
+        return DeleteSessionResponse()
+
+    async def delete_saved_session(self, session_id: str) -> None:
+        """Delete a saved session's history. Override to clean up related records too."""
+        if self._checkpointer is not None:
+            await self._checkpointer.adelete_thread(session_id)
+
+    async def session_closed(self, session_id: str) -> None:
+        """Release resources an override holds for a session that is closing."""
+        del session_id
 
     async def set_session_mode(  # ty: ignore[invalid-method-override]  # Keep our public positional order; the ACP router calls by keyword
         self,
@@ -406,18 +628,26 @@ class AgentServerACP(ACPAgent):
         return self._build_config_options(session_id)
 
     def _require_open(self, session_id: str) -> _Session:
-        """Return an open session's record.
+        """Return an open session's record, refusing one that is closing or still being restored.
 
         Raises:
-            RequestError: `resource_not_found` for a session that is not open.
+            RequestError: `resource_not_found` for a session that is not open,
+                `invalid_request` while it closes or opens.
         """
         session = self._sessions.get(session_id)
         if session is None:
             raise RequestError.resource_not_found(session_id)
+        if session.closing:
+            raise RequestError.invalid_request({"message": "The session is closing"})
+        if session.opening is not None:
+            raise RequestError.invalid_request({"message": "The session is still opening"})
         return session
 
     def _peek(self, session_id: str) -> _Session:
-        """Return the session's record, or a blank one when the session isn't open."""
+        """Return the session's record, or a blank one when the session isn't open.
+
+        Changes to a blank record are not kept.
+        """
         return self._sessions.get(session_id) or _Session(cwd="")
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:  # noqa: ARG002  # ACP protocol interface parameters
@@ -469,25 +699,19 @@ class AgentServerACP(ACPAgent):
         if self._models:
             session.model = self._models[0]["value"]
 
-    def _restore_session_options(self, session: _Session, metadata: Mapping[str, Any]) -> bool:
-        """Restore persisted mode and model selections.
-
-        Returns:
-            Whether a restored selection differs from the launch default.
-        """
-        changed = False
+    def _restore_session_options(self, session: _Session, metadata: Mapping[str, Any]) -> None:
+        """Restore persisted mode and model selections."""
         saved_mode = metadata.get(_ACP_MODE_METADATA_KEY)
-        if (
-            self._modes is not None
-            and isinstance(saved_mode, str)
-            and any(mode.id == saved_mode for mode in self._modes.available_modes)
-        ):
+        if self._modes is not None and isinstance(saved_mode, str):
+            offered = [mode.id for mode in self._modes.available_modes]
+            # A mode no longer offered falls back to the first mode, the most
+            # restrictive by convention, not the launch default.
+            saved_mode = saved_mode if saved_mode in offered else offered[0]
             session.mode = saved_mode
             session.mode_state = SessionModeState(
                 available_modes=self._modes.available_modes,
                 current_mode_id=saved_mode,
             )
-            changed = saved_mode != self._modes.current_mode_id
 
         saved_model = metadata.get(_ACP_MODEL_METADATA_KEY)
         if (
@@ -496,8 +720,6 @@ class AgentServerACP(ACPAgent):
             and any(model["value"] == saved_model for model in self._models)
         ):
             session.model = saved_model
-            changed = changed or saved_model != self._models[0]["value"]
-        return changed
 
     def _session_config(self, session_id: str) -> RunnableConfig:
         """Build the LangGraph config and durable metadata for an ACP session."""
@@ -512,10 +734,20 @@ class AgentServerACP(ACPAgent):
     def _checkpointed_agent(self, session_id: str) -> CompiledStateGraph:
         """Return the session agent, requiring a configured checkpointer."""
         agent = self._agent_for(session_id)
-        if getattr(agent, "checkpointer", None) is None:
-            msg = "session/load requires an agent compiled with a checkpointer"
-            raise RuntimeError(msg)
+        if not isinstance(getattr(agent, "checkpointer", None), BaseCheckpointSaver):
+            msg = "Durable sessions require an agent compiled with a checkpointer"
+            raise RuntimeError(msg)  # noqa: TRY004  # A missing checkpointer is misconfiguration, not a bad argument
         return agent
+
+    async def _session_metadata(self, session_id: str) -> Mapping[str, Any]:
+        """Read a session's saved ACP metadata, from the shared checkpointer when there is one."""
+        if self._checkpointer is not None:
+            saved = await self._checkpointer.aget_tuple(
+                {"configurable": {"thread_id": session_id, "checkpoint_ns": ""}}
+            )
+            return saved.metadata if saved is not None else {}
+        agent = self._checkpointed_agent(session_id)
+        return (await agent.aget_state(self._session_config(session_id))).metadata or {}
 
     async def _persist_options(self, session_id: str) -> None:
         """Save option changes now, or when the session's running turn ends.
@@ -621,6 +853,13 @@ class AgentServerACP(ACPAgent):
                 {"message": "A prompt is already running in this session"}
             )
         turn = session.turn = asyncio.create_task(self._run_turn(prompt, session_id))
+
+        # Released when the task ends, not this request: a turn can outlive a cancelled request.
+        def release(task: asyncio.Task[PromptResponse]) -> None:
+            if session.turn is task:
+                session.turn = None
+
+        turn.add_done_callback(release)
         try:
             return await turn
         except asyncio.CancelledError:
@@ -628,8 +867,6 @@ class AgentServerACP(ACPAgent):
             if turn.cancelled() and (current is None or not current.cancelling()):
                 return PromptResponse(stop_reason="cancelled")
             raise
-        finally:
-            session.turn = None
 
     async def _run_turn(self, prompt: Sequence[Any], session_id: str) -> PromptResponse:
         """Run one turn, reporting any failure as a readable `RequestError`."""
@@ -642,8 +879,9 @@ class AgentServerACP(ACPAgent):
             logger.exception("Turn failed in session %s", session_id)
             raise turn_error(exc) from exc
         finally:
-            # Inside the turn's task, so whoever awaits the turn also waits for this save.
-            if self._peek(session_id).unsaved_options:
+            # Inside the turn's task, so a close that waits for the turn also waits for this.
+            session = self._peek(session_id)
+            if session.unsaved_options and not session.closing:
                 await self._save_held_options(session_id)
 
     async def _stream_turn(self, prompt: Sequence[Any], session_id: str) -> PromptResponse:

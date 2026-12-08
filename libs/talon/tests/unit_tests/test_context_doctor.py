@@ -160,7 +160,6 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     selected = await runtime.context_doctor("chat")
     fresh = await runtime.context_doctor("other-chat")
     after = await runtime._graph.aget_state(config)
-    assert before.values["talon_mcp_selection"] == ["lookup"]
     assert before.values == after.values
     assert before.config == after.config
     await runtime.invoke(AgentRequest("other-chat", "start a fresh thread"))

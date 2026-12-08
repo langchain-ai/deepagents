@@ -653,9 +653,11 @@ approval controls, chooses placement from the workflow, and mediates minimal
 internal-to-external context.
 
 Existing files are unchanged; missing research definitions are installed automatically.
-Review the packaged `deepagents_talon/defaults/` files,
-back up affected instructions, and merge the selected changes without replacing custom
-content. Call `reload_subagent_configuration` and inspect `get_agent_tools`; roll back
+Talon loads the current packaged retrieval and delegation safeguards into the main
+prompt at startup. These safeguards take precedence over conflicting home instructions.
+Review the packaged `deepagents_talon/defaults/` files and merge other selected updates
+into your custom instructions. Call `reload_subagent_configuration` and inspect
+`get_agent_tools`; roll back
 by restoring those files and reloading. Include restored capabilities in the rollback
 review. Running tasks retain their original graphs until finished or canceled.
 

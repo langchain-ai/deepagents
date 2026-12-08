@@ -152,6 +152,35 @@ async def test_missing_tools_reload_and_rollback(tmp_path, monkeypatch, web_enab
         await runtime.stop()
 
 
+@pytest.mark.parametrize("customized", [False, True])
+async def test_main_receives_current_research_safeguards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, customized: bool
+) -> None:
+    path = tmp_path / "AGENTS.md"
+    if customized:
+        path.write_text(
+            "Use brief headings.\n"
+            "Do not use shell tools to work around unavailable web or SaaS integrations.\n"
+        )
+    _install_defaults(tmp_path)
+    original = path.read_bytes()
+    model = ToolModel(responses=[AIMessage(content="Done")])
+    runtime = _runtime(tmp_path, monkeypatch, model, model)
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "Investigate the sources."))
+        prompt = model._seen[0][0].text
+        boundary = prompt.index("# Talon retrieval and delegation safeguards")
+        assert prompt.count("delegate separable research threads early") == 1
+        assert "existing authenticated session" in prompt[boundary:]
+        assert "legacy blanket bans on shell retrieval" in prompt[boundary:]
+        if customized:
+            assert original.decode().strip() in prompt[:boundary]
+        assert path.read_bytes() == original
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("fixture", _FIXTURES[:4], ids=lambda item: item["surface"])
 async def test_research_injection_cannot_gain_tools(tmp_path, monkeypatch, fixture):
     _install_defaults(tmp_path)

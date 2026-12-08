@@ -364,7 +364,8 @@ class DeepAgentRuntime:
             after an external authorization changes their availability.
         reload_tools: Optional callback that reloads runtime tools on demand.
         system_prompt: Optional system prompt. When omitted and `assistant_dir`
-            is supplied, `AGENTS.md` is loaded from that directory.
+            is supplied, `AGENTS.md` is loaded from that directory. Assistant
+            directories also receive the current packaged retrieval safeguards.
         subagents: Optional subagent specs available to the main agent.
         load_subagents: Optional callback reading configured subagents at startup
             and when explicitly reloaded.
@@ -1811,6 +1812,14 @@ class DeepAgentRuntime:
             ),
         }[self.verbosity]
         parts = [prompt, progress]
+        if self.assistant_dir is not None:
+            defaults = Path(__file__).with_name("defaults") / "AGENTS.md"
+            heading = "# Talon retrieval and delegation safeguards"
+            _, marker, safeguards = defaults.read_text(encoding="utf-8").partition(heading)
+            managed = (marker + safeguards).strip()
+            if managed:
+                parts[0] = prompt.replace(managed, "", 1).strip() if prompt else None
+                parts.append(managed)
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         return "\n\n".join(part for part in parts if part)

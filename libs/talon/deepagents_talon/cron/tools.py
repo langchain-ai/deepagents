@@ -43,6 +43,9 @@ _JOB_HELP = f"""{SCHEDULE_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
+Before creating a recurring job, call `list_jobs` to find jobs that cover the same work.
+Reuse a job that meets the request, or use `edit_job` if the user authorized the change.
+Account for overlapping one-shot checkpoints when choosing when the recurring schedule starts.
 {_JOB_HELP}"""
 
 _EDIT_DESCRIPTION = f"""Edit a job in this conversation by ID from create_job or list_jobs.
@@ -212,13 +215,14 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
         except Exception as exc:  # noqa: BLE001
             return _tool_error(exc)
 
-    @tool
+    @tool(
+        description=(
+            "List jobs across threads in the current Slack or public Discord channel, "
+            "or only in the current conversation in private contexts. "
+            "Call this tool for current results before answering what is or is not scheduled."
+        )
+    )
     def list_jobs() -> list[dict[str, Any]] | dict[str, str]:
-        """List jobs in this Slack/public Discord channel, or this private conversation.
-
-        Returns:
-            Scoped job details, or an error dictionary when no origin is active.
-        """
         try:
             return cron.list_jobs()
         except Exception as exc:  # noqa: BLE001

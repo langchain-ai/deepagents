@@ -78,6 +78,8 @@ _MAX_DAY = 31
 _MIN_YEAR = 1
 _MAX_YEAR = 9999
 
+_PLANNER_WAKE_RETRY_DELAY = timedelta(minutes=15)
+
 _UNTIL_GRACE = timedelta(minutes=5)
 """How late a run scheduled inside a job's `until` window may still start.
 
@@ -731,6 +733,19 @@ class CronJob:
     goal: str | None = field(default=None, kw_only=True)
     paused_by_planner_off: bool = field(default=False, kw_only=True)
 
+    @property
+    def planner_wake_retry_at(self) -> datetime | None:
+        """Return the earliest retry time for the failed current occurrence."""
+        if (
+            self.planner_wake
+            and self.last_status == "error"
+            and self.claimed_at is not None
+            and self.last_run_at is not None
+            and self.last_run_at >= self.claimed_at
+        ):
+            return self.last_run_at + _PLANNER_WAKE_RETRY_DELAY
+        return None
+
     def upcoming(self, count: int = 3) -> list[datetime]:
         """Return the next few scheduled runs, honoring `until` and the repeat cap.
 
@@ -1216,11 +1231,7 @@ class CronJobStore:
         """
         current = _coerce_utc(now)
         return sorted(
-            [
-                job
-                for job in self.list_jobs()
-                if job.enabled and job.next_run_at is not None and job.next_run_at <= current
-            ],
+            [job for job in self.list_jobs() if _is_due(job, current)],
             key=lambda job: cast("datetime", job.next_run_at),
         )
 
@@ -1357,7 +1368,7 @@ class CronJobStore:
             return removed
 
     def advance_next_run(self, job_id: str, *, now: datetime | None = None) -> CronJob | None:
-        """Claim the next scheduled interval before running a due job.
+        """Claim a due job; only ordinary cron advances before execution.
 
         Args:
             job_id: Job identifier.
@@ -1388,11 +1399,75 @@ class CronJobStore:
                     result.append(replace(job, enabled=False, next_run_at=None))
                     expired = True
                     continue
-                claimed = _advance_claimed_job(job, current)
+                if not _is_due(job, current):
+                    result.append(job)
+                    continue
+                if job.planner_wake:
+                    claimed = (
+                        job
+                        if job.claimed_at
+                        else replace(job, claimed_at=_from_epoch(_to_epoch(current)))
+                    )
+                else:
+                    claimed = _advance_claimed_job(job, current)
                 result.append(claimed)
-            if claimed is not None or expired:
+            if expired or result != jobs:
                 self._write_jobs(result)
             return claimed
+
+    def pending_planner_wake(self, wake: CronJob, *, now: datetime) -> CronJob | None:
+        """Return the current wake only if its queued claim can still run."""
+        job = self.get_job(wake.id)
+        if (
+            job is not None
+            and _same_wake_claim(job, wake)
+            and _is_due(job, now)
+            and not _is_expired(job, now)
+        ):
+            return job
+        return None
+
+    def acknowledge_planner_wakes(self, wakes: Iterable[CronJob], *, now: datetime) -> bool:
+        """Advance only claims acknowledged by a completed Planner turn."""
+        claims = {wake.id: wake for wake in wakes}
+        if not claims:
+            return False
+        with self._lock:
+            jobs = self.list_jobs()
+            updated = [
+                replace(
+                    _advance_claimed_job(job, now),
+                    claimed_at=None,
+                    last_run_at=now,
+                    last_status="ok",
+                    last_error=None,
+                )
+                if (wake := claims.get(job.id)) is not None and _same_wake_claim(job, wake)
+                else job
+                for job in jobs
+            ]
+            if updated == jobs:
+                return False
+            self._write_jobs(updated)
+            return True
+
+    def record_planner_wake_failure(
+        self, wakes: Iterable[CronJob], *, now: datetime, error: str
+    ) -> None:
+        """Record failure without advancing or releasing the current occurrence."""
+        claims = {wake.id: wake for wake in wakes}
+        if not claims:
+            return
+        with self._lock:
+            jobs = self.list_jobs()
+            updated = [
+                replace(job, last_run_at=now, last_status="error", last_error=error)
+                if (wake := claims.get(job.id)) is not None and _same_wake_claim(job, wake)
+                else job
+                for job in jobs
+            ]
+            if updated != jobs:
+                self._write_jobs(updated)
 
     def mark_job_run(
         self,
@@ -1611,6 +1686,25 @@ class CronJobStore:
             self.path.chmod(0o600)
 
 
+def _is_due(job: CronJob, now: datetime) -> bool:
+    retry_at = job.planner_wake_retry_at
+    return (
+        job.enabled
+        and job.next_run_at is not None
+        and job.next_run_at <= now
+        and (retry_at is None or retry_at <= now)
+    )
+
+
+def _same_wake_claim(job: CronJob, wake: CronJob) -> bool:
+    return (
+        job.planner_wake
+        and job.claimed_at is not None
+        and job.claimed_at == wake.claimed_at
+        and job.next_run_at == wake.next_run_at
+    )
+
+
 def _advance_claimed_job(job: CronJob, now: datetime) -> CronJob:
     job = replace(job, claimed_at=now)
     if job.schedule.kind == "one_shot":
@@ -1686,6 +1780,7 @@ def _apply_planner_wake_edit(  # noqa: PLR0913  # applies optional editable wake
         repeat=new_repeat,
         enabled=job.enabled if enabled is None else enabled,
         next_run_at=next_run_at,
+        claimed_at=job.claimed_at if schedule is None else None,
         until=new_until,
         goal=new_goal,
         paused_by_planner_off=False if enabled is not None else job.paused_by_planner_off,

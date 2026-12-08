@@ -1574,8 +1574,26 @@ class TalonHost:
         effort = self._effort_selections.get(effort_key) if isinstance(effort_key, str) else None
         return model, effort
 
+    def _resolve_planner_events(
+        self, events: Sequence[PlannerEvent], store: CronJobStore | None
+    ) -> list[PlannerEvent]:
+        current = self._planner_wake_now()
+        resolved = []
+        for event in events:
+            if event.wake is None:
+                resolved.append(event)
+            elif store is not None and (
+                wake := store.pending_planner_wake(event.wake, now=current)
+            ):
+                resolved.append(self._planner_wake_event(wake))
+        return resolved
+
     async def _run_planner_turn(self, events: Sequence[PlannerEvent]) -> None:
         if not self._planner_accepts_work() or not isinstance(self.agent, PlannerRuntime):
+            return
+        store = self._cron_store()
+        events = self._resolve_planner_events(events, store)
+        if not events:
             return
         thread_id = planner_thread_id(self._planner_state)
         selected_model, selected_effort = self._turn_model_selection()
@@ -1614,8 +1632,35 @@ class TalonHost:
                         effort=selected_effort,
                     )
                 )
+        except Exception as exc:
+            if store is not None and self._planner_binding_is_current(binding):
+                store.record_planner_wake_failure(
+                    (event.wake for event in events if event.wake is not None),
+                    now=self._planner_wake_now(),
+                    error=f"Planner turn failed ({type(exc).__name__})",
+                )
+            raise
         finally:
             self._planner_worker_binding.reset(token)
+
+        task = asyncio.current_task()
+        if (
+            store is not None
+            and self._planner_binding_is_current(binding)
+            and not (task and task.cancelling())
+        ):
+            self._acknowledge_planner_wakes(events, store)
+
+    def _acknowledge_planner_wakes(
+        self, events: Sequence[PlannerEvent], store: CronJobStore
+    ) -> None:
+        now = self._planner_wake_now()
+        if store.acknowledge_planner_wakes(
+            (event.wake for event in events if event.wake is not None), now=now
+        ):
+            self._persist_planner_state(
+                replace(self._planner_state, last_wake_at=now.isoformat(timespec="seconds"))
+            )
 
     async def _recover_active_planner_thread(self) -> None:
         thread_id = self._active_planner_thread_id
@@ -2224,17 +2269,23 @@ class TalonHost:
                 return channel
         return None
 
-    def _dispatch_planner_wake(self, job: CronJob) -> str:
-        """Offer a due wake in memory; a lifecycle change may discard it."""
+    def _planner_wake_now(self) -> datetime:
+        clock = getattr(self.scheduler, "now", None)
+        now = clock() if callable(clock) else None
+        return now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
+
+    @staticmethod
+    def _planner_wake_event(job: CronJob) -> PlannerEvent:
         label = f" ({job.name})" if job.name else ""
-        text = f"Scheduled wake {job.id}{label}: {job.prompt}"
-        if self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal)):
-            clock = getattr(self.scheduler, "now", None)
-            now = clock() if callable(clock) else None
-            now = now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
-            self._persist_planner_state(
-                replace(self._planner_state, last_wake_at=now.isoformat(timespec="seconds"))
-            )
+        text = (
+            f"Scheduled wake {job.id}{label} (due {job.next_run_at}): {job.prompt}\n"
+            "This wake may be a retry. Verify effects before repeating any action."
+        )
+        return PlannerEvent(source="wake", text=text, goal=job.goal, wake=job)
+
+    def _dispatch_planner_wake(self, job: CronJob) -> str:
+        """Queue a delivery attempt without consuming the persisted wake."""
+        self.enqueue_planner_event(self._planner_wake_event(job))
         return SILENT_SENTINEL
 
     async def deliver_scheduled_result(

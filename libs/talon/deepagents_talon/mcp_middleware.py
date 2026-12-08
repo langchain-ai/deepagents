@@ -52,13 +52,18 @@ def _ordinary_mcp_tools(tools: Iterable[object]) -> list[BaseTool]:
 
 
 def deferred_mcp_middleware(
-    tools: Iterable[object], *, enabled: bool
+    tools: Iterable[object],
+    *,
+    enabled: bool,
+    eager_tool_limit: int = 0,
 ) -> DeferredMCPMiddleware | None:
-    """Install local discovery only for a nonempty eligible catalog."""
+    """Install local discovery only when the eligible catalog exceeds the eager limit."""
     if not enabled:
         return None
-    middleware = DeferredMCPMiddleware(tools)
-    return middleware if middleware.tools else None
+    tools = list(tools)
+    if len(_ordinary_mcp_tools(tools)) <= eager_tool_limit:
+        return None
+    return DeferredMCPMiddleware(tools)
 
 
 def _merge_selections(current: dict[str, int] | list[str], added: dict[str, int]) -> dict[str, int]:

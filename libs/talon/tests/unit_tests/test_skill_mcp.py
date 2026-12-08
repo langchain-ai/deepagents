@@ -53,6 +53,16 @@ def call(name: str, **args: object) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "id": name, "args": args}])
 
 
+def _mcp_env(setting: str | None) -> dict[str, str]:
+    """Always defer MCP tools unless the setting selects the default eager limit."""
+    if setting == "default-limit":
+        return {}
+    env = {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
+    if setting is not None:
+        env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
+    return env
+
+
 @pytest.mark.parametrize("activation", ["read", "pin", "none", "disabled", "eager"])
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 async def test_disclosure_preserves_approval_and_authorization(
@@ -111,7 +121,9 @@ async def test_disclosure_preserves_approval_and_authorization(
         assistant_dir=tmp_path,
         tools=[*loaded.tools, ordinary] if discovery else loaded.tools,
         middleware=(talon_mcp_middleware(),),
-        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"} if activation == "eager" else {},
+        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"}
+        if activation == "eager"
+        else {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
         skills=() if activation == "disabled" else None,
         include_web_tools=False,
         memory=(),
@@ -384,7 +396,9 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
             include_web_tools=False,
             memory=(),
             skills=(),
-            env={} if deferred else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"},
+            env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
+            if deferred
+            else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"},
         )
 
     runtime = make_runtime(deferred=False)
@@ -657,7 +671,7 @@ async def test_reload_reclassifies_tools_for_an_existing_conversation(
 
 
 @pytest.mark.parametrize("planner", [False, True])
-@pytest.mark.parametrize("setting", [None, "0"])
+@pytest.mark.parametrize("setting", [None, "0", "default-limit"])
 async def test_worker_catalog_uses_only_attached_tools(
     tmp_path: Path, setting: str | None, *, planner: bool
 ) -> None:
@@ -720,7 +734,7 @@ async def test_worker_catalog_uses_only_attached_tools(
                 "tool_names": ["read_file"],
             },
         ],
-        env={} if setting is None else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": setting},
+        env=_mcp_env(setting),
         include_web_tools=False,
         memory=(),
         skills=(),
@@ -740,7 +754,7 @@ async def test_worker_catalog_uses_only_attached_tools(
     assert all(
         not {"other_records", "hidden_records"}.intersection(binding) for binding in second.schemas
     )
-    if setting == "0":
+    if setting in {"0", "default-limit"}:
         assert second.schemas == [["read_file", "worker_records"]]
     else:
         initial = {"read_file", "list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}

@@ -192,6 +192,8 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
 )
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
 _DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFER_MCP_TOOLS"
+MCP_EAGER_TOOL_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"
+DEFAULT_EAGER_MCP_TOOL_LIMIT = 10
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
 _SANDBOX_PROMPT = (
@@ -448,6 +450,7 @@ class DeepAgentRuntime:
         self.cron_store = cron_store
         self.env = dict(os.environ if env is None else env)
         self.backend = backend if backend is not None else _default_backend(self.env, assistant_dir)
+        self.eager_mcp_tool_limit = _eager_mcp_tool_limit_from_env(self.env)
         self.sandbox_working_dir = sandbox_working_dir
         self.skills = tuple(skills) if skills is not None else None
         self.middleware = tuple(middleware)
@@ -547,7 +550,9 @@ class DeepAgentRuntime:
         skill_tool_ids = {id(item) for item in skill_tools}
         tools = [item for item in tools if id(item) not in skill_tool_ids]
         tools.extend(self.approval_store.tools(snapshot))
-        deferred = deferred_mcp_middleware(tools, enabled=self._defer_mcp)
+        deferred = deferred_mcp_middleware(
+            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
+        )
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
@@ -571,7 +576,12 @@ class DeepAgentRuntime:
             _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
-            resolved, model, interrupt_on, backend=self.backend, defer_mcp=self._defer_mcp
+            resolved,
+            model,
+            interrupt_on,
+            backend=self.backend,
+            defer_mcp=self._defer_mcp,
+            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
         )
         tools.append(self._attachment_tool(attachments))
         # The summarizer replacement lands in the Deep Agents summarizer's slot; the
@@ -607,6 +617,7 @@ class DeepAgentRuntime:
             interrupt_on,
             subagents=local_subagents,
             defer_mcp=self._defer_mcp,
+            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in resolved if "graph_id" not in spec
             ],
@@ -875,12 +886,14 @@ class DeepAgentRuntime:
             subagent_contract=worker_contract,
             inherit_model_selection=True,
             defer_mcp=self._defer_mcp,
+            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
         )
         planner_task_tools = TaskTools(
             model,
             interrupt_on,
             subagents=local_subagents,
             defer_mcp=self._defer_mcp,
+            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in prepared if "graph_id" not in spec
             ],
@@ -2161,6 +2174,21 @@ def _inline_timeout_from_env(env: Mapping[str, str], fallback: float) -> float:
     """
     resolved = _positive_int_from_env(env, INLINE_SUBAGENT_TIMEOUT_ENV_KEY)
     return float(resolved) if resolved is not None else fallback
+
+
+def _eager_mcp_tool_limit_from_env(env: Mapping[str, str]) -> int:
+    raw = env.get(MCP_EAGER_TOOL_LIMIT_ENV_KEY)
+    if raw is None or not raw.strip():
+        return DEFAULT_EAGER_MCP_TOOL_LIMIT
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        msg = f"{MCP_EAGER_TOOL_LIMIT_ENV_KEY} must be a non-negative integer"
+        raise ValueError(msg) from exc
+    if value < 0:
+        msg = f"{MCP_EAGER_TOOL_LIMIT_ENV_KEY} must be a non-negative integer"
+        raise ValueError(msg)
+    return value
 
 
 def _positive_int_from_env(env: Mapping[str, str], key: str) -> int | None:

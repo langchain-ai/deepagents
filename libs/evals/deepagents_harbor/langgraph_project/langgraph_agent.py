@@ -45,6 +45,9 @@ _FIREWORKS_DEFAULTS: dict[str, Any] = {
     "streaming": True,
     "timeout": (10, 300),
     "max_retries": 6,
+    # Raise `IncompleteStreamError` (retried by `ModelRetryMiddleware`) when a
+    # stream ends without `finish_reason`, instead of returning a partial reply.
+    "require_finish_signal": True,
 }
 
 _MODEL_PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {

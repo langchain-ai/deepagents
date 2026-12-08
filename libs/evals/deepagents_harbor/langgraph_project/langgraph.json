@@ -15,7 +15,8 @@
     "langchain-xai>=1.2.2",
     "aiohttp>=3.14.0,<4.0.0",
     "tavily-python>=0.7.26,<1.0.0",
-    "toml>=0.10.2,<1.0.0"
+    "toml>=0.10.2,<1.0.0",
+    "langchain-core @ https://github.com/langchain-ai/langchain/archive/ec6ab5a6e0abb8e9caa14d30423b1ddbfbfb6473.tar.gz#subdirectory=libs/core"
   ],
   "graphs": {
     "dcode": "./langgraph_agent.py:make_graph",

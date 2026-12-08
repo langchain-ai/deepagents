@@ -488,6 +488,53 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
     assert result.output == "<><><><><><><><><><><><>"
 
 
+@pytest.mark.parametrize("custom_cache", [False, True])
+async def test_runtime_default_backend_protects_live_paths_during_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, custom_cache: bool
+) -> None:
+    home = tmp_path / "user"
+    cache = home / ("custom cache" if custom_cache else ".cache/uv")
+    packages = cache / "archive-v0" / "packages"
+    packages.mkdir(parents=True)
+    module = packages / "dependency.py"
+    module.touch()
+    monkeypatch.syspath_prepend(str(packages))
+    checkpoint = tmp_path / "state.sqlite"
+    checkpoint.touch()
+    env = {
+        "HOME": str(home),
+        "DEEPAGENTS_TALON_WORKSPACE": str(tmp_path),
+        "DEEPAGENTS_TALON_CHECKPOINT_URI": checkpoint.as_uri(),
+    }
+    if custom_cache:
+        env["UV_CACHE_DIR"] = str(cache)
+    runtime = DeepAgentRuntime(model="test:model", assistant_dir=tmp_path / "assistant", env=env)
+    backend = cast("CompositeBackend", runtime.backend)
+    disposable = tmp_path / "disposable"
+    disposable.touch()
+
+    mixed = 'printf "Before cleanup\n" && true\nrm -rf disposable ' + (
+        '"$UV_CACHE_DIR/archive-v0"' if custom_cache else "~/.cache/uv/archive-v0"
+    )
+    for command, protected in (
+        (mixed, cache),
+        ("uv cache clean", cache),
+        ("uv cache prune --ci", cache),
+        ("mv state.sqlite old.sqlite", checkpoint),
+        ("cd assistant && rm -rf artifacts", tmp_path / "assistant"),
+    ):
+        result = await backend.aexecute(command)
+        assert result.exit_code != 0
+        assert "Cleanup refused" in result.output
+        assert str(protected) in result.output
+
+    assert module.exists()
+    assert checkpoint.exists()
+    assert disposable.exists()
+    assert backend.execute("rm disposable").exit_code == 0
+    assert not disposable.exists()
+
+
 def test_runtime_default_backend_hardens_shell_env(tmp_path: Path) -> None:
     runtime = DeepAgentRuntime(
         model="test:model",

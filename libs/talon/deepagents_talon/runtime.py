@@ -11,16 +11,21 @@ import contextvars
 import json
 import logging
 import os
+import shlex
+import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
+from string import Template
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, LocalShellBackend, StateBackend
+from deepagents.backends.protocol import ExecuteResponse
 from deepagents.graph import DeepAgentState
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -138,6 +143,7 @@ from deepagents_talon.planner import (
 )
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
+    _SUBAGENT_CONTRACT,
     PLANNER_DELEGATION_CONTRACT,
     Attachment,
     LocalSubAgent,
@@ -157,6 +163,8 @@ from deepagents_talon.tool_approvals import (
 )
 
 if TYPE_CHECKING:
+    from threading import Event
+
     from deepagents.backends.protocol import BackendProtocol
     from deepagents.middleware.async_subagents import AsyncSubAgent
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
@@ -229,6 +237,7 @@ _BACKEND_ENV_ALLOWED_KEYS = frozenset(
         "TMPDIR",
         "TZ",
         "USER",
+        "UV_CACHE_DIR",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
@@ -570,8 +579,14 @@ class DeepAgentRuntime:
         for spec in local_subagents:
             _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
         background = self.background.configured(resolved)
+        worker_contract = self._with_runtime_paths(_SUBAGENT_CONTRACT)
         resolved, attachments = prepare_subagents(
-            resolved, model, interrupt_on, backend=self.backend, defer_mcp=self._defer_mcp
+            resolved,
+            model,
+            interrupt_on,
+            backend=self.backend,
+            defer_mcp=self._defer_mcp,
+            subagent_contract=worker_contract,
         )
         tools.append(self._attachment_tool(attachments))
         # The summarizer replacement lands in the Deep Agents summarizer's slot; the
@@ -606,6 +621,7 @@ class DeepAgentRuntime:
             model,
             interrupt_on,
             subagents=local_subagents,
+            subagent_contract=worker_contract,
             defer_mcp=self._defer_mcp,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in resolved if "graph_id" not in spec
@@ -864,7 +880,7 @@ class DeepAgentRuntime:
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
         resolved, local_subagents = self._resolve_planner_subagents(context_size=context_size)
-        worker_contract = planner_subagent_contract(self._planner_dir())
+        worker_contract = self._with_runtime_paths(planner_subagent_contract(self._planner_dir()))
         planner_background = self.planner_background.configured(resolved)
         prepared, attachments = prepare_subagents(
             resolved,
@@ -901,7 +917,7 @@ class DeepAgentRuntime:
         graph = create_agent(
             model=model,
             tools=tools,
-            system_prompt=planner_system_prompt(self._planner_dir()),
+            system_prompt=self._with_runtime_paths(planner_system_prompt(self._planner_dir())),
             middleware=middleware,
             state_schema=DeepAgentState,
             checkpointer=self.checkpointer,
@@ -1813,7 +1829,18 @@ class DeepAgentRuntime:
         parts = [prompt, progress]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
-        return "\n\n".join(part for part in parts if part)
+        return self._with_runtime_paths("\n\n".join(part for part in parts if part))
+
+    def _with_runtime_paths(self, prompt: str) -> str:
+        local = self.backend.default if isinstance(self.backend, CompositeBackend) else self.backend
+        if not isinstance(local, _TalonLocalBackend):
+            return prompt
+        paths = "\n".join(f"- {path}" for path in local.protected_paths)
+        return (
+            f"{prompt}\n\nExclude these paths, their contents, and directories containing them "
+            "from cleanup and move recommendations. Explain that Talon depends on them while "
+            f"running, even if they are caches.\n{paths}"
+        )
 
     def _base_system_prompt(self) -> str | None:
         if self.system_prompt is not None:
@@ -2067,17 +2094,168 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
         PLANNER_HOME_CHECK.reset(home_token)
 
 
+class _TalonLocalBackend(LocalShellBackend):
+    """Protect live Talon files from ordinary shell cleanup commands."""
+
+    def configure_cleanup(self, config: TalonConfig, home: Path, env: Mapping[str, str]) -> None:
+        """Record protected paths and the shell environment used to resolve targets."""
+        self._cleanup_env = dict(env)
+        self._cleanup_env.setdefault("HOME", str(Path.home()))
+        self.protected_paths = _protected_runtime_paths(config, home, self._cleanup_env)
+
+    def _execute(
+        self,
+        command: str,
+        *,
+        timeout: int | None,
+        cancellation_event: Event | None = None,
+    ) -> ExecuteResponse:
+        """Check cleanup before starting either synchronous or asynchronous execution."""
+        if isinstance(command, str) and (path := self._cleanup_conflict(command)):
+            return ExecuteResponse(
+                output=(
+                    f"Cleanup refused: Talon depends on {path} while running. "
+                    "Submit unrelated targets in a separate command."
+                ),
+                exit_code=1,
+                truncated=False,
+            )
+        return super()._execute(command, timeout=timeout, cancellation_event=cancellation_event)
+
+    def _cleanup_conflict(self, command: str) -> Path | None:
+        cwd = self.cwd
+        for words in _shell_commands(command):
+            executable = Path(words[0]).name
+            if executable == "cd":
+                directory = words[1] if len(words) > 1 else "~"
+                candidate = _shell_path(directory, cwd, self._cleanup_env)
+                if candidate.is_dir():
+                    cwd = candidate.resolve()
+            for target in _cleanup_targets(executable, words[1:], cwd, self._cleanup_env):
+                if path := self._protected_path_for(target):
+                    return path
+        return None
+
+    def _protected_path_for(self, target: Path) -> Path | None:
+        return next(
+            (
+                path
+                for path in self.protected_paths
+                if target.is_relative_to(path) or path.is_relative_to(target)
+            ),
+            None,
+        )
+
+
+def _protected_runtime_paths(
+    config: TalonConfig, home: Path, env: Mapping[str, str]
+) -> tuple[Path, ...]:
+    paths = {Path(path).resolve() for path in sys.path if path and Path(path).exists()}
+    paths.update(
+        Path(path).resolve()
+        for path in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    )
+    paths.update((Path(__file__).resolve().parent, home.resolve()))
+    uri = urlsplit(config.checkpoint_uri or "")
+    if not uri.scheme:
+        paths.add((home / "checkpoints.sqlite").resolve())
+    elif uri.scheme in {"file", "sqlite"} and uri.path:
+        paths.add(Path(unquote(uri.path)).resolve())
+    cache = _uv_cache_root(Path.cwd(), env)
+    if any(path.is_relative_to(cache) for path in paths):
+        paths.add(cache)
+    return tuple(sorted(paths))
+
+
+def _shell_path(value: str, cwd: Path, env: Mapping[str, str]) -> Path:
+    value = Template(value).safe_substitute(env)
+    if value == "~" or value.startswith("~/"):
+        value = env["HOME"] + value[1:]
+    return cwd / value
+
+
+def _uv_cache_root(cwd: Path, env: Mapping[str, str]) -> Path:
+    cache = env.get("UV_CACHE_DIR") or str(Path(env.get("XDG_CACHE_HOME") or "~/.cache") / "uv")
+    return _shell_path(cache, cwd, env).resolve()
+
+
+def _shell_commands(command: str) -> list[list[str]]:
+    separators = ";&|()\n"
+    lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=separators)
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    commands: list[list[str]] = []
+    words: list[str] = []
+    for token in tokens:
+        if token and all(char in separators for char in token):
+            if words:
+                commands.append(words)
+            words = []
+        else:
+            words.append(token)
+    if words:
+        commands.append(words)
+    return commands
+
+
+def _cleanup_targets(
+    executable: str, args: list[str], cwd: Path, env: Mapping[str, str]
+) -> Generator[Path]:
+    if executable == "uv":
+        if cache := _uv_cleanup_root(args, cwd, env):
+            yield cache
+        return
+    if executable not in {"rm", "rmdir", "unlink", "mv"}:
+        return
+    options = True
+    for arg in args:
+        if options and arg == "--":
+            options = False
+        elif arg and (not options or not arg.startswith("-")):
+            path = _shell_path(arg, cwd, env)
+            yield path.resolve()
+            if any(char in str(path) for char in "*?["):
+                yield from (
+                    match.resolve()
+                    for match in Path(path.anchor).glob(str(path.relative_to(path.anchor)))
+                )
+
+
+def _uv_cleanup_root(args: list[str], cwd: Path, env: Mapping[str, str]) -> Path | None:
+    operations: list[str] = []
+    cache = None
+    words = iter(args)
+    for arg in words:
+        if arg == "--cache-dir":
+            cache = next(words, None)
+        elif arg.startswith("--cache-dir="):
+            cache = arg.partition("=")[2]
+        elif arg in {"--color", "--directory", "--project", "--config-file"}:
+            next(words, None)
+        elif not arg.startswith("-"):
+            operations.append(arg)
+    if operations[:2] in (["cache", "clean"], ["cache", "prune"]):
+        return _shell_path(cache, cwd, env).resolve() if cache else _uv_cache_root(cwd, env)
+    return None
+
+
 def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) -> CompositeBackend:
     values = os.environ if env is None else env
-    root = values.get(_WORKSPACE_ENV) or None
-    home = assistant_dir or TalonConfig.from_env(values).home
+    config = TalonConfig.from_env(values)
+    home = assistant_dir or config.home
     artifacts = _prepare_artifacts(home)
-    local = LocalShellBackend(
-        root_dir=root,
+    child_env = _backend_child_env(values)
+    local = _TalonLocalBackend(
+        root_dir=values.get(_WORKSPACE_ENV) or None,
         virtual_mode=False,
-        env=_backend_child_env(values),
+        env=child_env,
         inherit_env=False,
     )
+    local.configure_cleanup(config, home, child_env)
     return CompositeBackend(default=local, routes={}, artifacts_root=artifacts)
 
 

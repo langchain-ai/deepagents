@@ -647,6 +647,67 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
         await host.stop()
 
 
+async def test_host_recovers_timed_out_handoffs_without_blocking_later_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("deepagents_talon.host._PLANNER_TURN_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr("deepagents_talon.host._PLANNER_BUSY_SECONDS", 0.0)
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    exhausted = asyncio.Event()
+    completed = asyncio.Event()
+    acknowledgements: asyncio.Queue[str] = asyncio.Queue()
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        assert request.planner_message_handler is not None
+        acknowledgements.put_nowait(await request.planner_message_handler(request.text))
+        return AgentResult(text="Acknowledged")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        if "hang" in request.text or "queued while busy" in request.text:
+            try:
+                return await asyncio.Future[AgentResult]()
+            finally:
+                if len(agent.planner_requests) == 3:
+                    exhausted.set()
+        completed.set()
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        await host.receive_message(channel, _dm("owner-1", "hang", "dm-home"))
+        assert await asyncio.wait_for(acknowledgements.get(), 1) == "Queued message for Planner."
+        await asyncio.sleep(0)
+        await host.receive_message(channel, _dm("owner-1", "queued while busy", "dm-home"))
+        reply = await asyncio.wait_for(acknowledgements.get(), 1)
+        assert reply.startswith(
+            "Queued message for Planner. Planner is busy with a turn started at "
+        )
+        await asyncio.wait_for(exhausted.wait(), 1)
+        await host.receive_message(channel, _dm("owner-1", "later turn", "dm-home"))
+        await asyncio.wait_for(completed.wait(), 1)
+        assert agent.recovered_planner == ["planner:0"] * 3
+        assert sum("hang" in request.text for request in agent.planner_requests) == 2
+    finally:
+        await host.stop()
+
+    restored_agent = _PlannerCapableAgent()
+    restored = TalonHost(config=config, agent=restored_agent, planner_debounce_seconds=0)
+    await restored.start()
+    try:
+        await asyncio.wait_for(restored_agent.planner_done.wait(), 1)
+        assert [request.text for request in restored_agent.planner_requests] == [
+            "[main_agent]\nhang\n\n---\n\n[main_agent]\nqueued while busy"
+        ]
+    finally:
+        await restored.stop()
+
+
 async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path) -> None:
     config = TalonConfig.from_env({}, base_home=tmp_path)
     channel = _operator_channel("owner-1")

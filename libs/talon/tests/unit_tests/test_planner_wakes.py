@@ -438,8 +438,22 @@ async def test_planner_runner_cancel_during_debounce_discards_without_running() 
         await runner.stop()
 
 
+async def _assert_wakes_stay_due_when_save_fails(
+    scheduler: PersistentCronScheduler, agent: _PlannerCapableAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_save(*_args: object) -> None:
+        msg = "Planner state storage unavailable"
+        raise OSError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("deepagents_talon.host.save_planner_state", fail_save)
+        await scheduler.tick_once()
+    assert len(scheduler.store.due_jobs(now=scheduler.now())) == 2
+    assert not agent.planner_requests
+
+
 async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_or_chat_post(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = TalonConfig.from_env({}, base_home=tmp_path)
     store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
@@ -490,6 +504,8 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
 
         # Advance clock past due time and tick once: both wakes fire and coalesce.
         clock[0] = now + timedelta(minutes=11)
+        await _assert_wakes_stay_due_when_save_fails(scheduler, agent, monkeypatch)
+
         await scheduler.tick_once()
         await asyncio.wait_for(agent.planner_done.wait(), timeout=2.0)
         await asyncio.sleep(0.08)
@@ -508,7 +524,6 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
         assert "Check release blockers" in text
 
         # Last wake timestamp is recorded and persisted.
-        assert host.planner_state.last_wake_at is not None
         reloaded = load_planner_state(config.planner_state_path)
         assert reloaded.last_wake_at == host.planner_state.last_wake_at == clock[0].isoformat()
 

@@ -145,7 +145,16 @@ class PersistentCronScheduler:
             )
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
-        """Record a Planner wake as ok after best-effort enqueue, not turn completion."""
+        text = None
+        if job.planner_wake:
+            if self.store.get_job(job.id) != job:
+                return
+            try:
+                text = await self.run_job(job)
+            except Exception:
+                logger.exception("Could not accept Planner wake %s", job.id)
+                return
+
         claimed = self.store.advance_next_run(job.id, now=now)
         if claimed is None:
             return
@@ -159,7 +168,8 @@ class PersistentCronScheduler:
             next_run_at=None if claimed.next_run_at is None else claimed.next_run_at.isoformat(),
         )
         try:
-            text = await self.run_job(claimed)
+            if text is None:
+                text = await self.run_job(claimed)
         except Exception as exc:
             logger.exception("Cron job %s failed", claimed.id)
             log_event(

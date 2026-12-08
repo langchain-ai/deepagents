@@ -197,6 +197,7 @@ class PlannerState:
         last_wake_at: ISO-8601 UTC timestamp of the most recent Planner Wake, if any.
         in_flight_workers: Workers still active or awaiting approval if Talon stops.
         pending_planner_approval_tools: Tool names the Planner itself was waiting on.
+        pending_events: Accepted wakes and Home hand-offs awaiting a successful turn.
     """
 
     enabled: bool = False
@@ -205,6 +206,7 @@ class PlannerState:
     last_wake_at: str | None = None
     in_flight_workers: tuple[InFlightWorkerRecord, ...] = ()
     pending_planner_approval_tools: tuple[str, ...] = ()
+    pending_events: tuple[PlannerEvent, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         """Serialize Planner state for atomic JSON persistence."""
@@ -219,6 +221,8 @@ class PlannerState:
             payload["in_flight_workers"] = [item.to_dict() for item in self.in_flight_workers]
         if self.pending_planner_approval_tools:
             payload["pending_planner_approval_tools"] = list(self.pending_planner_approval_tools)
+        if self.pending_events:
+            payload["pending_events"] = [event.to_dict() for event in self.pending_events]
         return payload
 
 
@@ -473,6 +477,7 @@ def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
     generation = raw.get("thread_generation", 0) if isinstance(raw, dict) else None
     last_wake_raw = raw.get("last_wake_at") if isinstance(raw, dict) else None
     workers_raw = raw.get("in_flight_workers", []) if isinstance(raw, dict) else None
+    pending = raw.get("pending_events", []) if isinstance(raw, dict) else None
     if (
         not isinstance(raw, dict)
         or not isinstance(enabled, bool)
@@ -480,6 +485,7 @@ def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
         or isinstance(generation, bool)
         or generation < 0
         or (last_wake_raw is not None and not isinstance(last_wake_raw, str))
+        or not isinstance(pending, list)
         or not isinstance(workers_raw, list)
         or any(not isinstance(item, dict) for item in workers_raw)
     ):
@@ -497,6 +503,7 @@ def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
         last_wake_at=last_wake_raw,
         in_flight_workers=workers,
         pending_planner_approval_tools=planner_tools,
+        pending_events=tuple(PlannerEvent.from_dict(item, path=path) for item in pending),
     )
 
 
@@ -520,11 +527,40 @@ class PlannerEvent:
         source: Event origin (`main_agent`, `wake`, `worker`, or `restart`).
         text: Event payload delivered to the Planner.
         goal: Optional Goal label associated with this event.
+        pending_id: Durable identifier for accepted work.
+        retried: Whether this delivery has already been retried after a timeout.
     """
 
     source: PlannerEventSource
     text: str
     goal: str | None = None
+    pending_id: str | None = None
+    retried: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize a pending event for replay after restart."""
+        return {"id": self.pending_id, "source": self.source, "text": self.text, "goal": self.goal}
+
+    @classmethod
+    def from_dict(cls, raw: object, *, path: Path) -> PlannerEvent:
+        """Load a persisted wake or Home hand-off."""
+        if isinstance(raw, dict):
+            source, text, goal, key = (raw.get(field) for field in ("source", "text", "goal", "id"))
+            if (
+                source in ("main_agent", "wake")
+                and isinstance(text, str)
+                and (goal is None or isinstance(goal, str))
+                and isinstance(key, str)
+                and key
+            ):
+                return cls(
+                    source="wake" if source == "wake" else "main_agent",
+                    text=text,
+                    goal=goal,
+                    pending_id=key,
+                )
+        msg = f"invalid Planner event in {path}"
+        raise RuntimeError(msg)
 
 
 def format_planner_events(events: Sequence[PlannerEvent]) -> str:

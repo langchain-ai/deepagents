@@ -193,6 +193,9 @@ _AGENT_FAILURE_MESSAGE = "Something went wrong while working on that. Check Talo
 # hangs in any one subagent: the ticker runs due jobs one at a time, so an unbounded run
 # silences every other job.
 _SCHEDULED_RUN_TIMEOUT_SECONDS = 1800.0
+_PLANNER_TURN_TIMEOUT_SECONDS = 1800.0
+_PLANNER_RECOVERY_TIMEOUT_SECONDS = 10.0
+_PLANNER_BUSY_SECONDS = 60.0
 _BACKGROUND_FOLLOW_UP = "Process the completed background subagent results."
 _BACKGROUND_RETRY_BASE_SECONDS = 2.0
 _BACKGROUND_RETRY_MAX_SECONDS = 60.0
@@ -467,6 +470,8 @@ class TalonHost:
             "talon_planner_worker_binding", default=None
         )
         self._active_planner_thread_id: str | None = None
+        self._planner_started_at: datetime | None = None
+        self._planner_started_monotonic = 0.0
         self._planner_approval_timeout_seconds = planner_approval_timeout_seconds
         self._planner_runner = PlannerRunner(
             self._run_planner_turn,
@@ -632,6 +637,8 @@ class TalonHost:
         if isinstance(self.agent, BackgroundRuntime):
             self._background_loop = asyncio.create_task(self._process_background_results())
         self._recover_planner_after_restart()
+        for event in self._planner_state.pending_events:
+            self.enqueue_planner_event(event)
         logger.info("Talon host started for assistant %s", self.config.assistant_id)
 
     async def stop(self) -> None:
@@ -1122,7 +1129,9 @@ class TalonHost:
     def _save_planner_home(self, home: HomeConversation, *, rebound: bool, clear_work: bool) -> str:
         updated = replace(self._planner_state, enabled=True, home=home)
         if clear_work:
-            updated = replace(updated, in_flight_workers=(), pending_planner_approval_tools=())
+            updated = replace(
+                updated, in_flight_workers=(), pending_planner_approval_tools=(), pending_events=()
+            )
         if not self._persist_planner_state(updated, create_workspace=True):
             return _PLANNER_SAVE_FAILURE_MESSAGE
         if (store := self._cron_store()) is not None:
@@ -1360,9 +1369,45 @@ class TalonHost:
     async def _enqueue_main_to_planner(self, text: str, *, binding: _PlannerBinding) -> str:
         if not self._planner_binding_is_current(binding):
             return "Planner is no longer available for this turn."
-        if not self.enqueue_planner_event(PlannerEvent(source="main_agent", text=text)):
+        if not isinstance(self.agent, PlannerRuntime):
             return "Planner runtime is unavailable."
+        event = PlannerEvent(source="main_agent", text=text, pending_id=uuid4().hex)
+        if not self._accept_pending_planner_event(event):
+            return "Could not save message for Planner."
+        started = self._planner_started_at
+        if started is not None and (
+            asyncio.get_running_loop().time() - self._planner_started_monotonic
+            >= _PLANNER_BUSY_SECONDS
+        ):
+            return (
+                "Queued message for Planner. Planner is busy with a turn started at "
+                f"{started.isoformat()}."
+            )
         return "Queued message for Planner."
+
+    def _accept_pending_planner_event(
+        self, event: PlannerEvent, *, last_wake_at: str | None = None
+    ) -> bool:
+        if not self._planner_accepts_work() or not isinstance(self.agent, PlannerRuntime):
+            return False
+        state = self._planner_state
+        if any(item.pending_id == event.pending_id for item in state.pending_events):
+            return True
+        updated = replace(
+            state,
+            pending_events=(*state.pending_events, event),
+            last_wake_at=last_wake_at if last_wake_at is not None else state.last_wake_at,
+        )
+        return self._persist_planner_state(updated) and self.enqueue_planner_event(event)
+
+    def _complete_pending_planner_events(self, events: Sequence[PlannerEvent]) -> None:
+        completed = {event.pending_id for event in events if event.pending_id is not None}
+        state = self._planner_state
+        remaining = tuple(
+            event for event in state.pending_events if event.pending_id not in completed
+        )
+        if remaining != state.pending_events:
+            self._persist_planner_state(replace(state, pending_events=remaining))
 
     async def _enqueue_planner_to_main(self, text: str, *, binding: _PlannerBinding) -> str:
         if binding.home is None or not self._planner_binding_is_current(binding):
@@ -1519,44 +1564,72 @@ class TalonHost:
         if not self._planner_accepts_work() or not isinstance(self.agent, PlannerRuntime):
             return
         thread_id = planner_thread_id(self._planner_state)
-        selected_model, selected_effort = self._turn_model_selection()
         binding = self._planner_binding()
+        self._active_planner_thread_id = thread_id
+        self._planner_started_at = datetime.now(UTC)
+        self._planner_started_monotonic = asyncio.get_running_loop().time()
+        token = self._planner_worker_binding.set(binding)
+        try:
+            async with asyncio.timeout(_PLANNER_TURN_TIMEOUT_SECONDS):
+                await self._invoke_planner_batch(self.agent, events, thread_id, binding)
+        except TimeoutError:
+            await self._retry_timed_out_planner_events(events, thread_id, binding)
+        else:
+            if self._planner_binding_is_current(binding):
+                self._complete_pending_planner_events(events)
+        finally:
+            self._planner_started_at = None
+            self._planner_worker_binding.reset(token)
+
+    async def _invoke_planner_batch(
+        self,
+        agent: PlannerRuntime,
+        events: Sequence[PlannerEvent],
+        thread_id: str,
+        binding: _PlannerBinding,
+    ) -> None:
+        selected_model, selected_effort = self._turn_model_selection()
         home = binding.home
         planner_metadata: dict[str, object] = {"trigger": "planner"}
         if home is not None:
             planner_metadata["history_channel"] = home.channel
             planner_metadata["history_chat"] = home.archive_chat
-        self._active_planner_thread_id = thread_id
-        token = self._planner_worker_binding.set(binding)
-        try:
-            with (
-                PLANNER_HISTORY_BINDING_CURRENT.set(
-                    partial(self._planner_binding_is_current, binding)
-                ),
-                langsmith_trace_context(
-                    self.config.env,
-                    assistant_id=self.config.assistant_id,
+        with (
+            PLANNER_HISTORY_BINDING_CURRENT.set(partial(self._planner_binding_is_current, binding)),
+            langsmith_trace_context(
+                self.config.env,
+                assistant_id=self.config.assistant_id,
+                conversation_id=thread_id,
+                metadata={"trigger": "planner"},
+            ),
+        ):
+            await agent.invoke_planner(
+                AgentRequest(
                     conversation_id=thread_id,
-                    metadata={"trigger": "planner"},
-                ),
-            ):
-                await self.agent.invoke_planner(
-                    AgentRequest(
-                        conversation_id=thread_id,
-                        text=format_planner_events(events),
-                        metadata=planner_metadata,
-                        approval_handler=partial(
-                            self._request_planner_tool_approval, binding=binding
-                        ),
-                        planner_main_agent_handler=partial(
-                            self._enqueue_planner_to_main, binding=binding
-                        ),
-                        model=selected_model,
-                        effort=selected_effort,
-                    )
+                    text=format_planner_events(events),
+                    metadata=planner_metadata,
+                    approval_handler=partial(self._request_planner_tool_approval, binding=binding),
+                    planner_main_agent_handler=partial(
+                        self._enqueue_planner_to_main, binding=binding
+                    ),
+                    model=selected_model,
+                    effort=selected_effort,
                 )
-        finally:
-            self._planner_worker_binding.reset(token)
+            )
+
+    async def _retry_timed_out_planner_events(
+        self, events: Sequence[PlannerEvent], thread_id: str, binding: _PlannerBinding
+    ) -> None:
+        log_event(logger, "planner.turn_timeout", thread_id=thread_id)
+        try:
+            async with asyncio.timeout(_PLANNER_RECOVERY_TIMEOUT_SECONDS):
+                await self._recover_active_planner_thread()
+        except Exception:
+            logger.exception("Failed to repair timed-out Planner turn")
+        if self._planner_binding_is_current(binding):
+            for event in events:
+                if event.pending_id is not None and not event.retried:
+                    self.enqueue_planner_event(replace(event, retried=True))
 
     async def _recover_active_planner_thread(self) -> None:
         thread_id = self._active_planner_thread_id
@@ -2138,16 +2211,20 @@ class TalonHost:
         return None
 
     def _dispatch_planner_wake(self, job: CronJob) -> str:
-        """Offer a due wake in memory; a lifecycle change may discard it."""
+        """Persist a due wake before the scheduler advances it."""
         label = f" ({job.name})" if job.name else ""
         text = f"Scheduled wake {job.id}{label}: {job.prompt}"
-        if self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal)):
-            clock = getattr(self.scheduler, "now", None)
-            now = clock() if callable(clock) else None
-            now = now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
-            self._persist_planner_state(
-                replace(self._planner_state, last_wake_at=now.isoformat(timespec="seconds"))
-            )
+        clock = getattr(self.scheduler, "now", None)
+        now = clock() if callable(clock) else None
+        now = now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
+        event = PlannerEvent(
+            source="wake", text=text, goal=job.goal, pending_id=f"{job.id}:{job.next_run_at}"
+        )
+        if not self._accept_pending_planner_event(
+            event, last_wake_at=now.isoformat(timespec="seconds")
+        ):
+            msg = "Could not save scheduled Planner wake"
+            raise CronJobError(msg)
         return SILENT_SENTINEL
 
     async def deliver_scheduled_result(
@@ -2168,7 +2245,10 @@ class TalonHost:
                 revoked before the result went out, so nothing was sent.
         """
         if job.planner_wake:
-            self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
+            event = PlannerEvent(source="wake", text=text, goal=job.goal, pending_id=uuid4().hex)
+            if not self._accept_pending_planner_event(event):
+                msg = "Could not save Planner wake notice"
+                raise CronJobError(msg)
             return
         if channel is None and (channel := await self.origin_channel(job.origin)) is None:
             logger.warning("No channel serves cron job %s; dropping its result", job.id)

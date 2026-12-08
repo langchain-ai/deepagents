@@ -1143,7 +1143,10 @@ class AgentServerACP(ACPAgent):
             while True:
                 interrupts = await self._stream(session_id, agent, graph_input, config, turn)
                 if not interrupts:
-                    await self._after_turn(session_id, turn, agent, config)
+                    try:
+                        await self._after_turn(session_id, turn, agent, config)
+                    except Exception:  # noqa: BLE001  # usage and titles are cosmetic; the turn already finished
+                        logger.warning("Post-turn usage or title update failed", exc_info=True)
                     return PromptResponse(stop_reason=turn.stop_reason)
                 resume = {
                     interrupt.id: await self._resolve_interrupt(session_id, interrupt, turn)

@@ -48,6 +48,21 @@ async def test_turn_reports_usage_cost_and_a_title() -> None:
     assert titles == ["Fix the login bug please", "Fix the login bug"]
 
 
+class _BrokenCostServer(_MeteredServer):
+    def session_cost(self, values: Mapping[str, Any]) -> float | None:
+        msg = "no price for this model"
+        raise LookupError(msg)
+
+
+async def test_a_failing_usage_hook_leaves_the_finished_turn_alone() -> None:
+    harness = Harness.start(deep_agent(scripted_model(_answer())), server_class=_BrokenCostServer)
+    session_id = await harness.new_session()
+
+    response = await harness.prompt(session_id, "Fix the login bug please")
+
+    assert response.stop_reason == "end_turn"
+
+
 async def test_no_usage_without_a_context_window_and_default_title() -> None:
     harness = Harness.start(deep_agent(scripted_model(_answer())))
     session_id = await harness.new_session()

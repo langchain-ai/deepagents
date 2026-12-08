@@ -95,6 +95,7 @@ class AuthorizationAttempt:
 
     binding: AuthorizationBinding | None = None
     completed: bool = False
+    credentials_changed: bool = field(default=False, kw_only=True)
     terminal: bool = field(default=False, kw_only=True)
 
 

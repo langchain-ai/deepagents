@@ -33,6 +33,7 @@ from deepagents_talon.authorization import (
     AuthorizationCompleted,
     AuthorizationFailed,
     AuthorizationFailureReason,
+    current_authorization_attempt,
     current_authorization_handler,
     reset_authorization_attempt,
     reset_authorization_invocation,
@@ -352,10 +353,6 @@ class MCPToolProvider:
             )
             if not opened:
                 return {"status": "failed", "server_name": server_name}
-        except asyncio.CancelledError:
-            if attempt.completed:
-                self._refresh_revision += 1
-            raise
         except (
             ExceptionGroup,
             HTTPError,
@@ -388,6 +385,8 @@ class MCPToolProvider:
                 "MCP authorization session failed after credentials persisted",
                 exc_info=True,
             )
+        finally:
+            self._refresh_revision += int(attempt.credentials_changed or attempt.completed)
         status = (
             "completed"
             if attempt.completed
@@ -395,7 +394,6 @@ class MCPToolProvider:
             if attempt.binding is None
             else "failed"
         )
-        self._refresh_revision += int(attempt.completed)
         return {"status": status, "server_name": server_name}
 
 
@@ -580,9 +578,12 @@ def _cancel_mcp_elicitation(value: object) -> MCPElicitationResume | None:
     return response
 
 
-async def _open_mcp_session(client: FastMCPClient[ClientTransport]) -> None:
+async def _open_mcp_session(
+    client: FastMCPClient[ClientTransport], *, verify: bool = False
+) -> None:
     async with client:
-        pass
+        if verify:
+            await client.list_tools()
 
 
 async def _open_authenticated_session(
@@ -599,7 +600,18 @@ async def _open_authenticated_session(
     )
     if transport not in {"sse", "streamable_http"}:
         return False
-    await _open_mcp_session(FastMCPClient(connection))
+    try:
+        await _open_mcp_session(FastMCPClient(connection), verify=True)
+    except (ExceptionGroup, MCPAuthorizationError, httpx2.HTTPStatusError) as exc:
+        attempt = current_authorization_attempt()
+        if force_authorization or (attempt is not None and attempt.binding is not None):
+            raise
+        if not _authentication_required(exc) and not any(
+            isinstance(leaf, httpx2.HTTPStatusError) and leaf.response.status_code in {401, 403}
+            for leaf in _exception_leaves(exc)
+        ):
+            raise
+        return await _open_authenticated_session(server_name, server, force_authorization=True)
     return True
 
 

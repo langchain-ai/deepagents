@@ -10,6 +10,7 @@ import math
 import os
 import time
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -25,6 +26,7 @@ from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
     build_protected_resource_metadata_discovery_urls,
     create_oauth_metadata_request,
+    extract_field_from_www_auth,
     extract_resource_metadata_from_www_auth,
     handle_auth_metadata_response,
     handle_protected_resource_response,
@@ -353,8 +355,10 @@ def _with_stored_refresh_token(
 
 def _mark_authorization_complete() -> None:
     attempt = current_authorization_attempt()
-    if attempt is not None and attempt.binding is not None:
-        attempt.completed = True
+    if attempt is not None:
+        attempt.credentials_changed = True
+        if attempt.binding is not None:
+            attempt.completed = True
 
 
 class DeviceAuthorizationCompletedError(RuntimeError):
@@ -834,12 +838,24 @@ class _PersistedExpiryOAuthProvider(OAuthClientProvider):
         """Keep discovered OAuth requests outside the resource client's redirect policy."""
         async with contextlib.aclosing(super().async_auth_flow(request)) as flow:
             outbound = await anext(flow)
+            attempt = current_authorization_attempt()
+            challenge_allowed = attempt is not None and attempt.terminal and attempt.binding is None
             while True:
-                response = (
-                    (yield outbound)
-                    if outbound is request
-                    else await self._send_oauth_request(outbound)
-                )
+                if outbound is not request:
+                    response = await self._send_oauth_request(outbound)
+                elif challenge_allowed and "Authorization" not in request.headers:
+                    # Enter SDK discovery before opening an anonymous MCP session.
+                    challenge_allowed = False
+                    response = httpx2.Response(401, request=request)
+                else:
+                    response = yield outbound
+                    if (
+                        challenge_allowed
+                        and response.status_code == HTTPStatus.FORBIDDEN
+                        and extract_field_from_www_auth(response, "error") != "insufficient_scope"
+                    ):
+                        response = httpx2.Response(401, headers=response.headers, request=request)
+                    challenge_allowed = False
                 try:
                     outbound = await flow.asend(response)
                 except StopAsyncIteration:

@@ -4,13 +4,16 @@ import asyncio
 import json
 import logging
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Self
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import anyio
 import httpx2
 import pytest
+from fastmcp.client import Client as FastMCPClient
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from httpx2 import ConnectError
 from langchain_core.tools import StructuredTool
@@ -25,6 +28,8 @@ from deepagents_talon.authorization import (
     AuthorizationBinding,
     AuthorizationCompleted,
     AuthorizationEvent,
+    AuthorizationURL,
+    CallbackURLRequested,
     DeviceCode,
     current_authorization_attempt,
     reset_authorization_handler,
@@ -48,12 +53,11 @@ from deepagents_talon.mcp_auth import (
     FileTokenStorage,
     MCPAuthorizationError,
     _DeviceCodeResponse,
+    _PersistedExpiryOAuthProvider,
     _present_device_code,
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from fastmcp.client.transports import ClientTransport
 
     from deepagents_talon.mcp_oauth import MCPOAuthConfig
@@ -509,76 +513,133 @@ async def test_mcp_tool_provider_does_not_retry_failed_refresh(
     assert await provider.refresh_if_needed() is None
 
 
-async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
+def _mock_oauth_endpoints(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    async def oauth_request(
+        _provider: _PersistedExpiryOAuthProvider, request: httpx2.Request
+    ) -> httpx2.Response:
+        path = request.url.path
+        if path.startswith("/.well-known/oauth-protected-resource"):
+            return httpx2.Response(
+                200, json={"resource": url, "authorization_servers": ["https://mcp.example"]}
+            )
+        if path == "/.well-known/oauth-authorization-server":
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": "https://mcp.example",
+                    "authorization_endpoint": "https://mcp.example/authorize",
+                    "token_endpoint": "https://mcp.example/token",
+                    "registration_endpoint": "https://mcp.example/register",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if path == "/register":
+            return httpx2.Response(201, json={**json.loads(request.content), "client_id": "client"})
+        assert path == "/token"
+        return httpx2.Response(200, json={"access_token": "new-token", "token_type": "Bearer"})
+
+    async def allow_url(*_args: object) -> None:
+        pass
+
+    async def skip_device_discovery(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    monkeypatch.setattr(_PersistedExpiryOAuthProvider, "_send_oauth_request", oauth_request)
+    monkeypatch.setattr(_PersistedExpiryOAuthProvider, "_validate_metadata", allow_url)
+    monkeypatch.setattr(
+        "deepagents_talon.mcp_auth._authorize_discovered_device", skip_device_discovery
+    )
+    monkeypatch.setattr("deepagents_talon.mcp_auth._validate_oauth_url", allow_url)
+
+
+def _mock_oauth_mcp_server(monkeypatch: pytest.MonkeyPatch, *, reject_old_token: bool) -> None:
+    def resource(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(405)
+        payload = json.loads(request.content)
+        method = payload["method"]
+        if method == "server/discover":
+            return httpx2.Response(404)
+        if method == "initialize":
+            result = {
+                "protocolVersion": payload["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "OAuth test", "version": "1"},
+            }
+        elif method == "tools/list":
+            authorization = request.headers.get("Authorization")
+            valid = "Bearer new-token" if reject_old_token else authorization
+            if authorization is None or authorization != valid:
+                return httpx2.Response(403)
+            result = {"tools": [{"name": "read", "inputSchema": {"type": "object"}}]}
+        else:
+            assert method == "notifications/initialized"
+            return httpx2.Response(202)
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result})
+
+    def client_factory(*, auth: httpx2.Auth | None = None, **_kwargs: object) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(auth=auth, transport=httpx2.MockTransport(resource))
+
+    monkeypatch.setattr(mcp, "_mcp_http_client", client_factory)
+
+
+@pytest.mark.parametrize("credentials", ["missing", "replace", "working", "rejected"])
+async def test_mcp_tool_provider_verifies_or_authorizes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    credentials: str,
 ) -> None:
+    url = "https://mcp.example/mcp"
     config_path = tmp_path / "oauth.mcp.json"
-    _write_config(
-        config_path,
-        {"notion": {"url": "https://mcp.example", "auth": "oauth"}},
-    )
+    _write_config(config_path, {"remote": {"url": url, "auth": "oauth"}})
     provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
-    provider._oauth_servers = frozenset({"notion"})
-    monkeypatch.setattr(
-        "deepagents_talon.mcp.FileTokenStorage.get_tokens",
-        lambda _self: _stored_tokens(),
-    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(mcp, "FastMCPClient", FastMCPClient)
+    storage = FileTokenStorage("remote", server_url=url)
+    if credentials != "missing":
+        await storage.set_tokens(_oauth_token())
+    _mock_oauth_endpoints(monkeypatch, url)
+    _mock_oauth_mcp_server(monkeypatch, reject_old_token=credentials == "rejected")
 
-    async def open_existing_session(_client: object) -> None:
+    loaded = await provider.load()
+    if credentials == "missing":
+        assert loaded.servers[0].status == "unauthenticated"
+
+    events: list[AuthorizationEvent] = []
+    state = ""
+
+    async def authorize(event: AuthorizationEvent) -> str | None:
+        nonlocal state
+        events.append(event)
+        if isinstance(event, AuthorizationURL):
+            state = parse_qs(urlparse(event.url).query)["state"][0]
+        if isinstance(event, CallbackURLRequested):
+            return f"{event.binding.redirect_uri}?code=approved&state={state}"
         return None
 
-    monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", open_existing_session)
-
-    result = await provider._authenticate("notion", "tool-call")
-
-    assert result == {"status": "already_authenticated", "server_name": "notion"}
-    assert await provider.refresh_if_needed() is None
-
-
-async def test_mcp_tool_provider_forces_explicit_reauthentication(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config_path = tmp_path / "oauth.mcp.json"
-    _write_config(
-        config_path,
-        {"notion": {"url": "https://mcp.example", "auth": "oauth"}},
-    )
-    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
-    provider._oauth_servers = frozenset({"notion"})
-    forced: list[bool] = []
-
-    async def connection(
-        _server_name: str,
-        _server: object,
-        *,
-        channel_authorization: bool,
-        force_authorization: bool,
-    ) -> tuple[dict[str, object], str]:
-        assert channel_authorization is True
-        assert current_authorization_attempt() is not None
-        forced.append(force_authorization)
-        return {}, "streamable_http"
-
-    async def complete_authorization(_client: object) -> None:
-        attempt = current_authorization_attempt()
-        assert attempt is not None
-        attempt.binding = AuthorizationBinding(
-            server_name="notion",
-            invocation_id="tool-call",
-            expires_at=asyncio.get_running_loop().time() + 30,
+    token = set_authorization_handler(authorize)
+    try:
+        result = await provider._authenticate(
+            "remote", "tool-call", reauthenticate=credentials == "replace"
         )
-        attempt.completed = True
+    finally:
+        reset_authorization_handler(token)
 
-    monkeypatch.setattr("deepagents_talon.mcp._connection", connection)
-    monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_authorization)
-
-    result = await provider._authenticate("notion", "tool-call", reauthenticate=True)
-
-    assert forced == [True]
-    assert result == {"status": "completed", "server_name": "notion"}
-    await _assert_refresh_scheduled(provider, monkeypatch)
+    if credentials == "working":
+        assert result == {"status": "already_authenticated", "server_name": "remote"}
+        assert not events
+        assert await provider.refresh_if_needed() is None
+    else:
+        assert result == {"status": "completed", "server_name": "remote"}
+        assert [type(event) for event in events] == [
+            AuthorizationURL,
+            CallbackURLRequested,
+            AuthorizationCompleted,
+        ]
+        tokens = await storage.get_tokens()
+        assert tokens is not None
+        assert tokens.access_token == "new-token"  # noqa: S105
+        assert await provider.refresh_if_needed() is not None
 
 
 def _provider_with_post_persistence_error(
@@ -598,7 +659,7 @@ def _provider_with_post_persistence_error(
         lambda _self: _no_tokens(),
     )
 
-    async def complete_then_fail(_client: object) -> None:
+    async def complete_then_fail(_client: object, **_kwargs: object) -> None:
         attempt = current_authorization_attempt()
         assert attempt is not None
         attempt.binding = AuthorizationBinding(
@@ -1282,7 +1343,7 @@ async def test_authenticate_reports_failure_for_a_grouped_session_error(
         lambda _self: _stored_tokens(),
     )
 
-    async def fail_inside_task_group(_client: object) -> None:
+    async def fail_inside_task_group(_client: object, **_kwargs: object) -> None:
         async with anyio.create_task_group() as group:
             group.start_soon(_raise_connection_failure)
 

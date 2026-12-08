@@ -1573,6 +1573,14 @@ class TalonHost:
                         effort=selected_effort,
                     )
                 )
+        except Exception as exc:
+            if store is not None and self._planner_binding_is_current(binding):
+                store.record_planner_wake_failure(
+                    (event.wake for event in events if event.wake is not None),
+                    now=self._planner_wake_now(),
+                    error=f"Planner turn failed ({type(exc).__name__})",
+                )
+            raise
         finally:
             self._planner_worker_binding.reset(token)
 

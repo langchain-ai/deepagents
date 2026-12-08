@@ -169,7 +169,11 @@ class PersistentCronScheduler:
                 job_name=claimed.name,
                 error=str(exc),
             )
-            if not claimed.planner_wake:
+            if claimed.planner_wake:
+                self.store.record_planner_wake_failure(
+                    [claimed], now=self.now(), error=f"Wake dispatch failed ({type(exc).__name__})"
+                )
+            else:
                 self.store.mark_job_run(
                     claimed.id,
                     status="error",

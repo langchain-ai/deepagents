@@ -19,7 +19,12 @@ from deepagents_talon.cron.tools import CronTools, PlannerWakeTools
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.pairing import sender_jobs
-from deepagents_talon.planner import PlannerEvent, PlannerRunner, load_planner_state
+from deepagents_talon.planner import (
+    PlannerEvent,
+    PlannerRunner,
+    format_planner_status,
+    load_planner_state,
+)
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.unit_tests.test_planner_handoff import (
     _dm,
@@ -686,6 +691,62 @@ def test_wake_repeat_advances_once_on_acknowledgment(tmp_path: Path) -> None:
     assert updated.repeat == wake.repeat.claim()
     assert updated.next_run_at is not None
     assert updated.next_run_at > completed
+
+
+async def test_failed_wake_waits_before_retrying(tmp_path: Path) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    store = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
+    clock = [datetime(2026, 12, 8, 1, 50, tzinfo=UTC)]
+    failed = asyncio.Event()
+
+    async def fail(_request: AgentRequest) -> None:
+        failed.set()
+        msg = "private provider error detail"
+        raise RuntimeError(msg)
+
+    scheduler = PersistentCronScheduler(
+        store=store,
+        run_job=host.run_scheduled_job,
+        deliver_result=lambda job, text: host.deliver_scheduled_result(None, job, text),
+        now=lambda: clock[0],
+    )
+    await host.start()
+    host.scheduler = scheduler
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        wake = store.create_planner_wake(
+            prompt="Check goal", schedule=CronSchedule.parse("in 5m"), now=clock[0]
+        )
+        clock[0] += timedelta(minutes=5)
+        agent.on_planner = fail
+        await scheduler.tick_once()
+        await asyncio.wait_for(failed.wait(), timeout=2)
+
+        reloaded = CronJobStore(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
+        pending = reloaded.get_job(wake.id)
+        assert pending is not None
+        assert pending.last_status == "error"
+        assert pending.last_error == "Planner turn failed (RuntimeError)"
+        assert pending.next_run_at == wake.next_run_at
+        retry_at = clock[0] + timedelta(minutes=15)
+        status = format_planner_status(host.planner_state, wakes=[pending])
+        assert f"retry after: {retry_at.isoformat()}" in status
+        assert "last attempt failed" in status
+        clock[0] = retry_at - timedelta(seconds=1)
+        assert reloaded.due_jobs(now=clock[0]) == []
+        assert reloaded.advance_next_run(wake.id, now=clock[0]) is None
+        await scheduler.tick_once()
+
+        clock[0] = retry_at
+        agent.on_planner = None
+        await _tick_and_wait_for_planner(scheduler, agent.planner_done)
+        assert len(agent.planner_requests) == 2
+        _assert_wakes_acknowledged(store, [wake], agent.planner_requests[-1], retry_at)
+    finally:
+        await host.stop()
 
 
 async def test_stalled_planner_model_times_out_and_thread_can_continue(

@@ -391,7 +391,12 @@ def _format_wake_line(wake: CronJob) -> str:
     label = wake.name.strip() or _truncate_wake_reason(wake.prompt)
     parts = [f"[{state_label}]", label, f"({wake.schedule.display})"]
     if wake.enabled and wake.next_run_at is not None:
-        parts.append(f"next: {wake.next_run_at.isoformat()}")
+        if (retry_at := wake.planner_wake_retry_at) is not None:
+            parts.append(f"retry after: {retry_at.isoformat()}")
+        else:
+            parts.append(f"next: {wake.next_run_at.isoformat()}")
+    if wake.last_status == "error":
+        parts.append("last attempt failed")
     return " ".join(parts)
 
 

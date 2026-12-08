@@ -78,6 +78,8 @@ _MAX_DAY = 31
 _MIN_YEAR = 1
 _MAX_YEAR = 9999
 
+_PLANNER_WAKE_RETRY_DELAY = timedelta(minutes=15)
+
 _UNTIL_GRACE = timedelta(minutes=5)
 """How late a run scheduled inside a job's `until` window may still start.
 
@@ -731,6 +733,19 @@ class CronJob:
     goal: str | None = field(default=None, kw_only=True)
     paused_by_planner_off: bool = field(default=False, kw_only=True)
 
+    @property
+    def planner_wake_retry_at(self) -> datetime | None:
+        """Return the earliest retry time for the failed current occurrence."""
+        if (
+            self.planner_wake
+            and self.last_status == "error"
+            and self.claimed_at is not None
+            and self.last_run_at is not None
+            and self.last_run_at >= self.claimed_at
+        ):
+            return self.last_run_at + _PLANNER_WAKE_RETRY_DELAY
+        return None
+
     def upcoming(self, count: int = 3) -> list[datetime]:
         """Return the next few scheduled runs, honoring `until` and the repeat cap.
 
@@ -1216,11 +1231,7 @@ class CronJobStore:
         """
         current = _coerce_utc(now)
         return sorted(
-            [
-                job
-                for job in self.list_jobs()
-                if job.enabled and job.next_run_at is not None and job.next_run_at <= current
-            ],
+            [job for job in self.list_jobs() if _is_due(job, current)],
             key=lambda job: cast("datetime", job.next_run_at),
         )
 
@@ -1388,6 +1399,9 @@ class CronJobStore:
                     result.append(replace(job, enabled=False, next_run_at=None))
                     expired = True
                     continue
+                if not _is_due(job, current):
+                    result.append(job)
+                    continue
                 if job.planner_wake:
                     claimed = (
                         job
@@ -1407,7 +1421,7 @@ class CronJobStore:
         if (
             job is not None
             and _same_wake_claim(job, wake)
-            and job.enabled
+            and _is_due(job, now)
             and not _is_expired(job, now)
         ):
             return job
@@ -1436,6 +1450,24 @@ class CronJobStore:
                 return False
             self._write_jobs(updated)
             return True
+
+    def record_planner_wake_failure(
+        self, wakes: Iterable[CronJob], *, now: datetime, error: str
+    ) -> None:
+        """Record failure without advancing or releasing the current occurrence."""
+        claims = {wake.id: wake for wake in wakes}
+        if not claims:
+            return
+        with self._lock:
+            jobs = self.list_jobs()
+            updated = [
+                replace(job, last_run_at=now, last_status="error", last_error=error)
+                if (wake := claims.get(job.id)) is not None and _same_wake_claim(job, wake)
+                else job
+                for job in jobs
+            ]
+            if updated != jobs:
+                self._write_jobs(updated)
 
     def mark_job_run(
         self,
@@ -1652,6 +1684,16 @@ class CronJobStore:
         self.cron_dir.chmod(0o700)
         if self.path.exists():
             self.path.chmod(0o600)
+
+
+def _is_due(job: CronJob, now: datetime) -> bool:
+    retry_at = job.planner_wake_retry_at
+    return (
+        job.enabled
+        and job.next_run_at is not None
+        and job.next_run_at <= now
+        and (retry_at is None or retry_at <= now)
+    )
 
 
 def _same_wake_claim(job: CronJob, wake: CronJob) -> bool:

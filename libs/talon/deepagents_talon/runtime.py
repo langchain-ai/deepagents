@@ -472,6 +472,7 @@ class DeepAgentRuntime:
         self._graph: object | None = None
         self._init_planner_state()
         self._context_diagnostics: ContextDoctor | None = None
+        self._summarization: SelectedModelSummarization | None = None
         self._attachments: list[Attachment] = []
         self._mcp_reload_failed = False
         self._invocation_graph: contextvars.ContextVar[object | None] = contextvars.ContextVar(
@@ -590,6 +591,10 @@ class DeepAgentRuntime:
         default_model = (
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
+        summarization = SelectedModelSummarization(
+            default_model, self.backend, deferred=deferred
+        )
+        self._summarization = summarization
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             # Replaces the default by name. Talon passes no `permissions` and registers
             # no harness profile, so only the blob offload differs from the default.
@@ -598,7 +603,7 @@ class DeepAgentRuntime:
                 backend=self.backend,
                 offload_binary_content=not isinstance(self.backend, StateBackend),
             ),
-            SelectedModelSummarization(default_model, self.backend, deferred=deferred),
+            summarization,
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]
@@ -1079,6 +1084,54 @@ class DeepAgentRuntime:
             if getattr(message, "type", None) == "tool":
                 return True
         return False
+
+    async def compact_idle_conversation(
+        self, conversation_id: str, *, model: str | None = None
+    ) -> bool:
+        """Summarize an idle main-agent thread's history outside its retention window.
+
+        Args:
+            conversation_id: Host-resolved agent thread to compact.
+            model: Selected model spec whose summarizer and context budget apply.
+
+        Returns:
+            Whether a summary was recorded.
+
+        Raises:
+            RuntimeError: If the runtime has not been started.
+        """
+        summarization = self._summarization
+        get_state = getattr(self._graph, "aget_state", None)
+        update_state = getattr(self._graph, "aupdate_state", None)
+        if summarization is None or not callable(get_state) or not callable(update_state):
+            msg = "DeepAgentRuntime must be started before compaction"
+            raise RuntimeError(msg)
+        snapshot = await get_state({"configurable": {"thread_id": conversation_id}})
+        values = cast("Mapping[str, object]", getattr(snapshot, "values", {}))
+        if getattr(snapshot, "next", ()) or getattr(snapshot, "interrupts", ()) or not values:
+            return False
+        token = ACTIVE_MODEL.set(await self._turn_model(model))
+        try:
+            with self._maintenance_trace(conversation_id, "talon_idle_compaction"):
+                update = await summarization.acompact(values)
+                if update is None:
+                    return False
+                await update_state(getattr(snapshot, "config", None), update)
+        finally:
+            ACTIVE_MODEL.reset(token)
+        return True
+
+    def _maintenance_trace(self, conversation_id: str, name: str) -> contextlib.ExitStack:
+        assistant_id = TalonConfig.from_env(self.env).assistant_id
+        stack = contextlib.ExitStack()
+        stack.enter_context(
+            langsmith_trace_context(
+                self.env, assistant_id=assistant_id, conversation_id=conversation_id, metadata={}
+            )
+        )
+        if langsmith_tracing_enabled(self.env):
+            stack.enter_context(trace(name, tags=["deepagents-talon", f"talon:{name}"]))
+        return stack
 
     async def recover_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the latest committed checkpoint."""

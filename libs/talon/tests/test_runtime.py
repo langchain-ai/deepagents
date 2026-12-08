@@ -14,12 +14,14 @@ import httpx
 import pytest
 from deepagents.backends import CompositeBackend
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage, ToolMessage
+from langchain_core.outputs import ChatResult
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langsmith import tracing_context
+from pydantic import Field
 
 from deepagents_talon.authorization import AuthorizationEvent, current_authorization_handler
 from deepagents_talon.cron import CronJobStore
@@ -601,6 +603,49 @@ async def test_runtime_applies_context_size_without_exposing_compact_tool(
     assert main["name"] == "main"
     assert main["tools"]
     assert "compact_conversation" not in main["tools"]
+
+
+class _RecordingToolModel(FakeListChatModel):
+    seen: list[list[BaseMessage]] = Field(default_factory=list)
+
+    def bind_tools(self, tools: object, **kwargs: object) -> _RecordingToolModel:  # noqa: ARG002
+        return self
+
+    async def _agenerate(
+        self, messages: list[BaseMessage], *args: Any, **kwargs: Any
+    ) -> ChatResult:
+        self.seen.append(list(messages))
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
+async def test_compact_idle_conversation_summarizes_history_outside_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = _RecordingToolModel(responses=["reply " * 200])
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        assistant_dir=tmp_path,
+        env={"DEEPAGENTS_TALON_HOME": str(tmp_path), "DEEPAGENTS_TALON_CONTEXT_SIZE": "30000"},
+    )
+    await runtime.start()
+    for index in range(3):
+        await runtime.invoke(
+            AgentRequest(conversation_id="chat", text=f"question {index} " + "word " * 1500)
+        )
+
+    assert await runtime.compact_idle_conversation("chat") is True
+    await runtime.invoke(AgentRequest(conversation_id="chat", text="after"))
+    # Everything older now sits inside the retention window, so a second pass is a no-op.
+    assert await runtime.compact_idle_conversation("chat") is False
+
+    first = next(m for m in model.seen[-1] if m.type == "human")
+    assert "conversation that has been summarized" in first.text
+    assert "question 0" not in "".join(m.text for m in model.seen[-1])
 
 
 async def test_runtime_rejects_invalid_context_size() -> None:

@@ -30,8 +30,11 @@ from urllib.parse import urlsplit
 
 import httpx
 from deepagents.middleware.summarization import (
+    SUMMARIZATION_EVENT_KEY,
+    SUMMARIZATION_SESSION_ID_KEY,
     SummarizationMiddleware,
     SummarizationState,
+    _cutoff_message_id,
     create_summarization_middleware,
 )
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
@@ -390,18 +393,60 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
             lambda compacted: handler(compacted.override(tools=request.tools)),
         )
 
+    async def acompact(self, state: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Summarize history older than the retention window outside a turn.
+
+        Uses the same summarizer, retention policy, and history offload as
+        automatic compaction, but ignores the trigger threshold.
+
+        Args:
+            state: Checkpointed main-agent state.
+
+        Returns:
+            The state update recording the new summary, or `None` when nothing
+                falls outside the retention window.
+        """
+        # Deep Agents exposes compaction only through its tool and model hook, so this
+        # reuses the steps behind its `compact_conversation` tool without the tool message.
+        s = self._summarizer(ACTIVE_MODEL.get())
+        messages = list(state.get("messages") or [])
+        event = state.get(SUMMARIZATION_EVENT_KEY)
+        effective = s._apply_event_to_messages(messages, event)  # noqa: SLF001
+        cutoff = s._determine_cutoff_index(effective)  # noqa: SLF001
+        # With a prior event, effective[0] is the old summary; resummarizing it alone gains nothing.
+        if cutoff <= (0 if event is None else 1):
+            return None
+        session_id, create = s._resolve_session_id(state)  # noqa: SLF001
+        to_summarize, _ = s._partition_messages(effective, cutoff)  # noqa: SLF001
+        summary = await s._acreate_summary(to_summarize)  # noqa: SLF001
+        path = await s._aoffload_to_backend(s._backend, to_summarize, session_id, create=create)  # noqa: SLF001
+        state_cutoff = s._compute_state_cutoff(event, cutoff, messages)  # noqa: SLF001
+        return {
+            SUMMARIZATION_EVENT_KEY: {
+                "cutoff_index": state_cutoff,
+                "cutoff_message_id": _cutoff_message_id(messages, state_cutoff),
+                "summary_message": s._build_new_messages_with_path(summary, path)[0],  # noqa: SLF001
+                "file_path": path,
+                "created_at_index": len(messages),
+            },
+            SUMMARIZATION_SESSION_ID_KEY: session_id,
+        }
+
     def _for_turn(
         self, request: ModelRequest[Any]
     ) -> tuple[SummarizationMiddleware, ModelRequest[Any]]:
-        model = ACTIVE_MODEL.get()
-        if model is None or _IN_SUBAGENT.get():
-            with self._lock:
+        model = None if _IN_SUBAGENT.get() else ACTIVE_MODEL.get()
+        summarizer = self._summarizer(model)
+        return summarizer, request if model is None else request.override(model=model)
+
+    def _summarizer(self, model: BaseChatModel | None) -> SummarizationMiddleware:
+        with self._lock:
+            if model is None:
                 if self._default is None:
                     self._default = _summarization_middleware(self._startup(), self._backend)
-                return self._default, request
-        with self._lock:
+                return self._default
             cached = self._summarizers.get(id(model))
             if cached is None or cached[0] is not model:
                 cached = (model, _summarization_middleware(model, self._backend))
                 self._summarizers[id(model)] = cached
-        return cached[1], request.override(model=model)
+            return cached[1]

@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from deepagents_talon import commands as chat_commands
 from deepagents_talon._files import atomic_write_private_json
+from deepagents_talon._idle import seconds_setting
 from deepagents_talon.authorization import (
     AuthorizationBinding,
     AuthorizationCompleted,
@@ -61,6 +62,7 @@ from deepagents_talon.interfaces import (
     ConversationHistoryRuntime,
     CronScheduler,
     FileSendHandler,
+    IdleCompactionRuntime,
     InboundMediaRuntime,
     MCPReloadableRuntime,
     ModelSelectableRuntime,
@@ -196,6 +198,9 @@ _SCHEDULED_RUN_TIMEOUT_SECONDS = 1800.0
 _BACKGROUND_FOLLOW_UP = "Process the completed background subagent results."
 _BACKGROUND_RETRY_BASE_SECONDS = 2.0
 _BACKGROUND_RETRY_MAX_SECONDS = 60.0
+_IDLE_COMPACT_ENV = "DEEPAGENTS_TALON_IDLE_COMPACT_SECONDS"
+_IDLE_COMPACT_DEFAULT_SECONDS = 1800.0
+_IDLE_COMPACT_RETRY_SECONDS = 5.0
 _EMOJI_VARIATION_SELECTOR = "\ufe0f"
 _EMOJI_SKIN_TONES = frozenset(
     {
@@ -492,6 +497,10 @@ class TalonHost:
         # Background workers belong to a conversation, not a sender, so revoking a
         # paired sender stops all work in every chat they have work pending in.
         self._turn_senders: dict[str, set[tuple[str, str | None]]] = {}
+        self._idle_compact_seconds = seconds_setting(
+            config.env, _IDLE_COMPACT_ENV, _IDLE_COMPACT_DEFAULT_SECONDS
+        )
+        self._idle_compactions: dict[str, asyncio.Task[None]] = {}
         self._stopped = asyncio.Event()
         self._running = False
 
@@ -657,6 +666,7 @@ class TalonHost:
         await self._planner_runner.stop()
         if not await self._cancel_planner_deliveries():
             logger.warning("Planner deliveries did not stop within the cancellation timeout")
+        await asyncio.gather(*map(self._stop_idle_compaction, list(self._idle_compactions)))
         await self._cancel_all()
 
         for channel in reversed(self.channels):
@@ -744,6 +754,24 @@ class TalonHost:
         else:
             questions = None
         scope = (_channel_key(channel, provider), _history_chat(message, provider))
+        self._cancel_idle_compaction(conversation_root)
+        try:
+            await self._receive_in_conversation(
+                channel, message, scope, conversation_root, provider, questions
+            )
+        finally:
+            self._schedule_idle_compaction(conversation_root)
+
+    async def _receive_in_conversation(  # noqa: PLR0913  # split out of `receive_message` unchanged
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        scope: tuple[str, str],
+        conversation_root: str,
+        provider: str | None,
+        questions: _PendingQuestions | None,
+    ) -> None:
+        channel_conversation_id = message.conversation_id
         async with self._history_lock(scope):
             self._history_roots[conversation_root] = scope
             async with self._conversation_lock(conversation_root):
@@ -1726,7 +1754,78 @@ class TalonHost:
             (_channel_key(channel, route.provider), message.sender_id)
         )
         self._track_conversation_task(conversation_id, task)
+        task.add_done_callback(
+            lambda _done, root=route.conversation_root: self._schedule_idle_compaction(root)
+        )
         return task
+
+    def _schedule_idle_compaction(self, conversation_root: str, delay: float | None = None) -> None:
+        """Restart the conversation's inactivity clock for automatic compaction."""
+        if not self._running or self._idle_compact_seconds <= 0:
+            return
+        if not isinstance(self.agent, IdleCompactionRuntime):
+            return
+        self._cancel_idle_compaction(conversation_root)
+        seconds = self._idle_compact_seconds if delay is None else delay
+        task = asyncio.create_task(
+            self._compact_when_idle(conversation_root, seconds),
+            name=f"talon:idle-compaction:{conversation_root}",
+        )
+        self._idle_compactions[conversation_root] = task
+        task.add_done_callback(
+            lambda done, root=conversation_root: self._forget_idle_compaction(root, done)
+        )
+
+    def _forget_idle_compaction(self, conversation_root: str, task: asyncio.Task[None]) -> None:
+        if self._idle_compactions.get(conversation_root) is task:
+            del self._idle_compactions[conversation_root]
+
+    def _cancel_idle_compaction(self, conversation_root: str) -> asyncio.Task[None] | None:
+        task = self._idle_compactions.pop(conversation_root, None)
+        if task is not None and not task.done():
+            task.cancel()
+        return task
+
+    async def _stop_idle_compaction(self, conversation_root: str) -> None:
+        task = self._cancel_idle_compaction(conversation_root)
+        if task is not None:
+            await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
+
+    async def _compact_when_idle(self, conversation_root: str, delay: float) -> None:
+        """Summarize the main thread once it has seen no activity for `delay` seconds."""
+        await asyncio.sleep(delay)
+        agent = cast("IdleCompactionRuntime", self.agent)
+        async with self._idle_delivery(conversation_root) as owner:
+            if owner is None:
+                active = self._tasks.get(self._agent_conversation_id(conversation_root))
+                if active is None or active.done():
+                    # Briefly locked by other bookkeeping; a finishing turn reschedules itself.
+                    asyncio.get_running_loop().call_soon(
+                        self._schedule_idle_compaction,
+                        conversation_root,
+                        _IDLE_COMPACT_RETRY_SECONDS,
+                    )
+                return
+            if (
+                owner in self._blocked
+                or owner in self._pending_authorizations
+                or owner in self._authorization_flows
+            ):
+                return
+            model, _ = self._turn_model_selection()
+            try:
+                compacted = await agent.compact_idle_conversation(owner, model=model)
+            except Exception:  # noqa: BLE001  # Compaction is best-effort; the next turn retries.
+                logger.warning(
+                    "Idle compaction failed for conversation %s",
+                    stable_log_ref(owner),
+                    exc_info=True,
+                )
+                return
+            if compacted:
+                log_event(
+                    logger, "conversation.idle_compacted", conversation_ref=stable_log_ref(owner)
+                )
 
     async def _process_background_results(self) -> None:
         while self._running:
@@ -2331,6 +2430,7 @@ class TalonHost:
         roots: set[str],
     ) -> bool:
         for root in roots:
+            await self._stop_idle_compaction(root)
             current = self._agent_conversation_id(root)
             if await self._cancel_conversation_tasks(current) is _CancelOutcome.TIMEOUT:
                 return False

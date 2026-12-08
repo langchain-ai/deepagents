@@ -393,6 +393,24 @@ class ContextDoctorRuntime(Protocol):
 
 
 @runtime_checkable
+class IdleCompactionRuntime(Protocol):
+    """Optional runtime capability for compacting a conversation between turns."""
+
+    async def compact_idle_conversation(
+        self, conversation_id: str, *, model: str | None = None
+    ) -> bool:
+        """Summarize older history in an idle conversation.
+
+        Args:
+            conversation_id: Host-resolved agent thread to compact.
+            model: Selected model spec, if the host has an override.
+
+        Returns:
+            Whether a summary was recorded.
+        """
+
+
+@runtime_checkable
 class ModelSelectableRuntime(Protocol):
     """Optional runtime capability for switching a conversation's model."""
 

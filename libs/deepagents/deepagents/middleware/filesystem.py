@@ -65,6 +65,7 @@ from deepagents.backends.protocol import (
     WriteResult,
     _apply_grep_max_count,
     _grep_call_kwargs,
+    _method_accepts_ignore_case,
     _supports_delete,
     execute_accepts_timeout,
 )
@@ -1559,8 +1560,8 @@ class GlobSchema(BaseModel):
     path: str | None = Field(default=None, description="Base directory to search from. Defaults to the backend's default root.")
 
 
-class GrepSchema(BaseModel):
-    """Input schema for the `grep` tool."""
+class _CaseSensitiveGrepSchema(BaseModel):
+    """Input schema for the `grep` tool on backends without `ignore_case` support."""
 
     pattern: str = Field(description="Text pattern to search for (literal string, not regex).")
 
@@ -1582,6 +1583,10 @@ class GrepSchema(BaseModel):
             "are truncated and a note says so; narrow the pattern or path to see the rest."
         ),
     )
+
+
+class GrepSchema(_CaseSensitiveGrepSchema):
+    """Input schema for the `grep` tool."""
 
     ignore_case: bool = Field(
         default=False,
@@ -3056,7 +3061,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             func=sync_grep,
             coroutine=async_grep,
             infer_schema=False,
-            args_schema=GrepSchema,
+            args_schema=GrepSchema if _method_accepts_ignore_case(type(self.backend), "grep") else _CaseSensitiveGrepSchema,
         )
 
     def _grep_tool_description(self, *, include_execution: bool) -> str:

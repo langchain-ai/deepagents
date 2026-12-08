@@ -899,20 +899,19 @@ class TestFilesystemMiddleware:
 
         assert "BREAK COSTS" in result.content
 
-    async def test_async_grep_tool_ignore_case_falls_back_on_legacy_backend(self):
-        """A backend whose `grep` predates `ignore_case` is searched case-sensitively instead of failing."""
+    def test_grep_tool_offers_ignore_case_only_when_backend_supports_it(self):
+        """The model only sees `ignore_case` when the backend's `grep` accepts it."""
 
         class LegacyBackend(StateBackend):
             def grep(self, pattern, path=None, glob=None):  # type: ignore[override]
                 return GrepResult(matches=[{"path": "/one.py", "line": 1, "text": "needle"}])
 
-        middleware = FilesystemMiddleware(backend=LegacyBackend())
-        grep_search_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+        def grep_args(backend: BackendProtocol) -> dict[str, object]:
+            return next(tool for tool in FilesystemMiddleware(backend=backend).tools if tool.name == "grep").args
 
-        result = await grep_search_tool.ainvoke({"pattern": "needle", "ignore_case": True, "runtime": _runtime()})
-
-        assert result.status == "success"
-        assert "/one.py" in result.content
+        assert "ignore_case" in grep_args(StateBackend())
+        assert "ignore_case" not in grep_args(LegacyBackend())
+        assert "max_count" in grep_args(LegacyBackend())
 
     @pytest.mark.parametrize("grep_max_count", [0, -1])
     def test_invalid_grep_max_count_raises(self, grep_max_count: int):

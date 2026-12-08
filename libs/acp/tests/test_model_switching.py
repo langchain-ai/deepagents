@@ -17,18 +17,9 @@ from deepagents_acp.server import AgentServerACP, AgentSessionContext
 
 
 def _select(opt: Any) -> SessionConfigOptionSelect:
-    """Normalize cross-version config-option shape.
-
-    agent-client-protocol v0.8.x wraps config options in SessionConfigOption
-    with a .root attribute; v0.9.0+ emits the Select instance directly.
-    Fails loudly if the unwrapped value isn't a SessionConfigOptionSelect so
-    a future wrapper shape can't silently pass through.
-    """
-    inner = getattr(opt, "root", opt)
-    assert isinstance(inner, SessionConfigOptionSelect), (
-        f"expected SessionConfigOptionSelect, got {type(inner).__name__}"
-    )
-    return inner
+    """Narrow a config option to the select type these tests use."""
+    assert isinstance(opt, SessionConfigOptionSelect), type(opt).__name__
+    return opt
 
 
 class MockClient:
@@ -239,7 +230,7 @@ async def test_model_passed_to_agent_context(agent_factory, models):
         value="anthropic:claude-haiku-4",
     )
 
-    server._reset_agent(session_id)
+    await server._reset_agent(session_id)
 
     assert built[-1] == "anthropic:claude-haiku-4"
 

@@ -713,10 +713,14 @@ async def test_acp_agent_load_session_restores_config_options() -> None:
 
     assert response.modes is not None
     assert response.modes.current_mode_id == "manual"
-    options = [getattr(option, "root", option) for option in response.config_options or []]
+    options = response.config_options or []
     model_option = next(option for option in options if option.id == "model")
     assert model_option.current_value == "model-b"
-    assert contexts[-1] == AgentSessionContext(cwd="/tmp", mode="manual", model="model-b")
+    assert (contexts[-1].cwd, contexts[-1].mode, contexts[-1].model) == (
+        "/tmp",
+        "manual",
+        "model-b",
+    )
 
 
 async def test_load_session_builds_the_agent_with_the_default_model() -> None:
@@ -843,18 +847,25 @@ async def test_acp_agent_load_session_rejects_different_cwd() -> None:
 
 
 async def test_new_session_preserves_positional_mcp_servers_slot() -> None:
-    graph = create_deep_agent(
-        model=GenericFakeChatModel(messages=iter([AIMessage(content="OK")])),
-        checkpointer=MemorySaver(),
-    )
-    agent = AgentServerACP(agent=graph)
+    built: list[AgentSessionContext] = []
+
+    def build_agent(context: AgentSessionContext) -> CompiledStateGraph:
+        built.append(context)
+        return create_deep_agent(
+            model=GenericFakeChatModel(messages=iter([AIMessage(content="OK")])),
+            checkpointer=MemorySaver(),
+        )
+
+    agent = AgentServerACP(agent=build_agent)
+    agent.on_connect(FakeACPClient())  # type: ignore[arg-type]
     mcp_servers = [
         McpServerStdio(name="test-server", command="mcp-test", args=[], env=[]),
     ]
 
     session = await agent.new_session("/tmp", mcp_servers)
+    await agent.prompt([TextContentBlock(type="text", text="hi")], session_id=session.session_id)
 
-    assert agent._sessions[session.session_id].mcp_servers == mcp_servers
+    assert built[0].mcp_servers == tuple(mcp_servers)
 
 
 @tool(description="Write a file")
@@ -1404,7 +1415,7 @@ async def test_reset_agent_with_compiled_state_graph() -> None:
     session = await agent_server.new_session(cwd="/tmp", mcp_servers=[])
     session_id = session.session_id
 
-    assert agent_server._reset_agent(session_id) is compiled_graph
+    assert await agent_server._reset_agent(session_id) is compiled_graph
 
 
 async def test_acp_agent_hitl_requests_permission_only_once() -> None:
@@ -1545,52 +1556,8 @@ def _make_server(*, with_modes: bool = True, with_models: bool = True) -> AgentS
     return AgentServerACP(agent=factory, modes=modes, models=models)
 
 
-def test_build_config_options_bare_when_wrapper_absent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Regression guard: when the v0.9+ import fallback sets SessionConfigOption to None,
-    `_build_config_options` must emit bare SessionConfigOptionSelect instances. A future
-    change that drops the `else mode_select` branch in server.py would fail this test.
-    """
-    monkeypatch.setattr(server_module, "SessionConfigOption", None)
-
-    agent = _make_server()
-    options = agent._build_config_options("session-1")
-
-    assert len(options) == 2
-    for opt in options:
-        assert isinstance(opt, SessionConfigOptionSelect)
-    assert [opt.category for opt in options] == ["mode", "model"]
-
-
-def test_build_config_options_wrapped_when_wrapper_present(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Regression guard: when SessionConfigOption is importable (acp v0.8.x), each option
-    must be wrapped via `root=<Select>`. Dropping the wrapper branch in server.py would
-    break v0.8 clients; this test pins the behavior.
-    """
-
-    @dataclass
-    class FakeWrapper:
-        root: SessionConfigOptionSelect
-
-    monkeypatch.setattr(server_module, "SessionConfigOption", FakeWrapper)
-
-    agent = _make_server()
-    options = agent._build_config_options("session-1")
-
-    assert len(options) == 2
-    for opt in options:
-        assert isinstance(opt, FakeWrapper)
-        assert isinstance(opt.root, SessionConfigOptionSelect)
-    assert [opt.root.category for opt in options] == ["mode", "model"]
-
-
-def test_build_config_options_modes_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_config_options_modes_only() -> None:
     """When only modes are configured, `_build_config_options` emits a single mode entry."""
-    monkeypatch.setattr(server_module, "SessionConfigOption", None)
-
     agent = _make_server(with_modes=True, with_models=False)
     options = agent._build_config_options("session-1")
 
@@ -1598,10 +1565,8 @@ def test_build_config_options_modes_only(monkeypatch: pytest.MonkeyPatch) -> Non
     assert options[0].category == "mode"
 
 
-def test_build_config_options_models_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_config_options_models_only() -> None:
     """When only models are configured, `_build_config_options` emits a single model entry."""
-    monkeypatch.setattr(server_module, "SessionConfigOption", None)
-
     agent = _make_server(with_modes=False, with_models=True)
     options = agent._build_config_options("session-1")
 

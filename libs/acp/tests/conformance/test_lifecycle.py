@@ -7,7 +7,12 @@ from typing import Any
 
 import pytest
 from acp.exceptions import RequestError
-from acp.schema import SessionMode, SessionModeState, UserMessageChunk
+from acp.schema import (
+    ConfigOptionUpdate,
+    SessionMode,
+    SessionModeState,
+    UserMessageChunk,
+)
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import MemorySaver
 
@@ -334,3 +339,132 @@ async def test_a_saved_mode_no_longer_offered_falls_back_to_the_first_mode() -> 
 
     assert loaded.modes is not None
     assert loaded.modes.current_mode_id == "manual"
+
+
+_MODES = SessionModeState(
+    current_mode_id="manual",
+    available_modes=[SessionMode(id="manual", name="Manual"), SessionMode(id="auto", name="Auto")],
+)
+
+
+async def test_an_option_change_is_announced_to_the_client() -> None:
+    harness = _durable(MemorySaver(), modes=_MODES)
+    session_id = await harness.new_session()
+
+    await harness.server.set_session_mode(mode_id="auto", session_id=session_id)
+
+    [announced] = [
+        update
+        for update in harness.client.session_updates(session_id)
+        if isinstance(update, ConfigOptionUpdate)
+    ]
+    [mode] = [option for option in announced.config_options if option.id == "mode"]
+    assert mode.current_value == "auto"
+
+
+async def test_a_slow_old_build_never_replaces_a_newer_choice() -> None:
+    checkpointer = MemorySaver()
+    auto_started = asyncio.Event()
+    release_auto = asyncio.Event()
+    built: list[str] = []
+
+    async def build(context: AgentSessionContext) -> Any:
+        if context.mode == "auto":
+            auto_started.set()
+            await release_auto.wait()
+        built.append(context.mode)
+        return deep_agent(scripted_model("ok"), checkpointer=checkpointer)
+
+    harness = Harness.start(build, modes=_MODES, load_sessions=True, checkpointer=checkpointer)
+    session_id = await harness.new_session()
+
+    await harness.server.set_session_mode(mode_id="auto", session_id=session_id)
+    turn = asyncio.create_task(harness.prompt(session_id, "hi"))
+    await asyncio.wait_for(auto_started.wait(), timeout=2)
+    await harness.server.set_session_mode(mode_id="manual", session_id=session_id)
+    release_auto.set()
+    await turn
+    await harness.prompt(session_id, "hi")
+
+    # The auto build finished after the switch, so it served its turn but wasn't kept.
+    assert built[-2:] == ["auto", "manual"]
+
+
+async def test_close_with_a_pending_mode_change_never_builds_the_new_agent() -> None:
+    checkpointer = MemorySaver()
+    started = asyncio.Event()
+
+    async def wait_forever(reason: str) -> str:
+        """Block until cancelled."""
+        started.set()
+        await asyncio.Event().wait()
+        return "unreachable"
+
+    tool = StructuredTool.from_function(coroutine=wait_forever, name="wait_forever")
+
+    async def build(context: AgentSessionContext) -> Any:
+        if context.mode == "auto":
+            await asyncio.Event().wait()  # building the new mode's agent would hang close
+        model = scripted_model(reply("", call("wait_forever", {"reason": "x"})))
+        return deep_agent(model, tools=[tool], checkpointer=checkpointer)
+
+    harness = Harness.start(build, modes=_MODES, load_sessions=True, checkpointer=checkpointer)
+    session_id = await harness.new_session()
+    turn = asyncio.create_task(harness.prompt(session_id, "go"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await harness.server.set_session_mode(mode_id="auto", session_id=session_id)
+
+    await asyncio.wait_for(harness.server.close_session(session_id=session_id), timeout=3)
+    assert (await turn).stop_reason == "cancelled"
+
+
+async def test_a_quick_disconnect_keeps_the_first_line_title() -> None:
+    checkpointer = MemorySaver()
+    titling = asyncio.Event()
+
+    class Server(AgentServerACP):
+        async def session_title(self, context: AgentSessionContext, messages: Any) -> str:
+            titling.set()
+            await asyncio.Event().wait()
+            return "never"
+
+    def build(_context: AgentSessionContext) -> Any:
+        return deep_agent(scripted_model("ok"), checkpointer=checkpointer)
+
+    harness = Harness.start(
+        build, server_class=Server, load_sessions=True, checkpointer=checkpointer
+    )
+    session_id = await harness.new_session(cwd="/repo")
+    await harness.prompt(session_id, "Rename the loader\nand its tests")
+    await asyncio.wait_for(titling.wait(), timeout=2)
+    await asyncio.wait_for(harness.server.aclose(), timeout=2)
+
+    listed = await _durable(checkpointer).server.list_sessions(cwd="/repo")
+    assert [info.title for info in listed.sessions] == ["Rename the loader"]
+
+
+async def test_delete_claims_the_thread_like_an_open_does() -> None:
+    checkpointer = MemorySaver()
+    held_elsewhere: set[str] = set()
+
+    class Server(AgentServerACP):
+        def _session_config(self, session_id: str) -> Any:
+            if session_id in held_elsewhere:
+                raise RequestError.invalid_request({"message": "open elsewhere"})
+            return super()._session_config(session_id)
+
+    def build(_context: AgentSessionContext) -> Any:
+        return deep_agent(scripted_model("ok"), checkpointer=checkpointer)
+
+    harness = Harness.start(
+        build, server_class=Server, load_sessions=True, checkpointer=checkpointer
+    )
+    session_id = await harness.new_session()
+    await harness.server.close_session(session_id=session_id)
+
+    held_elsewhere.add(session_id)
+    with pytest.raises(RequestError):
+        await harness.server.delete_session(session_id=session_id)
+
+    listed = await harness.server.list_sessions()
+    assert [info.session_id for info in listed.sessions] == [session_id]

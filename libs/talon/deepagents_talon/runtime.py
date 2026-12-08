@@ -190,6 +190,13 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
         "reload_subagent_configuration",
     }
 )
+_ATTACHMENT_DESCRIPTION = (
+    "In each snapshot, tools are attached (null means uninspected). "
+    "For task(tools=[...]), use exact names from selectable_tool_catalogs at the agent's "
+    "zero-based selectable_catalog index. Agents without an index have no selectable catalog. "
+    "agents describes the calling graph. Use latest_agents for the latest graph, "
+    "or reuse agents when latest_agents_same is true."
+)
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
 _DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFER_MCP_TOOLS"
 _SKILL_SCAN_LIMIT = 500
@@ -797,14 +804,11 @@ class DeepAgentRuntime:
         return resolved, local_subagents
 
     def _planner_attachment_tool(self, attachments: list[Attachment]) -> BaseTool:
-        @tool
+        @tool(
+            description="Inspect Planner Worker attachments. " + _ATTACHMENT_DESCRIPTION,
+        )
         async def get_agent_tools() -> dict[str, object]:
-            """Inspect Planner Worker roles and selectable tools from the assistant catalog."""
-            return {
-                "agents": attachments,
-                "latest_agents": self._planner_attachments,
-                "current_turn_uses_previous_graph": attachments is not self._planner_attachments,
-            }
+            return _attachment_response(attachments, self._planner_attachments)
 
         return get_agent_tools
 
@@ -1382,17 +1386,15 @@ class DeepAgentRuntime:
             self._graph = graph
 
     def _attachment_tool(self, attachments: list[Attachment]) -> BaseTool:
-        @tool
+        @tool(
+            description=(
+                "Inspect active tool attachments without credentials or prompt contents. "
+                + _ATTACHMENT_DESCRIPTION
+                + " Saved edits require reload. Running turns and tasks retain old capabilities; "
+                "use list_subagents and cancel_subagent before claiming revocation is complete."
+            ),
+        )
         async def get_agent_tools() -> dict[str, object]:
-            """Inspect active tool attachments without credentials or prompt contents.
-
-            Each agent's `tools` are what its configuration attached; only the names in
-            its `selectable_tools` can be passed to task(tools=[...]). The two lists come
-            from different catalogs, so a name in one may be absent from the other.
-            Null tools mean an opaque compiled/remote agent has not been inspected.
-            Saved edits require reload. Running turns and tasks retain old capabilities;
-            use list_subagents and cancel_subagent before claiming revocation is complete.
-            """
             try:
                 resolved = await asyncio.to_thread(self._resolve_subagents)
             except Exception:  # noqa: BLE001  # never return configuration contents
@@ -1400,10 +1402,8 @@ class DeepAgentRuntime:
             else:
                 changed = resolved != self._resolved_subagents
             return {
-                "agents": attachments,
-                "latest_agents": self._attachments,
+                **_attachment_response(attachments, self._attachments),
                 "saved_changes_inactive": changed or self._mcp_reload_failed,
-                "current_turn_uses_previous_graph": attachments is not self._attachments,
                 "running_tasks": "Running turns and tasks retain their original capabilities.",
             }
 
@@ -1909,6 +1909,37 @@ class DeepAgentRuntime:
             else:
                 kept.append(routed)
         return kept
+
+
+def _attachment_response(calling: list[Attachment], latest: list[Attachment]) -> dict[str, object]:
+    catalogs: dict[tuple[str, ...], int] = {}
+    response: dict[str, object] = {
+        "current_turn_uses_previous_graph": calling is not latest,
+        "agents": _attachment_rows(calling, catalogs),
+    }
+    if calling == latest:
+        response["latest_agents_same"] = True
+    else:
+        response["latest_agents"] = _attachment_rows(latest, catalogs)
+    response["selectable_tool_catalogs"] = [list(names) for names in catalogs]
+    return response
+
+
+def _attachment_rows(
+    attachments: list[Attachment], catalogs: dict[tuple[str, ...], int]
+) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for attachment in attachments:
+        row: dict[str, object] = {
+            "name": attachment["name"],
+            "mode": attachment["mode"],
+            "tools": attachment["tools"],
+        }
+        if "selectable_tools" in attachment:
+            names = tuple(attachment["selectable_tools"])
+            row["selectable_catalog"] = catalogs.setdefault(names, len(catalogs))
+        rows.append(row)
+    return rows
 
 
 def _routed_memory_path(raw: str, memory_dir: Path | None) -> str | None:

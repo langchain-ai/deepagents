@@ -1040,10 +1040,9 @@ async def test_runtime_and_host_isolate_planner_and_main_worker_pools_and_catalo
         )
         await asyncio.wait_for(planner_started.wait(), timeout=5)
 
-        worker_attachment = next(
-            item for item in runtime._planner_attachments if item["name"] == "worker"
-        )
-        selectable = set(worker_attachment.get("selectable_tools", []))
+        inventory = await runtime._planner_attachment_tool(runtime._planner_attachments).ainvoke({})
+        worker = next(item for item in inventory["agents"] if item["name"] == "worker")
+        selectable = set(inventory["selectable_tool_catalogs"][worker["selectable_catalog"]])
         assert {"planner_only_action", "main_action"}.issubset(selectable)
         assert not (
             selectable
@@ -1096,15 +1095,38 @@ async def test_planner_workers_cannot_be_granted_delete_conversations(tmp_path: 
     await runtime.start()
     try:
         assert "delete_conversations" in runtime._full_tool_catalog
+        graph = runtime._create_planner_graph()
+        old_view = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
+        inventory = await old_view.ainvoke({})
+        assert inventory["latest_agents_same"] is True
+        assert "latest_agents" not in inventory
+        catalogs = inventory["selectable_tool_catalogs"]
+        assert len(catalogs) == 1
+        assert "delete_conversations" not in catalogs[0]
+        agents = {item["name"]: item for item in inventory["agents"]}
+        assert (
+            agents["worker"]["selectable_catalog"] == agents["cleaner"]["selectable_catalog"] == 0
+        )
+        assert "delete_conversations" not in (agents["cleaner"]["tools"] or [])
+
+        @tool
+        def research_lookup() -> str:
+            """Return a research result."""
+            return "result"
+
+        (cleaner_dir / "AGENTS.md").unlink()
+        runtime._replace_runtime_tools([research_lookup])
+        await runtime.reload_subagent_configuration()
         runtime._create_planner_graph()
-        worker_attachment = next(
-            item for item in runtime._planner_attachments if item["name"] == "worker"
-        )
-        assert "delete_conversations" not in worker_attachment.get("selectable_tools", [])
-        cleaner_attachment = next(
-            item for item in runtime._planner_attachments if item["name"] == "cleaner"
-        )
-        assert "delete_conversations" not in (cleaner_attachment.get("tools") or [])
-        assert "delete_conversations" not in cleaner_attachment.get("selectable_tools", [])
+        previous = await old_view.ainvoke({})
+        assert previous["current_turn_uses_previous_graph"] is True
+        assert "latest_agents_same" not in previous
+        assert {item["name"] for item in previous["agents"]} == {"worker", "cleaner"}
+        (latest_worker,) = previous["latest_agents"]
+        assert latest_worker["name"] == "worker"
+        catalogs = previous["selectable_tool_catalogs"]
+        assert len(catalogs) == 2
+        assert "research_lookup" not in catalogs[agents["worker"]["selectable_catalog"]]
+        assert "research_lookup" in catalogs[latest_worker["selectable_catalog"]]
     finally:
         await runtime.stop()

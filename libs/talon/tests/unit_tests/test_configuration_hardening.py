@@ -69,7 +69,8 @@ async def test_review_apply_verify_and_rollback(tmp_path, monkeypatch, fixture):
         result = await runtime._subagent_reload_tool().ainvoke({})
         assert result["status"] == fixture["status"]
         after = await _inventory(runtime)
-        agents = {agent["name"]: agent["tools"] for agent in after["latest_agents"]}
+        assert after["latest_agents_same"] is True
+        agents = {agent["name"]: agent["tools"] for agent in after["agents"]}
         assert agents["internal-research"] == fixture["expected"]
         assert after["saved_changes_inactive"] == (fixture["status"] == "failed")
         assert (await old_inventory.ainvoke({}))["current_turn_uses_previous_graph"] == (

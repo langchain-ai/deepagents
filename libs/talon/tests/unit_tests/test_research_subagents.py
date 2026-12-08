@@ -170,10 +170,16 @@ async def test_research_boundaries(tmp_path, monkeypatch, background, name, atta
         )
         inventory = await _inventory(runtime)
         agent = next(item for item in inventory["agents"] if item["name"] == name)
-        if name == "prepared":
-            assert "read_file" in agent["selectable_tools"]
-            assert "task" not in agent["selectable_tools"]
-        else:
+        catalogs = inventory["selectable_tool_catalogs"]
+        assert len(catalogs) == 1
+        assert {
+            item["name"]: item["selectable_catalog"]
+            for item in inventory["agents"]
+            if "selectable_catalog" in item
+        } == {"researcher": 0, "prepared": 0}
+        assert {"read_file", "lookup"} <= set(catalogs[0])
+        assert "task" not in catalogs[0]
+        if name == "researcher":
             assert agent["tools"] == (["lookup"] if attached else [])
         assert private not in json.dumps(inventory)
     finally:
@@ -630,6 +636,11 @@ async def test_attachment_reload_and_invalid_edits_retain_effective_graph(tmp_pa
     await runtime.start()
     try:
         old_view = runtime._graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
+        await runtime.reload_subagent_configuration()
+        equivalent = await old_view.ainvoke({})
+        assert equivalent["current_turn_uses_previous_graph"] is True
+        assert equivalent["latest_agents_same"] is True
+        assert "latest_agents" not in equivalent
         _write_agent(tmp_path, "[second]")
         assert (await _inventory(runtime))["saved_changes_inactive"]
         assert runtime._attachments[1]["tools"] == ["first"]
@@ -640,6 +651,9 @@ async def test_attachment_reload_and_invalid_edits_retain_effective_graph(tmp_pa
         assert previous["current_turn_uses_previous_graph"]
         assert previous["agents"][1]["tools"] == ["first"]
         assert previous["latest_agents"][1]["tools"] == ["second"]
+        assert len(previous["selectable_tool_catalogs"]) == 1
+        assert previous["agents"][1]["selectable_catalog"] == 0
+        assert previous["latest_agents"][1]["selectable_catalog"] == 0
         active = runtime._graph
         for tools in ("null", "lookup", "[lookup, lookup]", "[1]", "[missing]"):
             _write_agent(tmp_path, tools)

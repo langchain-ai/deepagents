@@ -1342,6 +1342,14 @@ class TalonHost:
         conversation_root: str,
         provider: str | None,
     ) -> bool:
+        """Report whether `message` is the Owner's turn in the bound Home Conversation.
+
+        A shared Home keeps one agent history for every sender, so anyone the
+        channel lets talk to Talon there can see Planner content from earlier
+        Owner turns. This is accepted for now.
+
+        TODO: Give other senders in a shared Home their own agent history.
+        """
         state = self._planner_state
         home = state.home
         if not self._planner_accepts_work() or home is None:

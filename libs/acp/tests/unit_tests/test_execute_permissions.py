@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Interrupt, StateSnapshot
 
+from deepagents_acp._session import _Session
 from deepagents_acp.server import AgentServerACP
 from tests.chat_model import GenericFakeChatModel
 
@@ -23,7 +24,7 @@ def server() -> AgentServerACP:
     server = AgentServerACP(agent=graph)
     client = AsyncMock()
     server.on_connect(client)
-    server._session_cwds["session"] = "/project"
+    server._sessions["session"] = _Session(cwd="/project")
     return server
 
 
@@ -117,13 +118,13 @@ async def test_argument_key_order_does_not_change_command(server: AgentServerACP
 
 @pytest.mark.parametrize(
     ("attribute", "value"),
-    [("_session_cwds", "/other"), ("_session_modes", "different"), ("_session_models", "other")],
+    [("cwd", "/other"), ("mode", "different"), ("model", "other")],
 )
 async def test_changed_session_context_requires_approval(
     server: AgentServerACP, attribute: str, value: str
 ) -> None:
     await request(server, {"command": "ls"})
-    getattr(server, attribute)["session"] = value
+    setattr(server._sessions["session"], attribute, value)
     server._conn.request_permission.reset_mock()
     assert await request(server, {"command": "ls"}, "reject") == [{"type": "reject"}]
     server._conn.request_permission.assert_awaited_once()
@@ -131,7 +132,7 @@ async def test_changed_session_context_requires_approval(
 
 async def test_other_session_cannot_reuse_permission(server: AgentServerACP) -> None:
     await request(server, {"command": "ls"})
-    server._session_cwds["other"] = "/project"
+    server._sessions["other"] = _Session(cwd="/project")
     server._conn.request_permission.reset_mock()
     assert await request(server, {"command": "ls"}, "reject", "other") == [{"type": "reject"}]
     server._conn.request_permission.assert_awaited_once()
@@ -174,7 +175,7 @@ async def test_invalid_request_has_no_always_allow_option(
 
 
 async def test_missing_context_cannot_grant_reusable_permission(server: AgentServerACP) -> None:
-    server._session_cwds.clear()
+    server._sessions.clear()
     assert await request(server, {"command": "ls"}) == [{"type": "reject"}]
     assert not server._allowed_execute_commands
 
@@ -212,7 +213,7 @@ async def test_client_cancellation_rejects(server: AgentServerACP) -> None:
 async def test_forgetting_session_discards_permission(server: AgentServerACP) -> None:
     await request(server, {"command": "ls"})
     server._forget_session("session")
-    server._session_cwds["session"] = "/project"
+    server._sessions["session"] = _Session(cwd="/project")
     server._conn.request_permission.reset_mock()
     assert await request(server, {"command": "ls"}, "reject") == [{"type": "reject"}]
     server._conn.request_permission.assert_awaited_once()

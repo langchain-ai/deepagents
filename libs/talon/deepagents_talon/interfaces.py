@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     )
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
-    from deepagents_talon.planner import PlannerMessageHandler
+    from deepagents_talon.planner import PlannerMainAgentHandler, PlannerMessageHandler
     from deepagents_talon.questions import QuestionHandler
 
 
@@ -207,7 +207,7 @@ class AgentRequest:
     planner_message_handler: PlannerMessageHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
-    planner_main_agent_handler: PlannerMessageHandler | None = field(
+    planner_main_agent_handler: PlannerMainAgentHandler | None = field(
         default=None, kw_only=True, repr=False, compare=False
     )
     model: str | None = field(default=None, kw_only=True)

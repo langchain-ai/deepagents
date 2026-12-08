@@ -221,7 +221,6 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     # Outside Home Conversation: tool hidden and GOALS.md not injected.
     await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
     assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
-    assert seen[-1].system_message is base_request.system_message
     assert seen[-1].messages == base_request.messages
 
     # Inside Home Conversation with handler bound: both tool and GOALS.md present.
@@ -472,6 +471,9 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         await runtime.invoke(AgentRequest(conversation_id="other:0", text="hi"))
         assert "message_planner" not in model.bound_tool_names[-1]
         other_prompt = model.system_prompts[-1]
+        assert "`/planner on`" in other_prompt
+        assert "private DM" in other_prompt
+        assert "Secret owner goal" not in other_prompt
         assert not any("<planner_goals" in msg.text for msg in model.model_messages[-1])
 
         # Home Conversation turn: both GOALS.md and message_planner are visible.

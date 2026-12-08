@@ -725,6 +725,13 @@ def current_planner_history_scope() -> ArchiveScope:
     return PLANNER_ARCHIVE_SCOPE
 
 
+_NON_HOME_PLANNER_INSTRUCTIONS = (
+    "The Owner can enable Talon's Planner and bind its Home Conversation by sending "
+    "`/planner on` in a private DM with Talon. To add goals, the Owner sends them in plain "
+    "language in that conversation. The Owner can use `/planner` to check status, "
+    "`/planner off` to disable it, or `/planner reset` to reset the Planner session."
+)
+
 _HOME_PLANNER_INSTRUCTIONS = (
     "You have an active Planner pursuing long-horizon Goals asynchronously in the background. "
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
@@ -840,7 +847,16 @@ class PlannerHomeMiddleware(AgentMiddleware):
                 for item in request.tools
                 if getattr(item, "name", "") not in self.home_only_tools
             ]
-            return await handler(request.override(tools=filtered))
+            if _IN_SUBAGENT.get():
+                return await handler(request.override(tools=filtered))
+            return await handler(
+                request.override(
+                    tools=filtered,
+                    system_message=_append_system_text(
+                        request.system_message, _NON_HOME_PLANNER_INSTRUCTIONS
+                    ),
+                )
+            )
 
         tools = list(request.tools)
         if PLANNER_MESSAGE_HANDLER.get() is None:

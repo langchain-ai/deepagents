@@ -503,30 +503,83 @@ async def test_fork_is_rejected(tmp_path, source):
 
 
 @pytest.mark.parametrize(
-    "selection",
-    [{"tools": ["missing"]}, {"tools": ["task"]}, {"tools": ["read_file", "read_file"]}],
+    ("selection", "errors"),
+    [
+        (["task"], ["Unknown tool 'task'"]),
+        (
+            ["openswe_create_thread", "missing", "read_file", "read_file"],
+            [
+                "Unknown tool 'openswe_create_thread'",
+                "Did you mean openswe_start_thread?",
+                "Unknown tool 'missing'",
+                "Duplicate tool 'read_file'",
+            ],
+        ),
+    ],
 )
 @pytest.mark.parametrize("name", ["researcher", "prepared"])
-async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, name):
+async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, errors, name):
     _write_agent(tmp_path)
     _write_agent(tmp_path, name="prepared")
+
+    @tool
+    def openswe_start_thread() -> str:
+        """Start a thread."""
+        return "Thread started"
+
     parent = ToolModel(
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[_call("task", subagent_type=name, description="Work", **selection)],
+                tool_calls=[_call("task", subagent_type=name, description="Work", tools=selection)],
             ),
             AIMessage(content="Done"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _call(
+                        "task",
+                        subagent_type=name,
+                        description="Work",
+                        tools=["openswe_start_thread"],
+                    )
+                ],
+            ),
+            AIMessage(content="Delegated"),
         ]
     )
-    child = ToolModel(responses=[AIMessage(content="Must not run")])
-    runtime = _runtime(tmp_path, monkeypatch, parent, child)
+    child = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call("openswe_start_thread")]),
+            AIMessage(content="Worker finished"),
+        ]
+    )
+    runtime = _runtime(tmp_path, monkeypatch, parent, child, tools=[openswe_start_thread])
     await runtime.start()
     try:
+        events = []
+        runtime.background.set_lifecycle_handler(events.append)
         await runtime.invoke(AgentRequest("chat", "Work"))
-        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        message = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
+        assert message.tool_call_id == "task"
+        assert message.status == "error"
+        for error in errors:
+            assert error in message.content
+        assert not events
+        assert not runtime.background.active_jobs()
+        assert not runtime.background.results("chat")
         assert not child._seen
-        assert "Specify tools" in next(iter(runtime.background.results("chat").values()))
+
+        await runtime.invoke(AgentRequest("chat", "Retry"))
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert events[0].kind == "started"
+        assert any(
+            "Worker finished" in result for result in runtime.background.results("chat").values()
+        )
+        assert any(
+            isinstance(message, ToolMessage) and message.content == "Thread started"
+            for message in child._seen[-1]
+        )
     finally:
         await runtime.stop()
 

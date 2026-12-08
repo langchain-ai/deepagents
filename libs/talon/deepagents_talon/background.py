@@ -132,7 +132,11 @@ _INSTRUCTIONS = (
 _SCHEDULED_INSTRUCTIONS = (
     "This is a scheduled run with nobody to talk to while it works. Delegating to a subagent "
     "runs it to completion and returns its result to you "
-    "directly, so act on that result in this same turn -- no later turn will."
+    "directly, so act on that result in this same turn -- no later turn will. "
+    "Talon automatically posts your final reply to the job's configured thread or channel. "
+    "Put the reminder or report itself in your final reply, including requested mentions "
+    "and reference links. Use a messaging tool only if the job explicitly requests separate "
+    "delivery to a different destination, such as a DM."
 )
 
 

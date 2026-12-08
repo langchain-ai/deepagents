@@ -1966,7 +1966,8 @@ class TalonHost:
             metadata["model_content"] = content
 
         operator = not unattended and _is_operator(channel, route.message)
-        metadata["talon_operator_ref"] = _review_operator(route, content, operator=operator)
+        metadata.pop("talon_operator_ref", None)
+        operator_ref = _review_operator(route, content, operator=operator)
         review_epoch = self._proactive_epoch
 
         typing_task = asyncio.create_task(
@@ -2022,6 +2023,7 @@ class TalonHost:
                     )
                 ),
                 tool_approval_operator=operator,
+                history_operator_ref=operator_ref,
                 message_handler=message_handler,
                 breakout_handler=breakout_handler,
                 question_handler=question_handler,
@@ -2067,7 +2069,7 @@ class TalonHost:
             suppress_result=suppress_result,
         )
         self._queue_proactive_after_turn(
-            review_epoch, eligible=is_home and bool(metadata["talon_operator_ref"])
+            review_epoch, eligible=is_home and operator_ref is not None
         )
 
     def _breakout_handler(
@@ -2398,6 +2400,7 @@ class TalonHost:
         | None = None,
         authorization_handler: Callable[[AuthorizationEvent], Awaitable[str | None]] | None = None,
         tool_approval_operator: bool = False,
+        history_operator_ref: str | None = None,
         message_handler: ProgressMessageHandler | None = None,
         model: str | None = None,
         breakout_handler: BreakoutHandler | None = None,
@@ -2426,6 +2429,7 @@ class TalonHost:
                         conversation_id=conversation_id,
                         text=text,
                         metadata=metadata,
+                        history_operator_ref=history_operator_ref,
                         approval_handler=approval_handler,
                         authorization_handler=authorization_handler,
                         message_handler=message_handler,

@@ -1798,8 +1798,7 @@ class DeepAgentRuntime:
         pinned_skills: Sequence[str] = (),
     ) -> object:
         attribution = {"talon_history_source": source}
-        operator = request.metadata.get("talon_operator_ref")
-        if source == "user" and isinstance(operator, str):
+        if source == "user" and (operator := request.history_operator_ref) is not None:
             attribution["talon_operator_ref"] = operator
         state = await self._invoke_with_retries(
             content,

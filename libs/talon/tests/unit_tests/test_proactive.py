@@ -183,6 +183,8 @@ async def test_persisted_cursor_and_inbox_prevent_repeated_follow_up(tmp_path: P
         agent.cursor = 2
         await host.receive_message(channel, _dm("owner", "Any update?", "dm-home"))
         await asyncio.wait_for(host._tasks["slack:dm-home"], timeout=2)
+        assert agent.requests[-1].history_operator_ref == owner_ref("owner")
+        assert "talon_operator_ref" not in agent.requests[-1].metadata
         await _drained(host)
         assert agent.calls == 2
         await host.receive_message(channel, _dm("owner", "/proactive", "dm-home"))
@@ -221,23 +223,17 @@ async def test_archive_review_uses_only_attributed_main_turns_across_home_sessio
             return {"messages": [AIMessage("done")]}
 
         runtime._graph = type("Graph", (), {"ainvoke": staticmethod(graph_invoke)})()
-        for session, text, metadata in (
-            ("prior", "prior operator turn", {"talon_operator_ref": ref}),
-            ("current", "current operator turn", {"talon_operator_ref": ref}),
-            ("current", "other sender", {"talon_operator_ref": owner_ref("other")}),
-            (
-                "current",
-                "relay from Planner",
-                {"talon_operator_ref": ref, "planner_delivery": True},
-            ),
-            (
-                "current",
-                "background chatter",
-                {"talon_operator_ref": ref, "background_delivery": True},
-            ),
-            ("current", "unattributed legacy turn", {}),
+        for session, text, operator_ref, metadata in (
+            ("prior", "prior operator turn", ref, {}),
+            ("current", "current operator turn", ref, {}),
+            ("current", "other sender", owner_ref("other"), {}),
+            ("current", "relay from Planner", ref, {"planner_delivery": True}),
+            ("current", "background chatter", ref, {"background_delivery": True}),
+            ("current", "unattributed legacy turn", None, {}),
+            ("current", "untrusted metadata", None, {"talon_operator_ref": ref}),
         ):
-            await runtime._invoke_until_text(AgentRequest(session, text, metadata), None)
+            request = AgentRequest(session, text, metadata, history_operator_ref=operator_ref)
+            await runtime._invoke_until_text(request, None)
         for scope, session in ((elsewhere, "unrelated"), (PLANNER_ARCHIVE_SCOPE, "planner:0")):
             attributed = HumanMessage(
                 "out of scope",

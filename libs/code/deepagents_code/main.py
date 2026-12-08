@@ -3861,6 +3861,7 @@ async def _run_acp_cli_async(
                     model=session_model.model,
                     assistant_id=assistant_id,
                     tools=tools,
+                    mcp_tools=mcp_tools,
                     mcp_server_info=mcp_server_info,
                     checkpointer=checkpointer,
                     async_subagents=async_subagents,

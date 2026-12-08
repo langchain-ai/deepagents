@@ -332,6 +332,22 @@ class TestAuthPromptScreen:
             await pilot.pause()
             assert app.screen.query_one("#auth-prompt-input", Input).password is True
 
+    async def test_key_input_never_copies_or_cuts_its_value(self) -> None:
+        """Ctrl+C and Ctrl+X leave the clipboard and the key untouched."""
+        app = _AuthHostApp()
+        async with app.run_test() as pilot:
+            app.show_prompt("anthropic", "ANTHROPIC_API_KEY")
+            await pilot.pause()
+            field = app.screen.query_one("#auth-prompt-input", Input)
+            field.value = "sk-secret"
+            field.focus()
+            field.action_select_all()
+            await pilot.press("ctrl+c", "ctrl+x")
+            value = field.value
+
+        assert app.clipboard == ""
+        assert value == "sk-secret"
+
     async def test_provider_instructions_precede_advanced_details(self) -> None:
         """The default prompt starts with acquisition guidance, not env precedence."""
         app = _AuthHostApp()
@@ -3387,26 +3403,3 @@ class TestRegionEndpointMapping:
     def test_self_hosted_endpoint_is_custom(self) -> None:
         """Any endpoint outside the SaaS set classifies as Custom."""
         assert _region_for_endpoint("https://self.example.com") == Region.CUSTOM
-
-
-async def test_key_input_never_copies_or_cuts_its_value() -> None:
-    """Textual's copy sends the selection to the terminal as OSC 52."""
-    from textual.app import App, ComposeResult
-
-    from deepagents_code.tui.widgets.auth import _SecretInput
-
-    class _Host(App[None]):
-        def compose(self) -> ComposeResult:
-            yield _SecretInput(value="sk-secret", password=True)
-
-    app = _Host()
-    async with app.run_test() as pilot:
-        field = app.query_one(_SecretInput)
-        field.focus()
-        field.action_select_all()
-        await pilot.press("ctrl+c")
-        await pilot.press("ctrl+x")
-        value = field.value
-
-    assert app.clipboard == ""
-    assert value == "sk-secret"

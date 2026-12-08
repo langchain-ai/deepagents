@@ -196,6 +196,7 @@ class TaskTools(AgentMiddleware):
         inherit_model_selection: bool = False,
         support_goal: bool = False,
         defer_mcp: bool = True,
+        eager_mcp_tool_limit: int = 0,
     ) -> None:
         """Retain this graph's model, checkpointer, and operator approval policy."""
         self._model = model
@@ -209,6 +210,7 @@ class TaskTools(AgentMiddleware):
         self._inherit_model_selection = inherit_model_selection
         self._support_goal = support_goal
         self._defer_mcp = defer_mcp
+        self._eager_mcp_tool_limit = eager_mcp_tool_limit
         self.tools = (
             SubAgentMiddleware(
                 backend=backend,
@@ -321,6 +323,7 @@ class TaskTools(AgentMiddleware):
             subagent_contract=self._subagent_contract,
             inherit_model_selection=self._inherit_model_selection,
             defer_mcp=self._defer_mcp,
+            eager_mcp_tool_limit=self._eager_mcp_tool_limit,
         )
 
         async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:
@@ -472,12 +475,15 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
     subagent_contract: str | None = None,
     inherit_model_selection: bool = False,
     defer_mcp: bool = True,
+    eager_mcp_tool_limit: int = 0,
 ) -> CompiledSubAgent:
     available = _tool_map(spec.get("tools", []))
     approvals = {
         key: value for key, value in (interrupt_on or {}).items() if value and key in available
     }
-    deferred = deferred_mcp_middleware(available.values(), enabled=defer_mcp)
+    deferred = deferred_mcp_middleware(
+        available.values(), enabled=defer_mcp, eager_tool_limit=eager_mcp_tool_limit
+    )
     if deferred:
         approvals = {
             key: deferred.guard_approval(config=value) if key in deferred.names else value
@@ -560,6 +566,7 @@ def prepare_subagents(  # noqa: PLR0913  # keyword-only knobs keep Worker wiring
     subagent_contract: str | None = None,
     inherit_model_selection: bool = False,
     defer_mcp: bool = True,
+    eager_mcp_tool_limit: int = 0,
 ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[Attachment]]:
     """Resolve exact attachments, compiling fresh roles without inherited middleware.
 
@@ -577,6 +584,7 @@ def prepare_subagents(  # noqa: PLR0913  # keyword-only knobs keep Worker wiring
         inherit_model_selection: Whether local subagents without a pinned model
             inherit the turn's active `/model` and `/effort` selections.
         defer_mcp: Whether Workers discover MCP tools locally before binding them.
+        eager_mcp_tool_limit: Largest MCP tool set a Worker binds without discovery.
 
     Returns:
         SDK definitions and a safe inventory; opaque agents have unknown tools.
@@ -620,7 +628,13 @@ def prepare_subagents(  # noqa: PLR0913  # keyword-only knobs keep Worker wiring
                 original
                 if opaque
                 else _compile_fresh(
-                    spec, model, interrupt_on, backend, defer_mcp=defer_mcp, **fresh_kwargs
+                    spec,
+                    model,
+                    interrupt_on,
+                    backend,
+                    defer_mcp=defer_mcp,
+                    eager_mcp_tool_limit=eager_mcp_tool_limit,
+                    **fresh_kwargs,
                 )
             )
     return prepared, inventory

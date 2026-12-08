@@ -41,6 +41,7 @@ from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_middleware import (
     MAX_TEXT_DOCUMENT_BYTES,
     MCP_TOOL_METADATA_KEY,
+    deferred_mcp_middleware,
     talon_mcp_middleware,
 )
 from deepagents_talon.runtime import DeepAgentRuntime
@@ -79,6 +80,16 @@ def _graph(tools: list[BaseTool]) -> CompiledStateGraph:
     builder.add_edge(START, "tools")
     builder.add_edge("tools", END)
     return builder.compile(checkpointer=InMemorySaver())
+
+
+def _mcp_env(setting: str | None) -> dict[str, str]:
+    """Always defer MCP tools unless the setting selects the default eager limit."""
+    if setting == "default-limit":
+        return {}
+    env = {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
+    if setting is not None:
+        env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
+    return env
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -268,7 +279,7 @@ async def test_mcp_binding_preserves_optional_nested_schema(
     ("provider", "responses"),
     [("openai", None), ("openai", True), ("openai", False), ("anthropic", None)],
 )
-@pytest.mark.parametrize("setting", [None, "1", "0"])
+@pytest.mark.parametrize("setting", [None, "1", "0", "default-limit"])
 async def test_runtime_discovers_and_executes_mcp_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -313,8 +324,9 @@ async def test_runtime_discovers_and_executes_mcp_tool(
         selected = any(
             isinstance(msg, ToolMessage) and msg.tool_call_id == "select" for msg in messages
         )
-        assert discovery.intersection(functions) == (discovery if setting != "0" else set())
-        assert ("remote_search" in functions) is (setting == "0" or selected)
+        eager = setting in {"0", "default-limit"}
+        assert discovery.intersection(functions) == (set() if eager else discovery)
+        assert ("remote_search" in functions) is (eager or selected)
         assert not any(fn.get("defer_loading") for fn in functions.values())
         if "remote_search" in functions and responses is True:
             assert functions["remote_search"]["strict"] is False
@@ -344,7 +356,7 @@ async def test_runtime_discovers_and_executes_mcp_tool(
     runtime = DeepAgentRuntime(
         model="test:model",
         assistant_dir=tmp_path,
-        env={} if setting is None else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": setting},
+        env=_mcp_env(setting),
         tools=loaded.tools,
         middleware=(talon_mcp_middleware(),),
         include_web_tools=False,
@@ -637,3 +649,28 @@ async def test_attachment_text_is_readable(key, is_mcp, payload, mime, readable)
     assert message.content == (
         [{"type": "text", "text": payload.decode()}] if readable and is_mcp else [block]
     )
+
+
+@pytest.mark.parametrize("value", ["-1", "many"])
+def test_eager_mcp_tool_limit_rejects_invalid_env(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ValueError, match="DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"):
+        DeepAgentRuntime(
+            model="test:model",
+            assistant_dir=tmp_path,
+            env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": value},
+        )
+
+
+@pytest.mark.parametrize(("count", "deferred"), [(10, False), (11, True)])
+def test_deferred_mcp_middleware_respects_eager_limit(count: int, *, deferred: bool) -> None:
+    tools = [
+        StructuredTool.from_function(
+            func=lambda: "found",
+            name=f"lookup_{index}",
+            description="Look up a record",
+            metadata={MCP_TOOL_METADATA_KEY: True},
+        )
+        for index in range(count)
+    ]
+    middleware = deferred_mcp_middleware(tools, enabled=True, eager_tool_limit=10)
+    assert (middleware is not None) is deferred

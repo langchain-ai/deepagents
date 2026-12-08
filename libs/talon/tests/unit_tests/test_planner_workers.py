@@ -940,7 +940,13 @@ async def test_main_and_planner_bind_and_restore_turn_context(
             assert current_authorization_handler() is authorize
             return {"messages": [AIMessage(content="planner" if planner else "main")]}
 
-        return SimpleNamespace(ainvoke=invoke)
+        async def get_state(_config: object) -> SimpleNamespace:
+            return SimpleNamespace(next=())
+
+        async def update_state(_config: object, _values: object) -> None:
+            pytest.fail("A completed thread should not need recovery")
+
+        return SimpleNamespace(ainvoke=invoke, aget_state=get_state, aupdate_state=update_state)
 
     monkeypatch.setattr(runtime, "_create_graph", lambda **kw: graph_for(**kw, planner=False))
     monkeypatch.setattr(

@@ -27,6 +27,11 @@ from deepagents_talon.model_selection import (
     _summarization_middleware,
     discover_models,
 )
+from deepagents_talon.planner import (
+    PLANNER_HOME_CHECK,
+    PlannerGoalsMiddleware,
+    PlannerHomeMiddleware,
+)
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config, _wait_for_request
@@ -666,6 +671,41 @@ async def test_summary_falls_back_when_the_agent_calls_a_tool(tmp_path: Path) ->
     await middleware.awrap_model_call(request, handler)
 
     assert "standalone summary" in sent[-1].messages[0].text
+
+
+@pytest.mark.parametrize("home", [False, True], ids=["planner", "home"])
+async def test_summary_instructions_stay_last_with_planner_goals(
+    tmp_path: Path, *, home: bool
+) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    goals = tmp_path / "planner" / "GOALS.md"
+    goals.parent.mkdir()
+    goals.write_text("- Ship planner\n", encoding="utf-8")
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    planner_type = PlannerHomeMiddleware if home else PlannerGoalsMiddleware
+    planner = planner_type(backend=backend, goals_path=str(goals))
+    sent: list[ModelRequest[Any]] = []
+
+    async def model(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        reply = "the summary" if len(sent) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        return await planner.awrap_model_call(seen, model)
+
+    token = PLANNER_HOME_CHECK.set(lambda: True)
+    try:
+        await middleware.awrap_model_call(request, handler)
+    finally:
+        PLANNER_HOME_CHECK.reset(token)
+
+    fork, main = sent
+    assert "Do not call any tools" in fork.messages[-1].text
+    assert not any("planner_goals" in message.text for message in fork.messages)
+    assert fork.system_message == main.system_message
+    assert "Ship planner" in main.messages[-1].text
+    assert "the summary" in main.messages[0].text
 
 
 def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) -> None:

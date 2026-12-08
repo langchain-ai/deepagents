@@ -58,6 +58,7 @@ from deepagents_code.model_config import (
 )
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.effort import ACTIVE_EFFORT
+from deepagents_talon.planner import SKIP_GOALS_MESSAGE
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
@@ -435,15 +436,20 @@ class _PromptSharingSummarization(SummarizationMiddleware):
 
 @contextmanager
 def _summary_call() -> Generator[None]:
-    """Tag the model call as an internal summary, so it is neither streamed nor kept."""
+    """Tag the model call as an internal summary, so it is neither streamed nor kept.
+
+    Planner goals are left out, so the summary instructions stay the model's last input.
+    """
     extra: RunnableConfig = {
         "metadata": {"lc_source": "summarization", **internal_call_metadata()},
         "tags": [TAG_NOSTREAM],
     }
     token = var_child_runnable_config.set(merge_configs(ensure_config(), extra))
+    goals = SKIP_GOALS_MESSAGE.set(True)
     try:
         yield
     finally:
+        SKIP_GOALS_MESSAGE.reset(goals)
         var_child_runnable_config.reset(token)
 
 

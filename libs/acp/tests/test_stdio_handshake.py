@@ -68,7 +68,7 @@ _FAILING_SERVER = textwrap.dedent(
             raise ModelInvalidRequestError(
                 "400 function_declarations[3].parameters.properties: only allowed for "
                 "OBJECT type (POST https://generativelanguage.googleapis.com/v1beta/"
-                "models/gemini:streamGenerateContent?key=AIzaSyFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK)"
+                "models/gemini:streamGenerateContent?key=" + "AI" + "za" + "x" * 35 + ")"
             )
             yield
 

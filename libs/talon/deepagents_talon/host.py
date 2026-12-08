@@ -1129,9 +1129,12 @@ class TalonHost:
         if (store := self._cron_store()) is not None:
             store.resume_planner_wakes()
         verb = "rebound" if rebound else "bound"
-        return (
+        reply = (
             f"Planner enabled. Home Conversation {verb} to {home.channel}:{home.conversation_id}."
         )
+        if home.update_conversation_id != home.conversation_id:
+            reply += " Planner updates will start new posts in this Slack channel."
+        return reply
 
     async def _disable_planner(self) -> str:
         return await self._change_planner_lifecycle(disable=True)
@@ -1388,8 +1391,10 @@ class TalonHost:
         if home is None or not self._planner_binding_is_current(binding):
             return "Planner Home Conversation is unavailable."
         target = None
-        if thread is not None and thread != home.conversation_root:
-            target = self._planner_state.thread(thread)
+        if thread is not None:
+            target = (
+                home if thread == home.conversation_root else self._planner_state.thread(thread)
+            )
             if target is None:
                 return (
                     f"Unknown thread {thread!r}. Use a ref from a thread handoff, or omit thread."
@@ -1397,6 +1402,8 @@ class TalonHost:
         self._planner_deliveries.append(_PlannerDelivery(binding, text, target))
         self._start_planner_delivery_drain()
         if target is None:
+            if home.update_conversation_id != home.conversation_id:
+                return "Queued message for Main Agent as a new post in the Home Slack channel."
             return "Queued message for Main Agent in Home Conversation."
         return f"Queued message for Main Agent in thread {thread}."
 
@@ -1486,7 +1493,14 @@ class TalonHost:
             message=ChannelMessage(
                 conversation_id=target.conversation_id,
                 text=_format_planner_delivery_prompt(
-                    delivery.text, thread=delivery.thread is not None
+                    delivery.text,
+                    audience=(
+                        "this thread"
+                        if delivery.thread is not None
+                        else "this channel"
+                        if target != delivery.binding.home
+                        else "the Owner"
+                    ),
                 ),
                 sender_id=target.sender_id,
                 metadata=metadata,
@@ -1504,6 +1518,14 @@ class TalonHost:
         target = delivery.thread or binding.home
         if target is None or not self._planner_binding_is_current(binding):
             return True
+        if delivery.thread is None and target.update_conversation_id != target.conversation_id:
+            channel_id = target.update_conversation_id
+            target = replace(
+                target,
+                conversation_id=channel_id,
+                conversation_root=self._conversation_root(target.channel, channel_id),
+                history_chat=channel_id,
+            )
         resolved = await self._home_channel(target)
         if resolved is None:
             logger.warning("Planner delivery channel %s not found", target.channel)
@@ -3499,8 +3521,7 @@ def _conversation_key(provider: str, conversation_id: str) -> str:
     return f"{provider}:{conversation_id}"
 
 
-def _format_planner_delivery_prompt(message: str, *, thread: bool = False) -> str:
-    audience = "this thread" if thread else "the Owner"
+def _format_planner_delivery_prompt(message: str, *, audience: str) -> str:
     return (
         f"The persistent Planner sent the following message for {audience}. "
         "Relay or contextualize it concisely in your reply, or stay silent if nothing needs to "

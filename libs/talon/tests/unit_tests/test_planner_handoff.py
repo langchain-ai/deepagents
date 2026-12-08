@@ -718,7 +718,7 @@ async def test_thread_handoff_links_thread_for_planner_updates(tmp_path: Path) -
     async def handle_main(request: AgentRequest) -> AgentResult:
         if request.metadata.get("planner_delivery"):
             agent.delivery_done.set()
-            return AgentResult(text="Thread update: rollout scheduled.")
+            return AgentResult(text=request.text.split("<planner_message>\n")[1].split("\n")[0])
         assert request.planner_message_handler is not None
         replies.append(await request.planner_message_handler("Track the SPIRE rollout"))
         return AgentResult(text="Added to the plan.")
@@ -726,8 +726,10 @@ async def test_thread_handoff_links_thread_for_planner_updates(tmp_path: Path) -
     async def handle_planner(request: AgentRequest) -> AgentResult:
         handler = request.planner_main_agent_handler
         assert handler is not None
-        replies.append(await handler("Rollout scheduled", thread="slack:C-group:1.0"))
-        replies.append(await handler("Nope", thread="slack:C-unknown:2.0"))
+        replies.append(await handler("Rollout scheduled", thread="slack:C123:1.0"))
+        replies.append(await handler("Nope", thread="slack:C999:2.0"))
+        await handler("Weekly Planner update")
+        await handler("Another Planner update")
         return AgentResult(text="")
 
     agent.on_main = handle_main
@@ -735,24 +737,29 @@ async def test_thread_handoff_links_thread_for_planner_updates(tmp_path: Path) -
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
     try:
-        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "C123:0.0", is_dm=False))
+        assert "new posts in this Slack channel" in channel.sent[-1][1]
         await host.receive_message(
-            channel, _dm("owner-1", "add this as a goal", "C-group:1.0", is_dm=False)
+            channel, _dm("owner-1", "add this as a goal", "C123:1.0", is_dm=False)
         )
-        await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        assert host._planner_delivery_task is not None
+        await asyncio.wait_for(host._planner_delivery_task, timeout=2)
 
-        assert "[main_agent | thread: slack:C-group:1.0]" in agent.planner_requests[0].text
+        assert "[main_agent | thread: slack:C123:1.0]" in agent.planner_requests[0].text
         assert replies[0].startswith("Queued message for Planner")
         assert replies[2].startswith("Unknown thread")
         (linked,) = host.planner_state.threads
-        assert (linked.conversation_id, linked.is_dm) == ("C-group:1.0", False)
+        assert (linked.conversation_id, linked.is_dm) == ("C123:1.0", False)
         assert load_planner_state(config.planner_state_path).threads == (linked,)
-        (delivery,) = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
-        assert "Rollout scheduled" in delivery.text
-        assert delivery.planner_message_handler is None
-        assert ("C-group:1.0", "Thread update: rollout scheduled.") in channel.sent
-        assert not any(conversation == "dm-home" for conversation, _ in channel.sent[1:])
+        deliveries = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
+        assert all(r.planner_message_handler is None for r in deliveries)
+        assert all(r.planner_home_check is None for r in deliveries)
+        assert channel.sent[-3:] == [
+            ("C123:1.0", "Rollout scheduled"),
+            ("C123", "Weekly Planner update"),
+            ("C123", "Another Planner update"),
+        ]
     finally:
         await host.stop()
 

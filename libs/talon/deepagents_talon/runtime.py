@@ -1111,8 +1111,11 @@ class DeepAgentRuntime:
         if getattr(snapshot, "next", ()) or getattr(snapshot, "interrupts", ()) or not values:
             return False
         token = ACTIVE_MODEL.set(await self._turn_model(model))
+        assistant_id = TalonConfig.from_env(self.env).assistant_id
         try:
-            with self._maintenance_trace(conversation_id, "talon_idle_compaction"):
+            with langsmith_trace_context(
+                self.env, assistant_id=assistant_id, conversation_id=conversation_id, metadata={}
+            ):
                 update = await summarization.acompact(values)
                 if update is None:
                     return False
@@ -1120,18 +1123,6 @@ class DeepAgentRuntime:
         finally:
             ACTIVE_MODEL.reset(token)
         return True
-
-    def _maintenance_trace(self, conversation_id: str, name: str) -> contextlib.ExitStack:
-        assistant_id = TalonConfig.from_env(self.env).assistant_id
-        stack = contextlib.ExitStack()
-        stack.enter_context(
-            langsmith_trace_context(
-                self.env, assistant_id=assistant_id, conversation_id=conversation_id, metadata={}
-            )
-        )
-        if langsmith_tracing_enabled(self.env):
-            stack.enter_context(trace(name, tags=["deepagents-talon", f"talon:{name}"]))
-        return stack
 
     async def recover_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the latest committed checkpoint."""

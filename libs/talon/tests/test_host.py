@@ -2577,8 +2577,8 @@ class CompactingAgent(BlockingAgent):
 async def test_idle_main_thread_compacts_after_inactivity(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = CompactingAgent()
-    config = _config(tmp_path, {"DEEPAGENTS_TALON_IDLE_COMPACT_SECONDS": "0.05"})
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.05
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
@@ -2593,8 +2593,8 @@ async def test_idle_main_thread_compacts_after_inactivity(tmp_path: Path) -> Non
 async def test_activity_restarts_idle_compaction_clock(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = CompactingAgent()
-    config = _config(tmp_path, {"DEEPAGENTS_TALON_IDLE_COMPACT_SECONDS": "0.3"})
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.3
     await host.start()
     try:
         for text in ("one", "two", "three"):
@@ -2611,8 +2611,8 @@ async def test_activity_restarts_idle_compaction_clock(tmp_path: Path) -> None:
 async def test_idle_compaction_skips_running_turn(tmp_path: Path) -> None:
     channel = RecordingChannel()
     agent = CompactingAgent()
-    config = _config(tmp_path, {"DEEPAGENTS_TALON_IDLE_COMPACT_SECONDS": "0.05"})
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.05
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
@@ -2622,18 +2622,3 @@ async def test_idle_compaction_skips_running_turn(tmp_path: Path) -> None:
         await asyncio.wait_for(agent.compacted.wait(), timeout=2)
     finally:
         await host.stop()
-
-
-async def test_idle_compaction_disabled_with_zero(tmp_path: Path) -> None:
-    channel = RecordingChannel()
-    agent = CompactingAgent()
-    config = _config(tmp_path, {"DEEPAGENTS_TALON_IDLE_COMPACT_SECONDS": "0"})
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
-        await asyncio.sleep(0.1)
-    finally:
-        await host.stop()
-
-    assert agent.compactions == []

@@ -404,10 +404,9 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
 
         Returns:
             The state update recording the new summary, or `None` when nothing
-                falls outside the retention window.
+                falls outside the retention window or the history could not be saved.
         """
-        # Deep Agents exposes compaction only through its tool and model hook, so this
-        # reuses the steps behind its `compact_conversation` tool without the tool message.
+        # Deep Agents compacts only inside a model call, so this repeats its in-turn steps.
         s = self._summarizer(ACTIVE_MODEL.get())
         messages = list(state.get("messages") or [])
         event = state.get(SUMMARIZATION_EVENT_KEY)
@@ -418,8 +417,14 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
             return None
         session_id, create = s._resolve_session_id(state)  # noqa: SLF001
         to_summarize, _ = s._partition_messages(effective, cutoff)  # noqa: SLF001
+        to_summarize, failed = await s._aoffload_inline_media(s._backend, to_summarize)  # noqa: SLF001
+        if failed:
+            return None
         summary = await s._acreate_summary(to_summarize)  # noqa: SLF001
         path = await s._aoffload_to_backend(s._backend, to_summarize, session_id, create=create)  # noqa: SLF001
+        # Optional compaction must not hide history it could not save.
+        if path is None:
+            return None
         state_cutoff = s._compute_state_cutoff(event, cutoff, messages)  # noqa: SLF001
         return {
             SUMMARIZATION_EVENT_KEY: {

@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 import pytest
 from anthropic import AsyncAnthropic
+from deepagents.backends import FilesystemBackend
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_openai import ChatOpenAI
 from pydantic import Field
@@ -713,3 +714,31 @@ async def test_selected_model_request_cache_lifetime(
             assert memory_text in json.dumps(payload["system"])
     else:
         assert "cache_control" not in json.dumps(payload)
+
+
+async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    class Model(FakeMessagesListChatModel):
+        async def ainvoke(self, prompt: object, *_args: object, **_kwargs: object) -> AIMessage:
+            prompts.append(str(prompt))
+            return AIMessage("summary")
+
+    model = Model(responses=[], profile={"max_input_tokens": 1_000})
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    photo = {"type": "image", "base64": "aGVsbG8=", "mime_type": "image/png"}
+    words = "word " * 300
+    state = {
+        "messages": [
+            HumanMessage(content=[{"type": "text", "text": words}, photo]),
+            AIMessage("ok"),
+            HumanMessage(words),
+            AIMessage("ok"),
+        ]
+    }
+
+    update = await SelectedModelSummarization(lambda: model, backend).acompact(state)
+
+    assert update is not None
+    rendered = prompts[0].rsplit("<messages>", 1)[-1]
+    assert '<image url="' in rendered

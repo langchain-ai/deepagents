@@ -131,6 +131,7 @@ from deepagents_talon.planner import (
     PLANNER_TURN_ACTIVE,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
+    PlannerModelTimeoutMiddleware,
     current_planner_history_scope,
     message_main_agent,
     message_planner,
@@ -841,6 +842,7 @@ class DeepAgentRuntime:
             planner_background,
             PatchToolCallsMiddleware(),
             PlannerGoalsMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
+            PlannerModelTimeoutMiddleware(),
         ]
         middleware.append(
             AnthropicPromptCachingMiddleware(ttl="1h", unsupported_model_behavior="ignore")
@@ -1091,7 +1093,9 @@ class DeepAgentRuntime:
         planner_graph, _ = await self._graph_snapshot(planner=True)
         await self._recover_graph_interrupted(planner_graph, conversation_id)
 
-    async def _recover_graph_interrupted(self, graph: object, conversation_id: str) -> None:
+    async def _recover_graph_interrupted(
+        self, graph: object, conversation_id: str, *, pending_only: bool = False
+    ) -> None:
         config = {"configurable": {"thread_id": conversation_id}}
         get_state = getattr(graph, "aget_state", None)
         update_state = getattr(graph, "aupdate_state", None)
@@ -1099,6 +1103,8 @@ class DeepAgentRuntime:
             msg = "Deep Agents graph does not expose async state recovery"
             raise TypeError(msg)
         snapshot = await get_state(config)
+        if pending_only and not getattr(snapshot, "next", ()):
+            return
         checkpoint_config = getattr(snapshot, "config", None) or config
         values = cast("AgentState[Any]", getattr(snapshot, "values", {}))
         repair = PatchToolCallsMiddleware().before_agent(values, cast("Any", None))
@@ -1304,6 +1310,9 @@ class DeepAgentRuntime:
             activity.run_started(request.metadata.get("trigger") or "planner")
         try:
             async with self._turn_scope(request, graph, snapshot, planner=True):
+                await self._recover_graph_interrupted(
+                    graph, request.conversation_id, pending_only=True
+                )
                 text = await self._run_planner_turn(request, activity)
         except BaseException as error:
             if activity is not None:

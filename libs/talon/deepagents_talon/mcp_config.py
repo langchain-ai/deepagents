@@ -195,6 +195,8 @@ class MCPConfigStore:
                     references for credentials; never include literal secrets.
                     Set enabled=false to unload its tools without deleting settings;
                     set enabled=true to restore them (enabled defaults to true).
+                    Use list_mcp_server_tools to see tools a filter withholds;
+                    never remove allowedTools just to inspect a server's catalog.
                 expected_revision: Revision returned by get_mcp_configuration.
 
             Changes can execute commands or send credentials to configured URLs.

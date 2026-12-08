@@ -832,7 +832,7 @@ class PlannerHomeMiddleware(AgentMiddleware):
             request.override(
                 tools=tools,
                 system_message=_append_system_text(request.system_message, guidance),
-                messages=[_goals_message(self._goals_path, goals_text), *request.messages],
+                messages=[*request.messages, _goals_message(self._goals_path, goals_text)],
             )
         )
 
@@ -855,10 +855,10 @@ class PlannerGoalsMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        """Supply fresh goals without changing the cached system prompt."""
+        """Supply fresh goals after the cacheable conversation history."""
         goals_text = await _aread_goals_text(self._backend, self._goals_path)
         return await handler(
             request.override(
-                messages=[_goals_message(self._goals_path, goals_text), *request.messages]
+                messages=[*request.messages, _goals_message(self._goals_path, goals_text)]
             )
         )

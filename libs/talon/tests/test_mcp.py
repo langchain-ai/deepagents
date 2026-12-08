@@ -876,6 +876,40 @@ async def test_tool_allowlist_filters_loaded_tools(
     assert [tool.name for tool in result.servers[0].tools] == ["remote_read"]
 
 
+async def test_catalog_lists_filtered_tools_without_exposing_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class MultipleToolAdapter(FakeMCPAdapter):
+        async def list_tools(self) -> list[StructuredTool]:
+            return [
+                StructuredTool(name="read", description="Read records", args_schema={}),
+                StructuredTool(name="destroy", description="x" * 500, args_schema={}),
+            ]
+
+    config_path = tmp_path / "custom.mcp.json"
+    _write_config(
+        config_path,
+        {"remote": {"url": "https://example.com/mcp", "allowedTools": ["read"]}},
+    )
+    monkeypatch.setattr("deepagents_talon.mcp.MCPAdapter", MultipleToolAdapter)
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    catalog = tools["list_mcp_server_tools"].invoke({"server_name": "remote"})
+
+    assert "remote_destroy" not in tools
+    assert catalog["status"] == "ok"
+    assert [(entry["name"], entry["enabled"]) for entry in catalog["tools"]] == [
+        ("remote_destroy", False),
+        ("remote_read", True),
+    ]
+    assert len(catalog["tools"][0]["description"]) == 200
+    assert tools["list_mcp_server_tools"].invoke({"server_name": "other"}) == {
+        "server_name": "other",
+        "status": "unknown",
+    }
+
+
 async def test_oauth_connection_uses_stored_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

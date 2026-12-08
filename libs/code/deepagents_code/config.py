@@ -7078,6 +7078,34 @@ def _apply_profile_overrides(
         )
 
 
+def _apply_auto_classifier_thinking(
+    provider: str, model_name: str, kwargs: dict[str, Any]
+) -> None:
+    """Default the bundled Gemini Flash classifiers to low thinking."""
+    if provider not in {"google_genai", "google_vertexai"} or (
+        f"{provider}:{model_name}" != default_auto_classifier_model(provider)
+    ):
+        return
+
+    settings = {
+        "reasoning_effort",
+        "thinking_level",
+        "thinking_budget",
+        "thinking_config",
+    }
+    model_kwargs = kwargs.get("model_kwargs")
+    if settings.intersection(kwargs) or (
+        isinstance(model_kwargs, dict) and settings.intersection(model_kwargs)
+    ):
+        return
+
+    if provider == "google_genai":
+        kwargs["reasoning_effort"] = "minimal"
+    else:
+        # The Vertex adapter only forwards the numeric thinking budget.
+        kwargs["thinking_budget"] = 128
+
+
 def create_model(
     model_spec: str | None = None,
     *,
@@ -7085,6 +7113,7 @@ def create_model(
     profile_overrides: dict[str, Any] | None = None,
     cli_max_retries: int | None = None,
     bind_preserved_thinking: bool = True,
+    auto_classifier: bool = False,
 ) -> ModelResult:
     """Create a chat model.
 
@@ -7126,6 +7155,8 @@ def create_model(
             blocks across a prompt prefix change. Such a model gains nothing
             from the binding, and the injected `thinking` would push
             `with_structured_output` onto its unforced tool-call path.
+
+        auto_classifier: Whether to apply Auto approval's low-thinking defaults.
 
     Returns:
         A `ModelResult` containing the model and its metadata.
@@ -7352,6 +7383,8 @@ def create_model(
 
     # Check if this provider uses a custom BaseChatModel class
     class_path = config.get_class_path(provider) if provider else None
+    if auto_classifier and not class_path:
+        _apply_auto_classifier_thinking(provider, model_name, kwargs)
 
     if provider == CODEX_PROVIDER:
         # Codex models are constructed directly via `_ChatOpenAICodex` so the

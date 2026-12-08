@@ -3052,6 +3052,7 @@ class AutoModeHITLMiddleware(HumanInTheLoopMiddleware[AutoModeState, Any, Any]):
                         # so the Anthropic preserved-thinking binding would only
                         # add latency and cost to every review.
                         bind_preserved_thinking=False,
+                        auto_classifier=True,
                         **retry_kwargs,
                     )
             except asyncio.CancelledError:

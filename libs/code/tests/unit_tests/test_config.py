@@ -5862,6 +5862,71 @@ class TestCreateModelForwardsProviderProfile:
             create_model("anthropic:claude-sonnet-4-5")
 
 
+@pytest.mark.parametrize(
+    ("provider", "model", "auto_classifier", "params", "expected"),
+    [
+        ("google_genai", "gemini-3.8-flash", True, "", {"reasoning_effort": "minimal"}),
+        ("google_vertexai", "gemini-3.8-flash", True, "", {"thinking_budget": 128}),
+        ("google_genai", "gemini-3.8-flash", False, "", {}),
+        ("google_genai", "gemini-3-pro", True, "", {}),
+        (
+            "google_genai",
+            "gemini-3.8-flash",
+            True,
+            'thinking_level = "high"',
+            {"thinking_level": "high"},
+        ),
+        (
+            "google_vertexai",
+            "gemini-3.8-flash",
+            True,
+            "thinking_budget = 0",
+            {"thinking_budget": 0},
+        ),
+        (
+            "google_genai",
+            "gemini-3.8-flash",
+            True,
+            'thinking_config = { thinking_level = "high" }',
+            {"thinking_config": {"thinking_level": "high"}},
+        ),
+    ],
+)
+def test_create_model_auto_classifier_thinking(
+    provider: str,
+    model: str,
+    auto_classifier: bool,
+    params: str,
+    expected: dict[str, int | str | dict[str, str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only eligible Auto classifiers without explicit settings get a fallback."""
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        f'[models.providers.{provider}.params."{model}"]\n{params}\n'
+    )
+    monkeypatch.setattr(model_config, "DEFAULT_CONFIG_PATH", config_path)
+    monkeypatch.setattr(model_config, "has_provider_credentials", lambda _: True)
+    clear_caches()
+    try:
+        with patch("langchain.chat_models.init_chat_model") as init:
+            init.return_value = _make_init_chat_model_mock()
+            create_model(f"{provider}:{model}", auto_classifier=auto_classifier)
+        keys = {
+            "reasoning_effort",
+            "thinking_level",
+            "thinking_budget",
+            "thinking_config",
+        }
+        assert {
+            key: init.call_args.kwargs[key]
+            for key in keys & init.call_args.kwargs.keys()
+        } == expected
+    finally:
+        clear_caches()
+
+
 class TestCreateModelAnthropicThinkingBinding:
     """Tests for Anthropic preserved-thinking defaults."""
 

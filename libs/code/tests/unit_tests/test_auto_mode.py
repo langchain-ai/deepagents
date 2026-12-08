@@ -5147,6 +5147,7 @@ class _RecordingModelFactory:
         *,
         cli_max_retries: int | None = None,
         bind_preserved_thinking: bool = True,
+        **_kwargs: object,
     ) -> SimpleNamespace:
         self.specs.append(spec)
         self.retry_overrides.append(cli_max_retries)

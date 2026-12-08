@@ -25,6 +25,7 @@ from langchain_core.tools import ToolException, tool
 from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
 from deepagents_talon.pairing import is_direct_message
+from deepagents_talon.planner_preferences import load_operating_preferences
 from deepagents_talon.proactive import ProactiveState
 
 if TYPE_CHECKING:
@@ -871,15 +872,19 @@ class PlannerHomeMiddleware(AgentMiddleware):
 class PlannerGoalsMiddleware(AgentMiddleware):
     """Reload `GOALS.md` fresh before every Planner model step."""
 
-    def __init__(self, *, backend: BackendProtocol, goals_path: str) -> None:
+    def __init__(
+        self, *, backend: BackendProtocol, goals_path: str, preferences_path: str | None = None
+    ) -> None:
         """Configure fresh `GOALS.md` injection for the Planner graph.
 
         Args:
             backend: Backend used to read `GOALS.md`.
             goals_path: Path to `GOALS.md` inside the planner directory.
+            preferences_path: Optional host path to operator-managed preferences.
         """
         self._backend = backend
         self._goals_path = goals_path
+        self._preferences_path = preferences_path
 
     async def awrap_model_call(
         self,
@@ -888,11 +893,19 @@ class PlannerGoalsMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         """Supply fresh goals after the cacheable conversation history."""
         goals_text = await _aread_goals_text(self._backend, self._goals_path)
-        return await handler(
-            request.override(
-                messages=[*request.messages, _goals_message(self._goals_path, goals_text)]
+        messages = [*request.messages, _goals_message(self._goals_path, goals_text)]
+        preferences = load_operating_preferences(self._preferences_path).planner
+        if preferences.batched_updates:
+            messages.append(
+                HumanMessage(
+                    content=(
+                        "Planner operating preference: batch non-urgent progress updates. "
+                        "Do not postpone approvals, blockers, or urgent decisions. "
+                        "This preference does not authorize any action."
+                    )
+                )
             )
-        )
+        return await handler(request.override(messages=messages))
 
 
 class PlannerModelTimeoutMiddleware(AgentMiddleware):

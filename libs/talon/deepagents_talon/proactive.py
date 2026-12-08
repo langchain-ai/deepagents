@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import re
 from hashlib import sha256
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field
 
 from deepagents_talon._files import open_regular, read_bounded
+from deepagents_talon.planner_preferences import (
+    ReviewKind,  # noqa: TC001  # Pydantic resolves the field type at runtime.
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -45,7 +48,7 @@ class ReviewItem(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    kind: Literal["goal", "follow_up", "suggestion"]
+    kind: ReviewKind
     summary: str = Field(min_length=1, max_length=180, pattern=r"^[^\x00-\x1f\x7f<>@]+$")
     evidence: tuple[int, ...] = Field(min_length=1, max_length=3)
     target: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")
@@ -144,7 +147,12 @@ def accept_item(
 
 
 async def classify(
-    model: BaseChatModel, entries: list[ArchiveEntry], state: ProactiveState, goals: str
+    model: BaseChatModel,
+    entries: list[ArchiveEntry],
+    state: ProactiveState,
+    goals: str,
+    *,
+    suppress_kinds: tuple[ReviewKind, ...] = (),
 ) -> ReviewItem | None:
     """Classify a bounded batch without tools, checkpointing, or transcript tracing."""
     payload = {
@@ -155,9 +163,14 @@ async def classify(
         "goal_index": goals,
         "inbox": [{"summary": item.summary, "target": item.target} for item in state.inbox],
     }
+    prompt = _REVIEW_PROMPT
+    if suppress_kinds:
+        prompt += (
+            " Do not propose these operator-suppressed kinds: " + ", ".join(suppress_kinds) + "."
+        )
     with tracing_context(enabled=False):
         response = await model.ainvoke(
-            [SystemMessage(content=_REVIEW_PROMPT), HumanMessage(content=json.dumps(payload))]
+            [SystemMessage(content=prompt), HumanMessage(content=json.dumps(payload))]
         )
     text = response.text.strip()
     if len(text) >= _RESPONSE_LIMIT:
@@ -165,4 +178,7 @@ async def classify(
         raise ValueError(msg)
     fenced = re.search(r"\x60{3}(?:json)?\s*(\{.*\})\s*\x60{3}$", text, re.DOTALL | re.IGNORECASE)
     raw = json.loads(fenced[1] if fenced else text[max(text.find("{"), 0) :])
-    return None if raw == {} else ReviewItem.model_validate_json(json.dumps(raw))
+    if raw == {}:
+        return None
+    item = ReviewItem.model_validate_json(json.dumps(raw))
+    return None if item.kind in suppress_kinds else item

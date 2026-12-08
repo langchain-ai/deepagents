@@ -137,6 +137,7 @@ from deepagents_talon.planner import (
     message_planner,
     planner_system_prompt,
 )
+from deepagents_talon.planner_preferences import PREFERENCES_ENV, load_operating_preferences
 from deepagents_talon.proactive import ProactiveState, ReviewItem, classify
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
@@ -841,7 +842,11 @@ class DeepAgentRuntime:
             planner_task_tools,
             planner_background,
             PatchToolCallsMiddleware(),
-            PlannerGoalsMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
+            PlannerGoalsMiddleware(
+                backend=self.backend,
+                goals_path=self._planner_goals_path(),
+                preferences_path=self.env.get(PREFERENCES_ENV),
+            ),
             PlannerModelTimeoutMiddleware(),
         ]
         middleware.append(
@@ -1359,7 +1364,10 @@ class DeepAgentRuntime:
                 if isinstance(default, str)
                 else default
             )
-        return await classify(selected, entries, state, goals)
+        preferences = load_operating_preferences(self.env.get(PREFERENCES_ENV)).proactive
+        return await classify(
+            selected, entries, state, goals, suppress_kinds=preferences.suppress_kinds
+        )
 
     async def record_delivered_reply(
         self, conversation_id: str, channel: str, chat: str, text: str

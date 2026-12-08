@@ -14,7 +14,7 @@ import os
 import tempfile
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -25,6 +25,8 @@ from langchain_core.tools import ToolException, tool
 from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
 from deepagents_talon.pairing import is_direct_message
+from deepagents_talon.planner_preferences import load_operating_preferences
+from deepagents_talon.proactive import ProactiveState
 
 if TYPE_CHECKING:
     from deepagents.backends.protocol import BackendProtocol
@@ -37,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 PlannerMessageHandler = Callable[[str], Awaitable[str]]
 PlannerTurnCallback = Callable[["Sequence[PlannerEvent]"], Awaitable[None]]
-PlannerEventSource = Literal["main_agent", "wake", "worker", "restart"]
+PlannerEventSource = Literal["main_agent", "wake", "worker", "restart", "proactive"]
 
 PLANNER_HOME_CHECK: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
     "talon_planner_home_check", default=None
@@ -198,6 +200,7 @@ class PlannerState:
         last_wake_at: ISO-8601 UTC timestamp of the most recent Planner Wake, if any.
         in_flight_workers: Workers still active or awaiting approval if Talon stops.
         pending_planner_approval_tools: Tool names the Planner itself was waiting on.
+        proactive: Review state and inbox belonging to Home.
     """
 
     enabled: bool = False
@@ -206,6 +209,7 @@ class PlannerState:
     last_wake_at: str | None = None
     in_flight_workers: tuple[InFlightWorkerRecord, ...] = ()
     pending_planner_approval_tools: tuple[str, ...] = ()
+    proactive: ProactiveState = field(default_factory=ProactiveState)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize Planner state for atomic JSON persistence."""
@@ -220,6 +224,8 @@ class PlannerState:
             payload["in_flight_workers"] = [item.to_dict() for item in self.in_flight_workers]
         if self.pending_planner_approval_tools:
             payload["pending_planner_approval_tools"] = list(self.pending_planner_approval_tools)
+        if self.proactive != ProactiveState():
+            payload["proactive"] = self.proactive.model_dump(mode="json")
         return payload
 
 
@@ -503,6 +509,7 @@ def _parse_planner_state(raw: object, *, path: Path) -> PlannerState:
         last_wake_at=last_wake_raw,
         in_flight_workers=workers,
         pending_planner_approval_tools=planner_tools,
+        proactive=ProactiveState.model_validate_json(json.dumps(raw.get("proactive", {}))),
     )
 
 
@@ -623,6 +630,8 @@ class PlannerRunner:
 
     def enqueue(self, event: PlannerEvent) -> None:
         """Queue an event for the next serialized Planner turn."""
+        if event.source == "proactive" and event in self._queue:
+            return
         if event.wake is not None and (
             event.wake.id in self._active_wake_ids
             or any(
@@ -655,6 +664,10 @@ class PlannerRunner:
             task.cancel()
         _, pending = await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
         return not pending
+
+    def discard_proactive(self) -> None:
+        """Remove queued review signals while leaving other Planner work untouched."""
+        self._queue = deque(event for event in self._queue if event.source != "proactive")
 
     async def stop(self) -> None:
         """Stop the runner without waiting indefinitely for cancellation."""
@@ -859,15 +872,19 @@ class PlannerHomeMiddleware(AgentMiddleware):
 class PlannerGoalsMiddleware(AgentMiddleware):
     """Reload `GOALS.md` fresh before every Planner model step."""
 
-    def __init__(self, *, backend: BackendProtocol, goals_path: str) -> None:
+    def __init__(
+        self, *, backend: BackendProtocol, goals_path: str, preferences_path: str | None = None
+    ) -> None:
         """Configure fresh `GOALS.md` injection for the Planner graph.
 
         Args:
             backend: Backend used to read `GOALS.md`.
             goals_path: Path to `GOALS.md` inside the planner directory.
+            preferences_path: Optional host path to operator-managed preferences.
         """
         self._backend = backend
         self._goals_path = goals_path
+        self._preferences_path = preferences_path
 
     async def awrap_model_call(
         self,
@@ -876,11 +893,19 @@ class PlannerGoalsMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         """Supply fresh goals after the cacheable conversation history."""
         goals_text = await _aread_goals_text(self._backend, self._goals_path)
-        return await handler(
-            request.override(
-                messages=[*request.messages, _goals_message(self._goals_path, goals_text)]
+        messages = [*request.messages, _goals_message(self._goals_path, goals_text)]
+        preferences = load_operating_preferences(self._preferences_path).planner
+        if preferences.batched_updates:
+            messages.append(
+                HumanMessage(
+                    content=(
+                        "Planner operating preference: batch non-urgent progress updates. "
+                        "Do not postpone approvals, blockers, or urgent decisions. "
+                        "This preference does not authorize any action."
+                    )
+                )
             )
-        )
+        return await handler(request.override(messages=messages))
 
 
 class PlannerModelTimeoutMiddleware(AgentMiddleware):

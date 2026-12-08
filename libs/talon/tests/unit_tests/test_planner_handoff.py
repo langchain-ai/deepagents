@@ -9,12 +9,14 @@ from typing import TYPE_CHECKING
 import pytest
 from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
+from deepagents_talon import planner_preferences
 from deepagents_talon.archive import planner_history_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
@@ -44,6 +46,7 @@ from deepagents_talon.planner import (
     message_planner,
     planner_thread_id,
 )
+from deepagents_talon.proactive import ProactiveState
 from deepagents_talon.runtime import DeepAgentRuntime, _planner_home_scope
 from tests.archive_helpers import open_archive
 from tests.conftest import RecordingChannel
@@ -1104,3 +1107,69 @@ async def test_old_home_loses_planner_history_access_during_rebind(
             assert denied == ["in-flight search", *calls]
         finally:
             await host.stop()
+
+
+async def test_planner_and_review_reload_only_their_operating_preferences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "preferences.json"
+    monkeypatch.setattr(planner_preferences.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(planner_preferences, "_operator_managed", lambda _: True)
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    middleware = PlannerGoalsMiddleware(
+        backend=backend, goals_path=str(tmp_path / "GOALS.md"), preferences_path=str(path)
+    )
+    request = _FakeModelRequest(tools=[], system_message=None, messages=[])
+    seen: list[_FakeModelRequest] = []
+
+    async def capture(req: _FakeModelRequest) -> str:
+        seen.append(req)
+        return "ok"
+
+    proposal = '{"kind":"goal","summary":"Track the release","evidence":[1]}'
+    runtime = DeepAgentRuntime(
+        model="openai:gpt-4o-mini",
+        backend=backend,
+        assistant_dir=tmp_path,
+        env={planner_preferences.PREFERENCES_ENV: str(path)},
+    )
+    monkeypatch.setattr(runtime, "_build_model", lambda _: FakeListChatModel(responses=[proposal]))
+    state = ProactiveState(enabled=True)
+    values = '{"planner":{"batched_updates":true},"proactive":{"suppress_kinds":["goal"]}}'
+    path.write_text(values, encoding="utf-8")
+    await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
+    assert "batch non-urgent" in seen[-1].messages[-1].text
+    assert "suppress" not in seen[-1].messages[-1].text
+    assert await runtime.proactive_review([], state, "", model=None) is None
+    assert path.read_text(encoding="utf-8") == values
+    assert not state.inbox
+    assert state.cursor == 0
+
+    path.write_text("{}", encoding="utf-8")
+    await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
+    assert "batch non-urgent" not in seen[-1].messages[-1].text
+    assert (await runtime.proactive_review([], state, "", model=None)) is not None
+
+
+def test_preferences_ignore_unsafe_paths_and_invalid_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load = planner_preferences.load_operating_preferences
+    path = tmp_path / "prefs.json"
+    values = '{"planner":{"batched_updates":true}}'
+    path.write_text(values, encoding="utf-8")
+    tmp_path.chmod(0o777)
+    monkeypatch.setattr(planner_preferences.os, "geteuid", lambda: 1000)
+    assert not load(str(path)).planner.batched_updates
+
+    monkeypatch.setattr(planner_preferences, "_operator_managed", lambda _: True)
+    assert load(str(path)).planner.batched_updates
+    link = tmp_path / "link.json"
+    link.symlink_to(path)
+    folder_link = tmp_path / "folder"
+    folder_link.symlink_to(tmp_path, target_is_directory=True)
+    for invalid_path in (None, "prefs.json", str(link), str(folder_link / path.name)):
+        assert not load(invalid_path).planner.batched_updates
+    for invalid in (values + " " * 4096, values[:-1] + ',"permissions":true}', "{"):
+        path.write_text(invalid, encoding="utf-8")
+        assert not load(str(path)).planner.batched_updates

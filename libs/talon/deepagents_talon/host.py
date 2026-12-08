@@ -47,6 +47,7 @@ from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
@@ -119,6 +120,15 @@ from deepagents_talon.planner import (
     planner_thread_id,
     save_planner_state,
 )
+from deepagents_talon.proactive import (
+    INBOX_LIMIT,
+    REVIEW_LIMIT,
+    ProactiveRuntime,
+    ProactiveState,
+    accept_item,
+    goals_snapshot,
+    owner_ref,
+)
 from deepagents_talon.questions import Answer, QuestionSession
 from deepagents_talon.speech import _is_voice_message, transcribe_voice_message
 
@@ -147,6 +157,7 @@ _CONTEXT_DOCTOR_COMMAND = chat_commands.CONTEXT_DOCTOR
 _MODEL_COMMAND = chat_commands.MODEL
 _EFFORT_COMMAND = chat_commands.EFFORT
 _PLANNER_COMMAND = chat_commands.PLANNER
+_PROACTIVE_COMMAND = chat_commands.PROACTIVE
 _PLANNER_OPERATOR_ONLY_MESSAGE = "Only an operator can manage the Planner."
 _PLANNER_DM_ONLY_MESSAGE = "Run /planner on in a private DM to bind your Home Conversation."
 _PLANNER_SAVE_FAILURE_MESSAGE = "Could not save Planner state. Check Talon logs."
@@ -468,8 +479,10 @@ class TalonHost:
         )
         self._active_planner_thread_id: str | None = None
         self._planner_approval_timeout_seconds = planner_approval_timeout_seconds
+        self._proactive_epoch = 0
+        self._proactive_task: asyncio.Task[None] | None = None
         self._planner_runner = PlannerRunner(
-            self._run_planner_turn,
+            self._run_planner_batch,
             on_cancelled=self._recover_active_planner_thread,
             debounce_seconds=planner_debounce_seconds,
         )
@@ -632,6 +645,7 @@ class TalonHost:
         if isinstance(self.agent, BackgroundRuntime):
             self._background_loop = asyncio.create_task(self._process_background_results())
         self._recover_planner_after_restart()
+        self._queue_proactive_review()
         logger.info("Talon host started for assistant %s", self.config.assistant_id)
 
     async def stop(self) -> None:
@@ -647,6 +661,7 @@ class TalonHost:
         self._running = False
         self._planner_stopping = True
         self._planner_epoch += 1
+        self._invalidate_proactive_review()
         if self._background_loop is not None:
             self._background_loop.cancel()
             await asyncio.gather(self._background_loop, return_exceptions=True)
@@ -841,12 +856,9 @@ class TalonHost:
         elif command == _EFFORT_COMMAND:
             reply = await self._effort_command(channel, message)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _PLANNER_COMMAND:
+        elif command in {_PLANNER_COMMAND, _PROACTIVE_COMMAND}:
             reply = await self._planner_command(
-                channel,
-                message,
-                conversation_root=conversation_root,
-                provider=provider,
+                channel, message, conversation_root=conversation_root, provider=provider
             )
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
         else:
@@ -1053,7 +1065,140 @@ class TalonHost:
                 return store
         return None
 
-    async def _planner_command(
+    def _proactive_command(self, argument: str) -> str:
+        if not argument:
+            return self._proactive_status()
+        if argument not in {"on", "off"}:
+            return "Usage: /proactive [on | off]"
+        enabled = argument == "on"
+        if enabled and not self._planner_accepts_work():
+            return "Proactive review: off. Planner must be on first."
+        if enabled and not self._proactive_history_available():
+            return "Proactive review: off. Persistent conversation history is unavailable."
+        state = self._planner_state
+        if state.proactive.enabled != enabled:
+            preference = state.proactive.model_copy(update={"enabled": enabled})
+            if not self._persist_planner_state(replace(state, proactive=preference)):
+                return _PLANNER_SAVE_FAILURE_MESSAGE
+            self._invalidate_proactive_review()
+            self._queue_proactive_review()
+        return f"Proactive review: {argument}."
+
+    def _proactive_status(self) -> str:
+        state = self._planner_state.proactive
+        effective = self._proactive_current(self._proactive_epoch)
+        lines = [f"Proactive review: {'on' if effective else 'off'}."]
+        if state.inbox:
+            lines.append("Local Planner inbox (suggestions only; no actions authorized):")
+            for item in state.inbox:
+                label = {
+                    "goal": "Goal proposal",
+                    "follow_up": f"Follow-up on {item.target}",
+                    "suggestion": "Suggestion",
+                }[item.kind]
+                lines.append(f"- {label}: {item.summary}")
+        return "\n".join(lines)
+
+    def _proactive_history_available(self) -> bool:
+        return isinstance(self.agent, ProactiveRuntime) and self.agent.history_enabled
+
+    def _queue_proactive_review(self) -> None:
+        if self._proactive_current(self._proactive_epoch):
+            self._planner_runner.enqueue(PlannerEvent("proactive", str(self._proactive_epoch)))
+
+    def _queue_proactive_after_turn(self, epoch: int, *, eligible: bool) -> None:
+        if eligible and epoch == self._proactive_epoch:
+            self._queue_proactive_review()
+
+    def _invalidate_proactive_review(self) -> None:
+        self._proactive_epoch += 1
+        self._planner_runner.discard_proactive()
+        if self._proactive_task is not None:
+            self._proactive_task.cancel()
+
+    def _proactive_current(self, epoch: int) -> bool:
+        return (
+            self._planner_accepts_work()
+            and self._planner_state.home is not None
+            and self._planner_state.proactive.enabled
+            and epoch == self._proactive_epoch
+            and self._proactive_history_available()
+        )
+
+    async def _run_planner_batch(self, events: Sequence[PlannerEvent]) -> None:
+        normal = tuple(event for event in events if event.source != "proactive")
+        if normal:
+            await self._run_planner_turn(normal)
+        epoch = self._proactive_epoch
+        if not self._proactive_current(epoch) or not any(
+            event.source == "proactive" and event.text == str(epoch) for event in events
+        ):
+            return
+        task = asyncio.create_task(self._review_home(epoch), name="talon:proactive-review")
+        self._proactive_task = task
+        try:
+            await asyncio.gather(task, return_exceptions=True)
+        finally:
+            self._proactive_task = None
+
+    async def _review_home(self, epoch: int) -> None:
+        try:
+            async with asyncio.timeout(45):
+                await self._review_home_batch(epoch)
+        except Exception as exc:  # noqa: BLE001  # Provider errors may contain private evidence.
+            logger.warning("Proactive review failed (%s)", type(exc).__name__)
+
+    async def _review_home_batch(self, epoch: int) -> None:
+        home = self._planner_state.home
+        if (
+            home is None
+            or not isinstance(self.agent, ProactiveRuntime)
+            or not await self._proactive_home_authorized(home)
+            or not self._proactive_current(epoch)
+        ):
+            return
+        state = self._planner_state.proactive
+        scope = ArchiveScope(
+            talon_history_channel=home.channel, talon_history_chat=home.archive_chat
+        )
+        entries = await self.agent.proactive_entries(
+            scope, owner_ref(home.sender_id), limit=REVIEW_LIMIT
+        )
+        cursor = max((entry["cursor"] for entry in entries), default=0)
+        if cursor <= state.cursor or not self._proactive_current(epoch):
+            return
+        goals = goals_snapshot(self.config.planner_dir)
+        model, _ = self._turn_model_selection()
+        proposed = await self.agent.proactive_review(entries, state, goals, model=model)
+        if (
+            not self._proactive_current(epoch)
+            or not await self._proactive_home_authorized(home)
+            or not self._proactive_current(epoch)
+            or goals != goals_snapshot(self.config.planner_dir)
+        ):
+            return
+        item = accept_item(proposed, state, entries, goals)
+        inbox = (*state.inbox, item)[-INBOX_LIMIT:] if item is not None else state.inbox
+        reviewed = state.model_copy(update={"cursor": cursor, "inbox": inbox})
+        self._persist_planner_state(replace(self._planner_state, proactive=reviewed))
+
+    async def _proactive_home_authorized(self, home: HomeConversation) -> bool:
+        if (
+            home.archive_chat != home.conversation_id
+            or (route := await self._home_channel(home)) is None
+        ):
+            return False
+        channel, _ = route
+        exposure = getattr(getattr(channel, "config", None), "exposure", None)
+        return isinstance(exposure, ChannelExposure) and (
+            exposure.mode in {ExposureMode.SELF, ExposureMode.ALLOWLIST, ExposureMode.OPEN}
+            and (
+                home.sender_id in exposure.operator_ids
+                or (exposure.mode == ExposureMode.SELF and not exposure.operator_ids)
+            )
+        )
+
+    async def _planner_command(  # noqa: PLR0911
         self,
         channel: ChannelAdapter,
         message: ChannelMessage,
@@ -1061,10 +1206,22 @@ class TalonHost:
         conversation_root: str,
         provider: str | None,
     ) -> str:
-        """Handle Owner-only `/planner [on | off | reset]` commands."""
+        """Handle operator-only `/planner [on | off | reset]` commands."""
         if not _is_operator(channel, message):
             return _PLANNER_OPERATOR_ONLY_MESSAGE
         argument = _command_argument(message.text).strip().lower()
+        if _command_name(message.text) == _PROACTIVE_COMMAND:
+            home = self._planner_state.home
+            if home is None and is_planner_dm(message):
+                return "Proactive review: off. Enable Planner in your Home DM first."
+            if (
+                home is None
+                or not is_planner_dm(message)
+                or not self._matches_home(home, channel, message, conversation_root, provider)
+                or home.archive_chat != message.conversation_id
+            ):
+                return "Proactive review is only available in the bound Home Conversation."
+            return self._proactive_command(argument)
         if not argument:
             store = self._cron_store()
             wakes = store.list_planner_wakes() if store is not None else ()
@@ -1121,6 +1278,8 @@ class TalonHost:
 
     def _save_planner_home(self, home: HomeConversation, *, rebound: bool, clear_work: bool) -> str:
         updated = replace(self._planner_state, enabled=True, home=home)
+        if rebound:
+            updated = replace(updated, proactive=ProactiveState())
         if clear_work:
             updated = replace(updated, in_flight_workers=(), pending_planner_approval_tools=())
         if not self._persist_planner_state(updated, create_workspace=True):
@@ -1153,6 +1312,9 @@ class TalonHost:
                     previous.thread_generation if disable else previous.thread_generation + 1
                 ),
                 last_wake_at=previous.last_wake_at,
+                proactive=previous.proactive.model_copy(update={"enabled": False})
+                if disable
+                else previous.proactive,
             )
             if not self._persist_planner_state(updated):
                 return _PLANNER_SAVE_FAILURE_MESSAGE
@@ -1168,6 +1330,7 @@ class TalonHost:
 
     def _begin_planner_transition(self) -> None:
         self._planner_transitioning = self._planner_quiesce_incomplete = True
+        self._invalidate_proactive_review()
         self._planner_epoch += 1
         for owner, route in tuple(self._background_routes.items()):
             if route.planner_delivery is not None:
@@ -1341,6 +1504,16 @@ class TalonHost:
         home = state.home
         if not self._planner_accepts_work() or home is None:
             return False
+        return self._matches_home(home, channel, message, conversation_root, provider)
+
+    @staticmethod
+    def _matches_home(
+        home: HomeConversation,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        conversation_root: str,
+        provider: str | None,
+    ) -> bool:
         return (
             home.conversation_root == conversation_root
             and home.channel == _channel_key(channel, provider)
@@ -1838,6 +2011,9 @@ class TalonHost:
             metadata["model_content"] = content
 
         operator = not unattended and _is_operator(channel, route.message)
+        metadata.pop("talon_operator_ref", None)
+        operator_ref = _review_operator(route, content, operator=operator)
+        review_epoch = self._proactive_epoch
 
         typing_task = asyncio.create_task(
             _typing_refresh_loop(channel, message.conversation_id),
@@ -1892,6 +2068,7 @@ class TalonHost:
                     )
                 ),
                 tool_approval_operator=operator,
+                history_operator_ref=operator_ref,
                 message_handler=message_handler,
                 breakout_handler=breakout_handler,
                 question_handler=question_handler,
@@ -1935,6 +2112,9 @@ class TalonHost:
             reply_conversation_id=message.conversation_id,
             history_chat=_history_chat(message, turn.provider),
             suppress_result=suppress_result,
+        )
+        self._queue_proactive_after_turn(
+            review_epoch, eligible=is_home and operator_ref is not None
         )
 
     def _breakout_handler(
@@ -2271,6 +2451,7 @@ class TalonHost:
         | None = None,
         authorization_handler: Callable[[AuthorizationEvent], Awaitable[str | None]] | None = None,
         tool_approval_operator: bool = False,
+        history_operator_ref: str | None = None,
         message_handler: ProgressMessageHandler | None = None,
         model: str | None = None,
         breakout_handler: BreakoutHandler | None = None,
@@ -2299,6 +2480,7 @@ class TalonHost:
                         conversation_id=conversation_id,
                         text=text,
                         metadata=metadata,
+                        history_operator_ref=history_operator_ref,
                         approval_handler=approval_handler,
                         authorization_handler=authorization_handler,
                         message_handler=message_handler,
@@ -2403,6 +2585,7 @@ class TalonHost:
                     home=previous_planner.home,
                     thread_generation=previous_planner.thread_generation + 1,
                     last_wake_at=previous_planner.last_wake_at,
+                    proactive=ProactiveState(enabled=previous_planner.proactive.enabled),
                 )
                 save_planner_state(self.config.planner_state_path, next_planner)
                 self._planner_state = next_planner
@@ -3421,6 +3604,20 @@ def _is_operator(channel: ChannelAdapter, message: ChannelMessage) -> bool:
             or (exposure.mode == ExposureMode.SELF and message.metadata.get("from_self") is True)
         )
     )
+
+
+def _review_operator(route: _BackgroundRoute, content: object, *, operator: bool) -> str | None:
+    message = route.message
+    if (
+        operator
+        and message.sender_id is not None
+        and not route.metadata.get("breakout_parent")
+        and is_planner_dm(message)
+        and _history_chat(message, route.provider) == message.conversation_id
+        and content == message.text
+    ):
+        return owner_ref(message.sender_id)
+    return None
 
 
 def _format_model_overview(

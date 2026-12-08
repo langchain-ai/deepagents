@@ -168,6 +168,7 @@ class AgentRequest:
             `None` for the runtime's default. Set only by the host, never from
             channel metadata.
         effort: Reasoning control captured by the host for this turn's model.
+        history_operator_ref: Host-verified operator attribution for archive review.
     """
 
     conversation_id: str
@@ -212,6 +213,7 @@ class AgentRequest:
     )
     model: str | None = field(default=None, kw_only=True)
     effort: str | None = field(default=None, kw_only=True)
+    history_operator_ref: str | None = field(default=None, kw_only=True, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

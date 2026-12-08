@@ -101,6 +101,11 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
         "Show Planner status, or turn it on, off, or reset its thread.",
         argument="on, off, or reset.",
     ),
+    ChatCommand(
+        "proactive",
+        "Show or toggle proactive Planner review of this Home Conversation.",
+        argument="on or off.",
+    ),
 )
 """Every command the host dispatches, in the order `/help` lists them."""
 
@@ -114,6 +119,7 @@ PAIR = CHAT_COMMANDS[6].text
 MODEL = CHAT_COMMANDS[7].text
 EFFORT = CHAT_COMMANDS[8].text
 PLANNER = CHAT_COMMANDS[9].text
+PROACTIVE = CHAT_COMMANDS[10].text
 
 COMMANDS_BY_NAME: Mapping[str, ChatCommand] = MappingProxyType(
     {command.name: command for command in CHAT_COMMANDS},

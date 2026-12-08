@@ -748,8 +748,8 @@ class TalonHost:
         else:
             questions = None
         scope = (_channel_key(channel, provider), _history_chat(message, provider))
-        # Never make a new message wait behind compaction; the next finished turn rearms it.
-        self._cancel_idle_compaction(conversation_root)
+        # Restart the clock, cancelling any running compaction so this message never waits on it.
+        self._schedule_idle_compaction(conversation_root)
         async with self._history_lock(scope):
             self._history_roots[conversation_root] = scope
             async with self._conversation_lock(conversation_root):

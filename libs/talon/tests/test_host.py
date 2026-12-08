@@ -2622,3 +2622,19 @@ async def test_idle_compaction_skips_running_turn(tmp_path: Path) -> None:
         await asyncio.wait_for(agent.compacted.wait(), timeout=2)
     finally:
         await host.stop()
+
+
+async def test_command_rearms_idle_compaction(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.3
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
+        await _wait_for_sent_count(channel, 1)
+        await asyncio.sleep(0.05)
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/stop"))
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()

@@ -327,6 +327,30 @@ async def test_existing_env_key_goes_straight_to_model_step(
     assert model_config.ModelConfig.load().default_model == outcome.model_spec
 
 
+@pytest.mark.parametrize(
+    "config_path", ["[models.providers.ollama]\nenabled = true\n"], indirect=True
+)
+@pytest.mark.usefixtures("config_path")
+async def test_remote_ollama_without_key_goes_straight_to_model_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OLLAMA_HOST", "https://ollama.example.invalid")
+    monkeypatch.setattr(
+        "deepagents_code.config_manifest.is_provider_package_installed",
+        lambda provider: provider == "ollama",
+    )
+    app = AuthLoginApp(provider="ollama")
+    async with app.run_test() as pilot:
+        await _wait_until(
+            pilot,
+            lambda: isinstance(app.screen, AuthManagerScreen | ModelSelectorScreen),
+        )
+        assert isinstance(app.screen, ModelSelectorScreen)
+        await pilot.press("escape")
+
+    assert app.return_value == LoginCancelled("model")
+
+
 @pytest.mark.usefixtures("config_path")
 async def test_escape_on_key_step_continues_when_a_key_appeared(
     monkeypatch: pytest.MonkeyPatch,
@@ -514,7 +538,7 @@ _NONE: frozenset[str] = frozenset()
 
 
 @pytest.mark.parametrize(
-    ("readiness", "provider", "fixed_model", "has_key", "keyed", "expected"),
+    ("readiness", "provider", "fixed_model", "can_skip_key", "keyed", "expected"),
     [
         pytest.param(_READY, None, False, False, _NONE, _READY, id="ready"),
         pytest.param(_READY, "anthropic", False, True, _NONE, _READY, id="ready-same"),
@@ -595,7 +619,7 @@ def test_plan_step(
     readiness: Readiness,
     provider: str | None,
     fixed_model: bool,
-    has_key: bool,
+    can_skip_key: bool,
     keyed: frozenset[str],
     expected: Step,
 ) -> None:
@@ -603,7 +627,7 @@ def test_plan_step(
         readiness,
         provider=provider,
         fixed_model=fixed_model,
-        has_key=lambda _p: has_key,
+        can_skip_key=lambda _p: can_skip_key,
         unavailable=lambda _p: None,
         keyed=lambda: keyed,
     )
@@ -631,7 +655,7 @@ def test_plan_step_reports_an_unusable_provider(
         readiness,
         provider=provider,
         fixed_model=fixed_model,
-        has_key=lambda _p: True,
+        can_skip_key=lambda _p: True,
         unavailable=lambda p: f"{p} is not installed" if p == "cohere" else None,
         keyed=lambda: _NONE,
     )

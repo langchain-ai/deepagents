@@ -8,7 +8,7 @@ Every transition comes from `plan_step`, which reads readiness and the target
 provider:
 
 1. Key step: the `/auth` manager, listing installed model providers only, with
-   the target provider highlighted. It stays open until the target has a key.
+   the target provider highlighted when its credentials are missing or failed.
 2. Model step: the model selector, limited to the target provider (or, with no
    target, to usable providers that already have a key) and to
    `models.allowed`. A choice is constructed before it is saved as the
@@ -88,7 +88,7 @@ class KeyStep:
 
 @dataclass(frozen=True, slots=True)
 class ModelStep:
-    """Pick a model from `providers`, all of which have credentials."""
+    """Pick a model from `providers`, none of which are known to need a key."""
 
     providers: frozenset[str]
 
@@ -102,7 +102,7 @@ def plan_step(
     *,
     provider: str | None,
     fixed_model: bool,
-    has_key: Callable[[str], bool],
+    can_skip_key: Callable[[str], bool],
     unavailable: Callable[[str], str | None],
     keyed: Callable[[], frozenset[str]],
 ) -> Step:
@@ -113,7 +113,7 @@ def plan_step(
         provider: Provider the client asked for or, without one, whose key
             was just saved.
         fixed_model: Whether a launch `--model` fixes the session model.
-        has_key: Whether a provider's credentials are confirmed.
+        can_skip_key: Whether a provider can proceed without asking for a key.
         unavailable: Why a provider cannot run a session, short of its key.
         keyed: Usable providers that already have a key.
 
@@ -135,7 +135,9 @@ def plan_step(
         return KeyStep(missing)
     if provider is not None:
         return (
-            ModelStep(frozenset({provider})) if has_key(provider) else KeyStep(provider)
+            ModelStep(frozenset({provider}))
+            if can_skip_key(provider)
+            else KeyStep(provider)
         )
     found = keyed()
     return ModelStep(found) if found else KeyStep(missing)
@@ -220,7 +222,7 @@ class AuthLoginApp(App[LoginOutcome]):
             self._fresh_readiness(),
             provider=provider,
             fixed_model=self._fixed_model,
-            has_key=lambda name: has_provider_credentials(name) is True,
+            can_skip_key=lambda name: has_provider_credentials(name) is not False,
             unavailable=provider_problem,
             keyed=keyed_providers,
         )
@@ -341,7 +343,7 @@ def _build_model_selector(
         # Discovery can list nothing a permitted ID would match, so always say
         # that typing works rather than guessing whether the list is empty.
         description = Content.from_markup(
-            "Signed in to $name. Pick a model, or type one as $provider:<model>. "
+            "Pick a $name model, or type one as $provider:<model>. "
             "New sessions use it; change it with /model.",
             name=provider_display_name(provider),
             provider=provider,

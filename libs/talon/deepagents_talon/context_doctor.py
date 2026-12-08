@@ -53,11 +53,13 @@ def _active_tools(
     hidden = {tool.name for tool in mcp if (tool.metadata or {}).get(MCP_SKILL_ONLY_METADATA_KEY)}
     selected = cast("Iterable[str]", values.get("talon_mcp_selection", []))
     pending = deferred.difference(selected)
-    excluded = hidden | pending
+    excluded = hidden | deferred
     active = [entry for entry in entries if entry.name not in excluded]
     details = []
     if mcp:
-        details.append(f"active MCP tools: {sum(tool.name not in excluded for tool in mcp)}")
+        details.append(
+            f"active MCP tools: {sum(tool.name not in hidden | pending for tool in mcp)}"
+        )
     if pending:
         details.append(f"deferred MCP tools: {len(pending)}")
     if hidden:
@@ -74,7 +76,7 @@ class ContextDoctor:
         system_prompt: Resolved authored system instructions.
         skills: Configured skill sources, in precedence order.
         memory: Configured memory paths.
-        deferred_mcp_names: MCP schemas omitted until the model selects them.
+        deferred_mcp_names: MCP tools invoked through the dispatcher.
     """
 
     backend: BackendProtocol

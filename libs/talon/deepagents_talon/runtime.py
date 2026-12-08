@@ -96,7 +96,8 @@ from deepagents_talon.mcp import _cancel_mcp_elicitation
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
-    DeferredMCPMiddleware,
+    DeferredMCPApprovalMiddleware,
+    DeferredMCPHooksMiddleware,
     DeferredMCPTurn,
     TalonMCPMiddleware,
     deferred_mcp_middleware,
@@ -162,7 +163,7 @@ if TYPE_CHECKING:
     from deepagents.middleware.async_subagents import AsyncSubAgent
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
     from langchain.agents.middleware import AgentState, InterruptOnConfig
-    from langchain.agents.middleware.types import AgentMiddleware, ToolCallRequest
+    from langchain.agents.middleware.types import AgentMiddleware
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langgraph.types import Checkpointer
@@ -602,16 +603,18 @@ class DeepAgentRuntime:
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]
-        main_interrupt_on = (
-            self._interrupt_on(snapshot, deferred=deferred) if deferred else interrupt_on
-        )
-        middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
-        # after_model runs in reverse order: hooks must resolve before approval.
         middleware.append(
-            ServerHooksMiddleware(
-                cwd=Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
-                mcp_tools=[item for item in tools if isinstance(item, BaseTool)],
-            )
+            DeferredMCPApprovalMiddleware(deferred, interrupt_on=interrupt_on)
+            if deferred
+            else HumanInTheLoopMiddleware(interrupt_on=interrupt_on)
+        )
+        # after_model runs in reverse order: hooks must resolve before approval.
+        cwd = Path(self.env.get(_WORKSPACE_ENV) or Path.cwd())
+        mcp_tools = [item for item in tools if isinstance(item, BaseTool)]
+        middleware.append(
+            DeferredMCPHooksMiddleware(deferred, cwd=cwd, mcp_tools=mcp_tools)
+            if deferred
+            else ServerHooksMiddleware(cwd=cwd, mcp_tools=mcp_tools)
         )
         task_tools = TaskTools(
             model,
@@ -1466,19 +1469,8 @@ class DeepAgentRuntime:
             return None
         return AgentActivityCallback(logger, request.conversation_id)
 
-    def _interrupt_on(
-        self, snapshot: ApprovalSnapshot, *, deferred: DeferredMCPMiddleware | None = None
-    ) -> dict[str, bool | InterruptOnConfig]:
-        def approval_required(request: ToolCallRequest) -> bool:
-            name = request.tool_call["name"]
-            return (deferred is None or not deferred.is_pending(name)) and hook_approval_required(
-                request
-            )
-
+    def _interrupt_on(self, snapshot: ApprovalSnapshot) -> dict[str, bool | InterruptOnConfig]:
         policy = snapshot.interrupt_on
-        if deferred is not None:
-            for item in deferred.tools:
-                policy.pop(item.name, None)
         for name, bridge in (
             (SEND_TOOL, self.claude_sessions),
             (CODEX_SEND_TOOL, self.codex_sessions),
@@ -1493,7 +1485,7 @@ class DeepAgentRuntime:
                     if isinstance(config, dict)
                     else {"allowed_decisions": ["approve", "reject"]}
                 )
-                approval["when"] = approval_required
+                approval["when"] = hook_approval_required
                 policy[name] = approval
         return policy
 

@@ -263,7 +263,19 @@ async def test_local_subagents_retain_mcp_protections(
     child = ToolModel(
         responses=[
             AIMessage(content="", tool_calls=[_call("select_mcp_tools", names=["remote_search"])]),
-            AIMessage(content="", tool_calls=[_call("remote_search", query="", optional="")]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "call_mcp_tool",
+                        "id": "remote_search",
+                        "args": {
+                            "name": "remote_search",
+                            "arguments": {"query": "", "optional": ""},
+                        },
+                    }
+                ],
+            ),
             AIMessage(content="Research complete"),
         ]
     )
@@ -279,7 +291,14 @@ async def test_local_subagents_retain_mcp_protections(
             AIMessage(content="Done"),
         ]
     )
-    runtime = _runtime(tmp_path, monkeypatch, parent, child, tools=[remote], env={})
+    runtime = _runtime(
+        tmp_path,
+        monkeypatch,
+        parent,
+        child,
+        tools=[remote],
+        env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
+    )
     if not background:
         monkeypatch.setattr(runtime.background, "configured", lambda _: AgentMiddleware())
     await runtime.start()

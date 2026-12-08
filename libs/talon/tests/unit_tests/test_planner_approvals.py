@@ -96,6 +96,9 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         ]
     )
     if defer_mcp:
+        worker_model.responses[0].tool_calls[0].update(
+            name="call_mcp_tool", args={"name": "deploy_fix", "arguments": {"target": "prod-1"}}
+        )
         worker_model.responses.insert(
             0,
             AIMessage(

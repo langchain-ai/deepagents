@@ -177,7 +177,7 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     mcp_names = {"lookup", "another_lookup", "skill_lookup"}
     assert [mcp_names.intersection(binding) for binding in model.schemas] == [
         set(),
-        {"lookup"},
+        set(),
         set(),
         {"lookup", "another_lookup"},
     ]

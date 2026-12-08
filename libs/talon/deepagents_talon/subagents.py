@@ -32,6 +32,8 @@ from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
+    DeferredMCPApprovalMiddleware,
+    DeferredMCPHooksMiddleware,
     DeferredMCPTurn,
     deferred_mcp_middleware,
     talon_mcp_middleware,
@@ -484,17 +486,16 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
     deferred = deferred_mcp_middleware(
         available.values(), enabled=defer_mcp, eager_tool_limit=eager_mcp_tool_limit
     )
-    if deferred:
-        approvals = {
-            key: deferred.guard_approval(config=value) if key in deferred.names else value
-            for key, value in approvals.items()
-        }
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
-        *([deferred] if deferred else []),
+        *(
+            [DeferredMCPApprovalMiddleware(deferred, interrupt_on=approvals), deferred]
+            if deferred
+            else []
+        ),
         talon_mcp_middleware(),
         SubagentControlMiddleware(),
     ]
-    if approvals:
+    if approvals and not deferred:
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=approvals))
     contract = _SUBAGENT_CONTRACT if subagent_contract is None else subagent_contract
     inherit = inherit_model_selection and "model" not in spec
@@ -508,7 +509,14 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
         hooks = parent.child(spec["name"]) if parent is not None else None
         hook_middleware: list[AgentMiddleware[Any, Any, Any]] = (
             [
-                ServerHooksMiddleware(
+                DeferredMCPHooksMiddleware(
+                    deferred,
+                    cwd=hooks.runtime.cwd,
+                    emit_stop=False,
+                    mcp_tools=list(available.values()),
+                )
+                if deferred
+                else ServerHooksMiddleware(
                     cwd=hooks.runtime.cwd, emit_stop=False, mcp_tools=list(available.values())
                 )
             ]

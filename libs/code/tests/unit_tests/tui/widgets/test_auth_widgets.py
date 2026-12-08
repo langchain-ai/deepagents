@@ -3387,3 +3387,26 @@ class TestRegionEndpointMapping:
     def test_self_hosted_endpoint_is_custom(self) -> None:
         """Any endpoint outside the SaaS set classifies as Custom."""
         assert _region_for_endpoint("https://self.example.com") == Region.CUSTOM
+
+
+async def test_key_input_never_copies_or_cuts_its_value() -> None:
+    """Textual's copy sends the selection to the terminal as OSC 52."""
+    from textual.app import App, ComposeResult
+
+    from deepagents_code.tui.widgets.auth import _SecretInput
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield _SecretInput(value="sk-secret", password=True)
+
+    app = _Host()
+    async with app.run_test() as pilot:
+        field = app.query_one(_SecretInput)
+        field.focus()
+        field.action_select_all()
+        await pilot.press("ctrl+c")
+        await pilot.press("ctrl+x")
+        value = field.value
+
+    assert app.clipboard == ""
+    assert value == "sk-secret"

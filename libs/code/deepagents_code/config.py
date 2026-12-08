@@ -1698,6 +1698,28 @@ def _report_unusable_langsmith_carrier() -> None:
     logger.warning("%s", message)
 
 
+def user_langsmith_api_keys() -> tuple[str, ...]:
+    """Return the LangSmith API keys from the user's launch shell and project `.env`.
+
+    Bootstrap can replace the canonical key variables with the
+    `DEEPAGENTS_CODE_`-prefixed tracing key, so the user's own keys survive only
+    in these snapshots. Launch-shell keys come first, matching
+    `restore_user_langsmith_env` precedence.
+
+    Returns:
+        Distinct non-empty keys, highest precedence first.
+    """
+    keys = [
+        snapshot.get(var)
+        for snapshot in (
+            _bootstrap_state.launch_langsmith_env,
+            _bootstrap_state.user_langsmith_env,
+        )
+        for var in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY")
+    ]
+    return tuple(dict.fromkeys(key.strip() for key in keys if key and key.strip()))
+
+
 def restore_user_langsmith_env(
     env: dict[str, str], *, start_path: Path | None = None
 ) -> None:
@@ -2948,6 +2970,11 @@ def build_stream_config(
     than forming a junk grouping bucket. This is a diagnostic key, not part of
     the contract.
 
+    Also records `owner_ls_user_id`, the LangSmith user ID of the person running
+    dcode, when tracing is on and an available key belongs to a user (see
+    `resolve_owner_ls_user_id`). LangSmith access policies can match it to
+    give each user read access to only their own traces in a shared project.
+
     Args:
         thread_id: The app session thread identifier. Set both on
             `configurable.thread_id` and as the top-level `metadata.thread_id`
@@ -3007,6 +3034,15 @@ def build_stream_config(
 
     if skill_name:
         metadata["ls_skill_name"] = skill_name
+
+    from deepagents_code._langsmith_owner import (
+        OWNER_METADATA_KEY,
+        resolve_owner_ls_user_id,
+    )
+
+    owner = resolve_owner_ls_user_id()
+    if owner:
+        metadata[OWNER_METADATA_KEY] = owner
 
     # Record the launch environment so traces are groupable by terminal.
     # Blank is treated as unset, matching the other readers. Not a contract key.

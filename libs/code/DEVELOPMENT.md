@@ -111,6 +111,8 @@ uv run deepagents-code
 
 Set the same override for [local dev installs](#local-dev-installs) (`dcode-dev`), not only ad-hoc `uv run` sessions. You can also set it persistently under `[tracing]` in the config file (`tracing.langsmith_project`) or from the `/auth` screen. The startup splash and `/trace` show the project a run is writing to — confirm it is not the GA project before doing noisy work.
 
+Each trace also carries `owner_ls_user_id`, the LangSmith user ID of the person running dcode, so a shared project can grant each user read access to only their own traces (a `runs:read` access policy conditioned on `root_run_metadata` `owner_ls_user_id` equal to `${user.ls_user_id}`). dcode looks it up once per process with the tracing key, then with a different personal key in `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY`, so set your personal key there when tracing through a shared `DEEPAGENTS_CODE_LANGSMITH_API_KEY`. Service keys have no user, so with only a shared key the field is omitted.
+
 When onboarding a new tracing project to Engine, capture the nature of that project first: a production/GA app warrants high-priority alerts, while a staging or active-dev project should use looser thresholds (or stay off Engine) so it does not generate false positives.
 
 A server keeps the first workspace's tracing configuration for its lifetime. Workspaces sharing that server must use matching tracing credentials, projects, endpoints, profile selectors, tracing flags, and redaction policy. A conflicting workspace is refused before its settings can affect cached or concurrent runs; start a separate server for that workspace. Restart the server to change its tracing configuration.

@@ -74,6 +74,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
+from deepagents_acp._errors import turn_error
 from deepagents_acp._messages import _content_updates, _prompt_content, _stop_reason
 from deepagents_acp._permissions import (
     _PLAN_REJECTED,
@@ -1084,6 +1085,12 @@ class AgentServerACP(ACPAgent):
         """
         try:
             return await self._stream_turn(prompt, session_id)
+        except RequestError:
+            raise
+        except Exception as exc:
+            # Raising a `RequestError` skips the SDK's own logging, so log the traceback here.
+            logger.exception("Turn failed in session %s", session_id)
+            raise turn_error(exc) from exc
         finally:
             session = self._peek(session_id)
             session.turn = None

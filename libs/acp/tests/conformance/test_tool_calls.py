@@ -7,6 +7,7 @@ exactly one final `tool_call_update` with `completed` or `failed`.
 from __future__ import annotations
 
 import pytest
+from acp.exceptions import RequestError
 from acp.schema import ToolCallStart
 from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool, ToolException, tool
@@ -107,8 +108,10 @@ async def test_model_error_fails_the_prompt() -> None:
     harness = Harness.start(deep_agent(scripted_model(RuntimeError("provider unavailable"))))
     session_id = await harness.new_session()
 
-    with pytest.raises(RuntimeError, match="provider unavailable"):
+    with pytest.raises(RequestError, match="RuntimeError: provider unavailable") as caught:
         await harness.prompt(session_id, "Hi")
+
+    assert caught.value.code == -32603
 
 
 async def test_successful_tool_call_completes() -> None:

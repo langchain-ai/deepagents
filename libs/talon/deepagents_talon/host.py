@@ -857,7 +857,7 @@ class TalonHost:
             reply = await self._effort_command(channel, message)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
         elif command in {_PLANNER_COMMAND, _PROACTIVE_COMMAND}:
-            reply = await self._planning_command(
+            reply = await self._planner_command(
                 channel, message, conversation_root=conversation_root, provider=provider
             )
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
@@ -1065,59 +1065,16 @@ class TalonHost:
                 return store
         return None
 
-    async def _planning_command(
-        self,
-        channel: ChannelAdapter,
-        message: ChannelMessage,
-        *,
-        conversation_root: str,
-        provider: str | None,
-    ) -> str:
-        if _command_name(message.text) == _PLANNER_COMMAND:
-            return await self._planner_command(
-                channel, message, conversation_root=conversation_root, provider=provider
-            )
-        if not _is_operator(channel, message):
-            return _PLANNER_OPERATOR_ONLY_MESSAGE
-        home = self._planner_state.home
-        if home is None and is_planner_dm(message):
-            return "Proactive review: off. Enable Planner in your Home DM first."
-        if (
-            home is None
-            or not is_planner_dm(message)
-            or not self._matches_home(home, channel, message, conversation_root, provider)
-            or home.archive_chat != message.conversation_id
-        ):
-            return "Proactive review is only available in the bound Home Conversation."
-        return self._proactive_command(_command_argument(message.text).lower())
-
     def _proactive_command(self, argument: str) -> str:
         if not argument:
             return self._proactive_status()
         if argument not in {"on", "off"}:
             return "Usage: /proactive [on | off]"
-        if argument == "on" and not self._planner_accepts_work():
+        enabled = argument == "on"
+        if enabled and not self._planner_accepts_work():
             return "Proactive review: off. Planner must be on first."
-        if argument == "on" and not self._proactive_history_available():
+        if enabled and not self._proactive_history_available():
             return "Proactive review: off. Persistent conversation history is unavailable."
-        return self._set_proactive(enabled=argument == "on")
-
-    def _proactive_status(self) -> str:
-        state = self._planner_state.proactive
-        effective = self._proactive_current(self._proactive_epoch)
-        lines = [f"Proactive review: {'on' if effective else 'off'}."]
-        if state.inbox:
-            lines.append("Local Planner inbox (pending operator direction; no actions authorized):")
-            for item in state.inbox:
-                label = {
-                    "goal": "Held goal",
-                    "follow_up": f"Follow-up on {item.target}",
-                    "suggestion": "Suggestion",
-                }[item.kind]
-                lines.append(f"- {label}: {item.summary}")
-        return "\n".join(lines)
-
-    def _set_proactive(self, *, enabled: bool) -> str:
         state = self._planner_state
         if state.proactive.enabled != enabled:
             preference = state.proactive.model_copy(update={"enabled": enabled})
@@ -1125,17 +1082,32 @@ class TalonHost:
                 return _PLANNER_SAVE_FAILURE_MESSAGE
             self._invalidate_proactive_review()
             self._queue_proactive_review()
-        return f"Proactive review: {'on' if enabled else 'off'}."
+        return f"Proactive review: {argument}."
+
+    def _proactive_status(self) -> str:
+        state = self._planner_state.proactive
+        effective = self._proactive_current(self._proactive_epoch)
+        lines = [f"Proactive review: {'on' if effective else 'off'}."]
+        if state.inbox:
+            lines.append("Local Planner inbox (suggestions only; no actions authorized):")
+            for item in state.inbox:
+                label = {
+                    "goal": "Goal proposal",
+                    "follow_up": f"Follow-up on {item.target}",
+                    "suggestion": "Suggestion",
+                }[item.kind]
+                lines.append(f"- {label}: {item.summary}")
+        return "\n".join(lines)
 
     def _proactive_history_available(self) -> bool:
         return isinstance(self.agent, ProactiveRuntime) and self.agent.history_enabled
 
     def _queue_proactive_review(self) -> None:
         if self._proactive_current(self._proactive_epoch):
-            self._planner_runner.enqueue_proactive(self._proactive_epoch)
+            self._planner_runner.enqueue(PlannerEvent("proactive", str(self._proactive_epoch)))
 
     def _queue_proactive_after_turn(self, epoch: int, *, eligible: bool) -> None:
-        if eligible and self._proactive_current(epoch):
+        if eligible and epoch == self._proactive_epoch:
             self._queue_proactive_review()
 
     def _invalidate_proactive_review(self) -> None:
@@ -1226,7 +1198,7 @@ class TalonHost:
             )
         )
 
-    async def _planner_command(
+    async def _planner_command(  # noqa: PLR0911
         self,
         channel: ChannelAdapter,
         message: ChannelMessage,
@@ -1234,10 +1206,22 @@ class TalonHost:
         conversation_root: str,
         provider: str | None,
     ) -> str:
-        """Handle Owner-only `/planner [on | off | reset]` commands."""
+        """Handle operator-only `/planner [on | off | reset]` commands."""
         if not _is_operator(channel, message):
             return _PLANNER_OPERATOR_ONLY_MESSAGE
         argument = _command_argument(message.text).strip().lower()
+        if _command_name(message.text) == _PROACTIVE_COMMAND:
+            home = self._planner_state.home
+            if home is None and is_planner_dm(message):
+                return "Proactive review: off. Enable Planner in your Home DM first."
+            if (
+                home is None
+                or not is_planner_dm(message)
+                or not self._matches_home(home, channel, message, conversation_root, provider)
+                or home.archive_chat != message.conversation_id
+            ):
+                return "Proactive review is only available in the bound Home Conversation."
+            return self._proactive_command(argument)
         if not argument:
             store = self._cron_store()
             wakes = store.list_planner_wakes() if store is not None else ()
@@ -2082,7 +2066,9 @@ class TalonHost:
             history_chat=_history_chat(message, turn.provider),
             suppress_result=suppress_result,
         )
-        self._queue_proactive_after_turn(review_epoch, eligible=operator and is_home)
+        self._queue_proactive_after_turn(
+            review_epoch, eligible=is_home and bool(metadata["talon_operator_ref"])
+        )
 
     def _breakout_handler(
         self, route: _BackgroundRoute, turn: _Turn, is_active: Callable[[], bool]

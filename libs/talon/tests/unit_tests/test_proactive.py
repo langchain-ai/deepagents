@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,12 +15,13 @@ from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
-from deepagents_talon.proactive import ProactiveState, ReviewItem, owner_ref
+from deepagents_talon.proactive import ProactiveState, ReviewItem, accept_item, owner_ref
 from tests.archive_helpers import make_runtime, make_saver
 from tests.test_host import BlockingAgent
 from tests.unit_tests.test_planner_toggle import _config, _dm, _operator_channel
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from deepagents_talon.history.records import ArchiveEntry
@@ -76,7 +78,7 @@ class _Reviewer(BlockingAgent):
 
 
 async def _drained(host: TalonHost) -> None:
-    if (task := host.planner_runner._task) is not None:
+    if (task := host.planner_runner._task) is not None and not task.cancelled():
         await asyncio.wait_for(asyncio.shield(task), timeout=2)
 
 
@@ -117,35 +119,43 @@ async def test_proactive_command_checks_owner_home_and_planner(tmp_path: Path) -
         await host.stop()
 
 
-@pytest.mark.parametrize("disable", ["/proactive off", "/planner off"])
-async def test_disable_discards_in_flight_review_even_if_it_returns_a_result(
-    tmp_path: Path, disable: str
-) -> None:
+@pytest.fixture
+async def review_home(tmp_path: Path) -> AsyncIterator[tuple[TalonHost, _Reviewer, Path]]:
     config = _config(tmp_path)
     channel = _operator_channel("owner")
     agent = _Reviewer()
-    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0.01)
     await host.start()
     try:
         await host.receive_message(channel, _dm("owner", "/planner on", "dm-home"))
-        (config.planner_dir / "GOALS.md").write_text("| shipping | active |\n", encoding="utf-8")
+        goals = config.planner_dir / "GOALS.md"
+        goals.write_text("| shipping | active |\n", encoding="utf-8")
         agent.cursor = 1
-        agent.finish_review.clear()
-        await host.receive_message(channel, _dm("owner", "/proactive on", "dm-home"))
-        await asyncio.wait_for(agent.started_review.wait(), timeout=2)
-        command = asyncio.create_task(
-            host.receive_message(channel, _dm("owner", disable, "dm-home"))
-        )
-        await asyncio.wait_for(agent.cancelled_review.wait(), timeout=2)
-        agent.finish_review.set()
-        await command
-        await _drained(host)
-        assert host.planner_state.proactive.inbox == ()
-        assert host.planner_state.proactive.cursor == 0
-        assert not host.planner_state.proactive.enabled
+        yield host, agent, goals
     finally:
         agent.finish_review.set()
         await host.stop()
+
+
+@pytest.mark.parametrize("disable", ["/proactive off", "/planner off"])
+@pytest.mark.parametrize("in_flight", [False, True])
+async def test_disable_discards_queued_and_in_flight_review(
+    review_home: tuple[TalonHost, _Reviewer, Path], disable: str, *, in_flight: bool
+) -> None:
+    host, agent, _ = review_home
+    channel = host.channels[0]
+    agent.finish_review.clear()
+    await host.receive_message(channel, _dm("owner", "/proactive on", "dm-home"))
+    if in_flight:
+        await asyncio.wait_for(agent.started_review.wait(), timeout=2)
+    command = asyncio.create_task(host.receive_message(channel, _dm("owner", disable, "dm-home")))
+    if in_flight:
+        await asyncio.wait_for(agent.cancelled_review.wait(), timeout=2)
+    agent.finish_review.set()
+    await command
+    await _drained(host)
+    assert agent.calls == int(in_flight)
+    assert host.planner_state.proactive == ProactiveState()
 
 
 async def test_persisted_cursor_and_inbox_prevent_repeated_follow_up(tmp_path: Path) -> None:
@@ -182,24 +192,15 @@ async def test_persisted_cursor_and_inbox_prevent_repeated_follow_up(tmp_path: P
 
 
 @pytest.mark.parametrize("status", ["held", "paused", "declined", "completed", "unknown"])
-async def test_proactive_does_not_attach_to_closed_or_unclear_target(
-    tmp_path: Path, status: str
-) -> None:
-    config = _config(tmp_path)
-    channel = _operator_channel("owner")
+async def test_proactive_does_not_attach_to_closed_or_unclear_target(status: str) -> None:
     agent = _Reviewer()
-    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
-    await host.start()
-    try:
-        await host.receive_message(channel, _dm("owner", "/planner on", "dm-home"))
-        (config.planner_dir / "GOALS.md").write_text(f"| shipping | {status} |\n", encoding="utf-8")
-        agent.cursor = 1
-        await host.receive_message(channel, _dm("owner", "/proactive on", "dm-home"))
-        await _drained(host)
-        assert agent.calls == 1
-        assert host.planner_state.proactive.inbox == ()
-    finally:
-        await host.stop()
+    agent.cursor = 1
+    scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="dm-home")
+    entries = await agent.proactive_entries(scope, owner_ref("owner"), limit=16)
+    state = ProactiveState(enabled=True)
+    goals = f"| shipping | {status} |"
+    item = await agent.proactive_review(entries, state, goals, model=None)
+    assert accept_item(item, state, entries, goals) is None
 
 
 async def test_archive_review_uses_only_attributed_main_turns_across_home_sessions(
@@ -211,14 +212,12 @@ async def test_archive_review_uses_only_attributed_main_turns_across_home_sessio
 
     async with make_saver(tmp_path / "archive.sqlite", InMemorySaver) as saver:
         runtime = make_runtime(saver, tmp_path)
-        config_for_session: dict[str, str] = {}
 
         async def graph_invoke(payload: dict, config: dict) -> dict:
             session = config["configurable"]["thread_id"]
             await saver.archive.append(
                 home, session, "now", convert_to_messages(payload["messages"])
             )
-            config_for_session[session] = "seen"
             return {"messages": [AIMessage("done")]}
 
         runtime._graph = type("Graph", (), {"ainvoke": staticmethod(graph_invoke)})()
@@ -239,7 +238,6 @@ async def test_archive_review_uses_only_attributed_main_turns_across_home_sessio
             ("current", "unattributed legacy turn", {}),
         ):
             await runtime._invoke_until_text(AgentRequest(session, text, metadata), None)
-        assert set(config_for_session) == {"prior", "current"}
         for scope, session in ((elsewhere, "unrelated"), (PLANNER_ARCHIVE_SCOPE, "planner:0")):
             attributed = HumanMessage(
                 "out of scope",
@@ -253,50 +251,24 @@ async def test_archive_review_uses_only_attributed_main_turns_across_home_sessio
         ]
 
 
-async def test_proactive_off_discards_queued_review_before_history_read(tmp_path: Path) -> None:
-    config = _config(tmp_path)
-    channel = _operator_channel("owner")
-    agent = _Reviewer()
-    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0.05)
-    await host.start()
-    try:
-        await host.receive_message(channel, _dm("owner", "/planner on", "dm-home"))
-        agent.cursor = 1
-        await host.receive_message(channel, _dm("owner", "/proactive on", "dm-home"))
-        await host.receive_message(channel, _dm("owner", "/proactive off", "dm-home"))
-        await _drained(host)
-        assert agent.calls == 0
-        assert host.planner_state.proactive.cursor == 0
-        assert not host.planner_state.proactive.enabled
-    finally:
-        await host.stop()
+async def test_goal_paused_during_review_rejects_stale_follow_up(
+    review_home: tuple[TalonHost, _Reviewer, Path],
+) -> None:
+    host, agent, goals = review_home
+    agent.finish_review.clear()
+    await host.receive_message(host.channels[0], _dm("owner", "/proactive on", "dm-home"))
+    await asyncio.wait_for(agent.started_review.wait(), timeout=2)
+    goals.write_text("| shipping | paused |\n", encoding="utf-8")
+    agent.finish_review.set()
+    await _drained(host)
+    assert not host.planner_state.proactive.inbox
 
 
-async def test_goal_paused_during_review_rejects_stale_follow_up(tmp_path: Path) -> None:
-    config = _config(tmp_path)
-    channel = _operator_channel("owner")
-    agent = _Reviewer()
-    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
-    await host.start()
-    try:
-        await host.receive_message(channel, _dm("owner", "/planner on", "dm-home"))
-        goals = config.planner_dir / "GOALS.md"
-        goals.write_text("| shipping | active |\n", encoding="utf-8")
-        agent.cursor = 1
-        agent.finish_review.clear()
-        await host.receive_message(channel, _dm("owner", "/proactive on", "dm-home"))
-        await asyncio.wait_for(agent.started_review.wait(), timeout=2)
-        goals.write_text("| shipping | paused |\n", encoding="utf-8")
-        agent.finish_review.set()
-        await _drained(host)
-        assert host.planner_state.proactive.inbox == ()
-    finally:
-        agent.finish_review.set()
-        await host.stop()
-
-
+@pytest.mark.parametrize(
+    "wrapper", ["{}", "Here is the proposal: {}", "Here it is:\n```json\n{}\n```"]
+)
 async def test_default_model_returns_a_bounded_local_goal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrapper: str
 ) -> None:
     agent = _Reviewer()
     agent.cursor = 1
@@ -308,11 +280,16 @@ async def test_default_model_returns_a_bounded_local_goal(
     )
     async with make_saver(tmp_path / "archive.sqlite", InMemorySaver) as saver:
         runtime = make_runtime(saver, tmp_path)
-        monkeypatch.setattr(
-            runtime, "_build_model", lambda _: FakeListChatModel(responses=[response])
-        )
+        model = FakeListChatModel(responses=[wrapper.format(response), "{", "{}"])
+        monkeypatch.setattr(runtime, "_build_model", lambda _: model)
         result = await runtime.proactive_review(
             entries, ProactiveState(enabled=True), "", model=None
+        )
+        with pytest.raises(json.JSONDecodeError):
+            await runtime.proactive_review(entries, ProactiveState(enabled=True), "", model=None)
+        assert (
+            await runtime.proactive_review(entries, ProactiveState(enabled=True), "", model=None)
+            is None
         )
     assert result == ReviewItem(
         kind="goal", summary="Track ownership of the shipping checklist", evidence=(1,)

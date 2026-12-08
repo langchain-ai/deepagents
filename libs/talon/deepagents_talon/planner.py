@@ -620,6 +620,8 @@ class PlannerRunner:
 
     def enqueue(self, event: PlannerEvent) -> None:
         """Queue an event for the next serialized Planner turn."""
+        if event.source == "proactive" and event in self._queue:
+            return
         self._queue.append(event)
         if self._task is None or self._task.done():
             self._start_drain()
@@ -644,12 +646,6 @@ class PlannerRunner:
             task.cancel()
         _, pending = await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
         return not pending
-
-    def enqueue_proactive(self, epoch: int) -> None:
-        """Coalesce review signals, without changing wake or handoff enqueue semantics."""
-        event = PlannerEvent(source="proactive", text=str(epoch))
-        if event not in self._queue:
-            self.enqueue(event)
 
     def discard_proactive(self) -> None:
         """Remove queued review signals while leaving other Planner work untouched."""

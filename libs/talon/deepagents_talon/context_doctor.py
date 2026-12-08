@@ -27,7 +27,7 @@ from deepagents_talon.mcp_middleware import (
 from deepagents_talon.memory import TalonMemoryMiddleware
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from deepagents.backends.protocol import BackendProtocol
 
@@ -51,7 +51,7 @@ def _active_tools(
         if isinstance(tool, BaseTool) and (tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
     ]
     hidden = {tool.name for tool in mcp if (tool.metadata or {}).get(MCP_SKILL_ONLY_METADATA_KEY)}
-    selected = cast("list[str]", values.get("talon_mcp_selection", []))
+    selected = cast("Iterable[str]", values.get("talon_mcp_selection", []))
     pending = deferred.difference(selected)
     excluded = hidden | pending
     active = [entry for entry in entries if entry.name not in excluded]

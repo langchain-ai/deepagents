@@ -18,7 +18,7 @@ from langchain.agents.middleware.types import (
     omit_payload,
 )
 from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai.chat_models.base import BaseChatOpenAI
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 MAX_TEXT_DOCUMENT_BYTES = 100 * 1024
 MCP_TOOL_METADATA_KEY = "_deepagents_talon_mcp"
 MCP_SKILL_ONLY_METADATA_KEY = "_deepagents_talon_skill_only"
+_IDLE_OPERATOR_TURNS = 3
 
 
 def _ordinary_mcp_tools(tools: Iterable[object]) -> list[BaseTool]:
@@ -60,12 +61,19 @@ def deferred_mcp_middleware(
     return middleware if middleware.tools else None
 
 
-def _merge_selections(current: list[str], added: list[str]) -> list[str]:
-    return list(dict.fromkeys([*current, *added]))
+def _merge_selections(current: dict[str, int] | list[str], added: dict[str, int]) -> dict[str, int]:
+    merged = dict.fromkeys(current, 0) if isinstance(current, list) else current.copy()
+    for name, turn in added.items():
+        merged[name] = max(merged.get(name, turn), turn)
+    return merged
 
 
 class _DeferredMCPState(AgentState):
-    talon_mcp_selection: NotRequired[Annotated[list[str], PrivateStateAttr, _merge_selections]]
+    talon_mcp_selection: NotRequired[
+        Annotated[dict[str, int] | list[str], PrivateStateAttr, _merge_selections]
+    ]
+    talon_mcp_operator_turn: NotRequired[Annotated[int, PrivateStateAttr]]
+    talon_mcp_operator_message: NotRequired[Annotated[str, PrivateStateAttr]]
 
 
 @dataclass
@@ -138,7 +146,7 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         @tool
         async def select_mcp_tools(names: list[str], runtime: ToolRuntime) -> Command:
             """Load exact tool names from search or listing on the next request."""
-            selected = runtime.state.get("talon_mcp_selection", [])
+            selected = runtime.state.get("talon_mcp_selection", {})
             visible = self._visible_names()
             results = {
                 name: "unavailable"
@@ -150,9 +158,11 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
             }
             return Command(
                 update={
-                    "talon_mcp_selection": [
-                        name for name, result in results.items() if result == "selected"
-                    ],
+                    "talon_mcp_selection": {
+                        name: runtime.state.get("talon_mcp_operator_turn", 0)
+                        for name, result in results.items()
+                        if result != "unavailable"
+                    },
                     "messages": [
                         ToolMessage(content=json.dumps(results), tool_call_id=runtime.tool_call_id)
                     ],
@@ -161,12 +171,37 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
 
         return select_mcp_tools
 
+    async def abefore_agent(
+        self, state: _DeferredMCPState, runtime: Runtime
+    ) -> dict[str, int | str] | None:
+        del runtime
+        message = next(
+            (item for item in reversed(state["messages"]) if isinstance(item, HumanMessage)), None
+        )
+        if (
+            message is None
+            or message.additional_kwargs.get("talon_history_source") != "user"
+            or message.id is None
+            or message.id == state.get("talon_mcp_operator_message")
+        ):
+            return None
+        return {
+            "talon_mcp_operator_turn": state.get("talon_mcp_operator_turn", 0) + 1,
+            "talon_mcp_operator_message": message.id,
+        }
+
     async def abefore_model(
         self, state: _DeferredMCPState, runtime: Runtime
     ) -> dict[str, Overwrite] | None:
         del runtime
-        selected = state.get("talon_mcp_selection", [])
-        eligible = [name for name in selected if name in self.names]
+        selected = state.get("talon_mcp_selection", {})
+        turn = state.get("talon_mcp_operator_turn", 0)
+        ages = dict.fromkeys(selected, turn) if isinstance(selected, list) else selected
+        eligible = {
+            name: last_used
+            for name, last_used in ages.items()
+            if name in self.names and turn - last_used < _IDLE_OPERATOR_TURNS
+        }
         return {"talon_mcp_selection": Overwrite(eligible)} if eligible != selected else None
 
     def is_pending(self, name: str) -> bool:
@@ -201,7 +236,7 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
                 tools.append(item)
         if (turn := DEFERRED_MCP_TURN.get()) is not None:
             turn.available = frozenset(deferred)
-            selected = request.state.get("talon_mcp_selection", [])
+            selected = request.state.get("talon_mcp_selection", {})
             bindings = [deferred[name] for name in selected if name in deferred]
             turn.active = frozenset(item.name for item in bindings)
             tools.extend(bindings)
@@ -219,8 +254,8 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
-        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage]],
-    ) -> ToolMessage:
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
         name = request.tool_call["name"]
         if self.is_pending(name):
             return ToolMessage(
@@ -229,7 +264,15 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
                 tool_call_id=request.tool_call["id"],
                 status="error",
             )
-        return await handler(request)
+        result = await handler(request)
+        if name not in self.names or not isinstance(result, ToolMessage):
+            return result
+        return Command(
+            update={
+                "talon_mcp_selection": {name: request.state.get("talon_mcp_operator_turn", 0)},
+                "messages": [result],
+            }
+        )
 
 
 def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:

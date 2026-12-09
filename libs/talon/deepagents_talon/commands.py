@@ -73,10 +73,10 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
     ChatCommand("mcp-reload", "Reload MCP configuration after manual edits."),
     ChatCommand(
         "reset-all-history",
-        "Delete this chat's stored history and start fresh. Cannot be undone.",
-        # Deliberately unadvertised. Registering this with a platform would put an
-        # irreversible deletion one keystroke into an autocomplete menu, and Talon
-        # has no confirmation step to catch a mistaken invocation.
+        "Explain how the operator deletes this chat's stored history.",
+        # Unadvertised and no longer destructive: deleting history is the operator CLI's
+        # `deepagents-talon history reset`. The chat command only names that command and
+        # this chat's target, so the text never reaches the agent as a request.
         hidden=True,
     ),
     ChatCommand("context-doctor", "Audit injected context and its estimated token cost."),

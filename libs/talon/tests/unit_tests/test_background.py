@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import logging
+import sqlite3
 from types import SimpleNamespace
 
 import httpx
@@ -38,6 +40,7 @@ from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.runtime import _CRON_ORIGIN, _HISTORY_SCOPE, DeepAgentRuntime
+from deepagents_talon.subagent_control import _MAX_EVENTS
 from tests.conftest import RecordingChannel
 from tests.test_host import _config
 
@@ -1284,9 +1287,10 @@ async def test_listing_suppresses_unchanged_polls_and_repeated_results():
             assert running[0]["status"] == "running"
             unchanged = await listing.ainvoke({"runtime": runtime})
             assert isinstance(unchanged, str)
-            assert len(unchanged) < 160
+            assert len(unchanged) < 180
             assert "automatically" in unchanged
-            assert "independent work or end your turn" in unchanged
+            assert "If no independent work remains, end your turn" in unchanged
+            assert "Don't poll, sleep, check the clock, or redo delegated work" in unchanged
             release.set()
             await asyncio.gather(*(job.worker for job in background._jobs.values()))
             finished = await listing.ainvoke({"runtime": runtime})
@@ -1297,8 +1301,9 @@ async def test_listing_suppresses_unchanged_polls_and_repeated_results():
             updated = await listing.ainvoke({"runtime": runtime})
             assert "inspect_subagent" in updated[0]["result"]
             assert "research result" not in updated[0]["result"]
-            detail = await inspect.ainvoke({"runtime": runtime, "task_id": finished[0]["task_id"]})
-            assert detail["result"] == "research result"
+            inputs = {"runtime": runtime, "task_id": finished[0]["task_id"]}
+            assert (await inspect.ainvoke(inputs))["result"] == "research result"
+            assert "result" not in await inspect.ainvoke(inputs)
         with _track_consumed_results("chat", {}):
             assert (await listing.ainvoke({"runtime": runtime}))[0]["result"] == "research result"
     finally:
@@ -1306,7 +1311,57 @@ async def test_listing_suppresses_unchanged_polls_and_repeated_results():
         await background.cancel()
 
 
-async def test_listing_state_is_isolated_between_concurrent_turns():
+async def test_inspection_suppresses_repeats_until_worker_state_changes():
+    release = asyncio.Event()
+
+    @tool
+    async def task() -> str:
+        """Wait for research."""
+        await release.wait()
+        return "research result"
+
+    background = BackgroundSubagents()
+    request = _request("chat", task)
+    listing, _, inspect, _ = background.tools
+    try:
+        await background.awrap_tool_call(request, _unused_handler)
+        task_id, job = next(iter(background._jobs.items()))
+        inputs = {"task_id": task_id, "runtime": request.runtime, "limit": 1}
+        with _track_consumed_results("chat", {}):
+            assert (await inspect.ainvoke(inputs))["status"] == "running"
+            await listing.ainvoke({"runtime": request.runtime})
+            repeat = await inspect.ainvoke(inputs)
+            assert repeat["task_id"] == task_id
+            assert "events" not in repeat
+            assert "Results arrive automatically" in repeat["message"]
+            assert "end your turn" in repeat["message"]
+
+            for _ in range(_MAX_EVENTS):
+                job.control.record("model_started")
+            assert (await inspect.ainvoke(inputs))["events"][0]["event"] == "model_started"
+            job.control.record("model_finished")
+            assert (await inspect.ainvoke(inputs))["events"][0]["event"] == "model_finished"
+            assert len((await inspect.ainvoke({**inputs, "limit": 2}))["events"]) == 2
+            assert await inspect.ainvoke(inputs) == repeat
+
+            receipt = job.control.enqueue("Summarize findings")
+            assert (await inspect.ainvoke(inputs))["messages"] == [receipt]
+            job.control.messages[-1]["status"] = "consumed"
+            assert (await inspect.ainvoke(inputs))["messages"] == [
+                {**receipt, "status": "consumed"}
+            ]
+
+            release.set()
+            await job.worker
+            finished = await inspect.ainvoke(inputs)
+            assert finished["status"] == "finished"
+            assert finished["result"] == "research result"
+    finally:
+        release.set()
+        await background.cancel()
+
+
+async def test_listing_and_inspection_state_is_isolated_between_concurrent_turns():
     release = asyncio.Event()
 
     @tool
@@ -1316,7 +1371,7 @@ async def test_listing_state_is_isolated_between_concurrent_turns():
         return "done"
 
     background = BackgroundSubagents()
-    listing = background.tools[0]
+    listing, _, inspect, _ = background.tools
     ready = asyncio.Barrier(2)
 
     async def poll(owner):
@@ -1325,12 +1380,21 @@ async def test_listing_state_is_isolated_between_concurrent_turns():
             assert await listing.ainvoke({"runtime": runtime}) == []
             assert await listing.ainvoke({"runtime": runtime}) == []
             await background.awrap_tool_call(_request(owner, task), _unused_handler)
-            assert len(await listing.ainvoke({"runtime": runtime})) == 1
+            jobs = await listing.ainvoke({"runtime": runtime})
+            assert len(jobs) == 1
+            inputs = {"runtime": runtime, "task_id": jobs[0]["task_id"]}
             await ready.wait()
+            assert "events" in await inspect.ainvoke(inputs)
+            assert "events" not in await inspect.ainvoke(inputs)
             assert isinstance(await listing.ainvoke({"runtime": runtime}), str)
             with _track_consumed_results("other", {}):
                 assert len(await listing.ainvoke({"runtime": runtime})) == 1
+                assert "events" in await inspect.ainvoke(inputs)
+                assert "events" in await inspect.ainvoke(inputs)
             assert isinstance(await listing.ainvoke({"runtime": runtime}), str)
+            assert "events" not in await inspect.ainvoke(inputs)
+        with _track_consumed_results(owner, {}):
+            assert "events" in await inspect.ainvoke(inputs)
 
     try:
         await asyncio.gather(poll("one"), poll("two"))
@@ -1384,6 +1448,29 @@ async def test_provider_failure_is_actionable_without_sensitive_data(scheduled, 
             assert "tell the operator" in summary
     finally:
         _SCHEDULED_TURN.reset(token)
+
+
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        sqlite3.OperationalError("database or disk is full: secret"),
+        OSError("Disk is full: secret"),
+        OSError("No space left on device: secret"),
+        OSError(errno.ENOSPC, "secret"),
+    ],
+)
+def test_failure_summary_finds_wrapped_disk_full_without_payload(
+    link: str, error: Exception
+) -> None:
+    wrapper = RuntimeError("secret wrapper")
+    setattr(wrapper, link, error)
+    summary = _failure_summary(wrapper, "researcher")
+    assert "local storage is full" in summary
+    assert "researcher" in summary
+    assert "Tell the operator" in summary
+    assert "avoid retrying until space is freed" in summary
+    assert "secret" not in summary
 
 
 @pytest.mark.parametrize("link", ["__cause__", "__context__"])

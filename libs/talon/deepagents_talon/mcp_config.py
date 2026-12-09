@@ -195,10 +195,12 @@ class MCPConfigStore:
                     references for credentials; never include literal secrets.
                     Set enabled=false to unload its tools without deleting settings;
                     set enabled=true to restore them (enabled defaults to true).
+                    Pass server_name to get_mcp_server_status to see tools a filter withholds;
+                    never remove allowedTools just to inspect a server's catalog.
                 expected_revision: Revision returned by get_mcp_configuration.
 
             Changes can execute commands or send credentials to configured URLs.
-            Saved changes activate only after a successful reload before the next turn.
+            After this chat turn, Talon reloads saved changes and continues authorized work.
             Use get_agent_tools to verify activation. Running tasks retain old capabilities.
             """
             return self._update(server_name, server, expected_revision)

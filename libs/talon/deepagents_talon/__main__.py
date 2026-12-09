@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import sys
+from functools import partial
 from typing import TYPE_CHECKING
 
 from deepagents_talon.async_subagents import load_async_subagents
@@ -21,6 +22,7 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron import CronJobStore, PersistentCronScheduler
 from deepagents_talon.data_lifecycle import cleanup_sensitive_state
 from deepagents_talon.host import TalonHost
+from deepagents_talon.maintenance import HostLockError, host_lock, reset_history
 from deepagents_talon.mcp import MCPToolProvider, login_mcp_server, print_mcp_config_paths
 from deepagents_talon.mcp_middleware import talon_mcp_middleware
 from deepagents_talon.pairing import (
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
     from langgraph.types import Checkpointer
 
     from deepagents_talon.cron import CronJob
+    from deepagents_talon.history.records import ArchiveScope
     from deepagents_talon.interfaces import AgentRuntime, ChannelAdapter
     from deepagents_talon.sandbox import SandboxSession
 
@@ -94,6 +97,7 @@ def main() -> None:
     subparsers = parser.add_subparsers(dest="command")
     _add_mcp_parsers(subparsers)
     _add_pairing_parsers(subparsers)
+    _add_history_parsers(subparsers)
     args = parser.parse_args()
 
     _configure_logging(os.environ)
@@ -104,22 +108,25 @@ def main() -> None:
     if args.command == "pairing":
         config.ensure_home()
         sys.exit(_run_pairing_command(args, config))
+    if args.command == "history":
+        config.ensure_home()
+        sys.exit(_run_history_command(args, config))
 
     cron_factory = CronJobStore
     cron_store = cron_factory(assistant_id=config.assistant_id, cron_dir=config.cron_dir)
     config.ensure_home()
-    cleanup_sensitive_state(config=config, cron_store=cron_store)
-
-    channels = _channels(
-        config,
-        whatsapp=args.whatsapp,
-        telegram=args.telegram,
-        discord=args.discord,
-        slack=args.slack,
-    )
     try:
-        asyncio.run(_run_host(args, config, cron_store, channels))
-    except SandboxStartupError as exc:
+        with host_lock(config, exclusive=False):
+            cleanup_sensitive_state(config=config, cron_store=cron_store)
+            channels = _channels(
+                config,
+                whatsapp=args.whatsapp,
+                telegram=args.telegram,
+                discord=args.discord,
+                slack=args.slack,
+            )
+            asyncio.run(_run_host(args, config, cron_store, channels))
+    except (HostLockError, SandboxStartupError) as exc:
         print(f"talon: {exc}", file=sys.stderr)  # noqa: T201
         sys.exit(1)
 
@@ -181,6 +188,52 @@ def _run_pairing_command(args: argparse.Namespace, config: TalonConfig) -> int:
         return 1
     _report_revoked_jobs(config, args.channel, result.revoked)
     return 0
+
+
+def _add_history_parsers(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    history = subparsers.add_parser(
+        "history", help="Maintain stored history while Talon is stopped"
+    )
+    commands = history.add_subparsers(dest="history_command", required=True)
+    reset = commands.add_parser("reset", help="Permanently delete one chat's stored history")
+    reset.add_argument("channel", choices=("discord", "slack", "telegram", "whatsapp"))
+    reset.add_argument("chat", help="DM or chat ID, or the parent channel ID for shared threads")
+    reset.add_argument("--confirm", required=True, metavar="CHANNEL:CHAT")
+
+
+def _run_history_command(args: argparse.Namespace, config: TalonConfig) -> int:
+    target = f"{args.channel}:{args.chat}"
+    if args.confirm != target:
+        print(f"talon: --confirm must repeat the target exactly: {target}", file=sys.stderr)  # noqa: T201
+        return 2
+    scope: ArchiveScope = {"talon_history_channel": args.channel, "talon_history_chat": args.chat}
+    try:
+        with host_lock(config, exclusive=True):
+            asyncio.run(_reset_history(config, scope))
+    except HostLockError as exc:
+        print(f"talon: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    except Exception:  # noqa: BLE001  # report any failure as a retryable partial reset
+        logger.warning("History reset failed", exc_info=True)
+        print(f"talon: reset of {target} did not finish; run it again", file=sys.stderr)  # noqa: T201
+        return 1
+    print(f"Cleared all conversation history for {target}.")  # noqa: T201
+    return 0
+
+
+async def _reset_history(config: TalonConfig, scope: ArchiveScope) -> None:
+    from deepagents_talon.history.backends import open_history  # noqa: PLC0415
+    from deepagents_talon.history.checkpoints import (  # noqa: PLC0415
+        ConversationSaver,
+        open_checkpointer,
+    )
+
+    async with open_checkpointer(config) as checkpointer, open_history(config) as archive:
+        saver = ConversationSaver(checkpointer, archive=archive)
+        saver.transcript_home = config.manifest_dir
+        await reset_history(config, saver, scope)
 
 
 def _cli_pairing(config: TalonConfig, channel: str) -> SenderPairing:
@@ -269,7 +322,7 @@ async def _run_host_with_agent(
         host.scheduler = PersistentCronScheduler(
             store=cron_store,
             run_job=host.run_scheduled_job,
-            deliver_result=lambda job, text: _deliver_cron_result(host, job, text),
+            deliver_result=partial(host.deliver_scheduled_result, None),
         )
     if args.once:
         await _run_once(host)
@@ -387,14 +440,6 @@ def _runtime_env(config: TalonConfig) -> dict[str, str]:
     values = dict(os.environ)
     values.update(config.env)
     return values
-
-
-async def _deliver_cron_result(host: TalonHost, job: CronJob, text: str) -> None:
-    channel = await host.origin_channel(job.origin)
-    if channel is None:
-        logger.warning("No channel serves cron job %s; dropping its result", job.id)
-        return
-    await host.deliver_scheduled_result(channel, job, text)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from deepagents_code.plugins import (
     uninstall_plugin,
     update_plugins,
 )
+from deepagents_code.plugins.discovery import unversioned_plugin_message
 from deepagents_code.plugins.marketplace import (
     MarketplaceError,
     redact_marketplace_source,
@@ -145,17 +146,17 @@ def _update_row(update: PluginUpdate) -> dict[str, object]:
 
 def _update_lines(result: PluginUpdateResult) -> list[str]:
     lines = [
-        f"Updated {u.plugin_id} {u.installed_version} -> {u.available_version}."
+        f"Updated {u.plugin_id} {u.installed_label} -> {u.available_version}."
         for u in result.updated
     ]
     lines.extend(
-        f"Update available: {u.plugin_id} {u.installed_version} -> "
-        f"{u.available_version}"
+        f"Update available: {u.plugin_id} {u.installed_label} -> {u.available_version}"
         for u in result.available
     )
+    lines.extend(unversioned_plugin_message(p) for p in result.unversioned)
     if result.updated:
         lines.append("Run /reload to apply.")
-    elif not result.available and not result.errors:
+    elif not (result.available or result.unversioned or result.errors):
         lines.append("All plugins are up to date.")
     lines.extend(result.errors)
     return lines
@@ -176,6 +177,7 @@ def _execute_update(args: argparse.Namespace, output_format: str) -> str | None:
             {
                 "updated": [_update_row(u) for u in result.updated],
                 "available": [_update_row(u) for u in result.available],
+                "unversioned": list(result.unversioned),
                 "errors": list(result.errors),
             },
         )

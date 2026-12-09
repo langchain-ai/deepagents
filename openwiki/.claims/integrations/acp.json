@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:47f63b42c100deeb6c0bc68e37f70d81730062e17cf1b317306a244953cf6e90",
+  "pageVersion": "sha256:c0f777b9cf12f86b817069eacd390ac968b12e6544c4213e66b7b95f2307cc01",
   "claims": [
     {
       "id": "claim_c99866f7307a4171a2332376a9dd8ed4",
@@ -8,11 +8,11 @@
       "evidence": [
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
+          "version": "repo-file-v1:sha256:aa26b1198ea5f2a64292eb8f6b39a95ce8532be06281639b6b55480d1b8e1319"
         },
         {
           "resource": "repo://libs/code/pyproject.toml",
-          "version": "repo-file-v1:sha256:a0888cec88811c5582248c7e1a1c0925a541ea566bc02dd849260b301bd66faa"
+          "version": "repo-file-v1:sha256:fe3b9a0d5953a640ff699d0d89efcc1548fff61f1481352a8a1ed4896be17758"
         }
       ]
     },
@@ -158,7 +158,7 @@
         },
         {
           "resource": "repo://libs/acp/pyproject.toml",
-          "version": "repo-file-v1:sha256:0ae0847114f688244e887ad74297731a9d013da5a7da7535f671e8e3846b5af0"
+          "version": "repo-file-v1:sha256:aa26b1198ea5f2a64292eb8f6b39a95ce8532be06281639b6b55480d1b8e1319"
         }
       ]
     },
@@ -217,10 +217,34 @@
           "version": "repo-lines-v1:sha256:23208c19cddf67dfea906ef6e75603665e104f2338760f3801a6c4621feddf83:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk1NzgwNWMzZmU3YWM2MzA3NGY2OWNkYjI1YjlhY2Q3YTg2NzkyZGZlNTQwODE4YWM0Zjg3NjRiNDllN2QxNGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyMDgzNzU0MjMyNTQyYTg0Y2RhMWI3NTRjN2RhMDdhMDJjMDU5OGEwMTEyYjQ5YzI4NGU4YzFlMTdmNGZmY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ3ZTdhNTRlOWRkZDM3ZTVmMjYxNWMxZmQ5M2U3MGQwNzk0ZTkzZjJiNTI5MzZlMTc3MjQzZTNlMTk2YTNiZDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwMWZjYzYyZmEzNzQ4NGNlMGViMjhmMjE4MWExOGE5Y2FmYTYyMmUwY2U0NjE2MjQ3NDE1ZTRjMjZlMzk2NWIifQ"
         }
       ]
+    },
+    {
+      "id": "claim_431a236d8dac4e11aca5944f00b1c9ed",
+      "statement": "The deepagents-code distribution exposes both `deepagents-code` and `dcode` console commands, each entering `deepagents_code:cli_main`.",
+      "evidence": [
+        {
+          "resource": "repo://libs/code/pyproject.toml#L157-L159",
+          "version": "repo-lines-v1:sha256:7cb5b20ef64ed337f9edb88d7b3602f2618c8e673386d6f655088ae52d138d2b:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGVhYjRlYzYzZGU1MTdkYTRjZDhlNWM4MzA3ZmIyYzc3MzdkMzkxOTBhYjY5ZjMyYTVlOWVmODFlYTQ0MTZkZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzIzYjdmMGUzZjQ0OGM0ZjU0ZGY3MTgzZWZjYTE5MDgzMTAxNDMzNWJlNjhkMjAwNDZiM2Q5NmNjNWM1OTkyMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjgxYzcwMWM1MjY3YjgxYzczZmQ2ZDkwMjZhOGRjMTFmNDE5NjdhZTZlODVhZTgzMjU5ZmM4M2Q2NjQ5MjY1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGFhZGYyZTg5MDY1NzI1M2FjMTQ4NjNmNTU1M2RhODk0NzBjNmI1YTczMTJhMjk2YzUzMjlhMzA4YjRmNTE3MyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_7ed0c5fb1dcf4ceeb91ea72102f46b59",
+      "statement": "The generic adapter retains only one active graph instance and rebuilds or switches it when a prompt or load targets another ACP session; a graph factory receives that session's cwd, mode, and model, so factory implementations must treat its context rather than adapter instance state as session-specific.",
+      "evidence": [
+        {
+          "resource": "repo://libs/acp/deepagents_acp/server.py#L810-L817",
+          "version": "repo-lines-v1:sha256:884559030b57ff57dacf0d98ba7b4435ca3a567b9706a3d87f898a2e80a320c1:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDY4ZGQ2NjE5OWI4NjgwODI4YjdlNDc0NGY1NDllNDVjN2M3YzQ4NjVmMDVmMTE3OWM3Y2JmNjUxZWYzNzRjZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzFiNTA5OTgzNmQ3NjY0N2NjOTQxNzZlZjY0N2NlYmI3YTRmOWEyNGE1NTU1YjBkNTdkM2IyOWM1ZTE0N2U2NCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTY4Yjk1ZmNmMTQ4OTNmMjcwNGY2ZTA3NWVlYzRmMmY2MDE3NWIxMmM1YjRiN2JjMmVlMTZjZmViOGYzZWZhNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTFjOGZjYWIxOGUyODUzM2EzMmYxMGI3NjMzNTFhMmYzOWNhMTM0OGYwZjYzNTk4YzJhODE2MjIyNWIzZjg5ZCJ9"
+        },
+        {
+          "resource": "repo://libs/acp/deepagents_acp/server.py#L942-L984",
+          "version": "repo-lines-v1:sha256:05a6c8116dd139f842a103b73e3459b06ebcf14a980334a35532b5b35d40545a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY0YWM5MzFjMTQzY2IxYjZkZTc0NDdjZTYzYWE2NWNmNWVjZDVkZmQwMDRlOWIzNTc0N2M5Yzk4OTQ0YThhODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNmZDk4OWEwMjEzZDRkMGU2OTdjODQwZWYyNDRjNDgyMzdkMmQ5ODdhMzM4NjQ3ZWM1MDg5MTBhZmMzZDNjY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc2ZDQyY2RlNmFhZmNkZjJmODc5Mzg3NjQ3NjBjMjYyMjk5ZmU0MjdmZjY5ZGQ2N2NiN2YzMWRlOWI5MDE1YmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjZjk4MDQ4MjQ1ZGZlN2EwODEyOTEwNGZhYjFjOWU1ZmY5NGEwOTI3ZGQ2Mzg1ZjBkZjQ1MDNlMTNhYWEwNjgifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-03T08:05:09.116Z"
+    "at": "2026-12-05T08:03:33.385Z"
   }
 }

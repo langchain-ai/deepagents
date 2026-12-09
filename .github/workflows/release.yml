@@ -11,7 +11,8 @@
 # workflows, so the auto path uses workflow_dispatch instead. See:
 # https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github
 #
-# Flow: build -> pre-release-checks -> test-pypi -> publish -> release
+# Flow: build -> (pre-release-checks + test-pypi in parallel) -> publish
+#   -> release
 #   -> refresh-release-prs (dispatches release-please.yml)
 
 name: "🚀 Package Release"
@@ -611,9 +612,12 @@ jobs:
     # token minted outside it cannot publish. The environment only allows `main`
     # and `v[0-9]*` maintenance branches.
     environment: release
+    # Runs in parallel with pre-release-checks rather than after it, to shorten
+    # the release's critical path. `publish` still waits on both, so a build
+    # that fails its checks never reaches PyPI. It may reach TestPyPI, which is
+    # harmless: nothing installs from it.
     needs:
       - build
-      - pre-release-checks
     runs-on: ubuntu-latest
     permissions:
       # This permission is used for trusted publishing:

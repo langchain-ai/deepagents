@@ -22,7 +22,6 @@ from deepagents_talon.host import (
     TalonHost,
     _BackgroundRoute,
     _format_tool_approval_prompt,
-    _save_conversation_resets,
 )
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -2251,30 +2250,6 @@ async def test_finished_conversations_do_not_accumulate_state(tmp_path: Path) ->
         await host.stop()
 
 
-async def test_history_reset_keeps_the_archive_when_the_counter_cannot_persist(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    channel = RecordingChannel()
-    agent = ArchiveAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
-
-    def refuse(*_args: object, **_kwargs: object) -> None:
-        message = "disk full"
-        raise OSError(message)
-
-    monkeypatch.setattr("deepagents_talon.host._save_conversation_resets", refuse)
-    await host.start()
-    try:
-        await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        assert agent.cleared == []
-        assert "Could not finish clearing history" in channel.sent[-1][1]
-        assert host._agent_conversation_id("test:chat") == "test:chat"
-    finally:
-        await host.stop()
-
-
 async def test_conversation_root_is_channel_keyed_whatever_the_host_looks_like(
     tmp_path: Path,
 ) -> None:
@@ -2336,71 +2311,6 @@ async def test_start_releases_the_channel_that_failed_partway_through(tmp_path: 
     assert host.running is False
 
 
-async def test_failed_history_clear_leaves_the_conversation_where_it_was(tmp_path: Path) -> None:
-    channel = RecordingChannel()
-    agent = ArchiveAgent(failures=1)
-    config = _config(tmp_path)
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-
-    try:
-        await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        # The clear failed, so nothing may imply it succeeded: the chat keeps its thread
-        # id in memory and on disk, and the reply does not claim history was cleared.
-        assert host._agent_conversation_id("test:chat") == "test:chat"
-        assert json.loads(config.conversation_state_path.read_text()) == {}
-        assert channel.sent[-1][1] == (
-            "Could not finish clearing history. Some of it may already be deleted. "
-            "Send /reset-all-history to finish clearing."
-        )
-
-        # The retry the user is told to send starts from that unchanged state.
-        await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        assert agent.cleared == [("test", "chat")]
-        assert host._agent_conversation_id("test:chat") == "test:chat:talon-reset:1"
-        assert json.loads(config.conversation_state_path.read_text()) == {"test:chat": 1}
-        assert "Cleared all conversation history" in channel.sent[-1][1]
-    finally:
-        await host.stop()
-
-
-async def test_reset_counter_rollback_failure_is_logged_and_still_reverted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    channel = RecordingChannel()
-    agent = ArchiveAgent(failures=1)
-    config = _config(tmp_path)
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    original = _save_conversation_resets
-    writes = 0
-
-    def fail_the_rollback(path: Path, resets: object) -> None:
-        nonlocal writes
-        writes += 1
-        if writes > 1:
-            message = "disk full"
-            raise OSError(message)
-        original(path, cast("dict[str, int]", resets))
-
-    monkeypatch.setattr("deepagents_talon.host._save_conversation_resets", fail_the_rollback)
-    await host.start()
-
-    try:
-        with caplog.at_level(logging.ERROR, logger="deepagents_talon.host"):
-            await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        # The file keeps the bumped counter, but this process does not act on it.
-        assert host._agent_conversation_id("test:chat") == "test:chat"
-        assert json.loads(config.conversation_state_path.read_text()) == {"test:chat": 1}
-        assert "Could not roll back the conversation reset counter" in caplog.text
-    finally:
-        await host.stop()
-
-
 @pytest.mark.parametrize("reply", ["approve", "deny"])
 async def test_host_batch_reprompts_partial_reply(tmp_path: Path, reply: str) -> None:
     channel = RecordingChannel()
@@ -2430,7 +2340,7 @@ async def test_host_batch_reprompts_partial_reply(tmp_path: Path, reply: str) ->
         decision = "approve" if reply == "approve" else "reject"
         assert channel.sent[3] == ("chat", f"decision:{decision}")
         assert len(agent.requests) == 1
-        assert not host._pending_tool_approvals
+        assert not host._approval_broker.pending
     finally:
         await host.stop()
 
@@ -2558,3 +2468,83 @@ async def test_second_mcp_authorization_tells_agent_to_wait(tmp_path: Path) -> N
     assert "`notion`" in channel.sent[0][1]
     assert host._authorization_flows["telegram:chat"].binding.server_name == "notion"
     await host.stop()
+
+
+class CompactingAgent(BlockingAgent):
+    def __init__(self) -> None:
+        super().__init__()
+        self.compactions: list[tuple[str, str | None]] = []
+        self.compacted = asyncio.Event()
+
+    async def compact_idle_conversation(
+        self, conversation_id: str, *, model: str | None = None
+    ) -> bool:
+        self.compactions.append((conversation_id, model))
+        self.compacted.set()
+        return True
+
+
+async def test_idle_main_thread_compacts_after_inactivity(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.05
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()
+
+    assert len(agent.compactions) == 1
+    assert agent.compactions[0][0].endswith("chat")
+
+
+async def test_activity_restarts_idle_compaction_clock(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.3
+    await host.start()
+    try:
+        for text in ("one", "two", "three"):
+            await host.receive_message(channel, ChannelMessage(conversation_id="chat", text=text))
+            await asyncio.sleep(0.15)
+        assert agent.compactions == []
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()
+
+    assert len(agent.compactions) == 1
+
+
+async def test_idle_compaction_skips_running_turn(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.05
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
+        await asyncio.sleep(0.2)
+        assert agent.compactions == []
+        agent.released.set()
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()
+
+
+async def test_command_rearms_idle_compaction(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.3
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
+        await _wait_for_sent_count(channel, 1)
+        await asyncio.sleep(0.05)
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/stop"))
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()

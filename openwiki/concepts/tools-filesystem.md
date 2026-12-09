@@ -39,7 +39,7 @@ sources:
     resource: repo://libs/deepagents/tests/unit_tests/test_permissions.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-03T08:05:09.116Z
+    at: 2026-12-05T08:03:33.385Z
 generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 

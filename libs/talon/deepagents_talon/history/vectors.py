@@ -89,6 +89,11 @@ class HistoryVectorIndex:
         self._pending: set[asyncio.Task[list[Result]]] = set()
         self.search_visibility = search_visibility
         self.indexing = indexing
+        self._batch_pause = (
+            profile.batch_pause_seconds
+            if indexing and profile and profile.adapter == "local"
+            else 0
+        )
         self.archive = archive
         self.store = store
         self.lock = asyncio.Lock()
@@ -237,7 +242,10 @@ class HistoryVectorIndex:
                     await self._process(rows)
                     failures = 0
                 if rows:
-                    await asyncio.sleep(0)
+                    if self._batch_pause and any(not row[4] for row in rows):
+                        await self._backoff(self._batch_pause)
+                    else:
+                        await asyncio.sleep(0)
                     continue
             except Exception as error:  # noqa: BLE001  # Optional indexing must not stop conversation writes.
                 failures += 1

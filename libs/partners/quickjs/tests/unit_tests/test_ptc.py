@@ -482,6 +482,31 @@ async def test_tools_proxy_behaves_like_a_plain_object(repl: _Slot) -> None:
     )
 
 
+async def test_tool_answers_to_its_own_name_and_its_camel_case_name(
+    repl: _Slot,
+) -> None:
+    install_tools(repl, [_echo_tool("echo_back")])
+    outcome = await repl.eval_async(
+        "[await tools.echoBack({msg: 'a'}), await tools.echo_back({msg: 'b'}),"
+        " 'echo_back' in tools, Object.keys(tools).join(',')].join('|')"
+    )
+    assert outcome.error_type is None, outcome.error_message
+    assert outcome.result == "a|b|true|echoBack"
+
+
+async def test_deferred_tool_runs_but_is_not_listed(repl: _Slot) -> None:
+    hidden = _echo_tool("hidden_echo")
+    hidden.extras = {"defer_loading": True}
+    install_tools(repl, [_echo_tool(), hidden])
+    outcome = await repl.eval_async(
+        "[await tools.hiddenEcho({msg: 'ran'}), 'hiddenEcho' in tools,"
+        " Object.keys(tools).join(','), Object.entries(tools).length,"
+        " Object.getOwnPropertyNames(tools).join(',')].join('|')"
+    )
+    assert outcome.error_type is None, outcome.error_message
+    assert outcome.result == "ran|true|echo|1|echo"
+
+
 async def test_install_tools_is_idempotent(repl: _Slot) -> None:
     """Calling install_tools twice with the same set is a no-op for the guest."""
     calls: list[dict] = []

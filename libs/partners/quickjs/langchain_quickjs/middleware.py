@@ -225,8 +225,9 @@ class CodeInterpreterMiddleware(
 
             Tools with `extras["defer_loading"]` stay callable from code but
             are left out of the prompt's API reference until tool search
-            finds them. `ProviderToolSearchMiddleware` sets that flag per
-            model call, so list it before this middleware.
+            finds them, and out of `Object.keys(tools)`.
+            `ProviderToolSearchMiddleware` sets that flag per model call, so
+            list it before this middleware.
         deferred_tools: Original tool names to omit from the PTC API reference,
             in addition to tools flagged with `extras["defer_loading"]`. This
             does not change which tools are callable from code. Accepts a
@@ -486,9 +487,7 @@ class CodeInterpreterMiddleware(
 
     def _tools_for_eval(self, slot_id: str) -> tuple[BaseTool, ...] | None:
         """Return current bindings without allocating an interpreter."""
-        return (
-            self._ptc_tools_by_slot.get(slot_id, ()) if self._ptc is not None else None
-        )
+        return self._ptc_tools_by_slot.get(slot_id) if self._ptc is not None else None
 
     def _eval(
         self, slot: _Slot, state: Mapping[str, object], code: str, **kwargs: Any
@@ -681,9 +680,11 @@ class CodeInterpreterMiddleware(
                 tool_name=self._tool_name,
                 timeout=self._timeout,
                 memory_limit_mb=self._memory_limit_mb,
+                max_result_chars=self._max_result_chars,
                 mode=self._mode,
                 ptc_attached=ptc_attached,
                 files_attached=self._fs_enabled,
+                capture_console=self._capture_console,
             )
             self._base_prompt_cache[ptc_attached] = cached
         return cached
@@ -713,8 +714,10 @@ class CodeInterpreterMiddleware(
         subagent_section = ""
         if self._subagents and find_subagent_task_tool(request_tools) is not None:
             subagent_section = render_subagent_system_prompt(
+                mode=self._mode,
                 tool_name=self._tool_name,
                 max_subagent_concurrency=self._max_subagent_concurrency,
+                files_attached=self._fs_enabled,
             )
 
         if self._ptc is None:

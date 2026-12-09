@@ -1,6 +1,9 @@
 """Compatibility imports for the history subpackage."""
 
-from deepagents_talon.history.archive import conversation_tools
+from deepagents_talon.history.archive import (
+    ACTIVE_ARCHIVE_SCOPE,
+    conversation_tools,
+)
 from deepagents_talon.history.records import (
     CHUNK_SIZE,
     ArchiveCursorError,
@@ -20,6 +23,7 @@ from deepagents_talon.history.records import (
 )
 
 __all__ = [
+    "ACTIVE_ARCHIVE_SCOPE",
     "CHUNK_SIZE",
     "ArchiveCursorError",
     "ArchiveEntry",

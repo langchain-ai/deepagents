@@ -1942,6 +1942,13 @@ class TalonHost:
                     )
                 ),
                 tool_approval_operator=operator,
+                can_continue=None
+                if unattended
+                else lambda: (
+                    self._running
+                    and active
+                    and self._turn_reaches_chat(turn, agent_conversation_id)
+                ),
                 message_handler=message_handler,
                 breakout_handler=breakout_handler,
                 question_handler=question_handler,
@@ -2321,6 +2328,7 @@ class TalonHost:
         | None = None,
         authorization_handler: Callable[[AuthorizationEvent], Awaitable[str | None]] | None = None,
         tool_approval_operator: bool = False,
+        can_continue: Callable[[], bool] | None = None,
         message_handler: ProgressMessageHandler | None = None,
         model: str | None = None,
         breakout_handler: BreakoutHandler | None = None,
@@ -2354,6 +2362,7 @@ class TalonHost:
                         message_handler=message_handler,
                         breakout_handler=breakout_handler,
                         question_handler=question_handler,
+                        can_continue=can_continue,
                         file_handler=file_handler,
                         planner_home_check=planner_home_check,
                         planner_message_handler=planner_message_handler,

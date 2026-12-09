@@ -13,6 +13,9 @@ import logging
 import os
 import re
 import sys
+from concurrent.futures import Future
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -40,6 +43,7 @@ from deepagents_talon.authorization import (
     set_authorization_attempt,
     set_authorization_invocation,
 )
+from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
     FileTokenStorage,
@@ -60,7 +64,7 @@ from deepagents_talon.mcp_oauth import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping, Sequence
 
     from fastmcp.client.transports import ClientTransport
     from langchain.mcp.elicitation import MCPElicitationResume
@@ -214,6 +218,27 @@ class MCPTools:
     servers: Sequence[MCPServerInfo]
 
 
+@dataclass
+class _MCPChangeTurn:
+    finished: Future[None]
+    edited: bool = False
+    logged_in: bool = False
+
+
+_CHANGE_TURN: ContextVar[_MCPChangeTurn | None] = ContextVar("talon_mcp_change_turn", default=None)
+
+
+@contextmanager
+def track_mcp_changes(*, interactive: bool) -> Generator[_MCPChangeTurn]:
+    """Release deferred refreshes when the interactive turn finishes."""
+    turn = _MCPChangeTurn(finished=Future())
+    with _CHANGE_TURN.set(turn if interactive else None):
+        try:
+            yield turn
+        finally:
+            turn.finished.set_result(None)
+
+
 class MCPToolProvider:
     """Load MCP tools and refresh them when their availability changes."""
 
@@ -228,7 +253,7 @@ class MCPToolProvider:
         self._lock = asyncio.Lock()
         self._config_store = MCPConfigStore(
             mcp_config_path(config),
-            self.request_refresh,
+            self._catalog_changed,
             agent_root=agent_workspace_root(config.env),
         )
 
@@ -244,7 +269,7 @@ class MCPToolProvider:
             tools = (*tools, self._status_tool())
         if self._oauth_servers:
             tools = (*tools, self._authorization_tool())
-        tools = (*tools, self._reload_tool(), *self._config_store.tools())
+        tools = (*tools, *self._config_store.tools())
         if len({tool.name for tool in tools}) != len(tools):
             msg = "MCP tool names conflict with Talon management tools"
             raise MCPConfigError(msg)
@@ -277,6 +302,18 @@ class MCPToolProvider:
         """Schedule an MCP configuration reload before the next agent turn."""
         self._refresh_revision += 1
 
+    def _catalog_changed(self, *, login: bool = False) -> None:
+        turn = _CHANGE_TURN.get()
+        if turn is None or _IN_SUBAGENT.get():
+            self.request_refresh()
+        else:
+            # A write finishing after cancellation registers on an already completed future.
+            turn.finished.add_done_callback(lambda _: self.request_refresh())
+            if login:
+                turn.logged_in = True
+            else:
+                turn.edited = True
+
     async def _reload(self, *, force: bool) -> Sequence[BaseTool] | None:
         async with self._lock:
             revision = self._refresh_revision
@@ -291,21 +328,6 @@ class MCPToolProvider:
                 raise
             self._applied_revision = revision
             return tools
-
-    def _reload_tool(self) -> BaseTool:
-        @tool(
-            "reload_mcp_configuration",
-            description=(
-                "Reload Talon's configured MCP servers before the next agent turn. "
-                "Use after the operator changes the MCP configuration. Verify activation "
-                "with get_agent_tools; running tasks retain their original capabilities."
-            ),
-        )
-        def reload_mcp_configuration() -> dict[str, str]:
-            self.request_refresh()
-            return {"status": "scheduled", "available": "after_successful_reload"}
-
-        return reload_mcp_configuration
 
     def _observe_login_failure[Result](
         self, name: str, operation: Callable[..., Awaitable[Result]]
@@ -396,7 +418,7 @@ class MCPToolProvider:
                 "status": "failed",
                 "message": "Configure this remote MCP server with auth set to oauth, then reload.",
             }
-        attempt = AuthorizationAttempt(terminal=True)
+        attempt = AuthorizationAttempt()
         try:
             path = mcp_config_path(self._config)
             servers = _load_config(path, self._config.env)
@@ -415,10 +437,6 @@ class MCPToolProvider:
             )
             if not opened:
                 return {"status": "failed", "server_name": server_name}
-        except asyncio.CancelledError:
-            if attempt.completed:
-                self._refresh_revision += 1
-            raise
         except (
             ExceptionGroup,
             HTTPError,
@@ -451,6 +469,9 @@ class MCPToolProvider:
                 "MCP authorization session failed after credentials persisted",
                 exc_info=True,
             )
+        finally:
+            if attempt.completed:
+                self._catalog_changed(login=True)
         status = (
             "completed"
             if attempt.completed
@@ -458,7 +479,6 @@ class MCPToolProvider:
             if attempt.binding is None
             else "failed"
         )
-        self._refresh_revision += int(attempt.completed)
         return {"status": status, "server_name": server_name}
 
 

@@ -593,8 +593,8 @@ Telegram, or another interactive channel, ask Talon to authenticate that configu
 server. Talon calls the narrow `authenticate_mcp_server` capability, sends the
 authorization link directly to the originating conversation, and waits for the same
 operator to paste the full callback URL. The authorization link and callback bypass
-the model context and traces. Newly discovered tools are available on the next channel
-turn after login completes.
+the model context and traces. When login completes, Talon refreshes the tools and continues the
+authorized work in the same conversation.
 
 Run `deepagents-talon mcp config` to print the resolved config path. The terminal-only
 `deepagents-talon mcp login <server>` flow remains available as an alternative.
@@ -602,7 +602,8 @@ Run `deepagents-talon mcp config` to print the resolved config path. The termina
 On Linux/macOS, Talon can manage its MCP configuration through chat using
 `get_mcp_configuration` (redacted view) and `update_mcp_server` (add, replace, or
 remove one server). Updates require human approval by default through the
-`update_mcp_server` entry in `tools.json` and reload before the next turn.
+`update_mcp_server` entry in `tools.json`. After a chat turn saves changes,
+Talon reloads once and continues the conversation with the updated tools.
 Setting that entry to `false` disables its prompt, not validation or secret-safety
 restrictions. Unprompted updates that reuse `<redacted>` values may change only
 `allowedTools` and `disabledTools`; other managed settings must remain unchanged.
@@ -615,9 +616,7 @@ to keep the file outside the workspace. These tools do not sandbox Talon's local
 shell backend; deployments must enforce filesystem isolation separately.
 
 After editing the configuration manually, send `/mcp-reload` through an authorized channel to
-reload it without restarting Talon. The agent can also call
-`reload_mcp_configuration` autonomously; that schedules the same reload before the
-next agent turn.
+reload it without restarting Talon.
 
 Talon loads local subagents from `agents/<name>/AGENTS.md` using YAML frontmatter:
 `description` is required, `name` defaults to the directory name, and `model` is

@@ -90,7 +90,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
 )
-from deepagents_talon.mcp import _cancel_mcp_elicitation
+from deepagents_talon.mcp import _cancel_mcp_elicitation, track_mcp_changes
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
@@ -1217,16 +1217,13 @@ class DeepAgentRuntime:
         Raises:
             RuntimeError: If the runtime has not been started.
         """
-        graph, snapshot = await self._graph_snapshot()
         pending = self.background.results(request.conversation_id)
         activity = self._activity_callback(request)
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
         try:
-            selection = DeferredMCPTurn() if self._defer_mcp else None
-            with DEFERRED_MCP_TURN.set(selection):
-                async with self._turn_scope(request, graph, snapshot, pending=pending):
-                    text = await self._invoke_until_text(request, activity)
+            with _track_consumed_results(request.conversation_id, pending):
+                text = await self._run_main_turns(request, activity, pending)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1240,6 +1237,44 @@ class DeepAgentRuntime:
         # model consumed them, not that the user heard about them. Only the host
         # knows whether the reply it is holding actually gets delivered.
         return AgentResult(text=text, background_results=tuple(pending))
+
+    async def _run_main_turns(
+        self, request: AgentRequest, activity: AgentActivityCallback | None, pending: dict[str, str]
+    ) -> str:
+        replies: list[str] = []
+        refresh_reason = None
+        while True:
+            graph, snapshot = await self._graph_snapshot()
+            if refresh_reason and (self._mcp_reload_failed or self.refresh_tools is None):
+                replies.append(
+                    f"{refresh_reason}, but the reload failed. The previous tools are still active."
+                )
+                break
+            async with self._turn_scope(
+                request, graph, snapshot, pending=None if replies else pending
+            ):
+                with track_mcp_changes(interactive=request.can_continue is not None) as changes:
+                    if refresh_reason is None:
+                        reply = await self._invoke_until_text(request, activity)
+                    elif request.can_continue and request.can_continue():
+                        reply = await self._invoke_until_text(
+                            request,
+                            activity,
+                            prompt="MCP tools were refreshed. Continue authorized "
+                            "work without repeating completed actions or earlier replies.",
+                        )
+                    else:
+                        return ""
+            replies.append(reply)
+            # A login in the post-edit turn can unlock another set of tools.
+            if not changes.logged_in and (refresh_reason or not changes.edited):
+                break
+            if request.can_continue is None or not request.can_continue():
+                return ""
+            refresh_reason = (
+                "MCP configuration was saved" if changes.edited else "MCP login succeeded"
+            )
+        return "\n\n".join(reply for reply in replies if reply)
 
     async def _graph_snapshot(self, *, planner: bool = False) -> tuple[object, ApprovalSnapshot]:
         if not planner:
@@ -1280,6 +1315,7 @@ class DeepAgentRuntime:
             and request.metadata.get("planner_delivery") is not True
         )
         with (
+            DEFERRED_MCP_TURN.set(DeferredMCPTurn() if self._defer_mcp and not planner else None),
             self._invocation_graph.set(graph),
             PLANNER_TURN_ACTIVE.set(planner),
             ACTIVE_APPROVALS.set(snapshot),
@@ -1297,9 +1333,6 @@ class DeepAgentRuntime:
             if not planner:
                 self._hooks.set(await self._load_turn_hooks(request))
             with (
-                _track_consumed_results(request.conversation_id, pending)
-                if pending is not None
-                else contextlib.nullcontext(),
                 progress_messages(None if planner else request.message_handler, self.verbosity),
                 question_scope(None if planner else _question_handler_from_request(request)),
                 file_scope(None if planner else request.file_handler),
@@ -1592,13 +1625,16 @@ class DeepAgentRuntime:
         self,
         request: AgentRequest,
         activity: AgentActivityCallback | None,
+        *,
+        prompt: str | None = None,
     ) -> str:
         state = await self._invoke_until_unblocked(
-            _request_model_content(request),
+            prompt or _request_model_content(request),
             request,
             activity,
             source="internal"
-            if request.metadata.get("trigger") == "cron"
+            if prompt is not None
+            or request.metadata.get("trigger") == "cron"
             or request.metadata.get("background_delivery")
             or request.metadata.get("planner_delivery")
             else "user",

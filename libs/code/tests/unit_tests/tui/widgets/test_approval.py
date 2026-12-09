@@ -59,6 +59,45 @@ class TestGetCommandDisplay:
         assert command in display.plain
 
 
+async def test_edit_approval_header_stays_visible_when_scrolling() -> None:
+    """Scrolling the diff leaves the action and file name in place."""
+    from textual.app import App, ComposeResult
+    from textual.containers import VerticalScroll
+    from textual.widgets import Static
+
+    class ApprovalTestApp(App[None]):
+        CSS = ".tool-info-container, .tool-approval-widget { height: auto; }"
+        CSS += ".tool-info-scroll { height: auto; max-height: 10; }"
+
+        def compose(self) -> ComposeResult:
+            yield ApprovalMenu(
+                {
+                    "name": "edit_file",
+                    "description": "Action: Replace text (single occurrence)",
+                    "args": {
+                        "file_path": "example.py",
+                        "old_string": "\n".join(f"old_{i}" for i in range(16)),
+                        "new_string": "\n".join(f"new_{i}" for i in range(16)),
+                    },
+                }
+            )
+
+    async with ApprovalTestApp().run_test() as pilot:
+        menu = pilot.app.query_one(ApprovalMenu)
+        scroll = menu.query_one(".tool-info-scroll", VerticalScroll)
+        action = menu.query_one(".approval-description", Static)
+        file_header = next(
+            widget
+            for widget in menu.query(Static)
+            if str(widget.render()).startswith("File: example.py")
+        )
+        positions = (action.region, file_header.region)
+        scroll.scroll_end(animate=False, immediate=True)
+        await pilot.pause()
+        assert scroll.scroll_y > 0
+        assert (action.region, file_header.region) == positions
+
+
 class TestToggleExpand:
     """Tests for `ApprovalMenu.action_toggle_expand`."""
 

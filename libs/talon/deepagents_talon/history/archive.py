@@ -1121,12 +1121,15 @@ def _window(since: datetime | None, until: datetime | None) -> None:
 
 @contextmanager
 def _checked_archive_scope(scope: Callable[[], ArchiveScope]) -> Generator[ArchiveScope]:
-    """Revalidate access before exposing results or scoped errors after an archive await."""
+    """Revalidate access before exposing results or errors after an archive await."""
     resolved = scope()
     try:
         yield resolved
-    except Exception:
-        scope()
+    except Exception as error:
+        try:
+            scope()
+        except ToolException as denial:
+            raise denial from error
         raise
     else:
         scope()

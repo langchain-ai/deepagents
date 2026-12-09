@@ -10,13 +10,18 @@ import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.store.memory import InMemoryStore
 from pydantic import Field
 
-from deepagents_talon.archive import ArchiveScope, conversation_tools
+from deepagents_talon.archive import (
+    ArchiveCursorError,
+    ArchiveScope,
+    ScanLimitError,
+    conversation_tools,
+)
 from deepagents_talon.archive_saver import ConversationSaver
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
@@ -50,7 +55,7 @@ if TYPE_CHECKING:
 
     from langchain_core.runnables import Runnable
 
-    from deepagents_talon.archive import SearchPage
+    from deepagents_talon.archive import ArchiveEntry, SearchPage
     from deepagents_talon.interfaces import PlannerWorkerHandlers
     from deepagents_talon.store_archive import StoreConversationArchive
 
@@ -327,6 +332,70 @@ async def test_source_selection_and_pagination(tmp_path: Path) -> None:
                     assert "Home Conversation" in await search.ainvoke(
                         {"source": "planner", "after": token}
                     )
+
+
+@pytest.mark.parametrize("revoke", [False, True], ids=["bound", "revoked"])
+@pytest.mark.parametrize(
+    ("error_type", "scoped_message"),
+    [
+        (ValueError, None),
+        (ArchiveCursorError, "Cursor 7 is not a chunk"),
+        (ScanLimitError, "call again with after=42"),
+    ],
+    ids=["unexpected", "cursor", "scan-limit"],
+)
+async def test_planner_history_rechecks_binding_after_archive_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    revoke: bool,
+    error_type: type[Exception],
+    scoped_message: str | None,
+) -> None:
+    bound = True
+    detail = "private archive detail"
+    error = (
+        ScanLimitError(detail, resume=42) if error_type is ScanLimitError else error_type(detail)
+    )
+    expected = (
+        "Planner history is only available in the bound Home Conversation."
+        if revoke
+        else scoped_message
+    )
+
+    async def failing_entries(*_args: object, **_kwargs: object) -> list[ArchiveEntry]:
+        nonlocal bound
+        await asyncio.sleep(0)
+        bound = not revoke
+        raise error
+
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        monkeypatch.setattr(saver.archive, "entries", failing_entries)
+        read = next(
+            item
+            for item in conversation_tools(
+                saver.archive,
+                lambda: PLANNER_ARCHIVE_SCOPE,
+                planner_scope=current_planner_history_scope,
+            )
+            if item.name == "read_conversation"
+        )
+        args = {"source": "planner", "session_id": "planner:0", "after": 7}
+        with PLANNER_HOME_CHECK.set(lambda: bound):
+            if expected is None:
+                with pytest.raises(ValueError, match=detail) as exc:
+                    await read.ainvoke(args)
+                assert exc.value is error
+                return
+
+            response = await read.ainvoke(args)
+            assert expected in response
+            assert detail not in response
+            bound = True
+            read.handle_tool_error = False
+            with pytest.raises(ToolException, match=expected) as exc:
+                await read.ainvoke(args)
+            assert exc.value.__cause__ is error
 
 
 async def test_planner_reads_home_conversation_archive_read_only(

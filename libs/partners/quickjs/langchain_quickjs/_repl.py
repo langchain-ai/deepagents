@@ -185,7 +185,7 @@ class _SlotConfig:
     memory_limit: int | None = 64 * 1024 * 1024
     timeout: float | None = 5.0
     capture_console: bool = True
-    max_stdout_chars: int = 4000
+    max_stdout_chars: int = 40_000
     max_ptc_calls: int | None = 256
     subagents_enabled: bool = True
     max_subagent_concurrency: int = _DEFAULT_MAX_SUBAGENT_CONCURRENCY

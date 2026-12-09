@@ -34,6 +34,7 @@ from deepagents_talon.subagent_control import _MAX_EVENTS, ACTIVE_CONTROL, Subag
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
     APPROVAL_OPERATOR,
+    DEFAULT_RECURSION_LIMIT,
     SubagentApprovalContext,
 )
 
@@ -780,7 +781,10 @@ class BackgroundSubagents(AgentMiddleware):
         return SubagentApprovalContext(request_approval=request_approval)
 
     async def _run(self, job: _Job, request: ToolCallRequest, task_id: str) -> None:
-        config: RunnableConfig = {"configurable": {"thread_id": task_id}, "recursion_limit": 500}
+        config: RunnableConfig = {
+            "configurable": {"thread_id": task_id},
+            "recursion_limit": DEFAULT_RECURSION_LIMIT,
+        }
         runtime = replace(request.runtime, config=config, state=dict(request.runtime.state))
         call = {**request.tool_call, "args": {**request.tool_call["args"], "runtime": runtime}}
         timeout = asyncio.timeout(

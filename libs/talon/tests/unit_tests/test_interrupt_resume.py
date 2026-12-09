@@ -1,4 +1,4 @@
-"""Exercise the runtime and Worker interrupt boundaries with scripted graph results."""
+"""Exercise the shared interrupt-resume loop and the Worker boundary with scripted results."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -6,37 +6,15 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from langgraph.types import Interrupt
 
-from deepagents_talon import runtime, subagents
-from deepagents_talon.hooks import ACTIVE_HOOKS
-from deepagents_talon.interfaces import AgentRequest
-from deepagents_talon.tool_approvals import ACTIVE_SUBAGENT_APPROVAL, SubagentApprovalContext
+from deepagents_talon import subagents
+from deepagents_talon.tool_approvals import (
+    ACTIVE_SUBAGENT_APPROVAL,
+    SubagentApprovalContext,
+    resume_interrupts,
+)
 
 _APPROVAL = Interrupt(id="approval", value={"action_requests": [{"name": "write"}]})
 _HOOK = Interrupt(id="hook", value={})
-
-
-async def worker_turn(graph, hooks, decide, monkeypatch):
-    monkeypatch.setattr(subagents, "_FRESH_AGENT_RECURSION_LIMIT", 3)
-    monkeypatch.setattr(subagents, "DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS", 1)
-    with ACTIVE_SUBAGENT_APPROVAL.set(SubagentApprovalContext(decide)):
-        return await subagents._invoke_fresh_graph(
-            graph, {"messages": []}, hooks=hooks, checkpointer=True, thread_id="test"
-        )
-
-
-async def runtime_turn(graph, hooks, decide, monkeypatch):
-    monkeypatch.setattr(runtime, "DEFAULT_MAX_APPROVAL_ROUNDS", 1)
-    agent = runtime.DeepAgentRuntime(model="unused", recursion_limit=3, env={})
-    agent._graph = graph
-
-    async def approve(request):
-        decision, _ = await decide(request.interrupt_id, request.action_requests)
-        return decision
-
-    with ACTIVE_HOOKS.set(hooks):
-        return await agent._invoke_until_unblocked(
-            "work", AgentRequest("test", "work", approval_handler=approve), None
-        )
 
 
 @pytest.fixture
@@ -48,7 +26,7 @@ def hooks():
     return SimpleNamespace(context={}, record=Mock(), resume=resume)
 
 
-async def test_hook_only_then_mixed_round(hooks, monkeypatch):
+async def test_hook_only_then_mixed_round(hooks):
     done = {"messages": []}
     graph = SimpleNamespace(
         ainvoke=AsyncMock(
@@ -56,7 +34,11 @@ async def test_hook_only_then_mixed_round(hooks, monkeypatch):
         )
     )
     decide = AsyncMock(return_value=("approve", None))
-    assert await worker_turn(graph, hooks, decide, monkeypatch) is done
+    with ACTIVE_SUBAGENT_APPROVAL.set(SubagentApprovalContext(decide)):
+        result = await subagents._invoke_fresh_graph(
+            graph, {"messages": []}, hooks=hooks, checkpointer=True, thread_id="test"
+        )
+    assert result is done
     decide.assert_awaited_once()
     assert [call.args[0].resume for call in graph.ainvoke.await_args_list[1:]] == [
         {"hook": "fulfilled"},
@@ -64,21 +46,15 @@ async def test_hook_only_then_mixed_round(hooks, monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("run_turn", [runtime_turn, worker_turn])
-@pytest.mark.parametrize(
-    ("rounds", "approval_count"),
-    [([[_HOOK], [_HOOK], [_HOOK], []], 0), ([[_APPROVAL], [_APPROVAL]], 1)],
-    ids=["completed-on-final-resume", "approval-limit-reached"],
-)
-async def test_resume_limits(run_turn, hooks, rounds, approval_count, monkeypatch):
-    graph = SimpleNamespace(
-        ainvoke=AsyncMock(side_effect=[{"__interrupt__": items} for items in rounds])
-    )
-    decide = AsyncMock(return_value=("approve", None))
+@pytest.mark.parametrize("interrupt", [_HOOK, _APPROVAL], ids=["hook", "approval"])
+async def test_resume_stops_at_recursion_limit(hooks, interrupt):
+    blocked = {"__interrupt__": [interrupt]}
+    invoke = AsyncMock(return_value=blocked)
     with pytest.raises(RuntimeError, match="limit"):
-        await run_turn(graph, hooks, decide, monkeypatch)
-    assert graph.ainvoke.await_count == len(rounds)
-    assert decide.await_count == approval_count
+        await resume_interrupts(
+            blocked, hooks, AsyncMock(return_value={}), invoke, recursion_limit=3
+        )
+    assert invoke.await_count == 3
 
 
 @pytest.mark.parametrize("checkpointed", [True, False])

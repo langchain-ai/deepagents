@@ -36,6 +36,7 @@ from deepagents_talon.runtime import (
     _split_path_env,
     _status_code,
 )
+from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -630,7 +631,7 @@ async def test_runtime_recursion_limit_defaults_when_env_unset(
     await runtime.start()
 
     result = await runtime.invoke(AgentRequest(conversation_id="chat", text="hi"))
-    assert graph.calls[0][1]["recursion_limit"] == 500
+    assert graph.calls[0][1]["recursion_limit"] == DEFAULT_RECURSION_LIMIT
     assert "callbacks" not in graph.calls[0][1]
     assert result.text == "seen:1"
 

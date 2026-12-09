@@ -43,7 +43,7 @@ from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
-    DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
+    DEFAULT_RECURSION_LIMIT,
     resume_interrupts,
 )
 
@@ -88,7 +88,6 @@ class _FreshAgentState(FilesystemState, DeepAgentState):
 
 
 # Mirrors the limit background workers use; a fresh agent has no checkpointer.
-_FRESH_AGENT_RECURSION_LIMIT = 500
 
 _DELEGATION_CONTRACT = """
 Delegate a bounded question with relevant constraints and expected evidence. Check
@@ -352,7 +351,7 @@ class TaskTools(AgentMiddleware):
         async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:
             child_config = cast(
                 "RunnableConfig",
-                {**config, "recursion_limit": _FRESH_AGENT_RECURSION_LIMIT},
+                {**config, "recursion_limit": DEFAULT_RECURSION_LIMIT},
             )
             result = await compiled["runnable"].ainvoke(state, child_config)
             return {**result, "messages": result.get("messages") or []}
@@ -445,7 +444,7 @@ async def _invoke_fresh_graph(
     resolved_thread_id = thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
     run_config: RunnableConfig = {
         "configurable": {"thread_id": resolved_thread_id},
-        "recursion_limit": _FRESH_AGENT_RECURSION_LIMIT,
+        "recursion_limit": DEFAULT_RECURSION_LIMIT,
     }
     if (scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
         run_config["metadata"] = {**scope, "talon_history_read_only": True}
@@ -463,8 +462,6 @@ async def _invoke_fresh_graph(
         hooks,
         approval.resolve if approval else None,
         invoke,
-        recursion_limit=_FRESH_AGENT_RECURSION_LIMIT,
-        approval_limit=DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
     )
 
 

@@ -119,11 +119,11 @@ class SubagentApprovalContext:
         return batch.resume(*await self.request_approval(*batch.request_args()))
 
 
+DEFAULT_RECURSION_LIMIT = 5000
+
 ACTIVE_SUBAGENT_APPROVAL: ContextVar[SubagentApprovalContext | None] = ContextVar(
     "ACTIVE_SUBAGENT_APPROVAL", default=None
 )
-
-DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS = 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,27 +186,22 @@ def extract_approval_batch(
     return ApprovalBatch(actions, other_responses)
 
 
-async def resume_interrupts[State](  # noqa: PLR0913  # Each caller supplies its graph and approval policies.
+async def resume_interrupts[State](
     state: State,
     hooks: TalonHooks | None,
     approve: Callable[[Sequence[object]], Awaitable[dict[str, object]]] | None,
     invoke: Callable[[Command], Awaitable[State]],
     *,
-    recursion_limit: int,
-    approval_limit: int,
+    recursion_limit: int = DEFAULT_RECURSION_LIMIT,
 ) -> State:
-    """Resume hook and approval interrupts until completion, pause, or the caller's limit."""
-    approvals = 0
-    for _ in range(max(recursion_limit, approval_limit)):
+    """Resume hook and approval interrupts until completion, pause, or `recursion_limit`."""
+    for _ in range(recursion_limit):
         if not (interrupts := _interrupts(state)):
             return state
         pending, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
         if pending:
             if approve is None:
                 return state
-            if approvals >= approval_limit:
-                break
-            approvals += 1
             responses.update(await approve(pending))
         state = await invoke(Command(resume=responses))
     msg = "hook or tool approval resume limit exceeded"

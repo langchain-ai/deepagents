@@ -151,6 +151,7 @@ from deepagents_talon.subagents import (
 from deepagents_talon.tool_approvals import (
     ACTIVE_APPROVALS,
     APPROVAL_OPERATOR,
+    DEFAULT_RECURSION_LIMIT,
     ApprovalSnapshot,
     ToolApprovalStore,
     extract_approval_batch,
@@ -172,10 +173,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RECURSION_LIMIT = 500
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_CONTINUATIONS = 3
-DEFAULT_MAX_APPROVAL_ROUNDS = 50
 CONTEXT_SIZE_ENV_KEY = "DEEPAGENTS_TALON_CONTEXT_SIZE"
 RECURSION_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_RECURSION_LIMIT"
 INLINE_SUBAGENT_TIMEOUT_ENV_KEY = "DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT"
@@ -1625,7 +1624,6 @@ class DeepAgentRuntime:
             partial(self._build_approval_resume, request),
             invoke,
             recursion_limit=self.recursion_limit,
-            approval_limit=DEFAULT_MAX_APPROVAL_ROUNDS,
         )
 
     def _skills_changed(self, conversation_id: str) -> bool:

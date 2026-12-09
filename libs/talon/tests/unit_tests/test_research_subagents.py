@@ -31,7 +31,7 @@ from deepagents_talon.mcp_auth import _channel_handlers
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
-from deepagents_talon.tool_approvals import ToolApprovalStore
+from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT, ToolApprovalStore
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -806,7 +806,7 @@ async def test_per_task_agent_runs_with_an_explicit_config_and_survives_no_messa
     finally:
         await runtime.stop()
 
-    assert captured["config"]["recursion_limit"] == 500
+    assert captured["config"]["recursion_limit"] == DEFAULT_RECURSION_LIMIT
     assert captured["config"]["metadata"]["lc_subagent_tool_call_id"] == "task"
     assert captured["config"]["metadata"]["lc_agent_name"] == "researcher"
     assert captured["config"]["configurable"]["ls_agent_type"] == "subagent"

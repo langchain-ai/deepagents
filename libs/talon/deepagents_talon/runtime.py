@@ -90,7 +90,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
 )
-from deepagents_talon.mcp import _cancel_mcp_elicitation, track_mcp_changes
+from deepagents_talon.mcp import _cancel_mcp_elicitation, _catalog_description, track_mcp_changes
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
@@ -819,15 +819,46 @@ class DeepAgentRuntime:
             local_subagents.append(local)
         return resolved, local_subagents
 
-    def _planner_attachment_tool(self, attachments: list[Attachment]) -> BaseTool:
+    def _planner_attachment_tool(
+        self, attachments: list[Attachment], task_tools: TaskTools
+    ) -> BaseTool:
         @tool
-        async def get_agent_tools() -> dict[str, object]:
-            """Inspect Planner Worker roles and selectable tools from the assistant catalog."""
-            return {
-                "agents": attachments,
-                "latest_agents": self._planner_attachments,
-                "current_turn_uses_previous_graph": attachments is not self._planner_attachments,
-            }
+        async def get_agent_tools(
+            worker: str | None = None, query: str | None = None
+        ) -> dict[str, object]:
+            """List Planner Workers, or inspect a named Worker and search its launchable tools.
+
+            Omit both inputs to list roles. Pass worker to see configured attachments
+            and add keyword query (+term is required) for up to 10 selectable matches.
+            Use exact matching names in task(tools=[...]); attached tools need not be added.
+            Empty matches mean no hits; null means launch-time selection is unavailable.
+            """
+            if worker is None:
+                if query is not None:
+                    return {"error": "Specify a worker name to search for tools."}
+                return {
+                    "agents": [
+                        {"name": item["name"], "mode": item["mode"]} for item in attachments
+                    ],
+                    "current_turn_uses_previous_graph": attachments
+                    is not self._planner_attachments,
+                }
+            attachment = next((item for item in attachments if item["name"] == worker), None)
+            if attachment is None:
+                return {"error": "Unknown worker. Omit inputs to list available workers."}
+            result: dict[str, object] = {"worker": worker, "attached_tools": attachment["tools"]}
+            if query is not None:
+                if not query.strip():
+                    return {"error": "Provide a non-empty keyword query."}
+                result["selectable_matches"] = (
+                    [
+                        {**match, "summary": _catalog_description(match["summary"])}
+                        for match in task_tools.search_selectable_tools(query, 10)
+                    ]
+                    if "selectable_tools" in attachment
+                    else None
+                )
+            return result
 
         return get_agent_tools
 
@@ -917,7 +948,10 @@ class DeepAgentRuntime:
             inherit_model_selection=True,
             support_goal=True,
         )
-        tools = [*self._build_planner_tools(), self._planner_attachment_tool(attachments)]
+        tools = [
+            *self._build_planner_tools(),
+            self._planner_attachment_tool(attachments, planner_task_tools),
+        ]
         middleware = self._planner_middleware(
             default_model=default_model,
             interrupt_on=interrupt_on,

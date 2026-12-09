@@ -23,6 +23,7 @@ from deepagents_code.config import (
     is_ascii_mode,
 )
 from deepagents_code.tui.widgets.tool_renderers import get_renderer
+from deepagents_code.tui.widgets.tool_widgets import EditFileApprovalWidget
 from deepagents_code.unicode_security import (
     check_url_safety,
     detect_dangerous_unicode,
@@ -360,9 +361,8 @@ class ApprovalMenu(Container):
 
         # Tool info - only for non-minimal tools (diffs, writes show actual content)
         if not self._is_minimal:
-            with VerticalScroll(classes="tool-info-scroll"):
-                self._tool_info_container = Vertical(classes="tool-info-container")
-                yield self._tool_info_container
+            self._tool_info_container = Vertical(classes="tool-info-container")
+            yield self._tool_info_container
 
             # Separator between tool details and options
             glyphs = get_glyphs()
@@ -442,28 +442,36 @@ class ApprovalMenu(Container):
         # Clear existing content
         await self._tool_info_container.remove_children()
 
-        # Mount info for each tool
+        widgets = list(self._compose_tool_info())
+        if len(self._action_requests) == 1 and isinstance(
+            widgets[-1], EditFileApprovalWidget
+        ):
+            widgets[-1].scroll_preview = True
+            await self._tool_info_container.mount_all(widgets)
+        else:
+            await self._tool_info_container.mount(
+                VerticalScroll(*widgets, classes="tool-info-scroll")
+            )
+
+    def _compose_tool_info(self) -> ComposeResult:
+        """Yield the description and preview widgets for each tool."""
         for i, action_request in enumerate(self._action_requests):
             tool_name = action_request.get("name", "unknown")
             tool_args = action_request.get("args", {})
 
-            # Add tool header if multiple tools
             if len(self._action_requests) > 1:
-                header = Static(
+                yield Static(
                     Content.from_markup(
                         "[bold]$num. $name[/bold]",
                         num=i + 1,
                         name=tool_name,
                     )
                 )
-                await self._tool_info_container.mount(header)
 
-            # Show description if present
             description = action_request.get("description")
             if description:
-                await self._tool_info_container.mount(_description_widget(description))
+                yield _description_widget(description)
 
-            # Get the appropriate renderer for this tool
             renderer = get_renderer(tool_name)
             widget_class, data = renderer.get_approval_widget(
                 tool_args, assistant_id=self._assistant_id
@@ -472,8 +480,7 @@ class ApprovalMenu(Container):
                 data["show_numbers"] = (
                     bool(data["show_numbers"]) and self._show_diff_line_numbers
                 )
-            approval_widget = widget_class(data)
-            await self._tool_info_container.mount(approval_widget)
+            yield widget_class(data)
 
     def _build_options(self) -> list[tuple[str, str]]:
         """Build the visible options as `(label, decision_type)` pairs.

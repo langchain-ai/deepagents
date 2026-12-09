@@ -11,10 +11,9 @@ import re
 import secrets
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, cast
 
 from langchain_core.tools import tool
-from pydantic import Field
 
 from deepagents_talon._files import (
     atomic_write,
@@ -38,7 +37,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MCP_CONFIG_UPDATE_TOOL = "update_mcp_server"
-MCP_CONFIG_TOGGLE_TOOL = "set_mcp_servers_enabled"
+MCP_CONFIG_BATCH_TOOL = "update_mcp_servers"
 # Duplicated from runtime._WORKSPACE_ENV: importing it would pull the runtime, and the
 # public alias lives in channels, whose package imports every channel driver eagerly.
 WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
@@ -176,9 +175,8 @@ class MCPConfigStore:
 
             Stored strings are <redacted>, except transport/auth enums and exact
             ${ENV_VAR} references. Values are never expanded. Use this revision
-            with set_mcp_servers_enabled for enablement-only changes or
-            update_mcp_server for other edits. Do not read or edit the configuration
-            file with filesystem or shell tools.
+            with update_mcp_server or update_mcp_servers. Do not read or edit the
+            configuration file with filesystem or shell tools.
             """
             return self._view()
 
@@ -197,38 +195,44 @@ class MCPConfigStore:
                     references for credentials; never include literal secrets.
                     Set enabled=false to unload its tools without deleting settings;
                     set enabled=true to restore them (enabled defaults to true).
-                    Use list_mcp_server_tools to see tools a filter withholds;
+                    Pass server_name to get_mcp_server_status to see tools a filter withholds;
                     never remove allowedTools just to inspect a server's catalog.
                 expected_revision: Revision returned by get_mcp_configuration.
 
             Changes can execute commands or send credentials to configured URLs.
-            Saved changes activate only after a successful reload before the next turn.
+            After this chat turn, Talon reloads saved changes and continues authorized work.
             Use get_agent_tools to verify activation. Running tasks retain old capabilities.
             """
             return self._update(server_name, server, expected_revision)
 
         return get_mcp_configuration, update_mcp_server
 
-    def toggle_tool(self) -> BaseTool:
-        """Return the batch enablement tool."""
+    def batch_tool(self) -> BaseTool:
+        """Return the batch configuration update tool."""
 
-        @tool(MCP_CONFIG_TOGGLE_TOOL)
-        def set_mcp_servers_enabled(
-            updates: dict[str, Annotated[bool, Field(strict=True)]], expected_revision: str
+        @tool(MCP_CONFIG_BATCH_TOOL)
+        def update_mcp_servers(
+            updates: dict[str, dict[str, object] | None], expected_revision: str
         ) -> dict[str, str]:
-            """Enable or disable existing MCP servers together with one approval.
+            """Change multiple MCP servers atomically with one approval.
 
             Args:
-                updates: Non-empty mapping of exact server names to booleans.
-                    True enables; false disables without deleting settings.
+                updates: Map each exact server name to one operation:
+                    {"patch": {...}} replaces only the supplied top-level settings of
+                    an existing server (for example {"patch": {"enabled": false}}).
+                    {"replace": {...}} adds a server or replaces its managed settings.
+                    null removes a server. Nested settings are replaced as a whole.
+                    Use same-field <redacted> placeholders to keep stored values, and
+                    use environment references for new credentials, never literal secrets.
                 expected_revision: Revision returned by get_mcp_configuration.
 
-            Only enabled fields change. If any server is unknown or the revision
-            is stale, nothing changes. A successful write schedules one next-turn reload.
+            One invalid operation or stale revision rejects the whole batch. Changes
+            can execute commands or send credentials to configured URLs. Saved changes
+            activate only after a successful reload at the turn boundary.
             """
-            return self._commit(expected_revision, partial(_apply_toggles, updates=updates))
+            return self._commit(expected_revision, partial(self._apply_batch, updates=updates))
 
-        return set_mcp_servers_enabled
+        return update_mcp_servers
 
     def _revision(self, raw: bytes | None) -> str:
         return hmac.new(
@@ -265,7 +269,15 @@ class MCPConfigStore:
     def _update(self, name: str, server: dict[str, object] | None, revision: str) -> dict[str, str]:
         if not _NAME.fullmatch(name):
             return {"status": "error", "message": "Invalid server name."}
-        return self._commit(revision, partial(self._replace_server, name=name, server=server))
+        protect_secrets = (
+            self._auto_approve if self._auto_approve is not None else _unapproved_update()
+        )
+        return self._commit(
+            revision,
+            partial(
+                self._replace_server, name=name, server=server, protect_secrets=protect_secrets
+            ),
+        )
 
     def _commit(self, revision: str, edit: Callable[[dict[str, object]], None]) -> dict[str, str]:
         try:
@@ -288,7 +300,13 @@ class MCPConfigStore:
         return {"status": "updated", "available": "after_successful_reload"}
 
     def _replace_server(
-        self, document: dict[str, object], name: str, server: dict[str, object] | None
+        self,
+        document: dict[str, object],
+        name: str,
+        server: dict[str, object] | None,
+        *,
+        patch: bool = False,
+        protect_secrets: bool = False,
     ) -> None:
         servers = cast("dict[str, object]", document["mcpServers"])
         if server is None:
@@ -296,23 +314,35 @@ class MCPConfigStore:
             return
         previous = servers.get(name)
         replacement = cast("dict[str, object]", _restore(server, previous))
+        if patch:
+            if not isinstance(previous, dict):
+                msg = "Can only patch an existing MCP server."
+                raise ValueError(msg)
+            replacement = {key: previous[key] for key in _FIELDS if key in previous} | replacement
         _validate_server(replacement)
-        if self._auto_approve if self._auto_approve is not None else _unapproved_update():
+        if protect_secrets:
             _reject_unapproved_execution_change(server, replacement, previous)
         # Settings Talon does not manage are invisible to the model, so an edit
         # must put them back rather than drop them.
         servers[name] = replacement | _unmanaged_fields(previous)
 
-
-def _apply_toggles(document: dict[str, object], *, updates: dict[str, bool]) -> None:
-    servers = cast("dict[str, object]", document["mcpServers"])
-    if not updates or any(
-        not _NAME.fullmatch(name) or not isinstance(servers.get(name), dict) for name in updates
-    ):
-        msg = "Expected a non-empty batch of existing MCP servers."
-        raise ValueError(msg)
-    for name, enabled in updates.items():
-        cast("dict[str, object]", servers[name])["enabled"] = enabled
+    def _apply_batch(
+        self, document: dict[str, object], *, updates: dict[str, dict[str, object] | None]
+    ) -> None:
+        if not updates or any(not _NAME.fullmatch(name) for name in updates):
+            msg = "Expected a non-empty batch with valid MCP server names."
+            raise ValueError(msg)
+        for name, operation in updates.items():
+            match operation:
+                case None:
+                    self._replace_server(document, name, None)
+                case {"patch": dict(settings)} if len(operation) == 1 and settings:
+                    self._replace_server(document, name, settings, patch=True)
+                case {"replace": dict(settings)} if len(operation) == 1:
+                    self._replace_server(document, name, settings)
+                case _:
+                    msg = "Expected one patch, replace, or null removal per MCP server."
+                    raise ValueError(msg)
 
 
 def _unapproved_update() -> bool:

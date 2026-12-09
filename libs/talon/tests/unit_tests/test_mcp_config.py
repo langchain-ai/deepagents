@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -10,11 +11,20 @@ from typing import TYPE_CHECKING, Self
 import pytest
 from deepagents.backends import StateBackend
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
-from pydantic import ValidationError
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
 
-from deepagents_talon.host import _format_tool_approval_prompt
-from deepagents_talon.interfaces import AgentRequest
+from deepagents_talon.authorization import (
+    AuthorizationBinding,
+    AuthorizationURL,
+    CallbackURLRequested,
+    current_authorization_attempt,
+    current_authorization_handler,
+)
+from deepagents_talon.config import TalonConfig
+from deepagents_talon.host import TalonHost, _format_tool_approval_prompt
+from deepagents_talon.interfaces import AgentRequest, ChannelMessage
+from deepagents_talon.mcp import MCPServerInfo, MCPToolProvider, MCPTools
 from deepagents_talon.mcp_config import (
     WORKSPACE_ENV,
     MCPConfigStore,
@@ -23,6 +33,7 @@ from deepagents_talon.mcp_config import (
 )
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.tool_approvals import ToolApprovalStore
+from tests.conftest import RecordingChannel
 
 if TYPE_CHECKING:
     from deepagents_talon.interfaces import ToolApprovalDecision, ToolApprovalRequest
@@ -275,130 +286,218 @@ async def test_runtime_gates_real_config_writes(
     assert bool(approvals) is (decision is not None and trigger != "cron")
 
 
-@pytest.fixture
-def toggles(tmp_path: Path):
-    path = tmp_path / "mcp.json"
-    path.write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "remote": {
-                        "url": "https://example.test/mcp?token=private-fixture",
-                        "headers": {"Authorization": "Bearer private-fixture"},
-                        "allowedTools": ["read_*"],
-                        "unmanaged": {"keep": True},
-                    },
-                    "local": {"command": "server", "enabled": False, "disabledTools": ["write"]},
-                    "untouched": {"enabled": False, "command": "other"},
-                },
-                "metadata": {"keep": True},
-            }
-        )
-    )
-    reloads = []
-    store = MCPConfigStore(path, lambda: reloads.append(True))
-    view, _ = store.tools()
-    return path, view, store.toggle_tool(), reloads
+_SUMMARY = "Here is the requested summary."
 
 
 @pytest.mark.parametrize(
-    ("extra", "stale", "status"),
-    [({"Remote": True}, False, "error"), ({}, True, "conflict")],
+    ("outcome", "reply", "actions"),
+    [
+        ("continue", _SUMMARY + "\n\nfound", ["reload", "lookup approval", "lookup"]),
+        ("conflict", _SUMMARY, []),
+        ("superseded", "", ["reload"]),
+        (
+            "reload_error",
+            _SUMMARY + "\n\nMCP configuration was saved, but the reload failed. "
+            "The previous tools are still active.",
+            ["reload"],
+        ),
+    ],
 )
-def test_toggle_batch_failure_is_atomic(toggles, extra, stale, status):
-    path, view, toggle, reloads = toggles
-    revision = view.invoke({})["revision"]
-    if stale:
-        path.write_text(path.read_text() + "\n")
-    before = path.read_bytes()
-    assert (
-        toggle.invoke(
-            {
-                "updates": {"remote": False, "local": True, **extra},
-                "expected_revision": revision,
-            }
-        )["status"]
-        == status
+async def test_mcp_edit_continues_authorized_work(tmp_path, monkeypatch, outcome, reply, actions):
+    path = tmp_path / "mcp.json"
+    provider = MCPToolProvider(
+        TalonConfig.from_env({"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}, base_home=tmp_path)
     )
-    assert path.read_bytes() == before
-    assert reloads == []
+    calls = []
+    current = True
 
+    @tool
+    def lookup() -> str:
+        """Look up the requested record."""
+        calls.append("lookup")
+        return "found"
 
-def test_toggle_batch_requires_booleans(toggles):
-    path, view, toggle, reloads = toggles
-    before = path.read_bytes()
-    with pytest.raises(ValidationError, match="valid boolean"):
-        toggle.invoke(
-            {
-                "updates": {"remote": False, "local": "true"},
-                "expected_revision": view.invoke({})["revision"],
-            }
-        )
-    assert path.read_bytes() == before
-    assert reloads == []
+    async def discover(_config):
+        nonlocal current
+        if not path.exists():
+            return MCPTools((), ())
+        calls.append("reload")
+        if outcome == "reload_error":
+            msg = "private failure detail"
+            raise ValueError(msg)
+        current = outcome != "superseded"
+        return MCPTools((lookup,), ())
 
-
-@pytest.mark.parametrize("decision", ["approve", "reject", None])
-async def test_mixed_batch_requires_one_approval_and_preserves_settings(toggles, decision):
-    path, view, toggle, reloads = toggles
-    before = path.read_bytes()
-    updates = {"remote": False, "local": True}
-    arguments = {"updates": updates, "expected_revision": view.invoke({})["revision"]}
-    action = {"name": toggle.name, "args": arguments}
+    monkeypatch.setattr("deepagents_talon.mcp.load_mcp_tools", discover)
+    tools = (await provider.load()).tools
+    view = next(item for item in tools if item.name == "get_mcp_configuration")
+    args = {
+        "server_name": "one",
+        "server": {"command": "one"},
+        "expected_revision": "stale" if outcome == "conflict" else view.invoke({})["revision"],
+    }
     model = ToolCallingModel(
         responses=[
-            AIMessage(content="", tool_calls=[{**action, "id": "call"}]),
-            AIMessage(content="done"),
+            AIMessage(
+                content="", tool_calls=[{"name": "update_mcp_server", "args": args, "id": "edit"}]
+            ),
+            AIMessage(content=_SUMMARY),
+            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "read"}]),
+            AIMessage(content="found"),
         ]
     )
-    prompts = []
 
-    async def approve(request: ToolApprovalRequest) -> ToolApprovalDecision:
-        assert path.read_bytes() == before
-        (requested,) = request.action_requests
-        assert requested["name"] == toggle.name
-        assert requested["args"] == arguments
-        prompts.append(_format_tool_approval_prompt(request))
-        return decision
+    async def approve(request):
+        calls.append(request.action_requests[0]["name"] + " approval")
+        return "approve"
 
-    policy = path.with_name("tools.json")
-    policy_entries = {"update_mcp_server": False}
-    if decision == "reject":
-        policy_entries[toggle.name] = False
-    policy.write_text(json.dumps(policy_entries))
     runtime = DeepAgentRuntime(
         model=model,
-        env={},
-        tools=[view, toggle],
+        assistant_dir=tmp_path,
+        tools=tools,
+        refresh_tools=provider.refresh_if_needed,
         backend=StateBackend(),
-        approval_store=ToolApprovalStore(policy),
         include_web_tools=False,
         skills=(),
         memory=(),
+        env={},
     )
+    runtime.approval_store.update({"lookup": True}, runtime.approval_store.ensure().revision)
     await runtime.start()
     try:
-        await runtime.invoke(
+        result = await runtime.invoke(
             AgentRequest(
-                "chat", "toggle both", approval_handler=approve if decision is not None else None
+                "chat",
+                "Configure the server, summarize the thread, and look up the record.",
+                approval_handler=approve,
+                can_continue=lambda: current,
             )
         )
+        assert result.text == reply
+        assert calls == ["update_mcp_server approval", *actions]
+        assert path.exists() is (outcome != "conflict")
+        if outcome == "continue":
+            state = await runtime._graph.aget_state({"configurable": {"thread_id": "chat"}})
+            sources = [
+                m.additional_kwargs["talon_history_source"]
+                for m in state.values["messages"]
+                if isinstance(m, HumanMessage)
+            ]
+            assert sources == ["user", "internal"]
+        elif outcome == "reload_error":
+            assert runtime.tools == tuple(tools)
     finally:
         await runtime.stop()
-    assert len(prompts) == (decision is not None)
-    for prompt in prompts:
-        assert '"remote": false' in prompt
-        assert '"local": true' in prompt
-        assert "private-fixture" not in prompt
-    if decision == "approve":
-        expected = json.loads(before)
-        for name, enabled in updates.items():
-            expected["mcpServers"][name]["enabled"] = enabled
-        assert json.loads(path.read_bytes()) == expected
-        assert reloads == [True]
-    else:
-        assert path.read_bytes() == before
-        assert reloads == []
+
+
+@pytest.mark.parametrize("add_server", [False, True])
+async def test_held_login_resumes_with_new_tools(tmp_path, monkeypatch, *, add_server: bool):
+    path = tmp_path / "mcp.json"
+    server = {"url": "https://example.test", "auth": "oauth"}
+    if not add_server:
+        path.write_text(json.dumps({"mcpServers": {"one": server}}))
+    config = TalonConfig.from_env({"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}, base_home=tmp_path)
+    provider = MCPToolProvider(config)
+    prompt_sent, approved = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    @tool
+    def lookup() -> str:
+        """Read the requested record."""
+        calls.append("lookup")
+        return "record"
+
+    async def discover(_config):
+        if not path.exists():
+            return MCPTools((), ())
+        return MCPTools(
+            (lookup,) if approved.is_set() else (), (MCPServerInfo("one", "http", uses_oauth=True),)
+        )
+
+    callback = "http://localhost:3000/callback?code=test&state=test"
+
+    async def login(*_args: object, **_kwargs: object):
+        attempt = current_authorization_attempt()
+        attempt.binding = AuthorizationBinding(
+            "one", "auth", asyncio.get_running_loop().time() + 30
+        )
+        handler = current_authorization_handler()
+        await handler(AuthorizationURL(attempt.binding, "https://example.test/authorize"))
+        prompt_sent.set()
+        assert await handler(CallbackURLRequested(attempt.binding)) == callback
+        attempt.completed = True
+        approved.set()
+        return True
+
+    monkeypatch.setattr("deepagents_talon.mcp.load_mcp_tools", discover)
+    monkeypatch.setattr("deepagents_talon.mcp._open_authenticated_session", login)
+    tools = (await provider.load()).tools
+    prefix = []
+    if add_server:
+        view = next(t for t in tools if t.name == "get_mcp_configuration")
+        args = {
+            "server_name": "one",
+            "server": server,
+            "expected_revision": view.invoke({})["revision"],
+        }
+        prefix = [
+            AIMessage(
+                content="", tool_calls=[{"name": "update_mcp_server", "args": args, "id": "edit"}]
+            ),
+            AIMessage(content="Server added."),
+        ]
+    model = ToolCallingModel(
+        responses=[
+            *prefix,
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "authenticate_mcp_server",
+                        "args": {"server_name": "one"},
+                        "id": "auth",
+                    }
+                ],
+            ),
+            AIMessage(content="Signed in."),
+            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "lookup"}]),
+            AIMessage(content="Here is the record."),
+        ]
+    )
+    runtime = DeepAgentRuntime(
+        model=model,
+        assistant_dir=tmp_path,
+        tools=tools,
+        refresh_tools=provider.refresh_if_needed,
+        backend=StateBackend(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        env={},
+    )
+    runtime.approval_store.update(
+        {"update_mcp_server": False}, runtime.approval_store.ensure().revision
+    )
+    channel = RecordingChannel(provider="telegram")
+    host = TalonHost(config=config, agent=runtime, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(
+            channel, ChannelMessage("chat", "Sign in and look up the record.", sender_id="owner")
+        )
+        await asyncio.wait_for(prompt_sent.wait(), 5)
+        turn = host._tasks["telegram:chat"]
+        assert not turn.done()
+        await host.receive_message(channel, ChannelMessage("chat", callback, sender_id="owner"))
+        await asyncio.wait_for(turn, 5)
+        assert calls == ["lookup"]
+        reply = "Signed in.\n\nHere is the record."
+        assert channel.sent[-2:] == [
+            ("chat", "MCP server `one` is authorized."),
+            ("chat", "Server added.\n\n" + reply if add_server else reply),
+        ]
+    finally:
+        await host.stop()
 
 
 def test_config_store_warns_about_a_path_inside_the_agent_workspace(
@@ -653,3 +752,154 @@ def test_auto_approve_allows_a_tool_filter_change_that_reuses_a_stored_secret(tm
     saved = json.loads(path.read_text())["mcpServers"]["example"]
     assert saved["allowedTools"] == ["read_*"]
     assert saved["headers"] == {"Authorization": "Bearer real-secret"}
+
+
+@pytest.fixture
+def batch_config(tmp_path: Path):
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "remote": {
+                        "url": "https://example.test/mcp?token=private-fixture",
+                        "headers": {"Authorization": "Bearer private-fixture"},
+                        "allowedTools": ["read_*"],
+                        "unmanaged": {"keep": True},
+                    },
+                    "local": {
+                        "command": "server",
+                        "args": ["<redacted>"],
+                        "enabled": False,
+                        "disabledTools": ["write"],
+                    },
+                    "remove": {"command": "obsolete"},
+                    "replace": {"command": "old", "args": ["old"], "unmanaged": True},
+                    "untouched": {"enabled": False, "command": "other"},
+                },
+                "metadata": {"keep": True},
+            }
+        )
+    )
+    reloads = []
+    store = MCPConfigStore(path, lambda: reloads.append(True))
+    view, _ = store.tools()
+    return path, view, store.batch_tool(), reloads
+
+
+@pytest.mark.parametrize(
+    ("extra", "stale", "status"),
+    [
+        ({"Remote": {"patch": {"enabled": True}}}, False, "error"),
+        ({"local": {"patch": {"enabled": "true"}}}, False, "error"),
+        ({"local": {"patch": {"enabled": True}, "replace": {"command": "new"}}}, False, "error"),
+        ({"local": {"patch": {"enabled": True, "unmanaged": False}}}, False, "error"),
+        ({"new": {"replace": {"url": "<redacted>"}}}, False, "error"),
+        ({"remote": {"patch": {"auth": "oauth"}}}, False, "error"),
+        ({}, True, "conflict"),
+    ],
+)
+def test_batch_failure_is_atomic(batch_config, extra, stale, status):
+    path, view, batch, reloads = batch_config
+    revision = view.invoke({})["revision"]
+    if stale:
+        path.write_text(path.read_text() + "\n")
+    before = path.read_bytes()
+    assert (
+        batch.invoke(
+            {
+                "updates": {"remote": {"patch": {"enabled": False}}, **extra},
+                "expected_revision": revision,
+            }
+        )["status"]
+        == status
+    )
+    assert path.read_bytes() == before
+    assert not reloads
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", None])
+async def test_mixed_batch_requires_one_approval_and_preserves_settings(batch_config, decision):
+    path, view, batch, reloads = batch_config
+    before = path.read_bytes()
+    updates = {
+        "remote": {
+            "patch": {
+                "headers": {"Authorization": "<redacted>"},
+                "allowedTools": ["list_*"],
+                "transport": "sse",
+            }
+        },
+        "local": {"patch": {"enabled": True}},
+        "new": {"replace": {"command": "new"}},
+        "replace": {"replace": {"url": "https://new.example.test/mcp", "auth": "oauth"}},
+        "remove": None,
+    }
+    arguments = {"updates": updates, "expected_revision": view.invoke({})["revision"]}
+    action = {"name": batch.name, "args": arguments}
+    model = ToolCallingModel(
+        responses=[
+            AIMessage(content="", tool_calls=[{**action, "id": "call"}]),
+            AIMessage(content="done"),
+        ]
+    )
+    prompts = []
+
+    async def approve(request: ToolApprovalRequest) -> ToolApprovalDecision:
+        assert path.read_bytes() == before
+        (requested,) = request.action_requests
+        assert requested["name"] == batch.name
+        assert requested["args"] == arguments
+        prompts.append(_format_tool_approval_prompt(request))
+        return decision
+
+    policy = path.with_name("tools.json")
+    policy_entries = {"update_mcp_server": False}
+    if decision == "reject":
+        policy_entries[batch.name] = False
+    policy.write_text(json.dumps(policy_entries))
+    runtime = DeepAgentRuntime(
+        model=model,
+        env={},
+        tools=[view, batch],
+        backend=StateBackend(),
+        approval_store=ToolApprovalStore(policy),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(
+            AgentRequest(
+                "chat",
+                "change MCP servers",
+                approval_handler=approve if decision is not None else None,
+            )
+        )
+    finally:
+        await runtime.stop()
+    assert len(prompts) == (decision is not None)
+    for prompt in prompts:
+        for target in updates:
+            assert f'"{target}":' in prompt
+        assert '"remove": null' in prompt
+        assert '"Authorization": "<kept>"' in prompt
+        assert "private-fixture" not in prompt
+    if decision == "approve":
+        expected = json.loads(before)
+        servers = expected["mcpServers"]
+        servers["remote"].update(allowedTools=["list_*"], transport="sse")
+        servers["local"]["enabled"] = True
+        servers["new"] = {"command": "new"}
+        servers["replace"] = {
+            "url": "https://new.example.test/mcp",
+            "auth": "oauth",
+            "unmanaged": True,
+        }
+        del servers["remove"]
+        assert json.loads(path.read_bytes()) == expected
+        assert reloads == [True]
+    else:
+        assert path.read_bytes() == before
+        assert reloads == []

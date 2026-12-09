@@ -77,8 +77,11 @@ async def test_configuration_toggle_unloads_and_restores_tools(
     for enabled in (False, True):
         view = tools["get_mcp_configuration"].invoke({})
         if batch:
-            result = tools["set_mcp_servers_enabled"].invoke(
-                {"updates": {"records": enabled}, "expected_revision": view["revision"]}
+            result = tools["update_mcp_servers"].invoke(
+                {
+                    "updates": {"records": {"patch": {"enabled": enabled}}},
+                    "expected_revision": view["revision"],
+                }
             )
         else:
             settings = view["mcpServers"]["records"] | {"enabled": enabled}

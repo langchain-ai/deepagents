@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 def test_help_message_lists_every_visible_command():
     message = build_help_message()
 
-    assert "/context —" in message
+    assert "/status —" in message
     for command in visible_commands():
         assert f"{command.text} — {command.summary}" in message
 

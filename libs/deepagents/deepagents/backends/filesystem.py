@@ -461,11 +461,7 @@ class FilesystemBackend(BackendProtocol):
         try:
             resolved_path = self._resolve_path(file_path)
         except (OSError, RuntimeError) as e:
-            msg = (
-                f"Cannot read '{file_path}': too many symbolic links in the path."
-                if _is_symlink_loop_error(e)
-                else f"Error reading file '{file_path}': {e}"
-            )
+            msg = "Too many symbolic links in the requested path." if _is_symlink_loop_error(e) else f"Error reading file '{file_path}': {e}"
             return ReadResult(error=msg)
 
         try:

@@ -2,6 +2,21 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.19](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.18...deepagents-code==0.2.19) (2026-12-09)
+
+
+### Features
+
+* **code:** stamp `owner_ls_user_id` on traces for self-only access ([#8283](https://github.com/langchain-ai/deepagents/issues/8283)) ([3e4ace7](https://github.com/langchain-ai/deepagents/commit/3e4ace711b3c97a1debb85d03625a88ef741f726))
+
+
+### Bug Fixes
+
+* **code:** gate MCP tools behind approval in ACP sessions ([#8257](https://github.com/langchain-ai/deepagents/issues/8257)) ([677812d](https://github.com/langchain-ai/deepagents/commit/677812d85b0f44886545d7f9c1eb63f81c6827e4))
+* **code:** keep the masked API key field from copying or cutting its value ([#8280](https://github.com/langchain-ai/deepagents/issues/8280)) ([105319e](https://github.com/langchain-ai/deepagents/commit/105319e679526228136230f8d2f5d40418a8d588))
+* **code:** open the MCP viewer from the header tool count ([#8288](https://github.com/langchain-ai/deepagents/issues/8288)) ([371ab87](https://github.com/langchain-ai/deepagents/commit/371ab878d81e028f8b84c00b09a1c845550fb5d3))
+* **code:** remove Argon from model recommendations ([#8287](https://github.com/langchain-ai/deepagents/issues/8287)) ([9e8563e](https://github.com/langchain-ai/deepagents/commit/9e8563e6535b982570a7352f4eb201c20242128a))
+
 ## [0.2.18](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.17...deepagents-code==0.2.18) (2026-12-07)
 
 ### Features

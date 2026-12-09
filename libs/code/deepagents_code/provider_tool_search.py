@@ -222,10 +222,12 @@ def mcp_dispatch_middleware(tools: Sequence[BaseTool]) -> list[AgentMiddleware]:
     from langchain.agents import middleware
 
     tool_search = getattr(middleware, "ToolSearchMiddleware", None)
-    if tool_search is None:
-        msg = "MCP dispatch requires a LangChain build with ToolSearchMiddleware."
+    retriever = getattr(middleware, "BM25ToolRetriever", None)
+    if tool_search is None or retriever is None:
+        msg = "MCP dispatch requires a LangChain build with client-side tool search."
         raise ValueError(msg)
     dispatch = tool_search(
+        retriever=retriever(),
         loading="dispatch",
         searchable_tools=[tool.name for tool in tools],
         search_tool_name="search_tools",

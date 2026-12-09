@@ -79,7 +79,7 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
         # has no confirmation step to catch a mistaken invocation.
         hidden=True,
     ),
-    ChatCommand("context-doctor", "Audit injected context and its estimated token cost."),
+    ChatCommand("context", "Audit injected context and its estimated token cost."),
     ChatCommand(
         "pair",
         "Operator only: list, approve, or revoke paired DM senders.",

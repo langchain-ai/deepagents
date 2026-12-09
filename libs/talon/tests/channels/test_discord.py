@@ -1302,6 +1302,8 @@ async def test_gateway_registers_every_advertised_command(monkeypatch: pytest.Mo
     tree = created[0].tree
     assert tree is not None
     assert set(tree.commands) == {command.name for command in visible_commands()}
+    assert "context" in tree.commands
+    assert "context-doctor" not in tree.commands
     assert tree.allowed_contexts.dm_channel is True
     assert tree.allowed_installs.guild is True
 

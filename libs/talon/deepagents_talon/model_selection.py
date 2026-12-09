@@ -57,6 +57,8 @@ if TYPE_CHECKING:
     )
     from langchain_core.language_models import BaseChatModel
 
+    from deepagents_talon.mcp_middleware import DeferredMCPMiddleware
+
 ACTIVE_MODEL: contextvars.ContextVar[BaseChatModel | None] = contextvars.ContextVar(
     "talon_active_model",
     default=None,
@@ -329,13 +331,21 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         startup: Returns the startup model the default summarizer sizes against.
             Called on first use, so building the graph builds no model.
         backend: Backend the summarizer offloads evicted history to.
+        deferred: Main-agent tool selection used to estimate request size.
     """
 
     state_schema = SummarizationState
     trace_policy = SummarizationMiddleware.trace_policy
 
-    def __init__(self, startup: Callable[[], BaseChatModel], backend: BackendProtocol) -> None:
+    def __init__(
+        self,
+        startup: Callable[[], BaseChatModel],
+        backend: BackendProtocol,
+        *,
+        deferred: DeferredMCPMiddleware | None = None,
+    ) -> None:
         """Keep what summarizers need; each is built the first time a turn needs it."""
+        self._deferred = deferred
         self._startup = startup
         self._backend = backend
         self._default: SummarizationMiddleware | None = None
@@ -371,7 +381,14 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
             The handler's response.
         """
         summarizer, request = self._for_turn(request)
-        return await summarizer.awrap_model_call(request, handler)
+        if self._deferred is None or _IN_SUBAGENT.get():
+            return await summarizer.awrap_model_call(request, handler)
+
+        # Downstream middleware can narrow the catalog before discovery binds it.
+        return await summarizer.awrap_model_call(
+            self._deferred.bind_request(request, record=False),
+            lambda compacted: handler(compacted.override(tools=request.tools)),
+        )
 
     def _for_turn(
         self, request: ModelRequest[Any]

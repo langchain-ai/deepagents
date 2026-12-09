@@ -598,7 +598,7 @@ class DeepAgentRuntime:
                 backend=self.backend,
                 offload_binary_content=not isinstance(self.backend, StateBackend),
             ),
-            SelectedModelSummarization(default_model, self.backend),
+            SelectedModelSummarization(default_model, self.backend, deferred=deferred),
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]

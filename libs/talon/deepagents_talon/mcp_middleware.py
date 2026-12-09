@@ -231,7 +231,8 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         policy["when"] = required
         return policy
 
-    def _bind(self, request: ModelRequest) -> ModelRequest:
+    def bind_request(self, request: ModelRequest, *, record: bool = True) -> ModelRequest:
+        """Filter deferred schemas, recording the model binding only on dispatch."""
         tools = []
         deferred = {}
         for item in request.tools:
@@ -240,10 +241,11 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
             else:
                 tools.append(item)
         if (turn := DEFERRED_MCP_TURN.get()) is not None:
-            turn.available = frozenset(deferred)
             selected = request.state.get("talon_mcp_selection", {})
             bindings = [deferred[name] for name in selected if name in deferred]
-            turn.active = frozenset(item.name for item in bindings)
+            if record:
+                turn.available = frozenset(deferred)
+                turn.active = frozenset(item.name for item in bindings)
             tools.extend(bindings)
         if not deferred:
             tools = [item for item in tools if item not in self.tools]
@@ -254,7 +256,7 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        return await handler(self._bind(request))
+        return await handler(self.bind_request(request))
 
     async def awrap_tool_call(
         self,

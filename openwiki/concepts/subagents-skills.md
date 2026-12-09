@@ -3,55 +3,43 @@ type: delegation and progressive-disclosure concept
 title: Subagents and Skills
 description: Talon compiles local delegation as fresh, explicitly attached roles and delivers conversational work through owner-scoped background jobs. Skills progressively disclose instructions and selected tool schemas without granting access, approval, credentials, or authority.
 tags: [deepagents, subagents, delegation, skills, talon, permissions]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
 sources:
-  - id: openwiki-source-05106e66a949150d557266a2
-    resource: repo://libs/code/deepagents_code/agent.py
   - id: openwiki-source-0fc0e47059e4d07e23e50be2
     resource: repo://libs/deepagents/deepagents/graph.py
   - id: openwiki-source-5c9c6a877b43f30407158658
     resource: repo://libs/deepagents/deepagents/middleware/_skill_tools.py
-  - id: openwiki-source-7ea3398bfcef6293d69f22e8
-    resource: repo://libs/deepagents/deepagents/middleware/_tool_disclosure.py
   - id: openwiki-source-e51c4102234507d1529a2440
     resource: repo://libs/deepagents/deepagents/middleware/async_subagents.py
   - id: openwiki-source-66cf9d0832d3cb55bec2b5ed
     resource: repo://libs/deepagents/deepagents/middleware/skills.py
   - id: openwiki-source-114a1c7a58992fa867a94ef0
     resource: repo://libs/deepagents/deepagents/middleware/subagents.py
-  - id: openwiki-source-e05fd90c9d31b1aafef834ba
-    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_fork_response_format.py
-  - id: openwiki-source-454da083c2cc29febd156c7e
-    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py
+  - id: openwiki-source-0dca8de9d177b7bd410633ee
+    resource: repo://libs/deepagents/deepagents/profiles/harness/_fireworks_kimi_k3p1_pro.py
+  - id: openwiki-source-cffbc0c537ca88357cc2d801
+    resource: repo://libs/deepagents/deepagents/profiles/harness/_openai_gpt_6_1_sol.py
+  - id: openwiki-source-59612eea63cbfafbd628feda
+    resource: repo://libs/deepagents/deepagents/profiles/harness/harness_profiles.py
+  - id: openwiki-source-af7d596fe143aa3ae75423b0
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py
   - id: openwiki-source-6ce85b02eabe462f99e0c912
     resource: repo://libs/deepagents/tests/unit_tests/test_async_subagents.py
-  - id: openwiki-source-917b61d56e652536ba962f3a
-    resource: repo://libs/deepagents/tests/unit_tests/test_subagent_refusal.py
-  - id: openwiki-source-ca8183c87e6002c442ee2d62
-    resource: repo://libs/deepagents/tests/unit_tests/test_subagents.py
-  - id: openwiki-source-ef66a16bd57d322614dc349d
-    resource: repo://libs/talon/deepagents_talon/async_subagents.py
+  - id: openwiki-source-a53d305b0e8996a372f04276
+    resource: repo://libs/deepagents/tests/unit_tests/test_selective_delegation_profiles.py
   - id: openwiki-source-cd45145a8c3a51b52eab3c2b
     resource: repo://libs/talon/deepagents_talon/background.py
-  - id: openwiki-source-e43cd05ff7cded1349c705eb
-    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/references/hardening-model.md
-  - id: openwiki-source-7b856cc85ea57e677a17c152
-    resource: repo://libs/talon/deepagents_talon/defaults/skills/configuration-hardening/SKILL.md
-  - id: openwiki-source-665a21e2fbd09a89d3f13ac0
-    resource: repo://libs/talon/deepagents_talon/runtime.py
-  - id: openwiki-source-444dd041f0001b6042aeee4c
-    resource: repo://libs/talon/deepagents_talon/subagent_control.py
   - id: openwiki-source-2d1f686d24d8182f60108ae7
     resource: repo://libs/talon/deepagents_talon/subagents.py
   - id: openwiki-source-82dab853903c3a574614fd1e
     resource: repo://libs/talon/tests/unit_tests/test_background.py
-  - id: openwiki-source-568979bc637dffd690193332
-    resource: repo://libs/talon/tests/unit_tests/test_configuration_hardening.py
   - id: openwiki-source-a4cc4beb110c42a169caf195
     resource: repo://libs/talon/tests/unit_tests/test_research_subagents.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+  - id: openwiki-source-ba64217fcf5745a7cb863296
+    resource: repo://libs/talon/tests/unit_tests/test_subagent_reload.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-06T08:03:37.745Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-06T08:03:37.745Z
 ---
 
 # Subagents and Skills
@@ -66,6 +54,14 @@ This page distinguishes four execution models that are easy to conflate:
 | Talon local or remote delegation | Talon prepares fresh local roles or remote specs, then wraps task tools | Chat turns detach work into an in-memory job; scheduled turns wait inline | Talon makes fresh local graphs with explicit attachments and controls delivery to the owning conversation |
 
 A skill is not a subagent. It is a progressive-disclosure source of instructions, and optionally a way to make a deferred tool visible to the model. Skill visibility does **not** itself grant filesystem access, approve an operation, authenticate to a service, or authorize an action.
+
+## Harness profiles: selective delegation guidance, not an authority boundary
+
+A Deep Agents `HarnessProfile` is selected after model construction and shapes agent runtime presentation and composition—prompt assembly, tool visibility, middleware, and default-subagent behavior. It is distinct from a provider profile, which shapes model construction. At graph assembly, a profile's `tool_description_overrides["task"]` is passed to `SubAgentMiddleware`; its `general_purpose_subagent` settings apply only when the SDK auto-adds `general-purpose`, rather than replacing a caller-supplied subagent of that name.
+
+The built-in profiles for `openai:gpt-6.1-sol` and `fireworks:accounts/fireworks/models/kimi-k3p1-pro` share **selective delegation** wording. Their `task` description says to choose a role according to its description and explicit user requirements, provide a bounded and sufficiently contextual deliverable, and launch independent non-conflicting work concurrently. Their replacement general-purpose description instead tells the parent to keep reviews, audits, re-derivations, verification, routine searches and reads, small edits, and tightly coupled next steps with direct tools; complexity or uncertainty alone is not a reason to delegate. The Fireworks profile imports the same two description constants as the OpenAI profile, so this guidance stays identical.
+
+This is model-facing routing advice, not an authorization, approval, sandbox, credential, or isolation boundary. In particular, the statement that the default general-purpose agent has the same capabilities as the parent neither grants a tool nor changes the graph's actual registrations, filesystem rules, HITL configuration, backend authorization, or remote deployment policy. Conversely, a profile can disable the *auto-added* general-purpose child; if no other synchronous child exists, `task` is absent, while remote async subagents remain independent. Use explicit subagent specifications and the relevant permission/approval configuration to define the execution boundary; use profiles to improve delegation choices within it.
 
 ## Delegation paths and result lifecycles
 
@@ -139,24 +135,36 @@ The parent-side delegation contract treats a role's inventory as capability info
 ```mermaid
 sequenceDiagram
     participant Main as Talon main turn
-    participant Wrap as BackgroundSubagents
-    participant Worker as Fresh local worker or remote stream
-    participant Jobs as Owner scoped jobs
-    Main->>Wrap: task or start_async_task
+    participant Bg as BackgroundSubagents
+    participant Jobs as In-memory owner jobs
+    participant Local as Fresh local graph
+    participant Remote as Remote graph stream
+
+    Main->>Bg: task or start_async_task
     alt conversational turn
-        Wrap->>Jobs: create owner scoped job
-        Wrap-->>Main: task ID
-        Jobs->>Worker: run with fresh worker thread
-        Worker-->>Jobs: bounded text result
-        Jobs-->>Main: deliver on a later owning turn
+        Bg->>Jobs: create owner-scoped job
+        Bg-->>Main: Talon task ID
+        alt local task
+            Jobs->>Local: task on worker thread
+            Local-->>Jobs: text-only result
+        else remote task
+            Jobs->>Remote: stream description to configured graph
+            Remote-->>Jobs: text-only result
+        end
+        Jobs-->>Main: pending result on later owner turn
     else scheduled turn
-        Wrap->>Worker: run inline
-        Worker-->>Wrap: bounded text result
-        Wrap-->>Main: same tool call result
+        alt local task
+            Bg->>Local: invoke inline
+            Local-->>Bg: bounded result
+        else remote task
+            Bg->>Remote: stream inline
+            Remote-->>Bg: bounded result
+        end
+        Bg-->>Main: same tool-call result
     end
 ```
 
-*Talon detaches conversational delegation for later owner-scoped delivery, but scheduled work consumes the result within the same turn.*
+*Talon's job ID and in-memory delivery lifecycle are distinct from an SDK remote task's thread/run record: conversational Talon work is detached for a later owner turn, while scheduled work is consumed inline.*
 
 ### Conversational jobs
 
@@ -186,7 +194,13 @@ The companion hardening model distinguishes three layers: explicit fresh-context
 
 ## Skills: disclosure is not permission, approval, or authority
 
-`SkillsMiddleware` indexes configured sources through the configured backend before an agent run; it does not require direct filesystem access. The model sees the skill name, description, optional annotations, and path in the system prompt; it must read `SKILL.md` to obtain the full instructions. The index is checkpointed: any list, including an empty list, is reused, while setting `skills_metadata` to `None` requests a reload. Sources are processed in order and later same-named skills replace earlier metadata. Pinning named skills appends their bodies without frontmatter as one-time messages before the next model call; unknown or unreadable names are skipped.
+### Sources identify either a registry or one skill
+
+A `SkillsMiddleware` source is a backend path, optionally paired with an explicit display label: `"/path/to/source"` or `("/path/to/source", "Label")`. A source can be a **registry** whose immediate child directories each contain `SKILL.md`, or it can be the directory of **one skill** containing `SKILL.md` itself. In the latter form, the middleware loads that directory as the skill and does not recursively discover a nested skill. This makes a single packaged or selected skill usable without creating a registry directory around it.
+
+The label affects the prompt's source heading, not lookup or precedence. A tuple supplies it verbatim; do not include the middleware's appended `Skills` suffix in that value. For a bare path, the final component is capitalized. `built_in_skills` is rendered as `Built-in`; for a final component literally named `skills`, the label is derived from its parent (with hyphens and underscores rendered as spaces), so `/home/me/.claude/skills` becomes `Claude Skills` rather than `Skills Skills`. Use explicit labels to distinguish otherwise ambiguous user and project directories such as separate `.claude/skills` sources. The last configured source is marked higher priority and later same-named skills replace earlier metadata.
+
+`SkillsMiddleware` indexes configured sources through the configured backend before an agent run; it does not require direct filesystem access. The model sees the skill name, description, optional annotations, and path in the system prompt; it must read `SKILL.md` to obtain the full instructions. The index is checkpointed: any list, including an empty list, is reused, while setting `skills_metadata` to `None` requests a reload. Pinning named skills appends their bodies without frontmatter as one-time messages before the next model call; unknown or unreadable names are skipped.
 
 A source-level listing failure does not prevent the remaining sources from loading. The middleware records load errors in private state, logs them, and—when its prompt fragment is enabled—renders a bounded, escaped warning section that explicitly labels the diagnostic text as untrusted. Invalid, inaccessible, oversized, non-UTF-8, or malformed individual `SKILL.md` files are skipped with warnings rather than becoming usable skills. A custom skill-system prompt must retain the locations, warnings, and listing placeholders; set it to `None` only when the application deliberately wants loading without the prompt fragment.
 
@@ -213,11 +227,12 @@ The focused tests make the intended boundaries executable:
 - `libs/deepagents/tests/unit_tests/test_subagent_refusal.py` verifies that declarative and compiled local children turn returned or raised model refusals—including structured-output refusals—into a task result, while a main agent still raises by default.
 - `libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py` verifies the fork's inherited prompt prefix, task-local instructions, skill prohibition, state distinctions, recursion refusal, and that dynamic structured formats compile only declarative children; `middleware/test_fork_payload.py` additionally checks provider payload equivalence, inherited history, cache-control placement, and task-message boundaries. `middleware/test_fork_response_format.py` exercises synchronous and asynchronous fork calls across tool and provider response strategies, including dynamic-format precedence and the resulting child JSON tool result.
 - `libs/deepagents/tests/unit_tests/test_async_subagents.py` verifies tool construction and validation, task-state reduction, launch records, isolated versus fork launch payloads, and the remote task lifecycle. In particular, the launch-payload test is the boundary test for a fork being a snapshot of messages rather than inheritance of the parent graph.
-- The skills middleware tests should cover the distinction between merely listed, read, and pinned skills; resolver failure or drift; deferred request tools; and provider-specific inline placement. The key invariant is that tool-time dispatch agrees with what the immediately preceding model call was actually shown.
+- `libs/deepagents/tests/unit_tests/test_selective_delegation_profiles.py` verifies that GPT-6.1 Sol and Kimi K3.1 Pro replace the `task` and default-general-purpose descriptions, while other model specs retain the defaults.
+- `libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py` verifies registry loading, a source that is one skill (without recursively loading a nested skill), later-source override, and source-label rendering—including explicit `(path, label)` tuples and parent-derived labels for a `skills` leaf. The companion skill-tool tests cover the distinction between merely listed, read, and pinned skills; resolver failure or drift; deferred request tools; and provider-specific inline placement. The key invariant is that tool-time dispatch agrees with what the immediately preceding model call was actually shown.
 - `libs/talon/tests/unit_tests/test_background.py` covers owner isolation, capacity, cancellation, independent worker thread IDs, acknowledgement/requeue/drop delivery semantics, timeout and sanitized error behavior, result text projection, remote streaming, and scheduled inline fan-out.
 - `libs/talon/tests/unit_tests/test_research_subagents.py` covers fresh-context isolation, explicit configured and per-task attachments (including deliberately granted shell access), no implicit general-purpose role, recursive-delegation denial, approval behavior for fresh versus compiled children, and rejection of Talon fork mode.
 - `libs/talon/tests/unit_tests/test_configuration_hardening.py` verifies that missing packaged hardening files are installed with restrictive permissions without overwriting operator customizations, and that reload/inventory reporting distinguishes saved changes from active attachments while preserving unrelated role definitions.
-- `libs/talon/tests/test_runtime.py` checks runtime graph wiring for skills and local/remote role resolution; its reload tests establish that an invalid replacement graph leaves the currently active graph and tools intact.
+- `libs/talon/tests/unit_tests/test_subagent_reload.py` verifies that changed local and remote definitions are used only after explicit reload and on the next turn; an active turn keeps its original graph, and a parse or compilation failure leaves the prior active configuration in place.
 
 When changing delegation, preserve which component owns execution and policy: SDK declarative children are compiled locally; compiled runnables retain caller-owned internals; remote async work belongs to its deployment; and Talon jobs are in-memory and owner-scoped. Preserve the `ToolMessage` serialization and checkpoint artifact contract for local children, especially when changing retry or streaming behavior. When changing skills, do not turn disclosure into a bypass around tool registration, permissions, approval, or authorization.
 

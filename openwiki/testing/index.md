@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Package-local test routes and focused regression targets for Deep Agents SDK filesystem and media behavior, dcode launch and model flows, Talon host and MCP authentication, and release automation.
+- [Testing Guide](testing-guide.md) - Validate the Harbor LangSmith plugin and ATIF-to-LangSmith replay with focused, socket-restricted evals unit tests. Covers per-call usage, nested subagent traces, retry-safe example links, and the Harbor dispatch boundary.

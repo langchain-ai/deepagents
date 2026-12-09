@@ -1,154 +1,124 @@
 ---
 type: testing guide
 title: Testing Guide
-description: Package-local test routes and focused regression targets for Deep Agents SDK filesystem and media behavior, dcode launch and model flows, Talon host and MCP authentication, and release automation.
-tags: [testing, deepagents, dcode, talon, release-automation, regression-tests]
+description: Validate the Harbor LangSmith plugin and ATIF-to-LangSmith replay with focused, socket-restricted evals unit tests. Covers per-call usage, nested subagent traces, retry-safe example links, and the Harbor dispatch boundary.
+tags: [testing, evaluations, harbor, langsmith, atif]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
+    at: 2026-12-04T08:03:42.846Z
 sources:
-  - id: openwiki-source-a5116e7a92fd114b50b38c00
-    resource: repo://.github/scripts/release/release_pr_test_evidence.py
-  - id: openwiki-source-6e115e2c0860618907327d75
-    resource: repo://.github/scripts/tests/release/test_release_please_workflow.py
-  - id: openwiki-source-79c2270e5e8602cce058b8ee
-    resource: repo://.github/scripts/tests/release/test_release_pr_test_evidence.py
-  - id: openwiki-source-39d54136e46ddcf03c3b97f8
-    resource: repo://.github/workflows/refresh_shard_weights.yml
-  - id: openwiki-source-006b62af9993da1b48c11de8
-    resource: repo://libs/code/Makefile
-  - id: openwiki-source-e414fe29f1096412fb230036
-    resource: repo://libs/code/scripts/update_shard_weights.py
-  - id: openwiki-source-ab97e56cec03fa0232d357a1
-    resource: repo://libs/code/tests/unit_tests/_sharding.py
-  - id: openwiki-source-669a6d1361755f2deb4515d2
-    resource: repo://libs/code/tests/unit_tests/test_model_metadata.py
-  - id: openwiki-source-f598809da8d8fbff2d7ae090
-    resource: repo://libs/code/tests/unit_tests/test_server_manager.py
-  - id: openwiki-source-506bc86bf648cf0f5371e3c4
-    resource: repo://libs/code/tests/unit_tests/test_sharding.py
-  - id: openwiki-source-0f308f1610986e2f3ed6d53c
-    resource: repo://libs/deepagents/Makefile
-  - id: openwiki-source-ba53b2ab73965694b2510a58
-    resource: repo://libs/talon/Makefile
-  - id: openwiki-source-a69daa62c9a3eb9a49f09bf9
-    resource: repo://libs/talon/tests/test_host.py
-  - id: openwiki-source-df8e616d4a20b5878bc1a05e
-    resource: repo://libs/talon/tests/test_mcp_auth.py
-  - id: openwiki-source-4d6726e17c8a0c78539a7d33
-    resource: repo://libs/talon/tests/test_runtime.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+  - id: openwiki-source-fb60ee46c55b974b8341651c
+    resource: repo://libs/DEVELOPMENT.md
+  - id: openwiki-source-1b99c57a2cec924b6ecc5bc7
+    resource: repo://libs/evals/deepagents_harbor/atif_runs.py
+  - id: openwiki-source-8cddfa8139d6de42449bcf4f
+    resource: repo://libs/evals/deepagents_harbor/langsmith_plugin.py
+  - id: openwiki-source-be7f6aa28551fac7310db803
+    resource: repo://libs/evals/Makefile
+  - id: openwiki-source-f2bb883b9cbec377de535c00
+    resource: repo://libs/evals/pyproject.toml
+  - id: openwiki-source-a80586b33328a837afe89c85
+    resource: repo://libs/evals/tests/unit_tests/test_atif_runs.py
+  - id: openwiki-source-58f782fc07da6bc29330c6a4
+    resource: repo://libs/evals/tests/unit_tests/test_harbor_langsmith_integration.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-04T08:03:42.846Z" }
 ---
 
 # Testing Guide
 
-Run the narrowest package-owned route that reaches the changed observable boundary. Product tests exercise an SDK graph, dcode client/server boundary, or Talon host boundary; sharding and release workflow tests validate the control plane that schedules or releases those products. They complement, rather than replace, a focused behavior test.
+Use the `libs/evals` unit suite to change or validate the Harbor LangSmith plugin and ATIF replay deterministically. This is a package-owned boundary: install dependencies explicitly and run the package Makefile target from that directory.
 
-## Package routes
-
-Each library is independently developed under `libs/`. Use `uv sync --all-groups` in the package being changed, and prefer its `Makefile`; warnings are errors under the packages' pytest configuration.
-
-| Change area | Directory | Focused route |
-| --- | --- | --- |
-| Deep Agents SDK filesystem, media, or graph behavior | `libs/deepagents` | `make test TEST_FILE=tests/unit_tests/test_end_to_end.py` |
-| dcode configuration, server launch, or workspace handoff | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_config.py` or `make test TEST_FILE=tests/unit_tests/test_server_manager.py` |
-| dcode model endpoint and switching behavior | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_model_metadata.py` |
-| dcode scheduler policy | `libs/code` | `make test TEST_FILE=tests/unit_tests/test_sharding.py` |
-| Talon host, runtime, model, media, or MCP behavior | `libs/talon` | `make test TEST_FILE=tests/<path>.py` |
-| Talon MCP OAuth credentials and discovery | `libs/talon` | `make test TEST_FILE=tests/test_mcp_auth.py` |
-| Release-please workflow assertions | repository root | `python -m pytest .github/scripts/tests/release/test_release_please_workflow.py -v` |
-| Release test-evidence decision | repository root | `python -m pytest .github/scripts/tests/release/test_release_pr_test_evidence.py -v` |
-
-`make test` in `deepagents` and dcode runs pytest with xdist, disables non-Unix sockets while allowing Unix sockets, disables benchmarks, and collects coverage. dcode's `make integration_test` is a separate network-capable integration route with a 30-second timeout. Talon's `make test` first runs its WhatsApp bridge JavaScript tests, then runs pytest with xdist, the socket policy, a ten-second timeout, and coverage. Do not replace these commands with an ad hoc `pytest` invocation when validating the package contract.
-
-## Deep Agents SDK: filesystem and media regressions
-
-The SDK test should exercise the compiled agent with a fake model and a real test backend, not only a helper. `test_end_to_end.py` covers the baseline agent/tool loop and filesystem integration across filesystem, state, and store backends. When a filesystem permission change affects denial, enumeration, inheritance, or asynchronous execution, run this end-to-end target and add the more surgical permissions or middleware target as appropriate.
-
-For media behavior, keep the test at the point where a `read_file` result becomes model input. The regression suite verifies that media is emitted after the corresponding tool result and that an invalid or unsupported file becomes a bounded fallback message without discarding media that was already accepted. Video-specific changes belong in `tests/unit_tests/middleware/test_filesystem_video.py`; compaction or durable inline-media representation belongs in the summarization middleware tests.
-
-```mermaid
-flowchart TD
-    Request["agent request"] --> Tool["filesystem tool result"]
-    Tool --> Media["bounded media result"]
-    Media --> Model["next model call"]
-    Tool --> Fallback["invalid media fallback"]
-    Fallback --> Model
+```sh
+cd libs/evals
+uv sync --group test
+make test TEST_FILE=tests/unit_tests/test_atif_runs.py
+make test TEST_FILE=tests/unit_tests/test_harbor_langsmith_integration.py
 ```
 
-*Filesystem media is supplementary model input after tool results; failures are represented safely rather than silently changing the rest of the turn.*
+`make test` invokes pytest with `--disable-socket --allow-unix-socket`, so these focused tests cannot make ordinary network connections. Keep this route for replay and plugin changes; a Harbor dispatch is a sandboxed, credentialed task evaluation and is **not** a replacement for these deterministic tests. Package development uses explicit `uv sync` dependency installation and package-owned Makefile targets, while unexpected warnings are errors in pytest unless explicitly allowlisted.
 
-## dcode: launch, configuration, and model ownership
+| Change | Run first | What it protects |
+| --- | --- | --- |
+| ATIF parsing, run payloads, timing, token accounting, batching, or subagent nesting | `make test TEST_FILE=tests/unit_tests/test_atif_runs.py` | Replay shape and LangSmith upload invariants without a network call. |
+| Plugin hooks, retry/run identity, example linking, usage-run suppression, Make/CI integration | `make test TEST_FILE=tests/unit_tests/test_harbor_langsmith_integration.py` | Harbor integration wiring and the no-double-counting contract. |
+| Either area | Both commands, then `make lint` | The end-to-end behavior crosses the replay/plugin seam. |
 
-dcode is client/server software: the client prepares a session and the server owns model construction and the graph. Focused test selection should follow that boundary.
+For a real Harbor LangSmith sandbox run, use `make run-terminal-bench-langsmith` only after the unit tests pass. That target stages checkout dependencies, uses the LangGraph agent project, forwards LangSmith and model-provider environment variables, and loads `deepagents_harbor.langsmith_plugin:LangSmithPlugin`. It is an operational rollout requiring credentials and a dataset, rather than a deterministic regression test.
 
-- Use `test_config.py` for dotenv reload, precedence and provenance, redaction, and configuration state that crosses a restart or server handoff. In particular, test project changes that must restore the user's LangSmith environment rather than retain agent-owned overrides.
-- Use `test_server_manager.py` for `ServerConfig` serialization and child-server lifecycle. It protects the fail-closed filesystem-tool allowlist, normalization of a project-relative MCP path before the process boundary, ownership of session versus project policy, readiness selection, and cleanup after cancelled or failed startup.
-- Use `test_model_metadata.py` for private model metadata/catalog endpoints and client model selection. Requests are validated before model construction; workspace conflict, validation, and unavailable-runtime failures remain distinguishable; a failed switch must leave the app's active selection and metadata unchanged. Auxiliary selectors resolve in the server's saved environment without retargeting the main model.
+## Replay contract: ATIF becomes a LangSmith run tree
+
+The replay starts from a Harbor trial's existing `agent-start` run. It reads `agent/trajectory.json` and, when present, CLI session logs. The session logs supply tool-result timestamps that ATIF omits and can restore Pi's system prompt. The replay emits a LangSmith `llm` run for every agent step and a `tool` run for every tool call; Claude Code sidechain steps gain their own `subagent` chain with an independent message history.
 
 ```mermaid
 sequenceDiagram
-    participant Client
-    participant Launcher
-    participant Server
-    Client->>Launcher: build ServerConfig
-    Launcher->>Server: export config and start
-    Client->>Server: request metadata or switch
-    Server-->>Client: validated metadata or status failure
+    participant Plugin as Harbor plugin
+    participant Logs as ATIF and session logs
+    participant Replay as ATIF replay
+    participant LangSmith as LangSmith API
+    Plugin->>Logs: load trial trajectory
+    Logs-->>Replay: steps and tool end times
+    Replay->>Replay: build main and subagent runs
+    Replay->>LangSmith: post ordered run batches
+    Plugin->>LangSmith: close final trial run
 ```
 
-*The focused dcode targets test the process and ownership boundary rather than reconstructing provider state in the client.*
+*The replay adds call-level traces below Harbor's agent phase before the plugin closes the trial.*
 
-### dcode scheduling is control-plane coverage
+### Run identity, hierarchy, and timing
 
-`test_sharding.py` validates the deterministic planner, not dcode feature behavior. Whole test files are assigned using recorded durations; unknown files use the median weight; a file exceeding half the ideal shard budget is collected by every shard and split by node-ID hash. Stale weights may hurt balance but may not skip or execute a test twice. `make shard-weights` reruns the unit suite with durations and rewrites the weights file; the weekly workflow accepts an update only when fresh weights reduce predicted slowest-shard time by at least 10 percent.
+Replay IDs are deterministic UUID5 values, and child dotted-order segments are derived from UTC start time plus the run ID. Each payload carries the parent run ID, root trace ID, experiment session ID, timestamps, `harbor`/`atif` tags, and model/tool metadata. A tool starts when its parent LLM step completes; its end time comes from the session-log result when available, otherwise its start. Per-agent cursors ensure subsequent calls begin no earlier than a completed tool, while main and sidechain histories remain separate.
 
-## Talon: host, model, filesystem, and MCP boundaries
+A sidechain is identified by `extra.is_sidechain` and `extra.agent_id`. Its chain is a direct child of the main agent run; its LLM and tool runs are children of that chain and their dotted orders extend the chain's order. The replay derives the subagent prompt from the launching tool call when the corresponding tool-result metadata exposes its agent ID. Preserve this nesting whenever adding an agent format: flattening sidechain calls under the main agent loses the subagent conversation boundary.
 
-Talon is a local host that turns admitted channel events into runtime invocations and delivers replies. The following focused routes protect the state and security boundaries most likely to regress.
+### Per-call model and token metadata
 
-| Boundary | Focused target | What to preserve |
-| --- | --- | --- |
-| Host lifecycle and commands | `tests/test_host.py` | startup unwind, shutdown completion, conversation/thread separation, `/mcp-reload`, and safe user-facing failures |
-| Runtime graph replacement | `tests/test_runtime.py` | transactional tool/MCP replacement, approval-resume ownership, invocation-scoped authorization, and stable thread IDs |
-| Model selection | `tests/unit_tests/test_model_selection.py` | operator-only persistence, unavailable fallback, selected-model context budget, and summarizer ownership |
-| Assistant home | `tests/test_config.py` | safe initialization, existing approval-policy preservation, malformed-policy refusal, and symlink resistance |
-| Media and file delivery | `tests/test_media.py`, `tests/unit_tests/test_file_sending.py` | untrusted inbound paths, bounded model image input, outbound-root containment, staging cleanup, and main-turn-only delivery |
-| Channel admission | `tests/channels/test_slack.py`, `tests/channels/test_telegram.py`, `tests/channels/test_whatsapp.py` | exposure policy, sender authentication, conversation identity, and reply/media destination |
-| MCP loading and auth | `tests/test_mcp.py`, `tests/test_mcp_auth.py` | sanitized status, partial availability, credential isolation, callback validation, and SSRF-resistant discovery |
+Every replayed LLM run includes its ATIF step ID and LangSmith chat-model metadata. The trial model is split into provider and bare model name, but a `model_name` on an individual step overrides it. This is important when a trial switches models: pricing and attribution must stay attached to the actual call.
 
-Host startup starts the agent and channels before the scheduler. If a channel fails—including after partial acquisition—the host unwinds started components and does not start scheduling; shutdown continues after individual stop failures. The provider conversation ID used for replies is distinct from the namespaced runtime thread ID.
+`usage_metadata` is attached to each LLM call, not just the trial total. `prompt_tokens` is the input total (including cached input), `completion_tokens` is output, and total is their sum. Cached reads and cache-creation variants populate input-token details; reasoning-token variants populate output-token details. Do not move this data to a synthetic aggregate run: the plugin deliberately suppresses Harbor's stock trial-total usage run after a replay containing per-call usage, preventing LangSmith from counting the same tokens twice. If no trajectory or no per-call usage is available, the stock usage behavior remains available.
 
-Talon model-selection tests require operator-only changes, persist an available choice across reset and restart, clear it on default selection, and use the selected model's context budget and summarizer while subagents retain the startup summarizer. A persisted but unavailable choice is flagged and falls back to the startup model.
+### Batching and missing data
 
-Runtime replacement is transactional: a failed MCP/tool replacement leaves the working graph in place. An invocation interrupted for approval resumes against the graph that raised the interrupt, even when a later replacement has been built; authorization handlers remain scoped to the invocation, and a request conversation ID remains the graph thread ID across turns. `/mcp-reload` does not invoke the agent and gives generic success, unavailable, or failure results.
+`batches()` serializes run payloads and splits them below the 10 MB request limit without changing their input order. Upload each resulting batch as `POST /runs/batch` with the runs in its replay order; ordering is meaningful for a readable trace tree. Missing `trajectory.json`, an unavailable parent phase run, or absent metrics produces no replay upload rather than breaking the Harbor trial. Upload errors are caught by the plugin and logged as warnings so observability failure cannot fail task execution.
 
-Talon media tests treat documents as untrusted path notices without reading their contents, permit only bounded image blocks for model input, and reject outbound paths outside the trusted root. Send-file tests verify backend bytes, safe displayed names and captions, reject unreadable or oversized files before delivery, prohibit subagent delivery, and remove privately staged files after success or failure. Discord attachment coverage likewise requires local paths, images before documents, preservation of good attachments when peers fail, and no attachment delivery for an unadmitted sender.
+## Plugin lifecycle: attempts, linking, and duplicate accounting
 
-### Channel, archive, and pairing state
+`LangSmithPlugin` subclasses Harbor's plugin and keeps the base trial/experiment lifecycle. `langgraph` is self-traced and is left alone; native CLI agents can have their ATIF trajectory replayed below the phase's `agent-start` run. The plugin must locate that parent before delegating to the base finish hook, because the base lifecycle clears its transient phase state.
 
-Open exposure accepts all messages only after explicit acknowledgement. Self exposure accepts only self-originated or configured operator input; allowlist exposure accepts configured conversations or mention patterns. Telegram rejects group and untrusted private messages. WhatsApp requires a boolean self marker plus self-chat context, and must not dispatch the bot's outbound message to another chat. Slack requires both tokens without rendering them, filters unsafe event classes before dispatch, uses channel-thread identity for mentions, preserves reply/upload thread destinations, and escapes unauthorized controls and mentions.
+```mermaid
+flowchart TD
+    Start["trial start"] --> Count["increment attempt counter"]
+    Count --> Root["create attempt-scoped root run"]
+    Root --> Finish["trial end"]
+    Finish --> Upload["replay non-self-traced ATIF"]
+    Upload --> Retry{"will Harbor retry"}
+    Retry -->|yes| Close["close unlinked attempt"]
+    Retry -->|no| Link["attach final example link while closing"]
+    Link --> Done["clear trial state"]
+```
 
-Archive tests keep retrieval and clear operations scoped to channel and chat, retain bounded paginated transcript access, cancel active work before a reset deletes applicable history, and keep failed deletion registration for retry. History-profile coverage refuses unsafe/malformed embedding configuration without credentials, requires an explicit reindex when vector-space identity changes while retaining transcripts, and verifies a timed-out search releases capacity.
+*Only the attempt Harbor retains is linked to the dataset example.*
 
-Pairing tests cover provider-bound, expiring one-use codes and fail-closed storage. Administration stays operator-only. Revocation cancels active work, pauses the sender's jobs, rejects or withholds their scheduled runs until reapproval, and does not revoke environment-configured senders.
+On each trial start, the plugin increments a per-trial attempt counter. The first attempt retains the base stable ID shape; later attempts add an `attempt` segment so their root and descendant runs cannot collide. `_will_retry()` mirrors Harbor's queue decision: an END event with recorded exceptions is retryable only when every exception type is allowed by the job retry policy and the current attempt is below `max_retries`.
 
-### MCP authentication
+The root run is intentionally created without `reference_example_id`. An attempt predicted to retry is closed but remains unlinked, so it is visible in the experiment without being counted as a dataset repetition. For a final attempt, the plugin records the task's example ID and injects it into the same PATCH that closes the root run. A second PATCH is unsafe because LangSmith can reject a closing update after the run has already completed. At job end, the plugin warns if its linked final attempt IDs differ from the attempt Harbor reports as kept; treat that warning as a retry-decision mismatch to investigate.
 
-Use `test_mcp_auth.py` for token persistence, OAuth redirects/discovery, device flow, and client-registration changes. Token files are private, server URL contributes to their identity, expiry persists as an absolute value, malformed credential contents do not leak, and forced authorization preserves existing credentials until replacement succeeds. Callback URLs must be registered and safe; discovery rejects private DNS, unsafe metadata, and redirects before credentials are sent. Device-flow output may show the user code and verification URL but not the device secret.
+## Focused assertions to retain or extend
 
-MCP loading has a separate availability contract: unauthenticated OAuth servers and connection failures become safe status results without loaded tools or transport details, while another healthy configured server may still load.
+Use the existing tests as executable contracts, not merely smoke coverage.
 
-## Release automation
+- **Replay shape and metadata:** assert provider/model selection, per-call cache and reasoning usage details, the messages given to each LLM, and main versus subagent parent/dotted-order relationships.
+- **Clock propagation:** assert a session-log tool result sets the tool end, and that the next call cannot start before it. Add fixtures for any new CLI log event shape in `result_call_ids()`.
+- **Batching:** force a small byte limit, then assert the flattened IDs exactly retain input order and every chunk respects the expected boundary.
+- **Usage deduplication:** for a native agent with a trajectory carrying usage, assert `/runs/batch` is posted and no stock usage run is emitted. For a missing trajectory, assert the normal usage run remains. For `langgraph`, assert neither replay nor extra usage runs are introduced.
+- **Retries and examples:** simulate retryable failures and repeated START/END hooks. Assert later attempts get distinct stable IDs, intermediate attempts close unlinked, and only the final kept attempt closes with the example link. Cover the job-end warning when the plugin prediction disagrees with Harbor.
+- **Integration wiring:** keep checks for the published Harbor/LangSmith dependency floor and for the Make target's LangGraph project, staged local dependencies, environment forwarding, dataset/experiment plugin arguments, and absence of the retired custom Harbor wrapper.
 
-Run `test_release_please_workflow.py` whenever release-please job dependencies, conditions, permissions, pending-release deferral, dispatch, or package wiring changes. These tests evaluate condition structure rather than merely searching YAML strings: downstream jobs must declare every referenced `needs` job and run only after a successful release-please result with a nonempty PR list. The workflow keeps maintenance serialized inside the release-please concurrency group, skips release commits before they enter it, defers rather than polls when a release is pending, and uses a post-publish dispatch to resume maintenance.
+When behavior changes, add a small synthetic trajectory or hook event to these focused tests first. Use a real Harbor run afterward only to validate credentials, sandbox behavior, and external service integration.
 
-Run `test_release_pr_test_evidence.py` for evidence reuse or release workflow test gates. Reuse is fail-closed: it requires a matching squash release PR, complete successful package/Python CI legs, package code differing only by its changelog, correct ancestry, and byte-equivalent tracked wheel import files except known generated files. Otherwise it reports `reuse=false` and the caller runs the full suite. Reuse gates selected setup and unit-test steps only; wheel import checks always run, and the release package-to-CI-job mapping must remain aligned.
+## Safe extension points and checklist
 
-## Completion checklist
-
-1. Run the owning package's focused route, then `make lint` when the package exposes it.
-2. Run the SDK end-to-end target for filesystem or media behavior, adding its narrower middleware test when the representation/order is the change.
-3. For dcode, pair launch/configuration edits with `test_config.py` or `test_server_manager.py`; pair server-owned model changes with `test_model_metadata.py`.
-4. For Talon, pair host/runtime/MCP changes with the matching target above; OAuth changes require `test_mcp_auth.py` as well as MCP loading tests when availability changes.
-5. For release changes, run both release-focused Python files, then `python -m pytest .github/scripts/tests -v` when shared automation assumptions changed.
+1. **New ATIF or CLI event format:** extend the narrow parser (`session_events`, `result_call_ids`, prompt recovery, or step conversion) and add a fixture proving the recovered timestamp or prompt affects the emitted run.
+2. **New model metric:** map it within `usage_metadata()` while preserving call-local totals and token-detail semantics; assert it on the LLM run.
+3. **New agent type:** decide whether it self-traces. Add it to the self-traced policy only when it already produces its own LangSmith calls; otherwise supply or adapt its trajectory format for replay.
+4. **Retry-policy change:** keep plugin prediction aligned with Harbor queue semantics, retain attempt-scoped IDs, and test final-link behavior across retry boundaries.
+5. **Before dispatch:** run both socket-restricted unit commands and `make lint` from `libs/evals`. Then, if needed, run the credentialed Harbor target as an operational validation—not as a substitute for the unit suite.

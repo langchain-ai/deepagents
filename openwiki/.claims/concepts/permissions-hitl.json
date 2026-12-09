@@ -1,14 +1,22 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:caf4199328f33e26bcd57c8c9211348fd7988237b7f6e63185c34be62a992f1a",
+  "pageVersion": "sha256:3b7fe20b9c82b28b43dfc90137887e9934d3c80b4f66737c9f17f55b7ec5a53e",
   "claims": [
     {
       "id": "claim_9a6a90cd63aa429db705187a810725d2",
       "statement": "AsyncSubAgent launches independent remote Agent Protocol runs and records their task/thread state locally; a remote interruption is surfaced as waiting, but the user must answer the child directly and the parent cannot approve it.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L794-L1093",
-          "version": "repo-lines-v1:sha256:41c8e7fc69045ba4962b3c2870293d5d8af9c91f753aff8b48fd7aa0cdcc4ca3:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2YzIyN2E1ZGM4ZGJhOTc0ZjVkYTNhMjhkMWRkMjU1NGQ3ZDk0MzYxMTM3YjM5M2UwOTI4NmQ2NTA5ZGRkZTExIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1ODFkNmI2ZDZlMGE4OThkYTgyYmQzYjE1MmJjYmU5ZTNkMmYzYjJmY2I3MmFkODQ4MWVmYjU3OTcyZWM3MDg1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3MDczYjIzZTQwMTA2YmQ0ZmI1ZWFlYTdiOGZkNzM0ZWFjNTM1Yjc4ZDkyYmU1ZmU5YzMyMDRjNDViZGMyZjAxIn0"
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1001-L1056",
+          "version": "repo-lines-v1:sha256:fcb461b3749d8755bfa5ab0c052f6a5b7528e788d8a8a03ef58a9ab8948af5ab:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmMjAzYjA1MWFhN2ViYzUxNTU0NTI1YjRjNzlhODI3NjZlYWJkYzA1NTlmODU5MjZhNjY2YTE2NzUyODI0NGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA1MDYzOGJiY2E4NTAyZmNmNmM5NzU0NmQ5Y2Y1NDU5YmM0ZTNkMWNhOTE2NjFjOTVmNmRiMzMzM2EyMmVhZDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L856-L896",
+          "version": "repo-lines-v1:sha256:dfdcaad8399d3eba3fb942c91c590635956c03dceaaa76c639a2b7aa9daaa34d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRjYzNkZmRjMTBiNDJkMTczYzMyOTY4MzA1YzQ1NGM4Y2MxNDIzN2EwZDA3NGI3NmNhNjM3YjY0MTQzMmEyM2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJjNTZkZjhiYzc2NzI0ODgyZGFmYjY2MDgyMTcyNzdhOGQ2OTg1ZjFiNzk3MDJhZGMxMTFlMjViNThmMzU2YzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFjZDIwZmRkMWIwYTgyNTZhMDFiMzk0YmZhM2I2NTQ0ODUyODk0OTQ2NjM4ZDJkYWM3NWZmMzNiNWJhMTE3ZjgifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L950-L960",
+          "version": "repo-lines-v1:sha256:6aee8801d6b56e300eb051c5e9333d37868e0f1d03c72d87404e2ebff1efaac7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRmMGFkNTU3Zjc5NzEzOTk0NjI2MTdhNGI4MjUxOGYxM2NkYjczMDU4MTEyZjMyMzYzYzIzNzg0MGFjMDg0ZTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmM2EwZjhiMDkzZjMyMzRkNjk5ODA5N2UwZjJiZTQ3M2VhNzFmMmI0ZDMxYzQ4OWUzNzE5ZjE4Y2JjYWRkZjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0ODAyMWE5ZTVhM2Q2YTNkY2NjMmRlMjFmOTM2Y2IyYjM0YmUyMTRiZDYwN2M4ZTMwNDFjMWNlNmIxMzQ5ZDcifQ"
         }
       ]
     },
@@ -89,8 +97,12 @@
       "statement": "Updating an async task creates a new run on the child thread using its configured interrupt or enqueue strategy; either strategy can drop a pending child human request rather than answer it, and cancelling a waiting task marks it cancelled without cancelling a paused run.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1096-L1330",
-          "version": "repo-lines-v1:sha256:200aab61a8d0d0662ee0d685e543f5a81376bb4f4b188921f330b03e271dbdd5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjM1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlNzFjM2U0ZDIwNjZlODBhODhmMmQ1ZTEwZjJmMWVhYzM1OGQ0NWJjYzk1Y2I4NWFlMDZiNzkwNWM0NDhjYjVlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkNjFjYjliNWM1N2YzZDBiYWViNzY5MmZiZjMwNjE1NzQyMjY2M2UyMzQ1NjAwZTA1YmZmNGIwZmJhZmNmMmU4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmMmE4MjQwZjY3YzQ2MTE4ZWVhNWNlNTZkMDFhM2NmNWM1OTk5MTAzYTJjNTljMzhhZmQxNjRhMWIzZWMyYTZjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2OWM4MjhiNTg1NTk2MTdlOTZhMTJmMjY2YWM2ZTdkNjllMTIxZGRjMjE4NWRmNTc2NGY4ZGU0ZTFmYmVmMTRmIn0"
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1151-L1249",
+          "version": "repo-lines-v1:sha256:90d4a23abdf6f7e028ebb566920b6d1ff67fb5fb0f691266a11688ae1f8275d7:eyJzZWxlY3RlZExpbmVDb3VudCI6OTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxYzUzZjA0ZTYyMDgxNDY0N2I4ZTE1ZGJhYzUwYzk1MWU3NTAyZTI0YTgwZDUyODE4NTM2OGQzOGU2OGRjYWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhY2E1OTUyMzUyMjkwOWE3MmEwYzRhYjg1ZDczMGEwNGFhMDA3NDZiYWNlOGU4YjM0ODdkYjM3MmZiYWM5NDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhkZjBmNTQyZTMxZWI2MDkxNjU4Nzc1MWVlNTVjMGQyZmM4N2JiN2M5MTM2ZTkzOWUxZjcwOWM5NDMwMmQ1MGUifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/async_subagents.py#L1277-L1350",
+          "version": "repo-lines-v1:sha256:83bb2827ea5e5ff6488e6ace82037d8c3801e590b1cbf43128b8f6ce384b8736:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkwZmJkM2YwM2Y3NzcyMzM3ZWEyNTQ1ODRhMjgzZDU4MTEwMjgzMDc4ODkyZTkwZGM4NDc4NGQ1YmExMGY3YmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlZDg3MDZhYjcxMDNmYTVhNGFkNzY1ZDBiMWRkNDk4ZWE1OGFhMDJlZjMzN2FmNzA1Yjk4OGVlZjQ5NjZjYWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMwMTI4ZGNhZTZkNzJlZTNmMGIwZGZkOGQyMmViMmU5NWQ4ZDU0NjlmM2RhMjllMjY1MGU5MjFiYTA5ZTQzNmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0MGJlMzIzNDI4OGYzOGVmMjg0MTgxMGU1YzJlYTM0OWE2ZGE5Y2Y0ZjRiYThiYjJhNTU5OTA5OTQ0OGZiMWEifQ"
         }
       ]
     },
@@ -99,16 +111,16 @@
       "statement": "Talon stores an exact-name boolean tool-approval policy in a bounded regular JSON file without following symlinks; enabled names become approve-or-reject HITL entries, while unspecified names are not prompted.",
       "evidence": [
         {
+          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L101-L125",
+          "version": "repo-lines-v1:sha256:48fa84a7c0816bc33c2751ce0b6c89ab767e4b6716972c23a64e5c832347c1e4:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMzE5YjkzNzZlNGYxOWZhZTk3ZTJhMzFiYjhlNGMxN2MzZDBmMzFiM2RjZmRmYTU4ZWI5M2ExZGZmYTk1MzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzYTRmZWQ4MjgwYjM3YjA1NWM0M2VkMjQxYTdkMmRlNDEyNTUxYjEwMzdlZmZlYTA5M2MzZDQ5ODcxMGExYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkMjUxODIyZjM3Njc1Y2NkYTRkYjM0MjU2NjY5ZjY0YzkyMDA2YTFmYTUxMTUyZGM0YTg2Y2E4YzFhN2Y4ZTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE4YTVkMzlmZWE2YzE3OTc3ZTk2Mzk2NTExZDQwYmY3NWNmM2ZkZmVhYjVhYTQyYTM4N2ZhMjAzYjI1NzFjYmIifQ"
+        },
+        {
           "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L27-L39",
-          "version": "repo-lines-v1:sha256:0a3c7633463b446f023adf7b1a2f6cef8de25538e2ea8a7f68d50cedba078c1c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmNzhjNGU2NmMwNzVhNmM4NTUyNjRhNThiYTFlODNlOGUzYzBmMDFkYmRmNjQ5MThiZDhhMDVmMjJlMDIxOWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhZmJhMDUyN2MzOTUzYzRiNmUwZTViNTczOWJhODM2MTJmODA1M2JjZGM5NDY2NzMwMTkzY2QxZDU5MGI0MDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNjNTM5YmIxODY3NDgyYWE3ZDAyZDQ0NmY4ZDcwNDlmOWNjODZhNzZjYTdmNTRkYTBlZGZiODZjNDA3NmM4ZWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhNzQ3YjFkNjBkZDVmMTIyZDllYWYxMTNlNTQ2ZTgxODM2MzY0YmQ2MmZkZWM4ZDg5MzBhNmUxZGU0NTQyZTkifQ"
+          "version": "repo-lines-v1:sha256:8d53082cb88497742884ad0893cf30d1cdbb1d750f38feaaa3d4838b99845cfb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM4Mzg3MTg0MmFkNDlkMjYyYTU0MzlhNGUwMjZjOWRmMjI3OTk4ZjY4YzEwYmFkMTBiZjM0OGRhODhkYjFhZmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgwMmQzZWM3YjQ0YmNmZWI0MTVlNjkzN2RkMGFmZTgwZTFmOWNkNzhlMjA0NDA3MmI0ODU0MWIyNjJjMmUwZjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlNjJhZWQzODBkZjg4MjYyOTRkMzY3YWI5MDUyMTJlYjc3YjEyODRhZDIwOTc1ZWE1MTRjZThhMGIxYjYyMjgifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L71-L89",
-          "version": "repo-lines-v1:sha256:00f6a7c5be5f3707e591b32ab9db68abe5e928b5e8efc2fe435968816ece8fe4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2OWExMzk3NWMyNTZlYzgzMjBlMjAxNjA4M2M5NmRmNjM3Y2EzZDM1YmViZGUyMzE0YmVlM2E0NzExYjU2Y2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3MjIzMTA2ZmQ4NzQyYjcwZWEyMzNmOWRjMzU5ZjRiMDJiYmIwNjliNzI4M2VlZjc2MjQ5OTUxNmJkN2I5YzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3YmY5YjQ2NjZmMjY5YmNmODkyOTMxMzc3YTMzYjkwMzhkNmM4ZWFiZGEyZTgwMDE2ZmRhYjFhNWQxNDI5NjkifQ"
-        },
-        {
-          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L96-L125",
-          "version": "repo-lines-v1:sha256:7c6e28e4067c506a88f6c831eb4b38831faf048e0bcbaf8cf0dbc46b0817c75a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMzE5YjkzNzZlNGYxOWZhZTk3ZTJhMzFiYjhlNGMxN2MzZDBmMzFiM2RjZmRmYTU4ZWI5M2ExZGZmYTk1MzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzYTRmZWQ4MjgwYjM3YjA1NWM0M2VkMjQxYTdkMmRlNDEyNTUxYjEwMzdlZmZlYTA5M2MzZDQ5ODcxMGExYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkMjUxODIyZjM3Njc1Y2NkYTRkYjM0MjU2NjY5ZjY0YzkyMDA2YTFmYTUxMTUyZGM0YTg2Y2E4YzFhN2Y4ZTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE4YTVkMzlmZWE2YzE3OTc3ZTk2Mzk2NTExZDQwYmY3NWNmM2ZkZmVhYjVhYTQyYTM4N2ZhMjAzYjI1NzFjYmIifQ"
+          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L71-L94",
+          "version": "repo-lines-v1:sha256:c3f1cc81599bfd8e8ecaf2e55c676e2dd76c87fd9409f5690c178862feeb8303:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1YWJhNDI4N2NkYjk1NjFkNGUxYjIyNDUzOGUyNTJhYWI0MDc0ZDE0MjI4Yjc2NDQ5MjBmZWQ1NTg5N2M1NDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM4YjE2YmVmYWJkMjk4ODAyZjhmNDI4MzIxNGI2MWFmYTMyNTJjZjM0NTU0NjIzODM3ZjMzYWEzNzdlODg2MmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3YmY5YjQ2NjZmMjY5YmNmODkyOTMxMzc3YTMzYjkwMzhkNmM4ZWFiZGEyZTgwMDE2ZmRhYjFhNWQxNDI5NjkifQ"
         }
       ]
     },
@@ -117,16 +129,16 @@
       "statement": "Talon approval-policy updates use a locked revision compare-and-swap and immutable invocation snapshots: a runtime binds the loaded snapshot for a turn and rebuilds its graph when the persisted snapshot changes, so saved policy changes take effect on a later invocation.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L784-L797",
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L851-L864",
           "version": "repo-lines-v1:sha256:a9af6ed7f4502adce1320d919c4401ba7379540ef6ff9f09bfa24f975d767568:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiZTI3ZjIzNWM1MzliN2Q5MGViNDUxMDhlODU3OTU1Y2NlZWZkOTI4MjFmNDdmMjJkYjVhMjc5Nzc1YzI2MzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFiYWNkMzkxMTBlMmY0MTM1MTc3NDUzZTFlNjY5YTM3Y2FiOGVhMWRhOTQzNTlhNDg5MmZkOGEwYjNjYWU4N2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNmZDQ1YjFhODEzZGNkMTEzOGM1ZmU5OTU1YjQ5Y2Y5ODM5YTU0ZjM0ODllYzAwY2E2NjIwOTBjMTk5NTE5YjgifQ"
         },
         {
           "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L127-L169",
-          "version": "repo-lines-v1:sha256:00bcaa99ffd4a64c7506a2c30a60edd3d34be7952d8dedca67a20ea7d30c5870:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg4Yzk0ODE1ZmMwYTZhOWU4ZjY4MWJlM2M2ODA3Y2MwY2FmNzVhNDkzNTVhOTQwNTNlNzY1N2U1YzNkOTgwNTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhMGRiMWMwOWJhNGUzMmVjNjM0ZjQxZjE4NGIzMmQ1ZDdkNDQzZmQxNjdmM2YyMzM5NWFiZTFmYWZkOTM0Y2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjMzU2NjllZWI0ZWY0M2U1YWM5NTZkNDNmNzc3YmRlMGE1NTFjMDQzMjQzMGVlYTc0Nzk0YTYyN2IzODYxZDgifQ"
+          "version": "repo-lines-v1:sha256:764e76e60abc82174ddb82ba72ba1ec144054cc682398ce953ec02673d23fc4e:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg4Yzk0ODE1ZmMwYTZhOWU4ZjY4MWJlM2M2ODA3Y2MwY2FmNzVhNDkzNTVhOTQwNTNlNzY1N2U1YzNkOTgwNTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhMGRiMWMwOWJhNGUzMmVjNjM0ZjQxZjE4NGIzMmQ1ZDdkNDQzZmQxNjdmM2YyMzM5NWFiZTFmYWZkOTM0Y2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJmZDYxZjQ1YmMwYjczODg1NjM5YjM5OGQ0NGEzNjhmYjEwZTg0NDc0ZDY3ZWEzMzkxYjNlMjRkYTdmMzI4YzkifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L193-L217",
-          "version": "repo-lines-v1:sha256:748d7b5d5f1b442c97c5e7d7660d0c653aa731ea00490ea8cbc667e777012d1e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhNTc1YzY5ZDE2ZjJlMTMyYzBlMDg4M2YzYjNhYTU2M2IyZDExYTZmNDgxMzc1MTE1ZWE2ZTEyN2YwNjJiNTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzYmE5OWQ0ODc1ZDA1NDE0MWE2NjYxYjE5MmM4YTBiZTYxYjEwMjNkMWU1ODE1MDEyMDgyY2QwMTRjYzk1YmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwZWNkNmFiYmM1YWJjOGZjNDM5ZTY1ODViMjZmZDdjMmE5MjAzNTgwZjlkNTk4ODRlYjRhNjgxZDEwMjVkNzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVmNTc2MzllODY1ZTY1ODgzZGFhMGM2YWRlYjRiYWNkNjI3ZDZjZmM4MDNhZTY5M2E2MzBmZTE1MzhiZWJkMGQifQ"
+          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L193-L212",
+          "version": "repo-lines-v1:sha256:6420c5fb49210c871ec5ad578213d1edb948e5beac02f6621247b473b1bc0dce:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIwMDk4NmRjNzJiNjNlMzUyZDlkMWNlMTdmM2ZkNzQyZjIzODViYTZlYzRiMWU4ZmNhYmM5OGYwOTA1YjFiYzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA4OTMwMzdkZGMzYTIxMGY0ZWRiYTAzNGY2YjI1NGViMGU4MGM3NDliMzAzMDNlMDkyYjQ2YjA1ZWQ2ZWEyZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     },
@@ -135,12 +147,12 @@
       "statement": "Talon permits the update_tool_approvals tool to persist changes only when both an active approval snapshot and an operator context are present; cron and background-delivery turns are explicitly not operator contexts.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L792-L797",
-          "version": "repo-lines-v1:sha256:61f313c83a244c4cf70dca9bf4f54f16d6c6a3f3ad7ccf208824db32e5dcf3ec:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmI0MDVmYzM4ZWYzZGRiOWUzZTUxNzk0NzFkNjgzYjQ5NDM4NDI0ODI4N2RkNjk2ZmViZmI3MTQ5YmJjNDc0YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTkwOWE1M2E2MThkMDI4ZTFkMzAwMGMwYTdhYmNlZWNiZTVmYjM3ZjRlNTExZWZlNDY2NDNmYWQ2ZTY2ODcyZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODFlODg2MjRjMzM4YzNlYzZjYmFkYWM1Yjc2YTMwMWVmMjMzZDJlM2QwNDEzNjNkZTNmZDVhMTVjOTQ2NDliNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2ZkNDViMWE4MTNkY2QxMTM4YzVmZTk5NTViNDljZjk4MzlhNTRmMzQ4OWVjMDBjYTY2MjA5MGMxOTk1MTliOCJ9"
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L851-L864",
+          "version": "repo-lines-v1:sha256:a9af6ed7f4502adce1320d919c4401ba7379540ef6ff9f09bfa24f975d767568:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiZTI3ZjIzNWM1MzliN2Q5MGViNDUxMDhlODU3OTU1Y2NlZWZkOTI4MjFmNDdmMjJkYjVhMjc5Nzc1YzI2MzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFiYWNkMzkxMTBlMmY0MTM1MTc3NDUzZTFlNjY5YTM3Y2FiOGVhMWRhOTQzNTlhNDg5MmZkOGEwYjNjYWU4N2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNmZDQ1YjFhODEzZGNkMTEzOGM1ZmU5OTU1YjQ5Y2Y5ODM5YTU0ZjM0ODllYzAwY2E2NjIwOTBjMTk5NTE5YjgifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L193-L217",
-          "version": "repo-lines-v1:sha256:748d7b5d5f1b442c97c5e7d7660d0c653aa731ea00490ea8cbc667e777012d1e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhNTc1YzY5ZDE2ZjJlMTMyYzBlMDg4M2YzYjNhYTU2M2IyZDExYTZmNDgxMzc1MTE1ZWE2ZTEyN2YwNjJiNTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzYmE5OWQ0ODc1ZDA1NDE0MWE2NjYxYjE5MmM4YTBiZTYxYjEwMjNkMWU1ODE1MDEyMDgyY2QwMTRjYzk1YmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwZWNkNmFiYmM1YWJjOGZjNDM5ZTY1ODViMjZmZDdjMmE5MjAzNTgwZjlkNTk4ODRlYjRhNjgxZDEwMjVkNzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVmNTc2MzllODY1ZTY1ODgzZGFhMGM2YWRlYjRiYWNkNjI3ZDZjZmM4MDNhZTY5M2E2MzBmZTE1MzhiZWJkMGQifQ"
+          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L193-L212",
+          "version": "repo-lines-v1:sha256:6420c5fb49210c871ec5ad578213d1edb948e5beac02f6621247b473b1bc0dce:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIwMDk4NmRjNzJiNjNlMzUyZDlkMWNlMTdmM2ZkNzQyZjIzODViYTZlYzRiMWU4ZmNhYmM5OGYwOTA1YjFiYzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA4OTMwMzdkZGMzYTIxMGY0ZWRiYTAzNGY2YjI1NGViMGU4MGM3NDliMzAzMDNlMDkyYjQ2YjA1ZWQ2ZWEyZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     },
@@ -273,10 +285,38 @@
           "version": "repo-lines-v1:sha256:6b48de4f87401a11c326988ddf5edd770f832da706ef7eccf87fa3ee2b75b08d:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViNGVlOTllY2ZlZTI5MTcxNWViNmJhZjQ2Nzg0ODJiODlmN2U2NDYwY2ZiMjVlYjMzYTlhNTkwZGE0NzAyZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjOWYyM2JhYmY0MTU2OTkyOTA1MjUxYjY1NWEwODBkYzJlMThkMGYzYmU4NGE2MTE4MDM3M2M1ZmJmZWQ1OGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRlNzU3NWMzYjc3NzZjZjJmOWMyYmZiY2E0NGYyMTQ4MTNhNzgyN2VhYTljMzg0NTRjNzAzYjY4OWE3NDQzODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5YjVmZjBkZDAzYzg0OTk4YzViZjM3ZmRhYjY4OWVlNGRjYTk1ODkxODY5Yjc4YjJiODY2YmViNTZhNmViYTcifQ"
         }
       ]
+    },
+    {
+      "id": "claim_314853243f0346709b40e826d6eeca7b",
+      "statement": "For Talon tool-approval interrupts, the runtime rejects cron, background-delivery, and handlerless requests; otherwise it batches action requests to the request approval handler, while the host accepts a reply only from the sender that started the run.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L2052-L2119",
+          "version": "repo-lines-v1:sha256:72ac9092eb6ad0c60928540a60edf1392aa071473f5b0a4b0d9750f37fdffa9d:eyJzZWxlY3RlZExpbmVDb3VudCI6NjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4Mzc5MDA2ZGM3NTg2NGEwYmMxODdhZTgyODFkNGIzNTY0MDVjNzEzZGY2MDk1Yjc0YjU2MTRiYTQ5MThhMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY4Y2Q2OGI2MDcyMGMwMmU0NjQyYTMyMGQwODM0YjcwN2EzZjlhYWM3NTMyYzQ5ZmNlOTI1YjVhZWQ4YjkzMjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3Mzg1YmE1MGIwNzNiYjFkYWU1OWVlNWYzMDliNTI4OTc5ZjhjYTQ1ZmE1NjNmMjJlNzQyZmRmMTFhMDRmMTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY2ODYzZjQwMmUzYzU2OGIxOGU2NDY4N2IxYjMzZjhkZWJiNDBkMjc2ODc3ZGQzOThmYTdmZjVlMmFjMzIyODMifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L1546-L1606",
+          "version": "repo-lines-v1:sha256:c8d57eb9c4671294a7e895244602648bf128e993eaf43b4f1ba180cbffcdbd94:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhmM2FjYWI1YTg3ZjVkOWY1ODQ4MTYxMGEwY2RmODJmOWJjY2Q2MDY3OTlkZTkyY2NhZmEwOWY1M2M1YmQwYTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyZTgxYzZhYjEzMWQ4NjBhMWUzNmIxNmRmOTE5OGY1NzQ4YzMyYzhiYWNlMjdmYzEyZDI1ZGYwNDY3YzIzN2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMyMzRjZTUxOTNkYjZiMzBiODZmMTUyYzY5NzgwNzVhY2VmMjkxY2Q4OWIyYjhjYTE5Njk0YjJlZmYxNmEzODgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI0MDkzNjk4MmVhODBlMmRkNDA4Zjk4ZjdjN2IwYjcxZjY5MzE4NzllNDc1ZTY5OTI2NzhhNDk5MjBhZTVhNWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8f5dc3392fa84d94a98b5452ffc5d771",
+      "statement": "Talon materializes its default tool-approval map only when the policy file is absent, preserving an existing valid policy rather than merging defaults into it.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L101-L125",
+          "version": "repo-lines-v1:sha256:48fa84a7c0816bc33c2751ce0b6c89ab767e4b6716972c23a64e5c832347c1e4:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMzE5YjkzNzZlNGYxOWZhZTk3ZTJhMzFiYjhlNGMxN2MzZDBmMzFiM2RjZmRmYTU4ZWI5M2ExZGZmYTk1MzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzYTRmZWQ4MjgwYjM3YjA1NWM0M2VkMjQxYTdkMmRlNDEyNTUxYjEwMzdlZmZlYTA5M2MzZDQ5ODcxMGExYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkMjUxODIyZjM3Njc1Y2NkYTRkYjM0MjU2NjY5ZjY0YzkyMDA2YTFmYTUxMTUyZGM0YTg2Y2E4YzFhN2Y4ZTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE4YTVkMzlmZWE2YzE3OTc3ZTk2Mzk2NTExZDQwYmY3NWNmM2ZkZmVhYjVhYTQyYTM4N2ZhMjAzYjI1NzFjYmIifQ"
+        },
+        {
+          "resource": "repo://libs/talon/deepagents_talon/tool_approvals.py#L35-L43",
+          "version": "repo-lines-v1:sha256:0cf203d92070b1f266ef0726fcaa47b6ec1782d0fcda2ff725c1c611d52d8fe1:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTg3ZTJkNWQ4MWIwYmZjODUzYzUyYTQ2NGNkMTkzN2FiMWQ0M2Y5ZjA2ZGExN2JlZDAyNGE3ZjY5NDUzNDdlZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjBkZTdmNGM2MmM0MDBjNDE4NjAwMDU2YTAxMjA2ZTFmMmMyYWRiY2VjMTFiMmM1MGU1MzJmMGJlOTNiZDVmOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDc2ZTFjNDM4YzEyNmIzMmQwYjQ1MmQ0YmZlY2Q5ZDU0YmRhMDdjODFkMGRkMTY1NDRmNGYyZjc3NjNhNmNiOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTk4YjA2M2Q5YjQ3ZTY1Mzc5NjI1NTcyY2NlMTk3NjY5ZDU3NjdlMTJjMThiZTA3NTY1MmI4Y2Q5ODFjZThkNSJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-12-01T08:05:31.416Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

@@ -9,20 +9,17 @@ import asyncio
 import contextlib
 import logging
 import mimetypes
-import os
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from html import escape
-from pathlib import Path
-from typing import IO, TYPE_CHECKING, NoReturn, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import aiohttp
+from httpx import URL, AsyncClient, InvalidURL
 from slack_sdk.errors import SlackApiError
 from slack_sdk.socket_mode.aiohttp import SocketModeClient
 from slack_sdk.socket_mode.response import SocketModeResponse
@@ -34,14 +31,16 @@ from deepagents_talon.channels.base import (
     ChannelExposureEnv,
     ChannelMediaError,
     ExposureMode,
+    admits_operator_reaction,
     channel_exposure_from_env,
     chunk_text,
     dispatch_message,
+    download_bounded_media,
     format_markdown_for_channel,
+    inbound_media_dir_from_config,
     max_media_bytes_from_env,
     message_with_media_paths,
     optional_str,
-    parse_content_length,
     parse_float,
     safe_filename_part,
     safe_suffix,
@@ -64,6 +63,8 @@ from deepagents_talon.observability import log_debug_event
 from deepagents_talon.pairing import SenderPairing, pairing_from_env
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from slack_sdk.socket_mode.async_client import AsyncBaseSocketModeClient
     from slack_sdk.socket_mode.request import SocketModeRequest
 
@@ -194,12 +195,7 @@ class SlackChannelConfig:
         return cls(
             bot_token=bot_token,
             app_token=app_token,
-            inbound_media_dir=Path(
-                env.get(
-                    "DEEPAGENTS_TALON_SLACK_MEDIA_DIR",
-                    str(config.inbound_media_dir / "slack"),
-                ),
-            ),
+            inbound_media_dir=inbound_media_dir_from_config(config, provider="slack"),
             outbound_media_dir=config.outbound_media_dir,
             exposure=exposure,
             include_other_thread_participants=include_participants == "1",
@@ -669,6 +665,7 @@ class SlackChannel:
         # Slack reports a reaction by channel and message timestamp only, so the
         # thread a bot message belongs to is remembered here to route approvals.
         self._sent_threads: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._approval_threads: dict[tuple[str, str], str] = {}
 
     def set_message_handler(self, handler: MessageHandler) -> None:
         """Register the host callback for inbound messages.
@@ -782,6 +779,26 @@ class SlackChannel:
             return await self.send_message(conversation_id, text)
         finally:
             _TOOL_APPROVAL_PROMPT.reset(token)
+
+    def track_tool_approval_prompt(self, conversation_id: str, message_id: str) -> None:
+        """Keep a pending prompt's reaction route independent of the send cache.
+
+        Args:
+            conversation_id: Slack conversation that received the prompt.
+            message_id: Slack timestamp of the prompt.
+        """
+        channel_id, _ = _parse_conversation_id(conversation_id)
+        self._approval_threads[channel_id, message_id] = conversation_id
+
+    def untrack_tool_approval_prompt(self, conversation_id: str, message_id: str) -> None:
+        """Release the reaction route for a prompt that is no longer pending.
+
+        Args:
+            conversation_id: Slack conversation that received the prompt.
+            message_id: Slack timestamp of the prompt.
+        """
+        channel_id, _ = _parse_conversation_id(conversation_id)
+        self._approval_threads.pop((channel_id, message_id), None)
 
     async def send_media(self, conversation_id: str, media: ChannelMedia) -> SendResult:
         """Upload media as a file with an optional caption.
@@ -1043,9 +1060,12 @@ class SlackChannel:
         await pairing.offer(message, self.send_message)
 
     async def _process_reaction(self, inbound: _SlackInboundReaction) -> None:
-        conversation_id = self._sent_threads.get(
-            (inbound.channel_id, inbound.message_ts),
-        ) or _reaction_conversation_id(inbound)
+        key = (inbound.channel_id, inbound.message_ts)
+        conversation_id = (
+            self._approval_threads.get(key)
+            or self._sent_threads.get(key)
+            or _reaction_conversation_id(inbound)
+        )
         reaction = ChannelReaction(
             conversation_id=conversation_id,
             message_id=inbound.message_ts,
@@ -1053,13 +1073,8 @@ class SlackChannel:
             sender_id=inbound.sender_id,
             metadata={"provider": "slack"},
         )
-        sender = inbound.sender_id
-        if (
-            sender not in self._exposure.operator_ids
-            and sender not in self.config.allowed_user_ids
-            and not (
-                self.config.pairing is not None and self.config.pairing.admits_reaction(reaction)
-            )
+        if not admits_operator_reaction(
+            reaction, self._exposure, self.config.allowed_user_ids, self.config.pairing
         ):
             log_debug_event(logger, "slack.inbound.reaction.rejected")
             return
@@ -1111,15 +1126,14 @@ class SlackChannel:
                 file=file,
             )
             try:
-                await asyncio.to_thread(
-                    download_slack_file,
+                await download_slack_file(
                     file.url,
                     destination,
                     token=self.config.bot_token,
                     timeout=self.config.request_timeout_seconds,
                     max_bytes=self.config.max_media_bytes,
                 )
-            except (ChannelMediaError, OSError, urllib.error.URLError, TimeoutError) as error:
+            except (ChannelMediaError, OSError) as error:
                 logger.warning("Skipping Slack inbound media after download failure")
                 errors.append(str(error))
                 continue
@@ -1212,18 +1226,15 @@ def _escape_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def download_slack_file(
+async def download_slack_file(  # HTTPX uses per-operation timeouts.
     url: str,
     destination: Path,
     *,
     token: str,
-    timeout: float,
+    timeout: float,  # noqa: ASYNC109  # HTTPX uses per-operation timeouts.
     max_bytes: int,
 ) -> None:
-    """Download a private Slack file with the bot token, within a size cap.
-
-    The token is sent only to `https://files.slack.com`, and redirects are refused
-    so the `Authorization` header can never be replayed to another host.
+    """Download a private Slack file without forwarding its token on redirects.
 
     Args:
         url: The file's `url_private_download` from the event payload.
@@ -1233,105 +1244,36 @@ def download_slack_file(
         max_bytes: Maximum bytes to accept.
 
     Raises:
-        ChannelMediaError: If the URL is not a Slack file URL, or the file is too
-            large or arrives incomplete.
+        ChannelMediaError: If the URL is not an HTTPS Slack file URL or the download fails.
     """
     if not _is_file_host_url(url):
         msg = "refusing to download a Slack file from an unexpected host"
         raise ChannelMediaError(msg)
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})  # noqa: S310  # scheme checked above
-    with _build_opener().open(request, timeout=timeout) as response:
-        length = response.headers.get("content-length")
-        expected = parse_content_length(length) if length is not None else None
-        if expected is not None and expected > max_bytes:
-            msg = f"media file is too large: {expected} bytes exceeds {max_bytes}"
-            raise ChannelMediaError(msg)
-        _write_capped(response, destination, max_bytes=max_bytes, expected=expected)
+    async with AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        await download_bounded_media(
+            client,
+            url,
+            destination,
+            max_bytes=max_bytes,
+            headers={"Authorization": f"Bearer {token}"},
+        )
 
 
 def _is_file_host_url(url: str) -> bool:
-    if "\\" in url:
+    if "\\" in url or any(char < "\x20" for char in url):
         return False
     try:
         parsed = urllib.parse.urlsplit(url)
-        request = urllib.request.Request(url)  # noqa: S310  # parsed for validation, never sent
-    except ValueError:
+        target = URL(url)
+    except InvalidURL, ValueError:
         return False
     return (
-        parsed.scheme == "https"
-        and parsed.hostname == _FILE_HOST
+        parsed.scheme == target.scheme == "https"
+        and parsed.hostname == target.host == _FILE_HOST
         and parsed.username is None
         and parsed.password is None
-        and request.host == parsed.netloc
+        and not target.userinfo
     )
-
-
-def _build_opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(_RefuseRedirects)
-
-
-def _write_capped(
-    response: IO[bytes],
-    destination: Path,
-    *,
-    max_bytes: int,
-    expected: int | None,
-) -> None:
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # `O_NOFOLLOW` stops a planted symlink from redirecting the write elsewhere.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-    descriptor = os.open(destination, flags, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            _copy_capped(response, file, max_bytes=max_bytes, expected=expected)
-    except BaseException:
-        # Any failure, including a timeout or reset mid-body, must not leave a
-        # partial private file behind.
-        destination.unlink(missing_ok=True)
-        raise
-
-
-def _copy_capped(
-    response: IO[bytes],
-    file: IO[bytes],
-    *,
-    max_bytes: int,
-    expected: int | None,
-) -> None:
-    total = 0
-    while chunk := response.read(64 * 1024):
-        total += len(chunk)
-        if total > max_bytes:
-            msg = f"media file is too large: more than {max_bytes} bytes"
-            raise ChannelMediaError(msg)
-        file.write(chunk)
-    # `HTTPResponse.read(amt)` returns `b""` on a premature EOF rather than
-    # raising, so a cut-short body would otherwise pass as a whole file.
-    if expected is not None and total != expected:
-        msg = f"media download was incomplete: {total} of {expected} bytes"
-        raise ChannelMediaError(msg)
-
-
-class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
-    """Fail instead of following a redirect, which would resend the bot token."""
-
-    def redirect_request(  # noqa: PLR0913  # stdlib override signature
-        self,
-        req: urllib.request.Request,
-        fp: object,
-        code: int,
-        msg: str,
-        headers: object,
-        newurl: str,
-    ) -> NoReturn:
-        """Refuse every redirect.
-
-        Raises:
-            ChannelMediaError: Always.
-        """
-        del req, fp, code, msg, headers, newurl
-        error = "Slack file download redirected; refusing to follow"
-        raise ChannelMediaError(error)
 
 
 def _parse_conversation_id(conversation_id: str) -> tuple[str, str | None]:
@@ -1570,6 +1512,8 @@ def _message_metadata(inbound: _SlackInboundMessage) -> dict[str, object]:
         "is_dm": inbound.is_dm,
         "from_self": False,
     }
+    if inbound.thread_ts and inbound.thread_ts != inbound.ts:
+        metadata["quoted_message_id"] = inbound.thread_ts
     if not inbound.is_dm:
         metadata["history_chat"] = inbound.channel_id
     if inbound.files:

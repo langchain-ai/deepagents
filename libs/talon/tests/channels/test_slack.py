@@ -590,7 +590,7 @@ async def test_command_reply_goes_to_the_response_url(tmp_path: Path) -> None:
     ("name", "sender", "channel_id", "expected"),
     [
         ("context", "USTRANGER", "D1", "does not accept commands"),
-        ("context-doctor", OPERATOR, "D1", "not available"),
+        ("nonsense", OPERATOR, "D1", "not available"),
         ("context", OPERATOR, "C1", "direct message"),
     ],
 )

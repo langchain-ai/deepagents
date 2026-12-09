@@ -15,6 +15,14 @@
 * **sdk:** keep `image_url` `detail` when offloading binary content ([#8214](https://github.com/langchain-ai/deepagents/issues/8214)) ([6979de8](https://github.com/langchain-ai/deepagents/commit/6979de8b0a7b4d1156d04ed132173140dbc90b16))
 * **sdk:** skip the history download on a new summarization session ([#8256](https://github.com/langchain-ai/deepagents/issues/8256)) ([3c97ea4](https://github.com/langchain-ai/deepagents/commit/3c97ea4724f5075b1ea1cc57129267ea70f1dca4))
 
+### Dependencies
+
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.5.3,<2.0.0`
+- `langchain-aws`: `>=1.10.0,<2.0.0` → `>=1.10.2,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langgraph`: `>=1.2.25,<2.0.0` → `>=1.3.0,<2.0.0`
+- `langsmith`: `>=0.16.8` → `>=0.16.10`
+
 ## [0.7.46](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.45...deepagents==0.7.46) (2026-12-07)
 
 ### Bug Fixes

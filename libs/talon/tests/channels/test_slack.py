@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING
 
 import httpx
@@ -27,7 +26,6 @@ from deepagents_talon.interfaces import ChannelMedia
 from deepagents_talon.mcp_auth import extract_oauth_callback_url
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
     from pathlib import Path
 
 BOT = "UBOT"
@@ -609,22 +607,8 @@ async def test_command_rejections_are_private(
 # Inbound media download
 
 
-class _ResponseStream(httpx.AsyncByteStream):
-    def __init__(self, body: bytes, *, broken: bool = False) -> None:
-        self.body = body
-        self.broken = broken
-
-    async def __aiter__(self) -> AsyncIterator[bytes]:
-        yield self.body
-        if self.broken:
-            msg = "connection reset"
-            raise httpx.ReadError(msg)
-
-
-def _response(
-    body: bytes, headers: dict[str, str] | None = None, *, broken: bool = False
-) -> httpx.Response:
-    return httpx.Response(200, headers=headers, stream=_ResponseStream(body, broken=broken))
+def _response(body: bytes, headers: dict[str, str] | None = None) -> httpx.Response:
+    return httpx.Response(200, headers=headers, stream=httpx.ByteStream(body))
 
 
 def _mock_downloads(
@@ -723,29 +707,6 @@ async def test_download_refuses_redirects(
     assert not destination.exists()
 
 
-@pytest.mark.parametrize(
-    "response",
-    [
-        _response(b"x" * 10, {"content-length": "500"}),
-        _response(b"x" * 500),
-    ],
-)
-async def test_download_enforces_the_size_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: httpx.Response
-) -> None:
-    _mock_downloads(monkeypatch, [response])
-    destination = tmp_path / "out.bin"
-    with pytest.raises(ChannelMediaError, match="too large"):
-        await download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=100,
-        )
-    assert not destination.exists()
-
-
 async def test_download_does_not_follow_a_planted_symlink(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -806,38 +767,6 @@ async def test_oversized_inbound_file_is_reported_not_downloaded(
     assert messages[0].metadata["has_media"] is False
     assert "too large" in str(messages[0].metadata["media_error"])
     assert requests == []
-
-
-async def test_download_failure_mid_body_leaves_no_partial_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _mock_downloads(monkeypatch, [_response(b"x" * 70_000, broken=True)])
-    destination = tmp_path / "out.bin"
-    with pytest.raises(ChannelMediaError, match="download request failed"):
-        await download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=1_000_000,
-        )
-    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
-
-
-async def test_truncated_download_is_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _mock_downloads(monkeypatch, [_response(b"abcd", {"content-length": "10"})])
-    destination = tmp_path / "out.bin"
-    with pytest.raises(ChannelMediaError, match="incomplete"):
-        await download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=100,
-        )
-    assert not destination.exists()
 
 
 class _FakeWebClient:

@@ -135,6 +135,7 @@ on:
           - bare-code-ptc
           - bare-code-fs-mixed
           - bare-code-fs-freeform
+          - bare-code-only-freeform
           - tau3
           - codex
           - claude-code

@@ -774,6 +774,18 @@ async def make_code_only_graph(config: dict[str, object] | None = None) -> objec
     return await _make_code_mode_graph(config, "code_only")
 
 
+async def make_code_only_freeform_graph(config: dict[str, object] | None = None) -> object:
+    """Create `bare-code-only` with the script sent as raw text on OpenAI Responses models.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    return await _make_code_mode_graph(config, "code_only", freeform_input=True)
+
+
 def _mcp_connections(configurable: dict[str, object]) -> dict[str, Any]:
     """Build FastMCP connections from Harbor-forwarded servers.
 

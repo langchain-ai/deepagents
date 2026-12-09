@@ -2786,6 +2786,19 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         env_var=_env_vars.OLLAMA_DISCOVERY,
     ),
     ConfigOption(
+        key="models.mcp_tool_search_dispatch",
+        group="Tools",
+        summary=(
+            "Use experimental client-side MCP search and dispatch on the main agent "
+            "instead of provider-native search."
+        ),
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.MCP_TOOL_SEARCH_DISPATCH,
+        empty_env_is_false=True,
+        toml_keys=("models", "mcp_tool_search_dispatch"),
+    ),
+    ConfigOption(
         key="models.provider_tool_search",
         group="Tools",
         summary=(

@@ -797,6 +797,12 @@ def _append_system_text(system_message: SystemMessage | None, text: str) -> Syst
     return SystemMessage(content_blocks=[*blocks, {"type": "text", "text": text}])
 
 
+SKIP_GOALS_MESSAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "talon_skip_goals_message", default=False
+)
+"""Set while a request's own last message must stay last, such as a summary request."""
+
+
 def _insert_goals(
     messages: list[AnyMessage], path: str, goals_text: str | None
 ) -> list[AnyMessage]:
@@ -837,9 +843,10 @@ class PlannerHomeMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         """Filter Planner tools and inject fresh `GOALS.md` only in the Home Conversation."""
+        skip_goals = SKIP_GOALS_MESSAGE.get()
         goals_text = (
             await _aread_goals_text(self._backend, self._goals_path)
-            if _planner_home_is_active()
+            if _planner_home_is_active() and not skip_goals
             else None
         )
         if not _planner_home_is_active():
@@ -855,11 +862,16 @@ class PlannerHomeMiddleware(AgentMiddleware):
             tools = [item for item in tools if getattr(item, "name", "") != "message_planner"]
 
         guidance = _HOME_PLANNER_INSTRUCTIONS.format(planner_dir=self._planner_dir)
+        messages = (
+            request.messages
+            if skip_goals
+            else _insert_goals(request.messages, self._goals_path, goals_text)
+        )
         return await handler(
             request.override(
                 tools=tools,
                 system_message=_append_system_text(request.system_message, guidance),
-                messages=_insert_goals(request.messages, self._goals_path, goals_text),
+                messages=messages,
             )
         )
 
@@ -883,6 +895,8 @@ class PlannerGoalsMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         """Supply fresh goals before the latest conversation opener."""
+        if SKIP_GOALS_MESSAGE.get():
+            return await handler(request)
         goals_text = await _aread_goals_text(self._backend, self._goals_path)
         return await handler(
             request.override(messages=_insert_goals(request.messages, self._goals_path, goals_text))

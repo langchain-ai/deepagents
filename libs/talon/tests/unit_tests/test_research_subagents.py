@@ -935,7 +935,8 @@ class SummarizingToolModel(ToolModel):
         return self.bind(research_call=True)
 
     def _generate(self, messages, *args: object, **kwargs: object):
-        if not kwargs.pop("research_call", False):
+        research = kwargs.pop("research_call", False)
+        if not research or "Context Extraction Assistant" in messages[-1].text:
             self._summaries.append(messages)
             return ChatResult(
                 generations=[ChatGeneration(message=AIMessage(content="Page summary"))]

@@ -387,6 +387,8 @@ glob_pat = base64.b64decode('{glob_b64}').decode('utf-8')
 pattern = base64.b64decode('{pattern_b64}').decode('utf-8')
 excluded = set(base64.b64decode('{exclude_b64}').decode('utf-8').split(chr(0))) - {{''}}
 max_count = {max_count}
+ignore_case = {ignore_case}
+query = pattern.casefold() if ignore_case else pattern
 match_count = 0
 
 # When the search path is a directory, chdir to it so glob patterns
@@ -425,7 +427,7 @@ for open_path, display_path in targets:
     try:
         with open(open_path, 'r', encoding='utf-8', errors='ignore') as fh:
             for i, line in enumerate(fh, 1):
-                if pattern in line:
+                if query in (line.casefold() if ignore_case else line):
                     # GNU grep -HnFZ always terminates each record with a
                     # newline, even when the matched line has none. Strip
                     # the line's own trailing newline and add an explicit
@@ -977,6 +979,7 @@ def _build_grep_cmd(
     max_count: int | None = None,
     *,
     exclude_dirs: tuple[str, ...] = (),
+    ignore_case: bool = False,
 ) -> str:
     """Prefer rg while preserving GNU grep's wildcard and newline-pattern semantics.
 
@@ -992,7 +995,7 @@ def _build_grep_cmd(
     excluded = _grep_excluded_dirs(path, exclude_dirs)
     # `-Z` separates the filename from line data with NUL, so filenames may
     # contain `:` without making the output ambiguous.
-    grep_opts = "-rHnFZ"
+    grep_opts = "-rHnFZi" if ignore_case else "-rHnFZ"
     pattern_escaped = shlex.quote(pattern)
 
     # GNU `grep --include` only matches basenames, so a slash-containing glob
@@ -1011,6 +1014,7 @@ def _build_grep_cmd(
             pattern_b64=pattern_b64,
             exclude_b64=exclude_b64,
             max_count=None if max_count is None else int(max_count),
+            ignore_case=bool(ignore_case),
         )
 
     glob_pattern = f"--include={shlex.quote(glob)}" if glob else ""
@@ -1030,6 +1034,8 @@ def _build_grep_cmd(
     if rg_glob.startswith(("!", "#")):
         rg_glob = "\\" + rg_glob
     rg_opts = "rg --no-config --hidden --no-ignore --encoding none --color never -HnF0"
+    if ignore_case:
+        rg_opts += " -i"
     rg_args = f"{rg_excludes} -e {pattern_escaped} -- {search_path}"
     rg_cmd = f"{rg_opts} {rg_args}"
     if glob:
@@ -2066,6 +2072,7 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Search file contents for a literal string using `grep -F`.
 
@@ -2082,11 +2089,14 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
             max_count: Optional total cap on returned matches across all files.
                 `None` returns every match; an int stops the search once the cap
                 is reached and flags the result with `truncated=True`.
+            ignore_case: Match case-insensitively (`-i` for ripgrep and GNU
+                grep, `str.casefold` on the path-glob route).
 
         Returns:
             `GrepResult` with a list of `GrepMatch` dicts, or `error` on failure.
         """
-        result = self.execute(_build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs))
+        cmd = _build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs, ignore_case=ignore_case)
+        result = self.execute(cmd)
         return _parse_grep_output(result, path, max_count)
 
     async def agrep(
@@ -2096,11 +2106,13 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Async version of `grep`, delegating to `aexecute` with timeout guard."""
+        cmd = _build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs, ignore_case=ignore_case)
         try:
             result = await asyncio.wait_for(
-                self.aexecute(_build_grep_cmd(pattern, path, glob, max_count, exclude_dirs=self.grep_exclude_dirs)),
+                self.aexecute(cmd),
                 timeout=ASYNC_GREP_TIMEOUT,
             )
         except TimeoutError:

@@ -71,7 +71,7 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
     ChatCommand("new", "Stop current work and start a fresh conversation."),
     ChatCommand("stop", "Stop current work."),
     ChatCommand("mcp-reload", "Reload MCP configuration after manual edits."),
-    ChatCommand("context-doctor", "Audit injected context and its estimated token cost."),
+    ChatCommand("status", "Show conversation context and estimated token usage."),
     ChatCommand(
         "pair",
         "Operator only: list, approve, or revoke paired DM senders.",

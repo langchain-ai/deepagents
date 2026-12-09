@@ -45,7 +45,7 @@ Check the returned `upcoming` run times and fix the schedule if they disagree wi
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
 {_JOB_HELP}"""
 
-_EDIT_DESCRIPTION = f"""Edit a job in this conversation by ID from create_job or list_jobs.
+_EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.
 Supply only changes. Set enabled to false to pause or true to resume.
 Clear until with an empty string and unpin all skills with an empty list.
 {_JOB_HELP}"""
@@ -213,14 +213,11 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
             return _tool_error(exc)
 
     @tool
-    def list_jobs() -> list[dict[str, Any]] | dict[str, str]:
-        """List jobs in this Slack/public Discord channel, or this private conversation.
-
-        Returns:
-            Scoped job details, or an error dictionary when no origin is active.
-        """
+    def list_jobs() -> dict[str, object] | dict[str, str]:
+        """Return jobs and their count for this channel or private conversation."""
         try:
-            return cron.list_jobs()
+            jobs = cron.list_jobs()
+            return _tool_listing("jobs", jobs, "No scheduled jobs.")
         except Exception as exc:  # noqa: BLE001
             return _tool_error(exc)
 
@@ -277,7 +274,7 @@ Minimum spacing floor: 5 minutes.
 {UNTIL_HELP}
 Tag wakes with a `goal` label so `/planner` groups them by Goal."""
 
-_WAKE_EDIT_DESCRIPTION = f"""Edit a Planner Wake by ID from schedule_wake or list_wakes.
+_WAKE_EDIT_DESCRIPTION = f"""Edit a wake by ID from schedule_wake or the `wakes` in list_wakes.
 Supply only changes. Set enabled to false to pause a Goal's wake or true to resume it.
 Clear goal or until with an empty string.
 Minimum spacing floor: 5 minutes.
@@ -383,10 +380,11 @@ def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
             return dict(_tool_error(exc))
 
     @tool
-    def list_wakes(goal: str | None = None) -> list[dict[str, object]] | dict[str, str]:
-        """List scheduled Planner Wakes, optionally filtered by `goal` label."""
+    def list_wakes(goal: str | None = None) -> dict[str, object] | dict[str, str]:
+        """Return Planner Wakes and their count, optionally filtered by `goal` label."""
         try:
-            return wakes.list_wakes(goal=_strip_optional_quotes(goal))
+            items = wakes.list_wakes(goal=_strip_optional_quotes(goal))
+            return _tool_listing("wakes", items, "No scheduled wakes match the request.")
         except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
             return _tool_error(exc)
 
@@ -468,6 +466,16 @@ def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, Any]:
     if upcoming:
         payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]
     return payload
+
+
+def _tool_listing(
+    key: str, items: list[dict[str, object]], empty_message: str
+) -> dict[str, object]:
+    """Return a listing that renders as visible tool content even when empty."""
+    result: dict[str, object] = {key: items, "count": len(items)}
+    if not items:
+        result["message"] = empty_message
+    return result
 
 
 def _tool_error(exc: Exception) -> dict[str, str]:

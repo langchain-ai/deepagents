@@ -623,9 +623,12 @@ def _register_no_task_profile(
 
 
 async def _make_code_mode_graph(
-    config: dict[str, object] | None, routing: CodeModeRouting
+    config: dict[str, object] | None, routing: CodeModeRouting, *, freeform_input: bool = False
 ) -> object:
-    """Build the bare graph with `eval`, routing tools as `routing` names."""
+    """Build the bare graph with `eval`, routing tools as `routing` names.
+
+    With `freeform_input`, an OpenAI Responses model sends the script as raw text.
+    """
     configurable = _configurable(config)
     model = _build_model(configurable)
     tools = await _task_tools(configurable)
@@ -637,6 +640,7 @@ async def _make_code_mode_graph(
         fs=routing != "ptc_only",
         ptc=routes.script_tools,
         max_result_chars=_CODE_MODE_MAX_RESULT_CHARS,
+        freeform_input=freeform_input,
     )
     return create_deep_agent(
         model=model,
@@ -720,6 +724,18 @@ async def make_code_fs_graph(config: dict[str, object] | None = None) -> object:
         A compiled LangGraph graph invokable by Harbor's LangGraph runner.
     """
     return await _make_code_mode_graph(config, "fs_only")
+
+
+async def make_code_fs_freeform_graph(config: dict[str, object] | None = None) -> object:
+    """Create `bare-code-fs` with the script sent as raw text on OpenAI Responses models.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    return await _make_code_mode_graph(config, "fs_only", freeform_input=True)
 
 
 async def make_code_fs_mixed_graph(config: dict[str, object] | None = None) -> object:

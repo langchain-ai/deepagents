@@ -29,6 +29,7 @@
     "bare-code-only": "./langgraph_agent.py:make_code_only_graph",
     "bare-code-fs": "./langgraph_agent.py:make_code_fs_graph",
     "bare-code-ptc": "./langgraph_agent.py:make_code_ptc_graph",
-    "bare-code-fs-mixed": "./langgraph_agent.py:make_code_fs_mixed_graph"
+    "bare-code-fs-mixed": "./langgraph_agent.py:make_code_fs_mixed_graph",
+    "bare-code-fs-freeform": "./langgraph_agent.py:make_code_fs_freeform_graph"
   }
 }

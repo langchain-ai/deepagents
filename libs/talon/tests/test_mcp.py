@@ -315,6 +315,7 @@ async def test_mcp_tool_provider_exposes_only_configured_server_authentication(
             "can_authenticate": True,
         },
     )
+    assert status_tool.invoke({"server_name": "notion"}) == status_tool.invoke({})[0]
     assert loaded.servers[0].status == "unauthenticated"
     assert loaded.servers[0].uses_oauth is True
     schema = tools["authenticate_mcp_server"].tool_call_schema.model_json_schema()
@@ -895,16 +896,20 @@ async def test_catalog_lists_filtered_tools_without_exposing_them(
     provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
 
     tools = {tool.name: tool for tool in (await provider.load()).tools}
-    catalog = tools["list_mcp_server_tools"].invoke({"server_name": "remote"})
+    assert "list_mcp_server_tools" not in tools
+    status = tools["get_mcp_server_status"]
+    summary = status.invoke({})
+    assert summary == ({"server_name": "remote", "status": "ok", "can_authenticate": False},)
+    catalog = status.invoke({"server_name": "remote"})
 
     assert "remote_destroy" not in tools
-    assert catalog["status"] == "ok"
+    assert {key: catalog[key] for key in summary[0]} == summary[0]
     assert [(entry["name"], entry["enabled"]) for entry in catalog["tools"]] == [
         ("remote_destroy", False),
         ("remote_read", True),
     ]
     assert len(catalog["tools"][0]["description"]) == 200
-    assert tools["list_mcp_server_tools"].invoke({"server_name": "other"}) == {
+    assert status.invoke({"server_name": "other"}) == {
         "server_name": "other",
         "status": "unknown",
     }

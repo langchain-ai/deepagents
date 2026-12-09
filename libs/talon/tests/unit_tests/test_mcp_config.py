@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Self
 import pytest
 from deepagents.backends import StateBackend
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 
 from deepagents_talon.config import TalonConfig
@@ -26,9 +26,6 @@ from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.tool_approvals import ToolApprovalStore
 
 if TYPE_CHECKING:
-    from langchain_core.messages import BaseMessage
-    from langchain_core.outputs import ChatResult
-
     from deepagents_talon.interfaces import ToolApprovalDecision, ToolApprovalRequest
 
 
@@ -279,45 +276,24 @@ async def test_runtime_gates_real_config_writes(
     assert bool(approvals) is (decision is not None and trigger != "cron")
 
 
-class ConfigEditingModel(ToolCallingModel):
-    """Fill each update with the revision returned by the preceding read."""
-
-    def _generate(self, messages: list[BaseMessage], *args: object, **kwargs: object) -> ChatResult:
-        result = super()._generate(messages, *args, **kwargs)
-        last = messages[-1]
-        if isinstance(last, ToolMessage) and last.name == "get_mcp_configuration":
-            call = result.generations[0].message.tool_calls[0]
-            call["args"].setdefault("expected_revision", json.loads(last.content)["revision"])
-        return result
+_SUMMARY = "Here is the requested summary."
 
 
-def _edit_then_lookup_model(*, conflict: bool) -> ConfigEditingModel:
-    responses = []
-    for name in ("one", "two"):
-        args = {"server_name": name, "server": {"command": name}}
-        if conflict:
-            args["expected_revision"] = "stale"
-        for tool_name, tool_args in (("get_mcp_configuration", {}), ("update_mcp_server", args)):
-            responses.append(
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {"id": f"{tool_name}-{name}", "name": tool_name, "args": tool_args}
-                    ],
-                )
-            )
-    return ConfigEditingModel(
-        responses=[
-            *responses,
-            AIMessage(content="finished"),
-            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "read"}]),
-            AIMessage(content="found"),
-        ]
-    )
-
-
-@pytest.mark.parametrize("outcome", ["continue", "reload_error", "superseded", "conflict"])
-async def test_mcp_edit_continues_authorized_work(tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize(
+    ("outcome", "reply", "actions"),
+    [
+        ("continue", _SUMMARY + "\n\nfound", ["reload", "lookup approval", "lookup"]),
+        ("conflict", _SUMMARY, []),
+        ("superseded", "", ["reload"]),
+        (
+            "reload_error",
+            _SUMMARY + "\n\nMCP configuration was saved, but the reload failed. "
+            "The previous tools are still active.",
+            ["reload"],
+        ),
+    ],
+)
+async def test_mcp_edit_continues_authorized_work(tmp_path, monkeypatch, outcome, reply, actions):
     path = tmp_path / "mcp.json"
     provider = MCPToolProvider(
         TalonConfig.from_env({"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}, base_home=tmp_path)
@@ -344,15 +320,29 @@ async def test_mcp_edit_continues_authorized_work(tmp_path, monkeypatch, outcome
 
     monkeypatch.setattr("deepagents_talon.mcp.load_mcp_tools", discover)
     tools = (await provider.load()).tools
+    view = next(item for item in tools if item.name == "get_mcp_configuration")
+    args = {
+        "server_name": "one",
+        "server": {"command": "one"},
+        "expected_revision": "stale" if outcome == "conflict" else view.invoke({})["revision"],
+    }
+    model = ToolCallingModel(
+        responses=[
+            AIMessage(
+                content="", tool_calls=[{"name": "update_mcp_server", "args": args, "id": "edit"}]
+            ),
+            AIMessage(content=_SUMMARY),
+            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "read"}]),
+            AIMessage(content="found"),
+        ]
+    )
 
     async def approve(request):
-        # Another conversation taking a snapshot between edits must keep the old catalog.
-        assert await provider.refresh_if_needed() is None
         calls.append(request.action_requests[0]["name"] + " approval")
         return "approve"
 
     runtime = DeepAgentRuntime(
-        model=_edit_then_lookup_model(conflict=outcome == "conflict"),
+        model=model,
         assistant_dir=tmp_path,
         tools=tools,
         refresh_tools=provider.refresh_if_needed,
@@ -368,15 +358,15 @@ async def test_mcp_edit_continues_authorized_work(tmp_path, monkeypatch, outcome
         result = await runtime.invoke(
             AgentRequest(
                 "chat",
-                "Configure both servers and look up the record.",
+                "Configure the server, summarize the thread, and look up the record.",
                 approval_handler=approve,
                 can_continue=lambda: current,
             )
         )
-        assert calls[:2] == ["update_mcp_server approval"] * 2
+        assert result.text == reply
+        assert calls == ["update_mcp_server approval", *actions]
+        assert path.exists() is (outcome != "conflict")
         if outcome == "continue":
-            assert result.text == "found"
-            assert calls[2:] == ["reload", "lookup approval", "lookup"]
             state = await runtime._graph.aget_state({"configurable": {"thread_id": "chat"}})
             sources = [
                 m.additional_kwargs["talon_history_source"]
@@ -384,20 +374,8 @@ async def test_mcp_edit_continues_authorized_work(tmp_path, monkeypatch, outcome
                 if isinstance(m, HumanMessage)
             ]
             assert sources == ["user", "internal"]
-        elif outcome == "conflict":
-            assert result.text == "finished"
-            assert not path.exists()
-            assert calls[2:] == []
-        else:
-            assert calls[2:] == ["reload"]
-            if outcome == "superseded":
-                assert result.text == ""
-            else:
-                assert "saved" in result.text
-                assert "reload failed" in result.text
-                assert runtime.tools == tuple(tools)
-        if outcome != "conflict":
-            assert set(json.loads(path.read_text())["mcpServers"]) == {"one", "two"}
+        elif outcome == "reload_error":
+            assert runtime.tools == tuple(tools)
     finally:
         await runtime.stop()
 

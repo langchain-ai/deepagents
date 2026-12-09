@@ -42,6 +42,7 @@ from deepagents_talon.mcp import (
     load_mcp_tools,
     login_mcp_server,
     mcp_config_path,
+    track_mcp_edits,
 )
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
@@ -405,14 +406,26 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     assert status.invoke({}) == (ok,)
 
 
-async def test_mcp_config_tools_without_servers(tmp_path: Path) -> None:
+async def test_mcp_edits_refresh_once_at_turn_end(tmp_path: Path) -> None:
     provider = MCPToolProvider(
         _config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")})
     )
-    assert {tool.name for tool in (await provider.load()).tools} == {
-        "get_mcp_configuration",
-        "update_mcp_server",
-    }
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    assert set(tools) == {"get_mcp_configuration", "update_mcp_server"}
+    with track_mcp_edits(interactive=True):
+        for name in ("one", "two"):
+            view = tools["get_mcp_configuration"].invoke({})
+            result = await tools["update_mcp_server"].ainvoke(
+                {
+                    "server_name": name,
+                    "server": {"command": name, "enabled": False},
+                    "expected_revision": view["revision"],
+                }
+            )
+            assert result["status"] == "updated"
+            assert await provider.refresh_if_needed() is None
+    assert await provider.refresh_if_needed() is not None
+    assert await provider.refresh_if_needed() is None
 
 
 async def test_mcp_tool_provider_serializes_concurrent_refreshes(

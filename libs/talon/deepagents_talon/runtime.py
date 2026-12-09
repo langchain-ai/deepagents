@@ -1223,11 +1223,11 @@ class DeepAgentRuntime:
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
         try:
-            with track_mcp_edits() if request.can_continue else contextlib.nullcontext() as edited:
-                async with self._turn_scope(request, graph, snapshot, pending=pending):
+            async with self._turn_scope(request, graph, snapshot, pending=pending):
+                with track_mcp_edits(interactive=request.can_continue is not None) as edits:
                     text = await self._invoke_until_text(request, activity)
-            if edited is not None and edited.is_set():
-                text = await self._continue_after_mcp_edit(request, activity, pending)
+                if edits.edited:
+                    text = await self._continue_after_mcp_edit(request, activity, text)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1243,21 +1243,27 @@ class DeepAgentRuntime:
         return AgentResult(text=text, background_results=tuple(pending))
 
     async def _continue_after_mcp_edit(
-        self, request: AgentRequest, activity: AgentActivityCallback | None, pending: dict[str, str]
+        self, request: AgentRequest, activity: AgentActivityCallback | None, reply: str
     ) -> str:
         if request.can_continue is None or not request.can_continue():
             return ""
         graph, snapshot = await self._graph_snapshot()
         if self._mcp_reload_failed or self.refresh_tools is None:
-            return (
+            followup = (
                 "MCP configuration was saved, but the reload failed. "
                 "The previous tools are still active."
             )
-        with _track_consumed_results(request.conversation_id, pending):
+        else:
             async with self._turn_scope(request, graph, snapshot):
                 if not request.can_continue():
                     return ""
-                return await self._invoke_until_text(request, activity, after_mcp_edit=True)
+                followup = await self._invoke_until_text(
+                    request,
+                    activity,
+                    prompt="MCP reloaded. Continue outstanding authorized work "
+                    "without repeating the edit or the preceding reply.",
+                )
+        return "\n\n".join(part for part in (reply, followup) if part)
 
     async def _graph_snapshot(self, *, planner: bool = False) -> tuple[object, ApprovalSnapshot]:
         if not planner:
@@ -1612,21 +1618,14 @@ class DeepAgentRuntime:
         request: AgentRequest,
         activity: AgentActivityCallback | None,
         *,
-        after_mcp_edit: bool = False,
+        prompt: str | None = None,
     ) -> str:
-        content = (
-            "MCP configuration was saved and reloaded. Continue any outstanding work "
-            "authorized in this conversation using the current catalog. Do not repeat "
-            "the saved configuration edit. Report the outcome to the user."
-            if after_mcp_edit
-            else _request_model_content(request)
-        )
         state = await self._invoke_until_unblocked(
-            content,
+            prompt or _request_model_content(request),
             request,
             activity,
             source="internal"
-            if after_mcp_edit
+            if prompt is not None
             or request.metadata.get("trigger") == "cron"
             or request.metadata.get("background_delivery")
             or request.metadata.get("planner_delivery")

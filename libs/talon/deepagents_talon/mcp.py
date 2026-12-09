@@ -13,12 +13,12 @@ import logging
 import os
 import re
 import sys
+from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from threading import Event, Lock
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import httpx2
@@ -218,36 +218,24 @@ class MCPTools:
     servers: Sequence[MCPServerInfo]
 
 
-_DEFER_CONFIG_REFRESH: ContextVar[Callable[[Callable[[], None]], None] | None] = ContextVar(
-    "talon_defer_config_refresh", default=None
-)
+@dataclass
+class _MCPEditTurn:
+    edited: bool
+    finished: Future[None]
+
+
+_EDIT_TURN: ContextVar[_MCPEditTurn | None] = ContextVar("talon_mcp_edit_turn", default=None)
 
 
 @contextmanager
-def track_mcp_edits() -> Generator[Event]:
-    """Publish refresh requests together when the interactive graph releases its turn."""
-    edited = Event()
-    lock = Lock()
-    refreshes: set[Callable[[], None]] = set()
-    closed = False
-
-    def record(refresh: Callable[[], None]) -> None:
-        # A synchronous config write can finish in its executor after cancellation.
-        with lock:
-            if closed:
-                refresh()
-            else:
-                refreshes.add(refresh)
-                edited.set()
-
-    with _DEFER_CONFIG_REFRESH.set(record):
+def track_mcp_edits(*, interactive: bool) -> Generator[_MCPEditTurn]:
+    """Release deferred refreshes when the interactive turn finishes."""
+    turn = _MCPEditTurn(edited=False, finished=Future())
+    with _EDIT_TURN.set(turn if interactive else None):
         try:
-            yield edited
+            yield turn
         finally:
-            with lock:
-                closed = True
-                for refresh in refreshes:
-                    refresh()
+            turn.finished.set_result(None)
 
 
 class MCPToolProvider:
@@ -314,11 +302,13 @@ class MCPToolProvider:
         self._refresh_revision += 1
 
     def _config_updated(self) -> None:
-        defer = _DEFER_CONFIG_REFRESH.get()
-        if defer is None or _IN_SUBAGENT.get():
+        turn = _EDIT_TURN.get()
+        if turn is None or _IN_SUBAGENT.get():
             self.request_refresh()
         else:
-            defer(self.request_refresh)
+            # A write finishing after cancellation registers on an already completed future.
+            turn.finished.add_done_callback(lambda _: self.request_refresh())
+            turn.edited = True
 
     async def _reload(self, *, force: bool) -> Sequence[BaseTool] | None:
         async with self._lock:

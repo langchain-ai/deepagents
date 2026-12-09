@@ -2,6 +2,19 @@
 
 # Deep Agents Changelog
 
+## [0.7.47](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.46...deepagents==0.7.47) (2026-12-09)
+
+
+### Features
+
+* **sdk:** add `ignore_case` to `grep` ([#8167](https://github.com/langchain-ai/deepagents/issues/8167)) ([127004a](https://github.com/langchain-ai/deepagents/commit/127004a5f43195dd70c34214819bbd516f0c118c))
+
+
+### Bug Fixes
+
+* **sdk:** keep `image_url` `detail` when offloading binary content ([#8214](https://github.com/langchain-ai/deepagents/issues/8214)) ([6979de8](https://github.com/langchain-ai/deepagents/commit/6979de8b0a7b4d1156d04ed132173140dbc90b16))
+* **sdk:** skip the history download on a new summarization session ([#8256](https://github.com/langchain-ai/deepagents/issues/8256)) ([3c97ea4](https://github.com/langchain-ai/deepagents/commit/3c97ea4724f5075b1ea1cc57129267ea70f1dca4))
+
 ## [0.7.46](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.45...deepagents==0.7.46) (2026-12-07)
 
 ### Bug Fixes

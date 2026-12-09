@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from contextvars import ContextVar
@@ -22,11 +23,17 @@ from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai.chat_models.base import BaseChatOpenAI
+from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command, Overwrite
 from mcp.shared.exceptions import MCPError
 
 from deepagents_talon._mcp_search import MCPKeywordIndex
-from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
+from deepagents_talon.mcp import (
+    _find_exception,
+    _normalize_mcp_arguments,
+    _run_tool_authorized,
+)
+from deepagents_talon.mcp_auth import MCPAuthorizationError, format_login_error
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -318,6 +325,18 @@ def _decode_text_attachment(block: str | dict[str, object]) -> str | dict[str, o
     return {"type": "text", "text": text}
 
 
+def _mcp_failure_content(exc: Exception, name: str) -> str:
+    if isinstance(exc, MCPError):
+        return f"MCP protocol error {exc.code}: {exc.message}"
+    authorization = _find_exception(exc, MCPAuthorizationError)
+    detail = (
+        format_login_error(authorization)
+        if authorization is not None
+        else "check the MCP server connection and availability."
+    )
+    return f"MCP tool {name} failed: {detail}"
+
+
 class TalonMCPMiddleware(AgentMiddleware):
     """Bind MCP schemas and authorize remote tool calls."""
 
@@ -354,13 +373,17 @@ class TalonMCPMiddleware(AgentMiddleware):
         )
         request = request.override(tool_call={**request.tool_call, "args": arguments})
         try:
-            result = await _run_authorized(
+            result = await _run_tool_authorized(
                 request.tool_call["id"],
                 lambda: handler(request),
             )
-        except MCPError as exc:
+        except Exception as exc:
+            if control := _find_exception(exc, (GraphBubbleUp, asyncio.CancelledError)):
+                if control is exc:
+                    raise
+                raise control from None
             return ToolMessage(
-                content=f"MCP protocol error {exc.code}: {exc.message}",
+                content=_mcp_failure_content(exc, request.tool_call["name"]),
                 name=request.tool_call["name"],
                 tool_call_id=request.tool_call["id"],
                 status="error",

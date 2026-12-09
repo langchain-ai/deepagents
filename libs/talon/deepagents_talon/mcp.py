@@ -26,6 +26,7 @@ from httpx import HTTPError
 from httpx2 import HTTPError as MCPHTTPError
 from langchain_core._api import suppress_langchain_beta_warning
 from langchain_core.tools import InjectedToolCallId, StructuredTool, tool
+from langgraph.errors import GraphBubbleUp
 from mcp.client.auth import OAuthFlowError
 from mcp.shared.exceptions import MCPError
 
@@ -132,7 +133,10 @@ def _authentication_required(exc: BaseException) -> bool:
     )
 
 
-def _login_required(exc: BaseException) -> bool:
+def _find_exception[Failure: BaseException](
+    exc: BaseException, kind: type[Failure] | tuple[type[Failure], ...]
+) -> Failure | None:
+    """Find a matching exception through groups, causes, and contexts."""
     pending = [exc]
     seen: set[int] = set()
     while pending:
@@ -140,14 +144,19 @@ def _login_required(exc: BaseException) -> bool:
         if id(failure) in seen:
             continue
         seen.add(id(failure))
-        if isinstance(failure, (_MCPLoginRequiredError, MCPLoginRequiredError)):
-            return True
+        if isinstance(failure, kind):
+            return failure
         if isinstance(failure, BaseExceptionGroup):
             pending.extend(failure.exceptions)
-        cause = failure.__cause__ or failure.__context__
-        if cause is not None:
-            pending.append(cause)
-    return False
+        if failure.__context__ is not None:
+            pending.append(failure.__context__)
+        if failure.__cause__ is not None:
+            pending.append(failure.__cause__)
+    return None
+
+
+def _login_required(exc: BaseException) -> bool:
+    return _find_exception(exc, (_MCPLoginRequiredError, MCPLoginRequiredError)) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -734,6 +743,20 @@ def _is_explicitly_non_string(property_schema: object) -> bool:
     if property_type is None or property_type == "string":
         return False
     return not (isinstance(property_type, list) and "string" in property_type)
+
+
+async def _run_tool_authorized[Result](
+    invocation_id: str | None, operation: Callable[[], Awaitable[Result]]
+) -> Result:
+    """Retry a tool call once when device login has persisted credentials."""
+    try:
+        return await _run_authorized(invocation_id, operation)
+    except Exception as exc:
+        if _find_exception(exc, (GraphBubbleUp, asyncio.CancelledError)) is not None:
+            raise
+        if _find_exception(exc, DeviceAuthorizationCompletedError) is None:
+            raise
+    return await _run_authorized(invocation_id, operation)
 
 
 async def _run_authorized[AuthorizedResult](

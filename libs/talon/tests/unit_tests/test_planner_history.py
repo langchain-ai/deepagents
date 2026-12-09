@@ -283,14 +283,14 @@ async def test_planner_history_tools_are_home_only_and_search_across_reset(tmp_p
                 assert {s["session_id"] for s in json.loads(results["default"].text)} == {
                     request.conversation_id
                 }
+                assert results["legacy"].status == "error"
+                assert "not a valid tool" in results["legacy"].text
                 if request is other:
                     assert all(
                         "Home Conversation" in results[key].text
-                        for key in ("legacy", "list", "read", "search")
+                        for key in ("list", "read", "search")
                     )
                     continue
-                assert results["legacy"].name == "list_planner_history"
-                assert results["legacy"].text == results["list"].text
                 assert {s["session_id"] for s in json.loads(results["list"].text)} == {gen0, gen1}
                 assert [
                     hit["session_id"] for hit in json.loads(results["search"].text)["results"]

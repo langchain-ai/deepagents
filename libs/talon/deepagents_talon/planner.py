@@ -24,7 +24,6 @@ from langchain_core.tools import ToolException, tool
 
 from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
-from deepagents_talon.history.archive import LEGACY_PLANNER_TOOLS
 from deepagents_talon.pairing import is_direct_message
 
 if TYPE_CHECKING:
@@ -860,16 +859,13 @@ class PlannerHomeMiddleware(AgentMiddleware):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
     ) -> ToolMessage | Command:
-        """Dispatch source selection and pending calls saved under legacy Planner names."""
-        call = request.tool_call
-        name = call["name"]
-        if name in LEGACY_PLANNER_TOOLS and request.tool is None:
-            if item := self._history.get(LEGACY_PLANNER_TOOLS[name]):
-                request = request.override(
-                    tool=item.model_copy(update={"name": name}),
-                    tool_call={**call, "args": {**call["args"], "source": "planner"}},
-                )
-        elif request.tool is not None and name in self._history and "source" in call["args"]:
+        """Use the source-aware schema for explicit archive selection."""
+        name = request.tool_call["name"]
+        if (
+            request.tool is not None
+            and name in self._history
+            and "source" in request.tool_call["args"]
+        ):
             request = request.override(tool=self._history[name])
         return await handler(request)
 

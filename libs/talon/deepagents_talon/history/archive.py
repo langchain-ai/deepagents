@@ -75,12 +75,6 @@ _MAX_SEARCH_PAGES = 32
 
 
 HistorySource = Literal["conversation", "planner"]
-LEGACY_PLANNER_TOOLS = {
-    "search_planner_history": "search_conversations",
-    "read_planner_history": "read_conversation",
-    "list_planner_history": "list_conversations",
-}
-_RETRIEVAL_TOOL_NAMES = frozenset((*LEGACY_PLANNER_TOOLS, *LEGACY_PLANNER_TOOLS.values()))
 
 
 def _compatible_scope(stored: ArchiveScope, requested: ArchiveScope) -> bool:
@@ -103,7 +97,14 @@ def _chunks(messages: Sequence[BaseMessage], timestamp: str) -> Iterator[Record]
     for index, message in enumerate(messages):
         if not isinstance(message, (HumanMessage, AIMessage, ToolMessage)):
             continue
-        if isinstance(message, ToolMessage) and message.name in _RETRIEVAL_TOOL_NAMES:
+        if isinstance(message, ToolMessage) and message.name in {
+            "search_conversations",
+            "read_conversation",
+            "list_conversations",
+            "search_planner_history",
+            "read_planner_history",
+            "list_planner_history",
+        }:
             continue
         text = message.text
         if isinstance(message, AIMessage) and message.tool_calls:
@@ -1157,7 +1158,6 @@ async def _read_archive(  # noqa: PLR0913  # Filters mirror the tool arguments.
     since: datetime | None,
     until: datetime | None,
     roles: list[Role] | None,
-    search_tool_name: str,
 ) -> list[ArchiveEntry]:
     _window(since, until)
     where = TranscriptFilter(frozenset(roles or ()), since, until)
@@ -1179,7 +1179,7 @@ async def _read_archive(  # noqa: PLR0913  # Filters mirror the tool arguments.
                 f"call again with after={error.resume} and the same filters."
             )
         else:
-            msg = f"Session is too large to read here; use {search_tool_name} with a query."
+            msg = "Session is too large to read here; use search_conversations with a query."
         raise ToolException(msg) from error
 
 
@@ -1191,7 +1191,6 @@ async def _list_archive(  # noqa: PLR0913  # Filters mirror the tool arguments.
     limit: int,
     since: datetime | None,
     until: datetime | None,
-    search_tool_name: str,
 ) -> list[ConversationSummary]:
     _window(since, until)
     try:
@@ -1200,7 +1199,7 @@ async def _list_archive(  # noqa: PLR0913  # Filters mirror the tool arguments.
                 resolved, after=after, limit=limit, since=since, until=until
             )
     except ScanLimitError as error:
-        msg = f"Too many sessions to list; use {search_tool_name} with a query instead."
+        msg = "Too many sessions to list; use search_conversations with a query instead."
         raise ToolException(msg) from error
 
 
@@ -1208,7 +1207,6 @@ def conversation_tools(
     saver: StoreConversationArchive,
     scope: Callable[[], ArchiveScope],
     *,
-    planner_archive: bool = False,
     planner_scope: Callable[[], ArchiveScope] | None = None,
 ) -> list[BaseTool]:
     """Build retrieval tools whose scope comes from the current invocation.
@@ -1216,13 +1214,11 @@ def conversation_tools(
     Args:
         saver: Conversation archive independent of the checkpointer.
         scope: Trusted scope provider, inaccessible to model-supplied arguments.
-        planner_archive: Use the legacy names for Planner-only retrieval tools.
         planner_scope: Checked Planner scope for Home Conversation source selection.
 
     Returns:
         Session listing, search, and transcript review tools.
     """
-    search_name = "search_planner_history" if planner_archive else "search_conversations"
 
     def selected_scope(source: HistorySource) -> Callable[[], ArchiveScope]:
         if source == "planner":
@@ -1293,7 +1289,6 @@ def conversation_tools(
             since=since,
             until=until,
             roles=roles,
-            search_tool_name=search_name,
         )
 
     async def list_conversations(
@@ -1325,35 +1320,15 @@ def conversation_tools(
             limit=limit,
             since=since,
             until=until,
-            search_tool_name=search_name,
         )
 
-    legacy_names = {name: old for old, name in LEGACY_PLANNER_TOOLS.items()}
-    tools = []
-    for operation in (search_conversations, read_conversation, list_conversations):
-        name = legacy_names[operation.__name__] if planner_archive else operation.__name__
-        item = tool(name)(operation)
+    tools = [tool(search_conversations), tool(read_conversation), tool(list_conversations)]
+    for item in tools:
         if planner_scope is None:
             item.args_schema = create_model(
-                name,
+                item.name,
                 __base__=cast("type[BaseModel]", item.get_input_schema()),
                 source=(Literal["conversation"], "conversation"),
             )
         item.handle_tool_error = True
-        tools.append(item)
     return tools
-
-
-def planner_history_tools(
-    saver: StoreConversationArchive, scope: Callable[[], ArchiveScope]
-) -> list[BaseTool]:
-    """Build read-only retrieval tools for the Planner's archived history.
-
-    Args:
-        saver: Conversation archive independent of the checkpointer.
-        scope: Trusted scope provider verifying Home Conversation access.
-
-    Returns:
-        Planner history search, transcript read, and session listing tools.
-    """
-    return conversation_tools(saver, scope, planner_archive=True)

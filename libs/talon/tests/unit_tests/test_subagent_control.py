@@ -106,9 +106,9 @@ async def test_control_tools_enforce_ownership_and_opaque_limitations():
             assert await inspect.ainvoke(inputs) == {
                 "error": "Unknown subagent for this conversation."
             }
-            assert await message.ainvoke({**inputs, "message": "hurry"}) == {
-                "error": "Unknown subagent for this conversation."
-            }
+            error = (await message.ainvoke({**inputs, "message": "hurry"}))["error"]
+            assert error.startswith("Unknown subagent for this conversation.")
+            assert "message_planner" in error
         inputs = {"task_id": task_id, "runtime": request.runtime}
         assert (
             "only for Talon-built"

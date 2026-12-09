@@ -478,7 +478,10 @@ class BackgroundSubagents(AgentMiddleware):
             owner = runtime.config.get("configurable", {}).get("thread_id")
             job = self._jobs.get(task_id)
             if not owner or job is None or job.owner != owner:
-                return {"error": "Unknown subagent for this conversation."}
+                return {
+                    "error": "Unknown subagent for this conversation. "
+                    "Use message_planner to contact the persistent Planner."
+                }
             if job.status != "running":
                 return {"error": "Subagent is no longer accepting messages."}
             if not job.control.supported:

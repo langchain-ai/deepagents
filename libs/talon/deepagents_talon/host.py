@@ -186,7 +186,13 @@ _AGENT_FAILURE_MESSAGE = "Something went wrong while working on that. Check Talo
 # hangs in any one subagent: the ticker runs due jobs one at a time, so an unbounded run
 # silences every other job.
 _SCHEDULED_RUN_TIMEOUT_SECONDS = 1800.0
-_BACKGROUND_FOLLOW_UP = "Process the completed background subagent results."
+_DELIVERY_PLANNER_REPLY = (
+    "If `message_planner` is available, use it once to send a substantive result, blocker, "
+    "or answer relevant to the Planner. Skip acknowledgement-only replies."
+)
+_BACKGROUND_FOLLOW_UP = (
+    f"Process the completed background subagent results. {_DELIVERY_PLANNER_REPLY}"
+)
 _BACKGROUND_RETRY_BASE_SECONDS = 2.0
 _BACKGROUND_RETRY_MAX_SECONDS = 60.0
 _IDLE_COMPACT_SECONDS = 3300.0
@@ -1355,6 +1361,31 @@ class TalonHost:
             return "Planner runtime is unavailable."
         return "Queued message for Planner."
 
+    def _planner_turn_handler(
+        self,
+        binding: _PlannerBinding | None,
+        *,
+        unattended: bool,
+        is_active: Callable[[], bool],
+    ) -> PlannerMessageHandler | None:
+        if binding is None or not self._planner_binding_is_current(binding):
+            return None
+        enqueue = partial(self._enqueue_main_to_planner, binding=binding)
+        if not unattended:
+            return enqueue
+        sent = False
+
+        async def send(text: str) -> str:
+            nonlocal sent
+            if not is_active():
+                return "Planner is no longer available for this turn."
+            if sent:
+                return "Only one message to the Planner is allowed per delivery turn."
+            sent = True
+            return await enqueue(text)
+
+        return send
+
     async def _enqueue_planner_to_main(self, text: str, *, binding: _PlannerBinding) -> str:
         if binding.home is None or not self._planner_binding_is_current(binding):
             return "Planner Home Conversation is unavailable."
@@ -1874,7 +1905,6 @@ class TalonHost:
             route.metadata.get("background_delivery") or route.metadata.get("planner_delivery")
         )
         handoff = turn.planner_handoff
-        is_home = handoff is not None and self._planner_binding_is_current(handoff)
         if isinstance(self.agent, ConversationHistoryRuntime) and self.agent.history_enabled:
             metadata["history_channel"] = _channel_key(channel, turn.provider)
             metadata["history_chat"] = _history_chat(message, turn.provider)
@@ -1962,10 +1992,8 @@ class TalonHost:
                     if handoff is not None
                     else None
                 ),
-                planner_message_handler=(
-                    partial(self._enqueue_main_to_planner, binding=handoff)
-                    if handoff is not None and is_home and not unattended
-                    else None
+                planner_message_handler=self._planner_turn_handler(
+                    handoff, unattended=unattended, is_active=lambda: active
                 ),
                 model=turn.model,
                 effort=turn.effort,
@@ -3415,9 +3443,11 @@ def _conversation_key(provider: str, conversation_id: str) -> str:
 
 def _format_planner_delivery_prompt(message: str) -> str:
     return (
-        "The persistent Planner sent the following message for the Owner. "
-        "Relay or contextualize it concisely in your reply, or stay silent if nothing needs to "
-        "be sent.\n\n<planner_message>\n"
+        "The persistent Planner sent the following message. Carry out explicit work requests "
+        "for Main within existing approval controls. "
+        f"{_DELIVERY_PLANNER_REPLY} "
+        "Relay Owner-directed content concisely when appropriate, and otherwise stay silent."
+        "\n\n<planner_message>\n"
         f"{message}\n</planner_message>"
     )
 

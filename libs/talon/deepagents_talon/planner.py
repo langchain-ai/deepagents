@@ -551,14 +551,7 @@ def format_planner_events(events: Sequence[PlannerEvent]) -> str:
 
 @tool
 async def message_planner(message: str) -> str:
-    """Send a Goal, steering instruction, or Owner reply to the persistent Planner.
-
-    Available only to the Main Agent in the bound Home Conversation while
-    `/planner on` is active. Returns immediately once queued.
-
-    Args:
-        message: Concise Goal, update, steering direction, or Owner answer.
-    """
+    """Queue a Goal, update, or answer for the persistent Planner from its Home Conversation."""
     if _IN_SUBAGENT.get():
         return "Planner handoff is unavailable to subagents."
     handler = PLANNER_MESSAGE_HANDLER.get()

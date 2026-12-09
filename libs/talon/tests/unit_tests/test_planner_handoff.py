@@ -271,8 +271,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
         PLANNER_MESSAGE_HANDLER.reset(handler_token)
         PLANNER_HOME_CHECK.reset(home_token)
 
-    # Inside Home Conversation without message handler (relay turn): GOALS.md loaded,
-    # message_planner hidden so relay turns don't ping-pong back to Planner.
+    # Inside Home Conversation without a message handler, only GOALS.md is available.
     home_token = PLANNER_HOME_CHECK.set(lambda: True)
     try:
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
@@ -476,8 +475,10 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         await runtime.stop()
 
 
+@pytest.mark.parametrize("delivery", ["background_delivery", "planner_delivery"])
 async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
     tmp_path: Path,
+    delivery: str,
 ) -> None:
     planner_dir = tmp_path / "planner"
     planner_dir.mkdir()
@@ -534,10 +535,12 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             AgentRequest(
                 conversation_id="home:0",
                 text="next",
+                metadata={delivery: True},
                 planner_home_check=lambda: True,
                 planner_message_handler=to_planner,
             )
         )
+        assert "message_planner" in model.bound_tool_names[-1]
         assert model.system_prompts[-1] == before_edit
         assert "Updated owner goal" in model.model_messages[-1][-2].text
         assert model.model_messages[-1][-1].text == "next"
@@ -634,10 +637,19 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
     config = TalonConfig.from_env({}, base_home=tmp_path)
     channel = _operator_channel("owner-1")
     agent = _PlannerCapableAgent()
+    receipt = asyncio.Event()
 
     async def handle_main(request: AgentRequest) -> AgentResult:
         if request.metadata.get("planner_delivery"):
-            agent.delivery_done.set()
+            with _planner_home_scope(request):
+                replies = await asyncio.gather(
+                    message_planner.ainvoke({"message": "Audit checklist verified."}),
+                    message_planner.ainvoke({"message": "Duplicate receipt."}),
+                )
+            assert replies == [
+                "Queued message for Planner.",
+                "Only one message to the Planner is allowed per delivery turn.",
+            ]
             return AgentResult(text="Owner update: goal tracked.")
         assert request.planner_home_check is not None
         assert request.planner_message_handler is not None
@@ -646,13 +658,18 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
 
     async def handle_planner(request: AgentRequest) -> AgentResult:
         assert request.planner_main_agent_handler is not None
-        await request.planner_main_agent_handler("Audit goal recorded in GOALS.md")
+        if "Track quarterly audit" in request.text:
+            await request.planner_main_agent_handler("Main, verify the audit checklist.")
+        else:
+            assert "Audit checklist verified." in request.text
+            assert "Duplicate receipt." not in request.text
+            receipt.set()
         return AgentResult(text="")
 
     agent.on_main = handle_main
     agent.on_planner = handle_planner
 
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     await host.start()
     try:
         await host.receive_message(channel, _dm("owner-1", "/model anthropic:claude-opus-4-6"))
@@ -660,10 +677,11 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
         await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
 
         await host.receive_message(channel, _dm("owner-1", "Please track the audit", "dm-home"))
-        await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(receipt.wait(), timeout=2)
+        assert host._planner_delivery_task is not None
+        await asyncio.wait_for(host._planner_delivery_task, timeout=2)
 
-        assert len(agent.planner_requests) == 1
+        assert len(agent.planner_requests) == 2
         planner_req = agent.planner_requests[0]
         assert planner_req.conversation_id == "planner:0"
         assert "Track quarterly audit" in planner_req.text
@@ -673,8 +691,7 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
         delivery_reqs = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
         assert len(delivery_reqs) == 1
         assert delivery_reqs[0].planner_home_check is not None
-        assert delivery_reqs[0].planner_message_handler is None
-        assert "Audit goal recorded in GOALS.md" in delivery_reqs[0].text
+        assert "Main, verify the audit checklist." in delivery_reqs[0].text
         assert ("dm-home", "Owner update: goal tracked.") in channel.sent
     finally:
         await host.stop()
@@ -948,9 +965,9 @@ async def test_planner_delivery_survives_busy_home(tmp_path: Path, *, blocked: b
         await host.stop()
 
 
-@pytest.mark.parametrize("command", ["/planner off", "/planner reset"])
+@pytest.mark.parametrize("command", [None, "/planner off", "/planner reset"])
 async def test_main_background_result_reaches_home_after_planner_delivery(
-    tmp_path: Path, command: str
+    tmp_path: Path, command: str | None
 ) -> None:
     channel = _operator_channel("owner-1")
 
@@ -961,10 +978,17 @@ async def test_main_background_result_reaches_home_after_planner_delivery(
 
     async def handle_main(request: AgentRequest) -> AgentResult:
         if request.metadata.get("background_delivery"):
-            assert "planner_delivery" not in request.metadata
+            if command is not None:
+                assert "planner_delivery" not in request.metadata
             results = agent.background.results(request.conversation_id)
             assert list(results.values()) == ["Main worker finished"]
             agent.background.acknowledge(results)
+            if command is None:
+                with _planner_home_scope(request):
+                    assert (
+                        await message_planner.ainvoke({"message": "Main worker finished"})
+                        == "Queued message for Planner."
+                    )
             return AgentResult(text="Main worker finished")
         if request.metadata.get("planner_delivery"):
             agent.delivery_done.set()
@@ -986,7 +1010,8 @@ async def test_main_background_result_reaches_home_after_planner_delivery(
         owner = agent.main_requests[0].conversation_id
         assert agent.background.deliver(owner, "worker", "Main worker finished")
 
-        await host.receive_message(channel, _dm("owner-1", command))
+        if command is not None:
+            await host.receive_message(channel, _dm("owner-1", command))
         await host._dispatch_background_results()
         if follow_up := host._tasks.get(owner):
             await asyncio.wait_for(follow_up, timeout=2)

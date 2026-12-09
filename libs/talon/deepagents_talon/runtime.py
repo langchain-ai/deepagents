@@ -2150,16 +2150,12 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
         if request is not None and request.metadata.get("trigger") != "cron"
         else None
     )
-    handler = (
-        None
-        if request is None
-        or request.metadata.get("trigger") == "cron"
-        or request.metadata.get("background_delivery") is True
-        or request.metadata.get("planner_delivery") is True
-        else request.planner_message_handler
-    )
     home_token = PLANNER_HOME_CHECK.set(check)
-    handler_token = PLANNER_MESSAGE_HANDLER.set(handler)
+    handler_token = PLANNER_MESSAGE_HANDLER.set(
+        request.planner_message_handler
+        if request is not None and request.metadata.get("trigger") != "cron"
+        else None
+    )
     try:
         yield
     finally:

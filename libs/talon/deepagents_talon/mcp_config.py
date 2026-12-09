@@ -71,7 +71,7 @@ _TOOL_FILTER_FIELDS = frozenset({"allowedTools", "disabledTools"})
 
 
 class _UnsafeUpdateError(ValueError):
-    """An auto-approved update would run new code while reusing stored secrets."""
+    """An update could redirect stored credentials without showing their reuse."""
 
 
 def agent_workspace_root(env: Mapping[str, str] | None = None) -> Path:
@@ -218,12 +218,12 @@ class MCPConfigStore:
 
             Args:
                 updates: Map each exact server name to one operation:
-                    {"patch": {...}} replaces only the supplied top-level settings of
-                    an existing server (for example {"patch": {"enabled": false}}).
-                    {"replace": {...}} adds a server or replaces its managed settings.
-                    null removes a server. Nested settings are replaced as a whole.
-                    Use same-field <redacted> placeholders to keep stored values, and
-                    use environment references for new credentials, never literal secrets.
+                    {"patch": {...}} changes only enabled, allowedTools, or disabledTools
+                    on an existing server, keeping all omitted settings.
+                    {"replace": {...}} adds a server or replaces all its managed settings.
+                    Use replace for connection changes and same-field <redacted> to keep
+                    stored values. Use environment references for new credentials.
+                    null removes a server.
                 expected_revision: Revision returned by get_mcp_configuration.
 
             One invalid operation or stale revision rejects the whole batch. Changes
@@ -315,6 +315,9 @@ class MCPConfigStore:
         previous = servers.get(name)
         replacement = cast("dict[str, object]", _restore(server, previous))
         if patch:
+            if server.keys() - (_TOOL_FILTER_FIELDS | {"enabled"}):
+                msg = "Patch only enabled or tool filters; use replace for other settings."
+                raise _UnsafeUpdateError(msg)
             if not isinstance(previous, dict):
                 msg = "Can only patch an existing MCP server."
                 raise ValueError(msg)

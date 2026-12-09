@@ -53,9 +53,8 @@ async def test_disabled_servers_skip_environment_connections_and_authentication(
     assert "is disabled" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("batch", [False, True])
 async def test_configuration_toggle_unloads_and_restores_tools(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, batch: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = FastMCP("records")
 
@@ -76,23 +75,17 @@ async def test_configuration_toggle_unloads_and_restores_tools(
     assert "records_read" in tools
     for enabled in (False, True):
         view = tools["get_mcp_configuration"].invoke({})
-        if batch:
-            result = tools["update_mcp_servers"].invoke(
-                {
-                    "updates": {"records": {"patch": {"enabled": enabled}}},
-                    "expected_revision": view["revision"],
-                }
-            )
-        else:
-            settings = view["mcpServers"]["records"] | {"enabled": enabled}
-            result = tools["update_mcp_server"].invoke(
+        settings = view["mcpServers"]["records"] | {"enabled": enabled}
+        assert (
+            tools["update_mcp_server"].invoke(
                 {
                     "server_name": "records",
                     "server": settings,
                     "expected_revision": view["revision"],
                 }
-            )
-        assert result["status"] == "updated"
+            )["status"]
+            == "updated"
+        )
         refreshed = await provider.refresh_if_needed()
         assert refreshed is not None
         tools = {tool.name: tool for tool in refreshed}

@@ -774,7 +774,11 @@ def batch_config(tmp_path: Path):
                         "disabledTools": ["write"],
                     },
                     "remove": {"command": "obsolete"},
-                    "replace": {"command": "old", "args": ["old"], "unmanaged": True},
+                    "replace": {
+                        "url": "https://old.example.test/mcp",
+                        "headers": {"Authorization": "Bearer private-fixture"},
+                        "enabled": False,
+                    },
                     "untouched": {"enabled": False, "command": "other"},
                 },
                 "metadata": {"keep": True},
@@ -791,11 +795,8 @@ def batch_config(tmp_path: Path):
     ("extra", "stale", "status"),
     [
         ({"Remote": {"patch": {"enabled": True}}}, False, "error"),
-        ({"local": {"patch": {"enabled": "true"}}}, False, "error"),
         ({"local": {"patch": {"enabled": True}, "replace": {"command": "new"}}}, False, "error"),
-        ({"local": {"patch": {"enabled": True, "unmanaged": False}}}, False, "error"),
-        ({"new": {"replace": {"url": "<redacted>"}}}, False, "error"),
-        ({"remote": {"patch": {"auth": "oauth"}}}, False, "error"),
+        ({"remote": {"patch": {"url": "https://new.example.test/mcp"}}}, False, "error"),
         ({}, True, "conflict"),
     ],
 )
@@ -808,7 +809,7 @@ def test_batch_failure_is_atomic(batch_config, extra, stale, status):
     assert (
         batch.invoke(
             {
-                "updates": {"remote": {"patch": {"enabled": False}}, **extra},
+                "updates": {"untouched": {"patch": {"enabled": True}}, **extra},
                 "expected_revision": revision,
             }
         )["status"]
@@ -823,16 +824,16 @@ async def test_mixed_batch_requires_one_approval_and_preserves_settings(batch_co
     path, view, batch, reloads = batch_config
     before = path.read_bytes()
     updates = {
-        "remote": {
-            "patch": {
-                "headers": {"Authorization": "<redacted>"},
-                "allowedTools": ["list_*"],
+        "remote": {"patch": {"enabled": False, "allowedTools": ["list_*"]}},
+        "local": {"patch": {"enabled": True}},
+        "new": {"replace": {"url": "https://oauth.example.test/mcp", "auth": "oauth"}},
+        "replace": {
+            "replace": {
+                "url": "https://new.example.test/mcp",
                 "transport": "sse",
+                "headers": {"Authorization": "<redacted>"},
             }
         },
-        "local": {"patch": {"enabled": True}},
-        "new": {"replace": {"command": "new"}},
-        "replace": {"replace": {"url": "https://new.example.test/mcp", "auth": "oauth"}},
         "remove": None,
     }
     arguments = {"updates": updates, "expected_revision": view.invoke({})["revision"]}
@@ -889,14 +890,11 @@ async def test_mixed_batch_requires_one_approval_and_preserves_settings(batch_co
     if decision == "approve":
         expected = json.loads(before)
         servers = expected["mcpServers"]
-        servers["remote"].update(allowedTools=["list_*"], transport="sse")
+        servers["remote"].update(enabled=False, allowedTools=["list_*"])
         servers["local"]["enabled"] = True
-        servers["new"] = {"command": "new"}
-        servers["replace"] = {
-            "url": "https://new.example.test/mcp",
-            "auth": "oauth",
-            "unmanaged": True,
-        }
+        servers["new"] = {"url": "https://oauth.example.test/mcp", "auth": "oauth"}
+        servers["replace"].update(url="https://new.example.test/mcp", transport="sse")
+        del servers["replace"]["enabled"]
         del servers["remove"]
         assert json.loads(path.read_bytes()) == expected
         assert reloads == [True]

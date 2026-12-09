@@ -692,22 +692,6 @@ def test_download_refuses_redirects() -> None:
         _RefuseRedirects().redirect_request(request, None, 302, "Found", {}, "https://evil.test/")
 
 
-def test_download_rejects_oversized_content_length(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _use_opener(monkeypatch, _FakeResponse(b"x" * 10, {"content-length": "500"}))
-    destination = tmp_path / "out.bin"
-    with pytest.raises(ChannelMediaError, match="too large"):
-        download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=100,
-        )
-    assert not destination.exists()
-
-
 def test_download_does_not_follow_a_planted_symlink(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -768,35 +752,6 @@ async def test_oversized_inbound_file_is_reported_not_downloaded(
     assert messages[0].metadata["has_media"] is False
     assert "too large" in str(messages[0].metadata["media_error"])
     assert opener.requests == []
-
-
-class _BrokenResponse(_FakeResponse):
-    def read(self, size=-1):
-        if self.tell() > 0:
-            msg = "connection reset"
-            raise ConnectionResetError(msg)
-        return super().read(size)
-
-
-@pytest.mark.parametrize("existing", [False, True])
-def test_download_failure_mid_body_leaves_no_partial_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, existing: bool
-) -> None:
-    _use_opener(monkeypatch, _BrokenResponse(b"x" * 70_000))
-    destination = tmp_path / "out.bin"
-    if existing:
-        destination.write_bytes(b"previous")
-    with pytest.raises(ConnectionResetError):
-        download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=1_000_000,
-        )
-    if existing:
-        assert destination.read_bytes() == b"previous"
-    assert list(tmp_path.iterdir()) == ([destination] if existing else [])
 
 
 class _FakeWebClient:

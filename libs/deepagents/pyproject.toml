@@ -31,7 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-aws = ["langchain-aws>=1.10.0,<2.0.0"]
+aws = ["langchain-aws>=1.10.2,<2.0.0"]
 quickjs = ["langchain-quickjs>=0.4.0"]
 video = ["av>=18.0.0", "pillow>=12.3.0"]
 
@@ -59,9 +59,9 @@ test = [
   "ty>=0.0.62,<1.0.0",
   "pytest-asyncio>=1.4.0",
   "langchain-tests>=1.2.0",
-  "langchain-openai>=1.8.7,<2.0.0",
+  "langchain-openai>=1.8.8,<2.0.0",
   # The `aws` extra, so payload tests can drive real langchain-aws chat models.
-  "langchain-aws>=1.10.0,<2.0.0",
+  "langchain-aws>=1.10.2,<2.0.0",
   "twine",
   "build",
   # Lazy-imported at runtime so the core package does

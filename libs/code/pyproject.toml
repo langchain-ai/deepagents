@@ -34,14 +34,14 @@ dependencies = [
 
     # Client-server architecture
     "langgraph-sdk>=0.4.14,<1.0.0",
-    "langgraph-cli[inmem]>=0.4.45,<1.0.0",
+    "langgraph-cli[inmem]>=0.5.0,<1.0.0",
     "langgraph-runtime-inmem>=0.39.0,<1.0.0",
     "httpx>=0.28.1",
 
     # Core model providers - others are added as optional
     "langchain-anthropic>=1.9.0,<2.0.0",
     "langchain-google-genai>=4.4.3,<5.0.0",
-    "langchain-openai>=1.8.7,<2.0.0",
+    "langchain-openai>=1.8.8,<2.0.0",
     # Require Pydantic 2.13+ explicitly to avoid Python 3.14 warnings from LangChain's v1 imports.
     "pydantic>=2.13.0,<3.0.0",
 
@@ -111,7 +111,7 @@ dependencies = [
 # Model providers
 anthropic = ["langchain-anthropic>=1.9.0,<2.0.0"]
 baseten = ["langchain-baseten>=0.2.7,<1.0.0"]
-bedrock = ["langchain-aws>=1.10.0,<2.0.0"]
+bedrock = ["langchain-aws>=1.10.2,<2.0.0"]
 cohere = ["langchain-cohere>=0.6.0,<1.0.0"]
 deepseek = ["langchain-deepseek>=1.2.1,<2.0.0"]
 fireworks = ["langchain-fireworks>=1.8.0,<2.0.0"]
@@ -127,7 +127,7 @@ nvidia = [
     "langchain-nvidia-ai-endpoints>=1.5.0,<2.0.0",
 ]
 ollama = ["langchain-ollama>=1.2.0,<2.0.0"]
-openai = ["langchain-openai>=1.8.7,<2.0.0"]
+openai = ["langchain-openai>=1.8.8,<2.0.0"]
 openrouter = ["langchain-openrouter>=0.3.0,<2.0.0"]
 perplexity = ["langchain-perplexity>=1.5.0,<2.0.0"]
 together = ["langchain-together>=0.4.0,<2.0.0"]

@@ -1968,23 +1968,28 @@ class TestFilesystemMiddleware:
         assert isinstance(result, ToolMessage)
         assert result.name == "example_tool"
 
-    @pytest.mark.parametrize("large_artifact", [False, True])
-    def test_intercept_long_toolmessage_artifact_and_metadata(self, *, large_artifact: bool) -> None:
-        """Keep small artifacts and message metadata, but drop oversized artifacts."""
+    @pytest.mark.parametrize(
+        "artifact_payload",
+        [
+            pytest.param(
+                {
+                    "checkpoint_ns": "tools:example",
+                    "id": UUID(int=1),
+                    "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                    "document": Document(page_content="short result"),
+                },
+                id="small",
+            ),
+            pytest.param({"structured_content": {"data": "x" * (10 * 1024**2)}}, id="large"),
+            pytest.param(object(), id="unserializable"),
+        ],
+    )
+    def test_intercept_long_toolmessage_artifact_and_metadata(self, artifact_payload: object) -> None:
+        """Keep artifacts and metadata intact when evicting tool result text."""
         backend, _ = _make_backend()
         middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=1000)
 
         large_content = "x" * 5000
-        artifact_payload = (
-            {"structured_content": {"data": "x" * (10 * 1024**2)}}
-            if large_artifact
-            else {
-                "checkpoint_ns": "tools:example",
-                "id": UUID(int=1),
-                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
-                "document": Document(page_content="short result"),
-            }
-        )
         tool_message = ToolMessage(
             content=large_content,
             tool_call_id="test_123",
@@ -1999,7 +2004,7 @@ class TestFilesystemMiddleware:
 
         assert isinstance(result, ToolMessage)
         assert "Tool result too large" in result.content
-        assert result.artifact == (None if large_artifact else artifact_payload)
+        assert result.artifact is tool_message.artifact
         assert result.tool_call_id == "test_123"
         assert result.name == "example_tool"
         assert result.id == "tool_msg_1"

@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, NoReturn, Protocol
+from typing import TYPE_CHECKING, NoReturn, Protocol
 
 import aiohttp
 from slack_sdk.errors import SlackApiError
@@ -28,7 +28,6 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.webhook.async_client import AsyncWebhookClient
 
-from deepagents_talon._files import open_private_writer
 from deepagents_talon.channels.base import (
     ChannelExposure,
     ChannelExposureEnv,
@@ -41,13 +40,13 @@ from deepagents_talon.channels.base import (
     max_media_bytes_from_env,
     message_with_media_paths,
     optional_str,
-    parse_content_length,
     parse_float,
     safe_filename_part,
     safe_suffix,
     split_csv,
     validate_media,
     with_media_error,
+    write_capped_attachment,
 )
 from deepagents_talon.commands import COMMANDS_BY_NAME
 from deepagents_talon.interfaces import (
@@ -1265,12 +1264,9 @@ def download_slack_file(
         raise ChannelMediaError(msg)
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})  # noqa: S310  # scheme checked above
     with _build_opener().open(request, timeout=timeout) as response:
-        length = response.headers.get("content-length")
-        expected = parse_content_length(length) if length is not None else None
-        if expected is not None and expected > max_bytes:
-            msg = f"media file is too large: {expected} bytes exceeds {max_bytes}"
-            raise ChannelMediaError(msg)
-        _write_capped(response, destination, max_bytes=max_bytes, expected=expected)
+        write_capped_attachment(
+            response, destination, max_bytes=max_bytes, require_exact_length=True
+        )
 
 
 def _is_file_host_url(url: str) -> bool:
@@ -1292,39 +1288,6 @@ def _is_file_host_url(url: str) -> bool:
 
 def _build_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(_RefuseRedirects)
-
-
-def _write_capped(
-    response: IO[bytes],
-    destination: Path,
-    *,
-    max_bytes: int,
-    expected: int | None,
-) -> None:
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open_private_writer(destination, exclusive=False) as file:
-        _copy_capped(response, file, max_bytes=max_bytes, expected=expected)
-
-
-def _copy_capped(
-    response: IO[bytes],
-    file: IO[bytes],
-    *,
-    max_bytes: int,
-    expected: int | None,
-) -> None:
-    total = 0
-    while chunk := response.read(64 * 1024):
-        total += len(chunk)
-        if total > max_bytes:
-            msg = f"media file is too large: more than {max_bytes} bytes"
-            raise ChannelMediaError(msg)
-        file.write(chunk)
-    # `HTTPResponse.read(amt)` returns `b""` on a premature EOF rather than
-    # raising, so a cut-short body would otherwise pass as a whole file.
-    if expected is not None and total != expected:
-        msg = f"media download was incomplete: {total} of {expected} bytes"
-        raise ChannelMediaError(msg)
 
 
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):

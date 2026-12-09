@@ -219,6 +219,8 @@ async def test_mcp_binding_preserves_optional_nested_schema(
         model=model, messages=[HumanMessage("write a song")], tools=[tool, local]
     )
     middleware = talon_mcp_middleware()
+    local_bound = model.bind_tools([local])
+    local_payload = model._get_request_payload(request.messages, **local_bound.kwargs)
 
     def bind(passed: ModelRequest) -> ModelRequest:
         bound = model.bind_tools(passed.tools)
@@ -227,7 +229,7 @@ async def test_mcp_binding_preserves_optional_nested_schema(
         remote_definition = definitions[0] if responses else definitions[0]["function"]
         local_definition = definitions[1] if responses else definitions[1]["function"]
         assert remote_definition.get("strict") is (False if responses else None)
-        assert "strict" not in local_definition
+        assert definitions[1] == local_payload["tools"][0]
         assert remote_definition["parameters"] == original
         assert local_definition["parameters"] == original
         return passed

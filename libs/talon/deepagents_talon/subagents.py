@@ -28,6 +28,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command  # tool schemas resolve return annotations
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
+from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
@@ -241,6 +242,7 @@ class TaskTools(AgentMiddleware):
         self._locals = {spec["name"]: cast("LocalSubAgent", spec.copy()) for spec in subagents}
         self._task: BaseTool | None = None
         self._available: dict[str, BaseTool] = {}
+        self._selection_index: MCPKeywordIndex | None = None
 
     def bind(
         self,
@@ -305,8 +307,20 @@ class TaskTools(AgentMiddleware):
                 )
 
         self._available = available
+        self._selection_index = None
         self._task = task
         return sorted(available)
+
+    def search_selectable_tools(self, query: str, limit: int) -> list[dict[str, str]]:
+        """Rank tools from the catalog bound for explicit per-task selection."""
+        if self._selection_index is None:
+            self._selection_index = MCPKeywordIndex(
+                [
+                    (item, (item.metadata or {}).get("_deepagents_talon_mcp_server", ""))
+                    for item in self._available.values()
+                ]
+            )
+        return self._selection_index.search(query, limit)
 
     async def _invoke_delegate(  # noqa: PLR0913  # mirrors task tool inputs and bound catalogs
         self,

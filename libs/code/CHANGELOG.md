@@ -17,6 +17,12 @@
 * **code:** open the MCP viewer from the header tool count ([#8288](https://github.com/langchain-ai/deepagents/issues/8288)) ([371ab87](https://github.com/langchain-ai/deepagents/commit/371ab878d81e028f8b84c00b09a1c845550fb5d3))
 * **code:** remove Argon from model recommendations ([#8287](https://github.com/langchain-ai/deepagents/issues/8287)) ([9e8563e](https://github.com/langchain-ai/deepagents/commit/9e8563e6535b982570a7352f4eb201c20242128a))
 
+### Dependencies
+
+- `langchain-aws`: `>=1.10.0,<2.0.0` → `>=1.10.2,<2.0.0` (`bedrock` extra)
+- `langchain-openai`: `>=1.8.7,<2.0.0` → `>=1.8.8,<2.0.0`
+- `langgraph-cli`: `>=0.4.45,<1.0.0` → `>=0.5.0,<1.0.0`
+
 ## [0.2.18](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.17...deepagents-code==0.2.18) (2026-12-07)
 
 ### Features

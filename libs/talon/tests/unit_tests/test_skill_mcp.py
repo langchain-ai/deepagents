@@ -372,7 +372,7 @@ async def test_keyword_mcp_search_does_not_load_schemas(
 def mcp_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     server = FastMCP("records")
 
-    @server.tool
+    @server.tool(annotations={"readOnlyHint": True})
     async def lookup(query: str) -> str:
         return query
 
@@ -402,6 +402,15 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
     )
     tools = (await mcp.load_mcp_tools(config)).tools
     selected = ["second_lookup", "first_lookup"]
+
+    @tool
+    def update_record() -> str:
+        """Update a record."""
+        return "updated"
+
+    update_record.metadata = {"_deepagents_talon_mcp": True}
+    tools = (*tools, update_record)
+    initial_selection = [*selected, update_record.name]
     schemas = {item.name: convert_to_openai_tool(item) for item in tools}
     compact = SummarizationToolMiddleware(
         SummarizationMiddleware(
@@ -438,7 +447,8 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
     selection = AIMessage(
         content="",
         tool_calls=[
-            {"name": "select_mcp_tools", "id": name, "args": {"names": [name]}} for name in selected
+            {"name": "select_mcp_tools", "id": name, "args": {"names": [name]}}
+            for name in initial_selection
         ],
     )
     expired_call = call("first_lookup", query="expired")
@@ -476,7 +486,7 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
         await resumed.invoke(AgentRequest("new", "new thread"))
         await resumed._graph.aupdate_state(
             {"configurable": {"thread_id": "legacy"}},
-            {"talon_mcp_selection": selected},
+            {"talon_mcp_selection": initial_selection},
         )
         await resumed.invoke(AgentRequest("legacy", "resume a legacy selection"))
         state = await resumed._graph.aget_state({"configurable": {"thread_id": "chat"}})
@@ -495,7 +505,7 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
     expected = [schemas[name] for name in selected]
     assert actual == [
         [],
-        expected,
+        [*expected, schemas[update_record.name]],
         expected,
         expected,
         expected,

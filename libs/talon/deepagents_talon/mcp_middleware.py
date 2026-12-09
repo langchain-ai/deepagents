@@ -51,6 +51,17 @@ def _ordinary_mcp_tools(tools: Iterable[object]) -> list[BaseTool]:
     ]
 
 
+def _is_read_only(item: BaseTool) -> bool:
+    metadata: object = item.metadata
+    for key in ("mcp", "tool", "annotations"):
+        metadata = metadata.get(key) if isinstance(metadata, dict) else None
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("read_only_hint") is True
+        and metadata.get("destructive_hint", False) is False
+    )
+
+
 def deferred_mcp_middleware(
     tools: Iterable[object],
     *,
@@ -103,11 +114,14 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         super().__init__()
         self.catalog: dict[str, list[str]] = {}
         self.names: set[str] = set()
+        self.read_only_names: set[str] = set()
         eligible = []
         for item in _ordinary_mcp_tools(tools):
             server = (item.metadata or {}).get("_deepagents_talon_mcp_server", "MCP")
             self.catalog.setdefault(server, []).append(item.name)
             self.names.add(item.name)
+            if _is_read_only(item):
+                self.read_only_names.add(item.name)
             eligible.append((item, server))
         self.tools = (
             [self._list_tool(), self._search_tool(eligible), self._select_tool()]
@@ -178,7 +192,7 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
 
     async def abefore_agent(
         self, state: _DeferredMCPState, runtime: Runtime
-    ) -> dict[str, int | str] | None:
+    ) -> dict[str, int | str | Overwrite] | None:
         del runtime
         message = next(
             (item for item in reversed(state["messages"]) if isinstance(item, HumanMessage)), None
@@ -190,10 +204,17 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
             or message.id == state.get("talon_mcp_operator_message")
         ):
             return None
-        return {
-            "talon_mcp_operator_turn": state.get("talon_mcp_operator_turn", 0) + 1,
+        turn = state.get("talon_mcp_operator_turn", 0) + 1
+        selected = state.get("talon_mcp_selection", {})
+        ages = dict.fromkeys(selected, turn) if isinstance(selected, list) else selected
+        retained = {name: age for name, age in ages.items() if name in self.read_only_names}
+        update: dict[str, int | str | Overwrite] = {
+            "talon_mcp_operator_turn": turn,
             "talon_mcp_operator_message": message.id,
         }
+        if retained != selected:
+            update["talon_mcp_selection"] = Overwrite(retained)
+        return update
 
     async def abefore_model(
         self, state: _DeferredMCPState, runtime: Runtime

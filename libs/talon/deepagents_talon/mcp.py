@@ -13,9 +13,12 @@ import logging
 import os
 import re
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
+from threading import Event, Lock
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import httpx2
@@ -40,6 +43,7 @@ from deepagents_talon.authorization import (
     set_authorization_attempt,
     set_authorization_invocation,
 )
+from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
     FileTokenStorage,
@@ -60,7 +64,7 @@ from deepagents_talon.mcp_oauth import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping, Sequence
 
     from fastmcp.client.transports import ClientTransport
     from langchain.mcp.elicitation import MCPElicitationResume
@@ -214,6 +218,38 @@ class MCPTools:
     servers: Sequence[MCPServerInfo]
 
 
+_DEFER_CONFIG_REFRESH: ContextVar[Callable[[Callable[[], None]], None] | None] = ContextVar(
+    "talon_defer_config_refresh", default=None
+)
+
+
+@contextmanager
+def track_mcp_edits() -> Generator[Event]:
+    """Publish refresh requests together when the interactive graph releases its turn."""
+    edited = Event()
+    lock = Lock()
+    refreshes: set[Callable[[], None]] = set()
+    closed = False
+
+    def record(refresh: Callable[[], None]) -> None:
+        # A synchronous config write can finish in its executor after cancellation.
+        with lock:
+            if closed:
+                refresh()
+            else:
+                refreshes.add(refresh)
+                edited.set()
+
+    with _DEFER_CONFIG_REFRESH.set(record):
+        try:
+            yield edited
+        finally:
+            with lock:
+                closed = True
+                for refresh in refreshes:
+                    refresh()
+
+
 class MCPToolProvider:
     """Load MCP tools and refresh them when their availability changes."""
 
@@ -228,7 +264,7 @@ class MCPToolProvider:
         self._lock = asyncio.Lock()
         self._config_store = MCPConfigStore(
             mcp_config_path(config),
-            self.request_refresh,
+            self._config_updated,
             agent_root=agent_workspace_root(config.env),
         )
 
@@ -244,7 +280,7 @@ class MCPToolProvider:
             tools = (*tools, self._status_tool())
         if self._oauth_servers:
             tools = (*tools, self._authorization_tool())
-        tools = (*tools, self._reload_tool(), *self._config_store.tools())
+        tools = (*tools, *self._config_store.tools())
         if len({tool.name for tool in tools}) != len(tools):
             msg = "MCP tool names conflict with Talon management tools"
             raise MCPConfigError(msg)
@@ -277,6 +313,13 @@ class MCPToolProvider:
         """Schedule an MCP configuration reload before the next agent turn."""
         self._refresh_revision += 1
 
+    def _config_updated(self) -> None:
+        defer = _DEFER_CONFIG_REFRESH.get()
+        if defer is None or _IN_SUBAGENT.get():
+            self.request_refresh()
+        else:
+            defer(self.request_refresh)
+
     async def _reload(self, *, force: bool) -> Sequence[BaseTool] | None:
         async with self._lock:
             revision = self._refresh_revision
@@ -291,21 +334,6 @@ class MCPToolProvider:
                 raise
             self._applied_revision = revision
             return tools
-
-    def _reload_tool(self) -> BaseTool:
-        @tool(
-            "reload_mcp_configuration",
-            description=(
-                "Reload Talon's configured MCP servers before the next agent turn. "
-                "Use after the operator changes the MCP configuration. Verify activation "
-                "with get_agent_tools; running tasks retain their original capabilities."
-            ),
-        )
-        def reload_mcp_configuration() -> dict[str, str]:
-            self.request_refresh()
-            return {"status": "scheduled", "available": "after_successful_reload"}
-
-        return reload_mcp_configuration
 
     def _observe_login_failure[Result](
         self, name: str, operation: Callable[..., Awaitable[Result]]

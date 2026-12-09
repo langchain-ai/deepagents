@@ -200,7 +200,7 @@ class MCPConfigStore:
                 expected_revision: Revision returned by get_mcp_configuration.
 
             Changes can execute commands or send credentials to configured URLs.
-            Saved changes activate only after a successful reload before the next turn.
+            After this chat turn, Talon reloads saved changes and continues authorized work.
             Use get_agent_tools to verify activation. Running tasks retain old capabilities.
             """
             return self._update(server_name, server, expected_revision)

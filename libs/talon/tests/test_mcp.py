@@ -405,32 +405,14 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     assert status.invoke({}) == (ok,)
 
 
-async def test_mcp_reload_tool_schedules_refresh_without_configuration(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_mcp_config_tools_without_servers(tmp_path: Path) -> None:
     provider = MCPToolProvider(
-        _config(
-            tmp_path,
-            {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")},
-        )
+        _config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")})
     )
-    reload_tool = (await provider.load()).tools[0]
-
-    result = reload_tool.invoke({})
-
-    assert reload_tool.name == "reload_mcp_configuration"
-    assert result == {"status": "scheduled", "available": "after_successful_reload"}
-
-    async def load() -> SimpleNamespace:
-        return SimpleNamespace(
-            tools=(StructuredTool(name="refreshed", description="", args_schema={}),)
-        )
-
-    monkeypatch.setattr(provider, "load", load)
-    refreshed = await provider.refresh_if_needed()
-    assert refreshed is not None
-    assert [tool.name for tool in refreshed] == ["refreshed"]
+    assert {tool.name for tool in (await provider.load()).tools} == {
+        "get_mcp_configuration",
+        "update_mcp_server",
+    }
 
 
 async def test_mcp_tool_provider_serializes_concurrent_refreshes(

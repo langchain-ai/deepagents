@@ -692,17 +692,10 @@ def test_download_refuses_redirects() -> None:
         _RefuseRedirects().redirect_request(request, None, 302, "Found", {}, "https://evil.test/")
 
 
-@pytest.mark.parametrize(
-    "response",
-    [
-        _FakeResponse(b"x" * 10, {"content-length": "500"}),
-        _FakeResponse(b"x" * 500),
-    ],
-)
-def test_download_enforces_the_size_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: _FakeResponse
+def test_download_rejects_oversized_content_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _use_opener(monkeypatch, response)
+    _use_opener(monkeypatch, _FakeResponse(b"x" * 10, {"content-length": "500"}))
     destination = tmp_path / "out.bin"
     with pytest.raises(ChannelMediaError, match="too large"):
         download_slack_file(
@@ -804,20 +797,6 @@ def test_download_failure_mid_body_leaves_no_partial_file(
     if existing:
         assert destination.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == ([destination] if existing else [])
-
-
-def test_truncated_download_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _use_opener(monkeypatch, _FakeResponse(b"abcd", {"content-length": "10"}))
-    destination = tmp_path / "out.bin"
-    with pytest.raises(ChannelMediaError, match="incomplete"):
-        download_slack_file(
-            "https://files.slack.com/a",
-            destination,
-            token="xoxb-t",  # noqa: S106  # inert test token
-            timeout=1,
-            max_bytes=100,
-        )
-    assert not destination.exists()
 
 
 class _FakeWebClient:

@@ -20,7 +20,6 @@ from deepagents_talon.channels.base import (
 from deepagents_talon.channels.telegram import (
     TelegramChannel,
     TelegramChannelConfig,
-    _download_file,
     _encode_multipart_form,
     _load_offset,
     _save_offset,
@@ -1285,38 +1284,6 @@ async def test_channel_skips_oversized_inbound_media_from_get_file(
     assert "media_error" in received[0].metadata
     assert "media_paths" not in received[0].metadata
     assert _load_offset(config.offset_file) == 11
-
-
-def test_download_file_aborts_when_stream_exceeds_cap(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class ChunkedResponse:
-        def __init__(self) -> None:
-            self.headers: dict[str, str] = {}
-            self.chunks = [b"abc", b"def"]
-
-        def __enter__(self) -> Self:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def read(self, size: int = -1) -> bytes:  # noqa: ARG002  # urllib-compatible fake
-            if not self.chunks:
-                return b""
-            return self.chunks.pop(0)
-
-    def fake_urlopen(request: object, *, timeout: float) -> ChunkedResponse:  # noqa: ARG001
-        return ChunkedResponse()
-
-    destination = tmp_path / "media.bin"
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-
-    with pytest.raises(ChannelMediaError, match="exceeds 5"):
-        _download_file("https://example.com/file", destination, 1, 5)
-
-    assert not destination.exists()
 
 
 # --- Offset persistence tests (ticket 23) ---

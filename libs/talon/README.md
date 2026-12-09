@@ -593,8 +593,8 @@ Telegram, or another interactive channel, ask Talon to authenticate that configu
 server. Talon calls the narrow `authenticate_mcp_server` capability, sends the
 authorization link directly to the originating conversation, and waits for the same
 operator to paste the full callback URL. The authorization link and callback bypass
-the model context and traces. Newly discovered tools are available on the next channel
-turn after login completes.
+the model context and traces. When login completes, Talon refreshes the tools and continues the
+authorized work in the same conversation.
 
 Run `deepagents-talon mcp config` to print the resolved config path. The terminal-only
 `deepagents-talon mcp login <server>` flow remains available as an alternative.

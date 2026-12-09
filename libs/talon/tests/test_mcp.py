@@ -42,7 +42,7 @@ from deepagents_talon.mcp import (
     load_mcp_tools,
     login_mcp_server,
     mcp_config_path,
-    track_mcp_edits,
+    track_mcp_changes,
 )
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
@@ -412,7 +412,7 @@ async def test_mcp_edits_refresh_once_at_turn_end(tmp_path: Path) -> None:
     )
     tools = {tool.name: tool for tool in (await provider.load()).tools}
     assert set(tools) == {"get_mcp_configuration", "update_mcp_server"}
-    with track_mcp_edits(interactive=True):
+    with track_mcp_changes(interactive=True):
         for name in ("one", "two"):
             view = tools["get_mcp_configuration"].invoke({})
             result = await tools["update_mcp_server"].ainvoke(
@@ -681,7 +681,7 @@ async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     await _assert_refresh_scheduled(provider, monkeypatch)
     assert [type(event) for event in events] == [AuthorizationCompleted]
     assert isinstance(events[0], AuthorizationCompleted)
-    assert events[0].terminal is True
+    assert not events[0].terminal
 
 
 async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persist(

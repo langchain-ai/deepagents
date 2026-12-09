@@ -90,7 +90,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
 )
-from deepagents_talon.mcp import _cancel_mcp_elicitation, track_mcp_edits
+from deepagents_talon.mcp import _cancel_mcp_elicitation, track_mcp_changes
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
@@ -1217,17 +1217,13 @@ class DeepAgentRuntime:
         Raises:
             RuntimeError: If the runtime has not been started.
         """
-        graph, snapshot = await self._graph_snapshot()
         pending = self.background.results(request.conversation_id)
         activity = self._activity_callback(request)
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
         try:
-            async with self._turn_scope(request, graph, snapshot, pending=pending):
-                with track_mcp_edits(interactive=request.can_continue is not None) as edits:
-                    text = await self._invoke_until_text(request, activity)
-                if edits.edited:
-                    text = await self._continue_after_mcp_edit(request, activity, text)
+            with _track_consumed_results(request.conversation_id, pending):
+                text = await self._run_main_turns(request, activity, pending)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1242,28 +1238,43 @@ class DeepAgentRuntime:
         # knows whether the reply it is holding actually gets delivered.
         return AgentResult(text=text, background_results=tuple(pending))
 
-    async def _continue_after_mcp_edit(
-        self, request: AgentRequest, activity: AgentActivityCallback | None, reply: str
+    async def _run_main_turns(
+        self, request: AgentRequest, activity: AgentActivityCallback | None, pending: dict[str, str]
     ) -> str:
-        if request.can_continue is None or not request.can_continue():
-            return ""
-        graph, snapshot = await self._graph_snapshot()
-        if self._mcp_reload_failed or self.refresh_tools is None:
-            followup = (
-                "MCP configuration was saved, but the reload failed. "
-                "The previous tools are still active."
-            )
-        else:
-            async with self._turn_scope(request, graph, snapshot):
-                if not request.can_continue():
-                    return ""
-                followup = await self._invoke_until_text(
-                    request,
-                    activity,
-                    prompt="MCP reloaded. Continue outstanding authorized work "
-                    "without repeating the edit or the preceding reply.",
+        replies: list[str] = []
+        refresh_reason = None
+        while True:
+            graph, snapshot = await self._graph_snapshot()
+            if refresh_reason and (self._mcp_reload_failed or self.refresh_tools is None):
+                replies.append(
+                    f"{refresh_reason}, but the reload failed. The previous tools are still active."
                 )
-        return "\n\n".join(part for part in (reply, followup) if part)
+                break
+            async with self._turn_scope(
+                request, graph, snapshot, pending=None if replies else pending
+            ):
+                with track_mcp_changes(interactive=request.can_continue is not None) as changes:
+                    if refresh_reason is None:
+                        reply = await self._invoke_until_text(request, activity)
+                    elif request.can_continue and request.can_continue():
+                        reply = await self._invoke_until_text(
+                            request,
+                            activity,
+                            prompt="MCP tools were refreshed. Continue authorized "
+                            "work without repeating completed actions or earlier replies.",
+                        )
+                    else:
+                        return ""
+            replies.append(reply)
+            # A login in the post-edit turn can unlock another set of tools.
+            if not changes.logged_in and (refresh_reason or not changes.edited):
+                break
+            if request.can_continue is None or not request.can_continue():
+                return ""
+            refresh_reason = (
+                "MCP configuration was saved" if changes.edited else "MCP login succeeded"
+            )
+        return "\n\n".join(reply for reply in replies if reply)
 
     async def _graph_snapshot(self, *, planner: bool = False) -> tuple[object, ApprovalSnapshot]:
         if not planner:
@@ -1322,9 +1333,6 @@ class DeepAgentRuntime:
             if not planner:
                 self._hooks.set(await self._load_turn_hooks(request))
             with (
-                _track_consumed_results(request.conversation_id, pending)
-                if pending is not None
-                else contextlib.nullcontext(),
                 progress_messages(None if planner else request.message_handler, self.verbosity),
                 question_scope(None if planner else _question_handler_from_request(request)),
                 file_scope(None if planner else request.file_handler),

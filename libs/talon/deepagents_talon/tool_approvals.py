@@ -188,19 +188,17 @@ def extract_approval_batch(
 
 async def resume_interrupts[State](  # noqa: PLR0913  # Each caller supplies its graph and approval policies.
     state: State,
-    interrupts_from: Callable[[State], Sequence[object]],
     hooks: TalonHooks | None,
     approve: Callable[[Sequence[object]], Awaitable[dict[str, object]]] | None,
     invoke: Callable[[Command], Awaitable[State]],
     *,
     recursion_limit: int,
     approval_limit: int,
-    limit_error: str,
 ) -> State:
     """Resume hook and approval interrupts until completion, pause, or the caller's limit."""
     approvals = 0
     for _ in range(max(recursion_limit, approval_limit)):
-        if not (interrupts := interrupts_from(state)):
+        if not (interrupts := _interrupts(state)):
             return state
         pending, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
         if pending:
@@ -211,7 +209,15 @@ async def resume_interrupts[State](  # noqa: PLR0913  # Each caller supplies its
             approvals += 1
             responses.update(await approve(pending))
         state = await invoke(Command(resume=responses))
-    raise RuntimeError(limit_error)
+    msg = "hook or tool approval resume limit exceeded"
+    raise RuntimeError(msg)
+
+
+def _interrupts(state: object) -> tuple[object, ...]:
+    interrupts = state.get("__interrupt__") if isinstance(state, Mapping) else None
+    if not isinstance(interrupts, Sequence) or isinstance(interrupts, (str, bytes, bytearray)):
+        return ()
+    return tuple(interrupts)
 
 
 def _action_requests(value: object) -> tuple[Mapping[str, object], ...]:

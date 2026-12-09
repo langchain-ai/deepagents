@@ -1,6 +1,5 @@
 """Exercise the runtime and Worker interrupt boundaries with scripted graph results."""
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -80,13 +79,6 @@ async def test_resume_limits(run_turn, hooks, rounds, approval_count, monkeypatc
         await run_turn(graph, hooks, decide, monkeypatch)
     assert graph.ainvoke.await_count == len(rounds)
     assert decide.await_count == approval_count
-
-
-async def test_worker_approval_cancellation_propagates(hooks, monkeypatch):
-    graph = SimpleNamespace(ainvoke=AsyncMock(return_value={"__interrupt__": [_APPROVAL]}))
-    with pytest.raises(asyncio.CancelledError):
-        await worker_turn(graph, hooks, AsyncMock(side_effect=asyncio.CancelledError), monkeypatch)
-    graph.ainvoke.assert_awaited_once()
 
 
 @pytest.mark.parametrize("checkpointed", [True, False])

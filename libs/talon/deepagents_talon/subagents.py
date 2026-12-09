@@ -452,23 +452,19 @@ async def _invoke_fresh_graph(
     invoke_kwargs: dict[str, Any] = {"context": hooks.context} if hooks is not None else {}
 
     async def invoke(payload: dict[str, object] | Command) -> dict[str, object]:
-        return await graph.ainvoke(payload, run_config, **invoke_kwargs)
-
-    def interrupts_from(state: dict[str, object]) -> Sequence[object]:
+        result = await graph.ainvoke(payload, run_config, **invoke_kwargs)
         if hooks is not None:
-            hooks.record(state)
-        return cast("Sequence[object]", state.get("__interrupt__", ()))
+            hooks.record(result)
+        return result
 
     approval = ACTIVE_SUBAGENT_APPROVAL.get() if checkpointer is not False else None
     return await resume_interrupts(
         await invoke(task),
-        interrupts_from,
         hooks,
         approval.resolve if approval else None,
         invoke,
         recursion_limit=_FRESH_AGENT_RECURSION_LIMIT,
         approval_limit=DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
-        limit_error="Subagent exceeded its hook or tool approval resume limit",
     )
 
 

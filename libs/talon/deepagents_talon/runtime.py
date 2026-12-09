@@ -1621,13 +1621,11 @@ class DeepAgentRuntime:
             raise
         return await resume_interrupts(
             state,
-            _interrupts_from_state,
             self._hooks.get(),
             partial(self._build_approval_resume, request),
             invoke,
             recursion_limit=self.recursion_limit,
             approval_limit=DEFAULT_MAX_APPROVAL_ROUNDS,
-            limit_error="agent hit hook or tool approval interrupt limit",
         )
 
     def _skills_changed(self, conversation_id: str) -> bool:
@@ -1916,13 +1914,6 @@ def _routed_memory_path(raw: str, memory_dir: Path | None) -> str | None:
     if resolved == root or not resolved.is_relative_to(root):
         return None
     return str(memory_dir / resolved.relative_to(root))
-
-
-def _interrupts_from_state(state: object) -> tuple[object, ...]:
-    interrupts = state.get("__interrupt__") if isinstance(state, Mapping) else None
-    if not isinstance(interrupts, Sequence) or isinstance(interrupts, (str, bytes, bytearray)):
-        return ()
-    return tuple(interrupts)
 
 
 async def _approval_decision(

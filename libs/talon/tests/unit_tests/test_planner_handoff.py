@@ -11,11 +11,11 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.archive import planner_history_tools
+from deepagents_talon.archive import ScanLimitError, conversation_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
@@ -1031,8 +1031,9 @@ async def test_planner_off_retry_recovers_timed_out_delivery(
         await host.stop()
 
 
+@pytest.mark.parametrize("scoped_error", [False, True], ids=["results", "scoped-error"])
 async def test_old_home_loses_planner_history_access_during_rebind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scoped_error: bool
 ) -> None:
     channel = _operator_channel("owner-1")
     agent = _PlannerCapableAgent()
@@ -1040,19 +1041,19 @@ async def test_old_home_loses_planner_history_access_during_rebind(
     release_search = asyncio.Event()
     denied: list[str] = []
     calls = {
-        "search_planner_history": {"query": "private update"},
-        "read_planner_history": {"session_id": "planner:0"},
-        "list_planner_history": {},
+        "search_conversations": {"source": "planner", "query": "private update"},
+        "read_conversation": {"source": "planner", "session_id": "planner:0"},
+        "list_conversations": {"source": "planner"},
     }
     config = TalonConfig.from_env({}, base_home=tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     async with open_archive(tmp_path / "history.sqlite") as archive:
         tools = {
             item.name: item
-            for item in planner_history_tools(archive, current_planner_history_scope)
+            for item in conversation_tools(
+                archive, current_planner_history_scope, planner_scope=current_planner_history_scope
+            )
         }
-        for item in tools.values():
-            item.handle_tool_error = False
         search_page = archive.search_page
 
         async def paused_search(
@@ -1060,6 +1061,9 @@ async def test_old_home_loses_planner_history_access_during_rebind(
         ) -> SearchPage:
             captured_search.set()
             await release_search.wait()
+            if scoped_error:
+                msg = "private scan position"
+                raise ScanLimitError(msg, resume=42)
             return await search_page(scope, query=query, after=after, limit=limit)
 
         monkeypatch.setattr(archive, "search_page", paused_search)
@@ -1070,13 +1074,11 @@ async def test_old_home_loses_planner_history_access_during_rebind(
                 await request.planner_message_handler("Record a private update")
             else:
                 with _planner_home_scope(request):
-                    search = tools["search_planner_history"]
-                    with pytest.raises(ToolException, match="Home Conversation"):
-                        await search.ainvoke(calls[search.name])
+                    search = tools["search_conversations"]
+                    assert "Home Conversation" in await search.ainvoke(calls[search.name])
                     denied.append("in-flight search")
                     for name, arguments in calls.items():
-                        with pytest.raises(ToolException, match="Home Conversation"):
-                            await tools[name].ainvoke(arguments)
+                        assert "Home Conversation" in await tools[name].ainvoke(arguments)
                         denied.append(name)
             return AgentResult(text="done")
 

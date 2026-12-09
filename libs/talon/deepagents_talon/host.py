@@ -3415,9 +3415,10 @@ def _conversation_key(provider: str, conversation_id: str) -> str:
 
 def _format_planner_delivery_prompt(message: str) -> str:
     return (
-        "The persistent Planner sent the following message for the Owner. "
-        "Relay or contextualize it concisely in your reply, or stay silent if nothing needs to "
-        "be sent.\n\n<planner_message>\n"
+        "The persistent Planner sent the following message. If it explicitly requests work "
+        "for Main, handle it within existing approval controls and send the receipt back via "
+        "`message_planner`, not as an Owner reply. Otherwise, relay only Owner-directed content "
+        "concisely, or stay silent if nothing needs to be sent.\n\n<planner_message>\n"
         f"{message}\n</planner_message>"
     )
 

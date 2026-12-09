@@ -572,14 +572,13 @@ async def message_planner(message: str) -> str:
 
 @tool
 async def message_main_agent(message: str) -> str:
-    """Queue an update, blocker, or clarifying question for the Main Agent.
+    """Queue a work handoff for Main or a material message for the Owner.
 
     Delivers through the Main Agent in the bound Home Conversation without
-    interrupting an active human turn. Use sparingly for material updates,
-    completions, blockers, or clarifying questions.
+    interrupting an active human turn. Queueing does not start the work.
 
     Args:
-        message: Concise message for the Main Agent to relay to the Owner.
+        message: Explicit work request for Main, or concise Owner-directed content.
     """
     handler = PLANNER_MAIN_AGENT_HANDLER.get()
     if handler is None:

@@ -33,8 +33,8 @@ def resolve_owner_ls_user_id() -> str | None:
     """Return the LangSmith user ID of the person running dcode, if known.
 
     Tries the tracing key first, then any different personal key the user set
-    in the canonical `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY` variables (launch
-    shell or project `.env`), so a user who traces through a shared
+    in the canonical `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY` variables of the
+    shell that launched dcode, so a user who traces through a shared
     `DEEPAGENTS_CODE_LANGSMITH_API_KEY` is still identified. A personal key is
     only sent to the endpoint configured beside it, never to the agent's
     tracing endpoint. Each outcome, including failures and timeouts, is cached

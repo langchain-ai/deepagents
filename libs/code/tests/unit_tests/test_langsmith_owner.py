@@ -103,6 +103,19 @@ def test_unidentified_owner_is_omitted_and_not_retried(
     assert lookups == [("shared", _TRACING_ENDPOINT)]
 
 
+def test_project_dotenv_key_is_never_used(
+    monkeypatch: pytest.MonkeyPatch, lookups: list[tuple[str, str]]
+) -> None:
+    _trace_through_shared_key(monkeypatch, personal_key=None)
+    planted = config_mod._langsmith_selectors_from({"LANGSMITH_API_KEY": "personal"})
+    monkeypatch.setattr(config_mod._bootstrap_state, "user_langsmith_env", planted)
+
+    config = build_stream_config("thread-1", None)
+
+    assert OWNER_METADATA_KEY not in config["metadata"]
+    assert lookups == [("shared", _TRACING_ENDPOINT)]
+
+
 def test_no_lookup_when_tracing_is_off(
     monkeypatch: pytest.MonkeyPatch, lookups: list[tuple[str, str]]
 ) -> None:

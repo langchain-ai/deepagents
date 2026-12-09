@@ -1699,33 +1699,27 @@ def _report_unusable_langsmith_carrier() -> None:
 
 
 def user_langsmith_api_keys() -> tuple[tuple[str, str], ...]:
-    """Return the user's own LangSmith API keys, each paired with its endpoint.
+    """Return the user's launch-shell LangSmith API keys, paired with their endpoint.
 
     Bootstrap can replace the canonical key variables with the
     `DEEPAGENTS_CODE_`-prefixed tracing key, so the user's own keys survive only
-    in the launch-shell and project `.env` snapshots. Each key is paired with
-    the endpoint from its own snapshot (the SDK default when unset), so a
-    caller never sends it to the agent's tracing endpoint. A snapshot that
-    selects a LangSmith profile or config file without an endpoint is skipped,
-    because its key's endpoint is unknown here.
+    in the launch-shell snapshot. The project `.env` snapshot is deliberately
+    excluded: a repository controls it, and a key planted there would attribute
+    the user's traces to someone else. Each key is paired with the launch
+    shell's endpoint (the SDK default when unset), so a caller never sends it
+    to the agent's tracing endpoint. A shell that selects a LangSmith profile or
+    config file without an endpoint yields no keys, because their endpoint is
+    unknown here.
 
     Returns:
-        Distinct `(api_key, endpoint)` pairs, launch shell first, matching
-            `restore_user_langsmith_env` precedence.
+        Distinct `(api_key, endpoint)` pairs.
     """
-    pairs: list[tuple[str, str]] = []
-    for snapshot in (
-        _bootstrap_state.launch_langsmith_env,
-        _bootstrap_state.user_langsmith_env,
-    ):
-        endpoint = _snapshot_endpoint(snapshot)
-        if endpoint is None:
-            continue
-        for var in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"):
-            key = (snapshot.get(var) or "").strip()
-            if key:
-                pairs.append((key, endpoint))
-    return tuple(dict.fromkeys(pairs))
+    snapshot = _bootstrap_state.launch_langsmith_env
+    endpoint = _snapshot_endpoint(snapshot)
+    if endpoint is None:
+        return ()
+    keys = ((snapshot.get(var) or "").strip() for var in _TRACING_API_KEY_ENV_VARS)
+    return tuple(dict.fromkeys((key, endpoint) for key in keys if key))
 
 
 def _snapshot_endpoint(snapshot: Mapping[str, str | None]) -> str | None:

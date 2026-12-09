@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sys
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
@@ -24,9 +25,9 @@ from langchain.agents.middleware.types import (
 from langchain.tools import BaseTool, ToolRuntime
 from langchain_core._api import beta
 from langchain_core.callbacks import BaseCallbackManager
-from langchain_core.messages import SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolCall, ToolMessage
 from langchain_core.runnables.config import patch_config
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import StructuredTool, Tool
 from langgraph.channels import DeltaChannel
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -114,6 +115,20 @@ def _resolve_mode(
         case _:
             msg = "`mode` must be one of 'thread', 'turn', or 'call'."
             raise ValueError(msg)
+
+
+def _is_openai_responses_model(model: object) -> bool:
+    """Whether `model` is a `langchain_openai` chat model set to the Responses API.
+
+    Reads `sys.modules` rather than importing `langchain_openai`, which this
+    package does not depend on: an instance of its classes implies it is loaded.
+    """
+    base = sys.modules.get("langchain_openai.chat_models.base")
+    return (
+        base is not None
+        and isinstance(model, base.BaseChatOpenAI)
+        and bool(model.use_responses_api)
+    )
 
 
 def _new_slot_id() -> str:
@@ -267,6 +282,10 @@ class CodeInterpreterMiddleware(
                 where the checkpointer is not fully trusted. Use the same key across
                 all processes that share a thread, and rotate it by starting fresh
                 threads.
+        freeform_input: If `True`, a `langchain_openai` chat model built with
+            `use_responses_api=True` gets the tool as a custom (freeform) tool
+            whose input is the script itself rather than a JSON `code` string.
+            Other models keep the JSON tool. Default `False`.
 
     Example:
         ```python
@@ -300,6 +319,7 @@ class CodeInterpreterMiddleware(
         mode: PersistenceMode | None = None,
         max_snapshot_bytes: int | None = None,
         snapshot_signing_key: str | bytes | None = None,
+        freeform_input: bool = False,
     ) -> None:
         """Initialize REPL middleware state and build the exposed eval tool."""
         super().__init__()
@@ -349,6 +369,7 @@ class CodeInterpreterMiddleware(
         self._base_prompt_cache: dict[bool, str] = {}
         self._ptc_tools_by_slot: dict[str, tuple[BaseTool, ...]] = {}
         self.tools: list[BaseTool] = [self._build_tool()]
+        self._freeform_tool = self._build_freeform_tool() if freeform_input else None
 
     def _build_tool(self) -> BaseTool:
         tool_name = self._tool_name
@@ -454,6 +475,23 @@ class CodeInterpreterMiddleware(
             infer_schema=False,
             args_schema=EvalSchema,
             metadata={"ls_code_input_language": "javascript"},
+        )
+
+    def _build_freeform_tool(self) -> Tool:
+        """Build the custom-tool definition bound in place of the JSON tool.
+
+        Only the model sees it; the agent still runs the JSON tool, after
+        `_with_code_args` renames the argument.
+        """
+        return Tool(
+            name=self._tool_name,
+            func=None,
+            description=(
+                f"{self.tools[0].description} Send the JavaScript source itself "
+                "as the input, not JSON. "
+                f"{render_eval_tool_code_doc(mode=self._mode)}"
+            ),
+            metadata={"type": "custom_tool"},
         )
 
     def _ptc_tool_names(self) -> set[str]:
@@ -610,11 +648,7 @@ class CodeInterpreterMiddleware(
     ) -> ModelResponse[ResponseT]:
         """Inject the REPL's system-prompt snippet on every model call."""
         prompt = self._prepare_for_call(request)
-        return handler(
-            request.override(
-                system_message=self._extend(request.system_message, prompt)
-            ),
-        )
+        return self._with_code_args(handler(self._override_request(request, prompt)))
 
     async def awrap_model_call(
         self,
@@ -625,11 +659,47 @@ class CodeInterpreterMiddleware(
     ) -> ModelResponse[ResponseT]:
         """(async) Inject the REPL's system-prompt snippet on every model call."""
         prompt = self._prepare_for_call(request)
-        return await handler(
-            request.override(
-                system_message=self._extend(request.system_message, prompt)
-            ),
+        return self._with_code_args(
+            await handler(self._override_request(request, prompt))
         )
+
+    def _override_request(
+        self, request: ModelRequest[ContextT], prompt: str
+    ) -> ModelRequest[ContextT]:
+        """Add the prompt, and swap in the freeform tool for OpenAI Responses."""
+        system_message = self._extend(request.system_message, prompt)
+        if self._freeform_tool is None or not _is_openai_responses_model(request.model):
+            return request.override(system_message=system_message)
+        tools = [
+            self._freeform_tool
+            if isinstance(tool, BaseTool) and tool.name == self._tool_name
+            else tool
+            for tool in request.tools
+        ]
+        return request.override(system_message=system_message, tools=tools)
+
+    def _with_code_args(
+        self, response: ModelResponse[ResponseT]
+    ) -> ModelResponse[ResponseT]:
+        """Rename a freeform call's `__arg1` argument to the JSON tool's `code`."""
+        if self._freeform_tool is None:
+            return response
+        result = [
+            message.model_copy(
+                update={"tool_calls": [self._code_args(c) for c in message.tool_calls]}
+            )
+            if isinstance(message, AIMessage)
+            else message
+            for message in response.result
+        ]
+        return replace(response, result=result)
+
+    def _code_args(self, tool_call: ToolCall) -> ToolCall:
+        """Map this tool's custom-tool `__arg1` input onto `code`."""
+        args = tool_call["args"]
+        if tool_call["name"] != self._tool_name or set(args) != {"__arg1"}:
+            return tool_call
+        return {**tool_call, "args": {"code": args["__arg1"]}}
 
     def _base_prompt(self, *, ptc_attached: bool) -> str:
         """Return the base REPL system prompt, rendered lazily and memoized.

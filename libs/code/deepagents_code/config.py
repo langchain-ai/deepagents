@@ -3214,14 +3214,11 @@ execution (`execute`), and file writes (`write_file`, `edit_file`, MCP
 write tools) are deliberately excluded — they are HITL-gated outside the
 REPL, and PTC bypasses `interrupt_on`, so including them would silently
 escalate privileges. Users who need network or subagent access from inside
-the REPL must list those tools explicitly (which signals intent at config
-time) or use `interpreter_ptc="all"` with the unsafe acknowledgement.
+the REPL must list those tools explicitly (which signals intent at config time).
 """
 
 INTERPRETER_PTC_ALL_SENTINEL = "all"
-"""Sentinel string for `interpreter_ptc="all"` — resolved at agent-build time
-from the live tool list. Requires `interpreter_ptc_acknowledge_unsafe=True`
-when `auto_approve` is `False`."""
+"""Deprecated agent-build-time preset; use an explicit allowlist instead."""
 
 INTERPRETER_PTC_SAFE_SENTINEL = "safe"
 """Sentinel string for `interpreter_ptc="safe"` — expanded from
@@ -3266,6 +3263,8 @@ def _parse_interpreter_ptc(
     if isinstance(raw, list):
         if not raw:
             return False
+        from deepagents_code._ptc_selectors import parse_mcp_selector
+
         names: list[str] = []
         for entry in raw:
             if not isinstance(entry, str) or not entry.strip():
@@ -3282,6 +3281,7 @@ def _parse_interpreter_ptc(
                     "(optionally with the 'safe' preset)."
                 )
                 raise ValueError(msg)
+            parse_mcp_selector(cleaned)
             names.append(cleaned)
         return names
     msg = (

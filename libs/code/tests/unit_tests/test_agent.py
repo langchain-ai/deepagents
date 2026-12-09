@@ -5680,6 +5680,47 @@ class TestCreateCliAgentInterpreterWiring:
         assert len(middlewares) == 1
         assert middlewares[0]._ptc == ["nope", "grep"]
 
+    def test_ptc_mcp_selector_respects_loaded_tool_identity(
+        self, tmp_path: Path
+    ) -> None:
+        from langchain_core.tools import tool
+
+        from deepagents_code._js_cost import CostAwareCodeInterpreterMiddleware
+
+        @tool
+        def slack_read_threads() -> str:
+            """List threads."""
+            return ""
+
+        reader = slack_read_threads.model_copy(
+            update={
+                "metadata": {
+                    "_deepagents_code_mcp_server": "slack",
+                    "_deepagents_code_mcp_tool": "read_threads",
+                    "readOnlyHint": True,
+                }
+            }
+        )
+        unregistered = reader.model_copy(update={"name": "slack_read_hidden"})
+        interpreter = next(
+            middleware
+            for middleware in self._capture_middleware(
+                tmp_path,
+                enable_interpreter=True,
+                interpreter_config=self._interpreter_config(
+                    ptc=["safe", "mcp:slack/read_*"]
+                ),
+                tools=[reader],
+                mcp_tools=[reader, unregistered],
+            )
+            if isinstance(middleware, CostAwareCodeInterpreterMiddleware)
+        )
+        state = {"_quickjs_slot_id": "test-slot"}
+        request = Mock(tools=[slack_read_threads, unregistered, reader], state=state)
+        request.override.side_effect = lambda **kw: Mock(state=state, **kw)
+        interpreter._prepare_for_call(request)
+        assert interpreter._tools_for_eval("test-slot") == (reader,)
+
     def test_raises_on_ptc_all_without_acknowledge(self, tmp_path: Path) -> None:
         from langchain_core.tools import tool
 
@@ -5859,7 +5900,9 @@ class TestResolvePtcOption:
         )
         assert result == ["glob", "grep", "read_file"]
 
-    def test_all_with_auto_approve_skips_ack_check(self) -> None:
+    def test_all_still_works_but_warns_in_auto_approve(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         from deepagents_code.agent import _resolve_ptc_option
 
         result = _resolve_ptc_option(
@@ -5872,6 +5915,7 @@ class TestResolvePtcOption:
         # `all` enumerates only the tools passed to `create_cli_agent`; SDK
         # runtime built-ins are injected later and are not enumerable here.
         assert sorted(result) == ["delete", "grep", "read_file", "write_file"]
+        assert "interpreter.ptc='all' is deprecated" in caplog.text
 
     @staticmethod
     def _tools_with_task() -> list:

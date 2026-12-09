@@ -53,6 +53,13 @@ def parse_interpreter_tools(raw: str) -> str | list[str] | Invalid:
             "'all' cannot be combined with other tools; use 'all' on its own "
             "or list explicit tool names (optionally with the 'safe' preset)"
         )
+    from deepagents_code._ptc_selectors import parse_mcp_selector
+
+    try:
+        for name in names:
+            parse_mcp_selector(name)
+    except ValueError as exc:
+        return Invalid(str(exc))
     return names
 
 

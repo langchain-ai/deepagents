@@ -247,8 +247,9 @@ def show_help() -> None:
         "                             Enabled by default when not using a sandbox"
     )
     console.print(
-        "  --interpreter-tools VALUE  PTC allowlist: 'safe', 'all', or comma-separated "
-        "tool names (may include 'safe')"
+        "  --interpreter-tools VALUE  PTC allowlist: comma-separated names, 'safe' "
+        "(default), or read-only MCP selectors (e.g. 'mcp:slack/read_*'); "
+        "'all' is deprecated"
     )
     console.print(
         "  --allow-fs-tools LIST      Filesystem tool allowlist: 'all' or "

@@ -2960,9 +2960,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--interpreter-tools",
         dest="interpreter_tools",
         metavar="VALUE",
-        help="PTC allowlist for `js_eval`: 'safe', 'all', or a comma-separated "
-        "list of tool names (which may include the 'safe' preset, e.g. "
-        "'safe,task'). Default is 'safe' (read-only file tools).",
+        help="PTC allowlist for `js_eval`: comma-separated tool names, the 'safe' "
+        "preset (default), or read-only MCP selectors (e.g. 'safe,mcp:slack/read_*'). "
+        "The standalone 'all' preset is deprecated.",
     )
     parser.add_argument(
         "--allow-fs-tools",

@@ -10,6 +10,7 @@ import json
 import logging
 import math
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, override
 
 from langchain_core.tools import StructuredTool
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import ModelRequest
     from langchain_core.messages import ToolMessage
     from langchain_core.runnables import RunnableConfig
+    from langchain_core.tools import BaseTool
     from langgraph.prebuilt.tool_node import ToolCallRequest, ToolRuntime
 
     from deepagents_code.cost_tracking import CostBreakdown
@@ -58,13 +60,42 @@ def _digest(value: str) -> str:
 class CostAwareCodeInterpreterMiddleware(CodeInterpreterMiddleware):
     """Transport cost receipts without caching JavaScript or forwarding state."""
 
+    _mcp_ptc_bindings: Mapping[str, BaseTool] = MappingProxyType({})
+
+    def bind_mcp_ptc(self, bindings: Mapping[str, BaseTool]) -> None:
+        """Restrict selector-derived names to their original MCP tool bindings."""
+        self._mcp_ptc_bindings = dict(bindings)
+
+    def _accepts_mcp_ptc_binding(self, tool: BaseTool) -> bool:
+        """Reject substitutions for selector-derived names in the live registry.
+
+        Returns:
+            Whether the tool is unrestricted or matches its original binding.
+        """
+        expected = self._mcp_ptc_bindings.get(tool.name)
+        return (
+            expected is None
+            or tool is expected
+            or (
+                isinstance(expected, StructuredTool)
+                and isinstance(tool, StructuredTool)
+                and expected.coroutine is not None
+                and tool.coroutine is expected.coroutine
+                and tool.func is expected.func
+            )
+        )
+
     @override
     def _prepare_for_call(self, request: ModelRequest) -> str:
         """Return a compact reference while retaining all PTC bindings."""
         from langchain_core.tools import BaseTool
         from langchain_quickjs.middleware import render_ptc_prompt
 
-        tools = [tool for tool in request.tools if isinstance(tool, BaseTool)]
+        tools = [
+            tool
+            for tool in request.tools
+            if isinstance(tool, BaseTool) and self._accepts_mcp_ptc_binding(tool)
+        ]
         prompt = super()._prepare_for_call(request.override(tools=list(tools)))
         exposed = self._ptc_tools_by_slot.get(self._slot_id(request.state), ())
         visible = [

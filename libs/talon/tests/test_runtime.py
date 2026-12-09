@@ -1544,7 +1544,8 @@ async def test_retry_preserves_checkpointed_user_message_and_completed_tool() ->
     runtime._graph = graph
 
     with tracing_context(enabled=False):
-        result = await runtime._invoke_with_retries("perform action", "chat", None)
+        request = AgentRequest(conversation_id="chat", text="perform action")
+        result = await runtime._invoke_until_unblocked(request.text, request, None)
         state = await graph.aget_state({"configurable": {"thread_id": "chat"}})
 
     assert isinstance(result, dict)

@@ -1,4 +1,4 @@
-"""Provider-native discovery for MCP tools on supported models."""
+"""Discovery of MCP tools through native search or client-side dispatch."""
 
 from __future__ import annotations
 
@@ -161,13 +161,14 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
 
-    def __init__(self, tools: Sequence[BaseTool]) -> None:
+    def __init__(self, tools: Sequence[BaseTool], *, native: bool = True) -> None:
         """Retain eligible identities without modifying executor registrations."""
+        self._native = native
         self._tools = {id(tool) for tool in tools}
         self._warned: set[tuple[str, str]] = set()
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
-        provider = _supported_provider(request)
+        provider = _supported_provider(request) if self._native else None
         eligible = [
             tool
             for tool in request.tools
@@ -210,3 +211,24 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         """Return the async response after runtime model selection."""
         return await handler(self._prepare(request))
+
+
+def mcp_dispatch_middleware(tools: Sequence[BaseTool]) -> list[AgentMiddleware]:
+    """Return client-side dispatch and strip native search blocks on resume.
+
+    Raises:
+        ValueError: The installed LangChain has no client-side search middleware.
+    """
+    from langchain.agents import middleware
+
+    tool_search = getattr(middleware, "ToolSearchMiddleware", None)
+    if tool_search is None:
+        msg = "MCP dispatch requires a LangChain build with ToolSearchMiddleware."
+        raise ValueError(msg)
+    dispatch = tool_search(
+        loading="dispatch",
+        searchable_tools=[tool.name for tool in tools],
+        search_tool_name="search_tools",
+    )
+    dispatch.trace_policy = TracePolicy(process_inputs=omit_payload)
+    return [MCPProviderToolSearchMiddleware((), native=False), dispatch]

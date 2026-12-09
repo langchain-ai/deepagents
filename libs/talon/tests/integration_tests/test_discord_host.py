@@ -226,65 +226,6 @@ async def test_guild_threads_share_history_without_sharing_context(
             await host.stop()
 
 
-async def test_public_thread_reset_names_the_parent_history_target(tmp_path: Path) -> None:
-    class HistoryAgent(EchoAgent):
-        history_enabled = True
-
-        def __init__(self) -> None:
-            super().__init__()
-            self.cleared: list[tuple[str, str]] = []
-
-        async def clear_history(self, channel: str, chat: str) -> None:
-            self.cleared.append((channel, chat))
-
-    config = TalonConfig.from_env({"AGENT_ASSISTANT_ID": "assistant"}, base_home=tmp_path)
-    gateway = StubGateway()
-    channel = DiscordChannel(
-        DiscordChannelConfig(
-            bot_token="test-token",  # noqa: S106  # inert test token
-            exposure=ChannelExposure(mode=ExposureMode.OPEN),
-        ),
-        gateway=gateway,
-    )
-    agent = HistoryAgent()
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await gateway._handle_message(
-            _DiscordInboundMessage(
-                channel_id="thread-1",
-                message_id="m1",
-                sender_id="op-1",
-                text="/reset-all-history",
-                is_dm=False,
-                from_self=False,
-                history_chat="100",
-                mentioned=True,
-                parent_id="100",
-            )
-        )
-        assert gateway.sent_text[-1][0] == "thread-1"
-        assert gateway.sent_text[-1][1].endswith("deepagents-talon history reset discord 100")
-        responder = CapturingResponder()
-        await gateway._handle_interaction(
-            _DiscordInboundInteraction(
-                command="reset-all-history",
-                channel_id="thread-1",
-                sender_id="op-1",
-                interaction_id="int-1",
-                is_dm=False,
-                responder=responder,
-                history_chat="100",
-                parent_id="100",
-            )
-        )
-        assert responder.sends[-1].endswith("deepagents-talon history reset discord 100")
-        assert agent.cleared == []
-        assert agent.requests == []
-    finally:
-        await host.stop()
-
-
 async def test_slash_command_runs_the_host_command_and_answers_the_interaction(
     tmp_path: Path,
 ) -> None:

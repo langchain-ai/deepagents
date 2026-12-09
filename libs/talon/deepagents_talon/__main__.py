@@ -22,13 +22,7 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron import CronJobStore, PersistentCronScheduler
 from deepagents_talon.data_lifecycle import cleanup_sensitive_state
 from deepagents_talon.host import TalonHost
-from deepagents_talon.maintenance import (
-    HistoryReset,
-    HostLockError,
-    apply_history_reset,
-    host_lock,
-    plan_history_reset,
-)
+from deepagents_talon.maintenance import HostLockError, host_lock, reset_history
 from deepagents_talon.mcp import MCPToolProvider, login_mcp_server, print_mcp_config_paths
 from deepagents_talon.mcp_middleware import talon_mcp_middleware
 from deepagents_talon.pairing import (
@@ -70,7 +64,6 @@ _DCODE_LOG_LEVELS = {
     "CRITICAL": logging.CRITICAL,
 }
 _CHANNEL_LOGGER_NAME = "deepagents_talon.channels"
-_HISTORY_CHANNELS = ("discord", "slack", "telegram", "whatsapp")
 
 
 def main() -> None:
@@ -116,6 +109,7 @@ def main() -> None:
         config.ensure_home()
         sys.exit(_run_pairing_command(args, config))
     if args.command == "history":
+        config.ensure_home()
         sys.exit(_run_history_command(args, config))
 
     cron_factory = CronJobStore
@@ -200,125 +194,46 @@ def _add_history_parsers(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
     history = subparsers.add_parser(
-        "history", help="Maintain stored conversation history while Talon is stopped"
+        "history", help="Maintain stored history while Talon is stopped"
     )
-    history_sub = history.add_subparsers(dest="history_command", required=True)
-    reset = history_sub.add_parser(
-        "reset",
-        help="Permanently delete one chat's stored history",
-        description=(
-            "Permanently delete one chat's archived sessions and checkpoints, and start its "
-            "conversations fresh. Resetting the Planner's Home Conversation also deletes "
-            "Planner history. Refuses to run while Talon is running for this assistant."
-        ),
-    )
-    reset.add_argument("channel", choices=_HISTORY_CHANNELS, help="Channel of the chat")
-    reset.add_argument(
-        "chat",
-        help=(
-            "History chat ID: the DM or chat ID, or the parent channel ID for Slack "
-            "channel threads and Discord public threads"
-        ),
-    )
-    reset.add_argument(
-        "--confirm",
-        metavar="CHANNEL:CHAT",
-        help="Confirm without a prompt by repeating the target, for non-interactive use",
-    )
+    commands = history.add_subparsers(dest="history_command", required=True)
+    reset = commands.add_parser("reset", help="Permanently delete one chat's stored history")
+    reset.add_argument("channel", choices=("discord", "slack", "telegram", "whatsapp"))
+    reset.add_argument("chat", help="DM or chat ID, or the parent channel ID for shared threads")
+    reset.add_argument("--confirm", required=True, metavar="CHANNEL:CHAT")
 
 
 def _run_history_command(args: argparse.Namespace, config: TalonConfig) -> int:
     target = f"{args.channel}:{args.chat}"
-    error = _history_target_error(args, target)
-    if error is not None:
-        print(f"talon: {error}", file=sys.stderr)  # noqa: T201
+    if args.confirm != target:
+        print(f"talon: --confirm must repeat the target exactly: {target}", file=sys.stderr)  # noqa: T201
         return 2
-    if not _history_may_exist(config):
-        print(f"No stored history for {target}.")  # noqa: T201
-        return 0
     scope: ArchiveScope = {"talon_history_channel": args.channel, "talon_history_chat": args.chat}
     try:
         with host_lock(config, exclusive=True):
-            return asyncio.run(_reset_history(config, scope, confirmed=args.confirm is not None))
+            asyncio.run(_reset_history(config, scope))
     except HostLockError as exc:
         print(f"talon: {exc}", file=sys.stderr)  # noqa: T201
-    except KeyboardInterrupt:
-        print(f"Interrupted. {_history_retry_message(target)}", file=sys.stderr)  # noqa: T201
-    return 1
+        return 1
+    except Exception:  # noqa: BLE001  # report any failure as a retryable partial reset
+        logger.warning("History reset failed", exc_info=True)
+        print(f"talon: reset of {target} did not finish; run it again", file=sys.stderr)  # noqa: T201
+        return 1
+    print(f"Cleared all conversation history for {target}.")  # noqa: T201
+    return 0
 
 
-def _history_target_error(args: argparse.Namespace, target: str) -> str | None:
-    if not args.chat.strip():
-        return "Provide a nonempty chat ID"
-    if args.confirm is not None and args.confirm != target:
-        return f"--confirm must repeat the target exactly: {target}"
-    if args.confirm is None and not sys.stdin.isatty():
-        return f"Pass --confirm {target} to reset history without a terminal"
-    return None
-
-
-def _history_may_exist(config: TalonConfig) -> bool:
-    """Avoid creating empty local databases just to find nothing in them."""
-    if config.checkpoint_uri or config.history_uri:
-        return config.home.is_dir()
-    return config.checkpoint_path.exists()
-
-
-async def _reset_history(config: TalonConfig, scope: ArchiveScope, *, confirmed: bool) -> int:
+async def _reset_history(config: TalonConfig, scope: ArchiveScope) -> None:
     from deepagents_talon.history.backends import open_history  # noqa: PLC0415
     from deepagents_talon.history.checkpoints import (  # noqa: PLC0415
         ConversationSaver,
         open_checkpointer,
     )
 
-    target = f"{scope['talon_history_channel']}:{scope['talon_history_chat']}"
     async with open_checkpointer(config) as checkpointer, open_history(config) as archive:
         saver = ConversationSaver(checkpointer, archive=archive)
         saver.transcript_home = config.manifest_dir
-        reset = await plan_history_reset(config, saver, scope)
-        if reset.empty:
-            print(f"No stored history for {target}.")  # noqa: T201
-            return 0
-        print(_describe_history_reset(target, reset))  # noqa: T201
-        if not confirmed and not await _confirm(target):
-            print("Cancelled. Nothing was deleted.")  # noqa: T201
-            return 1
-        try:
-            await apply_history_reset(config, saver, reset)
-        except Exception:  # noqa: BLE001  # any backend failure leaves a retryable reset
-            logger.warning("Conversation history reset failed", exc_info=True)
-            print(f"Could not finish. {_history_retry_message(target)}", file=sys.stderr)  # noqa: T201
-            return 1
-    print(f"Cleared all conversation history for {target}.")  # noqa: T201
-    return 0
-
-
-def _describe_history_reset(target: str, reset: HistoryReset) -> str:
-    lines = [
-        f"Permanently deletes {len(reset.sessions)} stored session(s) for {target}, "
-        "with their checkpoints. This cannot be undone."
-    ]
-    if reset.clears_planner:
-        lines.append(
-            f"This is the Planner's Home Conversation, so it also deletes "
-            f"{len(reset.planner_sessions)} Planner session(s) and starts a new Planner thread."
-        )
-    return "\n".join(lines)
-
-
-async def _confirm(target: str) -> bool:
-    try:
-        answer = await asyncio.to_thread(input, f"Type {target} to confirm: ")
-    except EOFError:
-        return False
-    return answer.strip() == target
-
-
-def _history_retry_message(target: str) -> str:
-    return (
-        f"Some history for {target} may already be deleted. "
-        "Run the same command again to finish clearing it."
-    )
+        await reset_history(config, saver, scope)
 
 
 def _cli_pairing(config: TalonConfig, channel: str) -> SenderPairing:

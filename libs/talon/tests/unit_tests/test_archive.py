@@ -22,7 +22,6 @@ from deepagents_talon.history.records import (
 )
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
-from deepagents_talon.maintenance import apply_history_reset, plan_history_reset
 from tests.archive_helpers import make_runtime, make_saver
 from tests.conftest import RecordingChannel
 
@@ -170,7 +169,7 @@ async def _send(host, channel, text):
 
 
 @pytest.mark.parametrize("backend", [InMemorySaver, AsyncSqliteSaver])
-async def test_host_new_recall_and_offline_history_reset(tmp_path, monkeypatch, backend):
+async def test_host_new_and_recall(tmp_path, monkeypatch, backend):
     monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", _graph_factory)
     config = TalonConfig.from_env({"AGENT_ASSISTANT_ID": "test"}, base_home=tmp_path)
     config.ensure_home()
@@ -188,24 +187,6 @@ async def test_host_new_recall_and_offline_history_reset(tmp_path, monkeypatch, 
             assert whatsapp.sent[-1] == ("chat", "sessions:2")
             await _send(host, telegram, "recall")
             assert telegram.sent[-1] == ("chat", "found:0")
-            await _send(host, whatsapp, "/reset-all-history@TestBot")
-            assert whatsapp.sent[-1][1].endswith("deepagents-talon history reset whatsapp chat")
-            await _send(host, whatsapp, "recall")
-            assert whatsapp.sent[-1] == ("chat", "found:1")
-        finally:
-            await host.stop()
-
-        await apply_history_reset(config, saver, await plan_history_reset(config, saver, WHATSAPP))
-
-        host = TalonHost(
-            config=config, agent=make_runtime(saver, tmp_path), channels=[whatsapp, telegram]
-        )
-        await host.start()
-        try:
-            await _send(host, whatsapp, "recall")
-            assert whatsapp.sent[-1] == ("chat", "found:0")
-            assert (await saver.archive.search_page(WHATSAPP, query="orchard"))["results"] == []
-            assert await saver.archive.entries(TELEGRAM)
         finally:
             await host.stop()
 

@@ -153,7 +153,6 @@ _PLANNER_QUIESCE_FAILURE_MESSAGE = (
     "Could not stop all Planner work. Planner is paused; retry the command or restart Talon."
 )
 _PLANNER_USAGE_MESSAGE = "Usage: /planner [on | off | reset]"
-_RESET_ALL_HISTORY_COMMAND = chat_commands.RESET_ALL_HISTORY
 _PAIR_COMMAND = chat_commands.PAIR
 _PAIR_OPERATOR_ONLY_MESSAGE = "Only an operator can manage sender pairing."
 _PAIR_DM_ONLY_MESSAGE = "Run /pair in a direct message with this assistant."
@@ -802,12 +801,7 @@ class TalonHost:
     ) -> bool:
         """Dispatch commands while the caller holds the conversation lock."""
         command = _command_name(message.text)
-        if command == _RESET_ALL_HISTORY_COMMAND:
-            reply = _history_reset_moved_message(
-                _channel_key(channel, provider), _history_chat(message, provider)
-            )
-            await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _NEW_COMMAND:
+        if command == _NEW_COMMAND:
             await self._start_new_conversation(
                 channel,
                 message.conversation_id,
@@ -3402,14 +3396,6 @@ async def _channel_provider(channel: ChannelAdapter) -> str | None:
 
 def _channel_key(channel: ChannelAdapter, provider: str | None) -> str:
     return provider or type(channel).__name__
-
-
-def _history_reset_moved_message(channel_key: str, history_chat: str) -> str:
-    return (
-        "Deleting all stored history is an operator command now, so it cannot be "
-        "triggered from chat. With Talon stopped, the operator can run on its host:\n"
-        f"deepagents-talon history reset {channel_key} {history_chat}"
-    )
 
 
 def _tool_approval_header(approval: ToolApprovalRequest) -> str:

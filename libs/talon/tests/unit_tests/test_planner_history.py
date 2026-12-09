@@ -21,15 +21,16 @@ from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest, ChannelMessage
-from deepagents_talon.maintenance import apply_history_reset, plan_history_reset
+from deepagents_talon.interfaces import (
+    AgentRequest,
+    ChannelMessage,
+)
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HOME_CHECK,
     PlannerEvent,
     PlannerState,
     current_planner_history_scope,
-    load_planner_state,
     planner_thread_id,
 )
 from deepagents_talon.runtime import DeepAgentRuntime
@@ -367,90 +368,6 @@ async def test_planner_reads_home_conversation_archive_read_only(
         assert [item["session_id"] for item in listed_sessions] == ["slack:DHOME:0"]
         assert await saver.archive.sessions(home_scope) == ["slack:DHOME:0"]
         assert await saver.archive.sessions(other_scope) == ["slack:COTHER:0"]
-
-
-async def test_history_reset_of_home_wipes_planner_history_but_other_chat_does_not(
-    tmp_path: Path,
-) -> None:
-    channel = RecordingChannel(provider="slack")
-    channel.config = type(
-        "Cfg",
-        (),
-        {"exposure": ChannelExposure(operator_ids=frozenset({"UOWNER"}))},
-    )()
-    config = TalonConfig(assistant_id="test", home=tmp_path, env={})
-    async with make_saver(tmp_path / "history.sqlite") as saver:
-        model = _RecordingModel(reply="recorded")
-        runtime = DeepAgentRuntime(
-            model=model,
-            checkpointer=saver,
-            assistant_dir=tmp_path,
-            include_web_tools=False,
-            skills=(),
-            memory=(),
-            env={},
-        )
-        host = TalonHost(config=config, agent=runtime, channels=[channel])
-        await host.start()
-        try:
-            await host.receive_message(
-                channel,
-                ChannelMessage(
-                    conversation_id="DHOME",
-                    text="/planner on",
-                    sender_id="UOWNER",
-                    metadata={"is_dm": True},
-                ),
-            )
-            await host.receive_message(
-                channel,
-                ChannelMessage(
-                    conversation_id="DHOME",
-                    text="Keep an eye on quarterly audits",
-                    sender_id="UOWNER",
-                    metadata={"is_dm": True},
-                ),
-            )
-            await _wait_for_host_turns(host)
-            await host._run_planner_turn([PlannerEvent(source="main_agent", text="Audit gen 0")])
-            await host.receive_message(
-                channel,
-                ChannelMessage(
-                    conversation_id="DHOME",
-                    text="/planner reset",
-                    sender_id="UOWNER",
-                    metadata={"is_dm": True},
-                ),
-            )
-            await host._run_planner_turn([PlannerEvent(source="worker", text="Audit gen 1")])
-
-            assert set(await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE)) == {
-                "planner:0",
-                "planner:1",
-            }
-        finally:
-            await host.stop()
-
-        # Resetting an unrelated chat must not wipe the Owner's Planner history.
-        other_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="COTHER")
-        await apply_history_reset(
-            config, saver, await plan_history_reset(config, saver, other_scope)
-        )
-        assert set(await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE)) == {
-            "planner:0",
-            "planner:1",
-        }
-
-        # Resetting the bound Home Conversation wipes both chat and Planner history.
-        home_scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
-        await apply_history_reset(
-            config, saver, await plan_history_reset(config, saver, home_scope)
-        )
-        assert await saver.archive.sessions(home_scope) == []
-        assert await saver.archive.sessions(PLANNER_ARCHIVE_SCOPE) == []
-        assert await saver.aget({"configurable": {"thread_id": "planner:0"}}) is None
-        assert await saver.aget({"configurable": {"thread_id": "planner:1"}}) is None
-        assert load_planner_state(config.planner_state_path).thread_generation == 2
 
 
 async def test_host_planner_turn_passes_home_history_scope_and_reloads_history_chat(

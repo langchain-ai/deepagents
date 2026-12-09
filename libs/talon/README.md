@@ -92,32 +92,14 @@ restricted to the current channel and chat. History survives context compaction;
 text, tool-call arguments, and distinct message revisions are retained.
 
 - `/new` starts a fresh context while keeping earlier sessions searchable.
-
-Deleting all of a chat's stored history is an operator maintenance command, not a
-chat command. Stop Talon, then run on its host:
-
-```bash
-deepagents-talon history reset <channel> <chat>
-```
-
-`<channel>` is `discord`, `slack`, `telegram`, or `whatsapp`. `<chat>` is the chat's
-history ID: the DM or chat ID, or the parent channel ID for Slack channel threads and
-Discord public threads, whose history is shared by channel. Sending
-`/reset-all-history` in a chat replies with the exact command for that chat and
-deletes nothing. The command lists what it will delete and asks you to type the
-target to confirm; pass `--confirm <channel>:<chat>` instead when running without a
-terminal. It deletes the chat's archived sessions and checkpoints and moves its
-conversations to fresh threads for the next start; other chats are unaffected.
-Resetting the Planner's Home Conversation also deletes Planner history and starts a
-new Planner thread, dropping Workers and approvals recorded for the old one, while
-the Planner's enabled state, Home Conversation, and last wake time are kept.
-
-The command refuses to run while a Talon host is running for the same assistant
-home, and a host refuses to start while the command runs: hosts hold `host.lock` in
-the assistant home shared, and the command holds it exclusively. The lock is local
-to that home, so stop any host on another machine that shares remote checkpoint or
-history backends yourself. A failure may leave a partial reset; run the same command
-again to finish it.
+- To delete all of a chat's sessions and checkpoints, stop Talon and run
+  `deepagents-talon history reset <channel> <chat> --confirm <channel>:<chat>` on its host.
+  `<chat>` is the DM or chat ID, or the parent channel ID for Slack and Discord
+  threads, whose history is shared. Resetting the Planner's Home Conversation also
+  deletes Planner history and starts a new Planner thread. The command refuses to run
+  while a host holds the assistant home's `host.lock`, and a host refuses to start
+  while it runs; stop hosts on other machines that share remote backends yourself. A
+  failure may leave a partial reset; run the command again to finish.
 
 Reset does not remove cron jobs, memory files, downloaded media, traces, or backups.
 Attachment binaries and archive-tool results are not indexed. Scheduled runs do not
@@ -446,7 +428,7 @@ AGENT_MODEL=<provider>:<model-id> \
 uv run --directory libs/talon deepagents-talon --discord
 ```
 
-Talon's commands are also registered as native Discord slash commands, so typing `/` in a chat with the bot offers `/help`, `/new`, `/stop`, `/mcp-reload`, `/context-doctor`, and `/model` with autocomplete. The reply arrives as that command's own response rather than as a separate message. `/reset-all-history` is not registered; typed in full, it only replies with the operator command that deletes the chat's history.
+Talon's commands are also registered as native Discord slash commands, so typing `/` in a chat with the bot offers `/help`, `/new`, `/stop`, `/mcp-reload`, `/context-doctor`, and `/model` with autocomplete. The reply arrives as that command's own response rather than as a separate message.
 
 Registration needs the **`applications.commands`** scope alongside `bot` in the bot's invite URL. A bot invited with only `bot` still receives messages, but a guild-scoped registration is rejected. Registration runs once per process, the first time the Gateway reports ready; a failure is logged and leaves the channel connected and usable. Because Discord requires a response to every slash command, an invocation that the exposure policy refuses now receives a brief private refusal, where a typed command is silently ignored — slash commands are visible to anyone who can see the bot, so the exposure policy, not their visibility, is what restricts use.
 
@@ -458,7 +440,7 @@ To drop the mention requirement in particular channels, set `DEEPAGENTS_TALON_DI
 
 When the bot is addressed in an existing thread, it reads up to 40 earlier thread messages, including the message that started the thread, and gives the ones posted since its own last reply to the agent as context rather than instructions; anything older is already in its history. As on Slack, only messages from operators and `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_USERS` are included, other bots' messages are marked as bot-authored, the bot's own replies are left out because they are already in its history, and a message containing an OAuth callback URL is dropped whole. Set `DEEPAGENTS_TALON_DISCORD_INCLUDE_OTHER_THREAD_PARTICIPANTS=1` to include every participant, accepting that their text can steer an agent with privileged tools. If the history cannot be read, the agent is told so.
 
-`conversation_id` is the Discord channel ID of the DM or thread. A public guild thread, including one Talon opened, keeps its own conversation and reply destination, but its archived history is shared with its parent channel and other public threads there. Private threads and DMs retain separate history. Existing thread-scoped history is not moved into the parent channel. Resetting a public thread's history resets its parent channel's shared archive (`deepagents-talon history reset discord <parent channel ID>`); `/new` starts a new conversation only in the current thread. In `allowlist` mode, `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_USERS` allows DMs from specific Discord user IDs regardless of channel, while `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_CHATS` allows messages from specific channel IDs (DM or guild); an allowlisted guild channel also admits every thread in it, so anyone there can mention the bot. `DEEPAGENTS_TALON_DISCORD_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure, the default mode, which only accepts DMs from those operators. Outbound text over Discord's 2000-character message limit is split into multiple separate messages sent in order; outbound media is sent as a file attachment with the caption as the message content when it fits, or as a preceding separate message otherwise. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB). If `AGENT_MODEL` and `DEEPAGENTS_TALON_MODEL` are both unset, Talon uses the echo runtime and replies with the inbound text unchanged.
+`conversation_id` is the Discord channel ID of the DM or thread. A public guild thread, including one Talon opened, keeps its own conversation and reply destination, but its archived history is shared with its parent channel and other public threads there. Private threads and DMs retain separate history. Existing thread-scoped history is not moved into the parent channel. `/new` starts a new conversation only in the current thread. In `allowlist` mode, `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_USERS` allows DMs from specific Discord user IDs regardless of channel, while `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_CHATS` allows messages from specific channel IDs (DM or guild); an allowlisted guild channel also admits every thread in it, so anyone there can mention the bot. `DEEPAGENTS_TALON_DISCORD_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure, the default mode, which only accepts DMs from those operators. Outbound text over Discord's 2000-character message limit is split into multiple separate messages sent in order; outbound media is sent as a file attachment with the caption as the message content when it fits, or as a preceding separate message otherwise. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB). If `AGENT_MODEL` and `DEEPAGENTS_TALON_MODEL` are both unset, Talon uses the echo runtime and replies with the inbound text unchanged.
 
 ## Slack
 
@@ -511,7 +493,7 @@ AGENT_ASSISTANT_ID=slack-local \
 uv run --directory libs/talon deepagents-talon --slack
 ```
 
-A direct message with the bot is one conversation. In channels the bot answers only when mentioned, and it replies in a thread under the mentioning message. Each thread is its own active conversation, identified as `<channel id>:<thread ts>`, so mention the bot again in the thread to continue. Archived history for channel threads is shared by channel: `list_conversations`, `search_conversations`, and the other conversation tools can see sibling threads, but their active contexts and reply destinations remain separate. DMs keep separate history. Existing thread-scoped sessions continue writing to their original archive and are not included in channel-wide history tools or resets; use `/new` to start a channel-scoped archive without moving the old history. Resetting a channel thread's history resets its channel's shared archive (`deepagents-talon history reset slack <channel ID>`); `/new` starts a new conversation only in that thread. Invite the bot to a channel with `/invite @Talon` before mentioning it there.
+A direct message with the bot is one conversation. In channels the bot answers only when mentioned, and it replies in a thread under the mentioning message. Each thread is its own active conversation, identified as `<channel id>:<thread ts>`, so mention the bot again in the thread to continue. Archived history for channel threads is shared by channel: `list_conversations`, `search_conversations`, and the other conversation tools can see sibling threads, but their active contexts and reply destinations remain separate. DMs keep separate history. Existing thread-scoped sessions continue writing to their original archive and are not included in channel-wide history tools or resets; use `/new` to start a channel-scoped archive without moving the old history. `/new` starts a new conversation only in that thread. Invite the bot to a channel with `/invite @Talon` before mentioning it there.
 
 When mentioned in an existing channel thread, Talon includes bounded preceding replies from configured operators and allowlisted users as model context. By default, replies from other senders are excluded, even in open or channel-allowlist exposure. Set `DEEPAGENTS_TALON_SLACK_INCLUDE_OTHER_THREAD_PARTICIPANTS=1` to include other humans' and bots' messages, such as a root question addressed to a different bot; the default is `0`. This changes historical context only, not who may trigger Talon. Enable it only where you trust every participant, including external Slack Connect participants: their messages can influence an agent using the operator's shell, MCP tools, and credentials. Escaping and labeling history as context do not prevent prompt injection. OAuth callback messages remain excluded. Existing installations must add `channels:history` (public channels) and `groups:history` (private channels) to the bot scopes and reinstall the app. If fetching history fails or exceeds the retrieval limit, Talon tells the model history is unavailable rather than supplying stale replies.
 

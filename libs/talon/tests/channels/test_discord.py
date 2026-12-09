@@ -1254,7 +1254,7 @@ async def test_concurrent_slash_commands_answer_their_own_interaction(tmp_path):
 
 
 async def test_hidden_commands_still_dispatch_when_typed(tmp_path):
-    """`/reset-all-history` is unregistered, not disabled."""
+    """`/pair` is unregistered, not disabled."""
     gateway = RecordingGateway()
     channel = _operator_channel(tmp_path, gateway)
     received, handler = _collector()
@@ -1266,13 +1266,13 @@ async def test_hidden_commands_still_dispatch_when_typed(tmp_path):
             channel_id="chan-1",
             message_id="m1",
             sender_id="op-1",
-            text="/reset-all-history",
+            text="/pair",
             is_dm=True,
             from_self=False,
         ),
     )
 
-    assert [message.text for message in received] == ["/reset-all-history"]
+    assert [message.text for message in received] == ["/pair"]
 
 
 # --- application command registration tests -----------------------------------

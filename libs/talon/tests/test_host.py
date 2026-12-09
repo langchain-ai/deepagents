@@ -119,12 +119,17 @@ class StubBackground:
 
 
 class ArchiveAgent(BlockingAgent):
-    def __init__(self) -> None:
+    def __init__(self, *, failures: int = 0) -> None:
         super().__init__()
         self.history_enabled = True
         self.cleared: list[tuple[str, str]] = []
+        self.failures = failures
 
     async def clear_history(self, channel: str, chat: str) -> None:
+        if self.failures > 0:
+            self.failures -= 1
+            message = "archive backend unavailable"
+            raise RuntimeError(message)
         self.cleared.append((channel, chat))
 
 
@@ -2241,24 +2246,6 @@ async def test_finished_conversations_do_not_accumulate_state(tmp_path: Path) ->
         assert host._locks == {}
         assert host._tasks == {}
         assert dict(host._generations) == {}
-    finally:
-        await host.stop()
-
-
-async def test_reset_all_history_points_to_the_operator_cli(tmp_path: Path) -> None:
-    channel = RecordingChannel()
-    agent = ArchiveAgent()
-    config = _config(tmp_path)
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-    try:
-        await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        assert agent.cleared == []
-        assert agent.requests == []
-        assert host._agent_conversation_id("test:chat") == "test:chat"
-        assert not config.conversation_state_path.exists()
-        assert channel.sent[-1][1].endswith("deepagents-talon history reset test chat")
     finally:
         await host.stop()
 

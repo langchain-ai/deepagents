@@ -14,7 +14,7 @@ const encodingOf = (options) => (typeof options === "string" ? options : options
 const textOnly = (options) => {
   const encoding = encodingOf(options);
   if (encoding == null || /^utf-?8$/i.test(encoding)) return;
-  throw argError("ERR_INVALID_ARG_VALUE", `fs reads and writes UTF-8 text only. Received encoding '${encoding}'`);
+  throw argError("ERR_INVALID_ARG_VALUE", `fs reads and writes UTF-8 text, and fs.readFile also reads base64. Received encoding '${encoding}'`);
 };
 const promised = (fn) => async (...args) => {
   if (typeof args[args.length - 1] === "function") {
@@ -78,7 +78,7 @@ const instead = {
 };
 for (const [name, use] of Object.entries(instead)) {
   api[name] = () => {
-    const message = `fs.${name} is not supported here, where fs is async and text-only. Use ${use}.`;
+    const message = `fs.${name} is not supported here, where fs is async. Use ${use}.`;
     throw Object.assign(new Error(message), { code: "ERR_METHOD_NOT_IMPLEMENTED" });
   };
 }

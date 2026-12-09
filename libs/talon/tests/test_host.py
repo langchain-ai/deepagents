@@ -2485,7 +2485,7 @@ async def test_user_cancellation_feedback(tmp_path: Path, monkeypatch, tracing, 
         assert len(roots) == 1
         assert roots[0]["name"] == "talon_turn"
         feedback.create_feedback.assert_called_once_with(
-            roots[0]["id"], "user_interrupted", score=1
+            roots[0]["id"], "user_interrupted", score=1, stop_after_attempt=4
         )
     else:
         feedback.create_feedback.assert_not_called()

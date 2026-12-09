@@ -1669,35 +1669,44 @@ class DeepAgentRuntime:
             config["callbacks"] = [activity]
         tracing = get_tracing_context()
         tracing["enabled"] = True
-        with (
-            (
-                tracing_context(**tracing)
-                if langsmith_tracing_enabled(self.env)
-                else contextlib.nullcontext()
-            ),
-            (
-                trace(
-                    "talon_turn",
-                    inputs={"input": payload},
-                    metadata=cast("dict[str, object] | None", config.get("metadata")),
-                )
-                if langsmith_tracing_enabled(self.env)
-                else contextlib.nullcontext()
-            ) as turn,
-        ):
-            tracer = self._configure_turn_callbacks(config) if turn is not None else None
-            try:
-                state = await self._invoke_payload_attempts(payload, conversation_id, config, turn)
-            except asyncio.CancelledError as exc:
-                with contextlib.suppress(asyncio.CancelledError):
-                    if turn is not None:
-                        if tracer is not None:
+        turn: RunTree | None = None
+        try:
+            with (
+                (
+                    tracing_context(**tracing)
+                    if langsmith_tracing_enabled(self.env)
+                    else contextlib.nullcontext()
+                ),
+                (
+                    trace(
+                        "talon_turn",
+                        inputs={"input": payload},
+                        metadata=cast("dict[str, object] | None", config.get("metadata")),
+                    )
+                    if langsmith_tracing_enabled(self.env)
+                    else contextlib.nullcontext()
+                ) as turn,
+            ):
+                tracer = self._configure_turn_callbacks(config) if turn is not None else None
+                try:
+                    state = await self._invoke_payload_attempts(
+                        payload, conversation_id, config, turn
+                    )
+                except asyncio.CancelledError as exc:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        if turn is not None and tracer is not None:
                             await asyncio.to_thread(close_cancelled_model_runs, tracer, turn, exc)
-                        await UserInterruptionCallback().on_chain_error(exc, run_id=turn.id)
-                raise
+                    raise
+                if turn is not None:
+                    turn.end(outputs=state if isinstance(state, dict) else {"output": state})
+                return state
+        except asyncio.CancelledError as exc:
             if turn is not None:
-                turn.end(outputs=state if isinstance(state, dict) else {"output": state})
-            return state
+                with contextlib.suppress(asyncio.CancelledError):
+                    await UserInterruptionCallback().on_chain_error(
+                        exc, run_id=turn.id, client=turn.client
+                    )
+            raise
 
     async def _invoke_payload_attempts(
         self,

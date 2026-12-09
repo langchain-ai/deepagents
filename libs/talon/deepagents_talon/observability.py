@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
     from langchain_core.outputs import LLMResult
     from langchain_core.tracers.langchain import LangChainTracer
+    from langsmith import Client
     from langsmith.run_trees import RunTree
 
 DEFAULT_LANGSMITH_PROJECT = "deepagents-talon"
@@ -74,6 +75,7 @@ class UserInterruptionCallback(AsyncCallbackHandler):
         *,
         run_id: UUID,
         parent_run_id: UUID | None = None,
+        client: Client | None = None,
         **_kwargs: Any,
     ) -> None:
         """Distinguish explicitly requested cancellation from other failures."""
@@ -82,11 +84,20 @@ class UserInterruptionCallback(AsyncCallbackHandler):
         if error.args != (USER_INTERRUPTED,):
             return
         try:
-            from langsmith.run_trees import get_cached_client  # noqa: PLC0415
+            async with asyncio.timeout(10):
+                if client is None:
+                    from langsmith.run_trees import get_cached_client  # noqa: PLC0415
 
-            await asyncio.to_thread(
-                get_cached_client().create_feedback, run_id, "user_interrupted", score=1
-            )
+                    client = get_cached_client()
+                else:
+                    await asyncio.to_thread(client.flush, timeout=2)
+                await asyncio.to_thread(
+                    client.create_feedback,
+                    run_id,
+                    "user_interrupted",
+                    score=1,
+                    stop_after_attempt=4,
+                )
         except Exception:  # noqa: BLE001  # Observability must not prevent cancellation.
             logging.getLogger(__name__).warning("Could not record user interruption feedback")
 

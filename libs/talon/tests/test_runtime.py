@@ -1443,9 +1443,7 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
 
 
 @pytest.mark.parametrize("reason", [None, USER_INTERRUPTED])
-async def test_cancelled_turn_closes_only_pending_model_run(
-    monkeypatch, reason: str | None
-) -> None:
+async def test_cancelled_turn_closes_only_pending_model_run(reason: str | None) -> None:
     started = asyncio.Event()
 
     class BlockingChatModel(FakeListChatModel):
@@ -1470,8 +1468,24 @@ async def test_cancelled_turn_closes_only_pending_model_run(
     )
     runtime._graph = builder.compile()
     client = Mock()
-    feedback_client = Mock()
-    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: feedback_client)
+    visible_runs = set()
+    feedback = []
+
+    def flush(**_kwargs: object) -> None:
+        visible_runs.update(
+            call.kwargs["run_id"]
+            for call in client.update_run.call_args_list
+            if call.kwargs.get("end_time") and call.kwargs.get("error")
+        )
+
+    def create_feedback(run_id: object, key: str, *, score: int, **_kwargs: object) -> None:
+        if run_id not in visible_runs:
+            msg = "Run is not visible in LangSmith"
+            raise RuntimeError(msg)
+        feedback.append((run_id, key, score))
+
+    client.flush.side_effect = flush
+    client.create_feedback.side_effect = create_feedback
     with tracing_context(enabled=True, client=client):
         task = asyncio.create_task(
             runtime._invoke_payload_with_retries({"messages": [("user", "hello")]}, "chat", None)
@@ -1499,12 +1513,7 @@ async def test_cancelled_turn_closes_only_pending_model_run(
             assert error in update["error"]
         else:
             assert not update.get("error")
-    if reason:
-        feedback_client.create_feedback.assert_called_once_with(
-            runs["talon_turn"]["id"], "user_interrupted", score=1
-        )
-    else:
-        feedback_client.create_feedback.assert_not_called()
+    assert feedback == ([(runs["talon_turn"]["id"], "user_interrupted", 1)] if reason else [])
 
 
 async def test_retry_preserves_checkpointed_user_message_and_completed_tool() -> None:

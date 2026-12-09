@@ -15,11 +15,14 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from deepagents_talon._files import open_private_writer
 from deepagents_talon.interfaces import ChannelMedia, ChannelMessage, MessageHandler, SendResult
 from deepagents_talon.media import resolve_bounded_media_path
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from http.client import HTTPResponse
+    from typing import BinaryIO
 
 MAX_TEXT_CHARS = 4096
 DEFAULT_MAX_MEDIA_BYTES = 1024 * 1024 * 1024
@@ -364,6 +367,52 @@ def parse_content_length(value: str) -> int | None:
         return int(value)
     except ValueError:
         return None
+
+
+def write_capped_attachment(
+    response: HTTPResponse,
+    destination: Path,
+    *,
+    max_bytes: int,
+    require_exact_length: bool = False,
+) -> None:
+    """Stream an open response into a private file and publish it atomically.
+
+    Args:
+        response: Open HTTP response owned by the caller.
+        destination: Local path to replace after a successful download.
+        max_bytes: Maximum body size in bytes.
+        require_exact_length: Require the body to match a parseable Content-Length.
+
+    Raises:
+        ChannelMediaError: If the size exceeds the cap or a required length differs.
+    """
+    length = response.headers.get("content-length")
+    expected = parse_content_length(length) if length is not None else None
+    if expected is not None and expected > max_bytes:
+        msg = f"media file is too large: {expected} bytes exceeds {max_bytes}"
+        raise ChannelMediaError(msg)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open_private_writer(destination, exclusive=False) as file:
+        _copy_capped(
+            response, file, max_bytes=max_bytes, expected=expected if require_exact_length else None
+        )
+
+
+def _copy_capped(
+    response: HTTPResponse, file: BinaryIO, *, max_bytes: int, expected: int | None
+) -> None:
+    total = 0
+    while chunk := response.read(64 * 1024):
+        total += len(chunk)
+        if total > max_bytes:
+            msg = f"media file is too large: {total} bytes exceeds {max_bytes}"
+            raise ChannelMediaError(msg)
+        file.write(chunk)
+    # HTTPResponse.read(size) can return EOF without raising on a truncated body.
+    if expected is not None and total != expected:
+        msg = f"media download was incomplete: {total} of {expected} bytes"
+        raise ChannelMediaError(msg)
 
 
 def validate_media_size(path: Path, *, max_bytes: int) -> None:

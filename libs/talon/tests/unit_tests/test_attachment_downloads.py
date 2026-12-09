@@ -1,0 +1,81 @@
+"""Exercise Telegram and Discord downloads through their HTTP entry points."""
+
+from contextlib import nullcontext
+from typing import TYPE_CHECKING
+from unittest.mock import Mock
+
+import pytest
+
+from deepagents_talon.channels.base import ChannelMediaError
+from deepagents_talon.channels.discord import _download_attachment_file
+from deepagents_talon.channels.telegram import _download_file
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+_CHUNK = b"x" * (64 * 1024)
+_LIMIT = len(_CHUNK) + 1
+
+pytestmark = pytest.mark.parametrize(
+    "download", [_download_file, _download_attachment_file], ids=["telegram", "discord"]
+)
+
+
+@pytest.mark.parametrize(
+    ("length", "tail"), [(None, b"y"), ("invalid", b"y"), (str(_LIMIT), b"y"), (str(_LIMIT), b"")]
+)
+def test_download_within_size_limit_is_private(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    download: Callable[[str, Path, float, int], None],
+    length: str | None,
+    tail: bytes,
+) -> None:
+    response = Mock(headers={} if length is None else {"content-length": length})
+    response.read.side_effect = [_CHUNK, tail, b""]
+    monkeypatch.setattr("urllib.request.urlopen", Mock(return_value=nullcontext(response)))
+    destination = tmp_path / "media.bin"
+    destination.write_bytes(b"previous")
+    destination.chmod(0o644)
+
+    download("https://example.com/file", destination, 1, _LIMIT)
+
+    assert destination.read_bytes() == _CHUNK + tail
+    assert destination.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("headers", "reads", "error"),
+    [
+        ({"content-length": str(_LIMIT + 1)}, [], ChannelMediaError),
+        ({}, [_CHUNK, b"yz"], ChannelMediaError),
+        ({"content-length": "invalid"}, [_CHUNK, b"yz"], ChannelMediaError),
+        ({}, [_CHUNK, ConnectionResetError("connection reset")], ConnectionResetError),
+    ],
+    ids=["declared-overflow", "stream-overflow", "malformed-length", "read-failure"],
+)
+@pytest.mark.parametrize("existing", [False, True])
+def test_failed_download_preserves_destination(  # noqa: PLR0913  # Fixtures and independent failure cases.
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    download: Callable[[str, Path, float, int], None],
+    headers: dict[str, str],
+    reads: list[bytes | Exception],
+    error: type[Exception],
+    *,
+    existing: bool,
+) -> None:
+    response = Mock(headers=headers)
+    response.read.side_effect = reads
+    monkeypatch.setattr("urllib.request.urlopen", Mock(return_value=nullcontext(response)))
+    destination = tmp_path / "media.bin"
+    if existing:
+        destination.write_bytes(b"previous")
+
+    with pytest.raises(error):
+        download("https://example.com/file", destination, 1, _LIMIT)
+
+    if existing:
+        assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == ([destination] if existing else [])

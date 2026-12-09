@@ -11,9 +11,10 @@ import re
 import secrets
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Annotated, cast
 
 from langchain_core.tools import tool
+from pydantic import Field
 
 from deepagents_talon._files import (
     atomic_write,
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MCP_CONFIG_UPDATE_TOOL = "update_mcp_server"
+MCP_CONFIG_TOGGLE_TOOL = "set_mcp_servers_enabled"
 # Duplicated from runtime._WORKSPACE_ENV: importing it would pull the runtime, and the
 # public alias lives in channels, whose package imports every channel driver eagerly.
 WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
@@ -174,9 +176,9 @@ class MCPConfigStore:
 
             Stored strings are <redacted>, except transport/auth enums and exact
             ${ENV_VAR} references. Values are never expanded. Use this revision
-            with update_mcp_server. This tool and update_mcp_server are the
-            supported way to read and change MCP settings; do not read or edit
-            the configuration file with filesystem or shell tools.
+            with set_mcp_servers_enabled for enablement-only changes or
+            update_mcp_server for other edits. Do not read or edit the configuration
+            file with filesystem or shell tools.
             """
             return self._view()
 
@@ -206,6 +208,27 @@ class MCPConfigStore:
             return self._update(server_name, server, expected_revision)
 
         return get_mcp_configuration, update_mcp_server
+
+    def toggle_tool(self) -> BaseTool:
+        """Return the batch enablement tool."""
+
+        @tool(MCP_CONFIG_TOGGLE_TOOL)
+        def set_mcp_servers_enabled(
+            updates: dict[str, Annotated[bool, Field(strict=True)]], expected_revision: str
+        ) -> dict[str, str]:
+            """Enable or disable existing MCP servers together with one approval.
+
+            Args:
+                updates: Non-empty mapping of exact server names to booleans.
+                    True enables; false disables without deleting settings.
+                expected_revision: Revision returned by get_mcp_configuration.
+
+            Only enabled fields change. If any server is unknown or the revision
+            is stale, nothing changes. A successful write schedules one next-turn reload.
+            """
+            return self._commit(expected_revision, partial(_apply_toggles, updates=updates))
+
+        return set_mcp_servers_enabled
 
     def _revision(self, raw: bytes | None) -> str:
         return hmac.new(
@@ -240,14 +263,17 @@ class MCPConfigStore:
             return {"status": "error", "message": "Cannot read MCP configuration."}
 
     def _update(self, name: str, server: dict[str, object] | None, revision: str) -> dict[str, str]:
+        if not _NAME.fullmatch(name):
+            return {"status": "error", "message": "Invalid server name."}
+        return self._commit(revision, partial(self._replace_server, name=name, server=server))
+
+    def _commit(self, revision: str, edit: Callable[[dict[str, object]], None]) -> dict[str, str]:
         try:
-            if not _NAME.fullmatch(name):
-                return {"status": "error", "message": "Invalid server name."}
             with locked_path(self._path):
                 raw, document = self._read()
                 if not hmac.compare_digest(self._revision(raw), revision):
                     return {"status": "conflict", "message": "Read the configuration again."}
-                self._replace_server(document, name, server)
+                edit(document)
                 _atomic_write(self._path, document)
         except TimeoutError:
             return {"status": "conflict", "message": "Configuration is busy; try again."}
@@ -276,6 +302,17 @@ class MCPConfigStore:
         # Settings Talon does not manage are invisible to the model, so an edit
         # must put them back rather than drop them.
         servers[name] = replacement | _unmanaged_fields(previous)
+
+
+def _apply_toggles(document: dict[str, object], *, updates: dict[str, bool]) -> None:
+    servers = cast("dict[str, object]", document["mcpServers"])
+    if not updates or any(
+        not _NAME.fullmatch(name) or not isinstance(servers.get(name), dict) for name in updates
+    ):
+        msg = "Expected a non-empty batch of existing MCP servers."
+        raise ValueError(msg)
+    for name, enabled in updates.items():
+        cast("dict[str, object]", servers[name])["enabled"] = enabled
 
 
 def _unapproved_update() -> bool:

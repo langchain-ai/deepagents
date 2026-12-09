@@ -11,7 +11,9 @@ import pytest
 from deepagents.backends import StateBackend
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
+from pydantic import ValidationError
 
+from deepagents_talon.host import _format_tool_approval_prompt
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_config import (
     WORKSPACE_ENV,
@@ -271,6 +273,132 @@ async def test_runtime_gates_real_config_writes(
         await runtime.stop()
     assert path.exists() is writes
     assert bool(approvals) is (decision is not None and trigger != "cron")
+
+
+@pytest.fixture
+def toggles(tmp_path: Path):
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "remote": {
+                        "url": "https://example.test/mcp?token=private-fixture",
+                        "headers": {"Authorization": "Bearer private-fixture"},
+                        "allowedTools": ["read_*"],
+                        "unmanaged": {"keep": True},
+                    },
+                    "local": {"command": "server", "enabled": False, "disabledTools": ["write"]},
+                    "untouched": {"enabled": False, "command": "other"},
+                },
+                "metadata": {"keep": True},
+            }
+        )
+    )
+    reloads = []
+    store = MCPConfigStore(path, lambda: reloads.append(True))
+    view, _ = store.tools()
+    return path, view, store.toggle_tool(), reloads
+
+
+@pytest.mark.parametrize(
+    ("extra", "stale", "status"),
+    [({"Remote": True}, False, "error"), ({}, True, "conflict")],
+)
+def test_toggle_batch_failure_is_atomic(toggles, extra, stale, status):
+    path, view, toggle, reloads = toggles
+    revision = view.invoke({})["revision"]
+    if stale:
+        path.write_text(path.read_text() + "\n")
+    before = path.read_bytes()
+    assert (
+        toggle.invoke(
+            {
+                "updates": {"remote": False, "local": True, **extra},
+                "expected_revision": revision,
+            }
+        )["status"]
+        == status
+    )
+    assert path.read_bytes() == before
+    assert reloads == []
+
+
+def test_toggle_batch_requires_booleans(toggles):
+    path, view, toggle, reloads = toggles
+    before = path.read_bytes()
+    with pytest.raises(ValidationError, match="valid boolean"):
+        toggle.invoke(
+            {
+                "updates": {"remote": False, "local": "true"},
+                "expected_revision": view.invoke({})["revision"],
+            }
+        )
+    assert path.read_bytes() == before
+    assert reloads == []
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", None])
+async def test_mixed_batch_requires_one_approval_and_preserves_settings(toggles, decision):
+    path, view, toggle, reloads = toggles
+    before = path.read_bytes()
+    updates = {"remote": False, "local": True}
+    arguments = {"updates": updates, "expected_revision": view.invoke({})["revision"]}
+    action = {"name": toggle.name, "args": arguments}
+    model = ToolCallingModel(
+        responses=[
+            AIMessage(content="", tool_calls=[{**action, "id": "call"}]),
+            AIMessage(content="done"),
+        ]
+    )
+    prompts = []
+
+    async def approve(request: ToolApprovalRequest) -> ToolApprovalDecision:
+        assert path.read_bytes() == before
+        (requested,) = request.action_requests
+        assert requested["name"] == toggle.name
+        assert requested["args"] == arguments
+        prompts.append(_format_tool_approval_prompt(request))
+        return decision
+
+    policy = path.with_name("tools.json")
+    policy_entries = {"update_mcp_server": False}
+    if decision == "reject":
+        policy_entries[toggle.name] = False
+    policy.write_text(json.dumps(policy_entries))
+    runtime = DeepAgentRuntime(
+        model=model,
+        env={},
+        tools=[view, toggle],
+        backend=StateBackend(),
+        approval_store=ToolApprovalStore(policy),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(
+            AgentRequest(
+                "chat", "toggle both", approval_handler=approve if decision is not None else None
+            )
+        )
+    finally:
+        await runtime.stop()
+    assert len(prompts) == (decision is not None)
+    for prompt in prompts:
+        assert '"remote": false' in prompt
+        assert '"local": true' in prompt
+        assert "private-fixture" not in prompt
+    if decision == "approve":
+        expected = json.loads(before)
+        for name, enabled in updates.items():
+            expected["mcpServers"][name]["enabled"] = enabled
+        assert json.loads(path.read_bytes()) == expected
+        assert reloads == [True]
+    else:
+        assert path.read_bytes() == before
+        assert reloads == []
 
 
 def test_config_store_warns_about_a_path_inside_the_agent_workspace(

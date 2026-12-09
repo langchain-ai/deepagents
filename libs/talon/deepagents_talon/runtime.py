@@ -93,6 +93,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalTimeoutError,
 )
 from deepagents_talon.mcp import _cancel_mcp_elicitation
+from deepagents_talon.mcp_config import MCP_CONFIG_TOGGLE_TOOL
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
@@ -1479,6 +1480,7 @@ class DeepAgentRuntime:
         if deferred is not None:
             for item in deferred.tools:
                 policy.pop(item.name, None)
+        policy[MCP_CONFIG_TOGGLE_TOOL] = {"allowed_decisions": ["approve", "reject"]}
         for name, bridge in (
             (SEND_TOOL, self.claude_sessions),
             (CODEX_SEND_TOOL, self.codex_sessions),

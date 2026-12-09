@@ -225,7 +225,12 @@ class MCPToolProvider:
             )
         if self._oauth_servers:
             tools = (*tools, self._authorization_tool())
-        tools = (*tools, self._reload_tool(), *self._config_store.tools())
+        tools = (
+            *tools,
+            self._reload_tool(),
+            *self._config_store.tools(),
+            self._config_store.toggle_tool(),
+        )
         if len({tool.name for tool in tools}) != len(tools):
             msg = "MCP tool names conflict with Talon management tools"
             raise MCPConfigError(msg)

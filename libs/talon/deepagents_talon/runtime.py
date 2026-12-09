@@ -36,7 +36,6 @@ from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolNode
-from langgraph.types import Command
 from langsmith import get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
@@ -155,6 +154,7 @@ from deepagents_talon.tool_approvals import (
     ApprovalSnapshot,
     ToolApprovalStore,
     extract_approval_batch,
+    resume_interrupts,
 )
 
 if TYPE_CHECKING:
@@ -1576,15 +1576,16 @@ class DeepAgentRuntime:
         state = await self._invoke_until_unblocked(_FORCE_SUMMARY_PROMPT, request, activity)
         return _last_text(state)
 
-    async def _invoke_with_retries(
+    async def _invoke_until_unblocked(
         self,
         content: ModelContent,
-        conversation_id: str,
+        request: AgentRequest,
         activity: AgentActivityCallback | None,
         *,
         source: str = "internal",
         pinned_skills: Sequence[str] = (),
     ) -> object:
+        conversation_id = request.conversation_id
         payload: dict[str, object] = {
             "messages": [
                 *[
@@ -1610,11 +1611,24 @@ class DeepAgentRuntime:
             payload["skills_metadata"] = None
         if pinned_skills:
             payload["pinned_skills"] = list(pinned_skills)
+        invoke = partial(
+            self._invoke_payload_with_retries, conversation_id=conversation_id, activity=activity
+        )
         try:
-            return await self._invoke_payload_with_retries(payload, conversation_id, activity)
+            state = await invoke(payload)
         except BaseException:
             self._skills_seen.pop(conversation_id, None)
             raise
+        return await resume_interrupts(
+            state,
+            _interrupts_from_state,
+            self._hooks.get(),
+            partial(self._build_approval_resume, request),
+            invoke,
+            recursion_limit=self.recursion_limit,
+            approval_limit=DEFAULT_MAX_APPROVAL_ROUNDS,
+            limit_error="agent hit hook or tool approval interrupt limit",
+        )
 
     def _skills_changed(self, conversation_id: str) -> bool:
         """Record the host skills this turn sees; true if this process has not seen them."""
@@ -1635,14 +1649,6 @@ class DeepAgentRuntime:
         if self.assistant_dir is None:
             return []
         return [str(self.assistant_dir / "skills")]
-
-    async def _resume_with_retries(
-        self,
-        command: Command,
-        conversation_id: str,
-        activity: AgentActivityCallback | None,
-    ) -> object:
-        return await self._invoke_payload_with_retries(command, conversation_id, activity)
 
     async def _invoke_payload_with_retries(
         self,
@@ -1762,44 +1768,12 @@ class DeepAgentRuntime:
             raise TypeError(msg)
         return cast("Callable[..., Awaitable[object]]", ainvoke)
 
-    async def _invoke_until_unblocked(
-        self,
-        content: ModelContent,
-        request: AgentRequest,
-        activity: AgentActivityCallback | None,
-        *,
-        source: str = "internal",
-        pinned_skills: Sequence[str] = (),
-    ) -> object:
-        state = await self._invoke_with_retries(
-            content, request.conversation_id, activity, source=source, pinned_skills=pinned_skills
-        )
-        approval_rounds = 0
-        for _ in range(max(self.recursion_limit, DEFAULT_MAX_APPROVAL_ROUNDS)):
-            interrupts = _interrupts_from_state(state)
-            if not interrupts:
-                return state
-            hooks = self._hooks.get()
-            pending, payload = await hooks.resume(interrupts) if hooks else (interrupts, {})
-            if pending:
-                if approval_rounds >= DEFAULT_MAX_APPROVAL_ROUNDS:
-                    break
-                approval_rounds += 1
-                approvals = await self._build_approval_resume(request, pending)
-                payload.update(cast("Mapping[str, object]", approvals.resume))
-            resume = Command(resume=payload)
-            state = await self._resume_with_retries(resume, request.conversation_id, activity)
-        msg = "agent hit hook or tool approval interrupt limit"
-        raise RuntimeError(msg)
-
     async def _build_approval_resume(
-        self,
-        request: AgentRequest,
-        interrupts: Sequence[object],
-    ) -> Command:
+        self, request: AgentRequest, interrupts: Sequence[object]
+    ) -> dict[str, object]:
         batch = extract_approval_batch(interrupts, other_response=_cancel_mcp_elicitation)
         if not batch.actions:
-            return Command(resume=batch.other_responses)
+            return batch.other_responses
         audits = [
             _approval_audit_context(request, interrupt_id, actions)
             for interrupt_id, actions in batch.actions.items()
@@ -1811,7 +1785,7 @@ class DeepAgentRuntime:
         )
         for audit in audits:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
-        return Command(resume=batch.resume(decision, reject_message))
+        return batch.resume(decision, reject_message)
 
     def _resolve_system_prompt(self) -> str | None:
         prompt = self._base_system_prompt()
@@ -1945,10 +1919,7 @@ def _routed_memory_path(raw: str, memory_dir: Path | None) -> str | None:
 
 
 def _interrupts_from_state(state: object) -> tuple[object, ...]:
-    if not isinstance(state, Mapping):
-        return ()
-    data = cast("Mapping[str, object]", state)
-    interrupts = data.get("__interrupt__")
+    interrupts = state.get("__interrupt__") if isinstance(state, Mapping) else None
     if not isinstance(interrupts, Sequence) or isinstance(interrupts, (str, bytes, bytearray)):
         return ()
     return tuple(interrupts)

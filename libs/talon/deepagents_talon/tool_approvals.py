@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
 from langchain_core.tools import tool
+from langgraph.types import Command
 
 from deepagents_talon._files import (
     atomic_write,
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware import InterruptOnConfig
     from langchain_core.tools import BaseTool
 
+    from deepagents_talon.hooks import TalonHooks
     from deepagents_talon.interfaces import ToolApprovalDecision
 
 _MAX_BYTES = 1_048_576
@@ -111,6 +113,11 @@ class SubagentApprovalContext:
 
     request_approval: SubagentApprovalCallback
 
+    async def resolve(self, interrupts: Sequence[object]) -> dict[str, object]:
+        """Apply the Worker's approval decision to its pending interrupts."""
+        batch = extract_approval_batch(interrupts)
+        return batch.resume(*await self.request_approval(*batch.request_args()))
+
 
 ACTIVE_SUBAGENT_APPROVAL: ContextVar[SubagentApprovalContext | None] = ContextVar(
     "ACTIVE_SUBAGENT_APPROVAL", default=None
@@ -177,6 +184,34 @@ def extract_approval_batch(
         msg = "agent returned approval interrupts without resumable ids"
         raise RuntimeError(msg)
     return ApprovalBatch(actions, other_responses)
+
+
+async def resume_interrupts[State](  # noqa: PLR0913  # Each caller supplies its graph and approval policies.
+    state: State,
+    interrupts_from: Callable[[State], Sequence[object]],
+    hooks: TalonHooks | None,
+    approve: Callable[[Sequence[object]], Awaitable[dict[str, object]]] | None,
+    invoke: Callable[[Command], Awaitable[State]],
+    *,
+    recursion_limit: int,
+    approval_limit: int,
+    limit_error: str,
+) -> State:
+    """Resume hook and approval interrupts until completion, pause, or the caller's limit."""
+    approvals = 0
+    for _ in range(max(recursion_limit, approval_limit)):
+        if not (interrupts := interrupts_from(state)):
+            return state
+        pending, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
+        if pending:
+            if approve is None:
+                return state
+            if approvals >= approval_limit:
+                break
+            approvals += 1
+            responses.update(await approve(pending))
+        state = await invoke(Command(resume=responses))
+    raise RuntimeError(limit_error)
 
 
 def _action_requests(value: object) -> tuple[Mapping[str, object], ...]:

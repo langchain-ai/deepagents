@@ -44,7 +44,7 @@ from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
     DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
-    extract_approval_batch,
+    resume_interrupts,
 )
 
 if TYPE_CHECKING:
@@ -63,7 +63,6 @@ if TYPE_CHECKING:
     from langgraph.types import Checkpointer
 
     from deepagents_talon.hooks import TalonHooks
-    from deepagents_talon.tool_approvals import SubagentApprovalContext
 
 logger = logging.getLogger(__name__)
 
@@ -432,26 +431,17 @@ def _extract_thread_id(config: RunnableConfig) -> str | None:
     return raw if isinstance(raw, str) and raw else None
 
 
-async def _resolve_subagent_approval(
-    remaining: Sequence[object],
-    approval_ctx: SubagentApprovalContext,
-) -> dict[str, object]:
-    batch = extract_approval_batch(remaining)
-    decision, reject_message = await approval_ctx.request_approval(*batch.request_args())
-    return batch.resume(decision, reject_message)
-
-
 async def _invoke_fresh_graph(
-    graph: object,
+    graph: CompiledStateGraph[Any, Any, Any, Any],
     state: dict[str, object],
     *,
     hooks: TalonHooks | None,
     checkpointer: Checkpointer,
     thread_id: str | None,
 ) -> dict[str, object]:
-    child_graph = cast("CompiledStateGraph[Any, Any, Any, Any]", graph)
+    task = _task_only(state)
     if hooks is None and checkpointer is False:
-        return await child_graph.ainvoke(_task_only(state))
+        return await graph.ainvoke(task)
     resolved_thread_id = thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
     run_config: RunnableConfig = {
         "configurable": {"thread_id": resolved_thread_id},
@@ -460,26 +450,26 @@ async def _invoke_fresh_graph(
     if (scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
         run_config["metadata"] = {**scope, "talon_history_read_only": True}
     invoke_kwargs: dict[str, Any] = {"context": hooks.context} if hooks is not None else {}
-    result = await child_graph.ainvoke(_task_only(state), run_config, **invoke_kwargs)
-    approval_rounds = 0
-    for _ in range(max(_FRESH_AGENT_RECURSION_LIMIT, DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS)):
+
+    async def invoke(payload: dict[str, object] | Command) -> dict[str, object]:
+        return await graph.ainvoke(payload, run_config, **invoke_kwargs)
+
+    def interrupts_from(state: dict[str, object]) -> Sequence[object]:
         if hooks is not None:
-            hooks.record(result)
-        interrupts = result.get("__interrupt__", ())
-        if not interrupts:
-            return result
-        remaining, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
-        if remaining:
-            approval_ctx = ACTIVE_SUBAGENT_APPROVAL.get()
-            if approval_ctx is None or checkpointer is False:
-                return result
-            if approval_rounds >= DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS:
-                break
-            approval_rounds += 1
-            responses.update(await _resolve_subagent_approval(remaining, approval_ctx))
-        result = await child_graph.ainvoke(Command(resume=responses), run_config, **invoke_kwargs)
-    msg = "Subagent exceeded its hook or tool approval resume limit"
-    raise RuntimeError(msg)
+            hooks.record(state)
+        return cast("Sequence[object]", state.get("__interrupt__", ()))
+
+    approval = ACTIVE_SUBAGENT_APPROVAL.get() if checkpointer is not False else None
+    return await resume_interrupts(
+        await invoke(task),
+        interrupts_from,
+        hooks,
+        approval.resolve if approval else None,
+        invoke,
+        recursion_limit=_FRESH_AGENT_RECURSION_LIMIT,
+        approval_limit=DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
+        limit_error="Subagent exceeded its hook or tool approval resume limit",
+    )
 
 
 def _worker_effort(settings: Mapping[str, Any]) -> AgentMiddleware[Any, Any, Any]:

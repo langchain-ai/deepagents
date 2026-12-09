@@ -15,6 +15,7 @@ import secrets
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field, replace
+from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -49,7 +50,7 @@ from deepagents_talon.observability import log_debug_event
 from deepagents_talon.pairing import SenderPairing, pairing_from_env
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from deepagents_talon.config import TalonConfig
 
@@ -67,17 +68,86 @@ _ALLOWED_UPDATES = ["message", "channel_post", "message_reaction"]
 
 
 class _TelegramError(RuntimeError):
-    """Raised when the Telegram Bot API reports or causes a transport error.
+    """Raised when the Telegram Bot API reports or causes a transport error."""
 
-    Args:
-        message: Error description.
-        retry_after: Seconds to wait before retrying, as reported by a 429 response.
-    """
-
-    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after: float | None = None,
+        status: int | None = None,
+    ) -> None:
         """Initialize the Telegram error."""
         super().__init__(message)
         self.retry_after = retry_after
+        self.status = status
+
+
+_HTTP_SERVER_ERROR_END = 600
+_MEDIA_RETRY_DELAYS = (0.5, 1.5)
+_MEDIA_RETRY_WAIT_BUDGET = sum(_MEDIA_RETRY_DELAYS)
+
+
+async def _retry_inbound_media[T](call: Callable[[], Awaitable[T]]) -> T:
+    """Retry one inbound media request within its attempt and wait limits."""
+    remaining = _MEDIA_RETRY_WAIT_BUDGET
+    backoffs = iter(_MEDIA_RETRY_DELAYS)
+    while True:
+        try:
+            return await call()
+        except (_TelegramError, OSError, http.client.HTTPException) as error:
+            backoff = next(backoffs, None)
+            minimum = await _media_retry_after(error)
+            if backoff is None or minimum is None or (delay := max(backoff, minimum)) > remaining:
+                raise
+        await asyncio.sleep(delay)
+        remaining -= delay
+
+
+async def _media_retry_after(error: BaseException) -> float | None:
+    """Return the minimum retry delay for a transient inbound media failure."""
+    if isinstance(error, _TelegramError):
+        if error.status is not None:
+            return _status_retry_after(error.status, error.retry_after)
+        if isinstance(error.__cause__, OSError) and not isinstance(
+            error.__cause__, urllib.error.HTTPError
+        ):
+            return 0.0
+        error = error.__cause__ or error
+    if isinstance(error, urllib.error.HTTPError):
+        return await asyncio.to_thread(_http_error_retry_after, error)
+    if isinstance(
+        error,
+        (
+            urllib.error.URLError,
+            ConnectionError,
+            TimeoutError,
+            http.client.IncompleteRead,
+        ),
+    ):
+        return 0.0
+    return None
+
+
+def _status_retry_after(status: int, delay: float | None) -> float | None:
+    """Classify a Telegram HTTP or Bot API status."""
+    if status == HTTPStatus.TOO_MANY_REQUESTS:
+        return delay or 0.0
+    return 0.0 if HTTPStatus.INTERNAL_SERVER_ERROR <= status < _HTTP_SERVER_ERROR_END else None
+
+
+def _http_error_retry_after(error: urllib.error.HTTPError) -> float | None:
+    """Classify and close an HTTP error response."""
+    with error:
+        if error.code != HTTPStatus.TOO_MANY_REQUESTS:
+            return _status_retry_after(error.code, None)
+        try:
+            _validate_response(json.loads(error.read()))
+        except _TelegramError as response_error:
+            return response_error.retry_after or 0.0
+        except OSError, http.client.HTTPException, ValueError:
+            return 0.0
+    return 0.0
 
 
 def _telegram_error_type(error: _TelegramError) -> str:
@@ -755,7 +825,7 @@ class TelegramChannel:
                 media_type=media_type,
                 message_id=message.message_id,
             )
-        except (ChannelMediaError, _TelegramError, OSError) as error:
+        except (ChannelMediaError, _TelegramError, OSError, http.client.HTTPException) as error:
             logger.warning("Skipping Telegram inbound media after download failure")
             log_debug_event(
                 logger,
@@ -765,7 +835,7 @@ class TelegramChannel:
             )
             metadata = dict(message.metadata)
             metadata["has_media"] = False
-            metadata["media_error"] = str(error)
+            metadata["media_error"] = str(error) or type(error).__name__
             return replace(message, metadata=metadata)
         path = str(destination)
         mime_type = _downloaded_mime_type(destination, dict(message.metadata))
@@ -788,17 +858,10 @@ class TelegramChannel:
         media_type: str,
         message_id: str | None,
     ) -> Path:
-        """Download a file from the Telegram Bot API.
-
-        Args:
-            file_id: Telegram file identifier.
-            media_type: Normalized media category.
-            message_id: Telegram message identifier used to name the file.
-
-        Returns:
-            Local path to the downloaded file.
-        """
-        payload = await self._transport.call("getFile", file_id=file_id)
+        """Download a file from the Telegram Bot API."""
+        payload = await _retry_inbound_media(
+            lambda: self._transport.call("getFile", file_id=file_id)
+        )
         result = _extract_result(payload)
         file_path = result.get("file_path") if isinstance(result, dict) else None
         if not isinstance(file_path, str):
@@ -821,12 +884,14 @@ class TelegramChannel:
             suffix=suffix,
         )
         download_url = f"{self.config.api_base}/file/bot{self.config.bot_token}/{file_path}"
-        await asyncio.to_thread(
-            _download_file,
-            download_url,
-            destination,
-            self.config.request_timeout_seconds,
-            self.config.max_media_bytes,
+        await _retry_inbound_media(
+            lambda: asyncio.to_thread(
+                _download_file,
+                download_url,
+                destination,
+                self.config.request_timeout_seconds,
+                self.config.max_media_bytes,
+            ),
         )
         return destination
 
@@ -996,17 +1061,7 @@ def _safe_filename_part(value: str) -> str:
 
 
 def _validate_response(payload: object) -> object:
-    """Validate a Bot API response envelope and return the raw ``result`` value.
-
-    Args:
-        payload: Full Bot API response.
-
-    Returns:
-        The ``result`` field from the response.
-
-    Raises:
-        _TelegramError: If the response is not an object or reports an error.
-    """
+    """Validate a Bot API response envelope and return its result."""
     if not isinstance(payload, dict):
         msg = "Telegram Bot API response must be an object"
         raise _TelegramError(msg)
@@ -1014,10 +1069,24 @@ def _validate_response(payload: object) -> object:
     if not values.get("ok", True):
         description = values.get("description", "unknown error")
         msg = f"Telegram Bot API error: {description}"
-        retry_after_raw = values.get("retry_after")
-        retry_after = float(retry_after_raw) if isinstance(retry_after_raw, (int, float)) else None
-        raise _TelegramError(msg, retry_after=retry_after)
+        status = values.get("error_code")
+        raise _TelegramError(
+            msg,
+            retry_after=_bot_retry_after(values),
+            status=status if isinstance(status, int) else None,
+        )
     return values.get("result")
+
+
+def _bot_retry_after(values: Mapping[str, object]) -> float | None:
+    """Extract rate-limit guidance from a Bot API response."""
+    parameters = values.get("parameters")
+    delay = parameters.get("retry_after") if isinstance(parameters, dict) else None
+    if delay is None:
+        delay = values.get("retry_after")
+    if isinstance(delay, (int, float)) and delay >= 0:
+        return float(delay)
+    return None
 
 
 def _extract_result(result: object) -> dict[str, object]:
@@ -1360,23 +1429,49 @@ def _largest_photo_file_id(photo_sizes: object) -> str | None:
 
 
 def _download_file(url: str, destination: Path, timeout: float, max_bytes: int) -> None:
-    """Download a file from a URL to a local path.
-
-    Args:
-        url: Source URL.
-        destination: Destination file path.
-        timeout: Download timeout in seconds.
-        max_bytes: Maximum bytes to write before aborting.
-
-    Raises:
-        ChannelMediaError: If the remote file exceeds `max_bytes`.
-    """
+    """Download a Telegram file into an atomic, size-capped attachment."""
     request = urllib.request.Request(url)  # noqa: S310  # URL constructed from Bot API config.
-    with urllib.request.urlopen(  # noqa: S310  # download URL from Telegram API.
-        request,
-        timeout=timeout,
-    ) as response:
-        write_capped_attachment(response, destination, max_bytes=max_bytes)
+    try:
+        response = urllib.request.urlopen(  # noqa: S310  # download URL from Telegram API.
+            request, timeout=timeout
+        )
+    except OSError as error:
+        msg = "Telegram media download request failed"
+        raise _TelegramError(msg) from error
+    with response as opened:
+        download = _TelegramDownloadResponse(opened)
+        try:
+            write_capped_attachment(download, destination, max_bytes=max_bytes)
+        except OSError as error:
+            if error is download.read_error:
+                raise
+            msg = "Telegram media could not be saved"
+            raise ChannelMediaError(msg) from error
+
+
+class _TelegramDownloadResponse:
+    """Distinguish network read failures from attachment writer errors."""
+
+    def __init__(self, response: http.client.HTTPResponse) -> None:
+        """Keep the response open for the attachment writer."""
+        self._response = response
+        self.read_error: OSError | None = None
+
+    @property
+    def headers(self) -> http.client.HTTPMessage:
+        """Expose response headers to the attachment writer."""
+        return self._response.headers
+
+    def read(self, size: int, /) -> bytes:
+        """Wrap network errors raised during a download read."""
+        try:
+            return self._response.read(size)
+        except (ConnectionError, TimeoutError, urllib.error.URLError) as error:
+            self.read_error = error
+            raise
+        except OSError as error:
+            msg = "Telegram media download read failed"
+            raise _TelegramError(msg) from error
 
 
 # --- Offset persistence (ticket 23) ---

@@ -4,9 +4,12 @@ import asyncio
 import json
 import logging
 import os
+import urllib.error
+import urllib.request
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
-from typing import Literal, Self, cast
+from typing import ClassVar, Literal, Self, cast
 
 import pytest
 
@@ -28,6 +31,7 @@ from deepagents_talon.channels.telegram import (
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.interfaces import ChannelMedia, ChannelMessage, ChannelReaction
+from deepagents_talon.media import build_inbound_text
 
 
 class JsonResponse:
@@ -1228,6 +1232,99 @@ async def test_channel_parses_inbound_media(
             assert "voice_path" not in metadata
         media_path = Path(cast("str", metadata["media_path"]))
         assert await asyncio.to_thread(media_path.read_bytes) == b"media-bytes"
+
+
+def _voice_get_file_response(url: str, failure: str) -> JsonResponse:
+    if failure == "getFile":
+        msg = "connection reset"
+        raise urllib.error.URLError(msg)
+    if failure in {"rate_limit", "long_rate_limit"}:
+        delay = 1 if failure == "rate_limit" else 3
+        body = json.dumps(
+            {"ok": False, "error_code": 429, "parameters": {"retry_after": delay}}
+        ).encode()
+        raise urllib.error.HTTPError(url, 429, "rate limited", {}, BytesIO(body))
+    result: dict[str, object] = {"file_path": "voice/file.oga"}
+    if failure == "oversized":
+        result["file_size"] = 11
+    return JsonResponse({"ok": True, "result": result})
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_waits", "recovered"),
+    [
+        ("getFile", [0.5], True),
+        ("download", [0.5], True),
+        ("server_error", [0.5], True),
+        ("local_error", [], False),
+        ("exhausted", [0.5, 1.5], False),
+        ("rate_limit", [1.0], True),
+        ("long_rate_limit", [], False),
+        ("permanent", [], False),
+        ("oversized", [], False),
+    ],
+)
+async def test_channel_recovers_or_reports_failed_voice_download(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    expected_waits: list[float],
+    *,
+    recovered: bool,
+) -> None:
+    waits: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        waits.append(delay)
+
+    class VoiceResponse(BytesIO):
+        headers: ClassVar[dict[str, str]] = {}
+
+        def read(self, size: int = -1, /) -> bytes:
+            if failure == "download" and not waits:
+                raise ConnectionResetError
+            return super().read(size)
+
+    def open_url(
+        request: urllib.request.Request, **_kwargs: object
+    ) -> JsonResponse | VoiceResponse:
+        if request.full_url.endswith("/getFile"):
+            return _voice_get_file_response(request.full_url, failure if not waits else "")
+        status = {"permanent": 404, "server_error": 503}.get(failure if not waits else "")
+        if status is not None:
+            msg = "file request failed"
+            raise urllib.error.HTTPError(request.full_url, status, msg, {}, None)
+        if failure == "exhausted":
+            raise TimeoutError
+        return VoiceResponse(b"voice")
+
+    monkeypatch.setattr(telegram_module.asyncio, "sleep", sleep)
+    monkeypatch.setattr(urllib.request, "urlopen", open_url)
+    config = replace(_make_config(tmp_path, operator_id="111"), max_media_bytes=10)
+    if failure == "local_error":
+        blocked = tmp_path / "blocked"
+        await asyncio.to_thread(blocked.touch)
+        config = replace(config, inbound_media_dir=blocked)
+    channel = TelegramChannel(config)
+    message = ChannelMessage(
+        conversation_id="111",
+        sender_id="111",
+        text="",
+        metadata={"media_type": "voice", "file_id": "voice123"},
+    )
+
+    received = await channel._prepare_inbound_media(message)
+
+    assert waits == expected_waits
+    assert received.metadata["file_id"] == "voice123"
+    if recovered:
+        path = Path(cast("str", received.metadata["voice_path"]))
+        assert await asyncio.to_thread(path.read_bytes) == b"voice"
+        assert "media_error" not in received.metadata
+    else:
+        assert not received.metadata["has_media"]
+        assert "media_error" in received.metadata
+        assert "resend" in build_inbound_text(received.text, dict(received.metadata))
 
 
 async def test_channel_skips_oversized_inbound_media_from_get_file(

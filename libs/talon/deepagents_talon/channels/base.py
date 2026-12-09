@@ -21,8 +21,15 @@ from deepagents_talon.media import resolve_bounded_media_path
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
-    from http.client import HTTPResponse
-    from typing import BinaryIO
+    from http.client import HTTPMessage
+    from typing import BinaryIO, Protocol
+
+    class _AttachmentResponse(Protocol):
+        @property
+        def headers(self) -> HTTPMessage: ...
+
+        def read(self, size: int, /) -> bytes: ...
+
 
 MAX_TEXT_CHARS = 4096
 DEFAULT_MAX_MEDIA_BYTES = 1024 * 1024 * 1024
@@ -370,7 +377,7 @@ def parse_content_length(value: str) -> int | None:
 
 
 def write_capped_attachment(
-    response: HTTPResponse,
+    response: _AttachmentResponse,
     destination: Path,
     *,
     max_bytes: int,
@@ -400,7 +407,7 @@ def write_capped_attachment(
 
 
 def _copy_capped(
-    response: HTTPResponse, file: BinaryIO, *, max_bytes: int, expected: int | None
+    response: _AttachmentResponse, file: BinaryIO, *, max_bytes: int, expected: int | None
 ) -> None:
     total = 0
     while chunk := response.read(64 * 1024):

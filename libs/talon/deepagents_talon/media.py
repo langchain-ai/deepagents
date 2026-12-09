@@ -17,24 +17,17 @@ ContentBlock = dict[str, object]
 
 
 def build_inbound_text(text: str, metadata: dict[str, object]) -> str:
-    """Append path-only document notices and fallback text for inbound media.
-
-    Args:
-        text: Original channel message body.
-        metadata: Channel metadata containing media paths and media type.
-
-    Returns:
-        Message text enriched with document path notices or media fallback text.
-    """
+    """Append path-only document notices and fallback text for inbound media."""
+    media_type = _normalized_media_type(metadata)
     media_paths = _media_paths(metadata)
     if not media_paths:
         if metadata.get("media_error"):
-            return "\n\n".join(
-                part for part in (text, "_(Attachment was unavailable.)_") if part.strip()
-            )
+            fallback = "_(Attachment was unavailable.)_"
+            if media_type in {"voice", "audio"}:
+                fallback = "_(The audio could not be downloaded. Ask the operator to resend it.)_"
+            return "\n\n".join(part for part in (text, fallback) if part.strip())
         return text
 
-    media_type = _normalized_media_type(metadata)
     parts = [text] if text.strip() else []
 
     documents = _document_paths(metadata)

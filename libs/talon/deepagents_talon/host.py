@@ -80,6 +80,7 @@ from deepagents_talon.mcp_auth import (
     extract_loopback_oauth_callback_url,
     extract_oauth_callback_url,
 )
+from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL, MCP_CONFIG_UPDATE_TOOL
 from deepagents_talon.media import (
     build_inbound_text,
     build_model_content,
@@ -3415,9 +3416,10 @@ def _conversation_key(provider: str, conversation_id: str) -> str:
 
 def _format_planner_delivery_prompt(message: str) -> str:
     return (
-        "The persistent Planner sent the following message for the Owner. "
-        "Relay or contextualize it concisely in your reply, or stay silent if nothing needs to "
-        "be sent.\n\n<planner_message>\n"
+        "The persistent Planner sent the following message. If it explicitly requests work "
+        "for Main, handle it within existing approval controls and send the receipt back via "
+        "`message_planner`, not as an Owner reply. Otherwise, relay only Owner-directed content "
+        "concisely, or stay silent if nothing needs to be sent.\n\n<planner_message>\n"
         f"{message}\n</planner_message>"
     )
 
@@ -3498,7 +3500,7 @@ def _format_tool_approval_prompt(
         tool_name = name if isinstance(name, str) and name else "unknown"
         lines.append(f"{index}. `{tool_name}`")
         args = action.get("args")
-        if tool_name == "update_mcp_server":
+        if tool_name in {MCP_CONFIG_UPDATE_TOOL, MCP_CONFIG_BATCH_TOOL}:
             args = _mcp_approval_args(args)
         if isinstance(args, dict) and args:
             lines.append(f"Args: `{_json_preview(args)}`")

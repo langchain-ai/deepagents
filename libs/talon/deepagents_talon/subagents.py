@@ -32,7 +32,8 @@ from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.background import _IN_SUBAGENT, _result_text
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
-from deepagents_talon.hooks import ACTIVE_HOOKS
+from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
+from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     DeferredMCPTurn,
@@ -506,6 +507,11 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
     approvals = {
         key: value for key, value in (interrupt_on or {}).items() if value and key in available
     }
+    if MCP_CONFIG_BATCH_TOOL in available:
+        approvals[MCP_CONFIG_BATCH_TOOL] = {
+            "allowed_decisions": ["approve", "reject"],
+            "when": hook_approval_required,
+        }
     deferred = deferred_mcp_middleware(
         available.values(), enabled=defer_mcp, eager_tool_limit=eager_mcp_tool_limit
     )

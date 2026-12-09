@@ -2,6 +2,12 @@
 
 # Deep Agents Changelog
 
+## [0.7.48](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.47...deepagents==0.7.48) (2026-12-09)
+
+### Features
+
+- Added public SDK hooks to customize the skills listing ([#8320](https://github.com/langchain-ai/deepagents/pull/8320)).
+
 ## [0.7.47](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.46...deepagents==0.7.47) (2026-12-09)
 
 ### Features

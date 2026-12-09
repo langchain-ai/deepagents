@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Self
 
 import pytest
 from deepagents.backends import StateBackend
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
@@ -22,7 +23,7 @@ from deepagents_talon.authorization import (
     current_authorization_handler,
 )
 from deepagents_talon.config import TalonConfig
-from deepagents_talon.host import TalonHost
+from deepagents_talon.host import TalonHost, _format_tool_approval_prompt
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.mcp import MCPServerInfo, MCPToolProvider, MCPTools
 from deepagents_talon.mcp_config import (
@@ -752,3 +753,182 @@ def test_auto_approve_allows_a_tool_filter_change_that_reuses_a_stored_secret(tm
     saved = json.loads(path.read_text())["mcpServers"]["example"]
     assert saved["allowedTools"] == ["read_*"]
     assert saved["headers"] == {"Authorization": "Bearer real-secret"}
+
+
+@pytest.fixture
+def batch_config(tmp_path: Path):
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "remote": {
+                        "url": "https://example.test/mcp?token=private-fixture",
+                        "headers": {"Authorization": "Bearer private-fixture"},
+                        "allowedTools": ["read_*"],
+                        "unmanaged": {"keep": True},
+                    },
+                    "local": {
+                        "command": "server",
+                        "args": ["<redacted>"],
+                        "enabled": False,
+                        "disabledTools": ["write"],
+                    },
+                    "remove": {"command": "obsolete"},
+                    "replace": {
+                        "url": "https://old.example.test/mcp",
+                        "headers": {"Authorization": "Bearer private-fixture"},
+                        "enabled": False,
+                    },
+                    "untouched": {"enabled": False, "command": "other"},
+                },
+                "metadata": {"keep": True},
+            }
+        )
+    )
+    reloads = []
+    store = MCPConfigStore(path, lambda: reloads.append(True))
+    view, _ = store.tools()
+    return path, view, store.batch_tool(), reloads
+
+
+@pytest.mark.parametrize(
+    ("extra", "stale", "status"),
+    [
+        ({"Remote": {"patch": {"enabled": True}}}, False, "error"),
+        ({"local": {"patch": {"enabled": True}, "replace": {"command": "new"}}}, False, "error"),
+        ({"remote": {"patch": {"url": "https://new.example.test/mcp"}}}, False, "error"),
+        ({}, True, "conflict"),
+    ],
+)
+def test_batch_failure_is_atomic(batch_config, extra, stale, status):
+    path, view, batch, reloads = batch_config
+    revision = view.invoke({})["revision"]
+    if stale:
+        path.write_text(path.read_text() + "\n")
+    before = path.read_bytes()
+    assert (
+        batch.invoke(
+            {
+                "updates": {"untouched": {"patch": {"enabled": True}}, **extra},
+                "expected_revision": revision,
+            }
+        )["status"]
+        == status
+    )
+    assert path.read_bytes() == before
+    assert not reloads
+
+
+@pytest.mark.parametrize(
+    ("decision", "worker"), [("approve", False), ("reject", False), (None, False), ("reject", True)]
+)
+async def test_mixed_batch_requires_one_approval_and_preserves_settings(
+    batch_config, decision, worker, monkeypatch
+):
+    path, view, batch, reloads = batch_config
+    before = path.read_bytes()
+    updates = {
+        "remote": {"patch": {"enabled": False, "allowedTools": ["list_*"]}},
+        "local": {"patch": {"enabled": True}},
+        "new": {"replace": {"url": "https://oauth.example.test/mcp", "auth": "oauth"}},
+        "replace": {
+            "replace": {
+                "url": "https://new.example.test/mcp",
+                "transport": "sse",
+                "headers": {"Authorization": "<redacted>"},
+            }
+        },
+        "remove": None,
+    }
+    arguments = {"updates": updates, "expected_revision": view.invoke({})["revision"]}
+    action = {"name": batch.name, "args": arguments}
+    model = ToolCallingModel(
+        responses=[
+            AIMessage(content="", tool_calls=[{**action, "id": "call"}]),
+            AIMessage(content="done"),
+        ]
+    )
+    prompts = []
+
+    async def approve(request: ToolApprovalRequest) -> ToolApprovalDecision:
+        assert path.read_bytes() == before
+        (requested,) = request.action_requests
+        assert requested["name"] == batch.name
+        assert requested["args"] == arguments
+        prompts.append(_format_tool_approval_prompt(request))
+        return decision
+
+    policy = path.with_name("tools.json")
+    policy_entries = {"update_mcp_server": False}
+    if decision == "reject":
+        policy_entries[batch.name] = False
+    policy.write_text(json.dumps(policy_entries))
+    parent = (
+        ToolCallingModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "task",
+                            "args": {"subagent_type": "worker", "description": "Update settings"},
+                            "id": "delegate",
+                        }
+                    ],
+                ),
+                AIMessage(content="done"),
+            ]
+        )
+        if worker
+        else model
+    )
+    runtime = DeepAgentRuntime(
+        model=parent,
+        env={},
+        tools=[view, batch],
+        subagents=[
+            {"name": "worker", "description": "Update settings", "model": model, "tools": [batch]}
+        ]
+        if worker
+        else (),
+        backend=StateBackend(),
+        approval_store=ToolApprovalStore(policy),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    if worker:
+        monkeypatch.setattr(runtime.background, "configured", lambda _: AgentMiddleware())
+    await runtime.start()
+    try:
+        await runtime.invoke(
+            AgentRequest(
+                "chat",
+                "change MCP servers",
+                approval_handler=approve if decision is not None else None,
+            )
+        )
+    finally:
+        await runtime.stop()
+    assert len(prompts) == (decision is not None)
+    for prompt in prompts:
+        for target in updates:
+            assert f'"{target}":' in prompt
+        assert '"remove": null' in prompt
+        assert '"Authorization": "<kept>"' in prompt
+        assert "private-fixture" not in prompt
+    if decision == "approve":
+        expected = json.loads(before)
+        servers = expected["mcpServers"]
+        servers["remote"].update(enabled=False, allowedTools=["list_*"])
+        servers["local"]["enabled"] = True
+        servers["new"] = {"url": "https://oauth.example.test/mcp", "auth": "oauth"}
+        servers["replace"].update(url="https://new.example.test/mcp", transport="sse")
+        del servers["replace"]["enabled"]
+        del servers["remove"]
+        assert json.loads(path.read_bytes()) == expected
+        assert reloads == [True]
+    else:
+        assert path.read_bytes() == before
+        assert reloads == []

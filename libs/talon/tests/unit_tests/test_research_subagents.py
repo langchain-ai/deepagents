@@ -28,6 +28,7 @@ from deepagents_talon.authorization import (
 )
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_auth import _channel_handlers
+from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
@@ -440,6 +441,7 @@ async def test_compiled_subagent_policy_changes_keep_parent_usable(
         parent,
         parent,
         subagents=[{"name": "child", "description": "Research", "runnable": RunnableLambda(child)}],
+        tools=[MCPConfigStore(tmp_path / ".mcp.json", lambda: None).batch_tool()],
         approval_store=store,
     )
     if not background:

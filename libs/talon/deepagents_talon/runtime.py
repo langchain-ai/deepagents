@@ -604,8 +604,8 @@ class DeepAgentRuntime:
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]
-        main_interrupt_on = (
-            self._interrupt_on(snapshot, deferred=deferred) if deferred else interrupt_on
+        main_interrupt_on = self._interrupt_on(
+            snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
         )
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
         # after_model runs in reverse order: hooks must resolve before approval.
@@ -1585,7 +1585,11 @@ class DeepAgentRuntime:
         return AgentActivityCallback(logger, request.conversation_id)
 
     def _interrupt_on(
-        self, snapshot: ApprovalSnapshot, *, deferred: DeferredMCPMiddleware | None = None
+        self,
+        snapshot: ApprovalSnapshot,
+        *,
+        deferred: DeferredMCPMiddleware | None = None,
+        approve_mcp_batch: bool = False,
     ) -> dict[str, bool | InterruptOnConfig]:
         def approval_required(request: ToolCallRequest) -> bool:
             name = request.tool_call["name"]
@@ -1597,7 +1601,8 @@ class DeepAgentRuntime:
         if deferred is not None:
             for item in deferred.tools:
                 policy.pop(item.name, None)
-        policy[MCP_CONFIG_BATCH_TOOL] = {"allowed_decisions": ["approve", "reject"]}
+        if approve_mcp_batch:
+            policy[MCP_CONFIG_BATCH_TOOL] = {"allowed_decisions": ["approve", "reject"]}
         for name, bridge in (
             (SEND_TOOL, self.claude_sessions),
             (CODEX_SEND_TOOL, self.codex_sessions),

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Self
 
 import pytest
 from deepagents.backends import StateBackend
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
@@ -819,8 +820,12 @@ def test_batch_failure_is_atomic(batch_config, extra, stale, status):
     assert not reloads
 
 
-@pytest.mark.parametrize("decision", ["approve", "reject", None])
-async def test_mixed_batch_requires_one_approval_and_preserves_settings(batch_config, decision):
+@pytest.mark.parametrize(
+    ("decision", "worker"), [("approve", False), ("reject", False), (None, False), ("reject", True)]
+)
+async def test_mixed_batch_requires_one_approval_and_preserves_settings(
+    batch_config, decision, worker, monkeypatch
+):
     path, view, batch, reloads = batch_config
     before = path.read_bytes()
     updates = {
@@ -859,16 +864,42 @@ async def test_mixed_batch_requires_one_approval_and_preserves_settings(batch_co
     if decision == "reject":
         policy_entries[batch.name] = False
     policy.write_text(json.dumps(policy_entries))
+    parent = (
+        ToolCallingModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "task",
+                            "args": {"subagent_type": "worker", "description": "Update settings"},
+                            "id": "delegate",
+                        }
+                    ],
+                ),
+                AIMessage(content="done"),
+            ]
+        )
+        if worker
+        else model
+    )
     runtime = DeepAgentRuntime(
-        model=model,
+        model=parent,
         env={},
         tools=[view, batch],
+        subagents=[
+            {"name": "worker", "description": "Update settings", "model": model, "tools": [batch]}
+        ]
+        if worker
+        else (),
         backend=StateBackend(),
         approval_store=ToolApprovalStore(policy),
         include_web_tools=False,
         skills=(),
         memory=(),
     )
+    if worker:
+        monkeypatch.setattr(runtime.background, "configured", lambda _: AgentMiddleware())
     await runtime.start()
     try:
         await runtime.invoke(

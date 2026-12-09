@@ -28,7 +28,8 @@ or `cron <five fields or @macro> TZ`. Use an IANA timezone such as America/New_Y
 When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 
-UNTIL_HELP = """For recurring jobs, repeat_times caps runs and until sets an inclusive deadline
+UNTIL_HELP = """Omit repeat_times for one-shot schedules (`in ...` and `at ...`), which run once.
+For recurring jobs, repeat_times caps runs and until sets an inclusive deadline
 (`YYYY-MM-DD HH:MM TZ`). After the deadline the job expires and missed runs are dropped."""
 
 DELIVER_TO_HELP = """In Slack channel threads and public Discord threads, prefer channel delivery
@@ -81,7 +82,7 @@ class CronTools:
             prompt: Prompt to run when the job fires.
             schedule: Schedule text, in any form `SCHEDULE_HELP` lists.
             name: Optional human-readable label.
-            repeat_times: Optional cap for recurring schedules.
+            repeat_times: Optional recurring run cap. Omit for one-shot schedules.
             until: Optional end time, in the form `UNTIL_HELP` describes.
             deliver_to: Where results post, as `DELIVER_TO_HELP` describes.
             skills: Skills to pin to each run, as `SKILLS_HELP` describes.
@@ -131,7 +132,7 @@ class CronTools:
             schedule: Optional replacement schedule text, in any form
                 `SCHEDULE_HELP` lists.
             enabled: Optional enabled flag.
-            repeat_times: Optional replacement repeat cap for recurring jobs.
+            repeat_times: Optional replacement recurring cap. Omit for one-shot schedules.
             until: Optional replacement end time, in the form `UNTIL_HELP`
                 describes. An empty string removes the end time.
             deliver_to: Optional replacement delivery target.

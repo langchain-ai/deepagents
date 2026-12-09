@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -77,6 +78,34 @@ def test_recurring_job_advances_before_run_and_honors_repeat_cap(tmp_path) -> No
     assert second.repeat.completed == 2
 
 
+@pytest.mark.parametrize("planner_wake", [False, True])
+def test_one_shot_repeat_cap_on_create_and_edit(tmp_path, *, planner_wake: bool) -> None:
+    store = _store(tmp_path)
+    origin = CronOrigin(conversation_id="chat")
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    one_shot = CronSchedule.parse("in 20m")
+    recurring = CronSchedule.parse("every 20m")
+    if planner_wake:
+        create = store.create_planner_wake
+        edit = store.edit_planner_wake
+    else:
+        create = partial(store.create_job, origin=origin)
+        edit = partial(store.edit_job, origin=origin)
+
+    with pytest.raises(CronJobError, match="repeat cap is only valid for recurring jobs"):
+        create(prompt="reminder", schedule=one_shot, repeat_times=2, now=now)
+    created = create(prompt="reminder", schedule=one_shot, repeat_times=1, now=now)
+    assert created.repeat.times is None
+
+    capped = create(prompt="heartbeat", schedule=recurring, repeat_times=2, now=now)
+    with pytest.raises(CronJobError, match="repeat cap is only valid for recurring jobs"):
+        edit(capped.id, schedule=one_shot, repeat_times=2, now=now)
+    edited = edit(capped.id, now=now)
+    assert edited.repeat.times == 2
+    assert edit(created.id, repeat_times=1, now=now).repeat.times is None
+    assert edit(capped.id, schedule=one_shot, repeat_times=1, now=now).repeat.times is None
+
+
 def test_store_prunes_only_expired_completed_jobs(tmp_path) -> None:
     now = datetime(2026, 1, 31, 12, tzinfo=UTC)
     store = _store(tmp_path)
@@ -123,7 +152,11 @@ def test_tools_are_scoped_to_current_conversation(tmp_path) -> None:
         origin=other,
     )
 
-    created = tools.create_job(prompt="current", schedule="in 5m", name="mine")
+    create_job = next(tool for tool in tools.as_langchain_tools() if tool.name == "create_job")
+    created = create_job.invoke(
+        {"prompt": "current", "schedule": "in 20m", "name": "mine", "repeat_times": 1}
+    )
+    assert store.list_jobs(origin=current)[0].repeat.times is None
 
     listed = list_jobs.invoke({})
     assert listed["count"] == 1

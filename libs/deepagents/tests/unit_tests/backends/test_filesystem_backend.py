@@ -2584,9 +2584,8 @@ def test_file_operations_return_errors_for_symlink_loop_paths(tmp_path: Path) ->
 
     be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
 
-    read_error = be.read("loop").error
-    assert read_error is not None
-    assert "Error reading file 'loop'" in read_error
+    for path in ("loop", str(tmp_path / "loop")):
+        assert be.read(path).error == f"Cannot read '{path}': too many symbolic links in the path."
 
     write_error = be.write("loop", "content").error
     assert write_error is not None

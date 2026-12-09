@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from deepagents.backends import CompositeBackend
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
@@ -28,6 +28,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalDecision,
     ToolApprovalRequest,
 )
+from deepagents_talon.observability import USER_INTERRUPTED
 from deepagents_talon.runtime import (
     _SAFE_BACKEND_PATH,
     DeepAgentRuntime,
@@ -39,16 +40,14 @@ from deepagents_talon.runtime import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from langchain_core.outputs import ChatResult
+    from langchain_core.runnables import RunnableConfig
     from langgraph.types import Command
 
 
 class InvokableTool(Protocol):
     def invoke(self, payload: dict[str, object]) -> dict[str, object]:
         """Invoke a tool with a structured payload."""
-
-
-class PassthroughMiddleware(AgentMiddleware):
-    """Middleware stub for runtime wiring assertions."""
 
 
 class RecordingGraph:
@@ -583,40 +582,13 @@ async def test_runtime_leaves_non_openai_model_string_with_openai_base_url(
     assert captured["model"] == "anthropic:claude-sonnet-4-6"
 
 
-async def test_runtime_applies_configured_context_size_and_adds_compact_tool(
+async def test_runtime_applies_context_size_without_exposing_compact_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, Any] = {}
-    model = SimpleNamespace(profile={"max_input_tokens": 200_000, "tool_calling": True})
-    compact = PassthroughMiddleware()
-
-    def fake_init_chat_model(*args: Any, **kwargs: Any) -> object:
-        captured["init_args"] = args
-        captured["init_kwargs"] = kwargs
-        return model
-
-    def fake_create_summarization_tool_middleware(
-        compact_model: object,
-        backend: object,
-    ) -> PassthroughMiddleware:
-        captured["compact_model"] = compact_model
-        captured["compact_backend"] = backend
-        return compact
-
-    def fake_create_deep_agent(**kwargs: Any) -> RecordingGraph:
-        captured.update(kwargs)
-        return RecordingGraph()
-
-    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", fake_init_chat_model)
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.create_summarization_tool_middleware",
-        fake_create_summarization_tool_middleware,
-    )
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", fake_create_deep_agent)
-
+    model = FakeListChatModel(responses=["ok"], profile={"max_input_tokens": 200_000})
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
     runtime = DeepAgentRuntime(
-        model="anthropic:claude-sonnet-4-6",
-        include_web_tools=False,
+        model="test:model",
         skills=(),
         memory=(),
         env={"DEEPAGENTS_TALON_CONTEXT_SIZE": "75000"},
@@ -624,59 +596,11 @@ async def test_runtime_applies_configured_context_size_and_adds_compact_tool(
 
     await runtime.start()
 
-    assert captured["init_args"] == ("anthropic:claude-sonnet-4-6",)
-    assert model.profile == {"max_input_tokens": 75_000, "tool_calling": True}
-    assert captured["model"] is model
-    assert captured["compact_model"] is model
-    assert captured["compact_backend"] is runtime.backend
-    assert compact in captured["middleware"]
-
-
-async def test_runtime_does_not_duplicate_existing_compact_tool_middleware(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
-    model = SimpleNamespace(profile={"max_input_tokens": 200_000})
-    existing = PassthroughMiddleware()
-
-    def fake_init_chat_model(*_args: Any, **_kwargs: Any) -> object:
-        return model
-
-    def fail_create_summarization_tool_middleware(
-        _model: object,
-        _backend: object,
-    ) -> PassthroughMiddleware:
-        msg = "compact middleware should not be created when one already exists"
-        raise AssertionError(msg)
-
-    def fake_create_deep_agent(**kwargs: Any) -> RecordingGraph:
-        captured.update(kwargs)
-        return RecordingGraph()
-
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.SummarizationToolMiddleware",
-        PassthroughMiddleware,
-    )
-    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", fake_init_chat_model)
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.create_summarization_tool_middleware",
-        fail_create_summarization_tool_middleware,
-    )
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", fake_create_deep_agent)
-
-    runtime = DeepAgentRuntime(
-        model="anthropic:claude-sonnet-4-6",
-        include_web_tools=False,
-        skills=(),
-        memory=(),
-        middleware=(existing,),
-        env={"DEEPAGENTS_TALON_CONTEXT_SIZE": "75000"},
-    )
-
-    await runtime.start()
-
-    assert model.profile == {"max_input_tokens": 75_000}
-    assert captured["middleware"].count(existing) == 1
+    assert model.profile["max_input_tokens"] == 75_000
+    main = runtime._attachments[0]
+    assert main["name"] == "main"
+    assert main["tools"]
+    assert "compact_conversation" not in main["tools"]
 
 
 async def test_runtime_rejects_invalid_context_size() -> None:
@@ -1516,6 +1440,71 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
     else:
         assert not final.get("error")
         assert final["outputs"]["messages"][-1].content == "done"
+
+
+@pytest.mark.parametrize("reason", [None, USER_INTERRUPTED])
+async def test_cancelled_turn_closes_only_pending_model_run(
+    monkeypatch, reason: str | None
+) -> None:
+    started = asyncio.Event()
+
+    class BlockingChatModel(FakeListChatModel):
+        async def _agenerate(self, *_args: object, **_kwargs: object) -> ChatResult:
+            started.set()
+            return await asyncio.Future["ChatResult"]()
+
+    completed = FakeListChatModel(responses=["done"])
+    pending = BlockingChatModel(responses=["unused"])
+
+    async def respond(state: MessagesState, config: RunnableConfig) -> MessagesState:
+        await completed.ainvoke(state["messages"], config)
+        await pending.ainvoke(state["messages"], config)
+        return state
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("agent", respond)
+    builder.add_edge(START, "agent")
+    builder.add_edge("agent", END)
+    runtime = DeepAgentRuntime(
+        model="test:model", env={"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"}
+    )
+    runtime._graph = builder.compile()
+    client = Mock()
+    feedback_client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: feedback_client)
+    with tracing_context(enabled=True, client=client):
+        task = asyncio.create_task(
+            runtime._invoke_payload_with_retries({"messages": [("user", "hello")]}, "chat", None)
+        )
+        await started.wait()
+        task.cancel(reason)
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+
+    assert caught.value.args == ((reason,) if reason else ())
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = {call.kwargs["name"]: call.kwargs for call in client.create_run.call_args_list}
+    for name, error in (
+        ("FakeListChatModel", None),
+        ("BlockingChatModel", reason or "CancelledError"),
+    ):
+        updates = [
+            call.kwargs
+            for call in client.update_run.call_args_list
+            if call.kwargs["run_id"] == runs[name]["id"]
+        ]
+        (update,) = updates
+        assert update["end_time"] >= runs[name]["start_time"]
+        if error:
+            assert error in update["error"]
+        else:
+            assert not update.get("error")
+    if reason:
+        feedback_client.create_feedback.assert_called_once_with(
+            runs["talon_turn"]["id"], "user_interrupted", score=1
+        )
+    else:
+        feedback_client.create_feedback.assert_not_called()
 
 
 async def test_retry_preserves_checkpointed_user_message_and_completed_tool() -> None:

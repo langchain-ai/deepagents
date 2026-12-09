@@ -333,6 +333,19 @@ def _reset_langsmith_runtime_overrides() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_runtime_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own process-global `runtime_state`.
+
+    Creating a model (e.g. via `server_graph._make_graphs`) records it in
+    `runtime_state`. Without a reset, a later test in the same worker inherits
+    that model and, for instance, Auto mode tries to resolve its reviewer.
+    """
+    from deepagents_code import config
+
+    monkeypatch.setattr(config, "_runtime_state_instance", config.RuntimeState())
+
+
+@pytest.fixture(autouse=True)
 def _clear_tavily_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent a Tavily key loaded from .env from leaking into tests.
 

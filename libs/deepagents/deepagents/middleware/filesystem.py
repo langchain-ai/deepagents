@@ -277,13 +277,20 @@ def _replace_rejected_file_content(messages: list[AnyMessage]) -> list[AnyMessag
     """Replace only multimodal reads since the latest model response."""
     last_response = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), -1)
     return [
-        message.model_copy(update={"content": "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."})
+        _without_media(message)
         if index > last_response
-        and (_is_read_file_media_result(message) or (isinstance(message, ToolMessage) and message.name == "read_file"))
+        and (_is_read_file_media_result(message) or isinstance(message, ToolMessage))
         and any(block["type"] in _MULTIMODAL_BLOCK_TYPES for block in message.content_blocks)
         else message
         for index, message in enumerate(messages)
     ]
+
+
+def _without_media(message: AnyMessage) -> AnyMessage:
+    """Replace media with a notice, keeping a tool result's other blocks."""
+    notice = "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+    kept = [block for block in message.content_blocks if block["type"] not in _MULTIMODAL_BLOCK_TYPES] if isinstance(message, ToolMessage) else []
+    return message.model_copy(update={"content": [*kept, {"type": "text", "text": notice}] if kept else notice})
 
 
 def _handle_video_read(
@@ -1594,7 +1601,7 @@ You should almost ALWAYS use this tool before using the read_file or edit_file t
 _READ_FILE_TOOL_DESCRIPTION_TEMPLATE = """Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.
 
 Usage:
-- {first_line}. Use `offset`/`limit` to page through large files instead of reading them whole.
+- {first_line}.
 - A status header, `@@ field | field | ... @@`, sits above the file content, and every line after it is verbatim file content. When content is truncated, there may be an explanation before the header. Never include the header when editing.
 - Speculatively batch multiple `read_file` calls in one response when several files may be useful.
 - An empty file returns a system-reminder warning in place of contents.

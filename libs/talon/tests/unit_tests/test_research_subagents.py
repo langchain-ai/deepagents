@@ -262,6 +262,7 @@ async def test_local_subagents_retain_mcp_protections(
     )
     child = ToolModel(
         responses=[
+            AIMessage(content="", tool_calls=[_call("select_mcp_tools", names=["remote_search"])]),
             AIMessage(content="", tool_calls=[_call("remote_search", query="", optional="")]),
             AIMessage(content="Research complete"),
         ]
@@ -502,30 +503,83 @@ async def test_fork_is_rejected(tmp_path, source):
 
 
 @pytest.mark.parametrize(
-    "selection",
-    [{"tools": ["missing"]}, {"tools": ["task"]}, {"tools": ["read_file", "read_file"]}],
+    ("selection", "errors"),
+    [
+        (["task"], ["Unknown tool 'task'"]),
+        (
+            ["openswe_create_thread", "missing", "read_file", "read_file"],
+            [
+                "Unknown tool 'openswe_create_thread'",
+                "Did you mean openswe_start_thread?",
+                "Unknown tool 'missing'",
+                "Duplicate tool 'read_file'",
+            ],
+        ),
+    ],
 )
 @pytest.mark.parametrize("name", ["researcher", "prepared"])
-async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, name):
+async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, errors, name):
     _write_agent(tmp_path)
     _write_agent(tmp_path, name="prepared")
+
+    @tool
+    def openswe_start_thread() -> str:
+        """Start a thread."""
+        return "Thread started"
+
     parent = ToolModel(
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[_call("task", subagent_type=name, description="Work", **selection)],
+                tool_calls=[_call("task", subagent_type=name, description="Work", tools=selection)],
             ),
             AIMessage(content="Done"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _call(
+                        "task",
+                        subagent_type=name,
+                        description="Work",
+                        tools=["openswe_start_thread"],
+                    )
+                ],
+            ),
+            AIMessage(content="Delegated"),
         ]
     )
-    child = ToolModel(responses=[AIMessage(content="Must not run")])
-    runtime = _runtime(tmp_path, monkeypatch, parent, child)
+    child = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call("openswe_start_thread")]),
+            AIMessage(content="Worker finished"),
+        ]
+    )
+    runtime = _runtime(tmp_path, monkeypatch, parent, child, tools=[openswe_start_thread])
     await runtime.start()
     try:
+        events = []
+        runtime.background.set_lifecycle_handler(events.append)
         await runtime.invoke(AgentRequest("chat", "Work"))
-        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        message = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
+        assert message.tool_call_id == "task"
+        assert message.status == "error"
+        for error in errors:
+            assert error in message.content
+        assert not events
+        assert not runtime.background.active_jobs()
+        assert not runtime.background.results("chat")
         assert not child._seen
-        assert "Specify tools" in next(iter(runtime.background.results("chat").values()))
+
+        await runtime.invoke(AgentRequest("chat", "Retry"))
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert events[0].kind == "started"
+        assert any(
+            "Worker finished" in result for result in runtime.background.results("chat").values()
+        )
+        assert any(
+            isinstance(message, ToolMessage) and message.content == "Thread started"
+            for message in child._seen[-1]
+        )
     finally:
         await runtime.stop()
 
@@ -1144,3 +1198,28 @@ async def test_fresh_subagent_retains_small_and_excluded_results(tmp_path, name,
     assert message.content == content
     assert not result.get("files")
     assert all(names == [name] for names in model._tools)
+
+
+async def test_fresh_subagent_filters_binary_attachments() -> None:
+    @tool
+    def attachment() -> list[dict[str, str]]:
+        """Read a binary attachment."""
+        return [{"type": "file", "mime_type": "application/octet-stream", "base64": "/w=="}]
+
+    model = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call("attachment")]),
+            AIMessage(content="Attachment unavailable"),
+        ]
+    )
+    prepared, _ = prepare_subagents(
+        [{"name": "researcher", "description": "Research", "tools": [attachment]}], model, None
+    )
+    result = await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Read attachment")]})
+    assert result["messages"][-1].content == "Attachment unavailable"
+    message = next(item for item in model._seen[-1] if isinstance(item, ToolMessage))
+    assert "application/octet-stream" in str(message.content)
+    assert "/w==" not in str(message.content)
+    assert not any(
+        isinstance(block, dict) and block.get("type") == "file" for block in message.content
+    )

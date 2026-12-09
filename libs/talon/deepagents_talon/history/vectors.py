@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from langgraph.store.base import PutOp, SearchItem, SearchOp
 
-from deepagents_talon.archive import (
+from deepagents_talon.history.records import (
     ArchiveScope,
     SearchPage,
     SearchVisibility,
@@ -29,8 +29,9 @@ if TYPE_CHECKING:
 
     from langgraph.store.base import BaseStore, Op, Result
 
-    from deepagents_talon.history_index import Row, VectorArchive
-    from deepagents_talon.history_profiles import EmbeddingProfile
+    from deepagents_talon.history.archive import StoreConversationArchive
+    from deepagents_talon.history.profiles import EmbeddingProfile
+    from deepagents_talon.history.records import Row
 
 logger = logging.getLogger(__name__)
 _CANDIDATES = 100
@@ -72,7 +73,7 @@ class HistoryVectorIndex:
 
     def __init__(
         self,
-        archive: VectorArchive,
+        archive: StoreConversationArchive,
         store: BaseStore,
         *,
         indexing: bool = True,
@@ -88,6 +89,11 @@ class HistoryVectorIndex:
         self._pending: set[asyncio.Task[list[Result]]] = set()
         self.search_visibility = search_visibility
         self.indexing = indexing
+        self._batch_pause = (
+            profile.batch_pause_seconds
+            if indexing and profile and profile.adapter == "local"
+            else 0
+        )
         self.archive = archive
         self.store = store
         self.lock = asyncio.Lock()
@@ -99,7 +105,7 @@ class HistoryVectorIndex:
 
     async def start(self) -> None:
         """Recover pending deletions and reconcile existing chunks in bounded batches."""
-        self.identity = await self.archive.prepare()
+        self.identity = await self.archive.prepare_index()
         self.task = asyncio.create_task(self._run(), name="talon-history-index")
 
     async def close(self) -> None:
@@ -207,13 +213,13 @@ class HistoryVectorIndex:
             if self.profile
             else _BATCH_SIZE
         )
-        return await self.archive.rows(session, indexing=self.indexing, limit=size)
+        return await self.archive.index_rows(session, indexing=self.indexing, limit=size)
 
     async def _process(self, rows: list[Row]) -> None:
         operations = self._operations(rows)
         if operations:
             await self._batch(operations)
-        await self.archive.acknowledge(rows)
+        await self.archive.acknowledge_index(rows)
 
     def _operations(self, rows: list[Row]) -> list[PutOp]:
         return [
@@ -236,7 +242,10 @@ class HistoryVectorIndex:
                     await self._process(rows)
                     failures = 0
                 if rows:
-                    await asyncio.sleep(0)
+                    if self._batch_pause and any(not row[4] for row in rows):
+                        await self._backoff(self._batch_pause)
+                    else:
+                        await asyncio.sleep(0)
                     continue
             except Exception as error:  # noqa: BLE001  # Optional indexing must not stop conversation writes.
                 failures += 1
@@ -293,7 +302,7 @@ class HistoryVectorIndex:
             limit: Maximum number of results.
         """
         cache_key = (scope["talon_history_channel"], scope["talon_history_chat"], query)
-        pending = await self.archive.pending(scope)
+        pending = await self.archive.index_pending(scope)
         identifier, _, cursor = after.partition(":")
         snapshot = self._pages.get(identifier) if after else None
         if after and (
@@ -310,7 +319,7 @@ class HistoryVectorIndex:
             semantic, status = await self._semantic(scope, query)
             snapshot = _SearchSnapshot(
                 cache_key,
-                _fuse(await self.archive.lexical(scope, query, _CANDIDATES), semantic),
+                _fuse(await self.archive.lexical_candidates(scope, query, _CANDIDATES), semantic),
                 status,
                 pending,
             )
@@ -319,7 +328,7 @@ class HistoryVectorIndex:
         self._pages.move_to_end(identifier)
         if len(self._pages) > _MAX_SEARCH_PAGES:
             self._pages.popitem(last=False)
-        hits = await self.archive.ranked(scope, snapshot.keys, int(cursor or 0), limit + 1)
+        hits = await self.archive.ranked_entries(scope, snapshot.keys, int(cursor or 0), limit + 1)
         page = build_search_page(
             hits,
             limit,
@@ -361,7 +370,7 @@ class HistoryVectorIndex:
                 )
             items = cast("list[SearchItem]", results[0])
             keys = [item.key for item in items if item.score is not None]
-            keys = await self.archive.semantic(scope, keys)
+            keys = await self.archive.semantic_candidates(scope, keys)
         except TimeoutError:
             logger.warning(
                 "History vector search timed out after %ss; using keyword search",

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import logging
+import sqlite3
 from types import SimpleNamespace
 
 import httpx
@@ -15,7 +17,6 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from langgraph.types import Command
 
-from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.authorization import (
     current_authorization_handler,
     reset_authorization_handler,
@@ -35,6 +36,7 @@ from deepagents_talon.background import (
     _track_consumed_results,
 )
 from deepagents_talon.cron import CronOrigin
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.runtime import _CRON_ORIGIN, _HISTORY_SCOPE, DeepAgentRuntime
@@ -1384,6 +1386,29 @@ async def test_provider_failure_is_actionable_without_sensitive_data(scheduled, 
             assert "tell the operator" in summary
     finally:
         _SCHEDULED_TURN.reset(token)
+
+
+@pytest.mark.parametrize("link", ["__cause__", "__context__"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        sqlite3.OperationalError("database or disk is full: secret"),
+        OSError("Disk is full: secret"),
+        OSError("No space left on device: secret"),
+        OSError(errno.ENOSPC, "secret"),
+    ],
+)
+def test_failure_summary_finds_wrapped_disk_full_without_payload(
+    link: str, error: Exception
+) -> None:
+    wrapper = RuntimeError("secret wrapper")
+    setattr(wrapper, link, error)
+    summary = _failure_summary(wrapper, "researcher")
+    assert "local storage is full" in summary
+    assert "researcher" in summary
+    assert "Tell the operator" in summary
+    assert "avoid retrying until space is freed" in summary
+    assert "secret" not in summary
 
 
 @pytest.mark.parametrize("link", ["__cause__", "__context__"])

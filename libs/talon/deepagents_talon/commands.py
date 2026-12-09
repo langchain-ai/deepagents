@@ -96,6 +96,11 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
         "Show or set reasoning effort for the current model across chats.",
         argument="A supported effort level, or default to restore provider defaults.",
     ),
+    ChatCommand(
+        "planner",
+        "Show Planner status, or turn it on, off, or reset its thread.",
+        argument="on, off, or reset.",
+    ),
 )
 """Every command the host dispatches, in the order `/help` lists them."""
 
@@ -108,6 +113,7 @@ CONTEXT_DOCTOR = CHAT_COMMANDS[5].text
 PAIR = CHAT_COMMANDS[6].text
 MODEL = CHAT_COMMANDS[7].text
 EFFORT = CHAT_COMMANDS[8].text
+PLANNER = CHAT_COMMANDS[9].text
 
 COMMANDS_BY_NAME: Mapping[str, ChatCommand] = MappingProxyType(
     {command.name: command for command in CHAT_COMMANDS},

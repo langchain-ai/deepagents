@@ -1,64 +1,24 @@
 ---
 type: operator workflow guide
 title: Run a dcode Session
-description: Run dcode through ACP, the interactive TUI, or a bounded headless session, including server readiness, durable workspace binding, MCP status, interrupt handling, cancellation, and cleanup.
+description: Run dcode through ACP, the interactive TUI, or a bounded headless session, including local-server readiness, durable workspace binding, remote transport invariants, interrupts, cancellation, and cleanup.
 tags: [dcode, cli, sessions, headless, acp, server-lifecycle, hooks]
-sources:
-  - id: openwiki-source-526a6c8ea414f4f02ee9c4a9
-    resource: repo://libs/code/deepagents_code/_run_queue_wakeup.py
-  - id: openwiki-source-05106e66a949150d557266a2
-    resource: repo://libs/code/deepagents_code/agent.py
-  - id: openwiki-source-b044ed8f5923ae8730e26602
-    resource: repo://libs/code/deepagents_code/client/headless_resume.py
-  - id: openwiki-source-aca1796101b673bc6401248f
-    resource: repo://libs/code/deepagents_code/client/launch/_server_bootstrap.py
-  - id: openwiki-source-b9ef532d79a0667acf40e58b
-    resource: repo://libs/code/deepagents_code/client/launch/server_manager.py
-  - id: openwiki-source-074ce96a8baea27a6c43328b
-    resource: repo://libs/code/deepagents_code/client/launch/server.py
-  - id: openwiki-source-ecf20e7a2684ba0d2ae7d701
-    resource: repo://libs/code/deepagents_code/client/non_interactive.py
-  - id: openwiki-source-b7d66cbdbe9dae9f133a7c5e
-    resource: repo://libs/code/deepagents_code/client/remote_client.py
-  - id: openwiki-source-a56bc888b2c3520dd1147a79
-    resource: repo://libs/code/deepagents_code/hooks/client.py
-  - id: openwiki-source-95960a358c0efd2540b626cf
-    resource: repo://libs/code/deepagents_code/hooks/server_middleware.py
-  - id: openwiki-source-8b4f8f6f9fb3f7e2799571e1
-    resource: repo://libs/code/deepagents_code/launch_status.py
-  - id: openwiki-source-2e03fee957625ca21a1c21af
-    resource: repo://libs/code/deepagents_code/main.py
-  - id: openwiki-source-ea1089f0d7536fbc96c64866
-    resource: repo://libs/code/deepagents_code/offload_api.py
-  - id: openwiki-source-e910f60434eab1ae29c9c630
-    resource: repo://libs/code/deepagents_code/program_status.py
-  - id: openwiki-source-a9eb680bb6bdae179f52a3ac
-    resource: repo://libs/code/deepagents_code/server_graph.py
-  - id: openwiki-source-91c9283d1547adfffd627c43
-    resource: repo://libs/code/deepagents_code/thread_ownership.py
-  - id: openwiki-source-49979ea2511a33d679dbbf04
-    resource: repo://libs/code/tests/unit_tests/hooks/test_server_lifecycle.py
-  - id: openwiki-source-9e2836fc0f978f6fd8407320
-    resource: repo://libs/code/tests/unit_tests/test_app_program_status.py
-  - id: openwiki-source-751c5d5cc88fba59d93e7cc1
-    resource: repo://libs/code/tests/unit_tests/test_headless_resume.py
-  - id: openwiki-source-367158c802f149f08ef8801f
-    resource: repo://libs/code/tests/unit_tests/test_main_args.py
-  - id: openwiki-source-d86dd82872da8545a6c8d896
-    resource: repo://libs/code/tests/unit_tests/test_non_interactive.py
-  - id: openwiki-source-439d3e6c6f1b62e6d282df3f
-    resource: repo://libs/code/tests/unit_tests/test_remote_client.py
-  - id: openwiki-source-0c1ad33c13d023a3467dbca9
-    resource: repo://libs/code/tests/unit_tests/test_startup_fast_paths.py
 verified:
   - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+    at: 2026-12-03T08:05:09.116Z
+sources:
+  - id: openwiki-source-074ce96a8baea27a6c43328b
+    resource: repo://libs/code/deepagents_code/client/launch/server.py
+  - id: openwiki-source-b7d66cbdbe9dae9f133a7c5e
+    resource: repo://libs/code/deepagents_code/client/remote_client.py
+  - id: openwiki-source-439d3e6c6f1b62e6d282df3f
+    resource: repo://libs/code/tests/unit_tests/test_remote_client.py
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
 # Run a dcode Session
 
-`dcode` has three execution surfaces: the interactive Textual UI, a one-task headless run, and ACP. Interactive and headless sessions use an app-owned loopback LangGraph server through `RemoteAgent`; ACP dispatches to its protocol server before stdin is considered. The server, rather than the client, authorizes a thread's durable workspace and selected runtime. See [code agent architecture](../architecture/code-agent.md), [configuration layering](../concepts/config-layering.md), [state persistence](../concepts/state-persistence.md), [ACP](../integrations/acp.md), [MCP](../integrations/mcp.md), and [cost and sessions](../operations/cost-and-sessions.md).
+`dcode` has three execution surfaces: the interactive Textual UI, a one-task headless run, and ACP. Interactive and headless sessions use an app-owned loopback LangGraph server through `RemoteAgent`; ACP dispatches to its protocol server before stdin is considered. The server, rather than the client, authorizes a thread's durable workspace and selected runtime. See [code agent architecture](../architecture/code-agent.md), [ACP](../integrations/acp.md), [installation and updates](../operations/dcode-install-and-update.md), [quickstart](../quickstart.md), and [testing guide](../testing/testing-guide.md).
 
 ## Choose the execution surface
 
@@ -116,18 +76,24 @@ sequenceDiagram
     participant Remote as RemoteAgent
     participant Runtime as Local runtime
     participant Graph as Agent graph
-    Client->>Manager: start with resolved configuration
-    Manager->>Process: scaffold and spawn loopback runtime
-    Manager->>Process: wait for health and readiness gate
-    Manager->>Remote: set workspace claim and fingerprint
-    Client->>Remote: stream turn with thread ID
-    Remote->>Runtime: bind or validate workspace
-    Runtime->>Graph: select workspace runtime
-    Graph-->>Remote: messages updates and custom events
-    Remote-->>Client: normalized stream events
+    Client->>Manager: Start with resolved configuration
+    Manager->>Process: Scaffold and spawn loopback runtime
+    Manager->>Process: Wait for health and readiness gate
+    Manager->>Remote: Set workspace claim and fingerprint
+    Client->>Remote: Stream turn with thread ID
+    Remote->>Runtime: Bind or validate workspace
+    Runtime->>Graph: Select workspace runtime
+    Graph-->>Remote: Messages updates and custom events
+    Remote-->>Client: Normalized stream events
 ```
 
 *The client does not construct a local agent graph; the server validates the workspace and selects its runtime for every thread.*
+
+### Remote transport invariants
+
+`RemoteAgent` is a thin HTTP+SSE adapter around LangGraph `RemoteGraph`. It shallow-copies the complete incoming runnable configuration before replacing its nested `configurable` mapping. Consequently, top-level fields—including LangSmith trace `tags` such as `dcode:resume`—reach the remote run rather than being lost at the client/server seam. Do not narrow this copy to a whitelist when adding client metadata.
+
+The app-owned endpoint is loopback traffic, not proxy traffic. SDK `RemoteGraph` clients are expected to bypass configured proxies for `127.0.0.1`, `localhost`, and `[::1]`; health polling likewise uses an `httpx.AsyncClient` with `trust_env=False` for a local server. This avoids routing session control, SSE streams, or health checks through an enterprise proxy even when `HTTP_PROXY` is set.
 
 Startup cleanup is cancellation-safe. `ServerProcess.start()` serializes lifecycle work and reaps a child when spawning, post-spawn work, or health checks fail or are cancelled. If readiness or workspace setup fails after startup, `start_server_and_get_agent` stops the unhanded server. `PrespawnedServer` may overlap spawning with TUI first paint, but cancellation reaps an unadopted prespawn. `server_session` owns normal teardown and emits preserved debug-log notices after stopping the server.
 
@@ -206,4 +172,4 @@ make test TEST_FILE=tests/unit_tests/test_server_manager.py
 make test TEST_FILE=tests/unit_tests/test_server_tracing.py
 ```
 
-Protect ACP-before-stdin routing, headless-only argument errors, retry ownership, resume validation, startup-command ordering and cancellation before lease acquisition. Cover shell allow-list policy, explicit project-hook trust, hook interrupt deduplication and resume ordering, quiet/no-stream output, turn accounting, and exit code 124. For server changes, cover health and selected readiness gates, server-produced MCP launch status, workspace-policy refusal and HTTP 409 behavior, tracing compatibility, offload/cancellation recovery, and cancellation-safe server cleanup.
+Protect ACP-before-stdin routing, headless-only argument errors, retry ownership, resume validation, startup-command ordering and cancellation before lease acquisition. Cover shell allow-list policy, explicit project-hook trust, hook interrupt deduplication and resume ordering, quiet/no-stream output, turn accounting, and exit code 124. For transport changes, test preservation of top-level trace tags and direct loopback connectivity with proxy environment variables set. For server changes, cover health and selected readiness gates, server-produced MCP launch status, workspace-policy refusal and HTTP 409 behavior, tracing compatibility, offload/cancellation recovery, and cancellation-safe server cleanup.

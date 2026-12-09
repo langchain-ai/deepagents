@@ -511,7 +511,7 @@ function overrideBody({ component, version, head, mainHead, headingHash, fingerp
     `changelog-fingerprint: ${fingerprint}`,
     'state: draft',
     '-->',
-    `Review and edit the release notes between the content markers below as needed. Keep the version heading intact. The \`### Dependencies\` list is generated from \`pyproject.toml\`; don't edit it, or apply will fail. To regenerate with steering instead of editing by hand, run \`${COMMAND_MENTION} draft <instructions>\`.`,
+    `These notes are applied to the changelog and PR body automatically after drafting. To change them, edit the release notes between the content markers below, then run \`${COMMAND_MENTION} apply\`. Keep the version heading intact. The \`### Dependencies\` list is generated from \`pyproject.toml\`; don't edit it, or apply will fail. To regenerate with steering instead of editing by hand, run \`${COMMAND_MENTION} draft <instructions>\`.`,
     // Echo the maintainer's draft instructions so the prompt that produced this
     // draft is auditable on the PR, and so a later draft with different
     // instructions produces a visibly distinct comment. Escape HTML so the
@@ -526,7 +526,7 @@ function overrideBody({ component, version, head, mainHead, headingHash, fingerp
     CONTENT_END,
     '---',
     '',
-    'When the release changes are finalized, run:',
+    'After editing the notes above, re-apply them:',
     '',
     '```',
     `${COMMAND_MENTION} apply`,
@@ -534,14 +534,10 @@ function overrideBody({ component, version, head, mainHead, headingHash, fingerp
     '',
     'Merge only after the curated release-notes check passes.',
     '',
-    'If new relevant entries appear after applying, draft again and then re-apply:',
+    'If new relevant entries appear, draft again (the new draft is applied automatically):',
     '',
     '```',
     `${COMMAND_MENTION} draft`,
-    '```',
-    '',
-    '```',
-    `${COMMAND_MENTION} apply`,
     '```',
     '',
     `To ship without curated notes, add the \`${BYPASS_LABEL}\` label. That is the only way to skip the curated-notes merge gate — use it only when you intentionally want the generated changelog as-is, without maintainer polish.`,
@@ -981,6 +977,29 @@ async function postApplyFailure({ github, owner, repo, number, head, appSlug, lo
   });
 }
 
+// After an apply, the changelog holds curated prose, so its fingerprint no longer
+// matches the draft's generated baseline. A maintainer who then revises the draft
+// comment must still be able to re-apply without re-drafting (which would discard
+// the edit). Allow it only when the current section is exactly what the bot's
+// latest apply of this same draft comment wrote, against the same generated
+// baseline, and that apply commit is still in the branch history. A release-please
+// refresh replaces the curated section with generated text, so this never masks
+// genuinely new generated entries.
+async function currentSectionIsPriorApply({ github, owner, repo, comments, override, pr, currentSection, component, version, login, id }) {
+  const applied = latestApplied({ comments, login, id, component, version });
+  if (!applied) return false;
+  const metadata = applied.metadata;
+  if (metadata['override-comment-id'] !== String(override.comment.id)) return false;
+  if (metadata['changelog-fingerprint'] !== override.metadata['changelog-fingerprint']) return false;
+  // Edits must keep the heading (enforced in prepareApply), so the draft heading
+  // is the one the prior apply hashed; a scoped draft may have had it restyled.
+  const appliedSection = override.mainHead
+    ? withHeading(currentSection, sectionHeading(override.section))
+    : currentSection;
+  if (sha256(appliedSection) !== metadata['override-content-hash']) return false;
+  return isDescendant(github, owner, repo, metadata['applied-head'], pr.head.sha);
+}
+
 async function prepareApply({ github, owner, repo, number, expectedHead, changelogFile, stateFile, appSlug, login, id }) {
   await authenticatedBot(github, appSlug, login, id);
   const pr = await getPr(github, owner, repo, number);
@@ -1011,7 +1030,11 @@ async function prepareApply({ github, owner, repo, number, expectedHead, changel
   }
   const curatedSection = curatedSectionFor(override, currentHeading);
   const alreadyApplied = currentSection === curatedSection;
-  if (!alreadyApplied && changelogFingerprint(currentSection) !== override.metadata['changelog-fingerprint']) {
+  if (
+    !alreadyApplied
+    && changelogFingerprint(currentSection) !== override.metadata['changelog-fingerprint']
+    && !(await currentSectionIsPriorApply({ github, owner, repo, comments, override, pr, currentSection, component, version, login, id }))
+  ) {
     throw new Error(`New generated release entries appeared; run ${COMMAND_MENTION} draft before apply`);
   }
   // The Dependencies list is generated from pyproject.toml, so the draft must
@@ -1460,9 +1483,13 @@ async function checkCuratedState({
   // True when the generated changelog has drifted from the curated override.
   // Reused for the new-entries warning below and for the missing-vs-unapplied
   // split in the !applied branch.
+  // A draft revised after an apply leaves the bot's earlier curated prose in the
+  // changelog; that needs a plain re-apply (as prepareApply allows), not a
+  // re-draft that would discard the maintainer's edit.
   const generatedEntriesChanged =
     currentSection !== expectedSection &&
-    currentFingerprint !== override.metadata['changelog-fingerprint'];
+    currentFingerprint !== override.metadata['changelog-fingerprint'] &&
+    !(await currentSectionIsPriorApply({ github, owner, repo, comments, override, pr, currentSection, component, version, login, id }));
   // Warn (idempotently; deduped by head+fingerprint) when the changelog has moved
   // away from the curated override. Invoked at both the pre-applied miss and the
   // post-applied mismatch below.

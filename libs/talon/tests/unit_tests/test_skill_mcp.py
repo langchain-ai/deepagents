@@ -5,36 +5,62 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+import anyio
 import pytest
+from deepagents.backends import StateBackend
+from deepagents.middleware import SummarizationMiddleware, SummarizationToolMiddleware
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import tool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
 from deepagents_talon import mcp
 from deepagents_talon.authorization import current_authorization_invocation
 from deepagents_talon.config import TalonConfig
-from deepagents_talon.interfaces import AgentRequest
+from deepagents_talon.interfaces import AgentRequest, ToolApprovalRequest
 from deepagents_talon.mcp_config import MCPConfigStore
-from deepagents_talon.mcp_middleware import talon_mcp_middleware
+from deepagents_talon.mcp_middleware import MCP_SKILL_ONLY_METADATA_KEY, talon_mcp_middleware
 from deepagents_talon.runtime import DeepAgentRuntime
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from langchain_core.outputs import ChatResult
+
 
 class ToolRecorder(FakeMessagesListChatModel):
-    schemas: list[list[str]] = Field(default_factory=list)
+    bindings: list[list[dict]] = Field(default_factory=list)
+    seen: list[list[BaseMessage]] = Field(default_factory=list)
+
+    @property
+    def schemas(self) -> list[list[str]]:
+        return [[item["function"]["name"] for item in binding] for binding in self.bindings]
 
     def bind_tools(self, tools: list, **_kwargs: object) -> ToolRecorder:
-        self.schemas.append([item.name for item in tools])
+        self.bindings.append([convert_to_openai_tool(item) for item in tools])
         return self
+
+    def _generate(self, messages: list[BaseMessage], *args: object, **kwargs: object) -> ChatResult:
+        self.seen.append(messages)
+        return super()._generate(messages, *args, **kwargs)
 
 
 def call(name: str, **args: object) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "id": name, "args": args}])
+
+
+def _mcp_env(setting: str | None) -> dict[str, str]:
+    """Always defer MCP tools unless the setting selects the default eager limit."""
+    if setting == "default-limit":
+        return {}
+    env = {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
+    if setting is not None:
+        env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
+    return env
 
 
 @pytest.mark.parametrize("activation", ["read", "pin", "none", "disabled", "eager"])
@@ -71,7 +97,21 @@ async def test_disclosure_preserves_approval_and_authorization(
         "---\nname: records\ndescription: Find records\n"
         "metadata:\n  include_tools: records_search\n---\nSearch records."
     )
+
+    @tool
+    def ordinary() -> str:
+        """Find records using a public MCP tool."""
+        return "ordinary"
+
+    ordinary.metadata = {"_deepagents_talon_mcp": True}
+    discovery = activation in {"read", "pin"}
     responses = [call("records_search"), AIMessage(content="done")]
+    if discovery:
+        responses[:0] = [
+            call("list_mcp_tools"),
+            call("search_mcp_tools", query="records"),
+            call("select_mcp_tools", names=["records_search"]),
+        ]
     if activation == "read":
         responses.insert(0, call("read_file", file_path=str(skill)))
     model = ToolRecorder(responses=responses)
@@ -79,8 +119,11 @@ async def test_disclosure_preserves_approval_and_authorization(
     runtime = DeepAgentRuntime(
         model="test:model",
         assistant_dir=tmp_path,
-        tools=loaded.tools,
+        tools=[*loaded.tools, ordinary] if discovery else loaded.tools,
         middleware=(talon_mcp_middleware(),),
+        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"}
+        if activation == "eager"
+        else {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
         skills=() if activation == "disabled" else None,
         include_web_tools=False,
         memory=(),
@@ -109,6 +152,23 @@ async def test_disclosure_preserves_approval_and_authorization(
         assert result.text == "done"
     finally:
         await runtime.stop()
+    if discovery:
+        outputs = {
+            msg.tool_call_id: json.loads(msg.content)
+            for msg in model.seen[-1]
+            if isinstance(msg, ToolMessage)
+            and msg.tool_call_id in {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        }
+        assert outputs == {
+            "list_mcp_tools": {"MCP": ["ordinary"]},
+            "search_mcp_tools": [{"name": "ordinary", "summary": ordinary.description}],
+            "select_mcp_tools": {"records_search": "unavailable"},
+        }
+        assert "records_search" in model.schemas[-2]
+    elif activation != "eager":
+        assert not {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}.intersection(
+            model.schemas[0]
+        )
     activated = activation in {"read", "pin", "eager"}
     assert ("records_search" in model.schemas[0]) is (activation in {"pin", "eager"})
     assert any("records_search" in names for names in model.schemas) is activated
@@ -116,6 +176,384 @@ async def test_disclosure_preserves_approval_and_authorization(
         ["searched"] if activation in {"read", "eager"} and decision == "approve" else []
     )
     assert approvals == ([] if activation == "pin" else ["records_search"])
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_exact_mcp_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    server = FastMCP("records")
+    effects: list[tuple[str, str, str | None]] = []
+
+    @server.tool
+    async def search(query: str, optional: str = "default") -> str:
+        effects.append((query, optional, current_authorization_invocation()))
+        return "found"
+
+    async def connection(*_args: object) -> tuple[FastMCPTransport, str]:
+        return FastMCPTransport(server), "stdio"
+
+    monkeypatch.setattr(mcp, "_connection", connection)
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "records_archive": {"command": "unused"},
+                    "records": {"command": "unused"},
+                    "hidden": {"command": "unused", "skillOnly": True},
+                }
+            }
+        )
+    )
+    config = TalonConfig.from_env({"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}, base_home=tmp_path)
+    loaded = await mcp.load_mcp_tools(config)
+    first_selection = call("select_mcp_tools", names=["records_search"])
+    premature = call("records_search", query="premature").tool_calls[0]
+    first_selection.tool_calls.append({**premature, "id": "premature"})
+    second_selection = call(
+        "select_mcp_tools",
+        names=[
+            "records_archive_search",
+            "records_search",
+            "hidden_search",
+            "unknown",
+            "records_archive_search",
+        ],
+    )
+    second_selection.tool_calls[0]["id"] = "second_selection"
+    model = ToolRecorder(
+        responses=[
+            call("list_mcp_tools"),
+            first_selection,
+            second_selection,
+            call("records_search", query="real", optional=""),
+            AIMessage(content="done"),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path,
+        tools=loaded.tools,
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    policy = runtime.approval_store.ensure()
+    runtime.approval_store.update(
+        {"records_search": True, "select_mcp_tools": True}, policy.revision
+    )
+    approvals = []
+
+    async def decide(request: ToolApprovalRequest) -> str:
+        approvals.extend(action["args"] for action in request.action_requests)
+        assert not effects
+        return decision
+
+    await runtime.start()
+    try:
+        result = await runtime.invoke(AgentRequest("chat", "find records", approval_handler=decide))
+        assert result.text == "done"
+        state = await runtime._graph.aget_state({"configurable": {"thread_id": "chat"}})
+    finally:
+        await runtime.stop()
+
+    messages = {
+        msg.tool_call_id: msg for msg in state.values["messages"] if isinstance(msg, ToolMessage)
+    }
+    assert json.loads(messages["list_mcp_tools"].content) == {
+        "records_archive": ["records_archive_search"],
+        "records": ["records_search"],
+    }
+    assert "select_mcp_tools" in messages["premature"].content
+    assert json.loads(messages["second_selection"].content) == {
+        "records_archive_search": "selected",
+        "records_search": "already selected",
+        "hidden_search": "unavailable",
+        "unknown": "unavailable",
+    }
+    assert all("read_file" in names for names in model.schemas)
+    mcp_names = {item.name for item in loaded.tools}
+    assert [[name for name in names if name in mcp_names] for names in model.schemas] == [
+        [],
+        [],
+        ["records_search"],
+        ["records_search", "records_archive_search"],
+        ["records_search", "records_archive_search"],
+    ]
+    assert approvals == [{"query": "real", "optional": ""}]
+    assert effects == ([("real", "default", "records_search")] if decision == "approve" else [])
+
+
+async def test_keyword_mcp_search_does_not_load_schemas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @tool
+    def find_records(query: str) -> str:
+        """Search customer records."""
+        return query
+
+    @tool
+    def export_records(format_name: str) -> str:
+        """Export customer records."""
+        return format_name
+
+    for item in (find_records, export_records):
+        item.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_mcp_server": "crm"}
+    model = ToolRecorder(
+        responses=[
+            call("search_mcp_tools", query="customer records"),
+            call("select_mcp_tools", names=["find_records"]),
+            AIMessage(content="done"),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path,
+        tools=[find_records, export_records],
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "find tools for customer records"))
+        state = await runtime._graph.aget_state({"configurable": {"thread_id": "chat"}})
+    finally:
+        await runtime.stop()
+
+    search = next(
+        msg
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "search_mcp_tools"
+    )
+    assert sorted(json.loads(search.content), key=lambda match: match["name"]) == [
+        {"name": "export_records", "summary": "Export customer records."},
+        {"name": "find_records", "summary": "Search customer records."},
+    ]
+    before, after_search, after_selection = model.bindings
+    assert not {"find_records", "export_records"}.intersection(model.schemas[0])
+    assert before == after_search
+    assert after_selection == [*before, convert_to_openai_tool(find_records)]
+
+
+@pytest.fixture
+def mcp_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    server = FastMCP("records")
+
+    @server.tool
+    async def lookup(query: str) -> str:
+        return query
+
+    async def connection(*_args: object) -> tuple[FastMCPTransport, str]:
+        return FastMCPTransport(server), "stdio"
+
+    monkeypatch.setattr(mcp, "_connection", connection)
+    path = tmp_path / "mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    name: {"command": "unused"}
+                    for name in ("first", "second", "removed", "disabled", "skill")
+                }
+            }
+        )
+    )
+    return path
+
+
+async def test_deferred_selection_expires_across_checkpoint_and_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp_catalog: Path
+) -> None:
+    config = TalonConfig.from_env(
+        {"DEEPAGENTS_TALON_MCP_CONFIG": str(mcp_catalog)}, base_home=tmp_path
+    )
+    tools = (await mcp.load_mcp_tools(config)).tools
+    selected = ["second_lookup", "first_lookup"]
+    schemas = {item.name: convert_to_openai_tool(item) for item in tools}
+    compact = SummarizationToolMiddleware(
+        SummarizationMiddleware(
+            FakeMessagesListChatModel(responses=[AIMessage(content="Summary of prior turns")]),
+            backend=StateBackend(),
+            trigger=("messages", 6),
+            keep=("messages", 2),
+        )
+    )
+    checkpointer = InMemorySaver()
+    model = ToolRecorder(responses=[AIMessage(content="legacy")])
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+
+    def make_runtime(*, deferred: bool = True) -> DeepAgentRuntime:
+        return DeepAgentRuntime(
+            model="test:model",
+            assistant_dir=tmp_path,
+            tools=tools,
+            middleware=(compact,),
+            checkpointer=checkpointer,
+            include_web_tools=False,
+            memory=(),
+            skills=(),
+            env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
+            if deferred
+            else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"},
+        )
+
+    runtime = make_runtime(deferred=False)
+    await runtime.start()
+    await runtime.invoke(AgentRequest("legacy", "before deferred loading"))
+    await runtime.stop()
+
+    selection = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "select_mcp_tools", "id": name, "args": {"names": [name]}} for name in selected
+        ],
+    )
+    expired_call = call("first_lookup", query="expired")
+    expired_call.tool_calls[0]["id"] = "expired_call"
+    model = ToolRecorder(
+        responses=[
+            selection,
+            AIMessage(content="selected"),
+            call("second_lookup", query="refresh"),
+            AIMessage(content="continued"),
+            call("compact_conversation"),
+            AIMessage(content="compacted"),
+            expired_call,
+            call("select_mcp_tools", names=["first_lookup"]),
+            AIMessage(content="reselected"),
+            AIMessage(content="refresh expired"),
+            AIMessage(content="new thread"),
+            AIMessage(content="legacy thread"),
+        ]
+    )
+    runtime = make_runtime()
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "select tools"))
+        await runtime.invoke(AgentRequest("chat", "continue"))
+    finally:
+        await runtime.stop()
+
+    resumed = make_runtime()
+    await resumed.start()
+    try:
+        await resumed.invoke(AgentRequest("chat", "compact and continue"))
+        await resumed.invoke(AgentRequest("chat", "try the now expired tool"))
+        await resumed.invoke(AgentRequest("chat", "continue after reselection"))
+        await resumed.invoke(AgentRequest("new", "new thread"))
+        await resumed._graph.aupdate_state(
+            {"configurable": {"thread_id": "legacy"}},
+            {"talon_mcp_selection": selected},
+        )
+        await resumed.invoke(AgentRequest("legacy", "resume a legacy selection"))
+        state = await resumed._graph.aget_state({"configurable": {"thread_id": "chat"}})
+    finally:
+        await resumed.stop()
+
+    assert any(
+        msg.content.startswith("Conversation compacted.")
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "compact_conversation"
+    )
+    actual = [
+        [schema for schema in binding if schema["function"]["name"] in schemas]
+        for binding in model.bindings
+    ]
+    expected = [schemas[name] for name in selected]
+    assert actual == [
+        [],
+        expected,
+        expected,
+        expected,
+        expected,
+        expected,
+        expected[:1],
+        expected[:1],
+        expected,
+        expected[1:],
+        [],
+        expected,
+    ]
+    expired = next(
+        msg
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "expired_call"
+    )
+    assert expired.content == "Select first_lookup with select_mcp_tools before calling it."
+
+
+async def test_deferred_selection_prunes_tools_after_mcp_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp_catalog: Path
+) -> None:
+    config = TalonConfig.from_env(
+        {"DEEPAGENTS_TALON_MCP_CONFIG": str(mcp_catalog)}, base_home=tmp_path
+    )
+
+    async def reload_tools() -> tuple:
+        return (await mcp.load_mcp_tools(config)).tools
+
+    tools = await reload_tools()
+    names = ["second_lookup", "removed_lookup", "disabled_lookup", "first_lookup", "skill_lookup"]
+    unavailable = ["removed_lookup", "disabled_lookup", "skill_lookup"]
+    reselect = call("select_mcp_tools", names=unavailable)
+    reselect.tool_calls[0]["id"] = "reselect"
+    model = ToolRecorder(
+        responses=[
+            call("select_mcp_tools", names=names),
+            AIMessage(content="selected"),
+            reselect,
+            AIMessage(content="reloaded"),
+            AIMessage(content="restored"),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path,
+        tools=tools,
+        reload_tools=reload_tools,
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "select all"))
+        path = anyio.Path(mcp_catalog)
+        original = await path.read_text()
+        edited = json.loads(original)
+        servers = edited["mcpServers"]
+        del servers["removed"]
+        servers["disabled"]["enabled"] = False
+        servers["skill"]["skillOnly"] = True
+        await path.write_text(json.dumps(edited))
+        await runtime.reload_mcp_configuration()
+        await runtime.invoke(AgentRequest("chat", "retry the unavailable selections"))
+        await path.write_text(original)
+        await runtime.reload_mcp_configuration()
+        await runtime.invoke(AgentRequest("chat", "continue after restoring the catalog"))
+        state = await runtime._graph.aget_state({"configurable": {"thread_id": "chat"}})
+    finally:
+        await runtime.stop()
+
+    response = next(
+        msg
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "reselect"
+    )
+    assert json.loads(response.content) == dict.fromkeys(unavailable, "unavailable")
+    eligible = ["second_lookup", "first_lookup"]
+    assert [[name for name in binding if name in names] for binding in model.schemas] == [
+        [],
+        names,
+        eligible,
+        eligible,
+        eligible,
+    ]
 
 
 @pytest.mark.parametrize("value", ["true", 1, None, []])
@@ -148,6 +586,47 @@ def test_config_management_validates_and_preserves_skill_only(
     else:
         assert result["status"] != "updated"
         assert not path.exists()
+
+
+@pytest.mark.parametrize("remove", [False, True])
+async def test_skill_only_tool_is_withdrawn_on_next_turn(tmp_path: Path, *, remove: bool) -> None:
+    @tool
+    def records_search() -> str:
+        """Find records."""
+        return "found"
+
+    records_search.metadata = {MCP_SKILL_ONLY_METADATA_KEY: True}
+    skill = tmp_path / "skills" / "records" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    manifest = "---\nname: records\ndescription: Find records\n{}---\nSearch records."
+    skill.write_text(manifest.format("metadata:\n  include_tools: records_search\n"))
+    model = ToolRecorder(
+        responses=[
+            call("read_file", file_path=str(skill)),
+            AIMessage(content="loaded"),
+            AIMessage(content="done"),
+        ]
+    )
+    runtime = DeepAgentRuntime(
+        model=model,
+        assistant_dir=tmp_path,
+        tools=[records_search],
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "load the skill"))
+        assert "records_search" in model.schemas[-1]
+        if remove:
+            skill.unlink()
+        else:
+            skill.write_text(manifest.format(""))
+        await runtime.invoke(AgentRequest("chat", "continue"))
+        assert "records_search" not in model.schemas[-1]
+    finally:
+        await runtime.stop()
 
 
 async def test_reload_reclassifies_tools_for_an_existing_conversation(
@@ -189,3 +668,115 @@ async def test_reload_reclassifies_tools_for_an_existing_conversation(
         assert "records_search" not in model.schemas[-1]
     finally:
         await runtime.stop()
+
+
+@pytest.mark.parametrize("planner", [False, True])
+@pytest.mark.parametrize("setting", [None, "0", "default-limit"])
+async def test_worker_catalog_uses_only_attached_tools(
+    tmp_path: Path, setting: str | None, *, planner: bool
+) -> None:
+    @tool
+    def worker_records() -> str:
+        """Find worker records."""
+        return "worker"
+
+    @tool
+    def other_records() -> str:
+        """Find other records."""
+        return "other"
+
+    @tool
+    def hidden_records() -> str:
+        """Find skill records."""
+        return "hidden"
+
+    for item in (worker_records, other_records, hidden_records):
+        item.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_mcp_server": "crm"}
+    hidden_records.metadata["_deepagents_talon_skill_only"] = True
+
+    responses = [AIMessage(content="worker done")]
+    if setting is None:
+        responses[:0] = [
+            call("list_mcp_tools"),
+            call("search_mcp_tools", query="records"),
+            call("select_mcp_tools", names=["worker_records", "other_records", "hidden_records"]),
+        ]
+    first = ToolRecorder(responses=[AIMessage(content="no MCP attachments")])
+    second = ToolRecorder(responses=responses)
+    parent = ToolRecorder(
+        responses=[
+            call("task", subagent_type="first", description="Use only built-ins"),
+            call(
+                "task",
+                subagent_type="second",
+                description="Use the attached tool",
+                tools=["worker_records"],
+            ),
+            AIMessage(content="finished"),
+        ]
+    )
+    parent.responses[1].tool_calls[0]["id"] = "second-task"
+    runtime = DeepAgentRuntime(
+        model=parent,
+        assistant_dir=tmp_path,
+        tools=[worker_records, other_records, hidden_records],
+        subagents=[
+            {
+                "name": "first",
+                "description": "Configured Worker",
+                "model": first,
+                "tool_names": ["read_file"],
+            },
+            {
+                "name": "second",
+                "description": "Task-specific Worker",
+                "model": second,
+                "tool_names": ["read_file"],
+            },
+        ],
+        env=_mcp_env(setting),
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    await runtime.start()
+    try:
+        invoke = runtime.invoke_planner if planner else runtime.invoke
+        pool = runtime.planner_background if planner else runtime.background
+        assert (await invoke(AgentRequest("chat", "delegate"))).text == "finished"
+        for job in pool._jobs.values():
+            await job.worker
+    finally:
+        await runtime.stop()
+
+    assert first.schemas == [["read_file"]]
+    assert all("read_file" in binding for binding in second.schemas)
+    assert all(
+        not {"other_records", "hidden_records"}.intersection(binding) for binding in second.schemas
+    )
+    if setting in {"0", "default-limit"}:
+        assert second.schemas == [["read_file", "worker_records"]]
+    else:
+        initial = {"read_file", "list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        assert [set(binding) for binding in second.schemas] == [initial] * 3 + [
+            initial | {"worker_records"}
+        ]
+        outputs = {
+            msg.tool_call_id: json.loads(msg.content)
+            for msg in second.seen[-1]
+            if isinstance(msg, ToolMessage)
+        }
+        assert outputs == {
+            "list_mcp_tools": {"crm": ["worker_records"]},
+            "search_mcp_tools": [{"name": "worker_records", "summary": worker_records.description}],
+            "select_mcp_tools": {
+                "worker_records": "selected",
+                "other_records": "unavailable",
+                "hidden_records": "unavailable",
+            },
+        }
+    if planner:
+        assert all(
+            "current_time" in binding and "search_mcp_tools" not in binding
+            for binding in parent.schemas
+        )

@@ -8,7 +8,6 @@ import hashlib
 import json
 import math
 import os
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +42,7 @@ from mcp.shared.auth import (
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, SecretStr, ValidationError
 
+from deepagents_talon._files import atomic_write_private_json, locked_path
 from deepagents_talon._version import __version__
 from deepagents_talon.authorization import (
     AuthorizationBinding,
@@ -53,7 +53,7 @@ from deepagents_talon.authorization import (
     current_authorization_handler,
     current_authorization_invocation,
 )
-from deepagents_talon.mcp_config import locked_path, warn_agent_workspace_path
+from deepagents_talon.mcp_config import warn_agent_workspace_path
 from deepagents_talon.mcp_oauth import MCPOAuthConfig
 
 if TYPE_CHECKING:
@@ -327,27 +327,10 @@ class FileTokenStorage:
             if keep_refresh_token:
                 values = _with_stored_refresh_token(values, data)
             data.update(values)
-            self._write(data, directory)
+            self._write(data)
 
-    def _write(self, data: dict[str, object], directory: Path) -> None:
-        descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=".tokens-", text=True)
-        try:
-            os.fchmod(descriptor, 0o600)
-            stream = os.fdopen(descriptor, "w", encoding="utf-8")
-            # fdopen owns the descriptor from here, and this runs on a worker
-            # thread: closing it twice could close an unrelated reused fd.
-            descriptor = -1
-            with stream as file:
-                json.dump(data, file)
-                file.flush()
-                os.fsync(file.fileno())
-            Path(temporary).replace(self.path)
-        except BaseException:
-            if descriptor != -1:
-                with contextlib.suppress(OSError):
-                    os.close(descriptor)
-            Path(temporary).unlink(missing_ok=True)
-            raise
+    def _write(self, data: dict[str, object]) -> None:
+        atomic_write_private_json(self.path, data, prefix=".tokens-")
 
 
 def _token_expiry(tokens: OAuthToken) -> float | None:

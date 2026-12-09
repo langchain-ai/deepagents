@@ -669,6 +669,44 @@ def _final_content(values: Mapping[str, Any]) -> list[ContentBlock]:
     return last_message.content_blocks
 
 
+_LAST_MESSAGE = "last_message"
+"""The `extract` alias for a thread's last message."""
+
+_OBSERVED_THREAD = {"select": ["thread_id", "status", "interrupts"], "extract": {_LAST_MESSAGE: "values.messages[-1]"}}
+"""Read only what a task check needs, so the thread's state doesn't leave the server."""
+
+_THREAD_STATUS = {"select": ["thread_id", "status"]}
+"""Read only a thread's status."""
+
+
+def _slim_thread(found: Sequence[Thread], query: Mapping[str, Any]) -> Thread | None:
+    """The thread a `threads.search` by ID found; with `extract`, its last message is its only value.
+
+    `None` sends the caller back to `threads.get`: the search found nothing (so `get`
+    raises the real error), or an Agent Server older than `extract` ignored it.
+    """
+    thread = next(iter(found), None)
+    extracted = thread.get("extracted") if thread else None
+    if thread is None or ("extract" in query and not isinstance(extracted, Mapping)):
+        return None
+    if "extract" in query:
+        last = cast("Mapping[str, Any]", extracted).get(_LAST_MESSAGE)
+        thread = cast("Thread", {**thread, "values": {"messages": [] if last is None else [last]}})
+    return thread
+
+
+def _read_thread(client: SyncLangGraphClient, thread_id: str, query: Mapping[str, Any]) -> Thread:
+    """Read a thread's `query` fields with a search by ID, which skips its full state; `threads.get` as the fallback."""
+    found = client.threads.search(ids=[thread_id], limit=1, **query)
+    return _slim_thread(found, query) or client.threads.get(thread_id=thread_id)
+
+
+async def _aread_thread(client: LangGraphClient, thread_id: str, query: Mapping[str, Any]) -> Thread:
+    """Async version of `_read_thread`."""
+    found = await client.threads.search(ids=[thread_id], limit=1, **query)
+    return _slim_thread(found, query) or await client.threads.get(thread_id=thread_id)
+
+
 _DELIVERABLE_THREAD_STATUSES = frozenset({"idle", "error"})
 """Parent thread statuses a notification run can start on: neither running nor waiting for a human."""
 
@@ -681,7 +719,7 @@ async def _awake_parent(parent_thread_id: str, assistant_id: str, event: _TaskUp
     """
     client = get_client()
     try:
-        if (await client.threads.get(thread_id=parent_thread_id)).get("status") not in _DELIVERABLE_THREAD_STATUSES:
+        if (await _aread_thread(client, parent_thread_id, _THREAD_STATUS)).get("status") not in _DELIVERABLE_THREAD_STATUSES:
             return
         await client.runs.create(
             thread_id=parent_thread_id,
@@ -941,7 +979,7 @@ def _observe(client: SyncLangGraphClient, task: AsyncTask) -> tuple[Run, Thread 
         run = next(iter(client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     if run["status"] != "success":
         return run, None
-    thread = client.threads.get(thread_id=task["thread_id"])
+    thread = _read_thread(client, task["thread_id"], _OBSERVED_THREAD)
     if _needs_latest_run(run, thread):
         run = next(iter(client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     return run, thread
@@ -954,7 +992,7 @@ async def _aobserve(client: LangGraphClient, task: AsyncTask) -> tuple[Run, Thre
         run = next(iter(await client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     if run["status"] != "success":
         return run, None
-    thread = await client.threads.get(thread_id=task["thread_id"])
+    thread = await _aread_thread(client, task["thread_id"], _OBSERVED_THREAD)
     if _needs_latest_run(run, thread):
         run = next(iter(await client.runs.list(thread_id=task["thread_id"], limit=1)), run)
     return run, thread

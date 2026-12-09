@@ -313,6 +313,20 @@ def _auth_status_for(provider: str) -> ProviderAuthStatus:
     return get_provider_auth_status(provider)
 
 
+class _SecretInput(Input):
+    """Masked key input that never copies or cuts its value.
+
+    Textual's copy writes the selection to the terminal as OSC 52, which can
+    place the key on the system clipboard. Paste stays enabled.
+    """
+
+    def action_copy(self) -> None:
+        """Do nothing: the key must not reach the clipboard."""
+
+    def action_cut(self) -> None:
+        """Do nothing: the key must not reach the clipboard."""
+
+
 class AuthResult(StrEnum):
     """Outcome of an `AuthPromptScreen` interaction.
 
@@ -847,7 +861,7 @@ class AuthPromptScreen(ModalScreen[AuthResult]):
                     Content.from_markup("$msg", msg=self._store_warning),
                     classes="auth-prompt-error",
                 )
-            yield Input(
+            yield _SecretInput(
                 placeholder=self._input_placeholder
                 or (
                     "Paste a new key to replace the stored one"

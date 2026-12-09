@@ -9,7 +9,6 @@ import asyncio
 import contextlib
 import logging
 import mimetypes
-import os
 import re
 import urllib.error
 import urllib.parse
@@ -29,6 +28,7 @@ from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.webhook.async_client import AsyncWebhookClient
 
+from deepagents_talon._files import open_private_writer
 from deepagents_talon.channels.base import (
     ChannelExposure,
     ChannelExposureEnv,
@@ -669,6 +669,7 @@ class SlackChannel:
         # Slack reports a reaction by channel and message timestamp only, so the
         # thread a bot message belongs to is remembered here to route approvals.
         self._sent_threads: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._approval_threads: dict[tuple[str, str], str] = {}
 
     def set_message_handler(self, handler: MessageHandler) -> None:
         """Register the host callback for inbound messages.
@@ -782,6 +783,26 @@ class SlackChannel:
             return await self.send_message(conversation_id, text)
         finally:
             _TOOL_APPROVAL_PROMPT.reset(token)
+
+    def track_tool_approval_prompt(self, conversation_id: str, message_id: str) -> None:
+        """Keep a pending prompt's reaction route independent of the send cache.
+
+        Args:
+            conversation_id: Slack conversation that received the prompt.
+            message_id: Slack timestamp of the prompt.
+        """
+        channel_id, _ = _parse_conversation_id(conversation_id)
+        self._approval_threads[channel_id, message_id] = conversation_id
+
+    def untrack_tool_approval_prompt(self, conversation_id: str, message_id: str) -> None:
+        """Release the reaction route for a prompt that is no longer pending.
+
+        Args:
+            conversation_id: Slack conversation that received the prompt.
+            message_id: Slack timestamp of the prompt.
+        """
+        channel_id, _ = _parse_conversation_id(conversation_id)
+        self._approval_threads.pop((channel_id, message_id), None)
 
     async def send_media(self, conversation_id: str, media: ChannelMedia) -> SendResult:
         """Upload media as a file with an optional caption.
@@ -1043,9 +1064,12 @@ class SlackChannel:
         await pairing.offer(message, self.send_message)
 
     async def _process_reaction(self, inbound: _SlackInboundReaction) -> None:
-        conversation_id = self._sent_threads.get(
-            (inbound.channel_id, inbound.message_ts),
-        ) or _reaction_conversation_id(inbound)
+        key = (inbound.channel_id, inbound.message_ts)
+        conversation_id = (
+            self._approval_threads.get(key)
+            or self._sent_threads.get(key)
+            or _reaction_conversation_id(inbound)
+        )
         reaction = ChannelReaction(
             conversation_id=conversation_id,
             message_id=inbound.message_ts,
@@ -1278,17 +1302,8 @@ def _write_capped(
     expected: int | None,
 ) -> None:
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # `O_NOFOLLOW` stops a planted symlink from redirecting the write elsewhere.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-    descriptor = os.open(destination, flags, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as file:
-            _copy_capped(response, file, max_bytes=max_bytes, expected=expected)
-    except BaseException:
-        # Any failure, including a timeout or reset mid-body, must not leave a
-        # partial private file behind.
-        destination.unlink(missing_ok=True)
-        raise
+    with open_private_writer(destination, exclusive=False) as file:
+        _copy_capped(response, file, max_bytes=max_bytes, expected=expected)
 
 
 def _copy_capped(
@@ -1570,6 +1585,8 @@ def _message_metadata(inbound: _SlackInboundMessage) -> dict[str, object]:
         "is_dm": inbound.is_dm,
         "from_self": False,
     }
+    if inbound.thread_ts and inbound.thread_ts != inbound.ts:
+        metadata["quoted_message_id"] = inbound.thread_ts
     if not inbound.is_dm:
         metadata["history_chat"] = inbound.channel_id
     if inbound.files:

@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Self
 from unittest.mock import MagicMock
 
 import anyio
+import httpx2
 import pytest
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from httpx2 import ConnectError
@@ -210,6 +212,7 @@ async def test_load_mcp_tools_uses_standard_config(
     assert [tool.name for tool in result.tools] == ["remote_read"]
     assert result.tools[0].metadata == {
         "_deepagents_talon_mcp": True,
+        "_deepagents_talon_mcp_server": "remote",
     }
     assert [server.name for server in result.servers] == ["remote"]
     assert result.servers[0].tools[0].input_schema == {
@@ -873,6 +876,40 @@ async def test_tool_allowlist_filters_loaded_tools(
     assert [tool.name for tool in result.servers[0].tools] == ["remote_read"]
 
 
+async def test_catalog_lists_filtered_tools_without_exposing_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class MultipleToolAdapter(FakeMCPAdapter):
+        async def list_tools(self) -> list[StructuredTool]:
+            return [
+                StructuredTool(name="read", description="Read records", args_schema={}),
+                StructuredTool(name="destroy", description="x" * 500, args_schema={}),
+            ]
+
+    config_path = tmp_path / "custom.mcp.json"
+    _write_config(
+        config_path,
+        {"remote": {"url": "https://example.com/mcp", "allowedTools": ["read"]}},
+    )
+    monkeypatch.setattr("deepagents_talon.mcp.MCPAdapter", MultipleToolAdapter)
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    catalog = tools["list_mcp_server_tools"].invoke({"server_name": "remote"})
+
+    assert "remote_destroy" not in tools
+    assert catalog["status"] == "ok"
+    assert [(entry["name"], entry["enabled"]) for entry in catalog["tools"]] == [
+        ("remote_destroy", False),
+        ("remote_read", True),
+    ]
+    assert len(catalog["tools"][0]["description"]) == 200
+    assert tools["list_mcp_server_tools"].invoke({"server_name": "other"}) == {
+        "server_name": "other",
+        "status": "unknown",
+    }
+
+
 async def test_oauth_connection_uses_stored_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1392,3 +1429,44 @@ async def test_authentication_tool_returns_safe_oauth_failure_remedy(
     assert "scopes" in response["message"]
     assert "retry" in response["message"]
     assert await provider.refresh_if_needed() is None
+
+
+@pytest.mark.parametrize(
+    ("transport_type", "expected_cls"),
+    [
+        ("http", StreamableHttpTransport),
+        ("sse", SSETransport),
+    ],
+)
+async def test_remote_connection_configures_bounded_transport_timeouts(
+    transport_type: str,
+    expected_cls: type[StreamableHttpTransport | SSETransport],
+) -> None:
+    transport, _ = await _connection(
+        "remote",
+        {"type": transport_type, "url": "https://example.com/mcp"},
+    )
+    assert isinstance(transport, expected_cls)
+    if isinstance(transport, SSETransport):
+        assert transport.sse_read_timeout == timedelta(seconds=mcp._MCP_READ_TIMEOUT_SECONDS)
+
+    factory = transport.httpx_client_factory
+    assert factory is not None
+
+    default_client = factory(headers={"X-Test": "1"}, follow_redirects=True)
+    clamped_client = factory(timeout=httpx2.Timeout(30.0, read=300.0))
+    tighter_client = factory(timeout=httpx2.Timeout(5.0, read=20.0))
+    unbounded_client = factory(timeout=httpx2.Timeout(None))
+    try:
+        assert default_client.headers["X-Test"] == "1"
+        for client in (default_client, clamped_client, unbounded_client):
+            assert client.timeout.connect == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.timeout.read == mcp._MCP_READ_TIMEOUT_SECONDS
+            assert client.timeout.write == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.timeout.pool == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.follow_redirects is False
+        assert tighter_client.timeout.connect == 5.0
+        assert tighter_client.timeout.read == 20.0
+    finally:
+        for client in (default_client, clamped_client, tighter_client, unbounded_client):
+            await client.aclose()

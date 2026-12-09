@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import sys
+from functools import partial
 from typing import TYPE_CHECKING
 
 from deepagents_talon.async_subagents import load_async_subagents
@@ -233,9 +234,11 @@ async def _run_model_host(
     *,
     sandbox: SandboxSession | None,
 ) -> None:
-    from deepagents_talon.archive_saver import ConversationSaver  # noqa: PLC0415
-    from deepagents_talon.checkpoint_backends import open_checkpointer  # noqa: PLC0415
-    from deepagents_talon.history_backends import open_history  # noqa: PLC0415
+    from deepagents_talon.history.backends import open_history  # noqa: PLC0415
+    from deepagents_talon.history.checkpoints import (  # noqa: PLC0415
+        ConversationSaver,
+        open_checkpointer,
+    )
 
     async with (
         open_checkpointer(config) as checkpointer,
@@ -267,7 +270,7 @@ async def _run_host_with_agent(
         host.scheduler = PersistentCronScheduler(
             store=cron_store,
             run_job=host.run_scheduled_job,
-            deliver_result=lambda job, text: _deliver_cron_result(host, job, text),
+            deliver_result=partial(host.deliver_scheduled_result, None),
         )
     if args.once:
         await _run_once(host)
@@ -385,14 +388,6 @@ def _runtime_env(config: TalonConfig) -> dict[str, str]:
     values = dict(os.environ)
     values.update(config.env)
     return values
-
-
-async def _deliver_cron_result(host: TalonHost, job: CronJob, text: str) -> None:
-    channel = await host.origin_channel(job.origin)
-    if channel is None:
-        logger.warning("No channel serves cron job %s; dropping its result", job.id)
-        return
-    await host.deliver_scheduled_result(channel, job, text)
 
 
 if __name__ == "__main__":

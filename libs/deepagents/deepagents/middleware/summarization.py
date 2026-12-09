@@ -137,6 +137,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_OUTPUT_RESERVE_CAP_DIVISOR = 4
+"""Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
+
 
 class CompactConversationSchema(BaseModel):
     """Input schema for the `compact_conversation` tool."""
@@ -837,12 +840,14 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         """Generate summary for the given messages (async)."""
         return await self._lc_helper._acreate_summary(messages_to_summarize)
 
-    def _get_session_id(self, state: Mapping[str, Any]) -> str:
-        """Resolve the session id naming the offload history file.
+    def _resolve_session_id(self, state: Mapping[str, Any]) -> tuple[str, bool]:
+        """Resolve the history-file id and whether this call created it.
 
         Reuses a previously persisted `_summarization_session_id` so history
         appends to one file across turns; otherwise generates a fresh id, which
         the caller persists in the state update so later turns reuse it.
+
+        A created id has no file yet, so the first offload writes it directly.
 
         The id is internal and scoped per graph invocation, so each invocation
         -- including each sub-agent -- gets its own history file.
@@ -851,14 +856,27 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             state: The agent state to read the persisted id from.
 
         Returns:
-            A session id (e.g. `'session_<uuid4 hex>'`).
+            The session id (e.g. `'session_<uuid4 hex>'`) and whether it was
+            created on this call.
         """
         existing = state.get(SUMMARIZATION_SESSION_ID_KEY)
         if isinstance(existing, str) and existing:
-            return existing
+            return existing, False
         # Full uuid4 entropy: history filenames must not collide across
         # independent sessions sharing a backend, or their evicted history mixes.
-        return f"session_{uuid.uuid4().hex}"
+        return f"session_{uuid.uuid4().hex}", True
+
+    def _get_session_id(self, state: Mapping[str, Any]) -> str:
+        """Return the session id naming the offload history file.
+
+        Args:
+            state: The agent state to read the persisted id from.
+
+        Returns:
+            A session id (e.g. `'session_<uuid4 hex>'`).
+        """
+        session_id, _created = self._resolve_session_id(state)
+        return session_id
 
     def _get_history_path(self, session_id: str) -> str:
         """Generate path for storing conversation history.
@@ -1373,6 +1391,8 @@ A condensed summary follows:
         backend: BackendProtocol,
         messages: list[AnyMessage],
         session_id: str,
+        *,
+        create: bool = False,
     ) -> str | None:
         """Persist messages to backend before summarization.
 
@@ -1389,6 +1409,8 @@ A condensed summary follows:
             backend: Backend to write to.
             messages: Messages being summarized.
             session_id: Id naming the history file.
+            create: When `True`, the history file does not exist yet, so skip
+                the read and write it directly.
 
         Returns:
             The file path where history was offloaded, or `None` on failure.
@@ -1406,18 +1428,19 @@ A condensed summary follows:
         # Note: We use download_files() instead of read() because read() returns
         # line-numbered content (for LLM consumption), but edit() expects raw content.
         existing_content = ""
-        try:
-            responses = backend.download_files([path])
-            if responses and responses[0].content is not None and responses[0].error is None:
-                existing_content = responses[0].content.decode("utf-8")
-        except Exception as e:  # noqa: BLE001
-            # File likely doesn't exist yet, but log for observability
-            logger.debug(
-                "Exception reading existing history from %s (treating as new file): %s: %s",
-                path,
-                type(e).__name__,
-                e,
-            )
+        if not create:
+            try:
+                responses = backend.download_files([path])
+                if responses and responses[0].content is not None and responses[0].error is None:
+                    existing_content = responses[0].content.decode("utf-8")
+            except Exception as e:  # noqa: BLE001
+                # File likely doesn't exist yet, but log for observability
+                logger.debug(
+                    "Exception reading existing history from %s (treating as new file): %s: %s",
+                    path,
+                    type(e).__name__,
+                    e,
+                )
 
         combined_content = existing_content + new_section
 
@@ -1450,6 +1473,8 @@ A condensed summary follows:
         backend: BackendProtocol,
         messages: list[AnyMessage],
         session_id: str,
+        *,
+        create: bool = False,
     ) -> str | None:
         """Persist messages to backend before summarization (async).
 
@@ -1466,6 +1491,8 @@ A condensed summary follows:
             backend: Backend to write to.
             messages: Messages being summarized.
             session_id: Id naming the history file.
+            create: When `True`, the history file does not exist yet, so skip
+                the read and write it directly.
 
         Returns:
             The file path where history was offloaded, or `None` on failure.
@@ -1483,18 +1510,19 @@ A condensed summary follows:
         # Note: We use adownload_files() instead of aread() because read() returns
         # line-numbered content (for LLM consumption), but edit() expects raw content.
         existing_content = ""
-        try:
-            responses = await backend.adownload_files([path])
-            if responses and responses[0].content is not None and responses[0].error is None:
-                existing_content = responses[0].content.decode("utf-8")
-        except Exception as e:  # noqa: BLE001
-            # File likely doesn't exist yet, but log for observability
-            logger.debug(
-                "Exception reading existing history from %s (treating as new file): %s: %s",
-                path,
-                type(e).__name__,
-                e,
-            )
+        if not create:
+            try:
+                responses = await backend.adownload_files([path])
+                if responses and responses[0].content is not None and responses[0].error is None:
+                    existing_content = responses[0].content.decode("utf-8")
+            except Exception as e:  # noqa: BLE001
+                # File likely doesn't exist yet, but log for observability
+                logger.debug(
+                    "Exception reading existing history from %s (treating as new file): %s: %s",
+                    path,
+                    type(e).__name__,
+                    e,
+                )
 
         combined_content = existing_content + new_section
 
@@ -1537,7 +1565,13 @@ A condensed summary follows:
         raise ContextOverflowError(msg) from error
 
     def _input_budget(self, request: ModelRequest) -> int | None:
-        """Reserve configured output and 5% headroom from the advertised input limit."""
+        """Reserve configured output and 5% headroom from the advertised input limit.
+
+        When the configured output is at least the whole budget, such as a
+        provider default that sets `max_tokens` to a model's full window, the
+        reservation is capped at a quarter of the limit instead of leaving no
+        room for input at all.
+        """
         profile = request.model.profile
         limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
         if not isinstance(limit, int) or isinstance(limit, bool):
@@ -1547,7 +1581,9 @@ A condensed summary follows:
             value = request.model_settings.get(key, getattr(request.model, key, None))
             if isinstance(value, int) and not isinstance(value, bool):
                 output = max(output, value)
-        return max(0, int(limit * 0.95) - output)
+        headroom = int(limit * 0.95)
+        reserved = output if output < headroom else min(output, limit // _OUTPUT_RESERVE_CAP_DIVISOR)
+        return max(0, headroom - reserved)
 
     def _over_budget(self, request: ModelRequest, total_tokens: int | None = None) -> bool:
         budget = self._input_budget(request)
@@ -1707,11 +1743,11 @@ A condensed summary follows:
 
         # Resolve the internal history-file id and persist it below so later turns
         # append to the same file.
-        session_id = self._get_session_id(request.state)
+        session_id, create = self._resolve_session_id(request.state)
 
         # Offload to backend first so history is preserved before summarization.
         # If offload fails, summarization still proceeds (with file_path=None).
-        file_path = self._offload_to_backend(backend, offloaded_media_messages, session_id)
+        file_path = self._offload_to_backend(backend, offloaded_media_messages, session_id, create=create)
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
             logger.error(msg)
@@ -1849,12 +1885,12 @@ A condensed summary follows:
 
         # Resolve the internal history-file id and persist it below so later turns
         # append to the same file.
-        session_id = self._get_session_id(request.state)
+        session_id, create = self._resolve_session_id(request.state)
 
         # Offload to backend and generate summary concurrently -- they are independent.
         # If offload fails, summarization still proceeds (with file_path=None).
         file_path, summary = await asyncio.gather(
-            self._aoffload_to_backend(backend, offloaded_media_messages, session_id),
+            self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
             self._acreate_summary(offloaded_media_messages),
         )
         if file_path is None:
@@ -2380,11 +2416,11 @@ class SummarizationToolMiddleware(AgentMiddleware):
         if cutoff == 0:
             return self._nothing_to_compact(tool_call_id)
 
-        session_id = s._get_session_id(runtime.state)
+        session_id, create = s._resolve_session_id(runtime.state)
         try:
             to_summarize, _ = s._partition_messages(effective, cutoff)
             summary = s._create_summary(to_summarize)
-            file_path = s._offload_to_backend(s._backend, to_summarize, session_id)
+            file_path = s._offload_to_backend(s._backend, to_summarize, session_id, create=create)
         except Exception as exc:  # tool must return a ToolMessage, not raise
             logger.exception("compact_conversation tool failed")
             return self._compact_error(tool_call_id, exc)
@@ -2414,11 +2450,11 @@ class SummarizationToolMiddleware(AgentMiddleware):
         if cutoff == 0:
             return self._nothing_to_compact(tool_call_id)
 
-        session_id = s._get_session_id(runtime.state)
+        session_id, create = s._resolve_session_id(runtime.state)
         try:
             to_summarize, _ = s._partition_messages(effective, cutoff)
             summary = await s._acreate_summary(to_summarize)
-            file_path = await s._aoffload_to_backend(s._backend, to_summarize, session_id)
+            file_path = await s._aoffload_to_backend(s._backend, to_summarize, session_id, create=create)
         except Exception as exc:  # tool must return a ToolMessage, not raise
             logger.exception("compact_conversation tool failed")
             return self._compact_error(tool_call_id, exc)

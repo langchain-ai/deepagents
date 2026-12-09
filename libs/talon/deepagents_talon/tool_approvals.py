@@ -5,24 +5,31 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
-import tempfile
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
+from functools import partial
+from pathlib import Path  # noqa: TC003  # Store constructor annotations are inspected at runtime.
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from langchain_core.tools import tool
 
-from deepagents_talon.mcp_config import locked_path
+from deepagents_talon._files import (
+    atomic_write,
+    locked_path,
+    open_regular,
+    read_bounded,
+    replace_non_symlink,
+)
 
 if TYPE_CHECKING:
     from langchain.agents.middleware import InterruptOnConfig
     from langchain_core.tools import BaseTool
+
+    from deepagents_talon.interfaces import ToolApprovalDecision
 
 _MAX_BYTES = 1_048_576
 _MAX_TOOLS = 4096
@@ -92,6 +99,113 @@ class ApprovalSnapshot:
 ACTIVE_APPROVALS: ContextVar[ApprovalSnapshot | None] = ContextVar("ACTIVE_APPROVALS", default=None)
 APPROVAL_OPERATOR: ContextVar[bool] = ContextVar("APPROVAL_OPERATOR", default=False)
 
+SubagentApprovalCallback = Callable[
+    [str, Sequence[Mapping[str, object]]],
+    Awaitable[tuple["ToolApprovalDecision", str | None]],
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SubagentApprovalContext:
+    """Approval resume hook bound to a checkpointed Planner Worker run."""
+
+    request_approval: SubagentApprovalCallback
+
+
+ACTIVE_SUBAGENT_APPROVAL: ContextVar[SubagentApprovalContext | None] = ContextVar(
+    "ACTIVE_SUBAGENT_APPROVAL", default=None
+)
+
+DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS = 20
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalBatch:
+    """Validated HITL actions and any separately handled interrupt responses."""
+
+    actions: dict[str, tuple[Mapping[str, object], ...]]
+    other_responses: dict[str, object]
+
+    def request_args(self) -> tuple[str, tuple[Mapping[str, object], ...]]:
+        """Return the first HITL interrupt ID and the actions shown in one prompt."""
+        return next(iter(self.actions)), tuple(
+            action for batch in self.actions.values() for action in batch
+        )
+
+    def resume(
+        self, decision: ToolApprovalDecision, reject_message: str | None
+    ) -> dict[str, object]:
+        """Apply one operator decision to every action, preserving interrupt boundaries."""
+        return {
+            **self.other_responses,
+            **{
+                interrupt_id: {
+                    "decisions": approval_decision_payload(
+                        decision, count=len(batch), reject_message=reject_message
+                    )
+                }
+                for interrupt_id, batch in self.actions.items()
+            },
+        }
+
+
+def extract_approval_batch(
+    interrupts: Sequence[object],
+    *,
+    other_response: Callable[[object], object | None] | None = None,
+) -> ApprovalBatch:
+    """Extract unique resumable HITL batches and optionally handle other interrupt types."""
+    actions: dict[str, tuple[Mapping[str, object], ...]] = {}
+    other_responses: dict[str, object] = {}
+    for interrupt in interrupts:
+        interrupt_id = getattr(interrupt, "id", None)
+        if (
+            not isinstance(interrupt_id, str)
+            or not interrupt_id
+            or interrupt_id in actions
+            or interrupt_id in other_responses
+        ):
+            msg = "agent returned approval interrupts without unique resumable ids"
+            raise RuntimeError(msg)
+        value = getattr(interrupt, "value", None)
+        response = other_response(value) if other_response is not None else None
+        if response is None:
+            actions[interrupt_id] = _action_requests(value)
+        else:
+            other_responses[interrupt_id] = response
+    if not actions and not other_responses:
+        msg = "agent returned approval interrupts without resumable ids"
+        raise RuntimeError(msg)
+    return ApprovalBatch(actions, other_responses)
+
+
+def _action_requests(value: object) -> tuple[Mapping[str, object], ...]:
+    requests = value.get("action_requests") if isinstance(value, Mapping) else None
+    if (
+        not isinstance(requests, Sequence)
+        or isinstance(requests, (str, bytes, bytearray))
+        or not requests
+        or any(not isinstance(item, Mapping) for item in requests)
+    ):
+        msg = "Received malformed tool approval action requests"
+        raise ValueError(msg)
+    return tuple(cast("Mapping[str, object]", item) for item in requests)
+
+
+def approval_decision_payload(
+    decision: ToolApprovalDecision,
+    *,
+    count: int,
+    reject_message: str | None = None,
+) -> list[dict[str, str]]:
+    """Build LangGraph HumanInTheLoopMiddleware decision entries for one interrupt."""
+    if decision == "approve":
+        return [{"type": "approve"} for _ in range(count)]
+    entry: dict[str, str] = {"type": "reject"}
+    if reject_message:
+        entry["message"] = reject_message
+    return [dict(entry) for _ in range(count)]
+
 
 class ToolApprovalStore:
     """Manage one operator-selected policy file with byte-revision compare-and-swap."""
@@ -112,15 +226,10 @@ class ToolApprovalStore:
 
     def read(self) -> ApprovalSnapshot:
         """Read a bounded regular file without following symlinks; invalid policy raises."""
-        descriptor = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                msg = "Tool approvals must be a regular file."
-                raise ValueError(msg)
-            raw = stream.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
-            msg = "Tool approvals file is too large."
-            raise ValueError(msg)
+        with open_regular(
+            self._path, ValueError("Tool approvals must be a regular file.")
+        ) as stream:
+            raw = read_bounded(stream, _MAX_BYTES, ValueError("Tool approvals file is too large."))
         document = json.loads(raw, object_pairs_hook=_unique_entries)
         return ApprovalSnapshot(hashlib.sha256(raw).hexdigest(), _validate(document))
 
@@ -129,21 +238,14 @@ class ToolApprovalStore:
         if len(raw) > _MAX_BYTES:
             msg = "Tool approvals file is too large."
             raise ValueError(msg)
-        descriptor, temporary = tempfile.mkstemp(prefix=".tools-", dir=self._path.parent)
-        try:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if create:
-                os.link(temporary, self._path)
-            else:
-                if self._path.is_symlink():
-                    msg = "Tool approvals must not be a symlink."
-                    raise ValueError(msg)
-                Path(temporary).replace(self._path)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+        publish = (
+            os.link
+            if create
+            else partial(
+                replace_non_symlink, error=ValueError("Tool approvals must not be a symlink.")
+            )
+        )
+        atomic_write(self._path, raw, prefix=".tools-", publish=publish)
 
     def update(self, updates: dict[str, object], expected_revision: str) -> dict[str, object]:
         """Atomically merge a validated batch only when the persisted byte revision matches."""

@@ -80,6 +80,7 @@ from deepagents_talon.mcp_auth import (
     extract_loopback_oauth_callback_url,
     extract_oauth_callback_url,
 )
+from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL, MCP_CONFIG_UPDATE_TOOL
 from deepagents_talon.media import (
     build_inbound_text,
     build_model_content,
@@ -3498,7 +3499,7 @@ def _format_tool_approval_prompt(
         tool_name = name if isinstance(name, str) and name else "unknown"
         lines.append(f"{index}. `{tool_name}`")
         args = action.get("args")
-        if tool_name == "update_mcp_server":
+        if tool_name in {MCP_CONFIG_UPDATE_TOOL, MCP_CONFIG_BATCH_TOOL}:
             args = _mcp_approval_args(args)
         if isinstance(args, dict) and args:
             lines.append(f"Args: `{_json_preview(args)}`")

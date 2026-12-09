@@ -27752,6 +27752,10 @@ class DeepAgentsApp(App):
             return
         self._open_debug_console()
 
+    async def action_open_mcp_viewer(self) -> None:
+        """Open the MCP viewer from the welcome banner."""
+        await self._show_mcp_viewer()
+
     def action_open_cost_breakdown(self) -> None:
         """Open the session cost breakdown from the footer or `/cost`."""
         from deepagents_code.tui.modals.cost_breakdown import open_cost_breakdown

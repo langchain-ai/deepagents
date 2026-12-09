@@ -600,6 +600,7 @@ class ContextHubBackend(BackendProtocol):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Search contents for `pattern` (optional `path` / `glob` filters).
 
@@ -611,7 +612,7 @@ class ContextHubBackend(BackendProtocol):
         When `max_count` is set, at most that many matches are returned; if more
         exist the search stops and the result is flagged `truncated=True`.
         Exactly `max_count` matches with none dropped is reported complete
-        (`truncated=False`).
+        (`truncated=False`). `ignore_case` compares with `str.casefold`.
         """
         try:
             cache = self._ensure_cache()
@@ -623,6 +624,7 @@ class ContextHubBackend(BackendProtocol):
         prefix = self._strip_prefix(path).rstrip("/") if path else ""
 
         glob_re = re.compile(fnmatch.translate(os.path.normcase(glob))) if glob else None
+        needle = pattern.casefold() if ignore_case else pattern
 
         for file_path, content in cache.items():
             if prefix and not file_path.startswith(prefix):
@@ -630,7 +632,7 @@ class ContextHubBackend(BackendProtocol):
             if glob_re is not None and not glob_re.match(os.path.normcase(file_path)):
                 continue
             for i, line in enumerate(content.splitlines(), start=1):
-                if pattern in line:
+                if needle in (line.casefold() if ignore_case else line):
                     if max_count is not None and len(matches) >= max_count:
                         # A further match beyond `max_count` proves more exist;
                         # stop and flag truncation. Checked before appending so

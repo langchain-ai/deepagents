@@ -36,7 +36,6 @@ from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolNode
-from langgraph.types import Command
 from langsmith import get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
@@ -78,7 +77,6 @@ from deepagents_talon.file_sending import build_send_file_tool, file_scope
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
-    planner_history_tools,
 )
 from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.history.records import ArchiveScope
@@ -152,9 +150,11 @@ from deepagents_talon.subagents import (
 from deepagents_talon.tool_approvals import (
     ACTIVE_APPROVALS,
     APPROVAL_OPERATOR,
+    DEFAULT_RECURSION_LIMIT,
     ApprovalSnapshot,
     ToolApprovalStore,
     extract_approval_batch,
+    resume_interrupts,
 )
 
 if TYPE_CHECKING:
@@ -172,10 +172,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RECURSION_LIMIT = 500
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_CONTINUATIONS = 3
-DEFAULT_MAX_APPROVAL_ROUNDS = 50
 CONTEXT_SIZE_ENV_KEY = "DEEPAGENTS_TALON_CONTEXT_SIZE"
 RECURSION_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_RECURSION_LIMIT"
 INLINE_SUBAGENT_TIMEOUT_ENV_KEY = "DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT"
@@ -472,6 +470,7 @@ class DeepAgentRuntime:
         self._graph: object | None = None
         self._init_planner_state()
         self._context_diagnostics: ContextDoctor | None = None
+        self._summarization: SelectedModelSummarization | None = None
         self._attachments: list[Attachment] = []
         self._mcp_reload_failed = False
         self._invocation_graph: contextvars.ContextVar[object | None] = contextvars.ContextVar(
@@ -590,6 +589,8 @@ class DeepAgentRuntime:
         default_model = (
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
+        summarization = SelectedModelSummarization(default_model, self.backend, deferred=deferred)
+        self._summarization = summarization
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             # Replaces the default by name. Talon passes no `permissions` and registers
             # no harness profile, so only the blob offload differs from the default.
@@ -598,7 +599,7 @@ class DeepAgentRuntime:
                 backend=self.backend,
                 offload_binary_content=not isinstance(self.backend, StateBackend),
             ),
-            SelectedModelSummarization(default_model, self.backend),
+            summarization,
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]
@@ -646,7 +647,17 @@ class DeepAgentRuntime:
                     if diagnostics.memory
                     else []
                 ),
-                PlannerHomeMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
+                PlannerHomeMiddleware(
+                    backend=self.backend,
+                    goals_path=self._planner_goals_path(),
+                    history_tools=conversation_tools(
+                        self.checkpointer.archive,
+                        _current_history_scope,
+                        planner_scope=current_planner_history_scope,
+                    )
+                    if isinstance(self.checkpointer, ConversationSaver)
+                    else (),
+                ),
                 *_skill_middleware(self.backend, diagnostics.skills, skill_tools),
             ]
         )
@@ -1079,6 +1090,45 @@ class DeepAgentRuntime:
             if getattr(message, "type", None) == "tool":
                 return True
         return False
+
+    async def compact_idle_conversation(
+        self, conversation_id: str, *, model: str | None = None
+    ) -> bool:
+        """Summarize an idle main-agent thread's history outside its retention window.
+
+        Args:
+            conversation_id: Host-resolved agent thread to compact.
+            model: Selected model spec whose summarizer and context budget apply.
+
+        Returns:
+            Whether a summary was recorded.
+
+        Raises:
+            RuntimeError: If the runtime has not been started.
+        """
+        summarization = self._summarization
+        get_state = getattr(self._graph, "aget_state", None)
+        update_state = getattr(self._graph, "aupdate_state", None)
+        if summarization is None or not callable(get_state) or not callable(update_state):
+            msg = "DeepAgentRuntime must be started before compaction"
+            raise RuntimeError(msg)
+        snapshot = await get_state({"configurable": {"thread_id": conversation_id}})
+        values = cast("Mapping[str, object]", getattr(snapshot, "values", {}))
+        if getattr(snapshot, "next", ()) or getattr(snapshot, "interrupts", ()) or not values:
+            return False
+        token = ACTIVE_MODEL.set(await self._turn_model(model))
+        assistant_id = TalonConfig.from_env(self.env).assistant_id
+        try:
+            with langsmith_trace_context(
+                self.env, assistant_id=assistant_id, conversation_id=conversation_id, metadata={}
+            ):
+                update = await summarization.acompact(values)
+                if update is None:
+                    return False
+                await update_state(getattr(snapshot, "config", None), update)
+        finally:
+            ACTIVE_MODEL.reset(token)
+        return True
 
     async def recover_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the latest committed checkpoint."""
@@ -1523,9 +1573,6 @@ class DeepAgentRuntime:
             )
         if isinstance(self.checkpointer, ConversationSaver):
             tools.extend(conversation_tools(self.checkpointer.archive, _current_history_scope))
-            tools.extend(
-                planner_history_tools(self.checkpointer.archive, current_planner_history_scope)
-            )
             tools.append(_delete_conversations_tool(self.checkpointer))
         if self.assistant_dir is not None or self.load_subagents is not None:
             tools.append(self._subagent_reload_tool())
@@ -1576,15 +1623,16 @@ class DeepAgentRuntime:
         state = await self._invoke_until_unblocked(_FORCE_SUMMARY_PROMPT, request, activity)
         return _last_text(state)
 
-    async def _invoke_with_retries(
+    async def _invoke_until_unblocked(
         self,
         content: ModelContent,
-        conversation_id: str,
+        request: AgentRequest,
         activity: AgentActivityCallback | None,
         *,
         source: str = "internal",
         pinned_skills: Sequence[str] = (),
     ) -> object:
+        conversation_id = request.conversation_id
         payload: dict[str, object] = {
             "messages": [
                 *[
@@ -1610,11 +1658,21 @@ class DeepAgentRuntime:
             payload["skills_metadata"] = None
         if pinned_skills:
             payload["pinned_skills"] = list(pinned_skills)
+        invoke = partial(
+            self._invoke_payload_with_retries, conversation_id=conversation_id, activity=activity
+        )
         try:
-            return await self._invoke_payload_with_retries(payload, conversation_id, activity)
+            state = await invoke(payload)
         except BaseException:
             self._skills_seen.pop(conversation_id, None)
             raise
+        return await resume_interrupts(
+            state,
+            self._hooks.get(),
+            partial(self._build_approval_resume, request),
+            invoke,
+            recursion_limit=self.recursion_limit,
+        )
 
     def _skills_changed(self, conversation_id: str) -> bool:
         """Record the host skills this turn sees; true if this process has not seen them."""
@@ -1635,14 +1693,6 @@ class DeepAgentRuntime:
         if self.assistant_dir is None:
             return []
         return [str(self.assistant_dir / "skills")]
-
-    async def _resume_with_retries(
-        self,
-        command: Command,
-        conversation_id: str,
-        activity: AgentActivityCallback | None,
-    ) -> object:
-        return await self._invoke_payload_with_retries(command, conversation_id, activity)
 
     async def _invoke_payload_with_retries(
         self,
@@ -1762,44 +1812,12 @@ class DeepAgentRuntime:
             raise TypeError(msg)
         return cast("Callable[..., Awaitable[object]]", ainvoke)
 
-    async def _invoke_until_unblocked(
-        self,
-        content: ModelContent,
-        request: AgentRequest,
-        activity: AgentActivityCallback | None,
-        *,
-        source: str = "internal",
-        pinned_skills: Sequence[str] = (),
-    ) -> object:
-        state = await self._invoke_with_retries(
-            content, request.conversation_id, activity, source=source, pinned_skills=pinned_skills
-        )
-        approval_rounds = 0
-        for _ in range(max(self.recursion_limit, DEFAULT_MAX_APPROVAL_ROUNDS)):
-            interrupts = _interrupts_from_state(state)
-            if not interrupts:
-                return state
-            hooks = self._hooks.get()
-            pending, payload = await hooks.resume(interrupts) if hooks else (interrupts, {})
-            if pending:
-                if approval_rounds >= DEFAULT_MAX_APPROVAL_ROUNDS:
-                    break
-                approval_rounds += 1
-                approvals = await self._build_approval_resume(request, pending)
-                payload.update(cast("Mapping[str, object]", approvals.resume))
-            resume = Command(resume=payload)
-            state = await self._resume_with_retries(resume, request.conversation_id, activity)
-        msg = "agent hit hook or tool approval interrupt limit"
-        raise RuntimeError(msg)
-
     async def _build_approval_resume(
-        self,
-        request: AgentRequest,
-        interrupts: Sequence[object],
-    ) -> Command:
+        self, request: AgentRequest, interrupts: Sequence[object]
+    ) -> dict[str, object]:
         batch = extract_approval_batch(interrupts, other_response=_cancel_mcp_elicitation)
         if not batch.actions:
-            return Command(resume=batch.other_responses)
+            return batch.other_responses
         audits = [
             _approval_audit_context(request, interrupt_id, actions)
             for interrupt_id, actions in batch.actions.items()
@@ -1811,7 +1829,7 @@ class DeepAgentRuntime:
         )
         for audit in audits:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
-        return Command(resume=batch.resume(decision, reject_message))
+        return batch.resume(decision, reject_message)
 
     def _resolve_system_prompt(self) -> str | None:
         prompt = self._base_system_prompt()
@@ -1942,16 +1960,6 @@ def _routed_memory_path(raw: str, memory_dir: Path | None) -> str | None:
     if resolved == root or not resolved.is_relative_to(root):
         return None
     return str(memory_dir / resolved.relative_to(root))
-
-
-def _interrupts_from_state(state: object) -> tuple[object, ...]:
-    if not isinstance(state, Mapping):
-        return ()
-    data = cast("Mapping[str, object]", state)
-    interrupts = data.get("__interrupt__")
-    if not isinstance(interrupts, Sequence) or isinstance(interrupts, (str, bytes, bytearray)):
-        return ()
-    return tuple(interrupts)
 
 
 async def _approval_decision(

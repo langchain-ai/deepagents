@@ -2,6 +2,25 @@
 
 # Deep Agents Changelog
 
+## [0.7.47](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.46...deepagents==0.7.47) (2026-12-09)
+
+### Features
+
+- Added an `ignore_case` option to `grep` ([#8167](https://github.com/langchain-ai/deepagents/pull/8167)).
+
+### Bug Fixes
+
+- Preserved the `image_url` `detail` setting when offloading binary content ([#8214](https://github.com/langchain-ai/deepagents/pull/8214)).
+- Skipped history downloads when starting a new summarization session ([#8256](https://github.com/langchain-ai/deepagents/pull/8256)).
+
+### Dependencies
+
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.5.3,<2.0.0`
+- `langchain-aws`: `>=1.10.0,<2.0.0` → `>=1.10.2,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langgraph`: `>=1.2.25,<2.0.0` → `>=1.3.0,<2.0.0`
+- `langsmith`: `>=0.16.8` → `>=0.16.10`
+
 ## [0.7.46](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.45...deepagents==0.7.46) (2026-12-07)
 
 ### Bug Fixes

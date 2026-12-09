@@ -10,7 +10,7 @@ import logging
 import threading
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
@@ -132,6 +132,7 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
                 return GlobResult(matches=[])
             return super().glob(pattern, path)
 
+        @override
         def grep(
             self,
             pattern: str,
@@ -140,11 +141,17 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
             *,
             max_count: int | None = None,
             context_lines: int = 0,
+            ignore_case: bool = False,
         ) -> GrepResult:
             if not can_access_planner_workspace():
                 return GrepResult(matches=[])
             return super().grep(
-                pattern, path, glob, max_count=max_count, context_lines=context_lines
+                pattern,
+                path,
+                glob,
+                max_count=max_count,
+                context_lines=context_lines,
+                ignore_case=ignore_case,
             )
 
     routes: dict[str, BackendProtocol] = {}

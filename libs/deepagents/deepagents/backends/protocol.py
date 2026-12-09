@@ -503,6 +503,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> "GrepResult":
         """Search for a literal text pattern in files.
 
@@ -540,6 +541,12 @@ class BackendProtocol(abc.ABC):  # noqa: B024
                 `max_count` matches with none dropped is reported complete
                 (`truncated=False`). Interpreted as a total cap, not a per-file
                 cap.
+            ignore_case: Match `pattern` case-insensitively, still as a literal
+                string.
+
+                Backends written before this option was added don't accept it.
+                The middleware and `CompositeBackend` search those backends
+                case-sensitively instead.
 
         Examples:
             - `'*.py'` - only search Python files
@@ -562,6 +569,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> "GrepResult":
         """Async version of `grep`.
 
@@ -574,8 +582,11 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         are trimmed afterward. Either way the return value is always passed
         through `_apply_grep_max_count` (a no-op when already within the cap), so
         callers get the same guarantee regardless of which path runs.
+
+        `ignore_case` is forwarded when `grep` accepts it; otherwise the search
+        runs case-sensitively.
         """
-        grep_kwargs = {"max_count": max_count} if _method_accepts_max_count(type(self), "grep") else {}
+        grep_kwargs = _grep_call_kwargs(type(self), "grep", max_count=max_count, ignore_case=ignore_case)
         grep_call = partial(self.grep, pattern, path, glob, **grep_kwargs)
         try:
             result = await asyncio.wait_for(
@@ -957,6 +968,57 @@ class SandboxBackendProtocol(BackendProtocol):
         if timeout is not None and execute_accepts_timeout(type(self)):
             return await asyncio.to_thread(self.execute, command, timeout=timeout)
         return await asyncio.to_thread(self.execute, command)
+
+
+class _GrepKwargs(TypedDict, total=False):
+    """Optional keywords forwarded to a backend's `grep` or `agrep`."""
+
+    max_count: int | None
+    ignore_case: bool
+
+
+@lru_cache(maxsize=256)
+def _method_accepts_ignore_case(cls: type[BackendProtocol], method_name: Literal["grep", "agrep"]) -> bool:
+    """Check whether a backend method accepts the optional `ignore_case` keyword.
+
+    Logs once per backend class and method when it doesn't, since those searches
+    fall back to case-sensitive matching.
+    """
+    try:
+        sig = inspect.signature(getattr(cls, method_name))
+    except (AttributeError, ValueError, TypeError):
+        logger.warning(
+            "Could not inspect signature of %s.%s; assuming ignore_case is not supported.",
+            cls.__qualname__,
+            method_name,
+            exc_info=True,
+        )
+        return False
+    params = sig.parameters.values()
+    if "ignore_case" in sig.parameters or any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in params):
+        return True
+    logger.warning("%s.%s does not accept ignore_case; searching case-sensitively.", cls.__qualname__, method_name)
+    return False
+
+
+def _grep_call_kwargs(
+    cls: type[BackendProtocol],
+    method_name: Literal["grep", "agrep"],
+    *,
+    max_count: int | None,
+    ignore_case: bool,
+) -> _GrepKwargs:
+    """Build the optional keywords a backend's `grep` or `agrep` accepts.
+
+    `ignore_case` is only sent when requested and accepted, so backends that
+    predate it keep working and fall back to a case-sensitive search.
+    """
+    kwargs: _GrepKwargs = {}
+    if _method_accepts_max_count(cls, method_name):
+        kwargs["max_count"] = max_count
+    if ignore_case and _method_accepts_ignore_case(cls, method_name):
+        kwargs["ignore_case"] = True
+    return kwargs
 
 
 @lru_cache(maxsize=256)

@@ -872,6 +872,47 @@ class TestFilesystemMiddleware:
         assert "/two.py" not in result.content
         assert GREP_TRUNCATION_NOTE in result.content
 
+    def test_grep_tool_ignore_case_matches_any_capitalization(self):
+        """The model can request a case-insensitive search through the tool."""
+        content = "break costs\nBreak Costs\nBREAK COSTS"
+        backend, _ = _make_backend({"/terms.txt": FileData(content=content, modified_at="", created_at="")})
+        middleware = FilesystemMiddleware(backend=backend)
+        grep_search_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+        args = {"pattern": "Break Costs", "output_mode": "content", "runtime": _runtime()}
+
+        exact = grep_search_tool.invoke(args)
+        folded = grep_search_tool.invoke({**args, "ignore_case": True})
+
+        assert "BREAK COSTS" not in exact.content
+        assert "break costs" in folded.content
+        assert "Break Costs" in folded.content
+        assert "BREAK COSTS" in folded.content
+
+    def test_grep_tool_ignore_case_clips_long_line_around_match(self):
+        """A long line is clipped around the differently-cased match, not its head."""
+        line = "x" * 5000 + "BREAK COSTS" + "y" * 5000
+        backend, _ = _make_backend({"/result.txt": FileData(content=line, modified_at="", created_at="")})
+        middleware = FilesystemMiddleware(backend=backend)
+        grep_search_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+
+        result = grep_search_tool.invoke({"pattern": "break costs", "output_mode": "content", "ignore_case": True, "runtime": _runtime()})
+
+        assert "BREAK COSTS" in result.content
+
+    def test_grep_tool_offers_ignore_case_only_when_backend_supports_it(self):
+        """The model only sees `ignore_case` when the backend's `grep` accepts it."""
+
+        class LegacyBackend(StateBackend):
+            def grep(self, pattern, path=None, glob=None):  # type: ignore[override]
+                return GrepResult(matches=[{"path": "/one.py", "line": 1, "text": "needle"}])
+
+        def grep_args(backend: BackendProtocol) -> dict[str, object]:
+            return next(tool for tool in FilesystemMiddleware(backend=backend).tools if tool.name == "grep").args
+
+        assert "ignore_case" in grep_args(StateBackend())
+        assert "ignore_case" not in grep_args(LegacyBackend())
+        assert "max_count" in grep_args(LegacyBackend())
+
     @pytest.mark.parametrize("grep_max_count", [0, -1])
     def test_invalid_grep_max_count_raises(self, grep_max_count: int):
         """A non-positive `grep_max_count` is rejected at construction."""

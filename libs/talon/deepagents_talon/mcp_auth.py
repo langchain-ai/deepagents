@@ -1226,14 +1226,28 @@ async def _preseed_slack_client_info(storage: FileTokenStorage) -> None:
     await storage.set_client_info(client_info)
 
 
+def _authorization_remedy(exc: BaseException | None) -> str | None:
+    """Find an actionable authorization failure in the exception chain."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, MCPAuthorizationError):
+            return str(exc) or "OAuth authorization failed; retry login."
+        if isinstance(exc, TimeoutError):
+            return "OAuth login timed out; retry login and complete the callback promptly."
+        if isinstance(exc, BaseExceptionGroup):
+            exc = exc.exceptions[0]
+        else:
+            exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def format_login_error(exc: BaseException) -> str:
     """Return a credential-safe OAuth failure message."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
-    if isinstance(exc, MCPAuthorizationError):
-        return str(exc) or "OAuth authorization failed; retry login."
-    if isinstance(exc, TimeoutError):
-        return "OAuth login timed out; retry login and complete the callback promptly."
+    if isinstance(exc, (RuntimeError, TimeoutError)) and (remedy := _authorization_remedy(exc)):
+        return remedy
     if isinstance(exc, (httpx.HTTPError, httpx2.HTTPError)):
         return "OAuth network request failed; check connectivity and retry login."
     if type(exc).__name__ == "OAuthFlowError":

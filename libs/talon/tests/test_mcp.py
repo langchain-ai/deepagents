@@ -1330,12 +1330,14 @@ async def test_authenticate_reports_failure_for_a_grouped_session_error(
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-async def test_authenticate_reports_safe_connection_failure(
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_authenticate_reports_safe_login_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     *,
     grouped: bool,
+    timed_out: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(config_path, {"notion": {"url": "https://mcp.example", "auth": "oauth"}})
@@ -1346,6 +1348,8 @@ async def test_authenticate_reports_safe_connection_failure(
     async def fail_login(*_args: object, **_kwargs: object) -> None:
         msg = f"Client failed to connect: {sensitive}"
         error = RuntimeError(msg)
+        if timed_out:
+            error.__cause__ = TimeoutError(sensitive)
         if grouped:
             raise ExceptionGroup(sensitive, [error])
         raise error
@@ -1355,7 +1359,10 @@ async def test_authenticate_reports_safe_connection_failure(
         result = await provider._authenticate("notion", "tool-call")
 
     assert result["status"] == "failed"
-    assert "check the configured server URL and availability" in result["message"]
+    if timed_out:
+        assert "complete the callback promptly" in result["message"]
+    else:
+        assert "check the configured server URL and availability" in result["message"]
     assert "retry login" in result["message"]
     assert "MCP login failed before authorization completed" in caplog.text
     assert ("ExceptionGroup" if grouped else "RuntimeError") in caplog.text

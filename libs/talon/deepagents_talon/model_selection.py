@@ -68,9 +68,9 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import RunnableConfig
 
-logger = logging.getLogger(__name__)
-
     from deepagents_talon.mcp_middleware import DeferredMCPMiddleware
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_MODEL: contextvars.ContextVar[BaseChatModel | None] = contextvars.ContextVar(
     "talon_active_model",

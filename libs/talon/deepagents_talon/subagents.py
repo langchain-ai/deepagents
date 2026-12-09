@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from dataclasses import replace
+from difflib import get_close_matches
 from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 from uuid import uuid4
 
@@ -41,8 +43,8 @@ from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
-    DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS,
-    extract_approval_batch,
+    DEFAULT_RECURSION_LIMIT,
+    resume_interrupts,
 )
 
 if TYPE_CHECKING:
@@ -61,7 +63,6 @@ if TYPE_CHECKING:
     from langgraph.types import Checkpointer
 
     from deepagents_talon.hooks import TalonHooks
-    from deepagents_talon.tool_approvals import SubagentApprovalContext
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,6 @@ class _FreshAgentState(FilesystemState, DeepAgentState):
 
 
 # Mirrors the limit background workers use; a fresh agent has no checkpointer.
-_FRESH_AGENT_RECURSION_LIMIT = 500
 
 _DELEGATION_CONTRACT = """
 Delegate a bounded question with relevant constraints and expected evidence. Check
@@ -167,6 +167,24 @@ _DELEGATION_TOOLS = frozenset(
 )
 
 
+def _tool_selection_error(tools: object, available: Mapping[str, BaseTool]) -> str | None:
+    if tools is None:
+        return None
+    if not isinstance(tools, (list, tuple)) or any(not isinstance(name, str) for name in tools):
+        return "Specify tools as a list of unique names from get_agent_tools."
+    errors = []
+    for name, count in Counter(tools).items():
+        if name not in available:
+            matches = get_close_matches(name, available, n=3, cutoff=0.6)
+            suggestion = f" Did you mean {', '.join(matches)}?" if matches else ""
+            errors.append(f"Unknown tool {name!r}.{suggestion}")
+        if count > 1:
+            errors.append(f"Duplicate tool {name!r}.")
+    if errors:
+        return " ".join([*errors, "Use unique names from get_agent_tools."])
+    return None
+
+
 class TaskTools(AgentMiddleware):
     """Let the main agent add local subagent capabilities for each task.
 
@@ -222,6 +240,7 @@ class TaskTools(AgentMiddleware):
         )
         self._locals = {spec["name"]: cast("LocalSubAgent", spec.copy()) for spec in subagents}
         self._task: BaseTool | None = None
+        self._available: dict[str, BaseTool] = {}
 
     def bind(
         self,
@@ -266,7 +285,7 @@ class TaskTools(AgentMiddleware):
                 runtime: ToolRuntime[dict[str, object]],
                 tools: list[str] | None = None,
                 goal: str | None = None,
-            ) -> str | Command:
+            ) -> str | Command | ToolMessage:
                 del goal  # Captured by BackgroundSubagents on the tool call args.
                 return await self._invoke_delegate(
                     description, subagent_type, runtime, tools, original, available
@@ -280,11 +299,12 @@ class TaskTools(AgentMiddleware):
                 subagent_type: str,
                 runtime: ToolRuntime[dict[str, object]],
                 tools: list[str] | None = None,
-            ) -> str | Command:
+            ) -> str | Command | ToolMessage:
                 return await self._invoke_delegate(
                     description, subagent_type, runtime, tools, original, available
                 )
 
+        self._available = available
         self._task = task
         return sorted(available)
 
@@ -296,7 +316,11 @@ class TaskTools(AgentMiddleware):
         tools: list[str] | None,
         original: BaseTool,
         available: Mapping[str, BaseTool],
-    ) -> str | Command:
+    ) -> str | Command | ToolMessage:
+        if error := _tool_selection_error(tools, available):
+            if runtime.tool_call_id is None:
+                return error
+            return ToolMessage(error, tool_call_id=runtime.tool_call_id, status="error")
         if not tools:
             return await original.ainvoke(
                 {
@@ -305,8 +329,6 @@ class TaskTools(AgentMiddleware):
                     "runtime": replace(runtime, context=None),
                 }
             )
-        if len(tools) != len(set(tools)) or any(name not in available for name in tools):
-            return "Specify tools as a list of unique names from get_agent_tools."
         if subagent_type not in self._locals:
             return "Additional tools require a named local subagent."
         spec = self._locals[subagent_type].copy()
@@ -329,7 +351,7 @@ class TaskTools(AgentMiddleware):
         async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:
             child_config = cast(
                 "RunnableConfig",
-                {**config, "recursion_limit": _FRESH_AGENT_RECURSION_LIMIT},
+                {**config, "recursion_limit": DEFAULT_RECURSION_LIMIT},
             )
             result = await compiled["runnable"].ainvoke(state, child_config)
             return {**result, "messages": result.get("messages") or []}
@@ -378,6 +400,10 @@ class TaskTools(AgentMiddleware):
                 return ToolMessage(
                     "Delegate from the main agent.", tool_call_id=request.tool_call["id"]
                 )
+            if error := _tool_selection_error(
+                request.tool_call["args"].get("tools"), self._available
+            ):
+                return ToolMessage(error, tool_call_id=request.tool_call["id"], status="error")
             request = request.override(tool=self._task)
         return await handler(request)
 
@@ -404,54 +430,39 @@ def _extract_thread_id(config: RunnableConfig) -> str | None:
     return raw if isinstance(raw, str) and raw else None
 
 
-async def _resolve_subagent_approval(
-    remaining: Sequence[object],
-    approval_ctx: SubagentApprovalContext,
-) -> dict[str, object]:
-    batch = extract_approval_batch(remaining)
-    decision, reject_message = await approval_ctx.request_approval(*batch.request_args())
-    return batch.resume(decision, reject_message)
-
-
 async def _invoke_fresh_graph(
-    graph: object,
+    graph: CompiledStateGraph[Any, Any, Any, Any],
     state: dict[str, object],
     *,
     hooks: TalonHooks | None,
     checkpointer: Checkpointer,
     thread_id: str | None,
 ) -> dict[str, object]:
-    child_graph = cast("CompiledStateGraph[Any, Any, Any, Any]", graph)
+    task = _task_only(state)
     if hooks is None and checkpointer is False:
-        return await child_graph.ainvoke(_task_only(state))
+        return await graph.ainvoke(task)
     resolved_thread_id = thread_id or (hooks.context["thread_id"] if hooks else uuid4().hex)
     run_config: RunnableConfig = {
         "configurable": {"thread_id": resolved_thread_id},
-        "recursion_limit": _FRESH_AGENT_RECURSION_LIMIT,
+        "recursion_limit": DEFAULT_RECURSION_LIMIT,
     }
     if (scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
         run_config["metadata"] = {**scope, "talon_history_read_only": True}
     invoke_kwargs: dict[str, Any] = {"context": hooks.context} if hooks is not None else {}
-    result = await child_graph.ainvoke(_task_only(state), run_config, **invoke_kwargs)
-    approval_rounds = 0
-    for _ in range(max(_FRESH_AGENT_RECURSION_LIMIT, DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS)):
+
+    async def invoke(payload: dict[str, object] | Command) -> dict[str, object]:
+        result = await graph.ainvoke(payload, run_config, **invoke_kwargs)
         if hooks is not None:
             hooks.record(result)
-        interrupts = result.get("__interrupt__", ())
-        if not interrupts:
-            return result
-        remaining, responses = await hooks.resume(interrupts) if hooks else (interrupts, {})
-        if remaining:
-            approval_ctx = ACTIVE_SUBAGENT_APPROVAL.get()
-            if approval_ctx is None or checkpointer is False:
-                return result
-            if approval_rounds >= DEFAULT_MAX_SUBAGENT_APPROVAL_ROUNDS:
-                break
-            approval_rounds += 1
-            responses.update(await _resolve_subagent_approval(remaining, approval_ctx))
-        result = await child_graph.ainvoke(Command(resume=responses), run_config, **invoke_kwargs)
-    msg = "Subagent exceeded its hook or tool approval resume limit"
-    raise RuntimeError(msg)
+        return result
+
+    approval = ACTIVE_SUBAGENT_APPROVAL.get() if checkpointer is not False else None
+    return await resume_interrupts(
+        await invoke(task),
+        hooks,
+        approval.resolve if approval else None,
+        invoke,
+    )
 
 
 def _worker_effort(settings: Mapping[str, Any]) -> AgentMiddleware[Any, Any, Any]:
@@ -490,7 +501,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             for key, value in approvals.items()
         }
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
-        *([deferred] if deferred else []),
         talon_mcp_middleware(),
         SubagentControlMiddleware(),
     ]
@@ -516,13 +526,14 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             else []
         )
         storage = backend if backend is not None else StateBackend()
-        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [
-            _summarization_middleware(effective_model, storage)
-        ]
+        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = []
         if settings:
             fresh_middleware.append(_worker_effort(settings))
         if available and not isinstance(storage, StateBackend):
             fresh_middleware.append(ToolResultPaging(storage, has_reader="read_file" in available))
+        if deferred:
+            fresh_middleware.append(deferred)
+        fresh_middleware.append(_summarization_middleware(effective_model, storage))
         effective_checkpointer: Checkpointer = (
             checkpointer if checkpointer is not None else (InMemorySaver() if hooks else False)
         )

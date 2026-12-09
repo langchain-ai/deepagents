@@ -33,13 +33,13 @@ from deepagents_talon.channels.base import (
     dispatch_message,
     max_media_bytes_from_env,
     message_with_media_paths,
-    parse_content_length,
     parse_float,
     safe_filename_part,
     safe_suffix,
     split_csv,
     validate_media,
     with_media_error,
+    write_capped_attachment,
 )
 from deepagents_talon.commands import COMMANDS_BY_NAME, ChatCommand, visible_commands
 from deepagents_talon.interfaces import (
@@ -1669,23 +1669,6 @@ def _inbound_media_filename(*, message_id: str | None, attachment_url: str, suff
 
 
 def _download_attachment_file(url: str, destination: Path, timeout: float, max_bytes: int) -> None:
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     request = urllib.request.Request(url)  # noqa: S310  # Discord attachment CDN URL
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-        length = response.headers.get("content-length")
-        if length is not None:
-            expected = parse_content_length(length)
-            if expected is not None and expected > max_bytes:
-                msg = f"media file is too large: {expected} bytes exceeds {max_bytes}"
-                raise ChannelMediaError(msg)
-        total = 0
-        with destination.open("wb") as file:
-            while chunk := response.read(64 * 1024):
-                total += len(chunk)
-                if total > max_bytes:
-                    file.close()
-                    destination.unlink(missing_ok=True)
-                    msg = f"media file is too large: {total} bytes exceeds {max_bytes}"
-                    raise ChannelMediaError(msg)
-                file.write(chunk)
-    destination.chmod(0o600)
+        write_capped_attachment(response, destination, max_bytes=max_bytes)

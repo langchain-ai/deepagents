@@ -704,7 +704,8 @@ async def test_summary_instructions_stay_last_with_planner_goals(
     assert "Do not call any tools" in fork.messages[-1].text
     assert not any("planner_goals" in message.text for message in fork.messages)
     assert fork.system_message == main.system_message
-    assert "Ship planner" in main.messages[-1].text
+    assert "Ship planner" in main.messages[-2].text
+    assert main.messages[-1].id == "m9"
     assert "the summary" in main.messages[0].text
 
 

@@ -1024,6 +1024,7 @@ async def test_transcript_reads_compact_fresh_subagent_history(
     spec = {
         "name": "researcher",
         "description": "Research",
+        "system_prompt": "Review the transcript pages.",
         "tools": [] if dynamic else [read_transcript],
     }
     if override:
@@ -1047,7 +1048,7 @@ async def test_transcript_reads_compact_fresh_subagent_history(
         research = [
             messages
             for messages in child._seen
-            if "Answer the delegated question" in str(messages[0].content)
+            if "Review the transcript pages." in str(messages[0].content)
         ]
         sizes = [count_tokens_approximately(messages) for messages in research]
         assert len(sizes) == 17

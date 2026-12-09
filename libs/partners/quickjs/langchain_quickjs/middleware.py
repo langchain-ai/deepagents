@@ -53,6 +53,7 @@ from langchain_quickjs._repl import (
     _REGISTRY,
     EvalOutcome,
     PersistenceMode,
+    _PTCBindings,
     _Slot,
     _SlotConfig,
     _SnapshotRestoreError,
@@ -228,9 +229,10 @@ class CodeInterpreterMiddleware(
             finds them, and out of `Object.keys(tools)`.
             `ProviderToolSearchMiddleware` sets that flag per model call, so
             list it before this middleware.
-        deferred_tools: Original tool names to omit from the PTC API reference,
-            in addition to tools flagged with `extras["defer_loading"]`. This
-            does not change which tools are callable from code. Accepts a
+        deferred_tools: Original tool names to omit from the PTC API reference
+            and `Object.keys(tools)`, in addition to tools flagged with
+            `extras["defer_loading"]`. This does not change which tools are
+            callable from code. Accepts a
             collection or a callable evaluated with the current `ModelRequest`
             on each model call when PTC is enabled. Async callables require
             async agent execution.
@@ -366,7 +368,7 @@ class CodeInterpreterMiddleware(
         self._registry = _REGISTRY
         self._memory_limit_mb = memory_limit // (1024 * 1024)
         self._base_prompt_cache: dict[bool, str] = {}
-        self._ptc_tools_by_slot: dict[str, tuple[BaseTool, ...]] = {}
+        self._ptc_tools_by_slot: dict[str, _PTCBindings] = {}
         self.tools: list[BaseTool] = [self._build_tool()]
 
     def _build_tool(self) -> BaseTool:
@@ -485,7 +487,7 @@ class CodeInterpreterMiddleware(
                 names.add(entry.name)
         return names
 
-    def _tools_for_eval(self, slot_id: str) -> tuple[BaseTool, ...] | None:
+    def _tools_for_eval(self, slot_id: str) -> _PTCBindings | None:
         """Return current bindings without allocating an interpreter."""
         return self._ptc_tools_by_slot.get(slot_id) if self._ptc is not None else None
 
@@ -733,18 +735,19 @@ class CodeInterpreterMiddleware(
         prompt = self._base_prompt(ptc_attached=bool(exposed)) + subagent_section
         slot_id = self._slot_id(getattr(request, "state", {}))
         exposed_tools = tuple(exposed)
-        self._ptc_tools_by_slot[slot_id] = exposed_tools
-        flagged = {
+        flagged = frozenset(
             tool.name
             for tool in (*request_tools, *exposed_tools)
             if (tool.extras or {}).get("defer_loading") is True
-        }
+        )
+        hidden = flagged.union(deferred)
+        self._ptc_tools_by_slot[slot_id] = _PTCBindings(exposed_tools, hidden)
         return self._with_fs(
             prompt
             + render_ptc_prompt(
                 exposed_tools,
                 tool_name=self._tool_name,
-                deferred=flagged.union(deferred),
+                deferred=hidden,
             )
         )
 

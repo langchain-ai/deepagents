@@ -700,7 +700,7 @@ def test_middleware_ptc_omits_deferred_tools_from_prompt() -> None:
     assert "tools.echo(" in prompt
     assert "tools.greet(" not in prompt
     assert "found through tool search" in prompt
-    assert [t.name for t in mw._ptc_tools_by_slot["ptc-deferred"]] == [
+    assert [t.name for t in mw._ptc_tools_by_slot["ptc-deferred"].tools] == [
         "greet",
         "echo",
     ]
@@ -788,10 +788,10 @@ def test_middleware_ptc_async_deferral_requires_async_execution() -> None:
 async def test_deferred_tool_is_callable_from_eval(*, flagged: bool) -> None:
     calls: list[dict] = []
     mw = CodeInterpreterMiddleware(
-        ptc=["greet"], deferred_tools=None if flagged else _adefer_first_tool
+        ptc=["greet_person"], deferred_tools=None if flagged else _adefer_first_tool
     )
     state = {"_quickjs_slot_id": "ptc-deferred-eval"}
-    greet = _greet_tool(calls)
+    greet = _greet_tool(calls).model_copy(update={"name": "greet_person"})
     request = ModelRequest(
         model=FakeMessagesListChatModel(responses=[]),
         messages=[],
@@ -818,10 +818,32 @@ async def test_deferred_tool_is_callable_from_eval(*, flagged: bool) -> None:
     )
     try:
         result = await mw.tools[0].ainvoke(
-            {"runtime": runtime, "code": 'await tools.greet({ name: "Ada" })'}
+            {
+                "runtime": runtime,
+                "code": (
+                    "[Object.keys(tools).length, Object.entries(tools).length,"
+                    " Object.getOwnPropertyNames(tools).length,"
+                    " 'greet_person' in tools, 'greetPerson' in tools,"
+                    " await tools.greet_person({name: 'Ada'}),"
+                    " await tools.greetPerson({name: 'Bob'})].join('|')"
+                ),
+            }
         )
-        assert result.content == "<result>hi Ada x1</result>"
-        assert calls == [{"name": "Ada", "times": 1}]
+        assert result.content == "<result>0|0|0|true|true|hi Ada x1|hi Bob x1</result>"
+        assert calls == [{"name": "Ada", "times": 1}, {"name": "Bob", "times": 1}]
+
+        async def visible_handler(request: ModelRequest) -> ModelResponse:
+            assert request.system_message is not None
+            assert "tools.greetPerson(" in request.system_message.text
+            return ModelResponse(result=[])
+
+        await mw.awrap_model_call(
+            request.override(tools=[_echo_tool(), greet]), visible_handler
+        )
+        result = await mw.tools[0].ainvoke(
+            {"runtime": runtime, "code": "Object.keys(tools).join(',')"}
+        )
+        assert result.content == "<result>greetPerson</result>"
     finally:
         drop_slots(mw)
 

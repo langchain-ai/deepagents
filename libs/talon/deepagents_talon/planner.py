@@ -29,6 +29,7 @@ from deepagents_talon.pairing import is_direct_message
 if TYPE_CHECKING:
     from deepagents.backends.protocol import BackendProtocol
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langchain_core.messages import AnyMessage
 
     from deepagents_talon.cron.jobs import CronJob
     from deepagents_talon.interfaces import ChannelMessage
@@ -796,9 +797,22 @@ def _append_system_text(system_message: SystemMessage | None, text: str) -> Syst
     return SystemMessage(content_blocks=[*blocks, {"type": "text", "text": text}])
 
 
-def _goals_message(path: str, goals_text: str | None) -> HumanMessage:
+SKIP_GOALS_MESSAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "talon_skip_goals_message", default=False
+)
+"""Set while a request's own last message must stay last, such as a summary request."""
+
+
+def _insert_goals(
+    messages: list[AnyMessage], path: str, goals_text: str | None
+) -> list[AnyMessage]:
     body = goals_text or "(No goals recorded yet.)"
-    return HumanMessage(content=f'<planner_goals path="{path}">\n{body}\n</planner_goals>')
+    goals = HumanMessage(content=f'<planner_goals path="{path}">\n{body}\n</planner_goals>')
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if isinstance(message, HumanMessage) and not message.text.startswith("<planner_goals "):
+            return [*messages[:index], goals, *messages[index:]]
+    return [goals, *messages]
 
 
 class PlannerHomeMiddleware(AgentMiddleware):
@@ -829,9 +843,10 @@ class PlannerHomeMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         """Filter Planner tools and inject fresh `GOALS.md` only in the Home Conversation."""
+        skip_goals = SKIP_GOALS_MESSAGE.get()
         goals_text = (
             await _aread_goals_text(self._backend, self._goals_path)
-            if _planner_home_is_active()
+            if _planner_home_is_active() and not skip_goals
             else None
         )
         if not _planner_home_is_active():
@@ -847,11 +862,16 @@ class PlannerHomeMiddleware(AgentMiddleware):
             tools = [item for item in tools if getattr(item, "name", "") != "message_planner"]
 
         guidance = _HOME_PLANNER_INSTRUCTIONS.format(planner_dir=self._planner_dir)
+        messages = (
+            request.messages
+            if skip_goals
+            else _insert_goals(request.messages, self._goals_path, goals_text)
+        )
         return await handler(
             request.override(
                 tools=tools,
                 system_message=_append_system_text(request.system_message, guidance),
-                messages=[*request.messages, _goals_message(self._goals_path, goals_text)],
+                messages=messages,
             )
         )
 
@@ -874,12 +894,12 @@ class PlannerGoalsMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        """Supply fresh goals after the cacheable conversation history."""
+        """Supply fresh goals before the latest conversation opener."""
+        if SKIP_GOALS_MESSAGE.get():
+            return await handler(request)
         goals_text = await _aread_goals_text(self._backend, self._goals_path)
         return await handler(
-            request.override(
-                messages=[*request.messages, _goals_message(self._goals_path, goals_text)]
-            )
+            request.override(messages=_insert_goals(request.messages, self._goals_path, goals_text))
         )
 
 

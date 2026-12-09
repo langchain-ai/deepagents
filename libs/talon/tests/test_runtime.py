@@ -38,6 +38,7 @@ from deepagents_talon.runtime import (
     _split_path_env,
     _status_code,
 )
+from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -675,7 +676,7 @@ async def test_runtime_recursion_limit_defaults_when_env_unset(
     await runtime.start()
 
     result = await runtime.invoke(AgentRequest(conversation_id="chat", text="hi"))
-    assert graph.calls[0][1]["recursion_limit"] == 500
+    assert graph.calls[0][1]["recursion_limit"] == DEFAULT_RECURSION_LIMIT
     assert "callbacks" not in graph.calls[0][1]
     assert result.text == "seen:1"
 
@@ -1589,7 +1590,8 @@ async def test_retry_preserves_checkpointed_user_message_and_completed_tool() ->
     runtime._graph = graph
 
     with tracing_context(enabled=False):
-        result = await runtime._invoke_with_retries("perform action", "chat", None)
+        request = AgentRequest(conversation_id="chat", text="perform action")
+        result = await runtime._invoke_until_unblocked(request.text, request, None)
         state = await graph.aget_state({"configurable": {"thread_id": "chat"}})
 
     assert isinstance(result, dict)

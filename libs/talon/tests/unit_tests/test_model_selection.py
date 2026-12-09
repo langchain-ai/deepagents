@@ -9,9 +9,10 @@ import httpx
 import pytest
 from anthropic import AsyncAnthropic
 from deepagents.backends import FilesystemBackend
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_openai import ChatOpenAI
 from pydantic import Field
@@ -23,7 +24,13 @@ from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
     SelectedModelSummarization,
+    _summarization_middleware,
     discover_models,
+)
+from deepagents_talon.planner import (
+    PLANNER_HOME_CHECK,
+    PlannerGoalsMiddleware,
+    PlannerHomeMiddleware,
 )
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
 from tests.conftest import RecordingChannel
@@ -583,7 +590,7 @@ def _summarization(
         builds.append(model)
         return _FakeSummarizer(model)
 
-    monkeypatch.setattr("deepagents_talon.model_selection.create_summarization_middleware", build)
+    monkeypatch.setattr("deepagents_talon.model_selection._summarization_middleware", build)
     middleware = SelectedModelSummarization(lambda: cast("Any", "startup"), cast("Any", None))
     return middleware, builds
 
@@ -610,6 +617,96 @@ def test_summarizer_follows_the_selected_model_and_is_built_once(
     assert builds == [selected]
     assert _run(middleware, None)[0] == "startup"
     assert builds == [selected, "startup"]
+
+
+def _compaction(tmp_path: Path, summaries: list[str]) -> tuple[Any, ModelRequest[Any]]:
+    model = ReplyModel(responses=[AIMessage(content=text) for text in summaries])
+    model.profile = {"max_input_tokens": 100_000}
+    middleware = _summarization_middleware(model, FilesystemBackend(root_dir=tmp_path))
+    history = [
+        HumanMessage(content=f"turn {index} " + "word " * 8_000, id=f"m{index}")
+        for index in range(10)
+    ]
+    request = ModelRequest(
+        model=model,
+        messages=history,
+        system_message=SystemMessage(content="agent instructions"),
+        tools=[{"name": "t", "description": "d", "input_schema": {"type": "object"}}],
+        state=cast("Any", {"messages": history}),
+        runtime=cast("Any", SimpleNamespace(context=None, store=None, stream_writer=None)),
+    )
+    return middleware, request
+
+
+async def test_summary_reuses_the_agent_prompt_prefix(tmp_path: Path) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    sent: list[ModelRequest[Any]] = []
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        reply = "the summary" if len(sent) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    await middleware.awrap_model_call(request, handler)
+
+    fork, main = sent
+    assert fork.system_message == request.system_message
+    assert fork.tools == request.tools
+    *history, instructions = fork.messages
+    assert history == request.messages[: len(history)]
+    assert "Do not call any tools" in instructions.text
+    assert "the summary" in main.messages[0].text
+
+
+async def test_summary_falls_back_when_the_agent_calls_a_tool(tmp_path: Path) -> None:
+    middleware, request = _compaction(tmp_path, ["standalone summary"])
+    sent: list[ModelRequest[Any]] = []
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        call = {"name": "t", "args": {}, "id": "call"}
+        reply = AIMessage(content="", tool_calls=[call]) if len(sent) == 1 else AIMessage("ok")
+        return ModelResponse(result=[reply])
+
+    await middleware.awrap_model_call(request, handler)
+
+    assert "standalone summary" in sent[-1].messages[0].text
+
+
+@pytest.mark.parametrize("home", [False, True], ids=["planner", "home"])
+async def test_summary_instructions_stay_last_with_planner_goals(
+    tmp_path: Path, *, home: bool
+) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    goals = tmp_path / "planner" / "GOALS.md"
+    goals.parent.mkdir()
+    goals.write_text("- Ship planner\n", encoding="utf-8")
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    planner_type = PlannerHomeMiddleware if home else PlannerGoalsMiddleware
+    planner = planner_type(backend=backend, goals_path=str(goals))
+    sent: list[ModelRequest[Any]] = []
+
+    async def model(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        reply = "the summary" if len(sent) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        return await planner.awrap_model_call(seen, model)
+
+    token = PLANNER_HOME_CHECK.set(lambda: True)
+    try:
+        await middleware.awrap_model_call(request, handler)
+    finally:
+        PLANNER_HOME_CHECK.reset(token)
+
+    fork, main = sent
+    assert "Do not call any tools" in fork.messages[-1].text
+    assert not any("planner_goals" in message.text for message in fork.messages)
+    assert fork.system_message == main.system_message
+    assert "Ship planner" in main.messages[-2].text
+    assert main.messages[-1].id == "m9"
+    assert "the summary" in main.messages[0].text
 
 
 def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) -> None:

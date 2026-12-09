@@ -28,8 +28,10 @@ from deepagents_talon.pairing import is_direct_message
 
 if TYPE_CHECKING:
     from deepagents.backends.protocol import BackendProtocol
-    from langchain.agents.middleware.types import ModelRequest, ModelResponse
-    from langchain_core.messages import AnyMessage
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
+    from langchain_core.messages import AnyMessage, ToolMessage
+    from langchain_core.tools import BaseTool
+    from langgraph.types import Command
 
     from deepagents_talon.cron.jobs import CronJob
     from deepagents_talon.interfaces import ChannelMessage
@@ -690,20 +692,13 @@ class PlannerRunner:
                     logger.exception("Failed to repair interrupted Planner turn")
 
 
-PLANNER_HOME_ONLY_TOOLS = frozenset(
-    {
-        "message_planner",
-        "search_planner_history",
-        "read_planner_history",
-        "list_planner_history",
-    }
-)
+PLANNER_HOME_ONLY_TOOLS = frozenset({"message_planner"})
 """Tool names exposed to the Main Agent only inside the bound Home Conversation."""
 
 
 def _planner_home_is_active() -> bool:
     check = PLANNER_HOME_CHECK.get()
-    return not _IN_SUBAGENT.get() and check is not None and check()
+    return not (PLANNER_TURN_ACTIVE.get() or _IN_SUBAGENT.get()) and check is not None and check()
 
 
 def can_access_planner_workspace() -> bool:
@@ -729,8 +724,8 @@ def current_planner_history_scope() -> ArchiveScope:
 _HOME_PLANNER_INSTRUCTIONS = (
     "You have an active Planner pursuing long-horizon Goals asynchronously in the background. "
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
-    "answers to Planner questions. Use `search_planner_history`, `read_planner_history`, and "
-    "`list_planner_history` to inspect past Planner activity (including before `/planner reset`). "
+    "answers to Planner questions. Use `search_conversations`, `read_conversation`, and "
+    '`list_conversations` with source="planner" to inspect activity across `/planner reset`. '
     "Read per-goal markdown notes under `{planner_dir}` on demand. "
     "The `planner_goals` block is the Planner's last-written snapshot of `GOALS.md` and "
     "may be stale. "
@@ -824,6 +819,7 @@ class PlannerHomeMiddleware(AgentMiddleware):
         backend: BackendProtocol,
         goals_path: str,
         home_only_tools: frozenset[str] = PLANNER_HOME_ONLY_TOOLS,
+        history_tools: Sequence[BaseTool] = (),
     ) -> None:
         """Configure Home Conversation scoping for Main Agent turns.
 
@@ -831,11 +827,13 @@ class PlannerHomeMiddleware(AgentMiddleware):
             backend: Backend used to freshly load `GOALS.md` per turn.
             goals_path: Path to `GOALS.md` inside the planner directory.
             home_only_tools: Tool names hidden outside the Home Conversation.
+            history_tools: Home variants of the registered conversation tools.
         """
         self._backend = backend
         self._goals_path = goals_path
         self._planner_dir = str(Path(goals_path).parent)
         self.home_only_tools = home_only_tools
+        self._history = {item.name: item for item in history_tools}
 
     async def awrap_model_call(
         self,
@@ -857,7 +855,7 @@ class PlannerHomeMiddleware(AgentMiddleware):
             ]
             return await handler(request.override(tools=filtered))
 
-        tools = list(request.tools)
+        tools = [self._history.get(getattr(item, "name", ""), item) for item in request.tools]
         if PLANNER_MESSAGE_HANDLER.get() is None:
             tools = [item for item in tools if getattr(item, "name", "") != "message_planner"]
 
@@ -874,6 +872,21 @@ class PlannerHomeMiddleware(AgentMiddleware):
                 messages=messages,
             )
         )
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
+        """Use the source-aware schema for explicit archive selection."""
+        name = request.tool_call["name"]
+        if (
+            request.tool is not None
+            and name in self._history
+            and "source" in request.tool_call["args"]
+        ):
+            request = request.override(tool=self._history[name])
+        return await handler(request)
 
 
 class PlannerGoalsMiddleware(AgentMiddleware):

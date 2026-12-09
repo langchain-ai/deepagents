@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import TYPE_CHECKING
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import ToolException
+from langchain_core.tools import BaseTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.store.memory import InMemoryStore
 from pydantic import Field
 
-from deepagents_talon.archive import ArchiveScope, planner_history_tools
+from deepagents_talon.archive import (
+    ArchiveCursorError,
+    ArchiveScope,
+    ScanLimitError,
+    conversation_tools,
+)
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
@@ -30,6 +36,7 @@ from deepagents_talon.interfaces import (
 from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HOME_CHECK,
+    PLANNER_TURN_ACTIVE,
     InFlightWorkerRecord,
     PlannerEvent,
     PlannerState,
@@ -37,7 +44,7 @@ from deepagents_talon.planner import (
     planner_thread_id,
     save_planner_state,
 )
-from deepagents_talon.runtime import DeepAgentRuntime
+from deepagents_talon.runtime import DeepAgentRuntime, _history_context, _planner_home_scope
 from tests.archive_helpers import make_runtime, make_saver, open_vector_archive
 from tests.conftest import RecordingChannel
 from tests.store_archive_contract import StaticEmbeddings
@@ -47,16 +54,17 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from langchain_core.runnables import Runnable
-    from langchain_core.tools import BaseTool
 
-    from deepagents_talon.archive import SearchPage
+    from deepagents_talon.archive import ArchiveEntry, SearchPage
     from deepagents_talon.history.archive import StoreConversationArchive
     from deepagents_talon.interfaces import PlannerWorkerHandlers
 
 
+_CONVERSATION_TOOLS = {"search_conversations", "read_conversation", "list_conversations"}
+
+
 class _RecordingModel(BaseChatModel):
-    seen_tools: list[list[str]] = Field(default_factory=list)
-    bound_tools: list[str] = Field(default_factory=list)
+    history_sources: dict[str, dict[str, object]] = Field(default_factory=dict)
     reply: str = "ack"
 
     def __hash__(self) -> int:
@@ -74,14 +82,13 @@ class _RecordingModel(BaseChatModel):
         **kwargs: object,
     ) -> Runnable:
         del tool_choice, kwargs
-        names: list[str] = []
-        for item in tools:
-            name = getattr(item, "name", None)
-            if isinstance(name, str):
-                names.append(name)
-            elif isinstance(item, dict) and isinstance(item.get("name"), str):
-                names.append(str(item["name"]))
-        return self.model_copy(update={"bound_tools": names})
+        self.history_sources = {
+            item.name: item.args.get("source", {})
+            for item in tools
+            if isinstance(item, BaseTool)
+            and (item.name in _CONVERSATION_TOOLS or item.name.endswith("_planner_history"))
+        }
+        return self
 
     def _generate(
         self,
@@ -91,7 +98,6 @@ class _RecordingModel(BaseChatModel):
         **kwargs: object,
     ) -> ChatResult:
         del messages, stop, run_manager, kwargs
-        self.seen_tools.append(list(self.bound_tools))
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.reply))])
 
 
@@ -225,72 +231,176 @@ async def test_planner_history_tools_are_home_only_and_search_across_reset(tmp_p
             )
             await runtime.invoke_planner(AgentRequest(gen1, "[worker]\nbeta result", metadata=meta))
 
-            # Home Conversation turn sees all three planner history tools.
-            await runtime.invoke(
-                AgentRequest(
-                    "slack:DHOME:0",
-                    "what did the planner do?",
-                    metadata={"history_channel": "slack", "history_chat": "DHOME"},
-                    planner_home_check=lambda: True,
-                )
+            assert model.history_sources.keys() == _CONVERSATION_TOOLS
+            assert all(
+                schema["const"] == "conversation" for schema in model.history_sources.values()
             )
-            home_tools = set(model.seen_tools[-1])
-            assert {
-                "search_planner_history",
-                "read_planner_history",
-                "list_planner_history",
-            } <= home_tools
+            home = AgentRequest(
+                "slack:DHOME:0",
+                "what did the planner do?",
+                metadata={"history_channel": "slack", "history_chat": "DHOME"},
+                planner_home_check=lambda: True,
+            )
+            await runtime.invoke(home)
+            assert model.history_sources.keys() == _CONVERSATION_TOOLS
+            assert all(
+                schema["enum"] == ["conversation", "planner"]
+                for schema in model.history_sources.values()
+            )
+            other = AgentRequest(
+                "slack:CGROUP:0",
+                "status?",
+                metadata={"history_channel": "slack", "history_chat": "CGROUP"},
+            )
+            await runtime.invoke(other)
+            assert model.history_sources.keys() == _CONVERSATION_TOOLS
+            assert all(
+                schema["const"] == "conversation" for schema in model.history_sources.values()
+            )
 
-            # Non-Home Conversation turn hides all three planner history tools.
-            await runtime.invoke(
-                AgentRequest(
-                    "slack:CGROUP:0",
-                    "status?",
-                    metadata={"history_channel": "slack", "history_chat": "CGROUP"},
-                )
-            )
-            other_tools = set(model.seen_tools[-1])
-            assert not (
+            # Resume a checkpoint containing both old and current tool names.
+            calls = [
+                {"name": "list_planner_history", "id": "legacy", "args": {}},
+                {"name": "list_conversations", "id": "list", "args": {"source": "planner"}},
                 {
-                    "search_planner_history",
-                    "read_planner_history",
-                    "list_planner_history",
+                    "name": "search_conversations",
+                    "id": "search",
+                    "args": {"source": "planner", "query": "alpha"},
+                },
+                {
+                    "name": "read_conversation",
+                    "id": "read",
+                    "args": {"source": "planner", "session_id": gen1},
+                },
+                {"name": "list_conversations", "id": "default", "args": {}},
+            ]
+            graph = runtime._graph
+            for request in (home, other):
+                config = {"configurable": {"thread_id": request.conversation_id}}
+                with _history_context(request), _planner_home_scope(request):
+                    await graph.aupdate_state(
+                        config, {"messages": [AIMessage("", tool_calls=calls)]}, as_node="model"
+                    )
+                    state = await graph.ainvoke(None, config)
+                results = {
+                    m.tool_call_id: m for m in state["messages"] if isinstance(m, ToolMessage)
                 }
-                & other_tools
-            )
-
-            # Direct tool behavior searches and reads across /planner reset.
-            tools = {
-                item.name: item
-                for item in planner_history_tools(
-                    saver.archive,
-                    lambda: PLANNER_ARCHIVE_SCOPE,
-                )
-            }
-            page = await tools["search_planner_history"].ainvoke({"query": "alpha"})
-            assert [hit["session_id"] for hit in page["results"]] == [gen0]
-            listed = await tools["list_planner_history"].ainvoke({"limit": 10})
-            assert {item["session_id"] for item in listed} == {gen0, gen1}
-            read = await tools["read_planner_history"].ainvoke({"session_id": gen1})
-            assert any("beta result" in entry["text"] for entry in read)
+                assert {s["session_id"] for s in json.loads(results["default"].text)} == {
+                    request.conversation_id
+                }
+                assert results["legacy"].status == "error"
+                assert "not a valid tool" in results["legacy"].text
+                if request is other:
+                    assert all(
+                        "Home Conversation" in results[key].text
+                        for key in ("list", "read", "search")
+                    )
+                    continue
+                assert {s["session_id"] for s in json.loads(results["list"].text)} == {gen0, gen1}
+                assert [
+                    hit["session_id"] for hit in json.loads(results["search"].text)["results"]
+                ] == [gen0]
+                assert "beta result" in results["read"].text
         finally:
             await runtime.stop()
+
+
+async def test_source_selection_and_pagination(tmp_path: Path) -> None:
+    scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        tools = {
+            t.name: t
+            for t in conversation_tools(
+                saver.archive,
+                lambda: scope,
+                planner_scope=current_planner_history_scope,
+            )
+        }
+        for session in ("planner:0", "planner:1"):
+            await saver.archive.record_delivery(PLANNER_ARCHIVE_SCOPE, session, session)
+        await saver.archive.record_delivery(scope, "home", "ordinary history")
+        search = tools["search_conversations"]
+        with PLANNER_HOME_CHECK.set(lambda: True):
+            page = await search.ainvoke({"source": "planner", "limit": 1})
+            token = page["next_after"]
+            assert token
+            assert (await search.ainvoke({"after": token}))["pagination_status"] == "expired"
+            next_page = await search.ainvoke({"source": "planner", "after": token})
+            assert [e["session_id"] for e in next_page["results"]] == ["planner:0"]
+            for unavailable in (_IN_SUBAGENT, PLANNER_TURN_ACTIVE):
+                with unavailable.set(True):
+                    assert "Home Conversation" in await search.ainvoke(
+                        {"source": "planner", "after": token}
+                    )
+
+
+@pytest.mark.parametrize("revoke", [False, True], ids=["bound", "revoked"])
+@pytest.mark.parametrize(
+    ("error_type", "scoped_message"),
+    [
+        (ValueError, None),
+        (ArchiveCursorError, "Cursor 7 is not a chunk"),
+        (ScanLimitError, "call again with after=42"),
+    ],
+    ids=["unexpected", "cursor", "scan-limit"],
+)
+async def test_planner_history_rechecks_binding_after_archive_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    revoke: bool,
+    error_type: type[Exception],
+    scoped_message: str | None,
+) -> None:
+    bound = True
+    detail = "private archive detail"
+    error = (
+        ScanLimitError(detail, resume=42) if error_type is ScanLimitError else error_type(detail)
+    )
+    expected = (
+        "Planner history is only available in the bound Home Conversation."
+        if revoke
+        else scoped_message
+    )
+
+    async def failing_entries(*_args: object, **_kwargs: object) -> list[ArchiveEntry]:
+        nonlocal bound
+        await asyncio.sleep(0)
+        bound = not revoke
+        raise error
+
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        monkeypatch.setattr(saver.archive, "entries", failing_entries)
+        read = next(
+            item
+            for item in conversation_tools(
+                saver.archive,
+                lambda: PLANNER_ARCHIVE_SCOPE,
+                planner_scope=current_planner_history_scope,
+            )
+            if item.name == "read_conversation"
+        )
+        args = {"source": "planner", "session_id": "planner:0", "after": 7}
+        with PLANNER_HOME_CHECK.set(lambda: bound):
+            if expected is None:
+                with pytest.raises(ValueError, match=detail) as exc:
+                    await read.ainvoke(args)
+                assert exc.value is error
+                return
+
+            response = await read.ainvoke(args)
+            assert expected in response
+            assert detail not in response
+            bound = True
+            read.handle_tool_error = False
+            with pytest.raises(ToolException, match=expected) as exc:
+                await read.ainvoke(args)
+            assert exc.value.__cause__ is error
 
 
 async def test_planner_reads_home_conversation_archive_read_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with pytest.raises(ToolException, match="Home Conversation"):
-        current_planner_history_scope()
-    home_token = PLANNER_HOME_CHECK.set(lambda: True)
-    sub_token = _IN_SUBAGENT.set(True)
-    try:
-        with pytest.raises(ToolException, match="Home Conversation"):
-            current_planner_history_scope()
-    finally:
-        _IN_SUBAGENT.reset(sub_token)
-        PLANNER_HOME_CHECK.reset(home_token)
-
     tools: dict[str, BaseTool] = {}
     search_hits: list[dict[str, object]] = []
     listed_sessions: list[dict[str, object]] = []

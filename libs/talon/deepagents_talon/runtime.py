@@ -77,7 +77,6 @@ from deepagents_talon.file_sending import build_send_file_tool, file_scope
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
-    planner_history_tools,
 )
 from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.history.records import ArchiveScope
@@ -648,7 +647,17 @@ class DeepAgentRuntime:
                     if diagnostics.memory
                     else []
                 ),
-                PlannerHomeMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
+                PlannerHomeMiddleware(
+                    backend=self.backend,
+                    goals_path=self._planner_goals_path(),
+                    history_tools=conversation_tools(
+                        self.checkpointer.archive,
+                        _current_history_scope,
+                        planner_scope=current_planner_history_scope,
+                    )
+                    if isinstance(self.checkpointer, ConversationSaver)
+                    else (),
+                ),
                 *_skill_middleware(self.backend, diagnostics.skills, skill_tools),
             ]
         )
@@ -1564,9 +1573,6 @@ class DeepAgentRuntime:
             )
         if isinstance(self.checkpointer, ConversationSaver):
             tools.extend(conversation_tools(self.checkpointer.archive, _current_history_scope))
-            tools.extend(
-                planner_history_tools(self.checkpointer.archive, current_planner_history_scope)
-            )
             tools.append(_delete_conversations_tool(self.checkpointer))
         if self.assistant_dir is not None or self.load_subagents is not None:
             tools.append(self._subagent_reload_tool())

@@ -136,6 +136,7 @@ on:
           - bare-code-fs-mixed
           - bare-code-fs-freeform
           - bare-code-only-freeform
+          - bare-no-task-checks
           - tau3
           - codex
           - claude-code

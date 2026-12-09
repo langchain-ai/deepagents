@@ -664,6 +664,34 @@ async def make_bare_no_task_graph(config: dict[str, object] | None = None) -> ob
     return await make_bare_graph(config)
 
 
+_CHECKING_PROMPT = """Work like a careful engineer finishing a task for someone who is not watching.
+
+- Before you change something the task says to keep the same, record how it is now, so you can compare afterward.
+- Before an action you cannot undo, such as a final submission, a commit, or restarting a live service, gather every input it needs and confirm the new state will work first, for example by starting new code on a spare port.
+- Before you finish, check each deliverable against each requirement in the task. Use a script or test where you can, not a reread of your own work. If a check fails, fix it and check again."""
+
+
+async def make_bare_no_task_checks_graph(config: dict[str, object] | None = None) -> object:
+    """Create `bare-no-task` with a short prompt about checking work before acting and finishing.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    configurable = _configurable(config)
+    _register_no_task_profile(configurable, frozenset())
+    tools = await _task_tools(configurable)
+    return create_deep_agent(
+        model=_build_model(configurable),
+        backend=_bare_backend(configurable),
+        tools=tools or None,
+        skills=_skills(configurable),
+        system_prompt=_CHECKING_PROMPT,
+    )
+
+
 async def make_bare_no_cat_hint_graph(config: dict[str, object] | None = None) -> object:
     """Create `bare-no-task` without the sentence preferring `read_file` over `cat`.
 

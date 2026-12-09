@@ -72,6 +72,7 @@ def test_langgraph_config_points_to_deepagent_factory() -> None:
         "bare-code-fs-mixed": "./langgraph_agent.py:make_code_fs_mixed_graph",
         "bare-code-fs-freeform": "./langgraph_agent.py:make_code_fs_freeform_graph",
         "bare-code-only-freeform": "./langgraph_agent.py:make_code_only_freeform_graph",
+        "bare-no-task-checks": "./langgraph_agent.py:make_bare_no_task_checks_graph",
     }
     assert not (project_path / "langsmith.py").exists()
 

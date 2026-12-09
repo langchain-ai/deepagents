@@ -518,7 +518,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             for key, value in approvals.items()
         }
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
-        *([deferred] if deferred else []),
         talon_mcp_middleware(),
         SubagentControlMiddleware(),
     ]
@@ -544,13 +543,14 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             else []
         )
         storage = backend if backend is not None else StateBackend()
-        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = [
-            _summarization_middleware(effective_model, storage)
-        ]
+        fresh_middleware: list[AgentMiddleware[Any, Any, Any]] = []
         if settings:
             fresh_middleware.append(_worker_effort(settings))
         if available and not isinstance(storage, StateBackend):
             fresh_middleware.append(ToolResultPaging(storage, has_reader="read_file" in available))
+        if deferred:
+            fresh_middleware.append(deferred)
+        fresh_middleware.append(_summarization_middleware(effective_model, storage))
         effective_checkpointer: Checkpointer = (
             checkpointer if checkpointer is not None else (InMemorySaver() if hooks else False)
         )

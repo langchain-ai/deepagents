@@ -195,6 +195,13 @@ MCP_EAGER_TOOL_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"
 DEFAULT_EAGER_MCP_TOOL_LIMIT = 10
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
+_BATCH_APPROVAL_PROMPT = (
+    "Before offering to approve a batch of pull requests, determine which approvals are "
+    "eligible under applicable policies and tool restrictions. Briefly explain each exclusion "
+    "and, if confirmation is needed, ask only for the eligible approvals. The Owner's explicit "
+    "approval is consent for the specified action, subject to those policies, tool restrictions, "
+    "and required tool approval controls."
+)
 _SANDBOX_PROMPT = (
     "## Sandbox\n\n"
     "Your shell and file tools run in a remote Linux sandbox. Work under "
@@ -1920,7 +1927,7 @@ class DeepAgentRuntime:
                 "direction, not routine narration. Give the final answer normally."
             ),
         }[self.verbosity]
-        parts = [prompt, progress]
+        parts = [prompt, _BATCH_APPROVAL_PROMPT, progress]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         return "\n\n".join(part for part in parts if part)

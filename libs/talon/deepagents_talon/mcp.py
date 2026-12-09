@@ -127,12 +127,21 @@ def _exception_leaves(exc: BaseException) -> Iterator[BaseException]:
 
 def _authentication_required(exc: BaseException) -> bool:
     return any(
-        isinstance(leaf, (_MCPLoginRequiredError, MCPAuthorizationError))
-        for leaf in _exception_leaves(exc)
+        isinstance(failure, (_MCPLoginRequiredError, MCPLoginRequiredError, MCPAuthorizationError))
+        for failure in _exception_chain(exc)
     )
 
 
 def _login_required(exc: BaseException) -> bool:
+    return any(
+        isinstance(failure, (_MCPLoginRequiredError, MCPLoginRequiredError))
+        for failure in _exception_chain(exc, include_suppressed_context=True)
+    )
+
+
+def _exception_chain(
+    exc: BaseException, *, include_suppressed_context: bool = False
+) -> Iterator[BaseException]:
     pending = [exc]
     seen: set[int] = set()
     while pending:
@@ -140,14 +149,14 @@ def _login_required(exc: BaseException) -> bool:
         if id(failure) in seen:
             continue
         seen.add(id(failure))
-        if isinstance(failure, (_MCPLoginRequiredError, MCPLoginRequiredError)):
-            return True
+        yield failure
         if isinstance(failure, BaseExceptionGroup):
             pending.extend(failure.exceptions)
-        cause = failure.__cause__ or failure.__context__
+        cause = failure.__cause__
+        if cause is None and (include_suppressed_context or not failure.__suppress_context__):
+            cause = failure.__context__
         if cause is not None:
             pending.append(cause)
-    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,11 +333,8 @@ class MCPToolProvider:
         return invoke
 
     def _server_status(self, server: MCPServerInfo) -> dict[str, object]:
-        status: dict[str, object] = {
-            "server_name": server.name,
-            "status": server.status,
-            "can_authenticate": server.uses_oauth,
-        }
+        status = _server_load_status(server)
+        status["can_authenticate"] = server.uses_oauth
         if server.name in self._login_failures and server.status != "disabled":
             status.update(status="unauthenticated", reason="MCP server needs authentication")
         return status
@@ -570,13 +576,23 @@ def _tool_info(tool: BaseTool, *, schema: bool = True) -> MCPToolInfo:
     )
 
 
+def _server_load_status(server: MCPServerInfo) -> dict[str, object]:
+    """Report the load outcome with fixed reasons because diagnostics can contain credentials."""
+    status: dict[str, object] = {"server_name": server.name, "status": server.status}
+    if server.status != "ok" and server.error is not None:
+        status["reason"] = {
+            "disabled": "Disabled in MCP configuration",
+            "unauthenticated": "MCP server needs authentication",
+        }.get(server.status, "MCP server failed to load")
+    return status
+
+
 def _server_catalog(server: MCPServerInfo) -> dict[str, object]:
     """Return the read-only catalog view of one server's offered tools."""
     entries = [(info, True) for info in server.tools]
     entries += [(info, False) for info in server.filtered_tools]
     return {
-        "server_name": server.name,
-        "status": server.status,
+        **_server_load_status(server),
         "tools": [
             {
                 "name": info.name,

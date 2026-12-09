@@ -44,8 +44,18 @@ async def test_disabled_servers_skip_environment_connections_and_authentication(
     tools = {tool.name: tool for tool in loaded.tools}
     assert not {"remote_read", "local_read", "authenticate_mcp_server"} & tools.keys()
     assert tools["get_mcp_server_status"].invoke({}) == (
-        {"server_name": "remote", "status": "disabled", "can_authenticate": False},
-        {"server_name": "local", "status": "disabled", "can_authenticate": False},
+        {
+            "server_name": "remote",
+            "status": "disabled",
+            "can_authenticate": False,
+            "reason": "Disabled in MCP configuration",
+        },
+        {
+            "server_name": "local",
+            "status": "disabled",
+            "can_authenticate": False,
+            "reason": "Disabled in MCP configuration",
+        },
     )
     provider._oauth_servers = frozenset({"remote"})
     assert (await provider._authenticate("remote", "stale-turn"))["status"] == "failed"

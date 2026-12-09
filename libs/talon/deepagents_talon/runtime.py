@@ -591,9 +591,7 @@ class DeepAgentRuntime:
         default_model = (
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
-        summarization = SelectedModelSummarization(
-            default_model, self.backend, deferred=deferred
-        )
+        summarization = SelectedModelSummarization(default_model, self.backend, deferred=deferred)
         self._summarization = summarization
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             # Replaces the default by name. Talon passes no `permissions` and registers

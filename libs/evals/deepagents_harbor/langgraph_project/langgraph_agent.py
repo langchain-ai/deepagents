@@ -692,6 +692,46 @@ async def make_bare_no_task_checks_graph(config: dict[str, object] | None = None
     )
 
 
+_CODEX_TOOLS_NOTE = """
+
+# Tools in this environment
+
+The tools here differ from the ones named above. Run shell commands with `execute`, and read and change files with `read_file`, `write_file`, and `edit_file`. A tool named above that is not in your tool list is not available."""
+
+
+def _codex_instructions() -> str:
+    """Return Codex's gpt-6.2-sol system prompt from `codex_instructions.py` beside this file."""
+    path = Path(__file__).with_name("codex_instructions.py")
+    spec = importlib.util.spec_from_file_location("codex_instructions", path)
+    if spec is None or spec.loader is None:
+        msg = f"cannot load {path}"
+        raise ImportError(msg)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.CODEX_GPT_6_2_SOL_INSTRUCTIONS
+
+
+async def make_bare_no_task_codex_prompt_graph(config: dict[str, object] | None = None) -> object:
+    """Create `bare-no-task` with Codex's gpt-6.2-sol system prompt and a note mapping its tool names.
+
+    Args:
+        config: LangGraph runtime config, as for `make_bare_graph`.
+
+    Returns:
+        A compiled LangGraph graph invokable by Harbor's LangGraph runner.
+    """
+    configurable = _configurable(config)
+    _register_no_task_profile(configurable, frozenset())
+    tools = await _task_tools(configurable)
+    return create_deep_agent(
+        model=_build_model(configurable),
+        backend=_bare_backend(configurable),
+        tools=tools or None,
+        skills=_skills(configurable),
+        system_prompt=_codex_instructions() + _CODEX_TOOLS_NOTE,
+    )
+
+
 async def make_bare_no_cat_hint_graph(config: dict[str, object] | None = None) -> object:
     """Create `bare-no-task` without the sentence preferring `read_file` over `cat`.
 

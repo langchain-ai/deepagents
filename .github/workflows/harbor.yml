@@ -137,6 +137,7 @@ on:
           - bare-code-fs-freeform
           - bare-code-only-freeform
           - bare-no-task-checks
+          - bare-no-task-codex-prompt
           - tau3
           - codex
           - claude-code

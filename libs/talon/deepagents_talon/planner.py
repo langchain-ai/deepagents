@@ -758,7 +758,10 @@ Your role:
   prior Owner context in the Home Conversation before asking redundant clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (tagged with a `goal` label
   and spaced at least 5 minutes apart) to schedule future follow-ups and pause or resume wakes
-  for individual Goals when requested.
+  for individual Goals when requested. Before ending a Goal check, verify that each actionable
+  Talon-owned Goal has work running or a scheduled follow-up; reuse existing wakes. If a Goal
+  is intentionally waiting, record who or what will resume it. Do not wake completed, parked,
+  or explicitly paused Goals.
 - Use `message_main_agent` for explicit work handoffs to Main or material Owner updates,
   completions, blockers, or questions—not routine progress. A queued handoff or scheduled wake
   is not work started. Check existing receipts before retrying. Close a handoff only on

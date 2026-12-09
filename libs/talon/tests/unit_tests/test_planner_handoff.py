@@ -30,16 +30,19 @@ from deepagents_talon.interfaces import (
 from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.planner import (
     _HOME_PLANNER_INSTRUCTIONS,
+    MAX_PLANNER_THREADS,
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HOME_CHECK,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
+    HomeConversation,
     PlannerEvent,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
     PlannerRunner,
     PlannerState,
     current_planner_history_scope,
+    load_planner_state,
     message_main_agent,
     message_planner,
     planner_thread_id,
@@ -281,6 +284,37 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
         assert seen[-1].messages[1:] == base_request.messages
     finally:
         PLANNER_HOME_CHECK.reset(home_token)
+
+
+async def test_planner_home_middleware_offers_handoff_in_owner_threads(tmp_path: Path) -> None:
+    goals_file = tmp_path / "planner" / "GOALS.md"
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    middleware = PlannerHomeMiddleware(backend=backend, goals_path=str(goals_file))
+    history_tool = SimpleNamespace(name="read_planner_history")
+    request = _FakeModelRequest(
+        tools=[SimpleNamespace(name="read_file"), history_tool, message_planner],
+        system_message=SystemMessage(content="base"),
+        messages=[HumanMessage(content="add this as a goal")],
+    )
+    seen: list[_FakeModelRequest] = []
+
+    async def capture(model_request: _FakeModelRequest) -> str:
+        seen.append(model_request)
+        return "ok"
+
+    async def noop(text: str) -> str:
+        return text
+
+    handler_token = PLANNER_MESSAGE_HANDLER.set(noop)
+    try:
+        await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
+    finally:
+        PLANNER_MESSAGE_HANDLER.reset(handler_token)
+
+    assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file", "message_planner"]
+    assert seen[-1].system_message is not None
+    assert "message_planner" in seen[-1].system_message.text
+    assert seen[-1].messages == request.messages
 
 
 async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file(
@@ -691,18 +725,90 @@ async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path
 
         await host.receive_message(channel, _dm("owner-1", "in shared", "C-group", is_dm=False))
         await host.receive_message(channel, _dm("owner-1", "in other dm", "dm-other", is_dm=True))
+        await host.receive_message(channel, _dm("guest-1", "from guest", "C-other", is_dm=False))
         await host.receive_message(channel, _dm("owner-1", "in home", "dm-home", is_dm=True))
         await asyncio.sleep(0.05)
 
         by_text = {req.text: req for req in agent.main_requests}
         assert by_text["in shared"].planner_home_check is None
-        assert by_text["in shared"].planner_message_handler is None
+        assert by_text["in shared"].planner_message_handler is not None
         assert by_text["in other dm"].planner_home_check is None
-        assert by_text["in other dm"].planner_message_handler is None
+        assert by_text["in other dm"].planner_message_handler is not None
+        assert by_text["from guest"].planner_home_check is None
+        assert by_text["from guest"].planner_message_handler is None
         assert by_text["in home"].planner_home_check is not None
         assert by_text["in home"].planner_message_handler is not None
     finally:
         await host.stop()
+
+
+async def test_thread_handoff_links_thread_for_planner_updates(tmp_path: Path) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    replies: list[str] = []
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if request.metadata.get("planner_delivery"):
+            agent.delivery_done.set()
+            return AgentResult(text=request.text.split("<planner_message>\n")[1].split("\n")[0])
+        assert request.planner_message_handler is not None
+        replies.append(await request.planner_message_handler("Track the SPIRE rollout"))
+        return AgentResult(text="Added to the plan.")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        handler = request.planner_main_agent_handler
+        assert handler is not None
+        replies.append(await handler("Rollout scheduled", thread="slack:C123:1.0"))
+        replies.append(await handler("Nope", thread="slack:C999:2.0"))
+        await handler("Weekly Planner update")
+        await handler("Another Planner update")
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "C123:0.0", is_dm=False))
+        assert "new posts in this Slack channel" in channel.sent[-1][1]
+        await host.receive_message(
+            channel, _dm("owner-1", "add this as a goal", "C123:1.0", is_dm=False)
+        )
+        await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+        assert host._planner_delivery_task is not None
+        await asyncio.wait_for(host._planner_delivery_task, timeout=2)
+
+        assert "[main_agent | thread: slack:C123:1.0]" in agent.planner_requests[0].text
+        assert replies[0].startswith("Queued message for Planner")
+        assert replies[2].startswith("Unknown thread")
+        (linked,) = host.planner_state.threads
+        assert (linked.conversation_id, linked.is_dm) == ("C123:1.0", False)
+        assert load_planner_state(config.planner_state_path).threads == (linked,)
+        deliveries = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
+        assert all(r.planner_message_handler is None for r in deliveries)
+        assert all(r.planner_home_check is None for r in deliveries)
+        assert channel.sent[-3:] == [
+            ("C123:1.0", "Rollout scheduled"),
+            ("C123", "Weekly Planner update"),
+            ("C123", "Another Planner update"),
+        ]
+    finally:
+        await host.stop()
+
+
+def test_planner_state_keeps_most_recent_linked_threads() -> None:
+    def thread(index: int) -> HomeConversation:
+        return HomeConversation("slack", f"C:{index}", f"slack:C:{index}", "owner-1", is_dm=False)
+
+    state = PlannerState()
+    for index in range(MAX_PLANNER_THREADS + 1):
+        state = state.with_thread(thread(index))
+    state = state.with_thread(thread(1))
+
+    assert len(state.threads) == MAX_PLANNER_THREADS
+    assert state.threads[-1] == thread(1)
+    assert state.thread("slack:C:0") is None
 
 
 async def _assert_stale_handoff_rejected(agent: _PlannerCapableAgent) -> None:

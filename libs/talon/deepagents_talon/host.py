@@ -148,7 +148,6 @@ _MODEL_COMMAND = chat_commands.MODEL
 _EFFORT_COMMAND = chat_commands.EFFORT
 _PLANNER_COMMAND = chat_commands.PLANNER
 _PLANNER_OPERATOR_ONLY_MESSAGE = "Only an operator can manage the Planner."
-_PLANNER_DM_ONLY_MESSAGE = "Run /planner on in a private DM to bind your Home Conversation."
 _PLANNER_SAVE_FAILURE_MESSAGE = "Could not save Planner state. Check Talon logs."
 _PLANNER_TRANSITION_MESSAGE = "A Planner lifecycle change is already in progress. Try again."
 _PLANNER_QUIESCE_FAILURE_MESSAGE = (
@@ -261,6 +260,14 @@ class _CancelOutcome(StrEnum):
 class _PlannerBinding:
     home: HomeConversation | None
     epoch: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannerDelivery:
+    binding: _PlannerBinding
+    text: str
+    thread: HomeConversation | None = None
+    """Linked thread to post in, or `None` for the Home Conversation."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,7 +480,7 @@ class TalonHost:
             on_cancelled=self._recover_active_planner_thread,
             debounce_seconds=planner_debounce_seconds,
         )
-        self._planner_deliveries: deque[tuple[_PlannerBinding, str]] = deque()
+        self._planner_deliveries: deque[_PlannerDelivery] = deque()
         self._planner_delivery_turns: dict[asyncio.Task[None], str] = {}
         self._planner_delivery_task: asyncio.Task[None] | None = None
         self._approval_broker = _ApprovalBroker()
@@ -1092,17 +1099,11 @@ class TalonHost:
         conversation_root: str,
         provider: str | None,
     ) -> str:
-        if not is_planner_dm(message):
-            return _PLANNER_DM_ONLY_MESSAGE
-        if message.sender_id is None:
-            return _PLANNER_OPERATOR_ONLY_MESSAGE
-        home = HomeConversation(
-            channel=_channel_key(channel, provider),
-            conversation_id=message.conversation_id,
-            conversation_root=conversation_root,
-            sender_id=message.sender_id,
-            history_chat=_history_chat(message, provider),
+        home = _planner_conversation(
+            channel, message, conversation_root=conversation_root, provider=provider
         )
+        if home is None:
+            return _PLANNER_OPERATOR_ONLY_MESSAGE
         previous_home = self._planner_state.home
         rebound = previous_home is not None and previous_home != home
         if self._planner_transitioning or self._planner_stopping:
@@ -1128,9 +1129,12 @@ class TalonHost:
         if (store := self._cron_store()) is not None:
             store.resume_planner_wakes()
         verb = "rebound" if rebound else "bound"
-        return (
+        reply = (
             f"Planner enabled. Home Conversation {verb} to {home.channel}:{home.conversation_id}."
         )
+        if home.update_conversation_id != home.conversation_id:
+            reply += " Planner updates will start new posts in this Slack channel."
+        return reply
 
     async def _disable_planner(self) -> str:
         return await self._change_planner_lifecycle(disable=True)
@@ -1153,6 +1157,7 @@ class TalonHost:
                     previous.thread_generation if disable else previous.thread_generation + 1
                 ),
                 last_wake_at=previous.last_wake_at,
+                threads=previous.threads,
             )
             if not self._persist_planner_state(updated):
                 return _PLANNER_SAVE_FAILURE_MESSAGE
@@ -1337,6 +1342,14 @@ class TalonHost:
         conversation_root: str,
         provider: str | None,
     ) -> bool:
+        """Report whether `message` is the Owner's turn in the bound Home Conversation.
+
+        A shared Home keeps one agent history for every sender, so anyone the
+        channel lets talk to Talon there can see Planner content from earlier
+        Owner turns. This is accepted for now.
+
+        TODO: Give other senders in a shared Home their own agent history.
+        """
         state = self._planner_state
         home = state.home
         if not self._planner_accepts_work() or home is None:
@@ -1364,12 +1377,43 @@ class TalonHost:
             return "Planner runtime is unavailable."
         return "Queued message for Planner."
 
-    async def _enqueue_planner_to_main(self, text: str, *, binding: _PlannerBinding) -> str:
-        if binding.home is None or not self._planner_binding_is_current(binding):
+    async def _enqueue_thread_to_planner(
+        self, text: str, *, binding: _PlannerBinding, thread: HomeConversation
+    ) -> str:
+        if not self._planner_binding_is_current(binding):
+            return "Planner is no longer available for this turn."
+        state = self._planner_state
+        if state.thread(thread.conversation_root) != thread and not self._persist_planner_state(
+            state.with_thread(thread)
+        ):
+            return "Could not link this thread to the Planner. Check Talon logs."
+        event = PlannerEvent(source="main_agent", text=text, thread=thread.conversation_root)
+        if not self.enqueue_planner_event(event):
+            return "Planner runtime is unavailable."
+        return "Queued message for Planner. It may post updates in this thread."
+
+    async def _enqueue_planner_to_main(
+        self, text: str, *, binding: _PlannerBinding, thread: str | None = None
+    ) -> str:
+        home = binding.home
+        if home is None or not self._planner_binding_is_current(binding):
             return "Planner Home Conversation is unavailable."
-        self._planner_deliveries.append((binding, text))
+        target = None
+        if thread is not None:
+            target = (
+                home if thread == home.conversation_root else self._planner_state.thread(thread)
+            )
+            if target is None:
+                return (
+                    f"Unknown thread {thread!r}. Use a ref from a thread handoff, or omit thread."
+                )
+        self._planner_deliveries.append(_PlannerDelivery(binding, text, target))
         self._start_planner_delivery_drain()
-        return "Queued message for Main Agent in Home Conversation."
+        if target is None:
+            if home.update_conversation_id != home.conversation_id:
+                return "Queued message for Main Agent as a new post in the Home Slack channel."
+            return "Queued message for Main Agent in Home Conversation."
+        return f"Queued message for Main Agent in thread {thread}."
 
     def _start_planner_delivery_drain(self) -> None:
         if self._planner_deliveries and (
@@ -1425,60 +1469,83 @@ class TalonHost:
 
     async def _drain_planner_deliveries(self) -> None:
         while self._planner_deliveries:
-            binding, text = self._planner_deliveries.popleft()
+            delivery = self._planner_deliveries.popleft()
             try:
-                if not await self._deliver_planner_message(binding, text):
-                    if self._planner_binding_is_current(binding):
-                        self._planner_deliveries.appendleft((binding, text))
-                    return
+                delivered = await self._deliver_planner_message(delivery)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("Failed to deliver Planner message to Home Conversation")
+                logger.exception("Failed to deliver Planner message")
+                continue
+            if delivered:
+                continue
+            if delivery.thread is not None:
+                self._planner_deliveries.appendleft(_undeliverable_to_thread(delivery))
+                continue
+            if self._planner_binding_is_current(delivery.binding):
+                self._planner_deliveries.appendleft(delivery)
+            return
 
     def _build_planner_delivery_route(
         self,
         channel: ChannelAdapter,
         provider: str | None,
-        home: HomeConversation,
-        text: str,
-        *,
-        binding: _PlannerBinding,
+        target: HomeConversation,
+        delivery: _PlannerDelivery,
     ) -> _BackgroundRoute:
+        metadata: dict[str, object] = {"is_dm": target.is_dm}
+        if target.history_chat is not None:
+            metadata["history_chat"] = target.history_chat
         return _BackgroundRoute(
             channel=channel,
             message=ChannelMessage(
-                conversation_id=home.conversation_id,
-                text=_format_planner_delivery_prompt(text),
-                sender_id=home.sender_id,
-                metadata={"is_dm": True},
+                conversation_id=target.conversation_id,
+                text=_format_planner_delivery_prompt(
+                    delivery.text,
+                    audience=(
+                        "this thread"
+                        if delivery.thread is not None
+                        else "this channel"
+                        if target != delivery.binding.home
+                        else "the Owner"
+                    ),
+                ),
+                sender_id=target.sender_id,
+                metadata=metadata,
             ),
-            conversation_root=home.conversation_root,
-            conversation_id=self._agent_conversation_id(home.conversation_root),
+            conversation_root=target.conversation_root,
+            conversation_id=self._agent_conversation_id(target.conversation_root),
             provider=provider,
             metadata={"planner_delivery": True, "trigger": "planner"},
-            planner_delivery=binding,
+            planner_delivery=delivery.binding,
         )
 
-    async def _deliver_planner_message(self, binding: _PlannerBinding, text: str) -> bool:
-        """Process an entry, returning false if Home is blocked and must be reset."""
-        home = binding.home
-        if home is None or not self._planner_binding_is_current(binding):
+    async def _deliver_planner_message(self, delivery: _PlannerDelivery) -> bool:
+        """Process an entry, returning false if its conversation is blocked or unreachable."""
+        binding = delivery.binding
+        target = delivery.thread or binding.home
+        if target is None or not self._planner_binding_is_current(binding):
             return True
-        resolved = await self._home_channel(home)
+        if delivery.thread is None and target.update_conversation_id != target.conversation_id:
+            channel_id = target.update_conversation_id
+            target = replace(
+                target,
+                conversation_id=channel_id,
+                conversation_root=self._conversation_root(target.channel, channel_id),
+                history_chat=channel_id,
+            )
+        resolved = await self._home_channel(target)
         if resolved is None:
-            logger.warning("Planner Home Conversation channel %s not found", home.channel)
-            return True
+            logger.warning("Planner delivery channel %s not found", target.channel)
+            return delivery.thread is None
         channel, provider = resolved
         while True:
-            async with self._idle_delivery(home.conversation_root, binding=binding) as owner:
+            async with self._idle_delivery(target.conversation_root, binding=binding) as owner:
                 if owner is None:
                     return True
                 if owner in self._blocked:
                     return False
-                route = self._build_planner_delivery_route(
-                    channel, provider, home, text, binding=binding
-                )
+                route = self._build_planner_delivery_route(channel, provider, target, delivery)
                 delivery_task = await self._replace_agent_turn(route)
             if delivery_task is None:
                 return False
@@ -1905,10 +1972,12 @@ class TalonHost:
                     if handoff is not None
                     else None
                 ),
-                planner_message_handler=(
-                    partial(self._enqueue_main_to_planner, binding=handoff)
-                    if handoff is not None and is_home and not unattended
-                    else None
+                planner_message_handler=self._planner_message_handler(
+                    route,
+                    turn,
+                    handoff=handoff,
+                    is_home=is_home and not unattended,
+                    operator=operator,
                 ),
                 model=turn.model,
                 effort=turn.effort,
@@ -1935,6 +2004,32 @@ class TalonHost:
             reply_conversation_id=message.conversation_id,
             history_chat=_history_chat(message, turn.provider),
             suppress_result=suppress_result,
+        )
+
+    def _planner_message_handler(
+        self,
+        route: _BackgroundRoute,
+        turn: _Turn,
+        *,
+        handoff: _PlannerBinding | None,
+        is_home: bool,
+        operator: bool,
+    ) -> PlannerMessageHandler | None:
+        """Bind Home handoffs, or handoffs that link an operator's other thread."""
+        if handoff is not None:
+            return partial(self._enqueue_main_to_planner, binding=handoff) if is_home else None
+        if not operator or not self._planner_accepts_work():
+            return None
+        thread = _planner_conversation(
+            route.channel,
+            route.message,
+            conversation_root=route.conversation_root,
+            provider=turn.provider,
+        )
+        if thread is None:
+            return None
+        return partial(
+            self._enqueue_thread_to_planner, binding=self._planner_binding(), thread=thread
         )
 
     def _breakout_handler(
@@ -2403,6 +2498,7 @@ class TalonHost:
                     home=previous_planner.home,
                     thread_generation=previous_planner.thread_generation + 1,
                     last_wake_at=previous_planner.last_wake_at,
+                    threads=previous_planner.threads,
                 )
                 save_planner_state(self.config.planner_state_path, next_planner)
                 self._planner_state = next_planner
@@ -3484,12 +3580,39 @@ def _conversation_key(provider: str, conversation_id: str) -> str:
     return f"{provider}:{conversation_id}"
 
 
-def _format_planner_delivery_prompt(message: str) -> str:
+def _format_planner_delivery_prompt(message: str, *, audience: str) -> str:
     return (
-        "The persistent Planner sent the following message for the Owner. "
+        f"The persistent Planner sent the following message for {audience}. "
         "Relay or contextualize it concisely in your reply, or stay silent if nothing needs to "
         "be sent.\n\n<planner_message>\n"
         f"{message}\n</planner_message>"
+    )
+
+
+def _undeliverable_to_thread(delivery: _PlannerDelivery) -> _PlannerDelivery:
+    """Redirect a delivery its linked thread could not take to the Home Conversation."""
+    ref = delivery.thread.conversation_root if delivery.thread is not None else "unknown"
+    text = f"Could not post this Planner update in linked thread {ref}:\n\n{delivery.text}"
+    return _PlannerDelivery(delivery.binding, text)
+
+
+def _planner_conversation(
+    channel: ChannelAdapter,
+    message: ChannelMessage,
+    *,
+    conversation_root: str,
+    provider: str | None,
+) -> HomeConversation | None:
+    """Address `message`'s conversation for Planner delivery, or `None` without a sender."""
+    if message.sender_id is None:
+        return None
+    return HomeConversation(
+        channel=_channel_key(channel, provider),
+        conversation_id=message.conversation_id,
+        conversation_root=conversation_root,
+        sender_id=message.sender_id,
+        history_chat=_history_chat(message, provider),
+        is_dm=is_planner_dm(message),
     )
 
 

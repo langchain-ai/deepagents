@@ -14,7 +14,7 @@ from deepagents_talon.commands import COMMANDS_BY_NAME, build_help_message
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
-from deepagents_talon.planner import PLANNER_HOME_CHECK, PLANNER_TURN_ACTIVE
+from deepagents_talon.planner import PLANNER_HOME_CHECK, PLANNER_TURN_ACTIVE, load_planner_state
 from deepagents_talon.sandbox import sandbox_backend
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent
@@ -134,7 +134,7 @@ async def test_planner_on_binds_home_conversation_and_persists_across_restarts(
         {},
     ],
 )
-async def test_planner_on_rejects_non_dm_channels(
+async def test_planner_on_binds_shared_conversation_as_home(
     tmp_path: Path, metadata: dict[str, object]
 ) -> None:
     config = _config(tmp_path)
@@ -146,11 +146,12 @@ async def test_planner_on_rejects_non_dm_channels(
         await host.receive_message(
             channel, _dm("owner-1", "/planner on", "C-shared", metadata=metadata)
         )
-        assert "private dm" in channel.sent[-1][1].lower()
-        assert host.planner_state.enabled is False
-        assert host.planner_state.home is None
-        assert not config.planner_state_path.exists()
-        assert not config.planner_dir.exists()
+        home = host.planner_state.home
+        assert host.planner_state.enabled is True
+        assert home is not None
+        assert home.conversation_id == "C-shared"
+        assert home.is_dm is False
+        assert load_planner_state(config.planner_state_path).home == home
         assert agent.requests == []
     finally:
         await host.stop()

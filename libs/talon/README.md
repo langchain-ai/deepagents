@@ -279,11 +279,8 @@ host-generated messages. Existing policy files retain their settings; add
 `"send_message": true` to an existing `tools.json` to opt in. Local session sends (`message_claude_session`,
 `message_codex_session`, and `message_dcode_session`) prompt by default, including
 with existing policy files. Set an individual send tool to `false` to skip its
-prompt. Other unspecified tools default to `false`, except
-`set_mcp_servers_enabled`, which always requires approval. Listing, searching,
-and reading conversation history do not prompt by default. A `false` value
-controls prompting, not tool availability or authorization. There is no
-migration from the old approval settings.
+prompt. Other unspecified tools default to `false`; listing, searching, and reading conversation history do not prompt by default. A `false` value controls prompting, not tool
+availability or authorization. There is no migration from the old approval settings.
 
 Read `get_tool_approvals` before editing:
 
@@ -603,13 +600,7 @@ Run `deepagents-talon mcp config` to print the resolved config path. The termina
 
 On Linux/macOS, Talon can manage its MCP configuration through chat using
 `get_mcp_configuration` (redacted view) and `update_mcp_server` (add, replace, or
-remove one server). To enable or disable several existing servers at once, use
-`set_mcp_servers_enabled` with a mapping of exact server names to booleans and the
-revision from `get_mcp_configuration`. The batch always requires one approval,
-changes only `enabled`, and schedules one reload before the next turn. An unknown
-server or stale revision rejects the whole batch.
-
-Single-server updates require human approval by default through the
+remove one server). Updates require human approval by default through the
 `update_mcp_server` entry in `tools.json` and reload before the next turn.
 Setting that entry to `false` disables its prompt, not validation or secret-safety
 restrictions. Unprompted updates that reuse `<redacted>` values may change only

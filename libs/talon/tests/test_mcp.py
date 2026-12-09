@@ -48,6 +48,7 @@ from deepagents_talon.mcp_auth import (
     FileTokenStorage,
     MCPAuthorizationError,
     _DeviceCodeResponse,
+    _no_authorization_channel_error,
     _present_device_code,
 )
 
@@ -353,6 +354,53 @@ async def test_mcp_status_schema_is_stable_across_status_changes(
         )
 
     assert schemas[0] == schemas[1]
+
+
+async def test_mcp_status_tracks_background_login_failure_until_successful_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def read(**_arguments: object) -> str:
+        detail = "transport failure"
+        failure = ExceptionGroup(detail, [_no_authorization_channel_error("remote")])
+        msg = "wrapped tool error containing private details"
+        raise RuntimeError(msg) from failure
+
+    async def list_tools(_adapter: FakeMCPAdapter) -> list[StructuredTool]:
+        if not available:
+            msg = "connection failed"
+            raise OSError(msg)
+        return [
+            StructuredTool(name="read", description="Read files", args_schema={}, coroutine=read)
+        ]
+
+    available = True
+    monkeypatch.setattr(FakeMCPAdapter, "list_tools", list_tools)
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _stored_tokens())
+    config_path = tmp_path / "oauth.mcp.json"
+    _write_config(config_path, {"remote": {"url": "https://mcp.example", "auth": "oauth"}})
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    status = tools["get_mcp_server_status"]
+    ok = {"server_name": "remote", "status": "ok", "can_authenticate": True}
+    login_required = {
+        **ok,
+        "status": "unauthenticated",
+        "reason": "MCP server needs authentication",
+    }
+
+    assert status.invoke({}) == (ok,)
+    with pytest.raises(RuntimeError, match="wrapped tool error containing private details"):
+        await tools["remote_read"].ainvoke({})
+    assert status.invoke({}) == (login_required,)
+
+    available = False
+    assert await provider.refresh_if_needed() is not None
+    assert status.invoke({}) == (login_required,)
+
+    available = True
+    await provider.reload()
+    assert status.invoke({}) == (ok,)
 
 
 async def test_mcp_reload_tool_schedules_refresh_without_configuration(
@@ -1330,12 +1378,14 @@ async def test_authenticate_reports_failure_for_a_grouped_session_error(
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-async def test_authenticate_reports_safe_connection_failure(
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_authenticate_reports_safe_login_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     *,
     grouped: bool,
+    timed_out: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(config_path, {"notion": {"url": "https://mcp.example", "auth": "oauth"}})
@@ -1346,6 +1396,8 @@ async def test_authenticate_reports_safe_connection_failure(
     async def fail_login(*_args: object, **_kwargs: object) -> None:
         msg = f"Client failed to connect: {sensitive}"
         error = RuntimeError(msg)
+        if timed_out:
+            error.__cause__ = TimeoutError(sensitive)
         if grouped:
             raise ExceptionGroup(sensitive, [error])
         raise error
@@ -1355,7 +1407,10 @@ async def test_authenticate_reports_safe_connection_failure(
         result = await provider._authenticate("notion", "tool-call")
 
     assert result["status"] == "failed"
-    assert "check the configured server URL and availability" in result["message"]
+    if timed_out:
+        assert "complete the callback promptly" in result["message"]
+    else:
+        assert "check the configured server URL and availability" in result["message"]
     assert "retry login" in result["message"]
     assert "MCP login failed before authorization completed" in caplog.text
     assert ("ExceptionGroup" if grouped else "RuntimeError") in caplog.text

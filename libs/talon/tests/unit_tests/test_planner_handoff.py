@@ -196,8 +196,21 @@ class _FakeModelRequest:
         )
 
 
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [HumanMessage(content="Owner request")],
+        [
+            HumanMessage(content="Owner request"),
+            AIMessage(content="Searching"),
+            ToolMessage(content="Found", tool_call_id="search"),
+        ],
+        [AIMessage(content="No opener")],
+    ],
+)
 async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     tmp_path: Path,
+    messages: list[BaseMessage],
 ) -> None:
     planner_dir = tmp_path / "planner"
     planner_dir.mkdir()
@@ -209,7 +222,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     base_request = _FakeModelRequest(
         tools=[other_tool, message_planner],
         system_message=SystemMessage(content="base"),
-        messages=[HumanMessage(content="Owner request")],
+        messages=messages,
     )
 
     seen: list[_FakeModelRequest] = []
@@ -236,14 +249,14 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
             "read_file",
             "message_planner",
         ]
-        assert "Ship planner" in seen[-1].messages[-1].text
-        assert seen[-1].messages[:-1] == base_request.messages
+        assert "Ship planner" in seen[-1].messages[0].text
+        assert seen[-1].messages[1:] == base_request.messages
 
         # Fresh reload on subsequent turns.
         goals_file.write_text("# Goals\n- Updated goal\n", encoding="utf-8")
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
-        assert "Updated goal" in seen[-1].messages[-1].text
-        assert seen[-1].messages[:-1] == base_request.messages
+        assert "Updated goal" in seen[-1].messages[0].text
+        assert seen[-1].messages[1:] == base_request.messages
 
         # Inside a subagent: hidden even when outer home token is True.
         sub_token = _IN_SUBAGENT.set(True)
@@ -264,8 +277,8 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     try:
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
         assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
-        assert "Updated goal" in seen[-1].messages[-1].text
-        assert seen[-1].messages[:-1] == base_request.messages
+        assert "Updated goal" in seen[-1].messages[0].text
+        assert seen[-1].messages[1:] == base_request.messages
     finally:
         PLANNER_HOME_CHECK.reset(home_token)
 
@@ -288,14 +301,31 @@ async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file
         return "ok"
 
     await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
-    assert "no goals" in seen[-1].messages[-1].text.lower()
+    assert "no goals" in seen[-1].messages[0].text.lower()
 
     goals_file.parent.mkdir()
     goals_file.write_text("# Goals\n- Goal alpha\n", encoding="utf-8")
     await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
-    assert "Goal alpha" in seen[-1].messages[-1].text
+    assert "Goal alpha" in seen[-1].messages[0].text
     assert all(item.system_message is request.system_message for item in seen)
-    assert seen[0].messages[:-1] == seen[1].messages[:-1] == request.messages
+    assert seen[0].messages[1:] == seen[1].messages[1:] == request.messages
+
+    opener = request.messages[0]
+    old_goals = seen[0].messages[0]
+    fresh_goals = seen[-1].messages[0]
+    tool_result = ToolMessage(content="Progress found", tool_call_id="check")
+    followup = request.override(messages=[opener, AIMessage(content="Checking"), tool_result])
+    await middleware.awrap_model_call(followup, capture)  # type: ignore[arg-type]
+    assert seen[-1].messages[:2] == seen[-2].messages
+    assert seen[-1].messages[1:] == followup.messages
+
+    with_old_goals = request.override(messages=[*followup.messages, old_goals])
+    await middleware.awrap_model_call(with_old_goals, capture)  # type: ignore[arg-type]
+    assert seen[-1].messages == [fresh_goals, *with_old_goals.messages]
+
+    fallback = request.override(messages=[old_goals, tool_result])
+    await middleware.awrap_model_call(fallback, capture)  # type: ignore[arg-type]
+    assert seen[-1].messages == [fresh_goals, *fallback.messages]
 
 
 class _ScriptedChatModel(BaseChatModel):
@@ -420,12 +450,11 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
             assert forbidden not in planner_tools
 
         assert "<planner_goals" not in model.system_prompts[0]
-        assert "Track release" in model.model_messages[0][-1].text
-        assert isinstance(model.model_messages[0][-1], HumanMessage)
-        assert model.model_messages[0][-2].text == "[main_agent]\nTrack release"
-        assert "Track release" in model.model_messages[1][-1].text
-        assert isinstance(model.model_messages[1][-2], ToolMessage)
-        (planner_dir / "GOALS.md").write_text("Follow up on v2.0", encoding="utf-8")
+        first, followup = model.model_messages
+        assert "Track release" in first[-2].text
+        assert first[-1].text == "[main_agent]\nTrack release"
+        assert followup[: len(first)] == first
+        assert isinstance(followup[-1], ToolMessage)
 
         # Second turn on the same persistent thread sees checkpointed history.
         second = await runtime.invoke_planner(
@@ -437,7 +466,11 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         )
         assert second.text == "noted"
         assert model.system_prompts[0] == model.system_prompts[-1]
-        assert "Follow up on v2.0" in model.model_messages[-1][-1].text
+        latest = model.model_messages[-1]
+        assert latest[: len(first) - 2] == first[:-2]
+        assert latest[len(first) - 2] == first[-1]
+        assert "Track release" in latest[-2].text
+        assert latest[-1].text == "[main_agent]\nTarget is v2.0"
         await _assert_goals_not_checkpointed(runtime, "planner:0")
     finally:
         await runtime.stop()
@@ -492,9 +525,9 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert guidance not in other_prompt
         assert guidance in before_edit
         assert "<planner_goals" not in before_edit
-        assert "Secret owner goal" in model.model_messages[-1][-1].text
+        assert "Secret owner goal" in model.model_messages[-1][-2].text
         assert isinstance(model.model_messages[-1][-1], HumanMessage)
-        assert model.model_messages[-1][-2].text == "hi"
+        assert model.model_messages[-1][-1].text == "hi"
 
         (planner_dir / "GOALS.md").write_text("Updated owner goal", encoding="utf-8")
         await runtime.invoke(
@@ -506,8 +539,8 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             )
         )
         assert model.system_prompts[-1] == before_edit
-        assert "Updated owner goal" in model.model_messages[-1][-1].text
-        assert model.model_messages[-1][-2].text == "next"
+        assert "Updated owner goal" in model.model_messages[-1][-2].text
+        assert model.model_messages[-1][-1].text == "next"
         assert not any("Secret owner goal" in msg.text for msg in model.model_messages[-1])
         await _assert_goals_not_checkpointed(runtime, "home:0")
     finally:

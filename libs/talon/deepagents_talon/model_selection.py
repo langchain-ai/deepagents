@@ -23,18 +23,31 @@ is built from it.
 from __future__ import annotations
 
 import contextvars
+import logging
 import re
 import threading
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
 from deepagents.middleware.summarization import (
+    DEEPAGENTS_DEFAULT_SUMMARY_PROMPT,
     SummarizationMiddleware,
     SummarizationState,
-    create_summarization_middleware,
+    compute_summarization_defaults,
 )
-from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
+from langchain.agents.middleware.internal_call_transformer import internal_call_metadata
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    ExtendedModelResponse,
+    TracePolicy,
+    omit_payload,
+)
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
+from langchain_core.runnables.config import ensure_config, merge_configs, var_child_runnable_config
+from langgraph.constants import TAG_NOSTREAM
+from langgraph.errors import GraphBubbleUp
 
 from deepagents_code.model_config import (
     LANGSMITH_GATEWAY_API_KEY_ENV,
@@ -45,17 +58,19 @@ from deepagents_code.model_config import (
 )
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.effort import ACTIVE_EFFORT
+from deepagents_talon.planner import SKIP_GOALS_MESSAGE
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 
     from deepagents.backends.protocol import BackendProtocol
-    from langchain.agents.middleware.types import (
-        ExtendedModelResponse,
-        ModelRequest,
-        ModelResponse,
-    )
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.language_models import BaseChatModel
+    from langchain_core.runnables import RunnableConfig
+
+    from deepagents_talon.mcp_middleware import DeferredMCPMiddleware
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_MODEL: contextvars.ContextVar[BaseChatModel | None] = contextvars.ContextVar(
     "talon_active_model",
@@ -308,7 +323,143 @@ def _summarization_middleware(
         if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
         else 4_000
     )
-    return create_summarization_middleware(model, backend, trim_tokens_to_summarize=trim)
+    defaults = compute_summarization_defaults(model)
+    return _PromptSharingSummarization(
+        model=model,
+        backend=backend,
+        trigger=defaults["trigger"],
+        keep=defaults["keep"],
+        trim_tokens_to_summarize=trim,
+        truncate_args_settings=defaults["truncate_args_settings"],
+    )
+
+
+_SUMMARIZED_CALL: contextvars.ContextVar[tuple[ModelRequest[Any], Callable[..., Any]] | None] = (
+    contextvars.ContextVar("talon_summarized_call", default=None)
+)
+"""Model call the summarizer is compacting for, with the handler that sends it."""
+
+_FORK_PROMPT = (
+    "Pause the task for this one reply: the conversation above is about to be replaced "
+    "by a summary, and you write that summary now. Do not call any tools. Reply with "
+    "only the summary.\n\n"
+) + DEEPAGENTS_DEFAULT_SUMMARY_PROMPT.format(messages="Every message above this one.")
+
+
+_FORK_FAILED = "Prompt-sharing summary failed; summarizing standalone."
+
+
+class _PromptSharingSummarization(SummarizationMiddleware):
+    """Write the summary as a continuation of the agent's own prompt.
+
+    A standalone summary prompt shares no prefix with the agent's calls, so
+    providers bill the whole history again at full input price. Sending the
+    summary request through the agent's handler keeps its system prompt, tools,
+    and history ahead of the summary instructions, so prompt caching covers them.
+    If that call fails or does not return plain text, the standalone summary runs.
+    """
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
+    ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
+        """Remember the call being compacted for, then summarize as usual.
+
+        Returns:
+            The handler's response.
+        """
+        token = _SUMMARIZED_CALL.set((request, handler))
+        try:
+            return super().wrap_model_call(request, handler)
+        finally:
+            _SUMMARIZED_CALL.reset(token)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
+        """Remember the call being compacted for, then summarize as usual.
+
+        Returns:
+            The handler's response.
+        """
+        token = _SUMMARIZED_CALL.set((request, handler))
+        try:
+            return await super().awrap_model_call(request, handler)
+        finally:
+            _SUMMARIZED_CALL.reset(token)
+
+    def _create_summary(self, messages_to_summarize: list[AnyMessage]) -> str:
+        if (call := self._shared_prompt_call(messages_to_summarize)) is not None:
+            fork, handler = call
+            try:
+                with _summary_call():
+                    summary = _summary_text(handler(fork))
+            except GraphBubbleUp:
+                raise
+            except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
+                logger.warning(_FORK_FAILED, exc_info=True)
+                summary = None
+            if summary:
+                return summary
+        return super()._create_summary(messages_to_summarize)
+
+    async def _acreate_summary(self, messages_to_summarize: list[AnyMessage]) -> str:
+        if (call := self._shared_prompt_call(messages_to_summarize)) is not None:
+            fork, handler = call
+            try:
+                with _summary_call():
+                    response = await handler(fork)
+                summary = _summary_text(response)
+            except GraphBubbleUp:
+                raise
+            except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
+                logger.warning(_FORK_FAILED, exc_info=True)
+                summary = None
+            if summary:
+                return summary
+        return await super()._acreate_summary(messages_to_summarize)
+
+    def _shared_prompt_call(
+        self, messages: list[AnyMessage]
+    ) -> tuple[ModelRequest[Any], Callable[..., Any]] | None:
+        """Return the summary request that shares the agent's prompt, if it fits the model."""
+        if (call := _SUMMARIZED_CALL.get()) is None or not messages:
+            return None
+        request, handler = call
+        fork = request.override(messages=[*messages, HumanMessage(content=_FORK_PROMPT)])
+        tokens = self._count_tokens(fork.messages, fork.system_message, fork.tools)
+        return None if self._over_budget(fork, tokens) else (fork, handler)
+
+
+@contextmanager
+def _summary_call() -> Generator[None]:
+    """Tag the model call as an internal summary, so it is neither streamed nor kept.
+
+    Planner goals are left out, so the summary instructions stay the model's last input.
+    """
+    extra: RunnableConfig = {
+        "metadata": {"lc_source": "summarization", **internal_call_metadata()},
+        "tags": [TAG_NOSTREAM],
+    }
+    token = var_child_runnable_config.set(merge_configs(ensure_config(), extra))
+    goals = SKIP_GOALS_MESSAGE.set(True)
+    try:
+        yield
+    finally:
+        SKIP_GOALS_MESSAGE.reset(goals)
+        var_child_runnable_config.reset(token)
+
+
+def _summary_text(response: ModelResponse[Any] | ExtendedModelResponse[Any]) -> str | None:
+    if isinstance(response, ExtendedModelResponse):
+        response = response.model_response
+    message = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
+    if message is None or message.tool_calls:
+        return None
+    return message.text.strip() or None
 
 
 class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
@@ -329,13 +480,21 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         startup: Returns the startup model the default summarizer sizes against.
             Called on first use, so building the graph builds no model.
         backend: Backend the summarizer offloads evicted history to.
+        deferred: Main-agent tool selection used to estimate request size.
     """
 
     state_schema = SummarizationState
     trace_policy = SummarizationMiddleware.trace_policy
 
-    def __init__(self, startup: Callable[[], BaseChatModel], backend: BackendProtocol) -> None:
+    def __init__(
+        self,
+        startup: Callable[[], BaseChatModel],
+        backend: BackendProtocol,
+        *,
+        deferred: DeferredMCPMiddleware | None = None,
+    ) -> None:
         """Keep what summarizers need; each is built the first time a turn needs it."""
+        self._deferred = deferred
         self._startup = startup
         self._backend = backend
         self._default: SummarizationMiddleware | None = None
@@ -371,7 +530,14 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
             The handler's response.
         """
         summarizer, request = self._for_turn(request)
-        return await summarizer.awrap_model_call(request, handler)
+        if self._deferred is None or _IN_SUBAGENT.get():
+            return await summarizer.awrap_model_call(request, handler)
+
+        # Downstream middleware can narrow the catalog before discovery binds it.
+        return await summarizer.awrap_model_call(
+            self._deferred.bind_request(request, record=False),
+            lambda compacted: handler(compacted.override(tools=request.tools)),
+        )
 
     def _for_turn(
         self, request: ModelRequest[Any]

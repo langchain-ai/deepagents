@@ -22,10 +22,10 @@ from deepagents_talon.archive import (
     ScanLimitError,
     conversation_tools,
 )
-from deepagents_talon.archive_saver import ConversationSaver
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
+from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -56,8 +56,8 @@ if TYPE_CHECKING:
     from langchain_core.runnables import Runnable
 
     from deepagents_talon.archive import ArchiveEntry, SearchPage
+    from deepagents_talon.history.archive import StoreConversationArchive
     from deepagents_talon.interfaces import PlannerWorkerHandlers
-    from deepagents_talon.store_archive import StoreConversationArchive
 
 
 _CONVERSATION_TOOLS = {"search_conversations", "read_conversation", "list_conversations"}

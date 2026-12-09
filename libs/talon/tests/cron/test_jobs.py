@@ -114,6 +114,9 @@ def test_tools_are_scoped_to_current_conversation(tmp_path) -> None:
     current = CronOrigin(conversation_id="current", channel="whatsapp")
     other = CronOrigin(conversation_id="other", channel="whatsapp")
     tools = CronTools(store=store, origin=lambda: current)
+    list_jobs = next(tool for tool in tools.as_langchain_tools() if tool.name == "list_jobs")
+    assert list_jobs.invoke({}) == {"jobs": [], "count": 0, "message": "No scheduled jobs."}
+
     other_job = store.create_job(
         prompt="other",
         schedule=CronSchedule.parse("every 5m"),
@@ -122,6 +125,9 @@ def test_tools_are_scoped_to_current_conversation(tmp_path) -> None:
 
     created = tools.create_job(prompt="current", schedule="in 5m", name="mine")
 
+    listed = list_jobs.invoke({})
+    assert listed["count"] == 1
+    assert [job["id"] for job in listed["jobs"]] == [created["id"]]
     assert [job["id"] for job in tools.list_jobs()] == [created["id"]]
     with pytest.raises(CronJobError):
         tools.edit_job(other_job.id, enabled=False)

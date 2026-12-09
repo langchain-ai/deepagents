@@ -565,9 +565,9 @@ def _command(name: str, *, sender: str = OPERATOR, channel_id: str = "D1"):
 async def test_command_dispatches_its_typed_equivalent(tmp_path: Path) -> None:
     channel, gateway, messages, _ = _channel(tmp_path)
     await channel.start()
-    command, responder = _command("new")
+    command, responder = _command("status")
     await gateway.handle_command(command)
-    assert [message.text for message in messages] == ["/new"]
+    assert [message.text for message in messages] == ["/status"]
     # The recording handler posts nothing, so the user still gets an answer.
     assert responder.sends == ["Done."]
 
@@ -589,9 +589,9 @@ async def test_command_reply_goes_to_the_response_url(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("name", "sender", "channel_id", "expected"),
     [
-        ("new", "USTRANGER", "D1", "does not accept commands"),
+        ("status", "USTRANGER", "D1", "does not accept commands"),
         ("nonsense", OPERATOR, "D1", "not available"),
-        ("new", OPERATOR, "C1", "direct message"),
+        ("status", OPERATOR, "C1", "direct message"),
     ],
 )
 async def test_command_rejections_are_private(

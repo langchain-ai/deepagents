@@ -26,7 +26,7 @@ from deepagents.backends.protocol import (
     SandboxBackendProtocol,
     WriteResult,
     _apply_grep_max_count,
-    _method_accepts_max_count,
+    _grep_call_kwargs,
     execute_accepts_timeout,
 )
 from deepagents.backends.state import StateBackend
@@ -433,12 +433,12 @@ class CompositeBackend(BackendProtocol):
         path: str | None,
         glob: str | None,
         max_count: int | None,
+        *,
+        ignore_case: bool,
     ) -> GrepResult:
         """Call `grep` while supporting backends with the previous signature."""
-        if _method_accepts_max_count(type(backend), "grep"):
-            raw = backend.grep(pattern, path, glob, max_count=max_count)
-        else:
-            raw = backend.grep(pattern, path, glob)
+        kwargs = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
+        raw = backend.grep(pattern, path, glob, **kwargs)
         return _apply_grep_max_count(self._coerce_grep_result(raw), max_count)
 
     async def _agrep_backend(
@@ -448,12 +448,12 @@ class CompositeBackend(BackendProtocol):
         path: str | None,
         glob: str | None,
         max_count: int | None,
+        *,
+        ignore_case: bool,
     ) -> GrepResult:
         """Call `agrep` while supporting backends with the previous signature."""
-        if _method_accepts_max_count(type(backend), "agrep"):
-            raw = await backend.agrep(pattern, path, glob, max_count=max_count)
-        else:
-            raw = await backend.agrep(pattern, path, glob)
+        kwargs = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
+        raw = await backend.agrep(pattern, path, glob, **kwargs)
         return _apply_grep_max_count(self._coerce_grep_result(raw), max_count)
 
     def grep(
@@ -463,6 +463,7 @@ class CompositeBackend(BackendProtocol):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Search files for literal text pattern.
 
@@ -487,6 +488,9 @@ class CompositeBackend(BackendProtocol):
                 short-circuited and the result is flagged `truncated=True` even
                 if those routes would have contributed nothing. The flag is thus
                 conservative — it may over-report truncation, never under-report.
+            ignore_case: Match `pattern` case-insensitively on every routed
+                backend. A backend that doesn't support it is searched
+                case-sensitively.
 
         Returns:
             `GrepResult` with matches or error.
@@ -505,7 +509,7 @@ class CompositeBackend(BackendProtocol):
                 path=path,
             )
             if route_prefix is not None:
-                grep_result = self._grep_backend(backend, pattern, backend_path, glob, max_count)
+                grep_result = self._grep_backend(backend, pattern, backend_path, glob, max_count, ignore_case=ignore_case)
                 if grep_result.error:
                     return grep_result
                 return GrepResult(
@@ -518,7 +522,7 @@ class CompositeBackend(BackendProtocol):
         if path is None or path == "/":
             all_matches: list[GrepMatch] = []
             truncated = False
-            default_result = self._grep_backend(self.default, pattern, path, glob, max_count)
+            default_result = self._grep_backend(self.default, pattern, path, glob, max_count, ignore_case=ignore_case)
             if default_result.error:
                 return default_result
             all_matches.extend(default_result.matches or [])
@@ -530,7 +534,7 @@ class CompositeBackend(BackendProtocol):
                     # Cap already met by earlier routes; skip the rest.
                     truncated = True
                     break
-                grep_result = self._grep_backend(backend, pattern, "/", glob, remaining)
+                grep_result = self._grep_backend(backend, pattern, "/", glob, remaining, ignore_case=ignore_case)
                 if grep_result.error:
                     return grep_result
                 all_matches.extend(_remap_grep_path(m, route_prefix) for m in (grep_result.matches or []))
@@ -546,7 +550,7 @@ class CompositeBackend(BackendProtocol):
                 truncated = True
             return GrepResult(matches=all_matches, truncated=truncated)
         # Path specified but doesn't match a route - search only default
-        return self._grep_backend(self.default, pattern, path, glob, max_count)
+        return self._grep_backend(self.default, pattern, path, glob, max_count, ignore_case=ignore_case)
 
     async def agrep(
         self,
@@ -555,6 +559,7 @@ class CompositeBackend(BackendProtocol):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         """Async version of grep.
 
@@ -567,7 +572,7 @@ class CompositeBackend(BackendProtocol):
                 path=path,
             )
             if route_prefix is not None:
-                grep_result = await self._agrep_backend(backend, pattern, backend_path, glob, max_count)
+                grep_result = await self._agrep_backend(backend, pattern, backend_path, glob, max_count, ignore_case=ignore_case)
                 if grep_result.error:
                     return grep_result
                 return GrepResult(
@@ -580,7 +585,7 @@ class CompositeBackend(BackendProtocol):
         if path is None or path == "/":
             all_matches: list[GrepMatch] = []
             truncated = False
-            default_result = await self._agrep_backend(self.default, pattern, path, glob, max_count)
+            default_result = await self._agrep_backend(self.default, pattern, path, glob, max_count, ignore_case=ignore_case)
             if default_result.error:
                 return default_result
             all_matches.extend(default_result.matches or [])
@@ -592,7 +597,7 @@ class CompositeBackend(BackendProtocol):
                     # Cap already met by earlier routes; skip the rest.
                     truncated = True
                     break
-                grep_result = await self._agrep_backend(backend, pattern, "/", glob, remaining)
+                grep_result = await self._agrep_backend(backend, pattern, "/", glob, remaining, ignore_case=ignore_case)
                 if grep_result.error:
                     return grep_result
                 all_matches.extend(_remap_grep_path(m, route_prefix) for m in (grep_result.matches or []))
@@ -608,7 +613,7 @@ class CompositeBackend(BackendProtocol):
                 truncated = True
             return GrepResult(matches=all_matches, truncated=truncated)
         # Path specified but doesn't match a route - search only default
-        return await self._agrep_backend(self.default, pattern, path, glob, max_count)
+        return await self._agrep_backend(self.default, pattern, path, glob, max_count, ignore_case=ignore_case)
 
     def glob(self, pattern: str, path: str | None = None) -> GlobResult:
         """Find files matching a glob pattern, routing by path prefix.

@@ -11,6 +11,7 @@ from deepagents.backends import StateBackend
 from deepagents.middleware import SummarizationMiddleware, SummarizationToolMiddleware
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import tool
@@ -61,6 +62,34 @@ def _mcp_env(setting: str | None) -> dict[str, str]:
     if setting is not None:
         env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
     return env
+
+
+async def test_context_budget_counts_mcp_tool_only_after_selection(tmp_path: Path) -> None:
+    @tool(description="x" * 160_000)
+    def lookup() -> str:
+        return "found"
+
+    lookup.metadata = {"_deepagents_talon_mcp": True}
+    model = ToolRecorder(
+        profile={"max_input_tokens": 32_000},
+        responses=[AIMessage(content="ready"), call("select_mcp_tools", names=["lookup"])],
+    )
+    runtime = DeepAgentRuntime(
+        model=model,
+        assistant_dir=tmp_path,
+        tools=[lookup],
+        env=_mcp_env(None),
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    await runtime.start()
+    try:
+        assert (await runtime.invoke(AgentRequest("chat", "hello"))).text == "ready"
+        with pytest.raises(ContextOverflowError):
+            await runtime.invoke(AgentRequest("chat", "select lookup"))
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.parametrize("activation", ["read", "pin", "none", "disabled", "eager"])

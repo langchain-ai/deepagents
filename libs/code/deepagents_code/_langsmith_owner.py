@@ -25,10 +25,7 @@ OWNER_METADATA_KEY = "owner_ls_user_id"
 _LOOKUP_TIMEOUT_SECONDS = 2.0
 """Max seconds to wait for the whole lookup so tracing never stalls a turn."""
 
-_IDENTITY_KEY_VARS = ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY")
-"""Canonical key variables that may hold a personal key beside a shared one."""
-
-_cache: dict[tuple[str, ...], str | None] = {}
+_cache: dict[tuple[tuple[str, str | None], ...], str | None] = {}
 _cache_lock = threading.Lock()
 
 
@@ -38,9 +35,10 @@ def resolve_owner_ls_user_id() -> str | None:
     Tries the tracing key first, then any different personal key the user set
     in the canonical `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY` variables (launch
     shell or project `.env`), so a user who traces through a shared
-    `DEEPAGENTS_CODE_LANGSMITH_API_KEY` is still identified. Each outcome,
-    including failures and timeouts, is cached per key set for the process
-    lifetime, so at most one lookup ever runs.
+    `DEEPAGENTS_CODE_LANGSMITH_API_KEY` is still identified. A personal key is
+    only sent to the endpoint configured beside it, never to the agent's
+    tracing endpoint. Each outcome, including failures and timeouts, is cached
+    per key set for the process lifetime, so at most one lookup ever runs.
 
     Returns:
         The user's `ls_user_id`, or `None` when tracing is off, no key belongs
@@ -62,21 +60,26 @@ def resolve_owner_ls_user_id() -> str | None:
     return owner
 
 
-def _candidate_api_keys() -> tuple[str, ...]:
-    """Return the distinct API keys to try, tracing key first."""
-    from deepagents_code.config import active_environment, user_langsmith_api_keys
+def _candidate_api_keys() -> tuple[tuple[str, str | None], ...]:
+    """Return distinct `(api_key, endpoint)` pairs to try, tracing key first.
+
+    The tracing key has no explicit endpoint, so the SDK uses the tracing
+    endpoint for it, as tracing does. Personal keys keep their own endpoint.
+    """
+    from deepagents_code.config import user_langsmith_api_keys
     from deepagents_code.model_config import resolve_env_var
 
-    environ = active_environment()
-    candidates = [resolve_env_var(name) for name in _IDENTITY_KEY_VARS]
-    candidates += user_langsmith_api_keys()
-    candidates += [environ.get(name) for name in _IDENTITY_KEY_VARS]
-    return tuple(
-        dict.fromkeys(key.strip() for key in candidates if key and key.strip())
+    candidates: list[tuple[str, str | None]] = []
+    tracing_key = resolve_env_var("LANGSMITH_API_KEY") or resolve_env_var(
+        "LANGCHAIN_API_KEY"
     )
+    if tracing_key and tracing_key.strip():
+        candidates.append((tracing_key.strip(), None))
+    candidates += user_langsmith_api_keys()
+    return tuple(dict.fromkeys(candidates))
 
 
-def _lookup_with_timeout(keys: tuple[str, ...]) -> str | None:
+def _lookup_with_timeout(keys: tuple[tuple[str, str | None], ...]) -> str | None:
     """Run `_lookup` in a daemon thread, giving up after the timeout.
 
     Returns:
@@ -99,15 +102,17 @@ def _lookup_with_timeout(keys: tuple[str, ...]) -> str | None:
     return result
 
 
-def _lookup(keys: tuple[str, ...]) -> str | None:
+def _lookup(keys: tuple[tuple[str, str | None], ...]) -> str | None:
     """Return the first user ID LangSmith reports for one of `keys`."""
     try:
         from langsmith import Client
     except ImportError:
         return None
-    for key in keys:
+    for key, api_url in keys:
         try:
-            response = Client(api_key=key).request_with_retries("GET", "/me/ls_user_id")
+            response = Client(api_key=key, api_url=api_url).request_with_retries(
+                "GET", "/me/ls_user_id"
+            )
             owner = str(uuid.UUID(str(response.json())))
         except Exception:  # Service keys 403/404; owner is optional
             logger.debug("LangSmith key has no user ID", exc_info=True)

@@ -1698,26 +1698,50 @@ def _report_unusable_langsmith_carrier() -> None:
     logger.warning("%s", message)
 
 
-def user_langsmith_api_keys() -> tuple[str, ...]:
-    """Return the LangSmith API keys from the user's launch shell and project `.env`.
+def user_langsmith_api_keys() -> tuple[tuple[str, str], ...]:
+    """Return the user's own LangSmith API keys, each paired with its endpoint.
 
     Bootstrap can replace the canonical key variables with the
     `DEEPAGENTS_CODE_`-prefixed tracing key, so the user's own keys survive only
-    in these snapshots. Launch-shell keys come first, matching
-    `restore_user_langsmith_env` precedence.
+    in the launch-shell and project `.env` snapshots. Each key is paired with
+    the endpoint from its own snapshot (the SDK default when unset), so a
+    caller never sends it to the agent's tracing endpoint. A snapshot that
+    selects a LangSmith profile or config file without an endpoint is skipped,
+    because its key's endpoint is unknown here.
 
     Returns:
-        Distinct non-empty keys, highest precedence first.
+        Distinct `(api_key, endpoint)` pairs, launch shell first, matching
+            `restore_user_langsmith_env` precedence.
     """
-    keys = [
-        snapshot.get(var)
-        for snapshot in (
-            _bootstrap_state.launch_langsmith_env,
-            _bootstrap_state.user_langsmith_env,
-        )
-        for var in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY")
-    ]
-    return tuple(dict.fromkeys(key.strip() for key in keys if key and key.strip()))
+    pairs: list[tuple[str, str]] = []
+    for snapshot in (
+        _bootstrap_state.launch_langsmith_env,
+        _bootstrap_state.user_langsmith_env,
+    ):
+        endpoint = _snapshot_endpoint(snapshot)
+        if endpoint is None:
+            continue
+        for var in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"):
+            key = (snapshot.get(var) or "").strip()
+            if key:
+                pairs.append((key, endpoint))
+    return tuple(dict.fromkeys(pairs))
+
+
+def _snapshot_endpoint(snapshot: Mapping[str, str | None]) -> str | None:
+    """Return the endpoint a LangSmith selector snapshot points its keys at.
+
+    Returns:
+        The snapshot's endpoint, the SDK default when it sets none, or `None`
+            when the endpoint is invalid or left to a profile.
+    """
+    for var in _TRACING_ENDPOINT_ENV_VARS:
+        value = (snapshot.get(var) or "").strip()
+        if value:
+            return value if is_http_url(value) else None
+    if snapshot.get("LANGSMITH_PROFILE") or snapshot.get("LANGSMITH_CONFIG_FILE"):
+        return None
+    return LANGSMITH_US_ENDPOINT
 
 
 def restore_user_langsmith_env(

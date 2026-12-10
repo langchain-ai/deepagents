@@ -2,6 +2,25 @@
 
 # Changelog
 
+## [0.4.1](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.4.0...langchain-quickjs==0.4.1) (2026-12-10)
+
+
+### Features
+
+* **quickjs:** accept `deferred_tools` for programmatic tool calling ([#8150](https://github.com/langchain-ai/deepagents/issues/8150)) ([08f663c](https://github.com/langchain-ai/deepagents/commit/08f663cc8286839053e97de61098fb42b60dfcac))
+* **quickjs:** let code read images through `fs` and show them to the model ([#8112](https://github.com/langchain-ai/deepagents/issues/8112)) ([99e476e](https://github.com/langchain-ai/deepagents/commit/99e476e14e5586366922352308facbf5ee01c6d9))
+
+
+### Bug Fixes
+
+* **quickjs:** bump LangGraph and Postgres checkpoint minimums ([#8339](https://github.com/langchain-ai/deepagents/issues/8339)) ([acb0700](https://github.com/langchain-ai/deepagents/commit/acb070042271c67b076195c5b97dcdbb96ece866))
+* **quickjs:** keep `tools.*` bound when a rebuilt agent resumes a paused eval ([#7973](https://github.com/langchain-ai/deepagents/issues/7973)) ([dc4bda2](https://github.com/langchain-ai/deepagents/commit/dc4bda2304a3b464abc38a064d3eba11981711b9))
+* **quickjs:** make tools found through tool search easier to call from code ([#8128](https://github.com/langchain-ai/deepagents/issues/8128)) ([8703bd0](https://github.com/langchain-ai/deepagents/commit/8703bd01846cf42e5958a9499de7b8141c90f91c))
+* **quickjs:** raise the default `max_result_chars` to 40,000 ([#8284](https://github.com/langchain-ai/deepagents/issues/8284)) ([661d04b](https://github.com/langchain-ai/deepagents/commit/661d04bea62d97419ea48c49b98678a1dde089b3))
+* **quickjs:** say `eval` has no built-in filesystem ([#8285](https://github.com/langchain-ai/deepagents/issues/8285)) ([80e322f](https://github.com/langchain-ai/deepagents/commit/80e322f1dc812b2748ab7aff3b94e5dbd6b3dada))
+* **quickjs:** state the output limit in the interpreter prompt ([#8146](https://github.com/langchain-ai/deepagents/issues/8146)) ([7053b25](https://github.com/langchain-ai/deepagents/commit/7053b25f9e6caa3665de8b0b1b8d5f75b5da59ef))
+* **quickjs:** tell the model to run one `eval` at a time ([#8142](https://github.com/langchain-ai/deepagents/issues/8142)) ([0d3dc47](https://github.com/langchain-ai/deepagents/commit/0d3dc4792bfed8d2c64dec1dade797d72f437932))
+
 ## [0.4.0](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.3.12...langchain-quickjs==0.4.0) (2026-11-19)
 
 langchain-quickjs 0.4.0 is out! Code mode gets a real filesystem, tools that actually update your agent's state, and a much lighter footprint.

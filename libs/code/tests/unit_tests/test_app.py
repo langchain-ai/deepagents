@@ -27847,6 +27847,25 @@ class TestWelcomeBannerLiveUpdates:
     must reach the banner (not just the status bar).
     """
 
+    async def test_clicking_mcp_tool_count_opens_viewer(self) -> None:
+        """Click the rendered count, not the surrounding banner."""
+        from deepagents_code.tui.widgets.mcp_viewer import MCPViewerScreen
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test() as pilot:
+            banner = app.query_one(WelcomeBanner)
+            banner.set_connected(mcp_tool_count=2)
+            await pilot.pause()
+            row = banner._build_banner().plain.splitlines().index("mcp:       2 tools")
+            x, y = banner.styles.gutter.left, banner.styles.gutter.top + row
+
+            await pilot.click(banner, offset=(x, y))
+            assert not isinstance(app.screen, MCPViewerScreen)
+
+            await pilot.click(banner, offset=(x + len("mcp:       "), y))
+            assert isinstance(app.screen, MCPViewerScreen)
+
     async def test_sync_status_model_warns_when_banner_missing(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:

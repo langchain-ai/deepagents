@@ -20,7 +20,10 @@ from deepagents_code.configurable_model import ConfigurableModelMiddleware
 from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from langchain_core.runnables import RunnableConfig
+    from langgraph.pregel import Pregel
 
 
 @tool
@@ -77,6 +80,7 @@ def model_with_transport(
         base_url=base_url,
         api_key="fake",
         http_client=httpx.Client(transport=httpx.MockTransport(handle)),
+        http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
     )
 
 
@@ -323,6 +327,94 @@ def test_cli_graph_default_and_opt_out(
     assert not next(tool for tool in tools if tool.get("name") == "read_file").get(
         "defer_loading"
     )
+
+
+async def test_cli_dispatch_preserves_approval_and_replays_after_model_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("langchain.agents.middleware.tool_search")
+    from deepagents_code.agent import create_cli_agent
+
+    monkeypatch.setenv("DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH", "true")
+    payloads: list[dict] = []
+    executions: list[str] = []
+
+    @tool
+    def mcp_write(document: str) -> str:
+        """Write a remote document."""
+        executions.append(document)
+        return "saved"
+
+    def function_call(name: str, arguments: dict[str, object]) -> list[dict]:
+        return [
+            {
+                "type": "function_call",
+                "id": f"fc_{name}",
+                "call_id": f"call_{name}",
+                "name": name,
+                "arguments": json.dumps(arguments),
+            }
+        ]
+
+    checkpointer = InMemorySaver()
+
+    def graph_for(model: ChatOpenAI) -> Pregel:
+        model.use_responses_api = True
+        graph, _ = create_cli_agent(
+            model,
+            "dispatch-search-test",
+            cwd=tmp_path,
+            tools=[core_read, mcp_write],
+            mcp_tools=[mcp_write],
+            enable_memory=False,
+            enable_skills=False,
+            enable_shell=False,
+            checkpointer=checkpointer,
+        )
+        return graph
+
+    graph = graph_for(
+        model_with_transport(
+            payloads,
+            [
+                function_call("search_tools", {"query": "write remote document"}),
+                function_call(
+                    "call_tool",
+                    {"name": "mcp_write", "arguments": {"document": "draft"}},
+                ),
+            ],
+        )
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "dispatch-search"}}
+    paused = await graph.ainvoke({"messages": [HumanMessage("Write a draft")]}, config)
+    assert paused["__interrupt__"][0].value["action_requests"][0]["name"] == "mcp_write"
+    assert not executions
+    assert "mcp_write" in next(
+        item["output"]
+        for item in payloads[1]["input"]
+        if item.get("type") == "function_call_output"
+    )
+
+    switched = graph_for(
+        model_with_transport(payloads, [text_output()], model_name="gpt-4.1")
+    )
+    await switched.ainvoke(Command(resume={"decisions": [{"type": "approve"}]}), config)
+    assert executions == ["draft"]
+    assert payloads[-1]["model"] == "gpt-4.1"
+    offered = [item.get("name") for item in payloads[0]["tools"]]
+    assert {"core_read", "search_tools", "call_tool"} <= set(offered)
+    assert "mcp_write" not in offered
+    assert all(item["tools"] == payloads[0]["tools"] for item in payloads)
+    replayed = next(
+        item
+        for item in payloads[-1]["input"]
+        if item.get("call_id") == "call_call_tool" and item["type"] == "function_call"
+    )
+    assert replayed["name"] == "call_tool"
+    assert json.loads(replayed["arguments"]) == {
+        "name": "mcp_write",
+        "arguments": {"document": "draft"},
+    }
 
 
 @pytest.mark.parametrize(

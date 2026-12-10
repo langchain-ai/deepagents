@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 def isolated_talon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEEPAGENTS_TALON_HOME", str(tmp_path / "talon-home"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Most tests exercise MCP discovery with a few tools; opt into eager binding per test.
+    monkeypatch.setenv("DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT", "0")
 
 
 class RecordingChannel:

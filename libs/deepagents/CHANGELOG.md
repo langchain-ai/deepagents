@@ -9,6 +9,11 @@
 
 * **sdk:** bump LangSmith and LangGraph minimums ([#8337](https://github.com/langchain-ai/deepagents/issues/8337)) ([ebe5a49](https://github.com/langchain-ai/deepagents/commit/ebe5a49fde0dad8338d09e009a121db9afdc5e3e))
 
+### Dependencies
+
+- `langgraph`: `>=1.3.0,<2.0.0` → `>=1.3.2,<2.0.0`
+- `langsmith`: `>=0.16.10` → `>=0.16.11`
+
 ## [0.7.48](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.47...deepagents==0.7.48) (2026-12-09)
 
 ### Features

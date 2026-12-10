@@ -91,14 +91,14 @@ class PersistentCronScheduler:
     async def _report_expired_planner_wake(self, job: CronJob) -> None:
         text = f"Job {job.id} missed its deadline. Scheduled work stopped."
         if job.claimed_at:
-            text += " The previous run was interrupted. Its effects need verification."
+            text += " An earlier attempt was not acknowledged. Its effects need verification."
         try:
             await self.deliver_result(job, text)
         except Exception as exc:
             logger.exception("Could not report missed deadline for %s", job.id)
             self.store.mark_job_run(job.id, status="error", error=str(exc), now=self.now())
         else:
-            self.store.mark_job_run(job.id, status="ok", now=self.now())
+            self.store.mark_job_run(job.id, status="error", error=text, now=self.now())
 
     async def _ticker(self) -> None:
         """Scan for due jobs until stopped, surviving a failed scan.
@@ -145,7 +145,7 @@ class PersistentCronScheduler:
             )
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
-        """Record a Planner wake as ok after best-effort enqueue, not turn completion."""
+        """Offer due wakes without acknowledging them at enqueue time."""
         claimed = self.store.advance_next_run(job.id, now=now)
         if claimed is None:
             return
@@ -169,14 +169,21 @@ class PersistentCronScheduler:
                 job_name=claimed.name,
                 error=str(exc),
             )
-            self.store.mark_job_run(
-                claimed.id,
-                status="error",
-                error=str(exc),
-                now=self.now(),
-            )
+            if claimed.planner_wake:
+                self.store.record_planner_wake_failure(
+                    [claimed], now=self.now(), error=f"Wake dispatch failed ({type(exc).__name__})"
+                )
+            else:
+                self.store.mark_job_run(
+                    claimed.id,
+                    status="error",
+                    error=str(exc),
+                    now=self.now(),
+                )
             return
 
+        if claimed.planner_wake:
+            return
         self.store.mark_job_run(claimed.id, status="ok", error=None, now=self.now())
         log_event(
             logger,

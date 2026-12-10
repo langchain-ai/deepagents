@@ -403,7 +403,7 @@ def test_fs_and_its_prompt_section_need_a_backend(*, enabled: bool) -> None:
     expected = ["object", "function"] if enabled else ["undefined", "undefined"]
     assert results(state) == [expected]
     assert ("### Files: `fs`" in llm.prompts[0]) is enabled
-    assert ("No filesystem" in middleware.tools[0].description) is not enabled
+    assert ("No built-in filesystem" in middleware.tools[0].description) is not enabled
 
 
 def test_an_oversized_read_ends_only_that_eval(tmp_path: Path) -> None:

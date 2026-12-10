@@ -43,7 +43,7 @@ async def runtime(tmp_path, monkeypatch):
         backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=False),
         memory=[str(memory)],
         include_web_tools=False,
-        env={},
+        env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
     )
     await agent.start()
     try:
@@ -160,7 +160,6 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     selected = await runtime.context_doctor("chat")
     fresh = await runtime.context_doctor("other-chat")
     after = await runtime._graph.aget_state(config)
-    assert before.values["talon_mcp_selection"] == ["lookup"]
     assert before.values == after.values
     assert before.config == after.config
     await runtime.invoke(AgentRequest("other-chat", "start a fresh thread"))
@@ -226,14 +225,14 @@ async def test_command_does_not_interrupt_active_work_and_follows_new_thread(tmp
         await channel.receive("block")
         await _wait_for_request(agent, "block")
         active = host._tasks["test:chat"]
-        await channel.receive("/context-doctor")
+        await channel.receive("/status")
         assert channel.sent[-1] == ("chat", "audit:test:chat")
         assert not active.done()
         assert agent.recoveries == []
         assert len(agent.requests) == 1
 
         await channel.receive("/new")
-        await channel.receive("/context-doctor")
+        await channel.receive("/status")
         assert channel.sent[-1][1].startswith("audit:test:chat:talon-reset:")
     finally:
         await host.stop()
@@ -251,7 +250,7 @@ async def test_command_handles_unavailable_and_failed_diagnostics(tmp_path, fail
     host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
     try:
-        await asyncio.wait_for(channel.receive("/context-doctor"), timeout=1)
+        await asyncio.wait_for(channel.receive("/status"), timeout=1)
         assert "private" not in channel.sent[-1][1]
         assert ("Could not" if failure else "unavailable") in channel.sent[-1][1]
         assert agent.requests == []

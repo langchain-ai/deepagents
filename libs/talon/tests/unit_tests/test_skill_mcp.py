@@ -11,6 +11,7 @@ from deepagents.backends import StateBackend
 from deepagents.middleware import SummarizationMiddleware, SummarizationToolMiddleware
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import tool
@@ -51,6 +52,44 @@ class ToolRecorder(FakeMessagesListChatModel):
 
 def call(name: str, **args: object) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "id": name, "args": args}])
+
+
+def _mcp_env(setting: str | None) -> dict[str, str]:
+    """Always defer MCP tools unless the setting selects the default eager limit."""
+    if setting == "default-limit":
+        return {}
+    env = {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
+    if setting is not None:
+        env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
+    return env
+
+
+async def test_context_budget_counts_mcp_tool_only_after_selection(tmp_path: Path) -> None:
+    @tool(description="x" * 160_000)
+    def lookup() -> str:
+        return "found"
+
+    lookup.metadata = {"_deepagents_talon_mcp": True}
+    model = ToolRecorder(
+        profile={"max_input_tokens": 32_000},
+        responses=[AIMessage(content="ready"), call("select_mcp_tools", names=["lookup"])],
+    )
+    runtime = DeepAgentRuntime(
+        model=model,
+        assistant_dir=tmp_path,
+        tools=[lookup],
+        env=_mcp_env(None),
+        include_web_tools=False,
+        memory=(),
+        skills=(),
+    )
+    await runtime.start()
+    try:
+        assert (await runtime.invoke(AgentRequest("chat", "hello"))).text == "ready"
+        with pytest.raises(ContextOverflowError):
+            await runtime.invoke(AgentRequest("chat", "select lookup"))
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.parametrize("activation", ["read", "pin", "none", "disabled", "eager"])
@@ -111,7 +150,9 @@ async def test_disclosure_preserves_approval_and_authorization(
         assistant_dir=tmp_path,
         tools=[*loaded.tools, ordinary] if discovery else loaded.tools,
         middleware=(talon_mcp_middleware(),),
-        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"} if activation == "eager" else {},
+        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"}
+        if activation == "eager"
+        else {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
         skills=() if activation == "disabled" else None,
         include_web_tools=False,
         memory=(),
@@ -353,7 +394,7 @@ def mcp_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-async def test_deferred_selection_survives_turns_checkpoint_and_compaction(
+async def test_deferred_selection_expires_across_checkpoint_and_compaction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp_catalog: Path
 ) -> None:
     config = TalonConfig.from_env(
@@ -384,7 +425,9 @@ async def test_deferred_selection_survives_turns_checkpoint_and_compaction(
             include_web_tools=False,
             memory=(),
             skills=(),
-            env={} if deferred else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"},
+            env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
+            if deferred
+            else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"},
         )
 
     runtime = make_runtime(deferred=False)
@@ -398,13 +441,20 @@ async def test_deferred_selection_survives_turns_checkpoint_and_compaction(
             {"name": "select_mcp_tools", "id": name, "args": {"names": [name]}} for name in selected
         ],
     )
+    expired_call = call("first_lookup", query="expired")
+    expired_call.tool_calls[0]["id"] = "expired_call"
     model = ToolRecorder(
         responses=[
             selection,
             AIMessage(content="selected"),
+            call("second_lookup", query="refresh"),
             AIMessage(content="continued"),
             call("compact_conversation"),
             AIMessage(content="compacted"),
+            expired_call,
+            call("select_mcp_tools", names=["first_lookup"]),
+            AIMessage(content="reselected"),
+            AIMessage(content="refresh expired"),
             AIMessage(content="new thread"),
             AIMessage(content="legacy thread"),
         ]
@@ -421,8 +471,14 @@ async def test_deferred_selection_survives_turns_checkpoint_and_compaction(
     await resumed.start()
     try:
         await resumed.invoke(AgentRequest("chat", "compact and continue"))
+        await resumed.invoke(AgentRequest("chat", "try the now expired tool"))
+        await resumed.invoke(AgentRequest("chat", "continue after reselection"))
         await resumed.invoke(AgentRequest("new", "new thread"))
-        await resumed.invoke(AgentRequest("legacy", "resume without a selection"))
+        await resumed._graph.aupdate_state(
+            {"configurable": {"thread_id": "legacy"}},
+            {"talon_mcp_selection": selected},
+        )
+        await resumed.invoke(AgentRequest("legacy", "resume a legacy selection"))
         state = await resumed._graph.aget_state({"configurable": {"thread_id": "chat"}})
     finally:
         await resumed.stop()
@@ -437,7 +493,26 @@ async def test_deferred_selection_survives_turns_checkpoint_and_compaction(
         for binding in model.bindings
     ]
     expected = [schemas[name] for name in selected]
-    assert actual == [[], expected, expected, expected, expected, [], []]
+    assert actual == [
+        [],
+        expected,
+        expected,
+        expected,
+        expected,
+        expected,
+        expected[:1],
+        expected[:1],
+        expected,
+        expected[1:],
+        [],
+        expected,
+    ]
+    expired = next(
+        msg
+        for msg in state.values["messages"]
+        if isinstance(msg, ToolMessage) and msg.tool_call_id == "expired_call"
+    )
+    assert expired.content == "Select first_lookup with select_mcp_tools before calling it."
 
 
 async def test_deferred_selection_prunes_tools_after_mcp_reload(
@@ -625,7 +700,7 @@ async def test_reload_reclassifies_tools_for_an_existing_conversation(
 
 
 @pytest.mark.parametrize("planner", [False, True])
-@pytest.mark.parametrize("setting", [None, "0"])
+@pytest.mark.parametrize("setting", [None, "0", "default-limit"])
 async def test_worker_catalog_uses_only_attached_tools(
     tmp_path: Path, setting: str | None, *, planner: bool
 ) -> None:
@@ -688,7 +763,7 @@ async def test_worker_catalog_uses_only_attached_tools(
                 "tool_names": ["read_file"],
             },
         ],
-        env={} if setting is None else {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": setting},
+        env=_mcp_env(setting),
         include_web_tools=False,
         memory=(),
         skills=(),
@@ -708,7 +783,7 @@ async def test_worker_catalog_uses_only_attached_tools(
     assert all(
         not {"other_records", "hidden_records"}.intersection(binding) for binding in second.schemas
     )
-    if setting == "0":
+    if setting in {"0", "default-limit"}:
         assert second.schemas == [["read_file", "worker_records"]]
     else:
         initial = {"read_file", "list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}

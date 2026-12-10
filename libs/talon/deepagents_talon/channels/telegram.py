@@ -1,4 +1,4 @@
-"""Telegram channel adapter backed by the Bot API over urllib.
+"""Telegram channel adapter backed by the Bot API over HTTPX.
 
 Talon is an experimental runtime and is subject to change or removal at any time.
 """
@@ -6,17 +6,19 @@ Talon is an experimental runtime and is subject to change or removal at any time
 from __future__ import annotations
 
 import asyncio
-import http.client
 import json
 import logging
+import math
 import mimetypes
 import re
 import secrets
-import urllib.error
-import urllib.request
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
+
+import httpx
 
 from deepagents_talon.channels.base import (
     DEFAULT_MAX_MEDIA_BYTES,
@@ -25,15 +27,20 @@ from deepagents_talon.channels.base import (
     ChannelExposureEnv,
     ChannelMediaError,
     ExposureMode,
+    admits_operator_reaction,
     channel_exposure_from_env,
     chunk_text,
     dispatch_message,
+    download_bounded_media,
+    inbound_media_dir_from_config,
     max_media_bytes_from_env,
     message_with_media_paths,
     optional_str,
     parse_float,
+    safe_filename_part,
     split_csv,
     validate_media,
+    with_media_error,
 )
 from deepagents_talon.interfaces import (
     ChannelMedia,
@@ -48,7 +55,8 @@ from deepagents_talon.observability import log_debug_event
 from deepagents_talon.pairing import SenderPairing, pairing_from_env
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncGenerator, Generator, Mapping
+    from typing import BinaryIO
 
     from deepagents_talon.config import TalonConfig
 
@@ -63,6 +71,20 @@ OPEN_EXPOSURE_ACK_ENV = "DEEPAGENTS_TALON_TELEGRAM_OPEN_ACK"
 _ENV_PREFIX = "DEEPAGENTS_TALON_TELEGRAM"
 _OFFSET_FILENAME = "telegram_offset.json"
 _ALLOWED_UPDATES = ["message", "channel_post", "message_reaction"]
+_C0_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_FILE_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
+_TELEGRAM_HTTP_ACTIVE: ContextVar[bool] = ContextVar("talon_telegram_http_active", default=False)
+_TELEGRAM_HTTP_LOGGERS = tuple(
+    logging.getLogger(name)
+    for name in (
+        "httpx",
+        "httpcore.connection",
+        "httpcore.http11",
+        "httpcore.http2",
+        "httpcore.proxy",
+        "httpcore.socks",
+    )
+)
 
 
 class _TelegramError(RuntimeError):
@@ -71,17 +93,16 @@ class _TelegramError(RuntimeError):
     Args:
         message: Error description.
         retry_after: Seconds to wait before retrying, as reported by a 429 response.
+        error_type: Safe type name for an underlying transport error.
     """
 
-    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+    def __init__(
+        self, message: str, *, retry_after: float | None = None, error_type: str | None = None
+    ) -> None:
         """Initialize the Telegram error."""
         super().__init__(message)
         self.retry_after = retry_after
-
-
-def _telegram_error_type(error: _TelegramError) -> str:
-    cause = error.__cause__
-    return type(cause).__name__ if cause is not None else type(error).__name__
+        self.error_type = error_type or type(self).__name__
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,13 +174,6 @@ class TelegramChannelConfig:
         session = Path(
             env.get("DEEPAGENTS_TALON_TELEGRAM_SESSION_DIR", str(config.channel_dir / "telegram")),
         )
-        inbound_media_dir = Path(
-            env.get(
-                "DEEPAGENTS_TALON_TELEGRAM_MEDIA_DIR",
-                str(config.inbound_media_dir / "telegram"),
-            ),
-        )
-        outbound_media_dir = config.outbound_media_dir
         exposure = channel_exposure_from_env(
             env,
             ChannelExposureEnv(
@@ -172,8 +186,8 @@ class TelegramChannelConfig:
         return cls(
             bot_token=token,
             session_dir=session,
-            inbound_media_dir=inbound_media_dir,
-            outbound_media_dir=outbound_media_dir,
+            inbound_media_dir=inbound_media_dir_from_config(config, provider="telegram"),
+            outbound_media_dir=config.outbound_media_dir,
             api_base=env.get("DEEPAGENTS_TALON_TELEGRAM_API_BASE", DEFAULT_API_BASE),
             exposure=exposure,
             poll_timeout_seconds=parse_float(
@@ -208,43 +222,66 @@ class TelegramChannelConfig:
 
 
 class _TelegramTransport:
-    """Small HTTP client for the Telegram Bot API."""
+    """Reusable asynchronous client for the Telegram Bot API."""
 
-    def __init__(self, *, api_base: str, token: str, timeout: float) -> None:
-        """Initialize the transport.
+    def __init__(
+        self,
+        *,
+        api_base: str,
+        token: str,
+        timeout: float,
+        http_transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """Validate transport settings without opening a client."""
+        self._api_base = _validate_api_base(api_base)
+        if not re.fullmatch(r"[A-Za-z0-9_:-]+", token):
+            msg = "Telegram bot token contains invalid characters"
+            raise ValueError(msg)
+        if not math.isfinite(timeout) or timeout <= 0:
+            msg = "Telegram request timeout must be finite and positive"
+            raise ValueError(msg)
+        self._token = token
+        self._timeout = timeout
+        self._http_transport = http_transport
+        self._client: httpx.AsyncClient | None = None
 
-        Args:
-            api_base: Telegram Bot API base URL.
-            token: Bot API authentication token.
-            timeout: Request timeout in seconds.
-        """
-        self.api_base = api_base.rstrip("/")
-        self.token = token
-        self.timeout = timeout
+    def open(self) -> None:
+        """Open the shared client for the channel lifecycle."""
+        if self._client is None:
+            self._client = self._new_client()
+
+    async def close(self) -> None:
+        """Release the shared client and its connections."""
+        client, self._client = self._client, None
+        if client is not None:
+            with _suppress_http_logs():
+                await client.aclose()
+
+    def _new_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=self._timeout,
+            follow_redirects=False,
+            trust_env=self._api_base.scheme == "https",
+            transport=self._http_transport,
+        )
+
+    @asynccontextmanager
+    async def _request_client(self) -> AsyncGenerator[httpx.AsyncClient]:
+        with _suppress_http_logs():
+            if self._client is not None:
+                yield self._client
+            else:
+                async with self._new_client() as client:
+                    yield client
+
+    def _url(self, path: str) -> httpx.URL:
+        return self._api_base.copy_with(
+            raw_path=self._api_base.raw_path.rstrip(b"/") + f"/{path}".encode("ascii"),
+        )
 
     async def call(self, method: str, **params: object) -> object:
-        """Call a Bot API method and return the decoded response.
-
-        Args:
-            method: Bot API method name (e.g. `getUpdates`).
-            **params: Request parameters passed as JSON body.
-
-        Returns:
-            JSON-decoded response body.
-
-        Raises:
-            _TelegramError: If the request fails or the API returns an error.
-        """
-        try:
-            return await asyncio.to_thread(self._request, method, params)
-        except _TelegramError as error:
-            log_debug_event(
-                logger,
-                "telegram.api.request.failed",
-                error_type=_telegram_error_type(error),
-                method=method,
-            )
-            raise
+        """Send exactly the Bot API method's JSON parameters and return its result."""
+        return await self._post(method, content=json.dumps(params).encode())
 
     async def upload(
         self,
@@ -254,84 +291,90 @@ class _TelegramTransport:
         file_path: Path,
         **params: object,
     ) -> object:
-        """Call a Bot API method with one local file as multipart form data.
-
-        Args:
-            method: Bot API method name (e.g. `sendPhoto`).
-            file_field: Multipart field name for the file parameter.
-            file_path: Local file path to upload.
-            **params: Additional form fields.
-
-        Returns:
-            JSON-decoded response body.
-
-        Raises:
-            _TelegramError: If the request fails or the API returns an error.
-        """
-        try:
-            return await asyncio.to_thread(self._upload, method, file_field, file_path, params)
-        except _TelegramError as error:
-            log_debug_event(
-                logger,
-                "telegram.api.upload.failed",
-                error_type=_telegram_error_type(error),
-                method=method,
+        """Upload one local file with the Bot API method's form parameters."""
+        data = {key: _form_field_value(value) for key, value in params.items() if value is not None}
+        filename = _C0_CONTROL_RE.sub("", file_path.name) or "file"
+        mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        with file_path.open("rb") as file:
+            return await self._post(
+                method, data=data, files={file_field: (filename, file, mime_type)}
             )
-            raise
 
-    def _request(self, method: str, params: dict[str, object]) -> object:
-        url = f"{self.api_base}/bot{self.token}/{method}"
-        body = json.dumps(params).encode()
-        request = urllib.request.Request(  # noqa: S310  # URL is constructed from config.
-            url,
-            data=body,
-            method="POST",
-            headers={"content-type": "application/json"},
-        )
-        return self._send_request(method, request)
-
-    def _upload(
+    async def _post(
         self,
         method: str,
-        file_field: str,
-        file_path: Path,
-        params: dict[str, object],
+        *,
+        content: bytes | None = None,
+        data: dict[str, str] | None = None,
+        files: dict[str, tuple[str, BinaryIO, str]] | None = None,
     ) -> object:
-        url = f"{self.api_base}/bot{self.token}/{method}"
-        boundary = f"deepagents-talon-{secrets.token_hex(16)}"
-        body = _encode_multipart_form(
-            params,
-            file_field=file_field,
-            file_path=file_path,
-            boundary=boundary,
-        )
-        request = urllib.request.Request(  # noqa: S310  # URL is constructed from config.
-            url,
-            data=body,
-            method="POST",
-            headers={
-                "content-type": f"multipart/form-data; boundary={boundary}",
-                "content-length": str(len(body)),
-            },
-        )
-        return self._send_request(method, request)
-
-    def _send_request(self, method: str, request: urllib.request.Request) -> object:
+        event = "telegram.api.upload.failed" if files is not None else "telegram.api.request.failed"
         try:
-            with urllib.request.urlopen(  # noqa: S310  # Bot API URL from config.
-                request,
-                timeout=self.timeout,
-            ) as response:
-                payload = json.loads(response.read().decode())
-        except (
-            OSError,
-            http.client.HTTPException,
-            json.JSONDecodeError,
-            UnicodeDecodeError,
-        ) as error:
+            async with self._request_client() as client:
+                response = await client.post(
+                    self._url(f"bot{self._token}/{method}"),
+                    content=content,
+                    headers={"content-type": "application/json"} if content is not None else None,
+                    data=data,
+                    files=files,
+                )
+            return _bot_api_result(response, method)
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
+            error_type = type(error).__name__
+            log_debug_event(logger, event, error_type=error_type, method=method)
             msg = f"Telegram Bot API request failed: {method}"
-            raise _TelegramError(msg) from error
-        return _validate_response(payload)
+            raise _TelegramError(msg, error_type=error_type) from None
+        except _TelegramError as error:
+            log_debug_event(logger, event, error_type=error.error_type, method=method)
+            raise
+
+    async def download(self, file_path: str, destination: Path, *, max_bytes: int) -> None:
+        """Download from a relative path that stays under the configured Bot API."""
+        msg = "Telegram getFile response contains an invalid relative file_path"
+        if not _FILE_PATH_RE.fullmatch(file_path) or {".", ".."}.intersection(file_path.split("/")):
+            raise ChannelMediaError(msg)
+        try:
+            url = self._url(f"file/bot{self._token}/{file_path}")
+        except httpx.InvalidURL:
+            raise ChannelMediaError(msg) from None
+        async with self._request_client() as client:
+            await download_bounded_media(client, url, destination, max_bytes=max_bytes)
+
+
+def _validate_api_base(value: str) -> httpx.URL:
+    msg = "Telegram API base must be an absolute HTTP(S) URL without userinfo, query, or fragment"
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        raise ValueError(msg) from None
+    authority = value.partition("://")[2].partition("/")[0]
+    if (
+        url.scheme not in {"http", "https"}
+        or not url.host
+        or "@" in authority
+        or any(char.isspace() for char in authority)
+        or any(char in value for char in "?#\\")
+    ):
+        raise ValueError(msg)
+    return url
+
+
+@contextmanager
+def _suppress_http_logs() -> Generator[None]:
+    """Keep credentials out of HTTPX and HTTPcore logs for this operation only."""
+
+    def allow_record(_record: logging.LogRecord) -> bool:
+        return not _TELEGRAM_HTTP_ACTIVE.get()
+
+    context_token = _TELEGRAM_HTTP_ACTIVE.set(True)
+    for source in _TELEGRAM_HTTP_LOGGERS:
+        source.addFilter(allow_record)
+    try:
+        yield
+    finally:
+        for source in _TELEGRAM_HTTP_LOGGERS:
+            source.removeFilter(allow_record)
+        _TELEGRAM_HTTP_ACTIVE.reset(context_token)
 
 
 class TelegramChannel:
@@ -354,10 +397,15 @@ class TelegramChannel:
             transport: Optional test transport implementing the Bot API.
         """
         self.config = config
-        self._transport = transport or _TelegramTransport(
-            api_base=config.api_base,
-            token=config.bot_token,
-            timeout=config.request_timeout_seconds,
+        self._owns_transport = transport is None
+        self._transport = (
+            transport
+            if transport is not None
+            else _TelegramTransport(
+                api_base=config.api_base,
+                token=config.bot_token,
+                timeout=config.request_timeout_seconds,
+            )
         )
         self._handler: MessageHandler | None = None
         self._reaction_handler: ReactionHandler | None = None
@@ -387,6 +435,8 @@ class TelegramChannel:
 
     async def start(self) -> None:
         """Load persisted offset, call getMe, and start the long-polling loop."""
+        if self._poll is not None:
+            return
         log_debug_event(
             logger,
             "telegram.channel.starting",
@@ -402,8 +452,15 @@ class TelegramChannel:
             self.config.inbound_media_dir.chmod(0o700)
         self._stopped.clear()
         self._offset = _load_offset(self.config.offset_file)
-        await self._identify_bot()
-        self._poll = asyncio.create_task(self._poll_updates(), name="talon:telegram:poll")
+        if self._owns_transport:
+            self._transport.open()
+        try:
+            await self._identify_bot()
+            self._poll = asyncio.create_task(self._poll_updates(), name="talon:telegram:poll")
+        except BaseException:
+            if self._owns_transport:
+                await self._transport.close()
+            raise
         log_debug_event(
             logger,
             "telegram.channel.started",
@@ -412,14 +469,20 @@ class TelegramChannel:
         )
 
     async def stop(self) -> None:
-        """Stop the polling task and mark the channel as disconnected."""
+        """Stop polling and release the HTTP client owned by the channel."""
         log_debug_event(logger, "telegram.channel.stopping", poll_active=self._poll is not None)
         self._stopped.set()
-        if self._poll is not None:
-            self._poll.cancel()
-            await asyncio.gather(self._poll, return_exceptions=True)
-            self._poll = None
-        self._status = ChannelStatus(provider="telegram", connected=False, detail="disconnected")
+        try:
+            if self._poll is not None:
+                self._poll.cancel()
+                await asyncio.gather(self._poll, return_exceptions=True)
+                self._poll = None
+        finally:
+            if self._owns_transport:
+                await self._transport.close()
+            self._status = ChannelStatus(
+                provider="telegram", connected=False, detail="disconnected"
+            )
         log_debug_event(logger, "telegram.channel.stopped")
 
     async def send_message(self, conversation_id: str, text: str) -> SendResult:
@@ -516,7 +579,7 @@ class TelegramChannel:
             log_debug_event(
                 logger,
                 "telegram.outbound.typing.failed",
-                error_type=_telegram_error_type(error),
+                error_type=error.error_type,
             )
 
     async def edit_message(self, conversation_id: str, message_id: str, text: str) -> SendResult:
@@ -551,7 +614,7 @@ class TelegramChannel:
             log_debug_event(
                 logger,
                 "telegram.bot.identification.failed",
-                error_type=_telegram_error_type(error),
+                error_type=error.error_type,
             )
             self._status = ChannelStatus(
                 provider="telegram",
@@ -623,15 +686,11 @@ class TelegramChannel:
                     if error.retry_after is not None
                     else self.config.poll_interval_seconds
                 )
-                logger.warning(
-                    "Telegram long-polling error; retrying after %.1fs: %s",
-                    delay,
-                    error,
-                )
+                logger.warning("Telegram long-polling error; retrying after %.1fs", delay)
                 log_debug_event(
                     logger,
                     "telegram.poll.retrying",
-                    error_type=_telegram_error_type(error),
+                    error_type=error.error_type,
                     retry_after_seconds=delay,
                     server_retry_after=error.retry_after is not None,
                 )
@@ -642,22 +701,6 @@ class TelegramChannel:
                 )
                 await asyncio.sleep(delay)
                 continue
-            except (urllib.error.URLError, TimeoutError) as error:
-                logger.warning("Telegram long-polling error; retrying after interval")
-                log_debug_event(
-                    logger,
-                    "telegram.poll.retrying",
-                    error_type=type(error).__name__,
-                    retry_after_seconds=self.config.poll_interval_seconds,
-                    server_retry_after=False,
-                )
-                self._status = ChannelStatus(
-                    provider="telegram",
-                    connected=False,
-                    detail="polling error",
-                )
-            except asyncio.CancelledError:
-                raise
             await asyncio.sleep(self.config.poll_interval_seconds)
 
     def _advance_offset(self, updates: list[dict[str, object]]) -> None:
@@ -717,12 +760,8 @@ class TelegramChannel:
         return self.config.pairing is not None and self.config.pairing.admits(message)
 
     async def _process_reaction(self, reaction: ChannelReaction) -> None:
-        if not _allows_telegram_reaction(
-            self._exposure,
-            self.config.allowed_user_ids,
-            reaction,
-        ) and not (
-            self.config.pairing is not None and self.config.pairing.admits_reaction(reaction)
+        if not admits_operator_reaction(
+            reaction, self._exposure, self.config.allowed_user_ids, self.config.pairing
         ):
             log_debug_event(
                 logger,
@@ -754,7 +793,7 @@ class TelegramChannel:
                 media_type=media_type,
                 message_id=message.message_id,
             )
-        except (ChannelMediaError, _TelegramError, urllib.error.URLError, TimeoutError) as error:
+        except (ChannelMediaError, _TelegramError, OSError) as error:
             logger.warning("Skipping Telegram inbound media after download failure")
             log_debug_event(
                 logger,
@@ -762,10 +801,10 @@ class TelegramChannel:
                 error_type=type(error).__name__,
                 media_type=media_type,
             )
-            metadata = dict(message.metadata)
-            metadata["has_media"] = False
-            metadata["media_error"] = str(error)
-            return replace(message, metadata=metadata)
+            return with_media_error(
+                message,
+                "Telegram media could not be stored" if isinstance(error, OSError) else str(error),
+            )
         path = str(destination)
         mime_type = _downloaded_mime_type(destination, dict(message.metadata))
         log_debug_event(
@@ -819,13 +858,8 @@ class TelegramChannel:
             file_id=file_id,
             suffix=suffix,
         )
-        download_url = f"{self.config.api_base}/file/bot{self.config.bot_token}/{file_path}"
-        await asyncio.to_thread(
-            _download_file,
-            download_url,
-            destination,
-            self.config.request_timeout_seconds,
-            self.config.max_media_bytes,
+        await self._transport.download(
+            file_path, destination, max_bytes=self.config.max_media_bytes
         )
         return destination
 
@@ -837,69 +871,6 @@ def _telegram_send_method(media_type: str) -> tuple[str, str]:
     if media_type == "video":
         return ("sendVideo", "video")
     return ("sendDocument", "document")
-
-
-def _encode_multipart_form(
-    params: Mapping[str, object],
-    *,
-    file_field: str,
-    file_path: Path,
-    boundary: str,
-) -> bytes:
-    """Encode request parameters and one file as multipart form data.
-
-    Args:
-        params: Form fields to include before the file field.
-        file_field: Multipart field name for the file parameter.
-        file_path: Local file path to upload.
-        boundary: Multipart boundary string.
-
-    Returns:
-        Multipart request body.
-    """
-    chunks: list[bytes] = []
-    for key, value in params.items():
-        if value is None:
-            continue
-        chunks.extend(
-            [
-                f"--{boundary}\r\n".encode(),
-                (
-                    f'Content-Disposition: form-data; name="{_form_header_value(key)}"\r\n\r\n'
-                ).encode(),
-                _form_field_value(value).encode(),
-                b"\r\n",
-            ],
-        )
-
-    mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-    chunks.extend(
-        [
-            f"--{boundary}\r\n".encode(),
-            (
-                "Content-Disposition: form-data; "
-                f'name="{_form_header_value(file_field)}"; '
-                f'filename="{_form_header_value(file_path.name)}"\r\n'
-            ).encode(),
-            f"Content-Type: {mime_type}\r\n\r\n".encode(),
-            file_path.read_bytes(),
-            b"\r\n",
-            f"--{boundary}--\r\n".encode(),
-        ],
-    )
-    return b"".join(chunks)
-
-
-_C0_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-
-
-def _form_header_value(value: str) -> str:
-    """Escape a string for safe inclusion in a multipart form-data header.
-
-    Strips all C0 control characters and DEL, then escapes backslashes and
-    double quotes to prevent header injection.
-    """
-    return _C0_CONTROL_RE.sub("", value).replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _form_field_value(value: object) -> str:
@@ -930,16 +901,6 @@ def _allows_telegram_message(
     ):
         return True
     return exposure.allows(message)
-
-
-def _allows_telegram_reaction(
-    exposure: ChannelExposure,
-    allowed_user_ids: frozenset[str],
-    reaction: ChannelReaction,
-) -> bool:
-    if reaction.sender_id is None:
-        return False
-    return reaction.sender_id in exposure.operator_ids or reaction.sender_id in allowed_user_ids
 
 
 _MIME_RE = re.compile(r"^[a-z]+/[a-z0-9.+\-]+$")
@@ -985,38 +946,45 @@ def _inbound_media_filename(
     file_id: str,
     suffix: str,
 ) -> str:
-    message = _safe_filename_part(message_id or "message")
-    token = _safe_filename_part(file_id)[-24:] or "file"
+    message = safe_filename_part(message_id or "message")[:64]
+    token = safe_filename_part(file_id)[-24:]
     return f"{message}_{token}{suffix}"
 
 
-def _safe_filename_part(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("._") or "file"
-
-
-def _validate_response(payload: object) -> object:
-    """Validate a Bot API response envelope and return the raw ``result`` value.
-
-    Args:
-        payload: Full Bot API response.
-
-    Returns:
-        The ``result`` field from the response.
-
-    Raises:
-        _TelegramError: If the response is not an object or reports an error.
-    """
-    if not isinstance(payload, dict):
+def _bot_api_result(response: httpx.Response, method: str) -> object:
+    if response.is_redirect:
+        msg = f"Telegram Bot API request redirected: {method}"
+        raise _TelegramError(msg)
+    try:
+        payload = json.loads(response.content.decode())
+    except ValueError as error:
+        if response.is_success:
+            msg = f"Telegram Bot API request failed: {method}"
+            raise _TelegramError(msg, error_type=type(error).__name__) from None
+        payload = None
+    values = cast("Mapping[str, object]", payload) if isinstance(payload, dict) else None
+    if not response.is_success or (values is not None and not values.get("ok", True)):
+        status = "" if response.is_success else f" (HTTP {response.status_code})"
+        msg = f"Telegram Bot API error: {method}{status}"
+        raise _TelegramError(msg, retry_after=_retry_after(values) if values is not None else None)
+    if values is None:
         msg = "Telegram Bot API response must be an object"
         raise _TelegramError(msg)
-    values = cast("Mapping[str, object]", payload)
-    if not values.get("ok", True):
-        description = values.get("description", "unknown error")
-        msg = f"Telegram Bot API error: {description}"
-        retry_after_raw = values.get("retry_after")
-        retry_after = float(retry_after_raw) if isinstance(retry_after_raw, (int, float)) else None
-        raise _TelegramError(msg, retry_after=retry_after)
     return values.get("result")
+
+
+def _retry_after(payload: Mapping[str, object]) -> float | None:
+    parameters = payload.get("parameters")
+    raw = payload.get("retry_after")
+    if isinstance(parameters, dict):
+        raw = parameters.get("retry_after", raw)
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+        return None
+    try:
+        seconds = float(raw)
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
 def _extract_result(result: object) -> dict[str, object]:
@@ -1356,47 +1324,6 @@ def _largest_photo_file_id(photo_sizes: object) -> str | None:
     best = max(sizes, key=_photo_size)
     file_id = best.get("file_id")
     return file_id if isinstance(file_id, str) else None
-
-
-def _download_file(url: str, destination: Path, timeout: float, max_bytes: int) -> None:
-    """Download a file from a URL to a local path.
-
-    Args:
-        url: Source URL.
-        destination: Destination file path.
-        timeout: Download timeout in seconds.
-        max_bytes: Maximum bytes to write before aborting.
-
-    Raises:
-        ChannelMediaError: If the remote file exceeds `max_bytes`.
-    """
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    request = urllib.request.Request(url)  # noqa: S310  # URL constructed from Bot API config.
-    with urllib.request.urlopen(  # noqa: S310  # download URL from Telegram API.
-        request,
-        timeout=timeout,
-    ) as response:
-        length = response.headers.get("content-length")
-        if length is not None:
-            try:
-                expected = int(length)
-            except ValueError:
-                expected = None
-            if expected is not None and expected > max_bytes:
-                msg = f"media file is too large: {expected} bytes exceeds {max_bytes}"
-                raise ChannelMediaError(msg)
-
-        total = 0
-        with destination.open("wb") as file:
-            while chunk := response.read(64 * 1024):
-                total += len(chunk)
-                if total > max_bytes:
-                    file.close()
-                    destination.unlink(missing_ok=True)
-                    msg = f"media file is too large: {total} bytes exceeds {max_bytes}"
-                    raise ChannelMediaError(msg)
-                file.write(chunk)
-    destination.chmod(0o600)
 
 
 # --- Offset persistence (ticket 23) ---

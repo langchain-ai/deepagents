@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -526,6 +527,60 @@ async def test_background_pool_cancelled_worker_does_not_trigger_completion() ->
     assert completed == []
 
 
+async def test_planner_tool_discovery_searches_only_the_dispatchable_catalog(
+    tmp_path: Path,
+) -> None:
+    @tool("ReadMe_ListIssues")
+    def list_issues() -> str:
+        """List open tickets."""
+        return "issues"
+
+    @tool
+    def hidden_issues() -> str:
+        """List open tickets from a skill-only server."""
+        return "hidden"
+
+    @tool
+    def list_projects() -> str:
+        """List projects and their owners."""
+        return "projects"
+
+    list_issues.metadata = {"_deepagents_talon_mcp": True}
+    hidden_issues.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_skill_only": True}
+    worker_dir = tmp_path / "agents" / "researcher"
+    worker_dir.mkdir(parents=True)
+    (worker_dir / "AGENTS.md").write_text(
+        "---\ndescription: Research tickets.\ntools: [list_projects]\n---\nResearch tickets.\n",
+        encoding="utf-8",
+    )
+    runtime = DeepAgentRuntime(
+        model=RecordingToolModel(responses=[AIMessage(content="ok")]),
+        tools=[list_issues, hidden_issues, list_projects],
+        assistant_dir=tmp_path,
+        include_web_tools=False,
+        env={},
+    )
+    await runtime.start()
+    try:
+        graph = runtime._create_planner_graph()
+        discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
+        roles = await discover.ainvoke({})
+        assert any(item["name"] == "researcher" for item in roles["agents"])
+        assert "ReadMe_ListIssues" not in json.dumps(roles)
+        result = await discover.ainvoke({"worker": "researcher", "query": "+issues"})
+        assert result == {
+            "worker": "researcher",
+            "attached_tools": ["list_projects"],
+            "selectable_matches": [{"name": "ReadMe_ListIssues", "summary": "List open tickets."}],
+        }
+        assert (await discover.ainvoke({"worker": "researcher", "query": "+nohits"}))[
+            "selectable_matches"
+        ] == []
+        assert "error" in await discover.ainvoke({"worker": "missing", "query": "issues"})
+    finally:
+        await runtime.stop()
+
+
 async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -534,12 +589,22 @@ async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool
 
     @tool
     def deploy_change(target: str) -> str:
-        """Execute a concrete change only available in the Main Agent tool catalog."""
+        """Deploy a change to the given target."""
         ran_ops.append(target)
         return f"deployed:{target}"
 
     planner_model = RecordingToolModel(
         responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_agent_tools",
+                        "id": "discover-1",
+                        "args": {"worker": "worker", "query": "+deploy +change"},
+                    }
+                ],
+            ),
             AIMessage(
                 content="",
                 tool_calls=[
@@ -630,6 +695,17 @@ async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool
         }
         assert expected_worker_tools.issubset(planner_tools)
 
+        discovery = next(
+            msg
+            for msg in planner_model._seen_messages[1]
+            if isinstance(msg, ToolMessage) and msg.tool_call_id == "discover-1"
+        )
+        assert json.loads(discovery.text)["selectable_matches"] == [
+            {
+                "name": "deploy_change",
+                "summary": "Deploy a change to the given target.",
+            }
+        ]
         assert ran_ops == ["staging"]
         assert len(completed) == 1
         assert completed[0].goal == "release-v2"
@@ -940,7 +1016,13 @@ async def test_main_and_planner_bind_and_restore_turn_context(
             assert current_authorization_handler() is authorize
             return {"messages": [AIMessage(content="planner" if planner else "main")]}
 
-        return SimpleNamespace(ainvoke=invoke)
+        async def get_state(_config: object) -> SimpleNamespace:
+            return SimpleNamespace(next=())
+
+        async def update_state(_config: object, _values: object) -> None:
+            pytest.fail("A completed thread should not need recovery")
+
+        return SimpleNamespace(ainvoke=invoke, aget_state=get_state, aupdate_state=update_state)
 
     monkeypatch.setattr(runtime, "_create_graph", lambda **kw: graph_for(**kw, planner=False))
     monkeypatch.setattr(

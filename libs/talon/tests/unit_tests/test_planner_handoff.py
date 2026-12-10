@@ -11,11 +11,11 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.archive import planner_history_tools
+from deepagents_talon.archive import ScanLimitError, conversation_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
@@ -196,8 +196,21 @@ class _FakeModelRequest:
         )
 
 
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [HumanMessage(content="Owner request")],
+        [
+            HumanMessage(content="Owner request"),
+            AIMessage(content="Searching"),
+            ToolMessage(content="Found", tool_call_id="search"),
+        ],
+        [AIMessage(content="No opener")],
+    ],
+)
 async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     tmp_path: Path,
+    messages: list[BaseMessage],
 ) -> None:
     planner_dir = tmp_path / "planner"
     planner_dir.mkdir()
@@ -209,7 +222,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
     base_request = _FakeModelRequest(
         tools=[other_tool, message_planner],
         system_message=SystemMessage(content="base"),
-        messages=[HumanMessage(content="Owner request")],
+        messages=messages,
     )
 
     seen: list[_FakeModelRequest] = []
@@ -243,6 +256,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
         goals_file.write_text("# Goals\n- Updated goal\n", encoding="utf-8")
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
         assert "Updated goal" in seen[-1].messages[0].text
+        assert seen[-1].messages[1:] == base_request.messages
 
         # Inside a subagent: hidden even when outer home token is True.
         sub_token = _IN_SUBAGENT.set(True)
@@ -264,6 +278,7 @@ async def test_planner_home_middleware_scopes_goals_and_tools_strictly_to_home(
         await middleware.awrap_model_call(base_request, capture)  # type: ignore[arg-type]
         assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file"]
         assert "Updated goal" in seen[-1].messages[0].text
+        assert seen[-1].messages[1:] == base_request.messages
     finally:
         PLANNER_HOME_CHECK.reset(home_token)
 
@@ -274,7 +289,11 @@ async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file
     goals_file = tmp_path / "planner" / "GOALS.md"
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
     middleware = PlannerGoalsMiddleware(backend=backend, goals_path=str(goals_file))
-    request = _FakeModelRequest(tools=[], system_message=SystemMessage(content="planner"))
+    request = _FakeModelRequest(
+        tools=[],
+        system_message=SystemMessage(content="planner"),
+        messages=[HumanMessage(content="Check progress")],
+    )
     seen: list[_FakeModelRequest] = []
 
     async def capture(req: _FakeModelRequest) -> str:
@@ -289,7 +308,24 @@ async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file
     await middleware.awrap_model_call(request, capture)  # type: ignore[arg-type]
     assert "Goal alpha" in seen[-1].messages[0].text
     assert all(item.system_message is request.system_message for item in seen)
-    assert not request.messages
+    assert seen[0].messages[1:] == seen[1].messages[1:] == request.messages
+
+    opener = request.messages[0]
+    old_goals = seen[0].messages[0]
+    fresh_goals = seen[-1].messages[0]
+    tool_result = ToolMessage(content="Progress found", tool_call_id="check")
+    followup = request.override(messages=[opener, AIMessage(content="Checking"), tool_result])
+    await middleware.awrap_model_call(followup, capture)  # type: ignore[arg-type]
+    assert seen[-1].messages[:2] == seen[-2].messages
+    assert seen[-1].messages[1:] == followup.messages
+
+    with_old_goals = request.override(messages=[*followup.messages, old_goals])
+    await middleware.awrap_model_call(with_old_goals, capture)  # type: ignore[arg-type]
+    assert seen[-1].messages == [fresh_goals, *with_old_goals.messages]
+
+    fallback = request.override(messages=[old_goals, tool_result])
+    await middleware.awrap_model_call(fallback, capture)  # type: ignore[arg-type]
+    assert seen[-1].messages == [fresh_goals, *fallback.messages]
 
 
 class _ScriptedChatModel(BaseChatModel):
@@ -414,12 +450,11 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
             assert forbidden not in planner_tools
 
         assert "<planner_goals" not in model.system_prompts[0]
-        assert "Track release" in model.model_messages[0][1].text
-        assert isinstance(model.model_messages[0][1], HumanMessage)
-        assert model.model_messages[0][-1].text == "[main_agent]\nTrack release"
-        assert "Track release" in model.model_messages[1][1].text
-        assert isinstance(model.model_messages[1][-1], ToolMessage)
-        (planner_dir / "GOALS.md").write_text("Follow up on v2.0", encoding="utf-8")
+        first, followup = model.model_messages
+        assert "Track release" in first[-2].text
+        assert first[-1].text == "[main_agent]\nTrack release"
+        assert followup[: len(first)] == first
+        assert isinstance(followup[-1], ToolMessage)
 
         # Second turn on the same persistent thread sees checkpointed history.
         second = await runtime.invoke_planner(
@@ -431,7 +466,11 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         )
         assert second.text == "noted"
         assert model.system_prompts[0] == model.system_prompts[-1]
-        assert "Follow up on v2.0" in model.model_messages[-1][1].text
+        latest = model.model_messages[-1]
+        assert latest[: len(first) - 2] == first[:-2]
+        assert latest[len(first) - 2] == first[-1]
+        assert "Track release" in latest[-2].text
+        assert latest[-1].text == "[main_agent]\nTarget is v2.0"
         await _assert_goals_not_checkpointed(runtime, "planner:0")
     finally:
         await runtime.stop()
@@ -486,8 +525,8 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert guidance not in other_prompt
         assert guidance in before_edit
         assert "<planner_goals" not in before_edit
-        assert "Secret owner goal" in model.model_messages[-1][1].text
-        assert isinstance(model.model_messages[-1][1], HumanMessage)
+        assert "Secret owner goal" in model.model_messages[-1][-2].text
+        assert isinstance(model.model_messages[-1][-1], HumanMessage)
         assert model.model_messages[-1][-1].text == "hi"
 
         (planner_dir / "GOALS.md").write_text("Updated owner goal", encoding="utf-8")
@@ -500,7 +539,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             )
         )
         assert model.system_prompts[-1] == before_edit
-        assert "Updated owner goal" in model.model_messages[-1][1].text
+        assert "Updated owner goal" in model.model_messages[-1][-2].text
         assert model.model_messages[-1][-1].text == "next"
         assert not any("Secret owner goal" in msg.text for msg in model.model_messages[-1])
         await _assert_goals_not_checkpointed(runtime, "home:0")
@@ -1025,8 +1064,9 @@ async def test_planner_off_retry_recovers_timed_out_delivery(
         await host.stop()
 
 
+@pytest.mark.parametrize("scoped_error", [False, True], ids=["results", "scoped-error"])
 async def test_old_home_loses_planner_history_access_during_rebind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scoped_error: bool
 ) -> None:
     channel = _operator_channel("owner-1")
     agent = _PlannerCapableAgent()
@@ -1034,19 +1074,19 @@ async def test_old_home_loses_planner_history_access_during_rebind(
     release_search = asyncio.Event()
     denied: list[str] = []
     calls = {
-        "search_planner_history": {"query": "private update"},
-        "read_planner_history": {"session_id": "planner:0"},
-        "list_planner_history": {},
+        "search_conversations": {"source": "planner", "query": "private update"},
+        "read_conversation": {"source": "planner", "session_id": "planner:0"},
+        "list_conversations": {"source": "planner"},
     }
     config = TalonConfig.from_env({}, base_home=tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     async with open_archive(tmp_path / "history.sqlite") as archive:
         tools = {
             item.name: item
-            for item in planner_history_tools(archive, current_planner_history_scope)
+            for item in conversation_tools(
+                archive, current_planner_history_scope, planner_scope=current_planner_history_scope
+            )
         }
-        for item in tools.values():
-            item.handle_tool_error = False
         search_page = archive.search_page
 
         async def paused_search(
@@ -1054,6 +1094,9 @@ async def test_old_home_loses_planner_history_access_during_rebind(
         ) -> SearchPage:
             captured_search.set()
             await release_search.wait()
+            if scoped_error:
+                msg = "private scan position"
+                raise ScanLimitError(msg, resume=42)
             return await search_page(scope, query=query, after=after, limit=limit)
 
         monkeypatch.setattr(archive, "search_page", paused_search)
@@ -1064,13 +1107,11 @@ async def test_old_home_loses_planner_history_access_during_rebind(
                 await request.planner_message_handler("Record a private update")
             else:
                 with _planner_home_scope(request):
-                    search = tools["search_planner_history"]
-                    with pytest.raises(ToolException, match="Home Conversation"):
-                        await search.ainvoke(calls[search.name])
+                    search = tools["search_conversations"]
+                    assert "Home Conversation" in await search.ainvoke(calls[search.name])
                     denied.append("in-flight search")
                     for name, arguments in calls.items():
-                        with pytest.raises(ToolException, match="Home Conversation"):
-                            await tools[name].ainvoke(arguments)
+                        assert "Home Conversation" in await tools[name].ainvoke(arguments)
                         denied.append(name)
             return AgentResult(text="done")
 

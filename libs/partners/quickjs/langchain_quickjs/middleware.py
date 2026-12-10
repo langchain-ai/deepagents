@@ -70,7 +70,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MEMORY_LIMIT = 64 * 1024 * 1024
 _DEFAULT_TIMEOUT = 5.0
 _DEFAULT_MAX_PTC_CALLS = 256
-_DEFAULT_MAX_RESULT_CHARS = 4_000
+_DEFAULT_MAX_RESULT_CHARS = 40_000
 _DEFAULT_TOOL_NAME = "eval"
 
 
@@ -178,7 +178,7 @@ class CodeInterpreterMiddleware(
         max_result_chars: Result and stdout blocks are independently
             truncated to this many characters before being sent back to
             the model. Console buffering is also bounded to this value
-            during collection. Default 4000.
+            during collection. Default 40000.
         capture_console: If `True`, install a `console` object that
             buffers `console.log/warn/error` calls and emits them in
             `<stdout>` blocks alongside the result. Default `True`.
@@ -224,8 +224,9 @@ class CodeInterpreterMiddleware(
 
             Tools with `extras["defer_loading"]` stay callable from code but
             are left out of the prompt's API reference until tool search
-            finds them. `ProviderToolSearchMiddleware` sets that flag per
-            model call, so list it before this middleware.
+            finds them, and out of `Object.keys(tools)`.
+            `ProviderToolSearchMiddleware` sets that flag per model call, so
+            list it before this middleware.
         fs: Backend for a Node-style `fs` global in code: `readFile`,
             `writeFile`, `readdir`, `access`, and `rm`, also under
             `fs.promises`. `None` (default) gives code no `fs`. `True` uses

@@ -26,6 +26,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.types import Command
 from mcp.client.session import ClientSession
 from mcp.types import (
     ElicitRequest,
@@ -219,6 +220,8 @@ async def test_mcp_binding_preserves_optional_nested_schema(
         model=model, messages=[HumanMessage("write a song")], tools=[tool, local]
     )
     middleware = talon_mcp_middleware()
+    local_bound = model.bind_tools([local])
+    local_payload = model._get_request_payload(request.messages, **local_bound.kwargs)
 
     def bind(passed: ModelRequest) -> ModelRequest:
         bound = model.bind_tools(passed.tools)
@@ -227,7 +230,7 @@ async def test_mcp_binding_preserves_optional_nested_schema(
         remote_definition = definitions[0] if responses else definitions[0]["function"]
         local_definition = definitions[1] if responses else definitions[1]["function"]
         assert remote_definition.get("strict") is (False if responses else None)
-        assert "strict" not in local_definition
+        assert definitions[1] == local_payload["tools"][0]
         assert remote_definition["parameters"] == original
         assert local_definition["parameters"] == original
         return passed
@@ -558,7 +561,7 @@ async def test_real_elicitation_cancels_and_resumes(
         AgentRequest(conversation_id="test", text="test", approval_handler=unexpected_approval),
         state["__interrupt__"],
     )
-    result = await graph.ainvoke(resume, config)
+    result = await graph.ainvoke(Command(resume=resume), config)
 
     assert not result.get("__interrupt__")
     assert result["messages"][-1].content[0]["text"] == "cancelled"

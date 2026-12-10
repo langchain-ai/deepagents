@@ -121,7 +121,7 @@ def test_quickjs_bindings_without_schema_reference() -> None:
     prepared = MCPProviderToolSearchMiddleware([mcp_lookup])._prepare(request)
     prompt = interpreter._prepare_for_call(prepared)
     slot = interpreter._slot_id(request.state)
-    assert interpreter._ptc_tools_by_slot[slot][0].name == "mcp_lookup"
+    assert interpreter._ptc_tools_by_slot[slot].tools[0].name == "mcp_lookup"
     assert "REMOTE_SCHEMA_SENTINEL" not in prompt
     eager_prompt = interpreter._prepare_for_call(request.override(model=MagicMock()))
     assert "REMOTE_SCHEMA_SENTINEL" in eager_prompt

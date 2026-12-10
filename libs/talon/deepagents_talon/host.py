@@ -80,6 +80,7 @@ from deepagents_talon.mcp_auth import (
     extract_loopback_oauth_callback_url,
     extract_oauth_callback_url,
 )
+from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL, MCP_CONFIG_UPDATE_TOOL
 from deepagents_talon.media import (
     build_inbound_text,
     build_model_content,
@@ -2279,6 +2280,9 @@ class TalonHost:
             self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
             return
         if channel is None and (channel := await self.origin_channel(job.origin)) is None:
+            if job.recoverable_one_shot:
+                msg = "No channel serves the one-shot's origin"
+                raise RuntimeError(msg)
             logger.warning("No channel serves cron job %s; dropping its result", job.id)
             return
         target = _scheduled_target(channel, job)
@@ -2287,6 +2291,9 @@ class TalonHost:
         )
         if not result.success and self._origin_revoked(job.origin):
             raise ScheduledRunRevokedError(_WITHHELD_RESULT_MESSAGE)
+        if not result.success and job.recoverable_one_shot:
+            msg = "Origin channel did not confirm delivery"
+            raise RuntimeError(msg)
         if result.success and not is_silent(text):
             provider = _channel_key(channel, job.origin.channel)
             chat = job.origin.history_chat or job.origin.conversation_id
@@ -3401,6 +3408,11 @@ def _scheduled_metadata(job: CronJob) -> dict[str, object]:
         "channel": job.origin.channel,
         "cron_job_id": job.id,
         "cron_job_name": job.name,
+        **(
+            {"cron_occurrence_id": job.occurrence_id, "cron_attempt": job.attempt}
+            if job.occurrence_id
+            else {}
+        ),
         "origin_conversation_id": job.origin.conversation_id,
         "cron_origin_message_id": job.origin.message_id,
         "cron_origin_sender_id": job.origin.sender_id,
@@ -3415,9 +3427,10 @@ def _conversation_key(provider: str, conversation_id: str) -> str:
 
 def _format_planner_delivery_prompt(message: str) -> str:
     return (
-        "The persistent Planner sent the following message for the Owner. "
-        "Relay or contextualize it concisely in your reply, or stay silent if nothing needs to "
-        "be sent.\n\n<planner_message>\n"
+        "The persistent Planner sent the following message. If it explicitly requests work "
+        "for Main, handle it within existing approval controls and send the receipt back via "
+        "`message_planner`, not as an Owner reply. Otherwise, relay only Owner-directed content "
+        "concisely, or stay silent if nothing needs to be sent.\n\n<planner_message>\n"
         f"{message}\n</planner_message>"
     )
 
@@ -3498,7 +3511,7 @@ def _format_tool_approval_prompt(
         tool_name = name if isinstance(name, str) and name else "unknown"
         lines.append(f"{index}. `{tool_name}`")
         args = action.get("args")
-        if tool_name == "update_mcp_server":
+        if tool_name in {MCP_CONFIG_UPDATE_TOOL, MCP_CONFIG_BATCH_TOOL}:
             args = _mcp_approval_args(args)
         if isinstance(args, dict) and args:
             lines.append(f"Args: `{_json_preview(args)}`")

@@ -2,6 +2,17 @@
 
 # Deep Agents Changelog
 
+## [0.7.49](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.48...deepagents==0.7.49) (2026-12-10)
+
+### Bug Fixes
+
+- Raised the minimum supported versions of LangSmith and LangGraph in the SDK ([#8337](https://github.com/langchain-ai/deepagents/pull/8337)).
+
+### Dependencies
+
+- `langgraph`: `>=1.3.0,<2.0.0` → `>=1.3.2,<2.0.0`
+- `langsmith`: `>=0.16.10` → `>=0.16.11`
+
 ## [0.7.48](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.47...deepagents==0.7.48) (2026-12-09)
 
 ### Features

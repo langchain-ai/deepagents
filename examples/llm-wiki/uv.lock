@@ -303,10 +303,10 @@ requires-dist = [
     { name = "langchain", specifier = ">=1.5.3,<2.0.0" },
     { name = "langchain-anthropic", specifier = ">=1.9.0,<2.0.0" },
     { name = "langchain-aws", marker = "extra == 'aws'", specifier = ">=1.10.2,<2.0.0" },
-    { name = "langchain-core", specifier = ">=1.9.2,<2.0.0" },
+    { name = "langchain-core", specifier = ">=1.9.3,<2.0.0" },
     { name = "langchain-google-genai", specifier = ">=4.4.3,<5.0.0" },
     { name = "langchain-quickjs", marker = "extra == 'quickjs'", specifier = ">=0.4.0" },
-    { name = "langgraph", specifier = ">=1.3.0,<2.0.0" },
+    { name = "langgraph", specifier = ">=1.3.1,<2.0.0" },
     { name = "langsmith", specifier = ">=0.16.10" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pillow", marker = "extra == 'video'", specifier = ">=12.3.0" },
@@ -628,7 +628,7 @@ wheels = [
 
 [[package]]
 name = "langchain-core"
-version = "1.9.2"
+version = "1.9.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -644,9 +644,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "uuid-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/fb/2dcac350b7613ddb3f48ab1b7078d5de1ab89380d87a34ec9ccb43e26328/langchain_core-1.9.2.tar.gz", hash = "sha256:52d852ce8265d81841e1daf577a641fd39a622f681035f22ce15c76997f17064", size = 1036845, upload-time = "2026-12-07T02:05:18.657Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/5f/436d99f6a6b38abce39308821252a64a84266850b549b6a4ec909c211005/langchain_core-1.9.3.tar.gz", hash = "sha256:a92523cb5010380be076003aab4c08639a420197c9a4a76e120b08d4c5a5dcd6", size = 1040210, upload-time = "2026-12-09T19:29:50.715Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/08/c5/48edcefcb3139daf02d2758940b9705748c7142d25e93e752399080ae53c/langchain_core-1.9.2-py3-none-any.whl", hash = "sha256:db029a1725c307cc2f525d03329e1fccec32f347e0293d9ec5afb58b2f123717", size = 595724, upload-time = "2026-12-07T02:05:16.701Z" },
+    { url = "https://files.pythonhosted.org/packages/80/b6/d5f77d203011283bfb97ff6fd6c5b9f986a0bb6fa753eb0f976c57e39bbb/langchain_core-1.9.3-py3-none-any.whl", hash = "sha256:50793cb59df4c466f0542c0be211f6461f0d49c033f35530003b89145ac3663a", size = 597253, upload-time = "2026-12-09T19:29:48.97Z" },
 ]
 
 [[package]]
@@ -678,7 +678,7 @@ wheels = [
 
 [[package]]
 name = "langgraph"
-version = "1.3.0"
+version = "1.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
@@ -688,9 +688,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "xxhash" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/d3/c6906902ad8f5427f32aef18ffabba4e08167fc4738b3763edb1a23334ab/langgraph-1.3.0.tar.gz", hash = "sha256:011e29436a8b2d5f5d0cdf7a41f77b4c13014e5e77cae902440037d158cca4ec", size = 793964, upload-time = "2026-12-08T22:33:05.201Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/d5/25cbfe77e1a433359ead8c63ef61115e0a682d70c930465a63085231db31/langgraph-1.3.1.tar.gz", hash = "sha256:e0169822ea2e976dce37c8f29e377c529ddae78ffed013491315a5a11fd5fe77", size = 801502, upload-time = "2026-12-10T01:27:59.179Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/42/1c/aae83e8b97eb26ddfc6ca259f5234c34ae6f550f349122dc75899a5e3999/langgraph-1.3.0-py3-none-any.whl", hash = "sha256:ea87d14f1b66609d8ca004b6981237d6ab82e2e2b05ec0a10c0b8e042f54cde5", size = 267927, upload-time = "2026-12-08T22:33:03.933Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/89/cadcd349a9b3c537039c5d3f3750a5afe90969cb61bcc8887f83f58e9756/langgraph-1.3.1-py3-none-any.whl", hash = "sha256:9c7dfa7065daa5e8641c3ab3958166b3576fa3c911802a2ebe74995586958fe1", size = 270850, upload-time = "2026-12-10T01:27:57.54Z" },
 ]
 
 [[package]]

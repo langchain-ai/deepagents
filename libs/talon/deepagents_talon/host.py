@@ -2280,14 +2280,21 @@ class TalonHost:
             self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
             return
         if channel is None and (channel := await self.origin_channel(job.origin)) is None:
+            if job.recoverable_one_shot:
+                msg = "No channel serves the one-shot's origin"
+                raise RuntimeError(msg)
             logger.warning("No channel serves cron job %s; dropping its result", job.id)
             return
         target = _scheduled_target(channel, job)
         result = await send_with_retry(
-            lambda: self._send_scheduled_result(channel, job.origin, target, text)
+            lambda: self._send_scheduled_result(channel, job.origin, target, text),
+            max_retries=0 if job.recoverable_one_shot else 2,
         )
         if not result.success and self._origin_revoked(job.origin):
             raise ScheduledRunRevokedError(_WITHHELD_RESULT_MESSAGE)
+        if not result.success and job.recoverable_one_shot:
+            msg = "Origin channel did not confirm delivery"
+            raise RuntimeError(msg)
         if result.success and not is_silent(text):
             provider = _channel_key(channel, job.origin.channel)
             chat = job.origin.history_chat or job.origin.conversation_id
@@ -3402,6 +3409,11 @@ def _scheduled_metadata(job: CronJob) -> dict[str, object]:
         "channel": job.origin.channel,
         "cron_job_id": job.id,
         "cron_job_name": job.name,
+        **(
+            {"cron_occurrence_id": job.occurrence_id, "cron_attempt": job.attempt}
+            if job.occurrence_id
+            else {}
+        ),
         "origin_conversation_id": job.origin.conversation_id,
         "cron_origin_message_id": job.origin.message_id,
         "cron_origin_sender_id": job.origin.sender_id,

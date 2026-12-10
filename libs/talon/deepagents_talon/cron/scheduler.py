@@ -8,9 +8,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
+import weakref
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path  # noqa: TC003
 
+from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
 from deepagents_talon.cron.jobs import CronJob, CronJobStore
 from deepagents_talon.observability import log_event
 
@@ -22,6 +27,9 @@ DEFAULT_TICK_SECONDS = 60.0
 RunCronJob = Callable[[CronJob], Awaitable[str]]
 DeliverCronResult = Callable[[CronJob, str], Awaitable[None]]
 NowFactory = Callable[[], datetime]
+
+_TICK_LOCKS: weakref.WeakValueDictionary[Path, threading.Lock] = weakref.WeakValueDictionary()
+_TICK_LOCKS_GUARD = threading.Lock()
 
 
 class PersistentCronScheduler:
@@ -55,6 +63,9 @@ class PersistentCronScheduler:
         self.now = now or (lambda: datetime.now(UTC))
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
+        with _TICK_LOCKS_GUARD:
+            self._tick_lock = _TICK_LOCKS.get(store.path) or threading.Lock()
+            _TICK_LOCKS[store.path] = self._tick_lock
 
     async def start(self) -> None:
         """Start the scheduler ticker."""
@@ -79,7 +90,17 @@ class PersistentCronScheduler:
         The sweep runs first and due jobs run one after another inside the
         tick, so it never removes a job that is mid-run.
         """
+        if not self._tick_lock.acquire(blocking=False):
+            return
+        try:
+            await self._tick_jobs()
+        finally:
+            self._tick_lock.release()
+
+    async def _tick_jobs(self) -> None:
         current = self.now()
+        for job in self.store.stop_one_shots(now=current):
+            await self._report_one_shot_stop(job)
         for job in self.store.claim_expired_planner_wakes(now=current):
             await self._report_expired_planner_wake(job)
         self._discard_finished(current)
@@ -146,7 +167,9 @@ class PersistentCronScheduler:
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
         """Offer due wakes without acknowledging them at enqueue time."""
-        claimed = self.store.advance_next_run(job.id, now=now)
+        claimed = self.store.advance_next_run(
+            job.id, now=self.now() if job.recoverable_one_shot else now
+        )
         if claimed is None:
             return
 
@@ -157,7 +180,15 @@ class PersistentCronScheduler:
             job_name=claimed.name,
             conversation_id=claimed.origin.conversation_id,
             next_run_at=None if claimed.next_run_at is None else claimed.next_run_at.isoformat(),
+            **(
+                {"occurrence_id": claimed.occurrence_id, "attempt": claimed.attempt}
+                if claimed.occurrence_id
+                else {}
+            ),
         )
+        if claimed.recoverable_one_shot:
+            await self._run_one_shot(claimed)
+            return
         try:
             text = await self.run_job(claimed)
         except Exception as exc:
@@ -185,6 +216,73 @@ class PersistentCronScheduler:
         if claimed.planner_wake:
             return
         self.store.mark_job_run(claimed.id, status="ok", error=None, now=self.now())
+        if (error := await self._deliver_output(claimed, text)) is not None:
+            self.store.mark_job_run(
+                claimed.id, status="error", error=f"delivery failed: {error}", now=self.now()
+            )
+
+    async def _run_one_shot(self, job: CronJob) -> None:
+        try:
+            text = await self.run_job(job)
+        except Exception as exc:
+            logger.exception("Cron job %s failed", job.id)
+            if isinstance(exc, SafeCronModelError):
+                error = "Transient model connection failure before any work was dispatched."
+            elif isinstance(exc, CronOwnerActionRequiredError):
+                error = f"{exc} Earlier effects are unknown; verify before retrying."
+            else:
+                error = (
+                    f"Execution failed ({type(exc).__name__}). "
+                    "Outcome unknown; verify effects before retrying."
+                )
+            await self._settle_one_shot(job, error, safe_retry=isinstance(exc, SafeCronModelError))
+            return
+        if not self.store.is_current_one_shot(job):
+            return
+        if await self._deliver_output(job, text) is not None:
+            await self._settle_one_shot(
+                job, "Result delivery failed. Delivery outcome unknown; verify before retrying."
+            )
+        else:
+            self.store.finish_one_shot(job, now=self.now(), error=None)
+
+    async def _settle_one_shot(self, job: CronJob, error: str, *, safe_retry: bool = False) -> None:
+        updated = self.store.finish_one_shot(
+            job, now=self.now(), error=error, safe_retry=safe_retry
+        )
+        if updated is None:
+            return
+        if updated.next_run_at is None:
+            await self._report_one_shot_stop(updated)
+        else:
+            log_event(
+                logger,
+                "cron.retry_scheduled",
+                job_id=job.id,
+                occurrence_id=job.occurrence_id,
+                attempt=job.attempt,
+                retry_at=updated.next_run_at.isoformat(),
+                error=error,
+            )
+
+    async def _report_one_shot_stop(self, job: CronJob) -> None:
+        log_event(
+            logger,
+            "cron.one_shot_stopped",
+            job_id=job.id,
+            occurrence_id=job.occurrence_id,
+            attempt=job.attempt,
+            error=job.last_error,
+        )
+        try:
+            await self.deliver_result(
+                replace(job, deliver_to="thread"),
+                f"Scheduled job {job.id} stopped: {job.last_error}",
+            )
+        except Exception:
+            logger.exception("Could not deliver terminal notice for cron job %s", job.id)
+
+    async def _deliver_output(self, claimed: CronJob, text: str) -> str | None:
         log_event(
             logger,
             "cron.success",
@@ -200,7 +298,7 @@ class PersistentCronScheduler:
                 job_id=claimed.id,
                 job_name=claimed.name,
             )
-            return
+            return None
         if text:
             try:
                 await self.deliver_result(claimed, text)
@@ -213,13 +311,7 @@ class PersistentCronScheduler:
                     job_name=claimed.name,
                     error=str(exc),
                 )
-                self.store.mark_job_run(
-                    claimed.id,
-                    status="error",
-                    error=f"delivery failed: {exc}",
-                    now=self.now(),
-                )
-                return
+                return str(exc)
             log_event(
                 logger,
                 "cron.delivery",
@@ -227,6 +319,7 @@ class PersistentCronScheduler:
                 job_name=claimed.name,
                 conversation_id=claimed.origin.conversation_id,
             )
+        return None
 
 
 def is_silent(text: str) -> bool:

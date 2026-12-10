@@ -533,12 +533,16 @@ class PlannerEvent:
         text: Event payload delivered to the Planner.
         goal: Optional Goal label associated with this event.
         wake: Persisted wake claim, if this event requires acknowledgment.
+        source_run_id: LangSmith run that queued this event, if available.
+        revision_id: Revision metadata from the enqueueing trace, if available.
     """
 
     source: PlannerEventSource
     text: str
     goal: str | None = None
     wake: CronJob | None = None
+    source_run_id: str | None = None
+    revision_id: str | None = None
 
 
 def format_planner_events(events: Sequence[PlannerEvent]) -> str:

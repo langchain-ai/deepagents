@@ -10,12 +10,17 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from deepagents.middleware import MemoryMiddleware
+from deepagents.middleware.memory import MemoryState
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langgraph.errors import GraphInterrupt
+from langgraph.runtime import Runtime
+from langgraph.store.memory import InMemoryStore
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -26,7 +31,6 @@ if TYPE_CHECKING:
     from langchain.messages import ToolCall
     from langchain_core.language_models import BaseChatModel
     from langgraph.prebuilt.tool_node import ToolCallRequest
-    from langgraph.runtime import Runtime
 
 from deepagents_code import _env_vars
 from deepagents_code._cli_context import CLIContextSchema
@@ -2526,18 +2530,10 @@ class TestCreateCliAgentMemoryAutoSave:
         mock_settings.project_root = None
         return mock_settings
 
-    def _capture_system_prompt(
+    def _create_memory(
         self, tmp_path: Path, *, memory_auto_save: bool
-    ) -> object:
+    ) -> MemoryMiddleware[CLIContextSchema]:
         mock_settings = self._mock_settings(tmp_path)
-        captured: list[object] = []
-
-        class FakeMemoryMiddleware:
-            """Capture the system_prompt arg passed to MemoryMiddleware."""
-
-            def __init__(self, **kwargs: Any) -> None:
-                captured.append(kwargs.get("system_prompt", "__unset__"))
-
         mock_agent = Mock()
         mock_agent.with_config.return_value = mock_agent
 
@@ -2545,11 +2541,10 @@ class TestCreateCliAgentMemoryAutoSave:
         with (
             patch("deepagents_code.agent.credentials", mock_settings),
             patch("deepagents_code.agent.PluginSkillsMiddleware"),
-            patch("deepagents_code.agent.MemoryMiddleware", FakeMemoryMiddleware),
             patch(
                 "deepagents_code.agent.create_deep_agent",
                 return_value=mock_agent,
-            ),
+            ) as create_agent,
             patch(
                 "deepagents._models.init_chat_model",
                 return_value=fake_model,
@@ -2564,19 +2559,68 @@ class TestCreateCliAgentMemoryAutoSave:
                 enable_shell=False,
             )
 
-        assert len(captured) == 1
-        return captured[0]
+        return next(
+            item
+            for item in create_agent.call_args.kwargs["middleware"]
+            if isinstance(item, MemoryMiddleware)
+        )
 
-    def test_auto_save_on_uses_default_prompt(self, tmp_path: Path) -> None:
-        """Default (auto-save on) leaves the middleware's default prompt in place."""
-        system_prompt = self._capture_system_prompt(tmp_path, memory_auto_save=True)
-        # No override passed -> MemoryMiddleware keeps its default persistence prompt.
-        assert system_prompt == "__unset__"
+    @pytest.mark.parametrize("async_call", [False, True])
+    async def test_auto_save_follows_live_approval_mode(
+        self, tmp_path: Path, *, async_call: bool
+    ) -> None:
+        """A live toggle changes the next model prompt while retaining loaded memory."""
+        from deepagents_code.approval_mode import (
+            APPROVAL_MODE_NAMESPACE,
+            approval_mode_key,
+            approval_mode_payload,
+        )
+
+        memory = self._create_memory(tmp_path, memory_auto_save=True)
+        store = InMemoryStore()
+        key = approval_mode_key("thread-1")
+        runtime = Runtime(
+            context=CLIContextSchema(thread_id="thread-1", approval_mode_key=key),
+            store=store,
+        )
+        state = MemoryState(
+            messages=[], memory_contents={memory.sources[0]: "Use American English."}
+        )
+        request = ModelRequest(
+            model=_make_fake_chat_model(),
+            state=state,
+            messages=[],
+            tools=[],
+            runtime=runtime,
+        )
+        prompts: list[str] = []
+
+        def capture(request: ModelRequest[CLIContextSchema]) -> ModelResponse:
+            prompts.append(request.system_prompt or "")
+            return ModelResponse(result=[])
+
+        handler = AsyncMock(side_effect=capture)
+        for mode in ("manual", "auto", "manual"):
+            await store.aput(
+                APPROVAL_MODE_NAMESPACE, key, approval_mode_payload(mode=mode)
+            )
+            if async_call:
+                await memory.awrap_model_call(request, handler)
+            else:
+                memory.wrap_model_call(request, capture)
+
+        manual, auto, restored = prompts
+        assert "Use American English." in manual
+        assert "Use American English." in auto
+        assert "**Learning from feedback:**" in manual
+        assert "**Learning from feedback:**" not in auto
+        assert "only when the user explicitly asks" in auto
+        assert restored == manual
 
     def test_auto_save_off_uses_readonly_prompt(self, tmp_path: Path) -> None:
         """Auto-save off swaps in the Code-owned read-only prompt."""
-        system_prompt = self._capture_system_prompt(tmp_path, memory_auto_save=False)
-        assert system_prompt is _MEMORY_READONLY_SYSTEM_PROMPT
+        memory = self._create_memory(tmp_path, memory_auto_save=False)
+        assert memory.system_prompt is _MEMORY_READONLY_SYSTEM_PROMPT
 
         formatted = _MEMORY_READONLY_SYSTEM_PROMPT.format(
             agent_memory="(No memory loaded)"

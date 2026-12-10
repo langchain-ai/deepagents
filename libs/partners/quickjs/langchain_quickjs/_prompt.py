@@ -56,11 +56,16 @@ FS_SYSTEM_PROMPT = """
 
 `fs` is a global over this agent's files, the same files your file tools see. \
 Its functions return Promises, as Node's `fs/promises` does (`fs.promises` is \
-the same API), and read and write UTF-8 text only. Paths are absolute; relative \
+the same API), and read and write UTF-8 text. Paths are absolute; relative \
 paths resolve from `/`.
 
 - `await fs.readFile(path)` returns the whole file as a string, without line \
-numbers or headers, as in `JSON.parse(await fs.readFile("/a.json"))`.
+numbers or headers, as in `JSON.parse(await fs.readFile("/a.json"))`. \
+`await fs.readFile(path, "base64")` returns any file, such as an image, as base64.
+- To look at an image, make it the final value: `({type: "image", base64: \
+await fs.readFile("/chart.png", "base64"), mime_type: "image/png"})`. Set \
+`mime_type` to the file's actual format, such as `image/jpeg` for a JPEG. An \
+array of images and strings shows each in order.
 - `await fs.writeFile(path, text)` creates or replaces a file, creating parent \
 directories.
 - `await fs.readdir(dir)` lists entry names. `await fs.access(path)` rejects \

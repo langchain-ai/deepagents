@@ -247,9 +247,10 @@ class CodeInterpreterMiddleware(
             the backend `create_deep_agent` gives its file tools; with any
             other agent factory, pass the backend itself. One middleware
             instance with `fs=True` serves one agent's backend. `fs` reads
-            and writes UTF-8 text only and has only async functions. A file
-            too big for the QuickJS heap (`memory_limit`) ends the eval with
-            `MarshalError`.
+            UTF-8 text or base64, writes UTF-8 text, and has only async
+            functions. A final value of `{type: "image", base64, mime_type}`
+            shows the model the image. A file too big for the QuickJS heap
+            (`memory_limit`) ends the eval with `MarshalError`.
 
             !!! danger
                 `fs` calls the backend directly, not the file tools, so no
@@ -384,8 +385,12 @@ class CodeInterpreterMiddleware(
             outcome: EvalOutcome,
             tool_call_id: str | None,
         ) -> ToolMessage:
+            text = format_outcome(outcome, max_result_chars=max_chars)
+            content: str | list[str | dict[str, Any]] = text
+            if outcome.blocks is not None:
+                content = [{"type": "text", "text": text}, *outcome.blocks]
             return ToolMessage(
-                content=format_outcome(outcome, max_result_chars=max_chars),
+                content=content,
                 tool_call_id=tool_call_id,
                 name=tool_name,
             )

@@ -2085,3 +2085,43 @@ class TestHiddenPathPermissions:
         rule = FilesystemPermission(operations=["write"], paths=["/**"], mode="interrupt")
         when = _make_fs_when_predicate([rule], "write", "file_path", "exact")
         assert when(_FakeReq({"file_path": file_path})) is True
+
+
+@pytest.mark.parametrize("mode", ["allow", "deny", "interrupt"])
+async def test_edit_indentation_hint_respects_read_access(tmp_path, mode):
+    target = tmp_path / "target.py"
+    original = "def value():\n    return 1\n"
+    target.write_text(original)
+    _symlink(tmp_path / "alias.py", target)
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    rules = [FilesystemPermission(operations=["read"], paths=["/target.py"], mode=mode)]
+    tool = next(t for t in FilesystemMiddleware(backend=backend).tools if t.name == "edit_file")
+    args = {"file_path": "/alias.py", "old_string": "def value():\n  return 1", "new_string": "replacement"}
+    for result in (
+        _invoke_with_permissions(tool, args, rules, backend=backend),
+        await _ainvoke_with_permissions(tool, args, rules, backend=backend),
+    ):
+        assert "String not found" in result
+        assert ("Unique indentation match" in result) == (mode == "allow")
+        assert ("2 |     return 1" in result) == (mode == "allow")
+    assert target.read_text() == original
+
+
+@pytest.mark.parametrize(
+    ("content", "old"),
+    [
+        ("    value\n  value\n", "\tvalue"),
+        ("    value  \n", "\tvalue"),
+        ("    value", "\tvalue\n"),
+        ("    \n", "\t"),
+    ],
+)
+def test_edit_hint_requires_unique_indent_only_match(tmp_path, content, old):
+    target = tmp_path / "code.py"
+    target.write_text(content)
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    tool = next(t for t in FilesystemMiddleware(backend=backend).tools if t.name == "edit_file")
+    args = {"file_path": "/code.py", "old_string": old, "new_string": "replacement"}
+    result = _invoke_with_permissions(tool, args, [], backend=backend)
+    assert "Unique indentation match" not in result
+    assert target.read_text() == content

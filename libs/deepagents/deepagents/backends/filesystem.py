@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -67,6 +68,45 @@ _RIPGREP_STDERR_CAPTURE_LIMIT = 500
 
 _RIPGREP_STDERR_READ_SIZE = 8192
 """Number of stderr characters read per chunk while draining ripgrep."""
+
+
+_MAX_INDENT_HINT_CHARS = 1_000_000
+
+
+@dataclass
+class _EditWithReadHint(EditResult):
+    """A failed edit with file content that requires separate read permission."""
+
+    read_hint: str = ""
+
+
+def _indentation_hint(content: str, old: str) -> str | None:
+    """Locate a unique block of whole lines differing only in leading spaces or tabs."""
+    if max(len(content), len(old)) > _MAX_INDENT_HINT_CHARS or not old.strip():
+        return None
+    supplied = old.removesuffix("\n").split("\n")
+    lines = content.split("\n")
+    normalized = "\n" + "\n".join(line.lstrip(" \t") for line in lines)
+    if not old.endswith("\n"):
+        normalized += "\n"  # The last source line may have no terminator.
+    block = "\n" + "\n".join(line.lstrip(" \t") for line in supplied) + "\n"
+    start = normalized.find(block)
+    if start < 0 or normalized.find(block, start + 1) >= 0:
+        return None
+    first = normalized.count("\n", 0, start)
+    for index, given in enumerate(supplied):
+        actual = lines[first + index]
+        if actual != given:
+            number = first + index + 1
+            actual_indent = actual[: len(actual) - len(actual.lstrip(" \t"))]
+            given_indent = given[: len(given) - len(given.lstrip(" \t"))]
+            return (
+                f"Unique indentation match at line {first + 1}. First difference on line {number}: "
+                f"file indent {actual_indent[:80]!r} ({len(actual_indent)} characters), "
+                f"supplied {given_indent[:80]!r} ({len(given_indent)} characters). "
+                f"Retry with exact indentation and a shorter unique block if possible.\n{number} | {actual[:240]}"
+            )
+    return None
 
 
 @functools.cache
@@ -585,6 +625,8 @@ class FilesystemBackend(BackendProtocol):
             result = perform_string_replacement(content, old_string, new_string, replace_all)
 
             if isinstance(result, str):
+                if result.startswith("Error: String not found in file:") and (hint := _indentation_hint(content, old_string)):
+                    return _EditWithReadHint(error=result, read_hint=hint)
                 return EditResult(error=result)
 
             new_content, occurrences = result

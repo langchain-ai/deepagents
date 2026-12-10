@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field
 from deepagents._api.deprecation import warn_deprecated
 from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend, StateBackend
 from deepagents.backends.composite import _route_for_path
+from deepagents.backends.filesystem import _EditWithReadHint
 from deepagents.backends.protocol import (
     BackendProtocol,
     DeleteResult,
@@ -2553,6 +2554,15 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             args_schema=WriteFileSchema,
         )
 
+    def _edit_error(self, result: EditResult, path: str) -> str:
+        """Only disclose source indentation when the file can be read without approval."""
+        error = result.error or ""
+        if not isinstance(result, _EditWithReadHint) or (self._enabled_tools is not None and "read_file" not in self._enabled_tools):
+            return error
+        if _is_denied(self._permissions, "read", path, self.backend, scope=[]):
+            return error
+        return f"{error}\n{result.read_hint}"
+
     def _create_edit_file_tool(self) -> BaseTool:
         """Create the edit_file tool."""
         tool_description = self._custom_tool_descriptions.get("edit_file") or EDIT_FILE_TOOL_DESCRIPTION
@@ -2587,7 +2597,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             res: EditResult = resolved_backend.edit(validated_path, old_string, new_string, replace_all=replace_all)
             if res.error:
                 return ToolMessage(
-                    content=res.error,
+                    content=self._edit_error(res, validated_path),
                     name="edit_file",
                     tool_call_id=runtime.tool_call_id,
                     status="error",
@@ -2629,7 +2639,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             res: EditResult = await resolved_backend.aedit(validated_path, old_string, new_string, replace_all=replace_all)
             if res.error:
                 return ToolMessage(
-                    content=res.error,
+                    content=self._edit_error(res, validated_path),
                     name="edit_file",
                     tool_call_id=runtime.tool_call_id,
                     status="error",

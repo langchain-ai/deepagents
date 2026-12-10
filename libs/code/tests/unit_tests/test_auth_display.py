@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 from deepagents_code import model_config
 from deepagents_code.auth_display import format_auth_badge, format_auth_indicator
-from deepagents_code.config import get_glyphs
+from deepagents_code.config import UNICODE_GLYPHS
 from deepagents_code.model_config import (
     CODEX_PROVIDER,
     ProviderAuthSource,
@@ -56,7 +56,7 @@ _AUTH_STATUS_CASES = [
             env_var="ANTHROPIC_API_KEY",
         ),
         "[missing]",
-        f"{get_glyphs().warning} missing credentials",
+        f"{UNICODE_GLYPHS.warning} missing credentials",
     ),
     (
         ProviderAuthStatus(
@@ -93,7 +93,7 @@ _AUTH_STATUS_CASES = [
             detail="credentials unknown",
         ),
         "[? credentials unknown]",
-        f"{get_glyphs().question} credentials unknown",
+        f"{UNICODE_GLYPHS.question} credentials unknown",
     ),
 ]
 
@@ -109,7 +109,7 @@ def test_format_auth_covers_all_states(
     if status.env_var:
         monkeypatch.delenv(f"DEEPAGENTS_CODE_{status.env_var}", raising=False)
     assert format_auth_badge(status).plain == auth_label
-    assert format_auth_indicator(status, get_glyphs()) == model_label
+    assert format_auth_indicator(status, UNICODE_GLYPHS) == model_label
 
 
 def test_auth_badge_formats_stored_credentials() -> None:
@@ -192,7 +192,7 @@ def test_vertex_adc_path_renders_implicit_not_missing(
     assert status.state is ProviderAuthState.IMPLICIT
     assert status.env_var == "GOOGLE_CLOUD_PROJECT"
     assert format_auth_badge(status).plain == "[implicit auth]"
-    assert format_auth_indicator(status, get_glyphs()) == "implicit auth"
+    assert format_auth_indicator(status, UNICODE_GLYPHS) == "implicit auth"
 
 
 def test_codex_badge_configured_with_plan() -> None:

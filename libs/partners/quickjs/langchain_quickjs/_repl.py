@@ -35,6 +35,7 @@ from langchain_quickjs import _fs
 from langchain_quickjs._format import (
     coerce_tool_output_for_ptc,
     format_handle,
+    render_result,
     stringify,
 )
 from langchain_quickjs._ptc import (
@@ -97,6 +98,12 @@ _TOP_LEVEL_RETURN_HINT = (
 )
 
 
+@dataclass(frozen=True)
+class _PTCBindings:
+    tools: tuple[BaseTool, ...]
+    deferred: frozenset[str]
+
+
 @dataclass
 class EvalOutcome:
     """Normalized result of a single REPL eval.
@@ -109,6 +116,7 @@ class EvalOutcome:
     stdout_truncated_chars: int = 0
     result: str | None = None
     result_kind: str | None = None  # "handle" when marshaling fell back
+    blocks: list[dict[str, Any]] | None = None  # content blocks for the model
     error_type: str | None = None
     error_message: str = ""
     error_stack: str | None = None
@@ -258,6 +266,7 @@ class _Slot:
         # PTC tools by camel-case name. `install_tools` swaps this map; the
         # guest reaches it through `__tools_call` / `__tools_names`.
         self._tools: dict[str, BaseTool] = {}
+        self._deferred_tools: frozenset[str] = frozenset()
         # A tool's own name to its camel-case name, where the two differ.
         self._tool_aliases: dict[str, str] = {}
         # Whether `globalThis.tools` has been defined. Without PTC it stays
@@ -308,7 +317,19 @@ class _Slot:
             "}; undefined"
         )
 
-    async def _ainstall_tools(self, tools: Sequence[BaseTool]) -> None:
+    async def _ainstall_tools(
+        self, bindings: Sequence[BaseTool] | _PTCBindings
+    ) -> None:
+        if isinstance(bindings, _PTCBindings):
+            tools = bindings.tools
+            self._deferred_tools = bindings.deferred
+        else:
+            tools = bindings
+            self._deferred_tools = frozenset(
+                tool.name
+                for tool in tools
+                if (tool.extras or {}).get("defer_loading") is True
+            )
         name_to_tool: dict[str, BaseTool] = {}
         for tool in tools:
             camel = to_camel_case(tool.name)
@@ -488,7 +509,7 @@ class _Slot:
             return [
                 camel
                 for camel, tool in self._tools.items()
-                if (tool.extras or {}).get("defer_loading") is not True
+                if tool.name not in self._deferred_tools
             ]
 
         def _has(name: str) -> bool:
@@ -567,7 +588,9 @@ class _Slot:
         return reply
 
     async def _aprepare_for_eval(
-        self, tools: Sequence[BaseTool] | None, fs: BackendProtocol | None
+        self,
+        tools: Sequence[BaseTool] | _PTCBindings | None,
+        fs: BackendProtocol | None,
     ) -> None:
         """Bind the current tools and `fs` on the owning worker."""
         if tools is not None:
@@ -580,7 +603,7 @@ class _Slot:
         code: str,
         *,
         outer_runtime: ToolRuntime | None = None,
-        tools: Sequence[BaseTool] | None = None,
+        tools: Sequence[BaseTool] | _PTCBindings | None = None,
         outer_loop: asyncio.AbstractEventLoop | None = None,
         fs: BackendProtocol | None = None,
         close_context_after: bool = False,
@@ -637,7 +660,7 @@ class _Slot:
                         outcome.result = format_handle(resolved)
                         _clear_exception_references(me)
                     else:
-                        outcome.result = stringify(value)
+                        outcome.result, outcome.blocks = render_result(value)
                 finally:
                     if resolved is not handle:
                         resolved.dispose()

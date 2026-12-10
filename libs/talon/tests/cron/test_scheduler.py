@@ -123,7 +123,7 @@ async def test_scheduler_suppresses_trailing_silent_result(tmp_path) -> None:
     assert store.list_jobs()[0].last_status == "ok"
 
 
-async def test_scheduler_records_error_after_claiming_job(tmp_path) -> None:
+async def test_scheduler_records_error_after_claiming_job(tmp_path, caplog) -> None:
     now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     store = _store(tmp_path)
     job = store.create_job(
@@ -137,20 +137,27 @@ async def test_scheduler_records_error_after_claiming_job(tmp_path) -> None:
         msg = "model unavailable"
         raise RuntimeError(msg)
 
+    async def deliver_result(_: CronJob, __: str) -> None:
+        msg = "bridge unavailable"
+        raise RuntimeError(msg)
+
     scheduler = PersistentCronScheduler(
         store=store,
         run_job=run_job,
-        deliver_result=_deliver_returned_text,
+        deliver_result=deliver_result,
         now=lambda: now + timedelta(minutes=5),
     )
 
-    await scheduler.tick_once()
+    with caplog.at_level(logging.INFO, logger="deepagents_talon.cron.scheduler"):
+        await scheduler.tick_once()
 
     updated = store.get_job(job.id)
     assert updated is not None
     assert updated.last_status == "error"
-    assert updated.last_error == "model unavailable"
+    assert updated.last_error == "RuntimeError. Stopped"
     assert updated.next_run_at == now + timedelta(minutes=10)
+    events = [_event(message)["event"] for message in caplog.messages if _is_event(message)]
+    assert "cron.failure_notice" in events
 
 
 async def test_scheduler_records_delivery_error(tmp_path) -> None:
@@ -316,7 +323,10 @@ async def test_a_stalled_job_does_not_silence_the_others(tmp_path) -> None:
 
     await asyncio.wait_for(scheduler.tick_once(), 2)
 
-    assert delivered == ["report filed"]
+    assert len(delivered) == 2
+    assert stalled.id in delivered[0]
+    assert "did not complete" in delivered[0]
+    assert delivered[1] == "report filed"
     stalled_after = store.get_job(stalled.id)
     healthy_after = store.get_job(healthy.id)
     assert stalled_after is not None

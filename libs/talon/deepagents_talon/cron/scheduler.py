@@ -8,20 +8,104 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+import httpx
+import httpx2
+from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration
 
 from deepagents_talon.cron.jobs import CronJob, CronJobStore
 from deepagents_talon.observability import log_event
+
+if TYPE_CHECKING:
+    from langchain_core.outputs import LLMResult
 
 logger = logging.getLogger(__name__)
 
 SILENT_SENTINEL = "[SILENT]"
 DEFAULT_TICK_SECONDS = 60.0
+_SERVER_ERRORS = range(500, 600)
 
 RunCronJob = Callable[[CronJob], Awaitable[str]]
 DeliverCronResult = Callable[[CronJob, str], Awaitable[None]]
 NowFactory = Callable[[], datetime]
+
+
+class ScheduledAttempt(AsyncCallbackHandler):
+    """Track whether an ordinary scheduled run started a tool."""
+
+    run_inline = True
+    observed = False
+    tool_may_have_started = False
+
+    async def on_tool_start(self, *_args: object, **_kwargs: object) -> None:
+        """Mark the attempt before the tool runs."""
+        self.tool_may_have_started = True
+
+    async def on_llm_end(self, response: LLMResult, **_kwargs: object) -> None:
+        """Treat tool calls as possible effects because middleware can intercept them."""
+        self.tool_may_have_started |= any(
+            isinstance(generation, ChatGeneration)
+            and isinstance(generation.message, AIMessage)
+            and bool(generation.message.tool_calls)
+            for generations in response.generations
+            for generation in generations
+        )
+
+
+ACTIVE_SCHEDULED_ATTEMPT: ContextVar[ScheduledAttempt | None] = ContextVar(
+    "active_scheduled_attempt", default=None
+)
+
+
+def _exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    pending = [exc]
+    seen: set[int] = set()
+    while pending:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        yield error
+        if isinstance(error, BaseExceptionGroup):
+            pending.extend(error.exceptions)
+        pending.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
+
+
+def _http_status(error: BaseException) -> int:
+    status = getattr(error, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    return status if isinstance(status, int) else 0
+
+
+def _authorization_failure(error: BaseException) -> bool:
+    return _http_status(error) in (401, 403) or any(
+        cls.__name__
+        in {
+            "MCPAuthorizationError",
+            "_MCPLoginRequiredError",
+            "ScheduledRunRevokedError",
+            "ToolApprovalTimeoutError",
+        }
+        for cls in type(error).__mro__
+    )
+
+
+def _transient_failure(error: BaseException) -> bool:
+    return (
+        isinstance(
+            error, (ConnectionError, TimeoutError, httpx.TransportError, httpx2.TransportError)
+        )
+        or _http_status(error) in _SERVER_ERRORS
+        or any(cls.__name__ == "APIConnectionError" for cls in type(error).__mro__)
+    )
 
 
 class PersistentCronScheduler:
@@ -86,7 +170,7 @@ class PersistentCronScheduler:
         jobs = self.store.due_jobs(now=current)
         log_event(logger, "cron.tick", due_count=len(jobs), now=current.isoformat())
         for job in jobs:
-            await self._run_due_job(job, current)
+            await self._run_due_job(job, self.now() if job.retry_at is not None else current)
 
     async def _report_expired_planner_wake(self, job: CronJob) -> None:
         text = f"Job {job.id} missed its deadline. Scheduled work stopped."
@@ -158,6 +242,8 @@ class PersistentCronScheduler:
             conversation_id=claimed.origin.conversation_id,
             next_run_at=None if claimed.next_run_at is None else claimed.next_run_at.isoformat(),
         )
+        attempt = None if claimed.planner_wake else ScheduledAttempt()
+        token = ACTIVE_SCHEDULED_ATTEMPT.set(attempt)
         try:
             text = await self.run_job(claimed)
         except Exception as exc:
@@ -174,17 +260,48 @@ class PersistentCronScheduler:
                     [claimed], now=self.now(), error=f"Wake dispatch failed ({type(exc).__name__})"
                 )
             else:
-                self.store.mark_job_run(
-                    claimed.id,
-                    status="error",
-                    error=str(exc),
-                    now=self.now(),
-                )
+                await self._report_failure(claimed, exc, attempt)
             return
+        finally:
+            ACTIVE_SCHEDULED_ATTEMPT.reset(token)
 
         if claimed.planner_wake:
             return
-        self.store.mark_job_run(claimed.id, status="ok", error=None, now=self.now())
+        await self._report_success(claimed, text)
+
+    async def _report_failure(
+        self, job: CronJob, exc: Exception, attempt: ScheduledAttempt | None
+    ) -> None:
+        errors = list(_exception_chain(exc))
+        blocked = next((error for error in errors if _authorization_failure(error)), None)
+        transient = next((error for error in errors if _transient_failure(error)), None)
+        before_tools = (
+            attempt is not None and attempt.observed and not attempt.tool_may_have_started
+        )
+        error_type = type(blocked or transient or exc).__name__
+        retry_at = self.store.finish_claim(
+            job,
+            now=self.now(),
+            error=error_type,
+            retry=before_tools and blocked is None and transient is not None,
+        )
+        effects = "No tools started." if before_tools else "Effects may already have occurred."
+        disposition = "This occurrence stopped." if retry_at is None else "A retry is scheduled."
+        notice = (
+            f"Scheduled work for {job.name} ({job.id}) did not complete. {effects} {disposition}"
+        )
+        try:
+            await self.deliver_result(replace(job, deliver_to="thread"), notice)
+        except Exception as delivery_error:
+            logger.exception("Could not deliver the failure notice for cron job %s", job.id)
+            log_event(
+                logger,
+                "cron.failure_notice",
+                job_id=job.id,
+                error_type=type(delivery_error).__name__,
+            )
+
+    async def _report_success(self, claimed: CronJob, text: str) -> None:
         log_event(
             logger,
             "cron.success",
@@ -194,6 +311,7 @@ class PersistentCronScheduler:
             has_delivery=bool(text and not is_silent(text)),
         )
         if is_silent(text):
+            self.store.finish_claim(claimed, now=self.now())
             log_event(
                 logger,
                 "cron.delivery_suppressed",
@@ -213,12 +331,7 @@ class PersistentCronScheduler:
                     job_name=claimed.name,
                     error=str(exc),
                 )
-                self.store.mark_job_run(
-                    claimed.id,
-                    status="error",
-                    error=f"delivery failed: {exc}",
-                    now=self.now(),
-                )
+                self.store.finish_claim(claimed, now=self.now(), error=f"delivery failed: {exc}")
                 return
             log_event(
                 logger,
@@ -227,6 +340,7 @@ class PersistentCronScheduler:
                 job_name=claimed.name,
                 conversation_id=claimed.origin.conversation_id,
             )
+        self.store.finish_claim(claimed, now=self.now())
 
 
 def is_silent(text: str) -> bool:

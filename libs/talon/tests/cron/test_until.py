@@ -242,7 +242,7 @@ async def test_failed_final_run_is_kept_with_its_error(tmp_path) -> None:
 
     kept = store.get_job(job.id)
     assert kept is not None
-    assert kept.last_error == "boom"
+    assert kept.last_error == "RuntimeError. Stopped"
 
 
 async def test_finished_job_given_a_new_schedule_is_not_removed(tmp_path) -> None:
@@ -304,7 +304,7 @@ async def test_expired_paused_job_with_an_error_is_pruned_after_retention(tmp_pa
     await _tick(store, _Runner(), NOON + timedelta(hours=3))
     kept = store.get_job(job.id)
     assert kept is not None
-    assert kept.last_error == "boom"
+    assert kept.last_error == "RuntimeError. Stopped"
 
     store.prune_completed(retain_for=timedelta(days=1), now=NOON + timedelta(days=2))
     assert store.get_job(job.id) is None

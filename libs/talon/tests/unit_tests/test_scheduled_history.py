@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import tool
 from langgraph.graph import END, START, MessagesState, StateGraph
 
-from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule
+from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule, PersistentCronScheduler
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage
+from deepagents_talon.mcp_auth import MCPLoginRequiredError
 from deepagents_talon.runtime import _current_cron_origin
 from tests.archive_helpers import make_runtime, make_saver
 from tests.conftest import RecordingChannel
@@ -17,6 +22,7 @@ from tests.test_host import BlockingAgent, _config
 from tests.unit_tests.test_archive import OTHER, WHATSAPP, _save
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 CRON_THREAD = "job:talon-cron"
@@ -349,3 +355,115 @@ async def test_scheduled_result_posts_to_the_thread_parent_by_choice(
     await host.deliver_scheduled_result(channel, job, "done")
 
     assert channel.sent == [(target, "done")]
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempts", "notices"),
+    [
+        ("transient", [60, 120], 1),
+        ("always", [60, 120, 420], 3),
+        ("auth", [60], 1),
+        ("tool", [60], 1),
+        ("until", [60], 1),
+    ],
+)
+async def test_scheduled_execution_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    attempts: list[int],
+    notices: int,
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    clock = start
+    runs: list[int] = []
+
+    factory = _scheduled_graph(failure, lambda: int((clock - start).total_seconds()), runs)
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", factory)
+    cron_dir = tmp_path / "cron"
+    store = CronJobStore(assistant_id="test", cron_dir=cron_dir)
+    job = store.create_job(
+        name="report",
+        prompt="Review",
+        schedule=CronSchedule.parse("every 1m" if failure == "until" else "in 1m"),
+        origin=CronOrigin(conversation_id="C1:1.2", history_chat="C1", channel="test"),
+        until=start + timedelta(seconds=90) if failure == "until" else None,
+        now=start,
+    )
+    channel = RecordingChannel()
+    async with make_saver(tmp_path / "history.sqlite") as saver:
+        host = TalonHost(
+            config=_config(tmp_path), agent=make_runtime(saver, tmp_path), channels=[channel]
+        )
+        await host.start()
+        try:
+            for offset in (60, 119, 120, 419, 420, 800):
+                clock = start + timedelta(seconds=offset)
+                store = CronJobStore(assistant_id="test", cron_dir=cron_dir)
+                scheduler = PersistentCronScheduler(
+                    store=store,
+                    run_job=host.run_scheduled_job,
+                    deliver_result=partial(host.deliver_scheduled_result, channel),
+                    now=lambda current=clock: current,
+                )
+                await scheduler.tick_once()
+                if offset == 60:
+                    error_type = {
+                        "auth": "MCPLoginRequiredError",
+                        "tool": "TimeoutError",
+                    }.get(failure, "ConnectError")
+                    disposition = "Retry scheduled" if len(attempts) > 1 else "Stopped"
+                    _assert_scheduled_error(store, job.id, error_type, disposition)
+        finally:
+            await host.stop()
+
+    assert runs == attempts
+    failed = [(target, text) for target, text in channel.sent if "did not complete" in text]
+    assert len(failed) == notices
+    for target, text in failed:
+        assert target == "C1:1.2"
+        assert job.name in text
+        assert job.id in text
+        assert ("Effects may already have occurred" in text) == (failure == "tool")
+    if failure == "transient":
+        assert channel.sent[-1] == ("C1", "Finished")
+    else:
+        _assert_scheduled_error(store, job.id, "Stopped")
+
+
+def _assert_scheduled_error(store: CronJobStore, job_id: str, *parts: str) -> None:
+    saved = store.get_job(job_id)
+    assert saved is not None
+    assert saved.last_error is not None
+    for part in parts:
+        assert part in saved.last_error
+
+
+def _scheduled_graph(
+    failure: str, offset: Callable[[], int], runs: list[int]
+) -> Callable[..., object]:
+    @tool
+    async def change() -> str:
+        """Perform scheduled work."""
+        raise TimeoutError
+
+    def factory(**kwargs: object):
+        async def reply(_state):
+            runs.append(offset())
+            if failure == "tool":
+                await change.ainvoke({})
+            if failure == "auth":
+                msg = "Interactive authentication required"
+                raise TimeoutError from MCPLoginRequiredError(msg)
+            if failure != "transient" or len(runs) == 1:
+                msg = "Connection failed"
+                raise httpx.ConnectError(msg)
+            return {"messages": [AIMessage("Finished")]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("reply", reply)
+        graph.add_edge(START, "reply")
+        graph.add_edge("reply", END)
+        return graph.compile(checkpointer=kwargs["checkpointer"])
+
+    return factory

@@ -2280,15 +2280,18 @@ class TalonHost:
             self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
             return
         if channel is None and (channel := await self.origin_channel(job.origin)) is None:
-            logger.warning("No channel serves cron job %s; dropping its result", job.id)
-            return
+            msg = f"No channel serves cron job {job.id}"
+            raise RuntimeError(msg)
         target = _scheduled_target(channel, job)
         result = await send_with_retry(
             lambda: self._send_scheduled_result(channel, job.origin, target, text)
         )
         if not result.success and self._origin_revoked(job.origin):
             raise ScheduledRunRevokedError(_WITHHELD_RESULT_MESSAGE)
-        if result.success and not is_silent(text):
+        if not result.success:
+            msg = "Could not deliver scheduled result"
+            raise RuntimeError(msg)
+        if not is_silent(text):
             provider = _channel_key(channel, job.origin.channel)
             chat = job.origin.history_chat or job.origin.conversation_id
             async with self._history_lock((provider, chat)):

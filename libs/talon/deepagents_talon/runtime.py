@@ -67,6 +67,7 @@ from deepagents_talon.codex_sessions import (
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
+from deepagents_talon.cron.scheduler import ACTIVE_SCHEDULED_ATTEMPT
 from deepagents_talon.dcode_sessions import (
     SEND_TOOL as DCODE_SEND_TOOL,
     DcodeSessions,
@@ -1794,6 +1795,9 @@ class DeepAgentRuntime:
             }
         if activity is not None:
             config["callbacks"] = [activity]
+        if (scheduled := ACTIVE_SCHEDULED_ATTEMPT.get()) is not None:
+            scheduled.observed = True
+            config["callbacks"] = [scheduled] if activity is None else [activity, scheduled]
         tracing = get_tracing_context()
         tracing["enabled"] = True
         with (
@@ -1835,7 +1839,8 @@ class DeepAgentRuntime:
     ) -> object:
         invoke = self._graph_invoke()
         last_exc: Exception | None = None
-        for attempt in range(self.max_retries):
+        max_retries = 1 if ACTIVE_SCHEDULED_ATTEMPT.get() is not None else self.max_retries
+        for attempt in range(max_retries):
             if turn is not None:
                 turn.add_metadata({"retry_attempts": attempt})
                 config["metadata"] = {
@@ -1849,7 +1854,7 @@ class DeepAgentRuntime:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                if not _is_retryable(exc) or attempt + 1 >= self.max_retries:
+                if not _is_retryable(exc) or attempt + 1 >= max_retries:
                     raise
                 last_exc = exc
                 backoff = min(2**attempt, 10)

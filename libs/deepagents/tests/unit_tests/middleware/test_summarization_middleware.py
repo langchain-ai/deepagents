@@ -3313,6 +3313,39 @@ async def test_async_offload_and_summary_run_concurrently() -> None:
     assert elapsed < 2.5 * delay, f"Expected parallel execution (<{2.5 * delay}s) but took {elapsed:.2f}s"
 
 
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("offload_fails", [False, True])
+async def test_summary_failure_preserves_history(*, is_async: bool, offload_fails: bool) -> None:
+    backend = MockBackend(write_raises=offload_fails)
+    model = make_mock_model()
+    model.invoke.side_effect = RuntimeError("model unavailable")
+    model.ainvoke.side_effect = RuntimeError("model unavailable")
+    middleware = SummarizationMiddleware(model=model, backend=backend, trigger=("messages", 5), keep=("messages", 2))
+    messages = make_conversation_messages(num_old=6, num_recent=2)
+    state = cast("AgentState[Any]", {"messages": messages})
+    runtime = make_mock_runtime()
+
+    if is_async:
+        result, request = await call_awrap_model_call(middleware, state, runtime)
+    else:
+        result, request = call_wrap_model_call(middleware, state, runtime)
+
+    assert request is not None
+    if offload_fails:
+        assert not isinstance(result, ExtendedModelResponse)
+        assert request.messages == messages
+    else:
+        assert isinstance(result, ExtendedModelResponse)
+        update = result.command.update
+        event = update["_summarization_event"]
+        path, archived_history = backend.write_calls[0]
+        assert str(messages[0].content) in archived_history
+        assert event["file_path"] == path
+        assert update["_summarization_session_id"]
+        assert path in event["summary_message"].content
+        assert request.messages == [event["summary_message"], *messages[event["cutoff_index"] :]]
+
+
 class TestTokenCountingEfficiency:
     """The per-call token count is expensive (tool schema conversion), so it must run once."""
 

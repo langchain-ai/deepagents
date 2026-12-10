@@ -382,61 +382,36 @@ class TestOffloadFailure:
 class TestCompactErrorHandling:
     """Test that compact gracefully handles errors during summarization."""
 
-    def test_sync_summary_failure_returns_error_tool_message(self) -> None:
-        """Sync: LLM failure should return an error ToolMessage, not raise."""
+    @pytest.mark.parametrize("is_async", [False, True])
+    @pytest.mark.parametrize("file_path", [None, "/conversation_history/archive.md"])
+    async def test_summary_failure_preserves_history(self, *, is_async: bool, file_path: str | None) -> None:
         mw = _make_middleware()
-        messages = _make_messages(10)
-        runtime = _make_runtime(messages)
+        runtime = _make_runtime(_make_messages(10))
+        summary_method = "_acreate_summary" if is_async else "_create_summary"
+        offload_method = "_aoffload_to_backend" if is_async else "_offload_to_backend"
 
         with (
             patch.object(mw._summarization, "_determine_cutoff_index", return_value=4),
-            patch.object(
-                mw._summarization,
-                "_partition_messages",
-                side_effect=lambda msgs, idx: (msgs[:idx], msgs[idx:]),
-            ),
-            patch.object(mw._summarization, "_offload_to_backend", return_value=None),
-            patch.object(mw._summarization, "_create_summary", side_effect=RuntimeError("model unavailable")),
+            patch.object(mw._summarization, offload_method, return_value=file_path),
+            patch.object(mw._summarization, summary_method, side_effect=RuntimeError("model unavailable")),
         ):
-            result = mw._run_compact(runtime)
+            result = await mw._arun_compact(runtime) if is_async else mw._run_compact(runtime)
 
         assert isinstance(result, Command)
         assert result.update is not None
         msg = result.update["messages"][0]
-        assert msg.status == "error"
-        assert "Compaction failed" in msg.content
-        assert "model unavailable" in msg.content
-        # Should NOT have a _summarization_event (state not modified)
-        assert "_summarization_event" not in result.update
-
-    async def test_async_summary_failure_returns_error_tool_message(self) -> None:
-        """Async: LLM failure should return an error ToolMessage, not raise."""
-        mw = _make_middleware()
-        messages = _make_messages(10)
-        runtime = _make_runtime(messages)
-
-        with (
-            patch.object(mw._summarization, "_determine_cutoff_index", return_value=4),
-            patch.object(
-                mw._summarization,
-                "_partition_messages",
-                side_effect=lambda msgs, idx: (msgs[:idx], msgs[idx:]),
-            ),
-            patch.object(mw._summarization, "_aoffload_to_backend", return_value=None),
-            patch.object(
-                mw._summarization,
-                "_acreate_summary",
-                side_effect=RuntimeError("model unavailable"),
-            ),
-        ):
-            result = await mw._arun_compact(runtime)
-
-        assert isinstance(result, Command)
-        assert result.update is not None
-        msg = result.update["messages"][0]
-        assert msg.status == "error"
-        assert "Compaction failed" in msg.content
-        assert "_summarization_event" not in result.update
+        if file_path is None:
+            assert msg.status == "error"
+            assert "Compaction failed" in msg.content
+            assert "_summarization_event" not in result.update
+            assert "_summarization_session_id" not in result.update
+        else:
+            assert msg.status == "success"
+            assert file_path in msg.content
+            event = result.update["_summarization_event"]
+            assert event["file_path"] == file_path
+            assert file_path in event["summary_message"].content
+            assert result.update["_summarization_session_id"]
 
     def test_offload_failure_returns_error_tool_message(self) -> None:
         """Offload failure should return an error ToolMessage."""

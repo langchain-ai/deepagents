@@ -840,6 +840,22 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         """Generate summary for the given messages (async)."""
         return await self._lc_helper._acreate_summary(messages_to_summarize)
 
+    def _try_create_summary(self, messages: list[AnyMessage]) -> str | Exception:
+        try:
+            return self._create_summary(messages)
+        except Exception as exc:
+            if _is_context_overflow(exc):
+                raise
+            return exc
+
+    async def _atry_create_summary(self, messages: list[AnyMessage]) -> str | Exception:
+        try:
+            return await self._acreate_summary(messages)
+        except Exception as exc:
+            if _is_context_overflow(exc):
+                raise
+            return exc
+
     def _resolve_session_id(self, state: Mapping[str, Any]) -> tuple[str, bool]:
         """Resolve the history-file id and whether this call created it.
 
@@ -923,19 +939,11 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         """
         return [msg for msg in messages if not self._is_summary_message(msg)]
 
-    def _build_new_messages_with_path(self, summary: str, file_path: str | None) -> list[AnyMessage]:
-        """Build the summary message with optional file path reference.
-
-        Args:
-            summary: The generated summary text.
-            file_path: Path where conversation history was stored, or `None`.
-
-                Optional since offloading may fail.
-
-        Returns:
-            List containing the summary `HumanMessage`.
-        """
-        if file_path is not None:
+    def _build_new_messages_with_path(self, summary: str | None, file_path: str | None) -> list[AnyMessage]:
+        """Build the summary or history recovery message."""
+        if summary is None:
+            content = f"The summary is unavailable. Read the older conversation history from {file_path} if you need it."
+        elif file_path is not None:
             content = f"""\
 You are in the middle of a conversation that has been summarized.
 
@@ -1664,42 +1672,27 @@ A condensed summary follows:
                 self._raise_recovery_exhausted(exc)
             return await self._acall_with_budget(request, handler, error=exc)
 
+    @staticmethod
+    def _warn_on_incomplete_offload(file_path: str | None, failed_media: int) -> None:
+        if file_path is None:
+            msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
+            logger.error(msg)
+            warnings.warn(msg, stacklevel=3)
+        elif failed_media:
+            msg = (
+                f"Conversation history was offloaded to {file_path}, but {failed_media} media "
+                "block(s) could not be offloaded and appear as failed placeholders in the saved "
+                "history; the original media is not recoverable."
+            )
+            logger.warning(msg)
+            warnings.warn(msg, stacklevel=3)
+
     def wrap_model_call(
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], ModelResponse],
     ) -> ModelResponse | ExtendedModelResponse:
-        """Process messages before model invocation, with history offloading and arg truncation.
-
-        First applies any previous summarization events to reconstruct the effective message list.
-        Then truncates large tool arguments in old messages if configured.
-        Finally offloads messages to backend before summarization if thresholds are met.
-
-        Control flow details:
-
-        - If thresholds say "do not summarize", we still attempt one normal
-            model call with the current effective/truncated messages.
-        - Recognized provider context errors fall back to summarization and
-            offloading large trailing tool results. At most one smaller retry
-            is sent, including when the first request was already summarized.
-        - The complete request is checked against the input budget after
-            summarization. Irreducible input raises `ContextOverflowError`.
-
-        History is condensed through a summary event rather than removing raw
-        messages. Offloaded tail results are persisted by message ID.
-
-        Args:
-            request: The model request to process.
-            handler: The handler to call with the (possibly modified) request.
-
-        Returns:
-            A plain `ModelResponse` when no state updates are needed, or an
-                `ExtendedModelResponse` with the summary event and/or offloaded
-                tool result replacements.
-
-                If `cutoff_index <= 0`, no compaction occurs and no
-                `_summarization_event` update is emitted.
-        """
+        """Compact history and enforce the input budget before invoking the model."""
         # Get effective messages based on previous summarization events
         effective_messages = self._get_effective_messages(request)
 
@@ -1748,23 +1741,15 @@ A condensed summary follows:
         # Offload to backend first so history is preserved before summarization.
         # If offload fails, summarization still proceeds (with file_path=None).
         file_path = self._offload_to_backend(backend, offloaded_media_messages, session_id, create=create)
-        if file_path is None:
-            msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
-            logger.error(msg)
-            warnings.warn(msg, stacklevel=2)
-        elif failed_media:
-            # History was saved, but some media became failed-offload placeholders.
-            # Tie the warning to the saved file so the recovery pointer is honest.
-            msg = (
-                f"Conversation history was offloaded to {file_path}, but {failed_media} media "
-                "block(s) could not be offloaded and appear as failed placeholders in the saved "
-                "history; the original media is not recoverable."
-            )
-            logger.warning(msg)
-            warnings.warn(msg, stacklevel=2)
-
-        # Generate summary
-        summary = self._create_summary(offloaded_media_messages)
+        summary = self._try_create_summary(offloaded_media_messages)
+        if isinstance(summary, Exception):
+            if file_path is None:
+                logger.warning("Summary generation and history offload failed", exc_info=summary)
+                response, replacements = self._call_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
+                return self._with_replacements(response, replacements)
+            logger.warning("Summary generation failed; using offloaded history", exc_info=summary)
+            summary = None
+        self._warn_on_incomplete_offload(file_path, failed_media)
 
         # Build summary message with file path reference
         new_messages = self._build_new_messages_with_path(summary, file_path)
@@ -1810,37 +1795,7 @@ A condensed summary follows:
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse | ExtendedModelResponse:
-        """Process messages before model invocation, with history offloading and arg truncation (async).
-
-        First applies any previous summarization events to reconstruct the effective message list.
-        Then truncates large tool arguments in old messages if configured.
-        Finally offloads messages to backend before summarization if thresholds are met.
-
-        Control flow details:
-
-        - If thresholds say "do not summarize", we still attempt one normal
-            model call with the current effective/truncated messages.
-        - Recognized provider context errors fall back to summarization and
-            offloading large trailing tool results. At most one smaller retry
-            is sent, including when the first request was already summarized.
-        - The complete request is checked against the input budget after
-            summarization. Irreducible input raises `ContextOverflowError`.
-
-        History is condensed through a summary event rather than removing raw
-        messages. Offloaded tail results are persisted by message ID.
-
-        Args:
-            request: The model request to process.
-            handler: The handler to call with the (possibly modified) request.
-
-        Returns:
-            A plain `ModelResponse` when no state updates are needed, or an
-                `ExtendedModelResponse` with the summary event and/or offloaded
-                tool result replacements.
-
-                If `cutoff_index <= 0`, no compaction occurs and no
-                `_summarization_event` update is emitted.
-        """
+        """Compact history and enforce the input budget before invoking the model asynchronously."""
         # Get effective messages based on previous summarization events
         effective_messages = self._get_effective_messages(request)
 
@@ -1891,22 +1846,16 @@ A condensed summary follows:
         # If offload fails, summarization still proceeds (with file_path=None).
         file_path, summary = await asyncio.gather(
             self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
-            self._acreate_summary(offloaded_media_messages),
+            self._atry_create_summary(offloaded_media_messages),
         )
-        if file_path is None:
-            msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
-            logger.error(msg)
-            warnings.warn(msg, stacklevel=2)
-        elif failed_media:
-            # History was saved, but some media became failed-offload placeholders.
-            # Tie the warning to the saved file so the recovery pointer is honest.
-            msg = (
-                f"Conversation history was offloaded to {file_path}, but {failed_media} media "
-                "block(s) could not be offloaded and appear as failed placeholders in the saved "
-                "history; the original media is not recoverable."
-            )
-            logger.warning(msg)
-            warnings.warn(msg, stacklevel=2)
+        if isinstance(summary, Exception):
+            if file_path is None:
+                logger.warning("Summary generation and history offload failed", exc_info=summary)
+                response, replacements = await self._acall_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
+                return self._with_replacements(response, replacements)
+            logger.warning("Summary generation failed; using offloaded history", exc_info=summary)
+            summary = None
+        self._warn_on_incomplete_offload(file_path, failed_media)
 
         # Build summary message with file path reference
         new_messages = self._build_new_messages_with_path(summary, file_path)
@@ -2241,31 +2190,13 @@ class SummarizationToolMiddleware(AgentMiddleware):
         self,
         runtime: ToolRuntime,
         to_summarize: list[AnyMessage],
-        summary: str,
+        summary: str | None,
         file_path: str | None,
         event: SummarizationEvent | None,
         cutoff: int,
         session_id: str,
     ) -> Command:
-        """Build the `Command` result for a successful compact operation.
-
-        Shared by both sync and async compact paths to avoid duplicating
-        the event construction and cutoff arithmetic.
-
-        Args:
-            runtime: The tool runtime context.
-            to_summarize: Messages that were summarized.
-            summary: The generated summary text.
-            file_path: Backend path where history was offloaded, or `None`.
-            event: The prior `_summarization_event`, or `None`.
-            cutoff: The cutoff index within the effective message list.
-            session_id: Id that named the history file, persisted so later
-                turns reuse it.
-
-        Returns:
-            A `Command` with `_summarization_event` state update and a
-            confirmation `ToolMessage`.
-        """
+        """Return the compaction event and its tool confirmation."""
         s = self._summarization
         summary_msg = s._build_new_messages_with_path(summary, file_path)[0]
         state_messages = runtime.state.get("messages", [])
@@ -2285,7 +2216,11 @@ class SummarizationToolMiddleware(AgentMiddleware):
                 SUMMARIZATION_SESSION_ID_KEY: session_id,
                 "messages": [
                     ToolMessage(
-                        content=f"Conversation compacted. Summarized {len(to_summarize)} messages into a concise summary.",
+                        content=(
+                            f"Conversation compacted. Saved older messages to {file_path}. The summary is unavailable."
+                            if summary is None
+                            else f"Conversation compacted. Summarized {len(to_summarize)} messages into a concise summary."
+                        ),
                         tool_call_id=runtime.tool_call_id,
                     )
                 ],
@@ -2394,15 +2329,7 @@ class SummarizationToolMiddleware(AgentMiddleware):
         return any(self._is_compaction_clause_met(self._compact_trigger_clause(condition), messages) for condition in trigger_conditions)
 
     def _run_compact(self, runtime: ToolRuntime) -> Command:
-        """Synchronous compact implementation called by the compact tool.
-
-        Args:
-            runtime: The `ToolRuntime` injected by the tool node.
-
-        Returns:
-            A `Command` with `_summarization_event` state update, or a
-                `Command` with a "nothing to compact" or error `ToolMessage`.
-        """
+        """Run the compact tool."""
         s = self._summarization
         tool_call_id = runtime.tool_call_id or ""
         messages = runtime.state.get("messages", [])
@@ -2419,24 +2346,23 @@ class SummarizationToolMiddleware(AgentMiddleware):
         session_id, create = s._resolve_session_id(runtime.state)
         try:
             to_summarize, _ = s._partition_messages(effective, cutoff)
-            summary = s._create_summary(to_summarize)
+            summary = s._try_create_summary(to_summarize)
             file_path = s._offload_to_backend(s._backend, to_summarize, session_id, create=create)
         except Exception as exc:  # tool must return a ToolMessage, not raise
             logger.exception("compact_conversation tool failed")
             return self._compact_error(tool_call_id, exc)
 
+        if isinstance(summary, Exception):
+            if file_path is None:
+                logger.warning("Summary generation and history offload failed", exc_info=summary)
+                return self._compact_error(tool_call_id, summary)
+            logger.warning("Summary generation failed; using offloaded history", exc_info=summary)
+            summary = None
+
         return self._build_compact_result(runtime, to_summarize, summary, file_path, event, cutoff, session_id)
 
     async def _arun_compact(self, runtime: ToolRuntime) -> Command:
-        """Async variant of `_run_compact`. See that method for details.
-
-        Args:
-            runtime: The `ToolRuntime` injected by the tool node.
-
-        Returns:
-            A `Command` with `_summarization_event` state update, or a
-                `Command` with a "nothing to compact" or error `ToolMessage`.
-        """
+        """Run the compact tool."""
         s = self._summarization
         tool_call_id = runtime.tool_call_id or ""
         messages = runtime.state.get("messages", [])
@@ -2453,11 +2379,18 @@ class SummarizationToolMiddleware(AgentMiddleware):
         session_id, create = s._resolve_session_id(runtime.state)
         try:
             to_summarize, _ = s._partition_messages(effective, cutoff)
-            summary = await s._acreate_summary(to_summarize)
+            summary = await s._atry_create_summary(to_summarize)
             file_path = await s._aoffload_to_backend(s._backend, to_summarize, session_id, create=create)
         except Exception as exc:  # tool must return a ToolMessage, not raise
             logger.exception("compact_conversation tool failed")
             return self._compact_error(tool_call_id, exc)
+
+        if isinstance(summary, Exception):
+            if file_path is None:
+                logger.warning("Summary generation and history offload failed", exc_info=summary)
+                return self._compact_error(tool_call_id, summary)
+            logger.warning("Summary generation failed; using offloaded history", exc_info=summary)
+            summary = None
 
         return self._build_compact_result(runtime, to_summarize, summary, file_path, event, cutoff, session_id)
 

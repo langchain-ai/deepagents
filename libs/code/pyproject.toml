@@ -26,10 +26,10 @@ classifiers = [
 dependencies = [
     # Framework
     "deepagents==0.7.49",
-    "langchain>=1.5.3,<2.0.0",
+    "langchain>=1.6.0,<2.0.0",
     # TODO: Remove this temporary floor once the pinned deepagents release
     # requires langchain-core>=1.7.2 for add_notification_metadata.
-    "langchain-core>=1.9.2,<2.0.0",
+    "langchain-core>=1.9.4,<2.0.0",
     "langgraph-checkpoint-sqlite>=3.2.0,<4.0.0",
 
     # Client-server architecture
@@ -60,11 +60,11 @@ dependencies = [
     "markdownify>=1.2.3",
 
     # Sandbox integrations
-    "langsmith[sandbox]>=0.16.11",
+    "langsmith[sandbox]>=0.16.12",
 
     # Tools
     "tavily-python>=0.7.26",
-    "langchain-quickjs>=0.4.0,<0.5.0",
+    "langchain-quickjs>=0.4.1,<0.5.0",
 
     # Cost estimation (bundled offline pricing data).
     # The local pricing overrides resolve through two *private* upstream names,

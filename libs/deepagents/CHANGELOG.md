@@ -2,6 +2,13 @@
 
 # Deep Agents Changelog
 
+## [0.7.49](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.48...deepagents==0.7.49) (2026-12-10)
+
+
+### Bug Fixes
+
+* **sdk:** bump LangSmith and LangGraph minimums ([#8337](https://github.com/langchain-ai/deepagents/issues/8337)) ([ebe5a49](https://github.com/langchain-ai/deepagents/commit/ebe5a49fde0dad8338d09e009a121db9afdc5e3e))
+
 ## [0.7.48](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.47...deepagents==0.7.48) (2026-12-09)
 
 ### Features

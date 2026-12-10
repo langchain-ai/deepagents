@@ -115,7 +115,9 @@ async def test_ptc_task_with_postgres_checkpointer_keeps_loop_affinity(
         agent = create_agent(
             model=_FakeChatModel(
                 messages=_script(
-                    "await task({description: 'say hi', subagentType: 'researcher'})",
+                    "await tools.task({"
+                    "description: 'say hi', subagent_type: 'researcher'"
+                    "})",
                     final_message="done",
                 )
             ),
@@ -137,7 +139,7 @@ async def test_ptc_task_with_postgres_checkpointer_keeps_loop_affinity(
                         }
                     ],
                 ),
-                CodeInterpreterMiddleware(),
+                CodeInterpreterMiddleware(ptc=["task"]),
             ],
             checkpointer=checkpointer,
         )

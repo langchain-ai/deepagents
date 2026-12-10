@@ -10,7 +10,7 @@ Inputs arrive via env (never shell-interpolated):
   MODELS     comma-separated model keys, or `all`
   HARNESSES  comma-separated harnesses, or `all` (each model keeps only the
              harnesses it lists)
-  MODEL_RETRIES  optional model-call retry count for the Deep Agents graph
+  MODEL_RETRIES  optional model-call retry count for the `bare` graph
              runs; empty keeps the suite's value (no retries)
 """
 
@@ -32,9 +32,9 @@ from validate_harbor_limits import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SUITE_DIR = REPO_ROOT / "libs" / "evals" / "benchmarks"
-# Harnesses that run a Deep Agents LangGraph graph, the only ones that read
-# `model_retries`; native CLIs (codex, claude-code, pi) always get 0.
-GRAPH_HARNESSES = frozenset({"bare", "dcode"})
+# Harnesses whose graph reads `model_retries` (only the bare graph does);
+# every other harness always gets 0.
+GRAPH_HARNESSES = frozenset({"bare"})
 
 
 class SuiteError(Exception):

@@ -110,8 +110,8 @@ on:
         type: string
         default: ""
       model_retries:
-        # Model-call retries for the Deep Agents LangGraph graphs (0 = none, the
-        # default). Native harnesses (codex, claude-code, pi, ...) reject a non-zero value.
+        # Model-call retries for the Deep Agents `bare` graph (0 = none, the
+        # default). Every other harness rejects a non-zero value.
         type: string
         default: "0"
       judge_models:
@@ -1046,14 +1046,16 @@ jobs:
           if [ "$HARBOR_CATEGORY" = "research" ]; then
             agent_env_args+=(--agent-env 'TAVILY_API_KEY=${TAVILY_API_KEY}')
           fi
-          # Opt-in model-call retries, read by the Deep Agents LangGraph graphs.
+          # Opt-in model-call retries, read by the bare graph.
           if ! [[ "$HARBOR_MODEL_RETRIES" =~ ^[0-9]+$ ]]; then
             echo "::error::model_retries must be a non-negative integer: $HARBOR_MODEL_RETRIES"
             exit 1
           fi
           if [ "$HARBOR_MODEL_RETRIES" != "0" ]; then
-            if [ "${agent_args[1]}" != "langgraph" ]; then
-              echo "::error::model_retries applies only to Deep Agents graphs, not $HARBOR_AGENT_IMPL"
+            # Only the bare graph reads HARBOR_MODEL_RETRIES; reject the rest so a
+            # run never reports retries it did not use.
+            if [ "$HARBOR_AGENT_IMPL" != "bare" ]; then
+              echo "::error::model_retries applies only to the bare graph, not $HARBOR_AGENT_IMPL"
               exit 1
             fi
             agent_env_args+=(--agent-env "HARBOR_MODEL_RETRIES=$HARBOR_MODEL_RETRIES")
@@ -1548,8 +1550,10 @@ jobs:
         if: ${{ always() && hashFiles('_shards/summary.json') != '' }}
         continue-on-error: true
         # One zip per category: the merged shard harbor data plus summary.json
-        # and per_task.jsonl. The single-dataset path (flat_matrix unset) keeps
-        # the plain unqualified name; a flat multi-category run qualifies it by
+        # and per_task.jsonl. The single-dataset path (flat_matrix unset) adds
+        # only the sanitized agent slug, so one workflow run can call this leaf
+        # for several harnesses of the same model (benchmarks.yml) without the
+        # uploads colliding; a flat multi-category run qualifies it by
         # the branch slug (inputs.branch can contain '/', which artifact names
         # reject) plus raw matrix.agent_impl / matrix.category, which are safe
         # because prep restricts agent_impl to the upstream enum and cat-slug
@@ -1557,7 +1561,7 @@ jobs:
         # Attribution is read from summary.json downstream, not this name.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flat_matrix == '' && format('harbor-combined-{0}', steps.slug.outputs.slug) || format('harbor-combined-{0}-{1}-{2}-{3}', steps.branch-slug.outputs.slug, matrix.agent_impl, matrix.category, steps.slug.outputs.slug) }}
+          name: ${{ inputs.flat_matrix == '' && format('harbor-combined-{0}-{1}', steps.agent-slug.outputs.slug, steps.slug.outputs.slug) || format('harbor-combined-{0}-{1}-{2}-{3}', steps.branch-slug.outputs.slug, matrix.agent_impl, matrix.category, steps.slug.outputs.slug) }}
           path: _shards
           if-no-files-found: warn
 

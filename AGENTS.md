@@ -65,6 +65,8 @@ Preserve exported function signatures, argument positions, and names. Before cha
 - Mark experimental features with MkDocs Material docstring warnings.
 - Warn the developer about any signature change, even if it appears compatible.
 
+Do not import, call, access, or override private (leading-underscore) modules, symbols, methods, or attributes from another package — including sibling packages in this monorepo. Independently versioned packages may change private internals in any patch release; if a consumer needs a hook or capability, expose a public API in the owning package first.
+
 ### Code and documentation
 
 - Add type hints and return types to Python code. Avoid `Any`; use a precise type and follow local patterns.

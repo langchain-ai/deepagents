@@ -879,17 +879,19 @@ class DeepAgentRuntime:
     def _planner_attachment_tool(
         self, attachments: list[Attachment], task_tools: TaskTools
     ) -> BaseTool:
-        @tool
+        @tool(
+            description=(
+                "Omit inputs to list Planner Workers, or pass worker to inspect its attachments. "
+                "Add a keyword query (+term is required) for up to 10 selectable tools. "
+                "Use exact names in task(tools=[...]) for additional tools. "
+                "Empty matches mean no keyword hit. "
+                "Try the server name before dispatching without tools. "
+                "Null means launch-time selection is unavailable."
+            ),
+        )
         async def get_agent_tools(
             worker: str | None = None, query: str | None = None
         ) -> dict[str, object]:
-            """List Planner Workers, or inspect a named Worker and search its launchable tools.
-
-            Omit both inputs to list roles. Pass worker to see configured attachments
-            and add keyword query (+term is required) for up to 10 selectable matches.
-            Use exact matching names in task(tools=[...]); attached tools need not be added.
-            Empty matches mean no hits; null means launch-time selection is unavailable.
-            """
             if worker is None:
                 if query is not None:
                     return {"error": "Specify a worker name to search for tools."}

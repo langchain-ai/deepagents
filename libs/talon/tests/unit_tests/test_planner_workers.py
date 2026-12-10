@@ -530,7 +530,7 @@ async def test_background_pool_cancelled_worker_does_not_trigger_completion() ->
 async def test_planner_tool_discovery_searches_only_the_dispatchable_catalog(
     tmp_path: Path,
 ) -> None:
-    @tool("ReadMe_ListIssues")
+    @tool("langsters_ListIssues")
     def list_issues() -> str:
         """List open tickets."""
         return "issues"
@@ -545,7 +545,10 @@ async def test_planner_tool_discovery_searches_only_the_dispatchable_catalog(
         """List projects and their owners."""
         return "projects"
 
-    list_issues.metadata = {"_deepagents_talon_mcp": True}
+    list_issues.metadata = {
+        "_deepagents_talon_mcp": True,
+        "_deepagents_talon_mcp_server": "langsters",
+    }
     hidden_issues.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_skill_only": True}
     worker_dir = tmp_path / "agents" / "researcher"
     worker_dir.mkdir(parents=True)
@@ -566,13 +569,16 @@ async def test_planner_tool_discovery_searches_only_the_dispatchable_catalog(
         discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
         roles = await discover.ainvoke({})
         assert any(item["name"] == "researcher" for item in roles["agents"])
-        assert "ReadMe_ListIssues" not in json.dumps(roles)
-        result = await discover.ainvoke({"worker": "researcher", "query": "+issues"})
-        assert result == {
-            "worker": "researcher",
-            "attached_tools": ["list_projects"],
-            "selectable_matches": [{"name": "ReadMe_ListIssues", "summary": "List open tickets."}],
-        }
+        assert "langsters_ListIssues" not in json.dumps(roles)
+        for query in ("+issues", "langster", "workshop", "santa", "+workshop +issue"):
+            result = await discover.ainvoke({"worker": "researcher", "query": query})
+            assert result == {
+                "worker": "researcher",
+                "attached_tools": ["list_projects"],
+                "selectable_matches": [
+                    {"name": "langsters_ListIssues", "summary": "List open tickets."}
+                ],
+            }
         assert (await discover.ainvoke({"worker": "researcher", "query": "+nohits"}))[
             "selectable_matches"
         ] == []

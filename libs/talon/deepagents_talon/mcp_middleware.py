@@ -135,9 +135,13 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
     def _search_tool(self, eligible: list[tuple[BaseTool, str]]) -> BaseTool:
         index = MCPKeywordIndex(eligible)
 
-        @tool
+        @tool(
+            description=(
+                "Find MCP tools by keyword (+term is required), then use select_mcp_tools. "
+                "An empty result means no keyword hit. Try the server name or list_mcp_tools."
+            ),
+        )
         def search_mcp_tools(query: str, limit: int = 5) -> list[dict[str, str]]:
-            """Find MCP tools by keyword (+term is required), then use select_mcp_tools."""
             visible = self._visible_names()
             if visible == self.names:
                 return index.search(query, limit)

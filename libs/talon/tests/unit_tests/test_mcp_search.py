@@ -67,6 +67,31 @@ def test_search_requires_terms_and_only_uses_eligible_top_level_metadata() -> No
         {"name": "getInvoice", "summary": "Fetch billing data."}
     ]
     assert search.invoke({"query": "billing +nested"}) == []
+    assert search.invoke({"query": "+arch +current"}) == []
+
+
+@pytest.mark.parametrize("query", ["langster", "langs", "workshop", "santa"])
+def test_search_finds_langsters_by_partial_name_and_alias(query: str) -> None:
+    search = _search(
+        _catalog_tool("langsters_list_operations", "List operations.", server="langsters")
+    )
+    assert search.invoke({"query": query}) == [
+        {"name": "langsters_list_operations", "summary": "List operations."}
+    ]
+
+
+def test_exact_matches_precede_partial_matches() -> None:
+    search = _search(
+        _catalog_tool("a_partial", "tickets " * 20),
+        _catalog_tool("z_exact", "ticket " + "other " * 40),
+    )
+    assert [match["name"] for match in search.invoke({"query": "ticket"})] == [
+        "z_exact",
+        "a_partial",
+    ]
+    assert [match["name"] for match in search.invoke({"query": "+tickets +other"})] == ["z_exact"]
+    assert search.invoke({"query": "ticke +tickets +absent"}) == []
+    assert search.invoke({"query": "tic"}) == []
 
 
 @pytest.mark.parametrize("query", ["", "unknown", "?!"])

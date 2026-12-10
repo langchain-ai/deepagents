@@ -11,6 +11,9 @@ if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
 
+_MIN_PARTIAL_LENGTH = 4
+
+
 def _tokens(text: str) -> list[str]:
     text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
     return re.findall(r"[^\W_]+", text.casefold())
@@ -20,7 +23,10 @@ def _document(tool: BaseTool, server: str) -> Counter[str]:
     schema = tool.args_schema
     properties = schema.get("properties") if isinstance(schema, dict) else tool.args
     parameters = " ".join(properties) if isinstance(properties, dict) else ""
-    return Counter(_tokens(f"{tool.name} {server} {tool.description} {parameters}"))
+    terms = _tokens(f"{tool.name} {server} {tool.description} {parameters}")
+    if server.casefold() == "langsters":
+        terms.extend(("workshop", "santa"))
+    return Counter(terms)
 
 
 class MCPKeywordIndex:
@@ -39,28 +45,62 @@ class MCPKeywordIndex:
         count = self.frequencies[term]
         return math.log1p((len(self.documents) - count + 0.5) / (count + 0.5))
 
+    def _partial_matches(self, term: str) -> tuple[str, ...]:
+        if len(term) < _MIN_PARTIAL_LENGTH:
+            return ()
+        return tuple(
+            token
+            for token in self.frequencies
+            if token != term and (token.startswith(term) or token + "s" == term)
+        )
+
     def search(self, query: str, limit: int) -> list[dict[str, str]]:
         """Return at most the requested number of matches in relevance order."""
         required = {
             term for word in query.split() if word.startswith("+") for term in _tokens(word)
         }
-        weights = {
-            term: self._idf(term) for term in set(_tokens(query)) if term in self.frequencies
-        }
-        if not weights or limit <= 0 or not required <= weights.keys():
+        terms = set(_tokens(query))
+        if not terms or limit <= 0:
             return []
+        expansions = {term: self._partial_matches(term) for term in terms}
+        weights = {
+            token: self._idf(token)
+            for token in terms.union(*expansions.values())
+            if token in self.frequencies
+        }
         matches = []
         for counts, tool in self.documents:
-            if not required <= counts.keys() or not weights.keys() & counts.keys():
-                continue
-            norm = 1.2 * (0.25 + 0.75 * counts.total() / self.average_length)
-            score = math.fsum(
-                weight * (2.2 * counts[term]) / (counts[term] + norm)
-                for term, weight in weights.items()
-            )
-            matches.append((score, tool.name, tool.description))
-        matches.sort(key=lambda match: (-match[0], match[1]))
+            scores = self._scores(counts, expansions, weights, required)
+            if scores is not None:
+                matches.append((scores, tool.name, tool.description))
+        matches.sort(key=lambda match: (-match[0][0], -match[0][1], match[1]))
         return [
             {"name": name, "summary": (description.strip() or name).splitlines()[0].strip()}
             for _, name, description in matches[:limit]
         ]
+
+    def _scores(
+        self,
+        counts: Counter[str],
+        expansions: dict[str, tuple[str, ...]],
+        weights: dict[str, float],
+        required: set[str],
+    ) -> tuple[float, float] | None:
+        norm = 1.2 * (0.25 + 0.75 * counts.total() / self.average_length)
+        exact = []
+        partial = []
+        for term, alternatives in expansions.items():
+            if term in counts:
+                exact.append(weights[term] * (2.2 * counts[term]) / (counts[term] + norm))
+                continue
+            candidates = [token for token in alternatives if token in counts]
+            if candidates:
+                partial.append(
+                    max(
+                        weights[token] * (2.2 * counts[token]) / (counts[token] + norm)
+                        for token in candidates
+                    )
+                )
+            elif term in required:
+                return None
+        return (math.fsum(exact), math.fsum(partial)) if exact or partial else None

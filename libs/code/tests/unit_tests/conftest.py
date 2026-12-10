@@ -466,6 +466,21 @@ def _clear_onboarding_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _clear_charset_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no charset override and no cached glyph set.
+
+    A developer's `DEEPAGENTS_CODE_UI_CHARSET_MODE` outranks the unprefixed
+    `UI_CHARSET_MODE` that tests set to pin a mode, and the detected mode is
+    cached for the whole process.
+    """
+    from deepagents_code.config import reset_glyphs_cache
+
+    monkeypatch.delenv("DEEPAGENTS_CODE_UI_CHARSET_MODE", raising=False)
+    monkeypatch.delenv("UI_CHARSET_MODE", raising=False)
+    reset_glyphs_cache()
+
+
+@pytest.fixture(autouse=True)
 def _clear_splash_tips_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep startup-tip assertions honest.
 

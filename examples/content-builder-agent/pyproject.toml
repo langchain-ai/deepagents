@@ -15,5 +15,11 @@ dependencies = [
 [dependency-groups]
 dev = []
 
+[tool.uv]
+constraint-dependencies = [
+    "langgraph>=1.3.2",
+    "langsmith>=0.16.11",
+]
+
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

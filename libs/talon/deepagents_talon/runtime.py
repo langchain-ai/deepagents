@@ -36,7 +36,7 @@ from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.prebuilt import ToolNode
-from langsmith import get_tracing_context, trace, tracing_context
+from langsmith import get_current_run_tree, get_tracing_context, trace, tracing_context
 
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
@@ -1406,17 +1406,7 @@ class DeepAgentRuntime:
         return text
 
     async def invoke_planner(self, request: AgentRequest) -> AgentResult:
-        """Invoke the dedicated orchestrator-only Planner graph for one turn.
-
-        Args:
-            request: Planner request targeting the persistent Planner thread.
-
-        Returns:
-            Optional internal text returned by the Planner turn.
-
-        Raises:
-            RuntimeError: If the runtime has not been started.
-        """
+        """Invoke the dedicated orchestrator-only Planner graph for one turn."""
         if self._graph is None:
             msg = "DeepAgentRuntime must be started before invoke_planner"
             raise RuntimeError(msg)
@@ -1426,11 +1416,22 @@ class DeepAgentRuntime:
         if activity is not None:
             activity.run_started(request.metadata.get("trigger") or "planner")
         try:
-            async with self._turn_scope(request, graph, snapshot, planner=True):
-                await self._recover_graph_interrupted(
-                    graph, request.conversation_id, pending_only=True
-                )
-                text = await self._run_planner_turn(request, activity)
+            with self._trace_turn(
+                request.text,
+                metadata={
+                    **request.metadata,
+                    "trigger": "planner",
+                    "conversation_id": request.conversation_id,
+                },
+                planner=True,
+            ) as turn:
+                async with self._turn_scope(request, graph, snapshot, planner=True):
+                    await self._recover_graph_interrupted(
+                        graph, request.conversation_id, pending_only=True
+                    )
+                    text = await self._run_planner_turn(request, activity)
+                if turn is not None:
+                    turn.end(outputs={"output": text})
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1781,6 +1782,9 @@ class DeepAgentRuntime:
             "recursion_limit": self.recursion_limit,
             "configurable": {"thread_id": conversation_id},
         }
+        planner = PLANNER_TURN_ACTIVE.get()
+        if planner:
+            config["configurable"] = {"thread_id": conversation_id, "checkpoint_ns": ""}
         archive_scope = ACTIVE_ARCHIVE_SCOPE.get()
         if archive_scope is not None:
             config["metadata"] = {
@@ -1794,37 +1798,56 @@ class DeepAgentRuntime:
             }
         if activity is not None:
             config["callbacks"] = [activity]
-        tracing = get_tracing_context()
-        tracing["enabled"] = True
-        with (
-            (
-                tracing_context(**tracing)
-                if langsmith_tracing_enabled(self.env)
-                else contextlib.nullcontext()
-            ),
-            (
-                trace(
-                    "talon_turn",
-                    inputs={"input": payload},
-                    metadata=cast("dict[str, object] | None", config.get("metadata")),
-                )
-                if langsmith_tracing_enabled(self.env)
-                else contextlib.nullcontext()
-            ) as turn,
-        ):
-            tracer = self._configure_turn_callbacks(config) if turn is not None else None
-            try:
-                state = await self._invoke_payload_attempts(payload, conversation_id, config, turn)
-            except asyncio.CancelledError as exc:
-                with contextlib.suppress(asyncio.CancelledError):
-                    if turn is not None:
-                        if tracer is not None:
-                            await asyncio.to_thread(close_cancelled_model_runs, tracer, turn, exc)
-                        await UserInterruptionCallback().on_chain_error(exc, run_id=turn.id)
-                raise
+        if planner:
+            turn = get_current_run_tree() if self._planner_tracing_enabled() else None
+            return await self._invoke_traced_payload(payload, conversation_id, config, turn)
+        with self._trace_turn(
+            payload, metadata=cast("dict[str, object] | None", config.get("metadata"))
+        ) as turn:
+            state = await self._invoke_traced_payload(payload, conversation_id, config, turn)
             if turn is not None:
                 turn.end(outputs=state if isinstance(state, dict) else {"output": state})
             return state
+
+    def _planner_tracing_enabled(self) -> bool:
+        return get_tracing_context()["enabled"] is True or langsmith_tracing_enabled(self.env)
+
+    @contextlib.contextmanager
+    def _trace_turn(
+        self, payload: object, *, metadata: dict[str, object] | None, planner: bool = False
+    ) -> Generator[RunTree | None]:
+        tracing = get_tracing_context()
+        enabled = (
+            self._planner_tracing_enabled() if planner else langsmith_tracing_enabled(self.env)
+        )
+        if not enabled:
+            yield None
+            return
+        tracing["enabled"] = True
+        with (
+            tracing_context(**tracing),
+            trace(
+                "talon_turn",
+                inputs={"input": payload},
+                metadata=metadata,
+                parent="ignore" if planner else None,
+            ) as turn,
+        ):
+            yield turn
+
+    async def _invoke_traced_payload(
+        self, payload: object, conversation_id: str, config: dict[str, object], turn: RunTree | None
+    ) -> object:
+        tracer = self._configure_turn_callbacks(config) if turn is not None else None
+        try:
+            return await self._invoke_payload_attempts(payload, conversation_id, config, turn)
+        except asyncio.CancelledError as exc:
+            with contextlib.suppress(asyncio.CancelledError):
+                if turn is not None:
+                    if tracer is not None:
+                        await asyncio.to_thread(close_cancelled_model_runs, tracer, turn, exc)
+                    await UserInterruptionCallback().on_chain_error(exc, run_id=turn.id)
+            raise
 
     async def _invoke_payload_attempts(
         self,

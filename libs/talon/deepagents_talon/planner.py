@@ -530,12 +530,16 @@ class PlannerEvent:
         text: Event payload delivered to the Planner.
         goal: Optional Goal label associated with this event.
         wake: Persisted wake claim, if this event requires acknowledgment.
+        source_run_id: LangSmith run that queued this event, if available.
+        revision_id: Revision metadata from the enqueueing trace, if available.
     """
 
     source: PlannerEventSource
     text: str
     goal: str | None = None
     wake: CronJob | None = None
+    source_run_id: str | None = None
+    revision_id: str | None = None
 
 
 def format_planner_events(events: Sequence[PlannerEvent]) -> str:
@@ -639,8 +643,10 @@ class PlannerRunner:
 
     def _start_drain(self) -> None:
         self._cancel_requested = False
-        self._task = asyncio.create_task(self._drain(), name="talon:planner-runner")
-        self._task.add_done_callback(self._on_drained)
+        self._task = asyncio.create_task(
+            self._drain(), name="talon:planner-runner", context=contextvars.Context()
+        )
+        self._task.add_done_callback(self._on_drained, context=contextvars.Context())
 
     def _on_drained(self, task: asyncio.Task[None]) -> None:
         if self._task is task and self._queue:

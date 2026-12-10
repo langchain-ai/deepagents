@@ -1010,7 +1010,10 @@ async def test_main_and_planner_bind_and_restore_turn_context(
 
     def graph_for(*, approvals: object, planner: bool) -> SimpleNamespace:
         async def invoke(_payload: object, config: dict[str, object]) -> dict[str, object]:
-            assert config["configurable"] == {"thread_id": "test"}
+            expected = {"thread_id": "test"}
+            if planner:
+                expected["checkpoint_ns"] = ""
+            assert config["configurable"] == expected
             assert ACTIVE_APPROVALS.get() == approvals == store.read()
             assert APPROVAL_OPERATOR.get() is not planner
             assert current_authorization_handler() is authorize

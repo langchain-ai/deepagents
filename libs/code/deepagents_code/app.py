@@ -13596,13 +13596,8 @@ class DeepAgentsApp(App):
 
     @staticmethod
     def _is_exit_keyword(value: str, mode: InputMode) -> bool:
-        """Return whether `value` is the bare `exit` keyword in normal mode.
-
-        Matches case-insensitively and ignores surrounding whitespace. Only
-        `normal` mode qualifies, so `exit` typed in shell or command mode is
-        routed normally rather than quitting the app.
-        """
-        return mode == "normal" and value.lower().strip() == "exit"
+        """Return whether the value is bare `exit` or `quit` in normal mode."""
+        return mode == "normal" and value.lower().strip() in {"exit", "quit"}
 
     def _can_bypass_queue(self, value: str) -> bool:
         """Check if a slash command can skip the message queue.
@@ -14308,9 +14303,7 @@ class DeepAgentsApp(App):
         # Reset quit pending state on any input
         self._quit_pending = False
 
-        # A bare `exit` quits the app (REPL convention), mirroring `/quit`.
-        # Gated to this interactive path only, so external/scripted callers
-        # (on_external_input) can still send the literal "exit" to the agent.
+        # Keep bare `exit` and `quit` here so external prompts can send either word.
         if self._is_exit_keyword(value, mode):
             self.exit()
             return

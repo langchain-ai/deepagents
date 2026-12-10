@@ -16748,18 +16748,15 @@ class TestExitGracefulWorkerHandoff:
 class TestSlashCommandBypass:
     """Test that certain slash commands bypass the queue gate."""
 
-    async def test_exit_keyword_exits_from_normal_mode(self) -> None:
-        """Plain exit quits from normal mode, case-insensitive and whitespace-stripped.
-
-        The `  EXIT  ` literal is the only coverage of the `.lower().strip()`
-        normalization; keep the padding and casing when editing this test.
-        """
+    @pytest.mark.parametrize("value", ["  EXIT  ", "quit", " QUIT "])
+    async def test_exit_keyword_exits_from_normal_mode(self, value: str) -> None:
+        """Bare exit keywords quit regardless of case and surrounding whitespace."""
         app = DeepAgentsApp()
         async with app.run_test() as pilot:
             await pilot.pause()
 
             with patch.object(app, "exit") as exit_mock:
-                app.post_message(ChatInput.Submitted("  EXIT  ", "normal"))
+                app.post_message(ChatInput.Submitted(value, "normal"))
                 await pilot.pause()
 
             exit_mock.assert_called_once()
@@ -16793,8 +16790,9 @@ class TestSlashCommandBypass:
             exit_mock.assert_called_once()
             assert len(app._pending_messages) == 0
 
-    async def test_exit_keyword_requires_exact_match(self) -> None:
-        """Other messages containing exit should still go to the agent."""
+    @pytest.mark.parametrize("value", ["exit now", "How do I quit?"])
+    async def test_exit_keyword_requires_exact_match(self, value: str) -> None:
+        """Messages containing an exit keyword still go to the agent."""
         app = DeepAgentsApp()
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -16805,18 +16803,37 @@ class TestSlashCommandBypass:
                     app, "_handle_user_message", new_callable=AsyncMock
                 ) as handler,
             ):
-                app.post_message(ChatInput.Submitted("exit now", "normal"))
+                app.post_message(ChatInput.Submitted(value, "normal"))
                 await pilot.pause()
 
             exit_mock.assert_not_called()
-            handler.assert_awaited_once_with("exit now")
+            handler.assert_awaited_once_with(value)
 
-    def test_exit_keyword_only_matches_normal_mode(self) -> None:
-        """`exit` quits only in normal mode; shell/command input is untouched."""
-        assert DeepAgentsApp._is_exit_keyword("exit", "normal") is True
-        assert DeepAgentsApp._is_exit_keyword("exit", "shell") is False
-        assert DeepAgentsApp._is_exit_keyword("exit", "shell_incognito") is False
-        assert DeepAgentsApp._is_exit_keyword("exit", "command") is False
+    @pytest.mark.parametrize("value", ["exit", "quit"])
+    def test_exit_keyword_only_matches_normal_mode(self, value: str) -> None:
+        """Bare exit keywords match only in normal mode."""
+        assert DeepAgentsApp._is_exit_keyword(value, "normal") is True
+        assert DeepAgentsApp._is_exit_keyword(value, "shell") is False
+        assert DeepAgentsApp._is_exit_keyword(value, "shell_incognito") is False
+        assert DeepAgentsApp._is_exit_keyword(value, "command") is False
+
+    async def test_quit_keyword_routes_to_shell(self) -> None:
+        """Shell-mode quit reaches the shell handler."""
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+
+            with (
+                patch.object(app, "exit") as exit_mock,
+                patch.object(
+                    app, "_handle_shell_command", new_callable=AsyncMock
+                ) as handler,
+            ):
+                app.post_message(ChatInput.Submitted("quit", "shell"))
+                await pilot.pause()
+
+            exit_mock.assert_not_called()
+            handler.assert_awaited_once_with("quit")
 
     async def test_restart_bypasses_queue_when_agent_running(self) -> None:
         """/restart should process immediately when the agent is running.
@@ -16837,8 +16854,9 @@ class TestSlashCommandBypass:
             pm.assert_called_once_with("/restart", "command")
             assert len(app._pending_messages) == 0
 
-    async def test_external_prompt_exit_is_forwarded(self) -> None:
-        """An external `exit` prompt should be sent to the agent, not quit."""
+    @pytest.mark.parametrize("value", ["exit", "quit"])
+    async def test_external_prompt_exit_is_forwarded(self, value: str) -> None:
+        """External prompts containing bare exit keywords reach the agent."""
         app = DeepAgentsApp()
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -16851,13 +16869,13 @@ class TestSlashCommandBypass:
             ):
                 app.post_message(
                     ExternalInput(
-                        ExternalEvent(kind="prompt", payload="exit", source="test")
+                        ExternalEvent(kind="prompt", payload=value, source="test")
                     )
                 )
                 await pilot.pause()
 
             exit_mock.assert_not_called()
-            handler.assert_awaited_once_with("exit")
+            handler.assert_awaited_once_with(value)
 
     async def test_threads_blocked_during_thread_switching(self) -> None:
         """/threads should NOT bypass the thread-switching guard."""

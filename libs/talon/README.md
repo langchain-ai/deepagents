@@ -164,7 +164,9 @@ DEEPAGENTS_TALON_HISTORY_EMBED_DIMS=1024
 DEEPAGENTS_TALON_HISTORY_EMBED_MAX_INPUT_TOKENS=32000
 ```
 
-Supply `VOYAGE_API_KEY` through the environment. For OpenRouter, install
+Supply `VOYAGE_API_KEY` through the environment. For [Vercel AI Gateway](https://vercel.com/docs/ai-gateway),
+install `history-openai`, select `openai-compatible`, set `BASE_URL` below to
+`https://ai-gateway.vercel.sh/v1`, and supply `AI_GATEWAY_API_KEY`. For OpenRouter, install
 `history-openai`, select `openai-compatible`, set `BASE_URL` below to
 `https://openrouter.ai/api/v1`, and supply `OPENROUTER_API_KEY`. For example,
 `qwen/qwen3-embedding-8b` supports 4096 dimensions and a 32768-token context.

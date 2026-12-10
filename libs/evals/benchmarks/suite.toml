@@ -19,17 +19,27 @@ model_retries = 0
 # One Harbor pin for every run; update it here to move the whole suite.
 harbor_package_override = "harbor[langsmith] @ git+https://github.com/ccurme/harbor@6a83799039f14cc8c2ffeede4508b04a10129005"
 
+# Each model's `prices` are list prices in USD per 1M tokens, used to cost
+# every trial the same way across harnesses from Harbor's token counts:
+#   cost = ((input - cached) * uncached_input + cached * cached_input
+#           + output * output) / 1e6
+# Uncached input is priced at the cache-write rate, since in an agent loop it
+# is mostly written to the cache (for Sol it is plain input).
+
 [models.opus]
 ref = "anthropic:claude-opus-5-5"
 harnesses = ["bare", "claude-code", "pi"]
+prices = { uncached_input = 5.0, cached_input = 0.20, output = 20.0 }
 
 [models.sol]
 ref = "openai:gpt-6.1-sol"
 harnesses = ["bare", "codex", "pi"]
+prices = { uncached_input = 2.0, cached_input = 0.10, output = 10.0 }
 
 [models.kimi]
 ref = "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
 harnesses = ["bare", "claude-code", "codex", "pi"]
+prices = { uncached_input = 2.0, cached_input = 0.20, output = 10.0 }
 
 # `tasks` names a file under `tasks/` with one Harbor task name per line.
 # Leave it out to run the whole dataset (`n_tasks` then sets the shard count).

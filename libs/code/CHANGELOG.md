@@ -4,18 +4,16 @@
 
 ## [0.2.20](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.19...deepagents-code==0.2.20) (2026-12-10)
 
-
 ### Features
 
-* **code:** add opt-in MCP search and dispatch ([#8300](https://github.com/langchain-ai/deepagents/issues/8300)) ([81bf83e](https://github.com/langchain-ai/deepagents/commit/81bf83eca9fffe1d38cdbb965f094c61817ee157))
-
+- Added opt-in MCP search and dispatch ([#8300](https://github.com/langchain-ai/deepagents/pull/8300)).
 
 ### Bug Fixes
 
-* **code:** bump SQLite checkpoint, LangGraph SDK, and LangSmith minimums ([#8343](https://github.com/langchain-ai/deepagents/issues/8343)) ([966c1a4](https://github.com/langchain-ai/deepagents/commit/966c1a4e1f33a7c723e96c1a563cf51366e6a04c))
-* **code:** drop the dead PTC prompt override in `CostAwareCodeInterpreterMiddleware` ([#8334](https://github.com/langchain-ai/deepagents/issues/8334)) ([ca97b1c](https://github.com/langchain-ai/deepagents/commit/ca97b1c375b16e5ad88be72b9da4bb7076f70a85))
-* **code:** pin the approval diff header ([#8299](https://github.com/langchain-ai/deepagents/issues/8299)) ([a9a0747](https://github.com/langchain-ai/deepagents/commit/a9a07475389f5fef22ffc47275595dccd9810435))
-* **code:** raise the default `interpreter.max_result_chars` to 40,000 ([#8286](https://github.com/langchain-ai/deepagents/issues/8286)) ([a410aea](https://github.com/langchain-ai/deepagents/commit/a410aea9735902cf7074721884019458b91149a4))
+- Increased the default `interpreter.max_result_chars` to 40,000 ([#8286](https://github.com/langchain-ai/deepagents/pull/8286)).
+- Pinned the approval diff header ([#8299](https://github.com/langchain-ai/deepagents/pull/8299)).
+- Raised minimum versions for SQLite checkpoint, LangGraph SDK, and LangSmith dependencies ([#8343](https://github.com/langchain-ai/deepagents/pull/8343)).
+- Removed an unused PTC prompt override from `CostAwareCodeInterpreterMiddleware` ([#8334](https://github.com/langchain-ai/deepagents/pull/8334)).
 
 ### Dependencies
 

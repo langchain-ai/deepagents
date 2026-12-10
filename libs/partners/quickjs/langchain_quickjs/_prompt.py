@@ -482,10 +482,10 @@ def render_eval_tool_description(
             "functions defined in one call are visible to later calls within "
             "the same turn, but reset between turns."
         )
+    missing = "network or" if files_attached else "built-in filesystem, network, or"
     return (
         "Execute JavaScript in a sandboxed REPL. "
-        f"{state_line} No {'' if files_attached else 'filesystem, '}network, "
-        "or real clock. "
+        f"{state_line} No {missing} real clock. "
         "Top-level `await` is supported; a final-expression Promise resolves "
         "before the call returns. Only one call can run at a time: do not "
         "issue parallel calls; use `Promise.allSettled` inside a single call "

@@ -52,6 +52,8 @@ _LANGSMITH_UTM_SOURCE: Final[str] = "deepagents-code"
 _THREAD_COPY_LABEL: Final[str] = "Thread ID"
 """Label used to word the toast shown after copying the thread ID."""
 
+_MCP_TOOL_COUNT_META: Final = "welcome-mcp-tool-count"
+
 
 def _langsmith_project_link(project_url: str) -> str:
     """Append the Deep Agents source tag to a LangSmith project URL.
@@ -401,11 +403,13 @@ class WelcomeBanner(Static):
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
         self.update(self._build_banner())
 
-    def on_click(self, event: Click) -> None:
-        """Copy a marked span (e.g. the thread ID), else open a link span.
-
-        Copy spans never carry a link, so the two branches cannot both apply.
-        """
+    async def on_click(self, event: Click) -> None:
+        """Handle clicks on the MCP tool count, copy spans, and links."""
+        if event.style.meta.get(_MCP_TOOL_COUNT_META):
+            if event.button == 1 and event.chain == 1:
+                event.stop()
+                await self.run_action("app.open_mcp_viewer")
+            return
         target = copy_span_target(event.style)
         if target is not None:
             event.stop()
@@ -435,7 +439,11 @@ class WelcomeBanner(Static):
 
     def on_mouse_move(self, event: MouseMove) -> None:
         """Show a hand pointer over clickable spans and reset it elsewhere."""
-        clickable = bool(event.style.link) or copy_span_target(event.style) is not None
+        clickable = (
+            bool(event.style.link)
+            or copy_span_target(event.style) is not None
+            or bool(event.style.meta.get(_MCP_TOOL_COUNT_META))
+        )
         self.styles.pointer = "pointer" if clickable else "default"
 
     def on_leave(self) -> None:
@@ -558,8 +566,16 @@ class WelcomeBanner(Static):
             rows.append(thread_row)
         if self._mcp_tool_count > 0:
             label = "tool" if self._mcp_tool_count == 1 else "tools"
+            count_style = TStyle(
+                foreground=None if ansi else TColor.parse(colors.primary),
+                bold=ansi,
+                underline=True,
+            ) + TStyle.from_meta({_MCP_TOOL_COUNT_META: True})
             rows.append(
-                [("mcp:       ", "dim"), (f"{self._mcp_tool_count} {label}", accent)]
+                [
+                    ("mcp:       ", "dim"),
+                    (f"{self._mcp_tool_count} {label}", count_style),
+                ]
             )
 
         for index, row in enumerate(rows):

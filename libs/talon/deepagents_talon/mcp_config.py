@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MCP_CONFIG_UPDATE_TOOL = "update_mcp_server"
+MCP_CONFIG_BATCH_TOOL = "update_mcp_servers"
 # Duplicated from runtime._WORKSPACE_ENV: importing it would pull the runtime, and the
 # public alias lives in channels, whose package imports every channel driver eagerly.
 WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
@@ -70,7 +71,7 @@ _TOOL_FILTER_FIELDS = frozenset({"allowedTools", "disabledTools"})
 
 
 class _UnsafeUpdateError(ValueError):
-    """An auto-approved update would run new code while reusing stored secrets."""
+    """An update could redirect stored credentials without showing their reuse."""
 
 
 def agent_workspace_root(env: Mapping[str, str] | None = None) -> Path:
@@ -174,9 +175,8 @@ class MCPConfigStore:
 
             Stored strings are <redacted>, except transport/auth enums and exact
             ${ENV_VAR} references. Values are never expanded. Use this revision
-            with update_mcp_server. This tool and update_mcp_server are the
-            supported way to read and change MCP settings; do not read or edit
-            the configuration file with filesystem or shell tools.
+            with update_mcp_server or update_mcp_servers. Do not read or edit the
+            configuration file with filesystem or shell tools.
             """
             return self._view()
 
@@ -195,15 +195,44 @@ class MCPConfigStore:
                     references for credentials; never include literal secrets.
                     Set enabled=false to unload its tools without deleting settings;
                     set enabled=true to restore them (enabled defaults to true).
+                    Pass server_name to get_mcp_server_status to see tools a filter withholds;
+                    never remove allowedTools just to inspect a server's catalog.
                 expected_revision: Revision returned by get_mcp_configuration.
 
             Changes can execute commands or send credentials to configured URLs.
-            Saved changes activate only after a successful reload before the next turn.
+            After this chat turn, Talon reloads saved changes and continues authorized work.
             Use get_agent_tools to verify activation. Running tasks retain old capabilities.
             """
             return self._update(server_name, server, expected_revision)
 
         return get_mcp_configuration, update_mcp_server
+
+    def batch_tool(self) -> BaseTool:
+        """Return the batch configuration update tool."""
+
+        @tool(MCP_CONFIG_BATCH_TOOL)
+        def update_mcp_servers(
+            updates: dict[str, dict[str, object] | None], expected_revision: str
+        ) -> dict[str, str]:
+            """Change multiple MCP servers atomically with one approval.
+
+            Args:
+                updates: Map each exact server name to one operation:
+                    {"patch": {...}} changes only enabled, allowedTools, or disabledTools
+                    on an existing server, keeping all omitted settings.
+                    {"replace": {...}} adds a server or replaces all its managed settings.
+                    Use replace for connection changes and same-field <redacted> to keep
+                    stored values. Use environment references for new credentials.
+                    null removes a server.
+                expected_revision: Revision returned by get_mcp_configuration.
+
+            One invalid operation or stale revision rejects the whole batch. Changes
+            can execute commands or send credentials to configured URLs. Saved changes
+            activate only after a successful reload at the turn boundary.
+            """
+            return self._commit(expected_revision, partial(self._apply_batch, updates=updates))
+
+        return update_mcp_servers
 
     def _revision(self, raw: bytes | None) -> str:
         return hmac.new(
@@ -238,14 +267,25 @@ class MCPConfigStore:
             return {"status": "error", "message": "Cannot read MCP configuration."}
 
     def _update(self, name: str, server: dict[str, object] | None, revision: str) -> dict[str, str]:
+        if not _NAME.fullmatch(name):
+            return {"status": "error", "message": "Invalid server name."}
+        protect_secrets = (
+            self._auto_approve if self._auto_approve is not None else _unapproved_update()
+        )
+        return self._commit(
+            revision,
+            partial(
+                self._replace_server, name=name, server=server, protect_secrets=protect_secrets
+            ),
+        )
+
+    def _commit(self, revision: str, edit: Callable[[dict[str, object]], None]) -> dict[str, str]:
         try:
-            if not _NAME.fullmatch(name):
-                return {"status": "error", "message": "Invalid server name."}
             with locked_path(self._path):
                 raw, document = self._read()
                 if not hmac.compare_digest(self._revision(raw), revision):
                     return {"status": "conflict", "message": "Read the configuration again."}
-                self._replace_server(document, name, server)
+                edit(document)
                 _atomic_write(self._path, document)
         except TimeoutError:
             return {"status": "conflict", "message": "Configuration is busy; try again."}
@@ -260,7 +300,13 @@ class MCPConfigStore:
         return {"status": "updated", "available": "after_successful_reload"}
 
     def _replace_server(
-        self, document: dict[str, object], name: str, server: dict[str, object] | None
+        self,
+        document: dict[str, object],
+        name: str,
+        server: dict[str, object] | None,
+        *,
+        patch: bool = False,
+        protect_secrets: bool = False,
     ) -> None:
         servers = cast("dict[str, object]", document["mcpServers"])
         if server is None:
@@ -268,12 +314,38 @@ class MCPConfigStore:
             return
         previous = servers.get(name)
         replacement = cast("dict[str, object]", _restore(server, previous))
+        if patch:
+            if server.keys() - (_TOOL_FILTER_FIELDS | {"enabled"}):
+                msg = "Patch only enabled or tool filters; use replace for other settings."
+                raise _UnsafeUpdateError(msg)
+            if not isinstance(previous, dict):
+                msg = "Can only patch an existing MCP server."
+                raise ValueError(msg)
+            replacement = {key: previous[key] for key in _FIELDS if key in previous} | replacement
         _validate_server(replacement)
-        if self._auto_approve if self._auto_approve is not None else _unapproved_update():
+        if protect_secrets:
             _reject_unapproved_execution_change(server, replacement, previous)
         # Settings Talon does not manage are invisible to the model, so an edit
         # must put them back rather than drop them.
         servers[name] = replacement | _unmanaged_fields(previous)
+
+    def _apply_batch(
+        self, document: dict[str, object], *, updates: dict[str, dict[str, object] | None]
+    ) -> None:
+        if not updates or any(not _NAME.fullmatch(name) for name in updates):
+            msg = "Expected a non-empty batch with valid MCP server names."
+            raise ValueError(msg)
+        for name, operation in updates.items():
+            match operation:
+                case None:
+                    self._replace_server(document, name, None)
+                case {"patch": dict(settings)} if len(operation) == 1 and settings:
+                    self._replace_server(document, name, settings, patch=True)
+                case {"replace": dict(settings)} if len(operation) == 1:
+                    self._replace_server(document, name, settings)
+                case _:
+                    msg = "Expected one patch, replace, or null removal per MCP server."
+                    raise ValueError(msg)
 
 
 def _unapproved_update() -> bool:

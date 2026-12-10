@@ -1,8 +1,11 @@
 ---
 type: composite-action integration
 title: GitHub Action Integration
-description: Run one bounded, headless dcode task from a GitHub Actions job. Covers the composite action contract, its published deepagents-code runtime boundary, safety controls, state lifecycle, and verification.
+description: Run one bounded, headless dcode task from a GitHub Actions job. Covers the composite action contract, published deepagents-code runtime boundary, safety controls, state lifecycle, and verification.
 tags: [github-actions, dcode, deepagents-code, automation, memory, mcp, sandbox]
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-05T08:03:33.385Z
 sources:
   - id: openwiki-source-b1423dca16677f7643488f74
     resource: repo://.github/scripts/tests/workflows/test_github_action.py
@@ -16,15 +19,12 @@ sources:
     resource: repo://libs/code/deepagents_code/main.py
   - id: openwiki-source-7ba50bd13eb62341a2061ef9
     resource: repo://libs/code/pyproject.toml
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-26T08:03:59.911Z
-generated: { by: "openwiki/0.4.2", at: "2026-11-26T08:03:59.911Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
 ---
 
 # GitHub Action Integration
 
-The repository-root composite action, `langchain-ai/deepagents`, is the supported GitHub Actions adapter for one headless `dcode` task. `action.yml` declares its `with:` contract and three outputs; GitHub executes its setup, optional cache and skills steps, and run step as a composite action. It is a CLI adapter rather than the programmatic Deep Agents graph API: it installs the published `deepagents-code` distribution and invokes `dcode` in the requested workspace.
+The repository-root composite action, `langchain-ai/deepagents`, is the GitHub Actions adapter for one headless `dcode` task. `action.yml` declares the `with:` contract and three outputs; GitHub executes its setup, optional cache and skills steps, and run step as a composite action. It is a CLI adapter rather than the programmatic Deep Agents graph API: it installs the published `deepagents-code` distribution and invokes `dcode` in the requested workspace.
 
 ## Use in a job
 
@@ -76,7 +76,7 @@ flowchart TD
     Persist --> Finish
 ```
 
-*The action restores memory before dcode and attempts to save it after the run even if the task fails.*
+*The composite action restores memory before dcode and attempts cache save after the run even if the task fails.*
 
 The install step uses `uvx --from deepagents-code dcode --version` for the latest package, or `uvx --from "deepagents-code==${INPUT_CLI_VERSION}" dcode --version` for an exact version. It rejects a selected version below `0.1.0`; that floor only covers always-used flags, so an older valid pin may still lack an optional flag selected by the workflow.
 
@@ -96,9 +96,20 @@ All `with:` values are strings. Empty optional value inputs are omitted; a `true
 | Integrations | `mcp_config`, `no_mcp`, `trust_project_mcp`, `interpreter`, `interpreter_tools`, `sandbox`, `sandbox_id`, `sandbox_snapshot_name`, `sandbox_setup` | Forward supported MCP, interpreter, and sandbox controls. |
 | Evaluation and memory | `rubric`, `rubric_model`, `rubric_max_iterations`, `enable_memory`, `memory_scope` | Configure rubric grading and persisted memory. |
 
+Do not collapse the following authority boundaries into one "trusted workflow" decision:
+
+| Authority source | What it controls | Operational treatment |
+| --- | --- | --- |
+| Action reference | The composite wrapper YAML and its input-to-CLI mapping | Pin `uses:` to a reviewed action commit. This does **not** select the dcode package release. |
+| `cli_version` | The published `deepagents-code` runtime resolved by `uvx` | Pin it separately, and check its optional-flag compatibility. An action update does not upgrade a pinned CLI. |
+| Repository and prompt | Workspace files and the task instructions supplied to the model | They are task input, not proof that commands, edits, or disclosures are safe. Bound the job token, shell list, model credentials, and execution environment. |
+| Skills and MCP configuration | Additional agent instructions and external tools or servers | Review and pin skill sources; use explicit MCP configuration deliberately; do not grant project MCP trust merely because the repository is checked out. |
+| Credentials | GitHub and model-provider authority exposed as environment variables | Supply only the minimum permissions and secrets needed by this invocation. |
+| Agent output | `response`, including combined stdout and stderr | Treat it as untrusted data; never execute it or interpolate it into later workflow commands without validation. |
+
 `--auto-approve` is deliberately not exposed: adding a dcode option does not expose it through the action unless `action.yml` declares and maps it. `--non-interactive` runs one task without human tool approvals, and can modify files and access the network. At the dcode boundary, no shell allow list disables shell access; a restrictive list enables and gates shell commands; `all` permits any command and auto-approves tools. An empty `sandbox` means local runner execution, not isolation.
 
-MCP is another execution boundary. An explicit MCP config has highest precedence over auto-discovered configuration, `no_mcp` disables MCP tool loading, and project stdio MCP remains disabled unless `trust_project_mcp` is set. Treat prompts, repository content, skills, MCP configuration, and agent output as untrusted input.
+MCP is another execution boundary. An explicit MCP config has highest precedence over auto-discovered configuration, `no_mcp` disables MCP tool loading, and project stdio MCP remains disabled unless `trust_project_mcp` is set. Treat prompts, repository content, skills, MCP configuration, and agent output as separate untrusted inputs with distinct authority consequences.
 
 ## Memory, skills, and outputs
 
@@ -118,7 +129,7 @@ The action captures the first pipeline stage via `PIPESTATUS[0]`, so a successfu
 
 The action reference and `cli_version` select different artifacts: `uses: langchain-ai/deepagents@<ref>` chooses the root composite action, while `cli_version` chooses the latest `deepagents-code` distribution or the exact release passed to `uvx`. The distribution exposes both `dcode` and `deepagents-code` console scripts, each invoking `deepagents_code:cli_main`.
 
-The source package currently declares `deepagents-code` `0.2.15`, Python `>=3.14,<3.15`, and an exact runtime SDK dependency, `deepagents==0.7.42`. A runner resolving the current package therefore needs Python 3.14 and receives that SDK version. The editable mappings in `[tool.uv.sources]` are repository-development wiring, not published dependency metadata; they do not change what `uvx --from deepagents-code` resolves. When changing an action-used flag, consider both the action's parser compatibility test and the oldest supported `cli_version`.
+The source package currently declares `deepagents-code` `0.2.16`, Python `>=3.14,<3.15`, and exact runtime SDK dependency `deepagents==0.7.44`. A runner resolving the current package therefore needs Python 3.14 and receives that SDK version. The editable mappings in `[tool.uv.sources]` are repository-development wiring, not published dependency metadata; they do not change what `uvx --from deepagents-code` resolves. When changing an action-used flag, consider both the action's parser compatibility test and the oldest supported `cli_version`.
 
 ## Verification and safe changes
 
@@ -130,4 +141,4 @@ Run it from the repository root:
 python -m pytest .github/scripts/tests/workflows/test_github_action.py -v
 ```
 
-CI runs that test inside the helper-script suite in the `Validate Release Options` job after installing `packaging`, `pyyaml`, and `pytest` on Python 3.14. Update input declarations, shell mapping, parser expectations, and behavioral tests together when changing this boundary.
+CI runs this test as part of the `.github/scripts/tests` helper-script suite in the `Validate Release Options` job. That job installs `packaging`, `pyyaml`, and `pytest` on Python 3.14; it runs on pushes and merge groups, and on pull requests only when the release-scripts path filter reports an input change.

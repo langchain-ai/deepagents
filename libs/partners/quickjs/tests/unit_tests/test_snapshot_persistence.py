@@ -15,7 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from langchain_quickjs import CodeInterpreterMiddleware, _repl
 from tests._common import FakeChatModel
-from tests.unit_tests._slots import slot_of, slots_of
+from tests.unit_tests._slots import drop_slots, slot_of, slots_of
 
 InvokeMode = Literal["invoke", "ainvoke"]
 
@@ -248,16 +248,14 @@ async def test_repl_snapshot_persists_top_level_await_binding_between_turns(
 async def test_repl_top_level_const_let_persist_across_evals_same_turn(
     invoke_mode: InvokeMode,
 ) -> None:
-    """Top-level ``const``/``let`` bindings persist between evals.
+    """Top-level `const`/`let` bindings persist between evals.
 
-    The runtime is configured with
-    ``SourceTransform.TOP_LEVEL_CONST_TO_VAR`` so top-level lexical
-    declarations are rewritten to ``var`` and survive on the global object.
-    Without it, a second eval on the same live context would raise
-    ``ReferenceError`` because lexical bindings are dropped between evals.
+    Top-level `const` is rewritten to `var` and lands on the global object;
+    top-level `let` stays a global lexical binding, which also outlives the
+    eval that declared it.
 
     This exercises the in-turn path (two evals, one context, no snapshot
-    round-trip in between), which is what the bare-``const`` REPL
+    round-trip in between), which is what the bare-`const` REPL
     persistence model promises.
     """
     script = [
@@ -331,6 +329,60 @@ def _results(result: dict[str, Any]) -> list[str]:
         for message in result["messages"]
         if isinstance(message, ToolMessage) and message.name == "eval"
     ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param("const v = 1; v", "const v = 2; v", id="const"),
+        pytest.param(
+            "function v() { return 1; } v()",
+            "function v() { return 2; } v()",
+            id="function",
+        ),
+        pytest.param("let v = 1; v", "let v = 2; v", id="let"),
+        pytest.param(
+            "class V { static n = 1; } V.n",
+            "class V { static n = 2; } V.n",
+            id="class",
+        ),
+    ],
+)
+@pytest.mark.parametrize("mode", ["turn", "thread", "thread-restored"])
+async def test_later_eval_can_redeclare_top_level_name(
+    mode: Literal["turn", "thread", "thread-restored"], first: str, second: str
+) -> None:
+    """A later eval may declare a top-level name an earlier eval declared.
+
+    `turn` declares it twice in one turn. `thread` declares it again in the
+    next turn on the still-warm context; `thread-restored` drops the context
+    between turns so the second turn runs on the restored snapshot.
+    """
+    if mode == "turn":
+        script = [_call(first, "first"), _call(second, "second"), AIMessage("done")]
+    else:
+        script = [
+            _call(first, "first"),
+            AIMessage("turn 1 done"),
+            _call(second, "second"),
+            AIMessage("turn 2 done"),
+        ]
+    mw = CodeInterpreterMiddleware(mode="turn" if mode == "turn" else "thread")
+    agent = create_agent(
+        model=FakeChatModel(messages=iter(script)),
+        middleware=[mw],
+        checkpointer=InMemorySaver(),
+    )
+    config = {"configurable": {"thread_id": f"redeclare-{mode}"}}
+
+    result = await _invoke(agent, "ainvoke", config)
+    if mode != "turn":
+        if mode == "thread-restored":
+            drop_slots(mw)
+        result = await _invoke(agent, "ainvoke", config)
+
+    last = _results(result)[-1]
+    assert last == "<result>2</result>", last
 
 
 def _forbid_allocation(*args: object, **kwargs: object) -> None:

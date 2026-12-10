@@ -999,7 +999,10 @@ class TestOffloadingBasic:
         )
 
         messages = make_conversation_messages(num_old=6, num_recent=2)
-        state = cast("AgentState[Any]", {"messages": messages})
+        state = cast(
+            "AgentState[Any]",
+            {"messages": messages, "_summarization_session_id": "session_deadbeef"},
+        )
         runtime = make_mock_runtime()
 
         call_wrap_model_call(middleware, state, runtime)
@@ -1578,6 +1581,8 @@ class TestSessionIdResolution:
 
         path, _ = backend.write_calls[0]
         assert re.fullmatch(r"/conversation_history/session_[0-9a-f]{32}\.md", path)
+        # A new id has no file yet, so the offload writes without reading it first.
+        assert backend.download_files_calls == []
         # The id is persisted so later turns append to the same file.
         assert isinstance(result, ExtendedModelResponse)
         assert result.command is not None
@@ -1600,6 +1605,7 @@ class TestSessionIdResolution:
 
         path, _ = backend.write_calls[0]
         assert path == "/conversation_history/session_deadbeef.md"
+        assert backend.download_files_calls == [[path]]
 
     def test_independent_invocations_do_not_share_history_file(self) -> None:
         """Independent invocations over one backend each get their own history file.
@@ -1650,6 +1656,7 @@ class TestAsyncBehavior:
         assert result.command is not None
         assert result.command.update is not None
         assert len(backend.write_calls) == 1
+        assert backend.download_files_calls == []
 
     @pytest.mark.anyio
     async def test_async_aborts_on_failure(self) -> None:
@@ -1728,7 +1735,11 @@ class TestDownloadFilesException:
         )
 
         messages = make_conversation_messages(num_old=6, num_recent=2)
-        state = cast("AgentState[Any]", {"messages": messages})
+        # A persisted id is the only case that still downloads. A new session skips it.
+        state = cast(
+            "AgentState[Any]",
+            {"messages": messages, "_summarization_session_id": "session_deadbeef"},
+        )
         runtime = make_mock_runtime()
 
         # Should not raise - summarization should continue
@@ -1757,7 +1768,11 @@ class TestDownloadFilesException:
         )
 
         messages = make_conversation_messages(num_old=6, num_recent=2)
-        state = cast("AgentState[Any]", {"messages": messages})
+        # A persisted id is the only case that still downloads. A new session skips it.
+        state = cast(
+            "AgentState[Any]",
+            {"messages": messages, "_summarization_session_id": "session_deadbeef"},
+        )
         runtime = make_mock_runtime()
 
         # Should not raise - summarization should continue
@@ -3270,9 +3285,10 @@ async def test_async_offload_and_summary_run_concurrently() -> None:
         be: Any,  # noqa: ANN401
         msgs: Any,  # noqa: ANN401
         session_id: str,
+        **kwargs: Any,
     ) -> str | None:
         await asyncio.sleep(delay)
-        return await original_offload(be, msgs, session_id)
+        return await original_offload(be, msgs, session_id, **kwargs)
 
     async def slow_summary(
         msgs: Any,  # noqa: ANN401

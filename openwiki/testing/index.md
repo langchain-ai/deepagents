@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Focused, hermetic regression routes for Deep Agents subagents and streaming, dcode cost accounting, Talon controls, and CI workflow gates. Choose tests that assert observable protocol, state, and failure behavior rather than implementation interactions.
+- [Testing Guide](testing-guide.md) - Validate the Harbor LangSmith plugin and ATIF-to-LangSmith replay with focused, socket-restricted evals unit tests. Covers per-call usage, nested subagent traces, retry-safe example links, and the Harbor dispatch boundary.

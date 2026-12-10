@@ -1,11 +1,11 @@
 ---
 type: maintainer routing guide
 title: Repository Quickstart
-description: Route a Deep Agents monorepo change to the independently released package that owns its public contract, tests, dependency metadata, lockfile closure, and release handoff. Use package-local uv and Make workflows, and distinguish published requirements from checkout wiring and generated locks.
-tags: [deepagents, dcode, talon, maintenance, dependencies, lockfiles, testing]
+description: Route a Deep Agents monorepo change to the package that owns it, its focused validation, and the correct compatibility, lockfile, and release handoff for SDK 0.7.45.
+tags: [deepagents, maintenance, skills, dependencies, lockfiles, releases, testing]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-26T08:03:59.911Z
+    at: 2026-12-06T08:03:37.745Z
 sources:
   - id: openwiki-source-9a1c436646ef8c4f6dde787a
     resource: repo://.github/RELEASING.md
@@ -19,38 +19,28 @@ sources:
     resource: repo://.release-please-manifest.json
   - id: openwiki-source-8037e2358a2c4f9b2c722a11
     resource: repo://AGENTS.md
-  - id: openwiki-source-18f01ea5159b63661c1c8b1c
-    resource: repo://libs/acp/Makefile
-  - id: openwiki-source-bb78950c8b36b7b9f6746e96
-    resource: repo://libs/acp/pyproject.toml
-  - id: openwiki-source-006b62af9993da1b48c11de8
-    resource: repo://libs/code/Makefile
   - id: openwiki-source-7ba50bd13eb62341a2061ef9
     resource: repo://libs/code/pyproject.toml
+  - id: openwiki-source-66cf9d0832d3cb55bec2b5ed
+    resource: repo://libs/deepagents/deepagents/middleware/skills.py
+  - id: openwiki-source-0f308f1610986e2f3ed6d53c
+    resource: repo://libs/deepagents/Makefile
   - id: openwiki-source-478a579b56d29c6928ec2320
     resource: repo://libs/deepagents/pyproject.toml
+  - id: openwiki-source-af7d596fe143aa3ae75423b0
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_skills_middleware.py
   - id: openwiki-source-fb60ee46c55b974b8341651c
     resource: repo://libs/DEVELOPMENT.md
   - id: openwiki-source-f2bb883b9cbec377de535c00
     resource: repo://libs/evals/pyproject.toml
-  - id: openwiki-source-49fbcc45434b619b68220bf9
-    resource: repo://libs/Makefile
-  - id: openwiki-source-b38d20ec21c25c8c726dc1b6
-    resource: repo://libs/partners/quickjs/pyproject.toml
-  - id: openwiki-source-ba53b2ab73965694b2510a58
-    resource: repo://libs/talon/Makefile
-  - id: openwiki-source-686a5e2ba1fe4ce0f98b9bf2
-    resource: repo://libs/talon/pyproject.toml
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.4.2", at: "2026-11-26T08:03:59.911Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-06T08:03:37.745Z" }
 ---
 
 # Repository Quickstart
 
-This monorepo contains independently versioned distributions under `libs/`. Start in the package that owns the public contract, durable state, or process lifecycle—not merely where a symptom appears. That package's `pyproject.toml`, `Makefile`, README, source, and nearest behavioral regression test are the authority for a focused change.
-
-Use `uv` for interpreters, environments, and dependencies, and the package-local `Makefile` for normal commands. `uv` provisions the required interpreter, so there is no repository-wide environment or global Python version to pin.
+This is a monorepo of independently versioned packages, not a root Python project. Start in the package that owns the behavior: its `pyproject.toml` is its published contract, its `Makefile` is its command authority, and its nearest behavioral test is the first validation target. For topology, see [Repository Architecture Overview](./architecture/overview.md); for the complete operational procedure, see [Development and Release Operations](./operations/development.md).
 
 ```bash
 cd libs/deepagents
@@ -59,72 +49,57 @@ make test
 make lint
 ```
 
-Run `make help` before assuming a target exists. Install dependencies explicitly with `uv sync`; reserve `uv run ...` for direct, one-off commands. Install the repository hooks once with `uv tool install pre-commit` and `pre-commit install --install-hooks`.
+Use `uv` for interpreters, environments, and dependency resolution. It provisions the package's required interpreter, so do not install or pin one repository-wide. Run `make help` in the owning package before selecting a target.
 
 ## Route the change
 
-| If the change concerns… | Owning package / boundary | Read next | First focused validation |
+| Change concerns… | Start here | Read next | First validation |
 | --- | --- | --- | --- |
-| SDK graph construction, middleware, backends, profiles, filesystem tools, permissions, or subagents | `libs/deepagents/` | [Architecture overview](./architecture/overview.md), [source map](./architecture/source-map.md), [Profiles and Models](./concepts/profiles-models.md), [Subagents and Skills](./concepts/subagents-skills.md) | `make test TEST_FILE=tests/unit_tests/<nearest test>.py`, then `make lint` |
-| dcode CLI/TUI, server, approvals, workspace policy, model configuration, MCP, sessions, or cost tracking | `libs/code/` | [Profiles and Models](./concepts/profiles-models.md), [MCP integration](./integrations/mcp.md), [GitHub Action](./integrations/github-action.md), [dcode costs and sessions](./operations/cost-and-sessions.md) | `make test TEST_FILE=tests/unit_tests/<nearest test>.py`, then `make lint` |
-| ACP graph-to-protocol translation or dcode ACP mode | `libs/acp/`; inspect dcode too when it launches or configures ACP | [Agent Client Protocol integration](./integrations/acp.md) | `make test TEST_FILE=tests/<nearest test>.py`, then `make lint` |
-| Talon channels, host/runtime lifecycle, approvals, schedules, detached work, archives, history, or media | `libs/talon/` | [Talon Runtime Integration](./integrations/talon.md), [Talon Channel Admission](./concepts/talon-channel-admission.md), [Talon scheduling](./concepts/talon-scheduling.md) | `make test TEST_FILE=tests/<nearest test>.py`, then `make lint` |
-| QuickJS or Daytona, Modal, Runloop, and Vercel sandbox behavior | `libs/partners/<provider>/`; inspect dcode when it loads the integration | [Sandbox and Partner Integrations](./integrations/sandbox-partners.md) | `make help`, then the owning package's focused target |
-| Evaluation definitions, behavioral evals, Harbor graphs/tasks, or reports | `libs/evals/` | [Testing Guide](./testing/testing-guide.md) | `make test TEST_FILE=tests/unit_tests/<nearest test>.py`; use the eval target for model-backed work |
-| Dependency floors, Python ranges, extras, editable sibling mappings, locks, or release automation | Changed package manifest, then local-source consumers | [Development and Release Operations](./operations/development.md) | Refresh the lock closure, check locks, and test a direct consumer |
+| SDK graph assembly, middleware, backends, filesystem tools, permissions, subagents, or skills | `libs/deepagents/` | [Architecture overview](./architecture/overview.md) | Focused `tests/unit_tests/` file, then `make lint` |
+| **Skills source, metadata, labels, precedence, reload, or prompt injection** | `libs/deepagents/deepagents/middleware/skills.py` | [Subagents and Skills](./concepts/subagents-skills.md) for runtime and authority semantics | `make test TEST_FILE=tests/unit_tests/middleware/test_skills_middleware.py` |
+| dcode CLI/TUI, workspace policy, approvals, MCP, sessions, models, or costs | `libs/code/` | [Build a Deep Agent](./workflows/build-a-deep-agent.md) | Package-focused test, then `make lint` |
+| ACP graph-to-protocol translation or dcode ACP mode | `libs/acp/`; inspect dcode if it launches ACP | [Architecture overview](./architecture/overview.md) | Owning package's focused test and lint target |
+| Talon channels, host lifecycle, schedules, detached work, history, or media | `libs/talon/` | [Architecture overview](./architecture/overview.md) | Owning package's focused test and lint target |
+| Harbor definitions, behavioral evaluation, reports, replay, or LangSmith tracing | `libs/evals/` | [Testing Guide](./testing/testing-guide.md) | Socket-restricted focused unit test before a credentialed run |
+| Provider or sandbox integration | `libs/partners/<provider>/` | [Architecture overview](./architecture/overview.md) | `make help`, then the owner's focused target |
+| Dependency ranges, Python support, extras, local sources, locks, or release metadata | Changed `pyproject.toml`, then reverse local-source consumers | [Development and Release Operations](./operations/development.md) | Refresh the lock closure, check locks, and test a direct consumer |
 
-Repository convention places deterministic, network-free tests in `tests/unit_tests/` and networked contracts in `tests/integration_tests/`; unaccepted pytest warnings fail the suite. Follow the owning package's actual test layout when it differs. The [Testing Guide](./testing/testing-guide.md) supplies focused hermetic routes; [Development and Release Operations](./operations/development.md) covers packaging and release work.
+The normal convention is deterministic, network-free tests in `tests/unit_tests/` and networked contracts in `tests/integration_tests/`; unaccepted pytest warnings fail the suite. Follow the owner's actual layout and Makefile. In particular, the SDK `make test` disables network sockets, and tests mirror source layout, so the skills middleware belongs with `tests/unit_tests/middleware/test_skills_middleware.py`.
 
-## Package ownership, entrypoints, and compatibility
+## Skills change handoff
 
-`deepagents` is the reusable SDK; ACP adapts a Deep Agents graph to the Agent Client Protocol; `deepagents-code` is the terminal coding-agent product launched by `dcode`; Talon is the experimental local host for long-running channels and schedules; `deepagents-evals` owns evaluation and Harbor integration; and partner packages provide provider or sandbox integrations. The linked architecture, workflow, and integration pages define their runtime behavior.
+`SkillsMiddleware` is the owner for backend-loaded skills and progressive prompt disclosure. A source can be a skills registry or one skill directory. Sources load in order and a later skill with the same name replaces an earlier one; loaded metadata is cached per thread until `skills_metadata` is reset to `None`.
 
-| Distribution / owner | Current manifest version and entrypoint | Published compatibility important to routing |
-| --- | --- | --- |
-| SDK: `libs/deepagents/` | `deepagents` 0.7.42; application code constructs agents with `create_deep_agent` | Python `>=3.11,<4.0` |
-| dcode: `libs/code/` | `deepagents-code` 0.2.15; `dcode` and `deepagents-code` invoke `deepagents_code:cli_main` | Python `>=3.14,<3.15`; exact `deepagents==0.7.42` |
-| ACP: `libs/acp/` | `deepagents-acp` 0.1.0 | Python `>=3.11,<4.0`; depends on `deepagents` and Agent Client Protocol `>=1.0.0,<2.0.0` |
-| Talon: `libs/talon/` | `deepagents-talon` 0.1.2; `deepagents-talon` invokes `deepagents_talon.__main__:main` | Python `>=3.14,<3.15`; `deepagents>=0.7.41`, `deepagents-code>=0.2.14,<1.0.0` |
-| Evals: `libs/evals/` | `deepagents-evals` 0.0.1; `deepagents-evals` invokes `deepagents_evals.cli:main` | Python `>=3.14,<3.15`; published requirements include SDK and dcode |
-| QuickJS: `libs/partners/quickjs/` | `langchain-quickjs` 0.4.0 | Python `>=3.11,<4.0`; `deepagents>=0.7.41,<0.8.0` |
+Use a bare source path when its display name is unambiguous; use a `(path, label)` pair when two sources need distinct names. Bare paths derive a label from their leaf, except `built_in_skills` becomes "Built-in" and a `skills` leaf derives its label from its parent. The focused test file covers single-skill and registry discovery, source labels, precedence, parsing failures, prompt rendering, and reload behavior. Keep changes to tool disclosure and authority semantics aligned with [Subagents and Skills](./concepts/subagents-skills.md): exposing instructions or a tool schema does not itself grant filesystem access, approval, credentials, or authority.
 
-Dcode's exact SDK requirement is a release dependency: raise it in the feature PR when dcode starts using new SDK functionality, rather than at release time. Talon maps SDK and dcode siblings as editable sources; QuickJS maps the SDK likewise. Evals maps local dcode, SDK, and QuickJS checkouts. These mappings make sibling changes visible locally, but do not alter wheel metadata: a green editable environment does not prove a released installation will resolve.
+## Compatibility and manifest handoff
 
-Talon's history embedding adapters and MongoDB/PostgreSQL support are optional extras rather than base-host dependencies. Its `media` and `media-cpu` extras conflict; on Linux, `media-cpu` resolves PyTorch from the explicit CPU index. See [Talon Runtime Integration](./integrations/talon.md) for host composition.
-
-## Manifest and lockfile changes
+`deepagents` is the reusable SDK. The current published SDK version is `0.7.45`, supports Python `>=3.11,<4.0`, and exposes `create_deep_agent` as the application construction entry point. `deepagents-code` remains version `0.2.16`, requires Python `>=3.14,<3.15`, and publishes the exact dependency `deepagents==0.7.44`. A local editable sibling source can make newer SDK source visible in a checkout; it does not change the wheel dependency received by users. If dcode needs new SDK behavior, bump its exact SDK pin in the same feature PR.
 
 Keep three layers separate:
 
-1. **Published metadata** — `[project]` requirements, extras, and `requires-python` define what downstream installations may resolve.
-2. **Development-only checkout wiring** — `[tool.uv.sources]` maps a requirement to a sibling path for repository development. It is not wheel metadata.
-3. **Generated resolution** — a package-local `uv.lock` records the concrete development/CI resolution. Regenerate it with `uv`; never hand-edit it.
+1. **Published metadata:** `[project]` requirements, extras, and `requires-python` are the downstream compatibility contract.
+2. **Checkout wiring:** `[tool.uv.sources]` maps sibling paths for local development only.
+3. **Generated resolution:** each `uv.lock` records concrete development and CI resolution; regenerate with `uv`, never by hand.
 
-After changing a manifest, refresh the changed package and every transitive reverse consumer that uses it as a local `uv` path source, from the repository root:
-
-```bash
-python .github/scripts/checks/refresh_lockfiles.py libs/code/pyproject.toml
-```
-
-The refresher derives that local-source closure, locks each affected package with the checker's selected interpreter, and prints every `uv.lock` to commit. Then check the affected package paths, or all locks:
+After a manifest edit, refresh the changed package **and every transitive reverse consumer** that references it through a local `uv` path source:
 
 ```bash
+python .github/scripts/checks/refresh_lockfiles.py libs/deepagents/pyproject.toml
 python .github/scripts/checks/check_lockfiles_pre_commit.py
 ```
 
-With supplied paths, the checker validates only the packages those paths touch; it does not calculate reverse consumers. With no arguments it discovers and validates every package lockfile, which is also the reusable CI route. An out-of-date lock error prints an executable non-check `uv lock` repair command. The targeted scripts use Python 3.14 for ACP, dcode, evals, and Talon and Python 3.12 for other packages. The `libs/` fan-out `lock-check` maps only dcode, evals, and Talon to Python 3.14, so prefer the checker for CI-equivalent ACP lock validation. For the full lock and wheel-release process, use [Development and Release Operations](./operations/development.md).
-
-For focused validation, ACP and Talon `make test` disable network sockets while allowing Unix sockets; Talon first runs WhatsApp-bridge Node tests. Dcode's unit-test target is also socket-disabled, while `make integration_test` runs the integration-test directory without that socket restriction. Do not substitute an invented repository-wide test command for a package-owned target.
+The refresh helper computes that closure and runs `uv lock` with Python 3.14 for ACP, dcode, evals, and Talon, and Python 3.12 for other packages. By contrast, the checker with path arguments examines only directly named package owners; without arguments—the CI route—it checks every discovered package and prints a repair command if a lock is stale. See [Development and Release Operations](./operations/development.md) for the current consumer graph and generated-lock procedure.
 
 ## Release handoff
 
-The release manifest records separate last-released baselines for the SDK, ACP, dcode, Talon, and the managed partner packages: `deepagents` 0.7.42, `deepagents-acp` 0.1.0, `deepagents-code` 0.2.15, `deepagents-talon` 0.1.2, Daytona 0.0.9, Modal 0.0.8, Runloop 0.0.7, Vercel 0.0.2, and QuickJS 0.4.0. The evals package is independently versioned but is not listed in that release manifest. These baselines are not installer compatibility constraints; the package `pyproject.toml` is.
+Release-please tracks separate release baselines for Deep Agents `0.7.45`, ACP `0.1.0`, dcode `0.2.16`, Talon `0.1.2`, Daytona `0.0.9`, Modal `0.0.8`, Runloop `0.0.7`, Vercel `0.0.2`, and QuickJS `0.4.0`. The manifest is automation-owned; do not edit an existing baseline manually.
 
-Release Please analyzes conventional commits on `main` and creates or updates a separate draft release PR for each managed package. Wait for its refresh and lockfile update, review the generated changelog and curated notes, and merge only after required checks pass; the merge triggers pre-release checks, PyPI publication, and the GitHub release. Use [Development and Release Operations](./operations/development.md) and `.github/RELEASING.md` for fan-out, release gates, recovery, and notes. Do not hand-edit release-automation artifacts.
+On `main`, release-please creates or refreshes a distinct draft release PR for each managed component from conventional commits. Wait for its lockfile refresh, review the generated changelog and release notes, and merge only after required checks pass; merging triggers publishing and the GitHub release. Use [Development and Release Operations](./operations/development.md) for the runbook and `.github/RELEASING.md` for release gates.
 
-Before submitting a focused change:
+## Before submitting
 
-1. Inspect the owner package's instructions, manifest, Makefile, source, and nearest regression test.
-2. Run `uv sync --all-groups`, make the narrowest ownership-boundary change, and run the relevant package target plus `make lint`.
-3. For a manifest change, review wheel requirements separately from `uv` source wiring; refresh the complete reverse-consumer lock closure; then test an immediate compatibility consumer.
-4. For architecture, runtime, evaluation, testing, integration, or release work, follow the linked domain page instead of broadening the patch by guesswork.
+1. Inspect the owner package's manifest, Makefile, source, and nearest behavioral test.
+2. Run `uv sync --all-groups`, make the smallest owner-boundary change, then run the focused test and `make lint`.
+3. For metadata changes, assess published requirements separately from `uv` sources, refresh the reverse-consumer lock closure, and test an immediate consumer.
+4. Use the linked concept, architecture, operations, and testing pages for system semantics and full validation detail rather than widening a patch by guesswork.

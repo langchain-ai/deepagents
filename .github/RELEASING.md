@@ -53,7 +53,7 @@ To release a package:
 
 After merging changes into `main`, including an SDK-pin bump, let release-please update the release PR. Do not manually rebase it, merge `main` into it, or edit its branch while the automation is queued or running. Release-please can replace those changes, invalidate reviewed notes, or move the branch while `@release-bot apply` is starting.
 
-Check the `release-please.yml` workflow run for the `main` commit you need included. Wait for its release-please job and the release PR's `Update lockfiles` job to finish. A new commit on the release branch alone does not mean the refresh is complete. Confirm the expected changes are present and no further refresh of that PR is queued or running before marking it ready for review or running `@release-bot draft` / `@release-bot apply`.
+Check the `release-please.yml` workflow run for the `main` commit you need included. If that run's step summary says release-please was deferred to a post-publish refresh, a publish was in flight: watch the next `workflow_dispatch` run of `release-please.yml` instead, which the publish starts once it has tagged its release. Wait for its release-please job and the release PR's `Update lockfiles` job to finish. A new commit on the release branch alone does not mean the refresh is complete. Confirm the expected changes are present and no further refresh of that PR is queued or running before marking it ready for review or running `@release-bot draft` / `@release-bot apply`.
 
 If automation fails, skips the update, or leaves the branch stale, inspect the run and diagnose why before making a manual update. Once the refresh finishes, follow the [curated release-notes process](#curated-release-notes), including any instructions to re-draft or re-apply existing notes.
 
@@ -63,10 +63,9 @@ This applies to **every** package release-please manages. The package under rele
 
 Keep the release PR in draft while changes are still accumulating. When it is ready to release:
 
-1. Mark the PR ready for review. `release-bot` will post a polished release-notes draft as a PR comment.
-2. Edit the notes in that marked comment as needed (while keeping the version heading intact).
-3. After reviewing & finalizing, comment `@release-bot apply`. The bot updates that package's `CHANGELOG.md` (e.g. `libs/code/CHANGELOG.md` for `deepagents-code`) and mirrors the notes to the PR body.
-4. Merge normally after the `curated release notes` CI check passes.
+1. Mark the PR ready for review. `release-bot` posts a polished release-notes draft as a PR comment, then applies it automatically: it updates that package's `CHANGELOG.md` (e.g. `libs/code/CHANGELOG.md` for `deepagents-code`) and mirrors the notes to the PR body.
+2. Review the notes. If they need changes, edit them in the marked draft comment (keeping the version heading intact), then comment `@release-bot apply` to re-apply. Until you re-apply, the `curated release notes` check fails because the draft no longer matches the applied notes.
+3. Merge normally after the `curated release notes` CI check passes.
 
 Drafts use a fixed section order matching `release-please`: `⚠ BREAKING CHANGES`, `Features`, `Bug Fixes`, `Performance Improvements`, and `Reverted Changes`. The generated `### Dependencies` list is appended to drafts verbatim; the model never sees it, and `apply` fails if it was edited in the draft comment. Empty sections are omitted, entries are bullets, and references include pull request links only—not commit hashes or other links. A draft must link every pull request in the generated changelog section and no link outside it; if the model drops a pull request or adds a link, the draft fails and nothing is posted. Links to issues that a commit closes are optional.
 
@@ -79,7 +78,9 @@ Re-drafting rewrites the original notes comment in place, which GitHub does not 
 
 `@release-bot draft` accepts optional one-off editing instructions on the same line, for example `@release-bot draft emphasize the breaking SDK change`. The instruction is passed to the drafting model as guidance subordinate to its fixed editing rules, capped at 500 characters, and echoed in the posted draft comment so the prompt that produced a draft is auditable. Anything after a second `@` on the line is dropped. `@release-bot apply` takes no instructions — it republishes the stored draft verbatim, so text after `apply` is ignored.
 
-During a fanout release each package gets its own release PR, and each needs its own `draft`/`apply`. Commands act only on the PR they are posted to.
+Every successful `draft`, automatic or manual, is followed by an automatic `apply` in the same workflow run, bound to the release PR head the draft was generated against. If that apply fails, the bot posts an apply-failure comment; resolve it and run `@release-bot apply`.
+
+During a fanout release each package gets its own release PR, and each gets its own `draft`/`apply`. Commands act only on the PR they are posted to.
 
 The merged changelog is the source for the published GitHub release notes.
 
@@ -166,7 +167,7 @@ A few rules of thumb for picking a type that respects what *should* end up in us
 - Dependency changes appear under `### Dependencies` in the release's `CHANGELOG.md` entry, generated from the `pyproject.toml` diff, whatever the commit type. Only packages whose range changed are listed. Every first-party change (`deepagents*`, `langchain*`, `langgraph*`, `langsmith*`) is listed; a third-party change only when the package is added, removed, gets a new cap, or crosses a major version (minor on 0.x). Other third-party floor raises are named, with old and new minimums, in one closing line. The type only decides when they ship: use `fix(<pkg>)` if users need the change on PyPI now (e.g., lifting a cap that blocks installs); otherwise use `chore`, and it ships with the package's next release.
 - Don't smuggle user-visible changes into hidden types (e.g., a `chore:` that adds a feature). The change won't appear in release notes and users will be surprised by undocumented behavior.
 - The release PR description is a preview/control surface generated by release-please. The published GitHub release body comes from the merged package `CHANGELOG.md`, with contributor shoutouts appended by `release.yml`.
-- Use the bot-authored curated-notes comment and `apply` command rather than editing generated files directly. A later release-please run can regenerate both surfaces; reapply any curation after the PR syncs by running `draft` and then `apply` again.
+- Use the bot-authored curated-notes comment and `apply` command rather than editing generated files directly. A later release-please run can regenerate both surfaces; reapply any curation after the PR syncs by running `draft` (which applies automatically), or `apply` alone if the check says re-drafting is not required.
 
 ## Commit Format
 
@@ -265,22 +266,24 @@ Both must be true. release-please always satisfies both when merging a release P
 
 ### What Happens When You Merge a Release PR
 
-Publishing starts immediately. Housekeeping on the *other* open release PRs happens afterwards, in the same workflow run:
+Publishing starts immediately. Housekeeping on the *other* open release PRs happens after the publish tags its release:
 
 1. **Your package publishes first.** `trigger-releases` fires as soon as the release commit is detected and never waits on anything else. It comments on the merged PR with a direct link to each package's release run — that link is where you watch the actual publish.
-2. **The run waits for publishing to settle.** `guard-pending-release` polls until no merged release PR is still labeled `auto:release-pending`.
-3. **Then the remaining release PRs are refreshed.** release-please updates shared files (notably `.release-please-manifest.json`) on the still-open release PRs, and `update-lockfiles` regenerates their lockfiles.
+2. **The run skips maintenance while publishing is in flight.** Release commits skip the `release-please` job outright, since your PR stays `auto:release-pending` until its publish tags it. Any ordinary push that lands mid-publish defers too: the job's `guard` step sees a merged release PR still labeled `auto:release-pending` and skips release-please instead of waiting.
+3. **The publish then refreshes the remaining release PRs.** Once `release.yml` has tagged the release and flipped the label to `auto:release-tagged`, its `refresh-release-prs` job dispatches `release-please.yml`. That run updates shared files (notably `.release-please-manifest.json`) on the still-open release PRs, and `update-lockfiles` regenerates their lockfiles. It also picks up every push that deferred while the publish ran.
 
 In the normal case you do not need to think about any of this. Step 3 is the only part that can be quietly skipped — if the other release PRs look stale afterwards, expand *If the other release PRs were not refreshed* below.
 
 <details>
-<summary><b>Why publishing never waits, and why the wait covers the whole repo</b></summary>
+<summary><b>Why publishing never waits, and why the deferral covers the whole repo</b></summary>
 
 **Publishing goes first** so that a publish is never blocked behind housekeeping for some *other* package. Only step 3 is serialized (release-please mutates shared release branches, so two copies must not run at once); steps 1 and 2 are deliberately outside that serialization.
 
 **Step 3 requires an explicit all-clear.** The guard has to positively report "nothing in flight" (`skip=false`) for release-please to run. If the guard crashes, times out, or is skipped, release-please does *not* run — an unknown state is treated as unsafe rather than assumed fine.
 
-**The wait covers every pending release PR in the repo, not just the one you merged.** This looks over-broad but is required: release-please recomputes *all* components on every run, so any single component sitting between "version bumped" and "tag created" is enough to trigger a bootstrap downgrade — it sees no tag, concludes the package was never released, and proposes resetting it to `0.1.0` with the full history. Scoping the wait to your own PR would not be safe.
+**Deferring never strands commits.** Completing a publish does not push to `main`, so without step 3's dispatch nothing would re-run release-please after the tag appears. The dispatch happens only after the label flips, so every pending label a deferring run sees is followed by a refresh run.
+
+**The deferral covers every pending release PR in the repo, not just the one you merged.** This looks over-broad but is required: release-please recomputes *all* components on every run, so any single component sitting between "version bumped" and "tag created" is enough to trigger a bootstrap downgrade — it sees no tag, concludes the package was never released, and proposes resetting it to `0.1.0` with the full history. Scoping the check to your own PR would not be safe. Each pending publish dispatches its own refresh, so deferring on a sibling's publish loses nothing.
 
 </details>
 
@@ -291,9 +294,10 @@ Step 3 can be skipped in the situations below. Skipping it holds up only the ref
 
 | Situation | What you will see | What to do | When the refresh happens |
 | --- | --- | --- | --- |
-| A publish is still in flight after 45 min | `release-please.yml` green, with a `deferred` step summary | Nothing, unless the publish is genuinely stuck — then clear the label per [Release PR Stuck with "auto:release-pending"](#release-pr-stuck-with-autorelease-pending-label) | Next push to `main` |
-| A publish failed (yours, or a package left stuck earlier) | `release.yml` red; `release-please.yml` green, with a `deferred (release commit)` summary naming the failed run | Fix and re-dispatch the failed package release — this package has **not** published | Next push to `main`, once the failed release is recovered |
-| GitHub's release state is unreadable | `release-please.yml` **red** at `guard-pending-release` | Re-run the job. It refuses to guess whether a publish is in flight rather than recompute against unverified state | When the re-run succeeds |
+| A publish is in flight | `release-please.yml` green, with a `deferred to post-publish refresh` step summary | Nothing, unless the publish is genuinely stuck (no `release.yml` run in progress for it) — then clear the label per [Release PR Stuck with "auto:release-pending"](#release-pr-stuck-with-autorelease-pending-label) and dispatch `release-please.yml` | When that publish's `refresh-release-prs` job dispatches `release-please.yml` |
+| The post-publish dispatch failed | `release.yml` red at `refresh-release-prs` only; the package **did** publish and tag | Run `gh workflow run release-please.yml --ref main` | When you dispatch it, or the next push to `main` |
+| A publish failed (yours, or a package left stuck earlier) | `release.yml` red; on later pushes `release-please.yml` is red at the guard step, or green with a `deferred (hotfix recovery)` or `deferred (post-publish refresh)` summary naming the failed run | Fix and re-dispatch the failed package release — this package has **not** published | When the re-dispatched `release.yml` tags the release and its `refresh-release-prs` job dispatches `release-please.yml` |
+| GitHub's release state is unreadable | `release-please.yml` **red** at the `release-please` job's guard step | Re-run the job. It refuses to guess whether a publish is in flight rather than recompute against unverified state | When the re-run succeeds |
 | You merged several release PRs at once | Some `release-please` jobs show as **cancelled** | Nothing — this is expected. Only one job may queue per concurrency group | Already done: the surviving (newest) run recomputes every component, covering the cancelled jobs' work |
 
 </details>
@@ -308,10 +312,9 @@ The [release workflow (`.github/workflows/release.yml`)](https://github.com/lang
 
 1. **Setup** - Resolves package name to working directory
 2. **Build** - Creates distribution package
-3. **Release Notes** + **Pre-release Checks** - Run in parallel; release notes extracts the changelog, appends a collapsible package-scoped Git log (newest commit first, up to 100 commits, truncated further if the log grows large), collects contributor shoutouts, and adds a **Special thanks** section crediting the users who filed the issues the release's PRs closed; pre-release checks run tests against the built package
-4. **Test PyPI** - Publishes to test.pypi.org for validation (after pre-release checks pass)
-5. **Publish** - Publishes to PyPI (requires Test PyPI to succeed)
-6. **Mark Release** - Creates a published GitHub release with the built artifacts; updates PR labels. For the SDK (`libs/deepagents`), we set it as the repository's `latest` (unless it's a pre-release).
+3. **Release Notes** + **Pre-release Checks** + **Test PyPI** - Run in parallel; release notes extracts the changelog, appends a collapsible package-scoped Git log (newest commit first, up to 100 commits, truncated further if the log grows large), collects contributor shoutouts, and adds a **Special thanks** section crediting the users who filed the issues the release's PRs closed; pre-release checks run tests against the built package. When CI on the release PR already passed this package's unit tests on identical code (curated changelog aside, and main unchanged since) and the wheel ships those source files byte for byte, the checks reuse that result instead of re-running the suite; the run's summary links the CI results it relied on. Dispatch with `full-unit-tests=true` to always run the suite; Test PyPI publishes to test.pypi.org for validation
+4. **Publish** - Publishes to PyPI (requires pre-release checks and Test PyPI to succeed)
+5. **Mark Release** - Creates a published GitHub release with the built artifacts; updates PR labels. For the SDK (`libs/deepagents`), we set it as the repository's `latest` (unless it's a pre-release).
 
 ### Release PR Labels
 
@@ -908,6 +911,12 @@ gh pr edit <PR_NUMBER> --remove-label "auto:release-pending" --add-label "auto:r
 On the normal mainline publish path, a failed label swap fails `mark-release`
 after the tag and GitHub release already exist. Treat the package release as
 done and fix only the stuck label so later release-please maintenance can run.
+A failed `mark-release` also skips `refresh-release-prs`, so after fixing the
+label, refresh the open release PRs yourself:
+
+```bash
+gh workflow run release-please.yml --ref main
+```
 
 ### Release Notes Job Failed or GitHub Release Body Is Empty
 
@@ -964,7 +973,7 @@ The source of truth for release notes is the merged package `CHANGELOG.md`. For 
 
 ### Release Failed: Pre-release Checks
 
-The `pre-release-checks` job runs after the package is built but before anything is published. If it fails, nothing reached PyPI or GitHub Releases, but the release PR is already merged. release-please will not retry on its own. This is **Case A** in the [Hotfix Protocol](#case-a--release-failed-before-pypi-publish).
+The `pre-release-checks` job runs after the package is built and gates the PyPI publish. If it fails, nothing reached PyPI or GitHub Releases (the build may already be on TestPyPI, which runs in parallel; that's harmless), but the release PR is already merged. release-please will not retry on its own. This is **Case A** in the [Hotfix Protocol](#case-a--release-failed-before-pypi-publish).
 
 **Steps:**
 

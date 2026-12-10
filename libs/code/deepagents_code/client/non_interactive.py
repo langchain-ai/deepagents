@@ -2970,22 +2970,6 @@ async def run_non_interactive(
     from deepagents_code.client.launch.server_manager import server_session
     from deepagents_code.hooks.client_lifecycle import ClientHookStopError
 
-    # Launch MCP preload concurrently with server startup
-    mcp_task: asyncio.Task[Any] | None = None
-    if not no_mcp and not quiet:
-        try:
-            from deepagents_code.main import _preload_session_mcp_server_info
-
-            mcp_task = asyncio.create_task(
-                _preload_session_mcp_server_info(
-                    mcp_config_path=mcp_config_path,
-                    no_mcp=no_mcp,
-                    trust_project_mcp=trust_project_mcp,
-                )
-            )
-        except Exception:
-            logger.warning("MCP metadata preload task creation failed", exc_info=True)
-
     try:
         if resume is not None:
             await _reserve_thread(thread_id)
@@ -3115,20 +3099,21 @@ async def run_non_interactive(
                 )
                 console.print(header)
 
-            # Collect MCP preload result (ran concurrently with server startup)
-            if mcp_task is not None:
+            # Headless startup waits for the full graph, so the server's MCP
+            # discovery has already settled; read its result instead of
+            # discovering again here.
+            if not no_mcp and not quiet:
                 try:
-                    mcp_info = await mcp_task
-                    if mcp_info:
-                        tool_count = sum(len(s.tools) for s in mcp_info)
-                        if tool_count:
-                            label = "MCP tool" if tool_count == 1 else "MCP tools"
-                            console.print(
-                                f"[green]{get_glyphs().checkmark} "
-                                f"Loaded {tool_count} {label}[/green]"
-                            )
+                    status = await agent.aget_launch_status()
+                    tool_count = sum(len(s.tools) for s in status.servers or [])
+                    if tool_count:
+                        label = "MCP tool" if tool_count == 1 else "MCP tools"
+                        console.print(
+                            f"[green]{get_glyphs().checkmark} "
+                            f"Loaded {tool_count} {label}[/green]"
+                        )
                 except Exception:
-                    logger.warning("MCP metadata preload failed", exc_info=True)
+                    logger.warning("MCP status could not be read", exc_info=True)
 
             if not quiet:
                 console.print(f"[green]{get_glyphs().checkmark} Server ready[/green]")

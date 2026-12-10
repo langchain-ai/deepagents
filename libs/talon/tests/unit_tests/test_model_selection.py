@@ -8,9 +8,11 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 import pytest
 from anthropic import AsyncAnthropic
+from deepagents.backends import FilesystemBackend
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_openai import ChatOpenAI
 from pydantic import Field
@@ -22,7 +24,13 @@ from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
     SelectedModelSummarization,
+    _summarization_middleware,
     discover_models,
+)
+from deepagents_talon.planner import (
+    PLANNER_HOME_CHECK,
+    PlannerGoalsMiddleware,
+    PlannerHomeMiddleware,
 )
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
 from tests.conftest import RecordingChannel
@@ -220,13 +228,13 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def _runtime(tmp_path: Path, **kwargs: object) -> DeepAgentRuntime:
+def _runtime(tmp_path: Path, **kwargs: Any) -> DeepAgentRuntime:
+    kwargs.setdefault("memory", ())
     return DeepAgentRuntime(
         model="test:primary",
         assistant_dir=tmp_path,
         include_web_tools=False,
         skills=(),
-        memory=(),
         **kwargs,
     )
 
@@ -582,7 +590,7 @@ def _summarization(
         builds.append(model)
         return _FakeSummarizer(model)
 
-    monkeypatch.setattr("deepagents_talon.model_selection.create_summarization_middleware", build)
+    monkeypatch.setattr("deepagents_talon.model_selection._summarization_middleware", build)
     middleware = SelectedModelSummarization(lambda: cast("Any", "startup"), cast("Any", None))
     return middleware, builds
 
@@ -611,6 +619,96 @@ def test_summarizer_follows_the_selected_model_and_is_built_once(
     assert builds == [selected, "startup"]
 
 
+def _compaction(tmp_path: Path, summaries: list[str]) -> tuple[Any, ModelRequest[Any]]:
+    model = ReplyModel(responses=[AIMessage(content=text) for text in summaries])
+    model.profile = {"max_input_tokens": 100_000}
+    middleware = _summarization_middleware(model, FilesystemBackend(root_dir=tmp_path))
+    history = [
+        HumanMessage(content=f"turn {index} " + "word " * 8_000, id=f"m{index}")
+        for index in range(10)
+    ]
+    request = ModelRequest(
+        model=model,
+        messages=history,
+        system_message=SystemMessage(content="agent instructions"),
+        tools=[{"name": "t", "description": "d", "input_schema": {"type": "object"}}],
+        state=cast("Any", {"messages": history}),
+        runtime=cast("Any", SimpleNamespace(context=None, store=None, stream_writer=None)),
+    )
+    return middleware, request
+
+
+async def test_summary_reuses_the_agent_prompt_prefix(tmp_path: Path) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    sent: list[ModelRequest[Any]] = []
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        reply = "the summary" if len(sent) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    await middleware.awrap_model_call(request, handler)
+
+    fork, main = sent
+    assert fork.system_message == request.system_message
+    assert fork.tools == request.tools
+    *history, instructions = fork.messages
+    assert history == request.messages[: len(history)]
+    assert "Do not call any tools" in instructions.text
+    assert "the summary" in main.messages[0].text
+
+
+async def test_summary_falls_back_when_the_agent_calls_a_tool(tmp_path: Path) -> None:
+    middleware, request = _compaction(tmp_path, ["standalone summary"])
+    sent: list[ModelRequest[Any]] = []
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        call = {"name": "t", "args": {}, "id": "call"}
+        reply = AIMessage(content="", tool_calls=[call]) if len(sent) == 1 else AIMessage("ok")
+        return ModelResponse(result=[reply])
+
+    await middleware.awrap_model_call(request, handler)
+
+    assert "standalone summary" in sent[-1].messages[0].text
+
+
+@pytest.mark.parametrize("home", [False, True], ids=["planner", "home"])
+async def test_summary_instructions_stay_last_with_planner_goals(
+    tmp_path: Path, *, home: bool
+) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    goals = tmp_path / "planner" / "GOALS.md"
+    goals.parent.mkdir()
+    goals.write_text("- Ship planner\n", encoding="utf-8")
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    planner_type = PlannerHomeMiddleware if home else PlannerGoalsMiddleware
+    planner = planner_type(backend=backend, goals_path=str(goals))
+    sent: list[ModelRequest[Any]] = []
+
+    async def model(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        reply = "the summary" if len(sent) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        return await planner.awrap_model_call(seen, model)
+
+    token = PLANNER_HOME_CHECK.set(lambda: True)
+    try:
+        await middleware.awrap_model_call(request, handler)
+    finally:
+        PLANNER_HOME_CHECK.reset(token)
+
+    fork, main = sent
+    assert "Do not call any tools" in fork.messages[-1].text
+    assert not any("planner_goals" in message.text for message in fork.messages)
+    assert fork.system_message == main.system_message
+    assert "Ship planner" in main.messages[-2].text
+    assert main.messages[-1].id == "m9"
+    assert "the summary" in main.messages[0].text
+
+
 def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) -> None:
     middleware, _builds = _summarization(monkeypatch)
     token = _IN_SUBAGENT.set(True)
@@ -624,9 +722,12 @@ def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.usefixtures("discovered")
+@pytest.mark.parametrize(
+    "memory_text", [None, "Prefers short answers."], ids=["no-memory", "memory"]
+)
 @pytest.mark.parametrize("provider", ["anthropic", "openai", "baseten", "gateway"])
 async def test_selected_model_request_cache_lifetime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, memory_text: str | None
 ) -> None:
     requests: list[dict[str, Any]] = []
 
@@ -679,7 +780,12 @@ async def test_selected_model_request_cache_lifetime(
             "deepagents_talon.runtime._resolve_model_from_env",
             lambda model, *_args, **_kwargs: models[model],
         )
-        runtime = _runtime(tmp_path)
+        memory: tuple[str, ...] = ()
+        if memory_text is not None:
+            source = tmp_path / "memory.md"
+            source.write_text(memory_text)
+            memory = (str(source),)
+        runtime = _runtime(tmp_path, memory=memory)
         await runtime.start()
         try:
             result = await runtime.invoke(AgentRequest("a", "hi", model="test:alt"))
@@ -694,5 +800,42 @@ async def test_selected_model_request_cache_lifetime(
         assert payload["cache_control"] == control
         assert payload["system"][-1]["cache_control"] == control
         assert payload["tools"][-1]["cache_control"] == control
+        # Anthropic rejects a 1h breakpoint after a 5m one, so every marker must match.
+        markers = [
+            block["cache_control"]
+            for block in [*payload["tools"], *payload["system"]]
+            if "cache_control" in block
+        ]
+        assert all(marker == control for marker in markers)
+        if memory_text is not None:
+            assert memory_text in json.dumps(payload["system"])
     else:
         assert "cache_control" not in json.dumps(payload)
+
+
+async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    class Model(FakeMessagesListChatModel):
+        async def ainvoke(self, prompt: object, *_args: object, **_kwargs: object) -> AIMessage:
+            prompts.append(str(prompt))
+            return AIMessage("summary")
+
+    model = Model(responses=[], profile={"max_input_tokens": 1_000})
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    photo = {"type": "image", "base64": "aGVsbG8=", "mime_type": "image/png"}
+    words = "word " * 300
+    state = {
+        "messages": [
+            HumanMessage(content=[{"type": "text", "text": words}, photo]),
+            AIMessage("ok"),
+            HumanMessage(words),
+            AIMessage("ok"),
+        ]
+    }
+
+    update = await SelectedModelSummarization(lambda: model, backend).acompact(state)
+
+    assert update is not None
+    rendered = prompts[0].rsplit("<messages>", 1)[-1]
+    assert '<image url="' in rendered

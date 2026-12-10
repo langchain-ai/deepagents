@@ -2033,6 +2033,18 @@ def test_glob_path_not_found_sets_error() -> None:
     assert result.error == "Path '/missing': path_not_found"
 
 
+def test_glob_error_code_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """A helper error code is a normal tool outcome, so glob logs nothing, like `read`."""
+    sandbox = MockSandbox()
+    sandbox._next_output = json.dumps({"error": "path_not_found"})
+
+    with caplog.at_level(logging.DEBUG, logger="deepagents.backends.sandbox"):
+        result = sandbox.glob("*.py", path="/missing")
+
+    assert result.error == "Path '/missing': path_not_found"
+    assert not caplog.records
+
+
 def test_glob_empty_returns_empty_matches() -> None:
     """Empty stdout still means a successful, empty search."""
     sandbox = MockSandbox()

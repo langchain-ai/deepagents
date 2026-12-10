@@ -7,13 +7,15 @@ import asyncio
 import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
+
+    from langchain_core.tools import BaseTool
 
 from deepagents_code.main import _run_acp_cli_async, cli_main
 
@@ -134,6 +136,84 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
     assert exit_code == 0
     assert held_lease("acp-retained", db_path=tmp_path / "sessions.db") is None
     assert classifier_models == ["openai:gpt-5.6-luna"]
+
+
+async def test_acp_gates_mutating_mcp_tools(tmp_path) -> None:
+    """ACP forwards loaded MCP tools so mutating ones get an approval gate."""
+    from langchain_core.tools import StructuredTool
+
+    from deepagents_code.agent import _add_interrupt_on
+
+    def write_ticket(title: str) -> str:
+        return title
+
+    def read_ticket(ticket_id: str) -> str:
+        return ticket_id
+
+    mutating = StructuredTool.from_function(write_ticket, description="Write.")
+    read_only = StructuredTool.from_function(
+        read_ticket, description="Read.", metadata={"readOnlyHint": True}
+    )
+    model_result = SimpleNamespace(
+        model=object(),
+        provider="openai",
+        model_name="gpt-5.6-sol",
+        model_retries=3,
+        cli_max_retries=None,
+        apply_to_runtime_state=MagicMock(),
+    )
+    calls: list[dict[str, object]] = []
+
+    class Checkpointer:
+        async def setup(self) -> None:
+            return None
+
+    @asynccontextmanager
+    async def get_checkpointer() -> AsyncIterator[Checkpointer]:
+        yield Checkpointer()
+
+    class AgentServer:
+        def __init__(self, build_agent, **_kwargs: object) -> None:
+            self.build_agent = build_agent
+
+    async def run_agent(server: AgentServer) -> None:
+        server.build_agent(SimpleNamespace(model=None, cwd=str(tmp_path)))
+        await asyncio.sleep(0)
+
+    def create_cli_agent(**kwargs: object) -> tuple[object, object]:
+        calls.append(kwargs)
+        return object(), object()
+
+    with (
+        patch("deepagents_code.config.create_model", return_value=model_result),
+        patch("deepagents_code.config.is_memory_auto_save_enabled", return_value=True),
+        patch("deepagents_code.config.credentials") as credentials,
+        patch("deepagents_code.agent.create_cli_agent", side_effect=create_cli_agent),
+        patch("deepagents_code.agent.load_async_subagents", return_value=None),
+        patch("deepagents_code.model_config.get_available_models", return_value={}),
+        patch("deepagents_code.model_config.save_recent_model"),
+        patch("deepagents_code.model_config.touch_recent_model"),
+        patch(
+            "deepagents_code.mcp_tools.resolve_and_load_mcp_tools",
+            new=AsyncMock(return_value=([mutating, read_only], None, None)),
+        ),
+        patch("deepagents_code.sessions.get_checkpointer", new=get_checkpointer),
+    ):
+        credentials.has_tavily = False
+        exit_code = await _run_acp_cli_async(
+            "agent",
+            run_acp_agent=run_agent,
+            agent_server_cls=AgentServer,
+            model_name="openai:gpt-5.6-sol",
+        )
+
+    assert exit_code == 0
+    [kwargs] = calls
+    mcp_tools = cast("Sequence[BaseTool]", kwargs.get("mcp_tools") or ())
+    assert list(mcp_tools) == [mutating, read_only]
+    interrupt_on = _add_interrupt_on(mcp_tools=mcp_tools)
+    assert "write_ticket" in interrupt_on
+    assert "read_ticket" not in interrupt_on
 
 
 async def test_acp_sessions_use_fenced_persistence(tmp_path, monkeypatch) -> None:

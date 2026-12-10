@@ -261,8 +261,13 @@ class PluginUpdate:
     """A marketplace plugin version that differs from the installed one."""
 
     plugin_id: str
-    installed_version: str
+    installed_version: str | None
     available_version: str
+
+    @property
+    def installed_label(self) -> str:
+        """Installed version for display, or `unversioned` when it has none."""
+        return self.installed_version or "unversioned"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -273,12 +278,15 @@ class PluginUpdateResult:
         updated: Plugins whose newer version was installed.
         available: Plugins with a newer version that was not installed.
         newly_available: Subset of `available` not reported by a previous check.
+        unversioned: Plugin ids that cannot be compared because neither the
+            install nor the marketplace declares a version.
         errors: Per-marketplace or per-plugin failures, already redacted.
     """
 
     updated: tuple[PluginUpdate, ...] = ()
     available: tuple[PluginUpdate, ...] = ()
     newly_available: tuple[PluginUpdate, ...] = ()
+    unversioned: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
 
 

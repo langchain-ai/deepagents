@@ -64,7 +64,8 @@ from deepagents.backends.protocol import (
     SandboxBackendProtocol,
     WriteResult,
     _apply_grep_max_count,
-    _method_accepts_max_count,
+    _grep_call_kwargs,
+    _method_accepts_ignore_case,
     _supports_delete,
     execute_accepts_timeout,
 )
@@ -162,8 +163,14 @@ def __getattr__(name: str) -> str:
     raise AttributeError(msg)
 
 
-_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR
-"""wcmatch flags enabling brace expansion and `**` globstar recursion."""
+_FS_WCMATCH_FLAGS = wcglob.BRACE | wcglob.GLOBSTAR | wcglob.DOTGLOB
+"""wcmatch flags for permission matching: brace expansion, `**` recursion, and dotfiles.
+
+`DOTGLOB` makes `*` and `**` match leading-dot names, so a rule like `/**` also covers
+`/.env` and `/secrets/.ssh/key`. Without it, hidden paths would slip past wildcard
+`deny`/`interrupt` rules. This is deliberately broader than the `glob` tool's discovery
+semantics (see `backends/utils.py`), which skip dotfiles unless the pattern names them.
+"""
 
 _SYNC_GLOB_WORKERS = 4
 """Thread-pool size for synchronous glob operations."""
@@ -271,13 +278,20 @@ def _replace_rejected_file_content(messages: list[AnyMessage]) -> list[AnyMessag
     """Replace only multimodal reads since the latest model response."""
     last_response = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), -1)
     return [
-        message.model_copy(update={"content": "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."})
+        _without_media(message)
         if index > last_response
-        and (_is_read_file_media_result(message) or (isinstance(message, ToolMessage) and message.name == "read_file"))
+        and (_is_read_file_media_result(message) or isinstance(message, ToolMessage))
         and any(block["type"] in _MULTIMODAL_BLOCK_TYPES for block in message.content_blocks)
         else message
         for index, message in enumerate(messages)
     ]
+
+
+def _without_media(message: AnyMessage) -> AnyMessage:
+    """Replace media with a notice, keeping a tool result's other blocks."""
+    notice = "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+    kept = [block for block in message.content_blocks if block["type"] not in _MULTIMODAL_BLOCK_TYPES] if isinstance(message, ToolMessage) else []
+    return message.model_copy(update={"content": [*kept, {"type": "text", "text": notice}] if kept else notice})
 
 
 def _handle_video_read(
@@ -401,7 +415,20 @@ class FilesystemPermission:
     """
 
     def __post_init__(self) -> None:
-        """Validate permission path patterns."""
+        """Validate permission modes, operations, and path patterns."""
+        if self.mode not in ("allow", "deny", "interrupt"):
+            msg = f"Permission mode must be 'allow', 'deny', or 'interrupt': {self.mode!r}"
+            raise ValueError(msg)
+        if isinstance(self.operations, str):
+            msg = "Permission operations must be a list, not a string; use ['read'] or ['write']"
+            raise TypeError(msg)
+        if not self.operations:
+            msg = "Permission operations must not be empty"
+            raise ValueError(msg)
+        for operation in self.operations:
+            if operation not in ("read", "write"):
+                msg = f"Permission operation must be 'read' or 'write': {operation!r}"
+                raise ValueError(msg)
         for path in self.paths:
             if not path.startswith("/"):
                 msg = f"Permission path must start with '/': {path!r}"
@@ -840,12 +867,12 @@ def _grep_backend(
     path: str | None,
     glob: str | None,
     max_count: int | None,
+    *,
+    ignore_case: bool,
 ) -> GrepResult:
     """Call `grep` without breaking backends that use the previous signature."""
-    if _method_accepts_max_count(type(backend), "grep"):
-        result = backend.grep(pattern, path=path, glob=glob, max_count=max_count)
-    else:
-        result = backend.grep(pattern, path=path, glob=glob)
+    kwargs = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
+    result = backend.grep(pattern, path=path, glob=glob, **kwargs)
     return _apply_grep_max_count(result, max_count)
 
 
@@ -855,12 +882,12 @@ async def _agrep_backend(
     path: str | None,
     glob: str | None,
     max_count: int | None,
+    *,
+    ignore_case: bool,
 ) -> GrepResult:
     """Call `agrep` without breaking backends that use the previous signature."""
-    if _method_accepts_max_count(type(backend), "agrep"):
-        result = await backend.agrep(pattern, path=path, glob=glob, max_count=max_count)
-    else:
-        result = await backend.agrep(pattern, path=path, glob=glob)
+    kwargs = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
+    result = await backend.agrep(pattern, path=path, glob=glob, **kwargs)
     return _apply_grep_max_count(result, max_count)
 
 
@@ -872,7 +899,7 @@ match instead, so one hit can't return the whole line.
 """
 
 
-def _clip_grep_line(text: str, pattern: str) -> str:
+def _clip_grep_line(text: str, pattern: str, *, ignore_case: bool = False) -> str:
     """Clip `text` to a `GREP_LINE_CHAR_LIMIT` window centered on `pattern`.
 
     Falls back to the head of the line when `pattern` isn't found in it, as for
@@ -880,7 +907,8 @@ def _clip_grep_line(text: str, pattern: str) -> str:
     """
     if len(text) <= GREP_LINE_CHAR_LIMIT:
         return text
-    center = max(text.find(pattern), 0) + len(pattern) // 2
+    position = text.lower().find(pattern.lower()) if ignore_case else text.find(pattern)
+    center = max(position, 0) + len(pattern) // 2
     start = min(max(center - GREP_LINE_CHAR_LIMIT // 2, 0), len(text) - GREP_LINE_CHAR_LIMIT)
     end = start + GREP_LINE_CHAR_LIMIT
     before = f"[{start} chars clipped] " if start else ""
@@ -888,13 +916,13 @@ def _clip_grep_line(text: str, pattern: str) -> str:
     return f"{before}{text[start:end]}{after}"
 
 
-def _clip_grep_match(match: GrepMatch, pattern: str) -> GrepMatch:
+def _clip_grep_match(match: GrepMatch, pattern: str, *, ignore_case: bool = False) -> GrepMatch:
     """Return `match` with its line and context lines clipped by `_clip_grep_line`."""
-    clipped: GrepMatch = {**match, "text": _clip_grep_line(match["text"], pattern)}
+    clipped: GrepMatch = {**match, "text": _clip_grep_line(match["text"], pattern, ignore_case=ignore_case)}
     if "context_before" in match:
-        clipped["context_before"] = [{**c, "text": _clip_grep_line(c["text"], pattern)} for c in match["context_before"]]
+        clipped["context_before"] = [{**c, "text": _clip_grep_line(c["text"], pattern, ignore_case=ignore_case)} for c in match["context_before"]]
     if "context_after" in match:
-        clipped["context_after"] = [{**c, "text": _clip_grep_line(c["text"], pattern)} for c in match["context_after"]]
+        clipped["context_after"] = [{**c, "text": _clip_grep_line(c["text"], pattern, ignore_case=ignore_case)} for c in match["context_after"]]
     return clipped
 
 
@@ -904,6 +932,7 @@ def _format_grep_tool_result(
     pattern: str,
     *,
     backend_had_matches: bool,
+    ignore_case: bool = False,
 ) -> tuple[str, Literal["success", "error"]]:
     """Format a backend grep result for the tool boundary.
 
@@ -917,7 +946,7 @@ def _format_grep_tool_result(
     not when matches existed but were all redacted by read permissions (a
     redaction miss has nothing to do with regex syntax).
     """
-    matches = [_clip_grep_match(match, pattern) for match in result.matches or []]
+    matches = [_clip_grep_match(match, pattern, ignore_case=ignore_case) for match in result.matches or []]
     if result.error and not matches:
         return result.error, "error"
 
@@ -1160,7 +1189,7 @@ def _discard_task_result(task: asyncio.Future[Any]) -> None:
 
 
 DEFAULT_READ_OFFSET = 0
-DEFAULT_READ_LIMIT = 100
+DEFAULT_READ_LIMIT = 1000
 # Template for truncation message in read_file
 # {file_path} will be filled in at runtime
 READ_FILE_TRUNCATION_MSG = (
@@ -1531,8 +1560,8 @@ class GlobSchema(BaseModel):
     path: str | None = Field(default=None, description="Base directory to search from. Defaults to the backend's default root.")
 
 
-class GrepSchema(BaseModel):
-    """Input schema for the `grep` tool."""
+class _CaseSensitiveGrepSchema(BaseModel):
+    """Input schema for the `grep` tool on backends without `ignore_case` support."""
 
     pattern: str = Field(description="Text pattern to search for (literal string, not regex).")
 
@@ -1556,6 +1585,18 @@ class GrepSchema(BaseModel):
     )
 
 
+class GrepSchema(_CaseSensitiveGrepSchema):
+    """Input schema for the `grep` tool."""
+
+    ignore_case: bool = Field(
+        default=False,
+        description=(
+            "Match the pattern case-insensitively. Use it when you don't know how the text "
+            "is capitalized, such as terms in prose or documents you haven't read."
+        ),
+    )
+
+
 class ExecuteSchema(BaseModel):
     """Input schema for the `execute` tool."""
 
@@ -1575,7 +1616,7 @@ You should almost ALWAYS use this tool before using the read_file or edit_file t
 _READ_FILE_TOOL_DESCRIPTION_TEMPLATE = """Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.
 
 Usage:
-- {first_line}. Use `offset`/`limit` to page through large files instead of reading them whole.
+- {first_line}.
 - A status header, `@@ field | field | ... @@`, sits above the file content, and every line after it is verbatim file content. When content is truncated, there may be an explanation before the header. Never include the header when editing.
 - Speculatively batch multiple `read_file` calls in one response when several files may be useful.
 - An empty file returns a system-reminder warning in place of contents.
@@ -1594,15 +1635,15 @@ _IMAGE_PDF_PAGINATION_BULLET = "- For images and PDFs, pagination via `offset`/`
 """Multimodal bullet shared by both `read_file` descriptions (images/PDFs are not paginated)."""
 
 READ_FILE_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="By default, it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"By default, it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=_IMAGE_PDF_PAGINATION_BULLET,
 )
 
 READ_FILE_VIDEO_TOOL_DESCRIPTION = _READ_FILE_TOOL_DESCRIPTION_TEMPLATE.format(
-    first_line="For text files, by default it reads up to 100 lines starting from the beginning of the file",
+    first_line=f"For text files, by default it reads up to {DEFAULT_READ_LIMIT} lines starting from the beginning of the file",
     multimodal_bullets=(
         f"{_IMAGE_PDF_PAGINATION_BULLET}\n"
-        "- For videos, `offset`/`limit` are interpreted as seconds (default window 100 s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
+        f"- For videos, `offset`/`limit` are interpreted as seconds (default window {DEFAULT_READ_LIMIT} s; sampled at a fixed rate). Use smaller windows when you need more temporal detail."
     ),
 )
 
@@ -2019,17 +2060,19 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 in any list. Backend capability checks for `execute` and
                 `delete` still apply; listing them when the backend does not
                 support them is a no-op.
-            offload_binary_content: Keep binary `read_file` content and inline
-                `HumanMessage` media out of message history.
+            offload_binary_content: Keep inline media in human messages and
+                tool results out of message history.
 
                 Payloads are written to `blobs/` under the artifacts root and
                 state keeps a content-addressed reference; model requests are
-                rehydrated from the backend. Inline `HumanMessage` media and
-                `read_file` results anywhere in the history, including imported
-                conversations, are replaced at the next model call. The original
-                input write stays in checkpoint history.
-                Useful with sandbox backends. Has no effect when `blobs/`
-                routes to a `StateBackend`.
+                rehydrated from the backend. Tool results are offloaded as they
+                are returned; inline media in human and tool messages anywhere in
+                the history, including imported conversations, is replaced at the
+                next model call. Media is inline when a block carries `base64` or
+                a base64 `data:` URL. The original input write stays in
+                checkpoint history. Useful with sandbox backends; route `blobs/`
+                to another backend with `CompositeBackend` to keep blobs
+                elsewhere. Has no effect when `blobs/` routes to a `StateBackend`.
             permissions: Filesystem rules enforced by this middleware's tools.
                 `create_deep_agent` supplies its rules when this list is empty;
                 conflicting non-empty rule lists raise `ValueError`.
@@ -2919,6 +2962,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             glob: str | None = None,
             output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
             max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
         ) -> ToolMessage:
             """Synchronous wrapper for grep tool."""
             if path is not None:
@@ -2940,7 +2985,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count)
+            grep_result = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -2949,6 +2994,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 output_mode,
                 pattern,
                 backend_had_matches=bool(matches),
+                ignore_case=ignore_case,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside
@@ -2966,6 +3012,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             glob: str | None = None,
             output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
             max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
         ) -> ToolMessage:
             """Asynchronous wrapper for grep tool."""
             if path is not None:
@@ -2987,7 +3035,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = await _agrep_backend(resolved_backend, pattern, path, glob, effective_max_count)
+            grep_result = await _agrep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -2996,6 +3044,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 output_mode,
                 pattern,
                 backend_had_matches=bool(matches),
+                ignore_case=ignore_case,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside
@@ -3012,7 +3061,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             func=sync_grep,
             coroutine=async_grep,
             infer_schema=False,
-            args_schema=GrepSchema,
+            args_schema=GrepSchema if _method_accepts_ignore_case(type(self.backend), "grep") else _CaseSensitiveGrepSchema,
         )
 
     def _grep_tool_description(self, *, include_execution: bool) -> str:
@@ -3968,7 +4017,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             return error
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
+        if self._offload_binary_content:
             tool_result = _offload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:
@@ -3998,7 +4047,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             return error
         with _tool_blob_store(self.backend if self._offload_binary_content else None, self._blobs_prefix):
             tool_result = await handler(request)
-        if self._offload_binary_content and request.tool_call["name"] == "read_file":
+        if self._offload_binary_content:
             tool_result = await _aoffload_tool_result(tool_result, self.backend, self._blobs_prefix, {})
 
         if self._tool_token_limit_before_evict is None or request.tool_call["name"] in TOOLS_EXCLUDED_FROM_EVICTION:

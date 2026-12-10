@@ -47,7 +47,7 @@ def test_langsmith_make_target_uses_harbor_plugin_and_langgraph_agent() -> None:
     assert "$(HARBOR_AGENT_ARGS)" in target
     assert "$(HARBOR_AGENT_ENV_ARGS)" in target
     assert "--jobs-dir $(HARBOR_TERMINAL_BENCH_JOBS_DIR)" in target
-    assert "--plugin langsmith" in target
+    assert "--plugin deepagents_harbor.langsmith_plugin:LangSmithPlugin" in target
     assert "--dataset $(HARBOR_TERMINAL_BENCH_DATASET)" in target
     assert "--plugin-kwarg dataset_name=$(HARBOR_TERMINAL_BENCH_DATASET)" in target
     assert "--plugin-kwarg experiment_name=" in target
@@ -104,9 +104,9 @@ def test_harbor_workflow_uses_plugin_instead_of_manual_experiment_steps() -> Non
     assert '--n-attempts "$HARBOR_ROLLOUTS_PER_TASK"' in run_step
     # Results are written under a jobs dir the aggregate job later collects.
     assert '--jobs-dir "$HARBOR_JOBS_DIR"' in run_step
-    # LangSmith is driven by harbor's stock plugin (harbor-langsmith >=0.3.0 honors
+    # LangSmith is driven by a subclass of harbor's plugin (harbor-langsmith >=0.3.0 honors
     # experiment_name, so all shards of a leaf converge on one queryable experiment).
-    assert "--plugin langsmith" in run_step
+    assert "--plugin deepagents_harbor.langsmith_plugin:LangSmithPlugin" in run_step
     assert '--plugin-kwarg dataset_name="$HARBOR_LANGSMITH_DATASET"' in run_step
     assert '--plugin-kwarg experiment_name="$HARBOR_LANGSMITH_EXPERIMENT"' in run_step
 

@@ -156,17 +156,6 @@ def test_mixed_id_usage_counts_once_in_headless_stats(console: Console) -> None:
     assert state.stats.per_kind["subagent"].request_count == 1
 
 
-@pytest.fixture(autouse=True)
-def skip_mcp_metadata_preload() -> Iterator[None]:
-    """Keep non-MCP non-interactive tests from starting connector discovery."""
-    with patch(
-        "deepagents_code.main._preload_session_mcp_server_info",
-        new_callable=AsyncMock,
-        return_value=[],
-    ):
-        yield
-
-
 class TestMakeHitlDecision:
     """Tests for _make_hitl_decision()."""
 
@@ -4418,6 +4407,57 @@ async def test_headless_uses_server_metadata_before_inference(
     assert code == (1 if metadata_fails else 0)
     assert run.await_count == (0 if metadata_fails else 1)
     server.stop.assert_called_once()
+
+
+async def test_headless_reports_mcp_tools_from_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Headless output reads the server's MCP result instead of rediscovering."""
+    from io import StringIO
+
+    from rich.console import Console as RichConsole
+
+    from deepagents_code.launch_status import LaunchStatus, LaunchStatusSnapshot
+    from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
+
+    status = LaunchStatus()
+    status.mcp_finished(
+        [
+            MCPServerInfo(
+                name="docs",
+                transport="http",
+                tools=(MCPToolInfo("search", ""), MCPToolInfo("fetch", "")),
+            )
+        ]
+    )
+    agent = _headless_agent()
+    agent.aget_launch_status = AsyncMock(
+        return_value=LaunchStatusSnapshot.from_payload(status.snapshot())
+    )
+    monkeypatch.setattr(
+        "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+        AsyncMock(return_value=(agent, MagicMock(), None)),
+    )
+    monkeypatch.setattr(
+        "deepagents_code.client.non_interactive._resolve_shell_allow_list", lambda: None
+    )
+    monkeypatch.setattr(
+        "deepagents_code.client.non_interactive.generate_thread_id", lambda: "thread"
+    )
+    monkeypatch.setattr(
+        "deepagents_code.client.non_interactive._run_agent_loop", AsyncMock()
+    )
+    output = StringIO()
+    monkeypatch.setattr(
+        "deepagents_code.client.non_interactive.Console",
+        lambda **_kwargs: RichConsole(file=output, width=200),
+    )
+
+    code = await run_non_interactive(message="test", no_mcp=False)
+
+    assert code == 0
+    agent.aget_launch_status.assert_awaited_once()
+    assert "Loaded 2 MCP tools" in output.getvalue()
 
 
 class TestHeadlessResume:

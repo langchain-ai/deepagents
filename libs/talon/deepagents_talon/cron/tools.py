@@ -28,8 +28,8 @@ or `cron <five fields or @macro> TZ`. Use an IANA timezone such as America/New_Y
 When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 
-UNTIL_HELP = """For recurring jobs, repeat_times caps runs and until sets an inclusive deadline
-(`YYYY-MM-DD HH:MM TZ`). After the deadline the job expires and missed runs are dropped."""
+UNTIL_HELP = """For recurring jobs, repeat_times caps runs. For Main jobs, until sets an inclusive
+deadline (`YYYY-MM-DD HH:MM TZ`), including for one-shot retries."""
 
 DELIVER_TO_HELP = """In Slack channel threads and public Discord threads, prefer channel delivery
 for later days and thread delivery for short follow-ups."""
@@ -45,7 +45,7 @@ Check the returned `upcoming` run times and fix the schedule if they disagree wi
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
 {_JOB_HELP}"""
 
-_EDIT_DESCRIPTION = f"""Edit a job in this conversation by ID from create_job or list_jobs.
+_EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.
 Supply only changes. Set enabled to false to pause or true to resume.
 Clear until with an empty string and unpin all skills with an empty list.
 {_JOB_HELP}"""
@@ -213,14 +213,11 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
             return _tool_error(exc)
 
     @tool
-    def list_jobs() -> list[dict[str, Any]] | dict[str, str]:
-        """List jobs in this Slack/public Discord channel, or this private conversation.
-
-        Returns:
-            Scoped job details, or an error dictionary when no origin is active.
-        """
+    def list_jobs() -> dict[str, object] | dict[str, str]:
+        """Return jobs and their count for this channel or private conversation."""
         try:
-            return cron.list_jobs()
+            jobs = cron.list_jobs()
+            return _tool_listing("jobs", jobs, "No scheduled jobs.")
         except Exception as exc:  # noqa: BLE001
             return _tool_error(exc)
 
@@ -270,6 +267,187 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
     return [create_job, list_jobs, edit_job, remove_job]
 
 
+_WAKE_UNTIL_HELP = "For recurring wakes, repeat_times caps runs and until sets a deadline."
+
+_WAKE_SCHEDULE_DESCRIPTION = f"""Schedule a direct Planner Wake to resume the Planner thread later.
+Does not run a separate cron LLM turn or post directly to chat.
+Minimum spacing floor: 5 minutes.
+{SCHEDULE_HELP}
+{_WAKE_UNTIL_HELP}
+Tag wakes with a `goal` label so `/planner` groups them by Goal."""
+
+_WAKE_EDIT_DESCRIPTION = f"""Edit a wake by ID from schedule_wake or the `wakes` in list_wakes.
+Supply only changes. Set enabled to false to pause a Goal's wake or true to resume it.
+Clear goal or until with an empty string.
+Minimum spacing floor: 5 minutes.
+{SCHEDULE_HELP}
+{_WAKE_UNTIL_HELP}"""
+
+
+class PlannerWakeTools:
+    """Planner-only tools for managing direct Planner Wakes.
+
+    Args:
+        store: Persistent job store shared with the scheduler.
+    """
+
+    def __init__(self, *, store: CronJobStore) -> None:
+        """Initialize Planner Wake helpers."""
+        self.store = store
+
+    def schedule_wake(  # noqa: PLR0913  # agent tool exposes optional wake fields
+        self,
+        *,
+        reason: str,
+        schedule: str,
+        goal: str | None = None,
+        name: str = "",
+        repeat_times: int | None = None,
+        until: str | None = None,
+    ) -> dict[str, object]:
+        """Schedule a direct Planner Wake enforcing the 5-minute spacing floor."""
+        job = self.store.create_planner_wake(
+            prompt=reason,
+            schedule=CronSchedule.parse(schedule),
+            goal=goal,
+            name=name,
+            repeat_times=repeat_times,
+            until=parse_until(until) if until else None,
+        )
+        return _tool_wake(job, upcoming=True)
+
+    def list_wakes(self, *, goal: str | None = None) -> list[dict[str, object]]:
+        """List Planner Wakes, optionally filtered by `goal` label."""
+        return [_tool_wake(job) for job in self.store.list_planner_wakes(goal=goal)]
+
+    def edit_wake(  # noqa: PLR0913  # agent tool exposes optional editable wake fields
+        self,
+        wake_id: str,
+        *,
+        reason: str | None = None,
+        schedule: str | None = None,
+        goal: str | None = None,
+        name: str | None = None,
+        enabled: bool | None = None,
+        repeat_times: int | None = None,
+        until: str | None = None,
+    ) -> dict[str, object]:
+        """Edit an existing Planner Wake."""
+        parsed = None if schedule is None else CronSchedule.parse(schedule)
+        job = self.store.edit_planner_wake(
+            wake_id,
+            prompt=reason,
+            schedule=parsed,
+            goal=None if goal == "" else goal,
+            clear_goal=goal == "",
+            name=name,
+            enabled=enabled,
+            repeat_times=repeat_times,
+            until=parse_until(until) if until else None,
+            clear_until=until == "",
+        )
+        return _tool_wake(job, upcoming=True)
+
+    def remove_wake(self, wake_id: str) -> dict[str, object]:
+        """Remove a Planner Wake by identifier."""
+        return _tool_wake(self.store.remove_planner_wake(wake_id))
+
+    def as_langchain_tools(self) -> list[BaseTool]:
+        """Return LangChain tools bound to this Planner Wake helper."""
+        return build_planner_wake_tools(self)
+
+
+def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
+    """Build Planner-only LangChain tools for direct Planner Wakes."""
+
+    @tool(description=_WAKE_SCHEDULE_DESCRIPTION)
+    def schedule_wake(  # noqa: PLR0913  # agent tool exposes optional wake fields
+        reason: str,
+        schedule: str,
+        goal: str | None = None,
+        name: str = "",
+        repeat_times: int | None = None,
+        until: str | None = None,
+    ) -> dict[str, object]:
+        try:
+            return wakes.schedule_wake(
+                reason=reason,
+                schedule=schedule,
+                goal=_strip_optional_quotes(goal),
+                name=name,
+                repeat_times=repeat_times,
+                until=_strip_optional_quotes(until),
+            )
+        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
+            return dict(_tool_error(exc))
+
+    @tool
+    def list_wakes(goal: str | None = None) -> dict[str, object] | dict[str, str]:
+        """Return Planner Wakes and their count, optionally filtered by `goal` label."""
+        try:
+            items = wakes.list_wakes(goal=_strip_optional_quotes(goal))
+            return _tool_listing("wakes", items, "No scheduled wakes match the request.")
+        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
+            return _tool_error(exc)
+
+    @tool(description=_WAKE_EDIT_DESCRIPTION)
+    def edit_wake(  # noqa: PLR0913  # agent tool exposes optional editable wake fields
+        wake_id: str,
+        reason: str | None = None,
+        schedule: str | None = None,
+        goal: str | None = None,
+        name: str | None = None,
+        *,
+        enabled: bool | None = None,
+        repeat_times: int | None = None,
+        until: str | None = None,
+    ) -> dict[str, object]:
+        try:
+            return wakes.edit_wake(
+                _strip_quotes(wake_id),
+                reason=_strip_optional_quotes(reason),
+                schedule=_strip_optional_quotes(schedule),
+                goal=_strip_optional_quotes(goal),
+                name=_strip_optional_quotes(name),
+                enabled=enabled,
+                repeat_times=repeat_times,
+                until=_strip_optional_quotes(until),
+            )
+        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
+            return dict(_tool_error(exc))
+
+    @tool
+    def remove_wake(wake_id: str) -> dict[str, object]:
+        """Delete a scheduled Planner Wake by ID."""
+        try:
+            return wakes.remove_wake(_strip_quotes(wake_id))
+        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
+            return dict(_tool_error(exc))
+
+    return [schedule_wake, list_wakes, edit_wake, remove_wake]
+
+
+def _tool_wake(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
+    data = job.to_wire()
+    payload: dict[str, object] = {
+        "id": data["id"],
+        "goal": job.goal,
+        "name": data["name"],
+        "reason": data["prompt"],
+        "schedule": data["schedule"],
+        "repeat": data["repeat"],
+        "enabled": data["enabled"],
+        "next_run_at": data["next_run_at"],
+        "last_run_at": data["last_run_at"],
+        "last_status": data["last_status"],
+        "last_error": data["last_error"],
+        "until": data["until"],
+    }
+    if upcoming:
+        payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]
+    return payload
+
+
 def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, Any]:
     data = job.to_wire()
     payload: dict[str, Any] = {
@@ -286,10 +464,25 @@ def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, Any]:
         "until": data["until"],
         "deliver_to": data["deliver_to"],
         "skills": data["skills"],
+        **(
+            {"occurrence_id": job.occurrence_id, "attempt": job.attempt}
+            if job.occurrence_id
+            else {}
+        ),
     }
     if upcoming:
         payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]
     return payload
+
+
+def _tool_listing(
+    key: str, items: list[dict[str, object]], empty_message: str
+) -> dict[str, object]:
+    """Return a listing that renders as visible tool content even when empty."""
+    result: dict[str, object] = {key: items, "count": len(items)}
+    if not items:
+        result["message"] = empty_message
+    return result
 
 
 def _tool_error(exc: Exception) -> dict[str, str]:

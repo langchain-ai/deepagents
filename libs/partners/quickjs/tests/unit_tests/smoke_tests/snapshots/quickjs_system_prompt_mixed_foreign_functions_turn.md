@@ -4,10 +4,12 @@ An `eval` tool is available. It runs JavaScript in a persistent REPL.
 
 - State (variables, functions) persists across tool calls within a single turn of conversation. They DO NOT persist across multiple turns.
 - Top-level `await` works; Promises resolve before the call returns.
+- Make one `eval` call at a time: a call made while another runs fails. For parallel work, use `Promise.allSettled` inside one call.
 - Runtime sandbox: no built-in filesystem, network, stdlib, or wall-clock APIs (`fetch`, `require`, `fs`, `process`, real `Date.now()` are unavailable or stubbed).
 - External side effects from inside the REPL are only reachable via the `tools.*` namespace documented in the API reference below.
 - Timeout: 5.0s per call. Memory: 64 MB total.
 - `console.log` output is captured and returned alongside the result.
+- The returned value and the console output are each cut at 40,000 characters, ending in a `[truncated N chars]` marker. Return or print only what you need: slice, summarize, or select fields in JS.
 
 ### Dispatching Subagents with `task`
 
@@ -195,28 +197,26 @@ const deepReviews = reviews.map((outcome, i) =>
 ({ deepReviews, failed });
 ```
 
-#### Return results via the last expression, not `console.log`
+#### Return results via the last expression
 
 The value of the last expression in an `eval` call (or a resolved
 top-level `await`) is returned to you as the result. Make that final
 expression the variable holding your result and read it from there.
-`console.log` is only for incidental debugging: its output is capped and
-truncated, while the returned value is not, so never `console.log` your
-actual results.
+Use `console.log` only for incidental debugging.
 
-Keep large intermediate sets in JS variables and return only a compact
-summary or a small slice, not the entire dataset. To persist full output,
-have a subagent write it, or write it with your own file tool outside the
-`eval` call.
+Keep large data in a JS variable rather than returning it; it lasts as long
+as REPL state does (see the state rule above). Write output to a file only
+when it must outlive REPL state or another tool must read it.
+For that, have a subagent write it, or write it with your own file tool once
+the `eval` call returns.
 
 #### Reuse what earlier evals left in scope
 
-The REPL is persistent within a turn: every top-level variable, function, and
-class you declare is kept and is available in your next `eval` call
-(each is hoisted to global scope). So if a later step needs something an
-earlier eval produced or bound, **reference that variable by name** — do not
-write a new literal that re-types data a previous eval already returned or
-computed.
+While REPL state lasts (see the state rule above), every top-level variable,
+function, and class you declare is kept and is available in your next
+`eval` call. So if a later step needs something an earlier eval
+produced or bound, **reference that variable by name** — do not write a new
+literal that re-types data a previous eval already returned or computed.
 
 If you catch yourself pasting a big array or object of values you produced in
 an earlier call, that is the tell: the variable is still in scope, so use it.

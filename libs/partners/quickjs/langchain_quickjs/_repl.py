@@ -36,10 +36,12 @@ from langchain_quickjs._format import (
     coerce_tool_output_for_ptc,
     format_handle,
     ptc_tool_error,
+    render_result,
     stringify,
 )
 from langchain_quickjs._ptc import (
     TOOLS_CALL,
+    TOOLS_HAS,
     TOOLS_NAMES,
     PTCCallBudgetExceededError,
     PTCState,
@@ -91,6 +93,18 @@ def _clear_exception_references(exc: BaseException) -> None:
     exc.__cause__ = None
 
 
+_TOP_LEVEL_RETURN_HINT = (
+    " Code runs at the top level, not in a function: remove `return` and end "
+    "with the expression whose value you want."
+)
+
+
+@dataclass(frozen=True)
+class _PTCBindings:
+    tools: tuple[BaseTool, ...]
+    deferred: frozenset[str]
+
+
 @dataclass
 class EvalOutcome:
     """Normalized result of a single REPL eval.
@@ -103,6 +117,7 @@ class EvalOutcome:
     stdout_truncated_chars: int = 0
     result: str | None = None
     result_kind: str | None = None  # "handle" when marshaling fell back
+    blocks: list[dict[str, Any]] | None = None  # content blocks for the model
     error_type: str | None = None
     error_message: str = ""
     error_stack: str | None = None
@@ -179,7 +194,7 @@ class _SlotConfig:
     memory_limit: int | None = 64 * 1024 * 1024
     timeout: float | None = 5.0
     capture_console: bool = True
-    max_stdout_chars: int = 4000
+    max_stdout_chars: int = 40_000
     max_ptc_calls: int | None = 256
     subagents_enabled: bool = True
     max_subagent_concurrency: int = _DEFAULT_MAX_SUBAGENT_CONCURRENCY
@@ -252,6 +267,9 @@ class _Slot:
         # PTC tools by camel-case name. `install_tools` swaps this map; the
         # guest reaches it through `__tools_call` / `__tools_names`.
         self._tools: dict[str, BaseTool] = {}
+        self._deferred_tools: frozenset[str] = frozenset()
+        # A tool's own name to its camel-case name, where the two differ.
+        self._tool_aliases: dict[str, str] = {}
         # Whether `globalThis.tools` has been defined. Without PTC it stays
         # undefined.
         self._tools_installed = False
@@ -300,7 +318,19 @@ class _Slot:
             "}; undefined"
         )
 
-    async def _ainstall_tools(self, tools: Sequence[BaseTool]) -> None:
+    async def _ainstall_tools(
+        self, bindings: Sequence[BaseTool] | _PTCBindings
+    ) -> None:
+        if isinstance(bindings, _PTCBindings):
+            tools = bindings.tools
+            self._deferred_tools = bindings.deferred
+        else:
+            tools = bindings
+            self._deferred_tools = frozenset(
+                tool.name
+                for tool in tools
+                if (tool.extras or {}).get("defer_loading") is True
+            )
         name_to_tool: dict[str, BaseTool] = {}
         for tool in tools:
             camel = to_camel_case(tool.name)
@@ -313,6 +343,13 @@ class _Slot:
                 continue
             name_to_tool[camel] = tool
         self._tools = name_to_tool
+        # Search results and tool errors show a tool's own name, so code may
+        # call it by that name too. A camel-case name wins a clash.
+        self._tool_aliases = {
+            tool.name: camel
+            for camel, tool in name_to_tool.items()
+            if tool.name not in name_to_tool
+        }
         if not self._tools_installed:
             self._require_context().eval(render_tools_namespace())
             self._tools_installed = True
@@ -468,14 +505,24 @@ class _Slot:
         ctx = self._require_context()
 
         def _names() -> list[str]:
-            return list(self._tools)
+            # A deferred tool stays callable but unlisted, so code can't read
+            # the names of tools that tool search has not shown the model.
+            return [
+                camel
+                for camel, tool in self._tools.items()
+                if tool.name not in self._deferred_tools
+            ]
 
-        async def _call(camel: str, raw_input: Any = None) -> Any:
+        def _has(name: str) -> bool:
+            return name in self._tools or name in self._tool_aliases
+
+        async def _call(name: str, raw_input: Any = None) -> Any:
+            camel = self._tool_aliases.get(name, name)
             tool = self._tools.get(camel)
             if tool is None:
                 # A function captured before `install_tools` dropped it. Fail
                 # the eval as calling a missing `tools.*` would, not the run.
-                msg = f"tools.{camel} is no longer available"
+                msg = f"tools.{name} is no longer available"
                 raise _TaskBridgeError(TypeError(msg))
             if self._ptc_state is None:
                 msg = "PTC bridge called outside active eval"
@@ -505,6 +552,7 @@ class _Slot:
             return coerce_tool_output_for_ptc(result)
 
         ctx.register(TOOLS_NAMES, _names)
+        ctx.register(TOOLS_HAS, _has)
         ctx.register(TOOLS_CALL, _call, is_async=True)
 
     def _register_fs_bridge(self) -> None:
@@ -544,7 +592,9 @@ class _Slot:
         return reply
 
     async def _aprepare_for_eval(
-        self, tools: Sequence[BaseTool] | None, fs: BackendProtocol | None
+        self,
+        tools: Sequence[BaseTool] | _PTCBindings | None,
+        fs: BackendProtocol | None,
     ) -> None:
         """Bind the current tools and `fs` on the owning worker."""
         if tools is not None:
@@ -557,7 +607,7 @@ class _Slot:
         code: str,
         *,
         outer_runtime: ToolRuntime | None = None,
-        tools: Sequence[BaseTool] | None = None,
+        tools: Sequence[BaseTool] | _PTCBindings | None = None,
         outer_loop: asyncio.AbstractEventLoop | None = None,
         fs: BackendProtocol | None = None,
         close_context_after: bool = False,
@@ -576,8 +626,9 @@ class _Slot:
             return EvalOutcome(
                 error_type="ConcurrentEval",
                 error_message=(
-                    "another eval call is still running; make one call at a "
-                    "time and use Promise.allSettled inside it for parallel work"
+                    "this code did not run: another REPL call is still running. "
+                    "Rerun it after that call returns, or combine both into one "
+                    "call and use Promise.allSettled inside it for parallel work."
                 ),
             )
         ctx = self._ensure_context()
@@ -613,7 +664,7 @@ class _Slot:
                         outcome.result = format_handle(resolved)
                         _clear_exception_references(me)
                     else:
-                        outcome.result = stringify(value)
+                        outcome.result, outcome.blocks = render_result(value)
                 finally:
                     if resolved is not handle:
                         resolved.dispose()
@@ -684,6 +735,8 @@ class _Slot:
     def _record_js_error(self, outcome: EvalOutcome, e: JSError) -> None:
         outcome.error_type = e.name
         outcome.error_message = e.message
+        if e.name == "SyntaxError" and "'return' statement" in e.message:
+            outcome.error_message += _TOP_LEVEL_RETURN_HINT
         outcome.error_stack = e.stack
 
     def _dispose_context(self) -> None:

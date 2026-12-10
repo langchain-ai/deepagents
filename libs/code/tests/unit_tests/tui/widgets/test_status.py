@@ -15,7 +15,12 @@ from textual.widgets import Static
 
 from deepagents_code import theme
 from deepagents_code._env_vars import HIDE_CWD
-from deepagents_code.config import ASCII_GLYPHS, get_glyphs, reset_glyphs_cache
+from deepagents_code.config import (
+    ASCII_GLYPHS,
+    UNICODE_GLYPHS,
+    get_glyphs,
+    reset_glyphs_cache,
+)
 from deepagents_code.tui.widgets.status import (
     _PICKER_TARGET_META,
     BranchLabel,
@@ -478,8 +483,13 @@ class TestModeIndicator:
 class TestModelLabelPrefixStripping:
     """Tests for provider-specific model prefix stripping in ModelLabel."""
 
-    async def test_truncation_uses_stripped_name(self) -> None:
+    async def test_truncation_uses_stripped_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Ellipsis truncation slices the stripped name; the raw prefix never leaks."""
+        monkeypatch.setattr(
+            "deepagents_code.tui.widgets.status.get_glyphs", lambda: UNICODE_GLYPHS
+        )
         async with StatusBarApp().run_test() as pilot:
             label = pilot.app.query_one("#model-display", ModelLabel)
             label.provider = "fireworks"
@@ -700,6 +710,20 @@ class TestConnectionIndicator:
             indicator = pilot.app.query_one("#connection-indicator", Static)
             assert "Resuming" in str(indicator.render())
 
+    async def test_mcp_progress_shows_until_every_server_settles(self) -> None:
+        """Background MCP discovery shows `MCP n/m`, then clears."""
+        async with StatusBarApp().run_test() as pilot:
+            bar = pilot.app.query_one("#status-bar", StatusBar)
+            indicator = pilot.app.query_one("#connection-indicator", Static)
+
+            bar.set_mcp_progress(2, 5)
+            await pilot.pause()
+            assert "MCP 2/5" in str(indicator.render())
+
+            bar.set_mcp_progress(5, 5)
+            await pilot.pause()
+            assert "MCP" not in str(indicator.render())
+
 
 class TestBusyIndicator:
     """Tests for the animated busy indicator used during model switches."""
@@ -751,8 +775,6 @@ class TestQueuedCount:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """ASCII glyph mode should not leak Unicode in the combined indicator."""
-        from deepagents_code.config import ASCII_GLYPHS, UNICODE_GLYPHS
-
         monkeypatch.setattr(
             "deepagents_code.tui.widgets.status.get_glyphs",
             lambda: ASCII_GLYPHS,

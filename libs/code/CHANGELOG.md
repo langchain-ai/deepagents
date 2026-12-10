@@ -17,6 +17,16 @@
 * **code:** pin the approval diff header ([#8299](https://github.com/langchain-ai/deepagents/issues/8299)) ([a9a0747](https://github.com/langchain-ai/deepagents/commit/a9a07475389f5fef22ffc47275595dccd9810435))
 * **code:** raise the default `interpreter.max_result_chars` to 40,000 ([#8286](https://github.com/langchain-ai/deepagents/issues/8286)) ([a410aea](https://github.com/langchain-ai/deepagents/commit/a410aea9735902cf7074721884019458b91149a4))
 
+### Dependencies
+
+- `deepagents`: `==0.7.46` → `==0.7.49`
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-core`: `>=1.9.2,<2.0.0` → `>=1.9.4,<2.0.0`
+- `langchain-quickjs`: `>=0.4.0,<0.5.0` → `>=0.4.1,<0.5.0`
+- `langgraph-checkpoint-sqlite`: `>=3.1.3,<4.0.0` → `>=3.2.0,<4.0.0`
+- `langgraph-sdk`: `>=0.4.14,<1.0.0` → `>=0.4.16,<1.0.0`
+- `langsmith`: `>=0.16.9` → `>=0.16.12`
+
 ## [0.2.19](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.18...deepagents-code==0.2.19) (2026-12-09)
 
 ### Features

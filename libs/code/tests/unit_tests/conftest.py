@@ -933,6 +933,14 @@ def _clear_deepagents_version_cache() -> None:
     _get_deepagents_version.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _clear_langsmith_owner_cache() -> None:
+    """Reset the process-lifetime cache of LangSmith trace-owner lookups."""
+    from deepagents_code import _langsmith_owner
+
+    _langsmith_owner._cache.clear()
+
+
 @pytest.fixture
 def drain_modal_commands() -> DrainModalCommands:
     """Await the confirmation continuations that slash commands detach.

@@ -35,6 +35,7 @@ from langchain_quickjs import _fs
 from langchain_quickjs._format import (
     coerce_tool_output_for_ptc,
     format_handle,
+    ptc_tool_error,
     render_result,
     stringify,
 )
@@ -545,6 +546,9 @@ class _Slot:
                 outer_loop=state.outer_loop,
             )
             send_state_updates(state.outer_runtime, f"tools.{camel}", result)
+            error = ptc_tool_error(result)
+            if error is not None:
+                raise JSError("Error", error)  # noqa: EM101 — a JS error name
             return coerce_tool_output_for_ptc(result)
 
         ctx.register(TOOLS_NAMES, _names)

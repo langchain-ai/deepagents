@@ -1063,7 +1063,7 @@ requires-dist = [
     { name = "langchain", specifier = ">=1.5.3,<2.0.0" },
     { name = "langchain-core", specifier = ">=1.9.2,<2.0.0" },
     { name = "langgraph", specifier = ">=1.3.2,<2.0.0" },
-    { name = "quickjs-rs", specifier = ">=0.3.0,<0.4.0" },
+    { name = "quickjs-rs", specifier = ">=0.4.0,<0.5.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -1866,14 +1866,14 @@ wheels = [
 
 [[package]]
 name = "quickjs-rs"
-version = "0.3.0"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "wasmtime" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/71/91/aa950f4793469efa22e15c7ebe229378d2fbcad2abb2fb44a49b05cfb000/quickjs_rs-0.3.0.tar.gz", hash = "sha256:b4bbac38250cc47af13d57bb4b13ebfe9eb716c45748504e807463b12e4cd7b9", size = 839967, upload-time = "2026-11-17T15:45:09.077Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e3/c7/e5b3355877fcd4355d812ef4ca740ffa623e4a519f84d3304c415af83062/quickjs_rs-0.4.0.tar.gz", hash = "sha256:fad1705b31906dd86b610ae10eea92bb6695da7c758de94787d107e49016f4c8", size = 838483, upload-time = "2026-12-10T20:00:49.523Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9b/d6/fbe8a0d925ddf1f0277cad24ed55292cd2a8fcd9ae00ddb6253a60f29f6a/quickjs_rs-0.3.0-py3-none-any.whl", hash = "sha256:a6d18a3cb7fabefb52fb507a33d262a300bfde76d42ce906467259b12af85060", size = 811226, upload-time = "2026-11-17T15:45:07.317Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/23/c2577fc4f10a224e8ef5dc73bc22c501787e8fc59f84bdca0f4c532e0606/quickjs_rs-0.4.0-py3-none-any.whl", hash = "sha256:e00714a2abb61a734dc89d9438cc82a05f6fa03d3930a2dec2b5b6c429829ec4", size = 810363, upload-time = "2026-12-10T20:00:47.983Z" },
 ]
 
 [[package]]

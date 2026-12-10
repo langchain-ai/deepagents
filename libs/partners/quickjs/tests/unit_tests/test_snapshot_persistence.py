@@ -331,16 +331,6 @@ def _results(result: dict[str, Any]) -> list[str]:
     ]
 
 
-# `SourceTransform.TOP_LEVEL_CONST_TO_VAR` rewrites only top-level `const`.
-# Top-level `let` and `class` stay global lexical bindings, so declaring the
-# same name in a later eval throws `redeclaration of`.
-_NOT_REWRITTEN = pytest.mark.xfail(
-    reason="quickjs-rs rewrites only top-level `const` to `var`",
-    raises=AssertionError,
-    strict=True,
-)
-
-
 @pytest.mark.parametrize(
     ("first", "second"),
     [
@@ -350,12 +340,11 @@ _NOT_REWRITTEN = pytest.mark.xfail(
             "function v() { return 2; } v()",
             id="function",
         ),
-        pytest.param("let v = 1; v", "let v = 2; v", id="let", marks=_NOT_REWRITTEN),
+        pytest.param("let v = 1; v", "let v = 2; v", id="let"),
         pytest.param(
             "class V { static n = 1; } V.n",
             "class V { static n = 2; } V.n",
             id="class",
-            marks=_NOT_REWRITTEN,
         ),
     ],
 )

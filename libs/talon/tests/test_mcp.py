@@ -411,19 +411,21 @@ async def test_mcp_edits_refresh_once_at_turn_end(tmp_path: Path) -> None:
         _config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")})
     )
     tools = {tool.name: tool for tool in (await provider.load()).tools}
-    assert set(tools) == {"get_mcp_configuration", "update_mcp_server"}
-    with track_mcp_changes(interactive=True):
-        for name in ("one", "two"):
-            view = tools["get_mcp_configuration"].invoke({})
-            result = await tools["update_mcp_server"].ainvoke(
-                {
-                    "server_name": name,
-                    "server": {"command": name, "enabled": False},
-                    "expected_revision": view["revision"],
-                }
-            )
-            assert result["status"] == "updated"
-            assert await provider.refresh_if_needed() is None
+    assert set(tools) == {"get_mcp_configuration", "update_mcp_server", "update_mcp_servers"}
+    with track_mcp_changes(interactive=True) as turn:
+        view = tools["get_mcp_configuration"].invoke({})
+        result = await tools["update_mcp_servers"].ainvoke(
+            {
+                "updates": {
+                    name: {"replace": {"command": name, "enabled": False}}
+                    for name in ("one", "two")
+                },
+                "expected_revision": view["revision"],
+            }
+        )
+        assert result["status"] == "updated"
+        assert turn.edited
+        assert await provider.refresh_if_needed() is None
     assert await provider.refresh_if_needed() is not None
     assert await provider.refresh_if_needed() is None
 

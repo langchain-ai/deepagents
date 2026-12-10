@@ -1,94 +1,84 @@
-"""Exercise attachment downloads through their HTTP entry points."""
+"""Exercise the shared async attachment downloader through its HTTP entry point."""
 
-from contextlib import nullcontext
-from functools import partial
+import asyncio
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
 
+import httpx
 import pytest
 
-from deepagents_talon.channels import slack
-from deepagents_talon.channels.base import ChannelMediaError
-from deepagents_talon.channels.discord import _download_attachment_file
-from deepagents_talon.channels.telegram import _download_file
+from deepagents_talon.channels.base import ChannelMediaError, download_bounded_media
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
 _CHUNK = b"x" * (64 * 1024)
 _LIMIT = len(_CHUNK) + 1
-
-_DOWNLOADS = [
-    pytest.param(partial(_download_file, "https://api.telegram.org/file"), id="telegram"),
-    pytest.param(partial(_download_attachment_file, "https://cdn.discordapp.com/a"), id="discord"),
-]
+_URL = "https://example.com/media"
 
 
-def _download_slack(destination: Path, timeout: float, max_bytes: int) -> None:
-    slack.download_slack_file(
-        "https://files.slack.com/a", destination, token="", timeout=timeout, max_bytes=max_bytes
-    )
+def _client(length: str | None, chunks: list[bytes | Exception]) -> httpx.AsyncClient:
+    async def stream() -> AsyncIterator[bytes]:
+        for chunk in chunks:
+            if isinstance(chunk, Exception):
+                raise chunk
+            yield chunk
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        headers = {} if length is None else {"content-length": length}
+        return httpx.Response(200, headers=headers, content=stream())
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(respond))
 
 
-@pytest.mark.parametrize("download", _DOWNLOADS)
 @pytest.mark.parametrize(
-    ("length", "tail"), [(None, b"y"), ("invalid", b"y"), (str(_LIMIT), b"y"), (str(_LIMIT), b"")]
+    ("length", "tail"),
+    [(None, b"y"), ("invalid", b"y"), (str(_LIMIT), b"y"), (str(len(_CHUNK)), b"")],
 )
-def test_download_within_size_limit_is_private(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    download: Callable[[Path, float, int], None],
-    length: str | None,
-    tail: bytes,
+async def test_download_within_size_limit_is_private(
+    tmp_path: Path, length: str | None, tail: bytes
 ) -> None:
-    response = Mock(headers={} if length is None else {"content-length": length})
-    response.read.side_effect = [_CHUNK, tail, b""]
-    monkeypatch.setattr("urllib.request.urlopen", Mock(return_value=nullcontext(response)))
     destination = tmp_path / "media.bin"
     destination.write_bytes(b"previous")
     destination.chmod(0o644)
 
-    download(destination, 1, _LIMIT)
+    async with _client(length, [_CHUNK, tail]) as client:
+        await download_bounded_media(client, _URL, destination, max_bytes=_LIMIT)
 
     assert destination.read_bytes() == _CHUNK + tail
     assert destination.stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize("download", [*_DOWNLOADS, pytest.param(_download_slack, id="slack")])
 @pytest.mark.parametrize(
-    ("headers", "reads", "error"),
+    ("length", "chunks", "error"),
     [
-        ({"content-length": str(_LIMIT + 1)}, [], ChannelMediaError),
-        ({}, [_CHUNK, b"yz"], ChannelMediaError),
-        ({"content-length": "invalid"}, [_CHUNK, b"yz"], ChannelMediaError),
-        ({}, [_CHUNK, ConnectionResetError("connection reset")], ConnectionResetError),
+        (str(_LIMIT + 1), [], "too large"),
+        (None, [_CHUNK, b"yz"], "too large"),
+        ("invalid", [_CHUNK, b"yz"], "too large"),
+        (str(_LIMIT), [_CHUNK], "incomplete"),
+        (None, [_CHUNK, httpx.ReadError("connection reset")], "request failed"),
     ],
-    ids=["declared-overflow", "stream-overflow", "malformed-length", "read-failure"],
+    ids=["declared-overflow", "stream-overflow", "malformed-length", "short-body", "read-failure"],
 )
 @pytest.mark.parametrize("existing", [False, True])
-def test_failed_download_preserves_destination(  # noqa: PLR0913  # Fixtures and independent failure cases.
-    monkeypatch: pytest.MonkeyPatch,
+async def test_failed_download_preserves_destination(
     tmp_path: Path,
-    download: Callable[[Path, float, int], None],
-    headers: dict[str, str],
-    reads: list[bytes | Exception],
-    error: type[Exception],
+    length: str | None,
+    chunks: list[bytes | Exception],
+    error: str,
     *,
     existing: bool,
 ) -> None:
-    response = Mock(headers=headers)
-    response.read.side_effect = reads
-    opener = Mock(return_value=nullcontext(response))
-    monkeypatch.setattr("urllib.request.urlopen", opener)
-    monkeypatch.setattr(slack, "_build_opener", lambda: Mock(open=opener))
     destination = tmp_path / "media.bin"
     if existing:
         destination.write_bytes(b"previous")
 
-    with pytest.raises(error):
-        download(destination, 1, _LIMIT)
+    async with _client(length, chunks) as client:
+        with pytest.raises(ChannelMediaError, match=error):
+            await download_bounded_media(client, _URL, destination, max_bytes=_LIMIT)
 
     if existing:
         assert destination.read_bytes() == b"previous"
-    assert list(tmp_path.iterdir()) == ([destination] if existing else [])
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == (
+        [destination] if existing else []
+    )

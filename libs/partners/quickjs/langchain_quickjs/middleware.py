@@ -1,11 +1,12 @@
 """`CodeInterpreterMiddleware`: exposes a sandboxed JavaScript REPL tool."""
 
 import asyncio
+import inspect
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Annotated, Any, NotRequired
+from typing import TYPE_CHECKING, Annotated, Any, NotRequired, cast
 
 from deepagents.backends import BackendConsumer, StateBackend
 from deepagents.backends.protocol import BackendProtocol
@@ -52,6 +53,7 @@ from langchain_quickjs._repl import (
     _REGISTRY,
     EvalOutcome,
     PersistenceMode,
+    _PTCBindings,
     _Slot,
     _SlotConfig,
     _SnapshotRestoreError,
@@ -70,7 +72,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MEMORY_LIMIT = 64 * 1024 * 1024
 _DEFAULT_TIMEOUT = 5.0
 _DEFAULT_MAX_PTC_CALLS = 256
-_DEFAULT_MAX_RESULT_CHARS = 4_000
+_DEFAULT_MAX_RESULT_CHARS = 40_000
 _DEFAULT_TOOL_NAME = "eval"
 
 
@@ -178,7 +180,7 @@ class CodeInterpreterMiddleware(
         max_result_chars: Result and stdout blocks are independently
             truncated to this many characters before being sent back to
             the model. Console buffering is also bounded to this value
-            during collection. Default 4000.
+            during collection. Default 40000.
         capture_console: If `True`, install a `console` object that
             buffers `console.log/warn/error` calls and emits them in
             `<stdout>` blocks alongside the result. Default `True`.
@@ -224,17 +226,31 @@ class CodeInterpreterMiddleware(
 
             Tools with `extras["defer_loading"]` stay callable from code but
             are left out of the prompt's API reference until tool search
-            finds them. `ProviderToolSearchMiddleware` sets that flag per
-            model call, so list it before this middleware.
+            finds them, and out of `Object.keys(tools)`.
+            `ProviderToolSearchMiddleware` sets that flag per model call, so
+            list it before this middleware.
+        deferred_tools: Original tool names to omit from the PTC API reference
+            and `Object.keys(tools)`, in addition to tools flagged with
+            `extras["defer_loading"]`. This does not change which tools are
+            callable from code. Accepts a
+            collection or a callable evaluated with the current `ModelRequest`
+            on each model call when PTC is enabled. Async callables require
+            async agent execution.
+
+            For tool search that hides tools without flagging them, list this
+            middleware before the search middleware so it sees the full tool
+            list. When the search catalog comes from a callable, reuse it in
+            `deferred_tools`, mapping its returned tools to their `.name`s.
         fs: Backend for a Node-style `fs` global in code: `readFile`,
             `writeFile`, `readdir`, `access`, and `rm`, also under
             `fs.promises`. `None` (default) gives code no `fs`. `True` uses
             the backend `create_deep_agent` gives its file tools; with any
             other agent factory, pass the backend itself. One middleware
             instance with `fs=True` serves one agent's backend. `fs` reads
-            and writes UTF-8 text only and has only async functions. A file
-            too big for the QuickJS heap (`memory_limit`) ends the eval with
-            `MarshalError`.
+            UTF-8 text or base64, writes UTF-8 text, and has only async
+            functions. A final value of `{type: "image", base64, mime_type}`
+            shows the model the image. A file too big for the QuickJS heap
+            (`memory_limit`) ends the eval with `MarshalError`.
 
             !!! danger
                 `fs` calls the backend directly, not the file tools, so no
@@ -296,6 +312,11 @@ class CodeInterpreterMiddleware(
         subagents: bool = True,
         max_subagent_concurrency: int = _DEFAULT_MAX_SUBAGENT_CONCURRENCY,
         ptc: PTCOption | None = None,
+        deferred_tools: Collection[str]
+        | Callable[
+            [ModelRequest[ContextT]], Collection[str] | Awaitable[Collection[str]]
+        ]
+        | None = None,
         fs: BackendProtocol | bool | None = None,
         mode: PersistenceMode | None = None,
         max_snapshot_bytes: int | None = None,
@@ -324,6 +345,7 @@ class CodeInterpreterMiddleware(
         self._subagents = subagents
         self._max_subagent_concurrency = max_subagent_concurrency
         self._ptc = ptc
+        self._deferred_tools = deferred_tools
         self._fs_from_agent = fs is True
         self._fs = None if isinstance(fs, bool) else fs
         self._mode = _resolve_mode(mode=mode)
@@ -347,7 +369,7 @@ class CodeInterpreterMiddleware(
         self._registry = _REGISTRY
         self._memory_limit_mb = memory_limit // (1024 * 1024)
         self._base_prompt_cache: dict[bool, str] = {}
-        self._ptc_tools_by_slot: dict[str, tuple[BaseTool, ...]] = {}
+        self._ptc_tools_by_slot: dict[str, _PTCBindings] = {}
         self.tools: list[BaseTool] = [self._build_tool()]
 
     def _build_tool(self) -> BaseTool:
@@ -363,8 +385,12 @@ class CodeInterpreterMiddleware(
             outcome: EvalOutcome,
             tool_call_id: str | None,
         ) -> ToolMessage:
+            text = format_outcome(outcome, max_result_chars=max_chars)
+            content: str | list[str | dict[str, Any]] = text
+            if outcome.blocks is not None:
+                content = [{"type": "text", "text": text}, *outcome.blocks]
             return ToolMessage(
-                content=format_outcome(outcome, max_result_chars=max_chars),
+                content=content,
                 tool_call_id=tool_call_id,
                 name=tool_name,
             )
@@ -466,7 +492,7 @@ class CodeInterpreterMiddleware(
                 names.add(entry.name)
         return names
 
-    def _tools_for_eval(self, slot_id: str) -> tuple[BaseTool, ...] | None:
+    def _tools_for_eval(self, slot_id: str) -> _PTCBindings | None:
         """Return current bindings without allocating an interpreter."""
         return self._ptc_tools_by_slot.get(slot_id) if self._ptc is not None else None
 
@@ -606,8 +632,14 @@ class CodeInterpreterMiddleware(
         request: ModelRequest[ContextT],
         handler: Callable[[ModelRequest[ContextT]], ModelResponse[ResponseT]],
     ) -> ModelResponse[ResponseT]:
-        """Inject the REPL's system-prompt snippet on every model call."""
-        prompt = self._prepare_for_call(request)
+        """Inject the REPL's prompt; raise `TypeError` for async `deferred_tools`."""
+        deferred = self._resolve_deferred_tools(request)
+        if inspect.isawaitable(deferred):
+            if inspect.iscoroutine(deferred):
+                deferred.close()
+            msg = "Async `deferred_tools` requires async execution (e.g. `ainvoke`)."
+            raise TypeError(msg)
+        prompt = self._prepare_for_call(request, deferred=deferred)
         return handler(
             request.override(
                 system_message=self._extend(request.system_message, prompt)
@@ -622,12 +654,25 @@ class CodeInterpreterMiddleware(
         ],
     ) -> ModelResponse[ResponseT]:
         """(async) Inject the REPL's system-prompt snippet on every model call."""
-        prompt = self._prepare_for_call(request)
+        deferred = self._resolve_deferred_tools(request)
+        if inspect.isawaitable(deferred):
+            deferred = await cast("Awaitable[Collection[str]]", deferred)
+        prompt = self._prepare_for_call(request, deferred=deferred)
         return await handler(
             request.override(
                 system_message=self._extend(request.system_message, prompt)
             ),
         )
+
+    def _resolve_deferred_tools(
+        self, request: ModelRequest[ContextT]
+    ) -> Collection[str] | Awaitable[Collection[str]]:
+        deferred = self._deferred_tools
+        if self._ptc is None or deferred is None:
+            return ()
+        if isinstance(deferred, Collection):
+            return cast("Collection[str]", deferred)
+        return deferred(request)
 
     def _base_prompt(self, *, ptc_attached: bool) -> str:
         """Return the base REPL system prompt, rendered lazily and memoized.
@@ -651,7 +696,9 @@ class CodeInterpreterMiddleware(
             self._base_prompt_cache[ptc_attached] = cached
         return cached
 
-    def _prepare_for_call(self, request: ModelRequest[ContextT]) -> str:
+    def _prepare_for_call(
+        self, request: ModelRequest[ContextT], *, deferred: Collection[str] = ()
+    ) -> str:
         """Cache live PTC bindings and return the prompt addendum.
 
         Called from both sync and async model-call wrappers. Reads the
@@ -693,16 +740,19 @@ class CodeInterpreterMiddleware(
         prompt = self._base_prompt(ptc_attached=bool(exposed)) + subagent_section
         slot_id = self._slot_id(getattr(request, "state", {}))
         exposed_tools = tuple(exposed)
-        self._ptc_tools_by_slot[slot_id] = exposed_tools
-        deferred = {
+        flagged = frozenset(
             tool.name
             for tool in (*request_tools, *exposed_tools)
             if (tool.extras or {}).get("defer_loading") is True
-        }
+        )
+        hidden = flagged.union(deferred)
+        self._ptc_tools_by_slot[slot_id] = _PTCBindings(exposed_tools, hidden)
         return self._with_fs(
             prompt
             + render_ptc_prompt(
-                exposed_tools, tool_name=self._tool_name, deferred=deferred
+                exposed_tools,
+                tool_name=self._tool_name,
+                deferred=hidden,
             )
         )
 

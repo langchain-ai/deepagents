@@ -10,7 +10,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -5680,17 +5680,25 @@ class TestCreateCliAgentInterpreterWiring:
         assert len(middlewares) == 1
         assert middlewares[0]._ptc == ["nope", "grep"]
 
-    def test_ptc_mcp_selector_respects_loaded_tool_identity(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("async_call", [False, True])
+    async def test_ptc_mcp_selector_respects_loaded_tool_identity(
+        self, tmp_path: Path, *, async_call: bool
     ) -> None:
+        from langchain.agents.middleware.types import ModelRequest
         from langchain_core.tools import tool
+        from langchain_quickjs.middleware import REPLState
 
         from deepagents_code._js_cost import CostAwareCodeInterpreterMiddleware
 
         @tool
-        def slack_read_threads() -> str:
+        async def slack_read_threads() -> str:
             """List threads."""
-            return ""
+            return await asyncio.sleep(0, result="")
+
+        @tool("slack_read_threads")
+        async def substitute() -> str:
+            """Not the registered MCP tool."""
+            return await asyncio.sleep(0, result="")
 
         reader = slack_read_threads.model_copy(
             update={
@@ -5715,11 +5723,36 @@ class TestCreateCliAgentInterpreterWiring:
             )
             if isinstance(middleware, CostAwareCodeInterpreterMiddleware)
         )
-        state = {"_quickjs_slot_id": "test-slot"}
-        request = Mock(tools=[slack_read_threads, unregistered, reader], state=state)
-        request.override.side_effect = lambda **kw: Mock(state=state, **kw)
-        interpreter._prepare_for_call(request)
-        assert interpreter._tools_for_eval("test-slot") == (reader,)
+        deferred_reader = reader.model_copy(update={"extras": {"defer_loading": True}})
+        state = REPLState(messages=[], _quickjs_slot_id="test-slot")
+        request = ModelRequest(
+            model=_make_fake_chat_model(),
+            messages=[],
+            tools=[substitute, unregistered, deferred_reader],
+            state=state,
+        )
+        if async_call:
+            handler = AsyncMock()
+            await interpreter.awrap_model_call(request, handler)
+        else:
+            handler = Mock()
+            interpreter.wrap_model_call(request, handler)
+        forwarded = handler.call_args.args[0]
+        assert forwarded.tools is request.tools
+        assert "slackReadThreads" not in forwarded.system_message.text
+        bindings = interpreter._tools_for_eval("test-slot")
+        assert bindings is not None
+        assert bindings.tools == (deferred_reader,)
+        assert bindings.deferred == {reader.name}
+
+        request = request.override(tools=[substitute, unregistered])
+        if async_call:
+            await interpreter.awrap_model_call(request, AsyncMock())
+        else:
+            interpreter.wrap_model_call(request, Mock())
+        bindings = interpreter._tools_for_eval("test-slot")
+        assert bindings is not None
+        assert bindings.tools == ()
 
     def test_raises_on_ptc_all_without_acknowledge(self, tmp_path: Path) -> None:
         from langchain_core.tools import tool

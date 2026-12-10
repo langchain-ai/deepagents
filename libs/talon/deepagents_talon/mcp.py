@@ -136,7 +136,12 @@ def _authentication_required(exc: BaseException) -> bool:
     )
 
 
-def _login_required(exc: BaseException) -> bool:
+def mcp_authorization_required(exc: BaseException) -> bool:
+    """Check whether a wrapped MCP failure requires the owner's authorization."""
+    return _has_auth_error(exc, MCPAuthorizationError)
+
+
+def _has_auth_error(exc: BaseException, error_type: type[MCPAuthorizationError]) -> bool:
     pending = [exc]
     seen: set[int] = set()
     while pending:
@@ -144,7 +149,7 @@ def _login_required(exc: BaseException) -> bool:
         if id(failure) in seen:
             continue
         seen.add(id(failure))
-        if isinstance(failure, (_MCPLoginRequiredError, MCPLoginRequiredError)):
+        if isinstance(failure, (_MCPLoginRequiredError, error_type)):
             return True
         if isinstance(failure, BaseExceptionGroup):
             pending.extend(failure.exceptions)
@@ -269,7 +274,7 @@ class MCPToolProvider:
             tools = (*tools, self._status_tool())
         if self._oauth_servers:
             tools = (*tools, self._authorization_tool())
-        tools = (*tools, *self._config_store.tools())
+        tools = (*tools, *self._config_store.tools(), self._config_store.batch_tool())
         if len({tool.name for tool in tools}) != len(tools):
             msg = "MCP tool names conflict with Talon management tools"
             raise MCPConfigError(msg)
@@ -338,7 +343,11 @@ class MCPToolProvider:
                 return await operation(**arguments)
             except Exception as exc:
                 server = self._servers.get(name)
-                if server is not None and server.status != "disabled" and _login_required(exc):
+                if (
+                    server is not None
+                    and server.status != "disabled"
+                    and _has_auth_error(exc, MCPLoginRequiredError)
+                ):
                     self.request_refresh()
                     self._login_failures[name] = self._refresh_revision
                 raise

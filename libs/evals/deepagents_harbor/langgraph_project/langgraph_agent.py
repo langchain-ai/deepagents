@@ -18,6 +18,7 @@ from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
 from deepagents_code.config import detect_provider, runtime_state
 from deepagents_code.model_config import ModelSpec
+from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.chat_models import init_chat_model
 from langchain.mcp import MCPAdapter
 
@@ -505,12 +506,39 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
     search_tool = _web_search_tool()
     if search_tool is not None:
         tools.append(search_tool)
+    retries = _model_retries()
     return create_deep_agent(
         model=model,
         backend=backend,
         tools=tools or None,
         skills=_skills(configurable),
+        **({"middleware": [_model_retry_middleware(retries)]} if retries else {}),
     )
+
+
+def _model_retries() -> int:
+    """Read the opt-in model-call retry count from `HARBOR_MODEL_RETRIES`.
+
+    Unset or `0` keeps the bare graph on SDK defaults (no retry), which is how
+    benchmark runs are scored unless a run asks for retries explicitly.
+
+    Raises:
+        ValueError: If the value is not a non-negative integer.
+    """
+    raw = os.environ.get("HARBOR_MODEL_RETRIES", "").strip() or "0"
+    if not raw.isdigit():
+        msg = f"`HARBOR_MODEL_RETRIES` must be a non-negative integer, got {raw!r}"
+        raise ValueError(msg)
+    return int(raw)
+
+
+def _model_retry_middleware(retries: int) -> ModelRetryMiddleware:
+    """Retry a failed model call from the start, up to `retries` times.
+
+    `on_failure="error"` keeps a model error that outlasts the retries an
+    errored trial rather than a scored failure.
+    """
+    return ModelRetryMiddleware(max_retries=retries, on_failure="error")
 
 
 def _mcp_connections(configurable: dict[str, object]) -> dict[str, Any]:

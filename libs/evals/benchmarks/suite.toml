@@ -1,0 +1,56 @@
+# Harness benchmark suite run by the "📊 Evals - Benchmarks" workflow.
+#
+# Each dispatch runs one benchmark for the chosen models and harnesses, one
+# `_harbor_run.yml` call per model x harness, with the settings below. The
+# values reproduce the runs behind the published harness benchmarks page.
+# `.github/scripts/evals/benchmark_prep.py` reads this file.
+
+[defaults]
+sandbox_env = "langsmith"
+rollouts = 3
+concurrency = 3
+n_retries = 2
+reasoning_effort = "medium"
+env_build_timeout_multiplier = 2.0
+# Model-call retries for the Deep Agents (`bare`) runs. Off by default; set the
+# workflow's `model_retries` input to turn it on for one dispatch. Other
+# harnesses never get it.
+model_retries = 0
+# One Harbor pin for every run; update it here to move the whole suite.
+harbor_package_override = "harbor[langsmith] @ git+https://github.com/ccurme/harbor@6a83799039f14cc8c2ffeede4508b04a10129005"
+
+[models.opus]
+ref = "anthropic:claude-opus-5-5"
+harnesses = ["bare", "claude-code", "pi"]
+
+[models.sol]
+ref = "openai:gpt-6.1-sol"
+harnesses = ["bare", "codex", "pi"]
+
+[models.kimi]
+ref = "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
+harnesses = ["bare", "claude-code", "codex", "pi"]
+
+# `tasks` names a file under `tasks/` with one Harbor task name per line.
+# Leave it out to run the whole dataset (`n_tasks` then sets the shard count).
+
+[benchmarks.tb4]
+dataset = "terminal-bench/terminal-bench-cpu-only"
+n_tasks = 63
+agent_timeout_multiplier = 0.5625
+
+[benchmarks.tbs]
+dataset = "terminal-bench-science/terminal-bench-science"
+tasks = "tbs.txt"
+agent_timeout_multiplier = 0.5625
+
+[benchmarks.apex]
+dataset = "mercor/apex-agents-1-1"
+tasks = "apex.txt"
+agent_timeout_multiplier = 1.0
+judge_models = "fireworks_ai/accounts/fireworks/models/glm-5p3"
+
+[benchmarks.harvey]
+dataset = "harveyai/lab"
+tasks = "harvey.txt"
+agent_timeout_multiplier = 1.0

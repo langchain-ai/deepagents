@@ -12,6 +12,7 @@ import pytest
 from deepagents_code.config import runtime_state
 from fastmcp import FastMCP
 from harbor.agents.installed.langgraph import LangGraph
+from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.mcp import MCPAdapter
 from langchain_core.tools import BaseTool
 
@@ -1036,3 +1037,41 @@ def test_make_graph_passes_no_tools_when_the_search_key_is_absent(
     langgraph_agent.make_graph({"configurable": {"cwd": str(tmp_path)}})
 
     assert captured[0] is None
+
+
+async def _bare_graph_kwargs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, object]:
+    captured: list[dict[str, object]] = []
+    monkeypatch.setattr(langgraph_agent, "init_chat_model", lambda *_a, **_k: "chat-model")
+    monkeypatch.setattr(langgraph_agent, "LocalShellBackend", lambda **_k: object())
+    monkeypatch.setattr(langgraph_agent, "create_deep_agent", lambda **k: captured.append(k))
+    await langgraph_agent.make_bare_graph(
+        {"configurable": {"model": "test-provider:test-model", "cwd": str(tmp_path)}}
+    )
+    return captured[0]
+
+
+async def test_make_bare_graph_adds_no_model_retry_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("HARBOR_MODEL_RETRIES", raising=False)
+    kwargs = await _bare_graph_kwargs(monkeypatch, tmp_path)
+    assert "middleware" not in kwargs
+
+
+async def test_make_bare_graph_retries_model_calls_when_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HARBOR_MODEL_RETRIES", "3")
+    kwargs = await _bare_graph_kwargs(monkeypatch, tmp_path)
+    (retry,) = kwargs["middleware"]
+    assert isinstance(retry, ModelRetryMiddleware)
+    assert retry.max_retries == 3
+    assert retry.on_failure == "error"
+
+
+async def test_make_bare_graph_rejects_invalid_model_retries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HARBOR_MODEL_RETRIES", "-1")
+    with pytest.raises(ValueError, match="HARBOR_MODEL_RETRIES"):
+        await _bare_graph_kwargs(monkeypatch, tmp_path)

@@ -24,7 +24,7 @@ dependencies = [
     # transitively via `discord.py`; declared because we import it.
     "aiohttp>=3.14.5",
     "aiosqlite>=0.22.1",
-    "deepagents>=0.7.46",
+    "deepagents>=0.7.49",
     "deepagents-code>=0.2.19,<1.0.0",
     "discord.py>=2.7.1",
     "fastmcp>=4.2.3",
@@ -33,14 +33,14 @@ dependencies = [
     # objects and implements `httpx2.Auth`. Arrives transitively via `mcp`;
     # declared here because we import it directly.
     "httpx2>=2.16.2",
-    "langchain>=1.5.3,<2.0.0",
-    "langchain-core>=1.9.2,<2.0.0",
+    "langchain>=1.6.0,<2.0.0",
+    "langchain-core>=1.9.4,<2.0.0",
     "langgraph>=1.3.2,<2.0.0",
     "langgraph-checkpoint>=4.3.2,<5.0.0",
     "langgraph-checkpoint-sqlite>=3.2.0,<4.0.0",
     "langgraph-prebuilt>=1.1.3,<2.0.0",
     "langgraph-sdk>=0.4.16,<1.0.0",
-    "langsmith>=0.16.11",
+    "langsmith>=0.16.12",
     "mcp>=2.3.0",
     # Require Pydantic 2.13+ explicitly to avoid Python 3.14 warnings from LangChain's v1 imports.
     "pydantic>=2.14.4",

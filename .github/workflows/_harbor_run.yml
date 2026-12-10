@@ -1018,7 +1018,7 @@ jobs:
           # source of truth. prep computes the same names to hand the usage collector,
           # and combine recomputes them to map usage back, so they can't drift. Scoped
           # by category (one model spans three datasets) and by run id/attempt (keep
-          # re-runs separate); shards of a category share it, so harbor's stock plugin
+          # re-runs separate); shards of a category share it, so harbor's LangSmith plugin
           # (>=harbor-langsmith 0.3.0) converges them into one experiment. Reads
           # HARBOR_MODEL/BRANCH/AGENT_IMPL/CATEGORY/REASONING_EFFORT + GITHUB_RUN_ID/ATTEMPT from the env.
           HARBOR_LANGSMITH_EXPERIMENT="$(python3 "$GITHUB_WORKSPACE/.github/scripts/evals/experiment_name.py")"
@@ -1134,7 +1134,7 @@ jobs:
                   agent_args+=(--agent-kwarg "context_window=$fireworks_context_window")
                 fi
               else
-                agent_args+=(--agent-kwarg "config=$codex_fireworks_config")
+                codex_config=$codex_fireworks_config
               fi
               ;;
             claude-code:fireworks)
@@ -1153,6 +1153,24 @@ jobs:
               if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
                 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000
               fi
+              ;;
+          esac
+          # Headless CLIs can start their first turn before task MCP servers
+          # connect, leaving the turn without the task's tools (APEX `world`).
+          case "$HARBOR_AGENT_IMPL" in
+            claude-code)
+              agent_env_args+=(
+                --agent-env CLAUDE_CODE_MCP_STARTUP_WAIT_MS=120000
+                --agent-env MCP_CONNECTION_NONBLOCKING=0
+                --agent-env MCP_CONNECT_TIMEOUT_MS=120000
+                --agent-env MCP_TIMEOUT=120000
+              )
+              ;;
+            codex)
+              # 0 waits each server's full `startup_timeout_sec` instead of 1s.
+              [ -n "${codex_config:-}" ] || codex_config='{}'
+              codex_config=$(jq -c '. + {mcp_optional_startup_grace_ms: 0}' <<<"$codex_config")
+              agent_args+=(--agent-kwarg "config=$codex_config")
               ;;
           esac
 
@@ -1176,7 +1194,7 @@ jobs:
             --jobs-dir "$HARBOR_JOBS_DIR" \
             $env_flag \
             --model "$agent_model" \
-            --plugin langsmith \
+            --plugin deepagents_harbor.langsmith_plugin:LangSmithPlugin \
             --plugin-kwarg dataset_name="$HARBOR_LANGSMITH_DATASET" \
             --plugin-kwarg experiment_name="$HARBOR_LANGSMITH_EXPERIMENT"
 

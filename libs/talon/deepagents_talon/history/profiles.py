@@ -10,8 +10,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from deepagents_talon.archive import CHUNK_SIZE
-from deepagents_talon.config import TalonConfigError
+from deepagents_talon._errors import TalonConfigError
+from deepagents_talon._flags import BASIC_FLAGS, parse_flag
+from deepagents_talon._idle import seconds_setting
+from deepagents_talon.history.records import CHUNK_SIZE
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -49,6 +51,7 @@ class EmbeddingProfile:
     base_url: str = ""
     query_model: str = ""
     embed: Embeddings | None = field(default=None, repr=False, compare=False)
+    batch_pause_seconds: float = field(default=0.25, kw_only=True)
 
     @property
     def client_side(self) -> bool:
@@ -117,6 +120,9 @@ def parse_profile(env: Mapping[str, str]) -> EmbeddingProfile:
         query_prompt=env.get(_PREFIX + "QUERY_PROMPT", _default_prompt(adapter, model)),
         base_url=_endpoint(env, adapter),
         query_model=env.get(_PREFIX + "QUERY_MODEL", ""),
+        batch_pause_seconds=seconds_setting(env, _PREFIX + "BATCH_PAUSE_SECONDS", 0.25)
+        if local
+        else 0,
     )
     _validate_profile(profile)
     return profile
@@ -136,11 +142,10 @@ def _default_prompt(adapter: str, model: str) -> str:
 
 
 def _flag(env: Mapping[str, str], name: str, *, default: bool) -> bool:
-    value = env.get(_PREFIX + name, "1" if default else "0").strip().lower()
-    if value in {"1", "true", "yes"}:
-        return True
-    if value in {"0", "false", "no"}:
-        return False
+    value = env.get(_PREFIX + name, "1" if default else "0")
+    parsed = parse_flag(value, tokens=BASIC_FLAGS)
+    if parsed is not None:
+        return parsed
     msg = f"{_PREFIX}{name} must be a boolean"
     raise TalonConfigError(msg)
 

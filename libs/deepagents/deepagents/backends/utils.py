@@ -1117,10 +1117,12 @@ def grep_matches_from_files(
     glob: str | None = None,
     *,
     max_count: int | None = None,
+    ignore_case: bool = False,
 ) -> GrepResult:
     """Return structured grep matches from an in-memory files mapping.
 
-    Performs literal text search (not regex).
+    Performs literal text search (not regex). With `ignore_case`, both sides are
+    compared with `str.casefold`.
 
     Returns a `GrepResult` with matches on success. When `max_count` is set, at
     most that many matches are returned; if more exist the scan stops and the
@@ -1145,13 +1147,14 @@ def grep_matches_from_files(
             return GrepResult(error=str(exc))
         filtered = {fp: fd for fp, fd in filtered.items() if matcher(_relative_to_root(fp, normalized_path))}
 
+    needle = pattern.casefold() if ignore_case else pattern
     matches: list[GrepMatch] = []
     for file_path, file_data in filtered.items():
         if file_data.get("encoding") == "base64":
             continue
         content_str = _normalize_content(file_data)
         for line_num, line in enumerate(content_str.split("\n"), 1):
-            if pattern in line:  # Simple substring search for literal matching
+            if needle in (line.casefold() if ignore_case else line):  # Literal substring match
                 if max_count is not None and len(matches) >= max_count:
                     # A further match beyond `max_count` proves more exist; stop
                     # and flag truncation. Checked before appending so exactly

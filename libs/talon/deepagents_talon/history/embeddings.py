@@ -3,28 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import importlib
 import inspect
 import logging
 import math
+import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from langchain_core.embeddings import Embeddings
 from pydantic import SecretStr
 
-from deepagents_talon.config import TalonConfigError
-from deepagents_talon.history_drivers import load_driver
+from deepagents_talon._errors import TalonConfigError
+from deepagents_talon._idle import IdleTimer, seconds_setting
+from deepagents_talon.history.profiles import LOCAL_MODEL, LOCAL_PROMPT
+from deepagents_talon.history.records import load_driver
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Coroutine
     from types import ModuleType
 
     from deepagents_talon.config import TalonConfig
-    from deepagents_talon.history_profiles import EmbeddingProfile
+    from deepagents_talon.history.profiles import EmbeddingProfile
 
 _PREFIX = "DEEPAGENTS_TALON_HISTORY_EMBED_"
 QUERY_EMBEDDING: ContextVar[bool] = ContextVar("talon_history_query", default=False)
@@ -89,7 +96,6 @@ async def _adapter(
 ) -> Embeddings:
     if profile.adapter == "local":
         _driver("sentence_transformers", "history-local")
-        from deepagents_talon.history_embeddings import HistoryEmbeddings  # noqa: PLC0415
 
         return HistoryEmbeddings(
             config=config,
@@ -103,7 +109,7 @@ async def _adapter(
         return driver.AutoEmbeddings(model=profile.model)
     if profile.adapter == "voyage":
         _driver("langchain_voyageai", "history-voyage")
-        from deepagents_talon.history_voyage import HistoryVoyageEmbeddings  # noqa: PLC0415
+        from deepagents_talon.history._voyage import HistoryVoyageEmbeddings  # noqa: PLC0415
 
         return HistoryVoyageEmbeddings(
             model=profile.model,
@@ -313,3 +319,184 @@ def _pool(vectors: list[list[float]], weights: list[int]) -> list[float]:
     ]
     norm = math.sqrt(sum(value * value for value in pooled)) or 1
     return [value / norm for value in pooled]
+
+
+class _Vectors(Protocol):
+    def tolist(self) -> list[list[float]]: ...
+
+
+class _Encoder(Protocol):
+    max_seq_length: int
+
+    def encode(
+        self,
+        texts: list[str],
+        *,
+        batch_size: int,
+        normalize_embeddings: bool,
+        show_progress_bar: bool,
+    ) -> _Vectors: ...
+
+
+MODEL = LOCAL_MODEL
+QUERY_PROMPT = LOCAL_PROMPT
+_LOCAL_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="talon-embedding")
+
+
+class HistoryEmbeddings(Embeddings):
+    """Load Qwen on first use; serialize inference to bound memory consumption.
+
+    Warning:
+        Experimental API; subject to change with the Talon runtime.
+    """
+
+    def __init__(
+        self,
+        *,
+        model: str = MODEL,
+        max_input_tokens: int = 8192,
+        batch_size: int = 4,
+        query_prompt: str = "",
+        config: TalonConfig | None = None,
+    ) -> None:
+        """Defer optional imports and model downloads until embedding is requested.
+
+        `query_prompt` defaults to none because the caller that owns the profile
+        applies the model's instruction format before delegating here. Defaulting
+        to Qwen's prefix instead would embed it twice whenever a caller forgot to
+        pass an empty string.
+
+        Args:
+            model: Hugging Face model identifier or local model path.
+            max_input_tokens: Maximum sequence length for the encoder.
+            batch_size: Number of texts encoded together.
+            query_prompt: Optional prefix applied to retrieval queries.
+            config: Talon home configuration; defaults to the process environment.
+        """
+        if config is None:
+            from deepagents_talon.config import TalonConfig  # noqa: PLC0415
+
+            config = TalonConfig.from_env()
+        self.config = config
+        self.model = model
+        self.max_input_tokens = max_input_tokens
+        self.batch_size = batch_size
+        self.query_prompt = query_prompt
+        self._model: _Encoder | None = None
+        self._lock = threading.Lock()
+        self._idle = IdleTimer(self._lock, self._evict)
+        self._idle_seconds = seconds_setting(config.env, _PREFIX + "IDLE_TTL_SECONDS", 600)
+        self._async_lock = asyncio.Lock()
+        self._pending: asyncio.Future[list[list[float]]] | None = None
+        self._pending_texts: tuple[str, ...] = ()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed archive chunks without a query instruction.
+
+        Args:
+            texts: Bounded transcript chunks to embed.
+        """
+        if not texts:
+            return []
+        return _LOCAL_EXECUTOR.submit(self._encode, texts).result()
+
+    def _encode(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        with self._lock:
+            if self._model is None:
+                self._model = self._load_model()
+            try:
+                return self._model.encode(
+                    texts,
+                    batch_size=self.batch_size,
+                    normalize_embeddings=True,
+                    show_progress_bar=False,
+                ).tolist()
+            finally:
+                self._idle.touch(self._idle_seconds)
+
+    def _load_model(self) -> _Encoder:
+        torch = importlib.import_module("torch")
+        if not (os.environ.get("OMP_NUM_THREADS") or os.environ.get("MKL_NUM_THREADS")):
+            torch.set_num_threads(2)
+        module = importlib.import_module("sentence_transformers")
+        encoder = cast(
+            "_Encoder",
+            module.SentenceTransformer(
+                self.model,
+                trust_remote_code=False,
+                device="cpu",
+                model_kwargs={"dtype": self.config.env.get(_PREFIX + "DTYPE", "float32")},
+                cache_folder=str(self.config.huggingface_cache_dir),
+            ),
+        )
+        encoder.max_seq_length = self.max_input_tokens
+        return encoder
+
+    def _evict(self) -> None:
+        if self._model is not None:
+            self._model = None
+            gc.collect()
+
+    def _unload(self) -> None:
+        with self._lock:
+            self._idle.cancel()
+            self._evict()
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed a retrieval query using Qwen's instruction format.
+
+        Args:
+            text: Natural-language history query.
+        """
+        return self.embed_documents([self.query_prompt + text])[0]
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Run inference off-loop without accumulating threads after query timeouts.
+
+        Args:
+            texts: Transcript chunks or prepared queries.
+        """
+        async with self._async_lock:
+            if self._pending is not None and self._pending_texts != tuple(texts):
+                await asyncio.shield(asyncio.gather(self._pending, return_exceptions=True))
+                self._pending = None
+            if self._pending is None:
+                self._pending_texts = tuple(texts)
+                self._pending = asyncio.get_running_loop().run_in_executor(
+                    _LOCAL_EXECUTOR, self._encode, list(texts)
+                )
+                self._pending.add_done_callback(_consume_exception)
+            cancelled = False
+            try:
+                return await asyncio.shield(self._pending)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            finally:
+                # Cancellation leaves inference available for the next retry.
+                if not cancelled:
+                    self._pending = None
+                    self._pending_texts = ()
+
+    async def aembed_query(self, text: str) -> list[float]:
+        """Embed a query off-loop with the retrieval instruction.
+
+        Args:
+            text: Natural-language history query.
+        """
+        return (await self.aembed_documents([self.query_prompt + text]))[0]
+
+    async def aclose(self) -> None:
+        """Drain cancelled inference and release the cached model."""
+        if self._pending is not None:
+            await asyncio.shield(asyncio.gather(self._pending, return_exceptions=True))
+            self._pending = None
+            self._pending_texts = ()
+        await asyncio.to_thread(self._unload)
+
+
+def _consume_exception(task: asyncio.Future[list[list[float]]]) -> None:
+    if not task.cancelled():
+        task.exception()

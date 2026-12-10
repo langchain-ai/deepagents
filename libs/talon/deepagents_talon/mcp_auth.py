@@ -8,7 +8,6 @@ import hashlib
 import json
 import math
 import os
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +42,7 @@ from mcp.shared.auth import (
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, SecretStr, ValidationError
 
+from deepagents_talon._files import atomic_write_private_json, locked_path
 from deepagents_talon._version import __version__
 from deepagents_talon.authorization import (
     AuthorizationBinding,
@@ -53,7 +53,7 @@ from deepagents_talon.authorization import (
     current_authorization_handler,
     current_authorization_invocation,
 )
-from deepagents_talon.mcp_config import locked_path, warn_agent_workspace_path
+from deepagents_talon.mcp_config import warn_agent_workspace_path
 from deepagents_talon.mcp_oauth import MCPOAuthConfig
 
 if TYPE_CHECKING:
@@ -87,24 +87,13 @@ _UNSAFE_ENDPOINT_MESSAGE = "OAuth endpoint is not a safe public HTTPS URL."
 
 
 def _no_authorization_channel_error(server_name: str) -> MCPAuthorizationError:
-    """Return the failure for a run with nowhere to send an authorization prompt.
-
-    The conversation may well be interactive; what is missing is a handler for
-    this run. Scheduled jobs invoke the agent without one, and a background
-    subagent does not inherit it, so name the remedy instead of the channel.
-
-    Args:
-        server_name: Configured MCP server name, for the login command.
-
-    Returns:
-        The error to raise.
-    """
+    """Explain how to log in when the run has no authorization handler."""
     msg = (
         "MCP authorization has no conversation to prompt in: this run was not "
         "started by a channel message (a scheduled job or a background subagent). "
         f"Authorize from a chat, or run: deepagents-talon mcp login {server_name}"
     )
-    return MCPAuthorizationError(msg)
+    return MCPLoginRequiredError(msg)
 
 
 class _AuthorizationServerMetadata(BaseModel):
@@ -159,6 +148,10 @@ _ASCII_DELETE = 127
 
 class MCPAuthorizationError(RuntimeError):
     """An MCP authorization flow could not be completed safely."""
+
+
+class MCPLoginRequiredError(MCPAuthorizationError):
+    """An MCP server needs authorization that the current run cannot provide."""
 
 
 class FileTokenStorage:
@@ -327,27 +320,10 @@ class FileTokenStorage:
             if keep_refresh_token:
                 values = _with_stored_refresh_token(values, data)
             data.update(values)
-            self._write(data, directory)
+            self._write(data)
 
-    def _write(self, data: dict[str, object], directory: Path) -> None:
-        descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=".tokens-", text=True)
-        try:
-            os.fchmod(descriptor, 0o600)
-            stream = os.fdopen(descriptor, "w", encoding="utf-8")
-            # fdopen owns the descriptor from here, and this runs on a worker
-            # thread: closing it twice could close an unrelated reused fd.
-            descriptor = -1
-            with stream as file:
-                json.dump(data, file)
-                file.flush()
-                os.fsync(file.fileno())
-            Path(temporary).replace(self.path)
-        except BaseException:
-            if descriptor != -1:
-                with contextlib.suppress(OSError):
-                    os.close(descriptor)
-            Path(temporary).unlink(missing_ok=True)
-            raise
+    def _write(self, data: dict[str, object]) -> None:
+        atomic_write_private_json(self.path, data, prefix=".tokens-")
 
 
 def _token_expiry(tokens: OAuthToken) -> float | None:
@@ -1243,14 +1219,28 @@ async def _preseed_slack_client_info(storage: FileTokenStorage) -> None:
     await storage.set_client_info(client_info)
 
 
+def _authorization_remedy(exc: BaseException | None) -> str | None:
+    """Find an actionable authorization failure in the exception chain."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, MCPAuthorizationError):
+            return str(exc) or "OAuth authorization failed; retry login."
+        if isinstance(exc, TimeoutError):
+            return "OAuth login timed out; retry login and complete the callback promptly."
+        if isinstance(exc, BaseExceptionGroup):
+            exc = exc.exceptions[0]
+        else:
+            exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def format_login_error(exc: BaseException) -> str:
     """Return a credential-safe OAuth failure message."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
-    if isinstance(exc, MCPAuthorizationError):
-        return str(exc) or "OAuth authorization failed; retry login."
-    if isinstance(exc, TimeoutError):
-        return "OAuth login timed out; retry login and complete the callback promptly."
+    if isinstance(exc, (RuntimeError, TimeoutError)) and (remedy := _authorization_remedy(exc)):
+        return remedy
     if isinstance(exc, (httpx.HTTPError, httpx2.HTTPError)):
         return "OAuth network request failed; check connectivity and retry login."
     if type(exc).__name__ == "OAuthFlowError":

@@ -333,6 +333,19 @@ def _reset_langsmith_runtime_overrides() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_runtime_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own process-global `runtime_state`.
+
+    Creating a model (e.g. via `server_graph._make_graphs`) records it in
+    `runtime_state`. Without a reset, a later test in the same worker inherits
+    that model and, for instance, Auto mode tries to resolve its reviewer.
+    """
+    from deepagents_code import config
+
+    monkeypatch.setattr(config, "_runtime_state_instance", config.RuntimeState())
+
+
+@pytest.fixture(autouse=True)
 def _clear_tavily_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent a Tavily key loaded from .env from leaking into tests.
 
@@ -450,6 +463,21 @@ def _clear_provider_base_url_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def _clear_onboarding_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent local onboarding env overrides from affecting tests."""
     monkeypatch.delenv("DEEPAGENTS_CODE_ONBOARDING", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _clear_charset_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no charset override and no cached glyph set.
+
+    A developer's `DEEPAGENTS_CODE_UI_CHARSET_MODE` outranks the unprefixed
+    `UI_CHARSET_MODE` that tests set to pin a mode, and the detected mode is
+    cached for the whole process.
+    """
+    from deepagents_code.config import reset_glyphs_cache
+
+    monkeypatch.delenv("DEEPAGENTS_CODE_UI_CHARSET_MODE", raising=False)
+    monkeypatch.delenv("UI_CHARSET_MODE", raising=False)
+    reset_glyphs_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -918,6 +946,14 @@ def _clear_deepagents_version_cache() -> None:
     from deepagents_code.config import _get_deepagents_version
 
     _get_deepagents_version.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _clear_langsmith_owner_cache() -> None:
+    """Reset the process-lifetime cache of LangSmith trace-owner lookups."""
+    from deepagents_code import _langsmith_owner
+
+    _langsmith_owner._cache.clear()
 
 
 @pytest.fixture

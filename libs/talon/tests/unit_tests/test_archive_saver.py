@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import aiosqlite
 import pytest
+from deepagents.graph import DeepAgentState
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.graph import END, START, StateGraph
 
-from deepagents_talon.archive import ArchiveScope
-from deepagents_talon.archive_saver import ConversationSaver
-from deepagents_talon.store_archive import StoreConversationArchive
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.checkpoints import ConversationSaver
+from deepagents_talon.history.records import ArchiveScope
 from tests.archive_helpers import open_archive
 from tests.unit_tests.test_store_archive import CountingStore
 
@@ -24,7 +27,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
 
-    from deepagents_talon.archive import ArchiveEntry
+    from deepagents_talon.history.records import ArchiveEntry
 
 SCOPE = ArchiveScope(talon_history_channel="whatsapp", talon_history_chat="chat")
 OTHER = ArchiveScope(talon_history_channel="telegram", talon_history_chat="chat")
@@ -229,7 +232,11 @@ async def test_idless_occurrences_survive_checkpoint_retries_and_reopening(tmp_p
     path = str(tmp_path / "archive.sqlite")
     backend = InMemorySaver()
     first, second = _checkpoint(), _checkpoint()
-    messages = [HumanMessage("yes"), HumanMessage("yes"), HumanMessage("noted", id="stable")]
+    messages = [
+        HumanMessage("yes", id=None),
+        HumanMessage("yes", id=None),
+        HumanMessage("noted", id="stable"),
+    ]
     first["channel_values"]["messages"] = messages
     second["channel_values"]["messages"] = messages
     for checkpoint in (first, first, second, second):
@@ -269,6 +276,44 @@ async def test_snapshot_archiving_cost_depends_on_new_messages(*, changed: bool)
     assert metadata.reads < 30  # Independent of the 100 unchanged messages in the snapshot.
     entries = await archive.entries(SCOPE, session_id="session", query="new")
     assert [entry["text"] for entry in entries] == (["new"] if changed else [])
+
+
+async def test_async_delta_steps_do_not_reread_parents(monkeypatch) -> None:
+    archive = StoreConversationArchive(CountingStore(), namespace=("append-cache",))
+    backend = InMemorySaver()
+    read = AsyncMock(wraps=backend.aget_tuple)
+    monkeypatch.setattr(backend, "aget_tuple", read)
+    graph = StateGraph(DeepAgentState)
+    graph.add_node("first", lambda _: {"messages": [HumanMessage("one", id="one")]})
+    graph.add_node("second", lambda _: {"messages": [HumanMessage("two", id="two")]})
+    graph.add_edge(START, "first").add_edge("first", "second").add_edge("second", END)
+    agent = graph.compile(checkpointer=ConversationSaver(backend, archive=archive))
+    await agent.ainvoke(
+        {"messages": [HumanMessage("input", id="input")]}, _config(), durability="async"
+    )
+    read.assert_awaited_once()
+    entries = await archive.entries(SCOPE, session_id="session")
+    assert [entry["text"] for entry in entries] == ["input", "one", "two"]
+
+
+async def test_snapshot_append_skips_read_but_earlier_edit_does_not(monkeypatch) -> None:
+    archive = StoreConversationArchive(CountingStore(), namespace=("append-cache-edit",))
+    backend = InMemorySaver()
+    saver = ConversationSaver(backend, archive=archive)
+    first, second, third = _checkpoint("before"), _checkpoint(), _checkpoint("after")
+    tail = HumanMessage("tail", id="tail")
+    second["channel_values"]["messages"] = [*first["channel_values"]["messages"], tail]
+    third["channel_values"]["messages"].append(tail)
+    await saver.aget_tuple(_config())
+    config = await saver.aput(_config(), first, {}, {"messages": "1"})
+    read = AsyncMock(wraps=backend.aget_tuple)
+    monkeypatch.setattr(backend, "aget_tuple", read)
+    config = await saver.aput({**config, "metadata": SCOPE}, second, {}, {"messages": "2"})
+    read.assert_not_awaited()
+    await saver.aput({**config, "metadata": SCOPE}, third, {}, {"messages": "3"})
+    read.assert_awaited_once()
+    entries = await archive.entries(SCOPE, session_id="session")
+    assert [entry["text"] for entry in entries] == ["before", "tail", "after"]
 
 
 async def test_snapshot_filter_preserves_edits_and_idless_occurrences() -> None:

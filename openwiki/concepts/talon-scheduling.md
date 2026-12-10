@@ -1,11 +1,8 @@
 ---
 type: scheduling and background-work model
-title: Talon Scheduling and Background Work
-description: How Talon persists unattended cron jobs, runs process-local chat-owned workers, and delivers their results. Covers lifecycle, revocation, unattended authority, and file-delivery boundaries.
+title: Talon Scheduling
+description: How Talon persists and executes unattended cron jobs, delegates work through conversation-owned subagents, and delivers results. Covers sender revocation, timeouts, unattended authority boundaries, hooks, and operations.
 tags: [talon, scheduling, cron, background-work, subagents, delivery]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-30T08:04:23.793Z
 sources:
   - id: openwiki-source-6a038e6e1a11f450bcafce54
     resource: repo://libs/talon/deepagents_talon/__main__.py
@@ -37,12 +34,15 @@ sources:
     resource: repo://libs/talon/tests/unit_tests/test_scheduled_history.py
   - id: openwiki-source-cf14bb91e6251d6d6d4a9413
     resource: repo://libs/talon/tests/unit_tests/test_subagent_control.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-30T08:04:23.793Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-03T08:05:09.116Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
-# Talon Scheduling and Background Work
+# Talon Scheduling
 
-Talon has three deliberately different forms of deferred or delegated work:
+Talon has three deliberately distinct forms of deferred or delegated work:
 
 - **Durable cron work** is persisted in `jobs.json`, claimed by `PersistentCronScheduler`, run by the host, and delivered to its recorded origin.
 - **Attended-chat background work** is an in-memory, conversation-owned worker. Its result is injected into a later main-agent turn; workers and pending results do not survive a process restart.
@@ -155,4 +155,4 @@ When changing this area, preserve the durable claim-before-run transition, trust
 
 `libs/talon/tests/unit_tests/test_background.py` covers worker capacity, ownership, cancellation, acknowledgement/requeue, failure limits, remote cancellation, inline cron delegation, and shutdown. `libs/talon/tests/test_runtime.py` and `libs/talon/tests/unit_tests/test_subagent_control.py` cover runtime boundaries and cooperative worker control.
 
-See also [subagents and skills](./subagents-skills.md), [Talon channel admission](./talon-channel-admission.md), [security](../operations/security.md), and [testing guide](../testing/testing-guide.md).
+See also [runtime behavior](../architecture/runtime-behavior.md), [subagents and skills](./subagents-skills.md), [Talon channel admission](./talon-channel-admission.md), and [Talon integration](../integrations/talon.md).

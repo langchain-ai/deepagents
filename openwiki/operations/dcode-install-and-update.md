@@ -1,14 +1,9 @@
 ---
 type: operational lifecycle
-title: dcode Installation and Update Operations
-description: Install, update, diagnose, and safely rebuild the published dcode tool environment. Covers package compatibility, optional extras, update discovery, startup behavior, and editable-development dependency floors.
+title: dcode Installation and Update
+description: Install, update, diagnose, and safely rebuild the published dcode tool environment. Covers package compatibility, optional extras, update discovery, startup behavior, and editable-checkout dependency floors.
 tags: [dcode, installation, updates, dependencies, uv]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-12-01T08:05:31.416Z
 sources:
-  - id: openwiki-source-6c2e9cfaa20096e021221d47
-    resource: repo://libs/code/CHANGELOG.md
   - id: openwiki-source-8e644b40cf02f1549e58caa2
     resource: repo://libs/code/deepagents_code/_dep_floor_check.py
   - id: openwiki-source-858a770d7d203979f196c65b
@@ -37,10 +32,15 @@ sources:
     resource: repo://libs/code/tests/unit_tests/test_python_migration_bridge.py
   - id: openwiki-source-a67b4a4685cf61dfa2347cc6
     resource: repo://libs/code/tests/unit_tests/test_uninstall_command.py
-generated: { by: "openwiki/0.4.2", at: "2026-12-01T08:05:31.416Z" }
+  - id: openwiki-source-1315dc43c5577f5948632387
+    resource: repo://libs/code/uv.lock
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-05T08:03:33.385Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
 ---
 
-# dcode Installation and Update Operations
+# dcode Installation and Update
 
 `deepagents_code.update_check` owns the installed-package lifecycle: PyPI discovery and cache state, install-method detection, receipt-aware rebuild commands, and update preferences. Shell commands, TUI actions, and startup auto-update share that boundary. It deliberately separates a displayed recovery command from permission to mutate an environment: dcode does not switch package managers or rebuild an installation whose context it cannot preserve.
 
@@ -48,9 +48,25 @@ This page concerns the published `deepagents-code` distribution and its Python e
 
 ## Published package contract
 
-`deepagents-code` version `0.2.16` exposes both `dcode` and `deepagents-code` console scripts and requires Python `>=3.14,<3.15`. `pyproject.toml` is the distribution contract for scripts, Python compatibility, dependencies, and extras; do not treat a workspace lockfile or editable sources as the requirements of an installed wheel.
+`deepagents-code` version `0.2.16` exposes both `dcode` and `deepagents-code` console scripts and requires Python `>=3.14,<3.15`. `pyproject.toml` is the published-wheel contract for scripts, Python compatibility, dependencies, and extras. Do not treat the repository lockfile, an editable environment, or workspace sources as the constraints that a released wheel publishes.
 
-The core package pins `deepagents==0.7.43`; framework, client/server, and built-in provider integrations declare bounded compatibility ranges. MCP is base functionality through `fastmcp` and `mcp`; ACP through `deepagents-acp`. Price estimation uses bounded `genai-prices`. The repository's uv resolver separately overrides `filelock` to `>=4.2.1,<4.3`; that development-resolution override is not an installed-wheel requirement.
+### Installed-wheel requirements
+
+The current wheel has an exact `deepagents==0.7.44` requirement and these notable floors and compatibility bounds:
+
+| Area | Published requirement |
+| --- | --- |
+| Framework | `langchain>=1.5.2,<2.0.0`, `langchain-core>=1.9.0,<2.0.0`, `langgraph-checkpoint-sqlite>=3.1.3,<4.0.0` |
+| Client and local server | `langgraph-sdk>=0.4.14,<1.0.0`, `langgraph-cli[inmem]>=0.4.45,<1.0.0`, `langgraph-runtime-inmem>=0.39.0,<1.0.0` |
+| Built-in model integrations | `langchain-anthropic>=1.8.0,<2.0.0`, `langchain-google-genai>=4.4.3,<5.0.0`, `langchain-openai>=1.8.6,<2.0.0` |
+| Protocols and pricing | `fastmcp>=4.0.0b4`, `mcp>=2.0.0`, `deepagents-acp>=0.1.0,<1.0.0`, `genai-prices>=0.2.5,<0.3.0` |
+| Directly imported support libraries | `pydantic>=2.13.0,<3.0.0`, `anyio>=4.14.2`, `filelock>=3.29.7,<4.3` |
+
+MCP is a base capability through `fastmcp` and `mcp`; ACP is provided through `deepagents-acp`. These are wheel requirements, including the `filelock` range. The repository's separate `[tool.uv].override-dependencies` raises the **development resolver** selection to `filelock>=4.2.1,<4.3`; it is not a published-wheel requirement.
+
+### Workspace resolution is not release compatibility
+
+`uv.lock` records the repository's resolved development graph and marks `deepagents-code` itself as editable. `[tool.uv.sources]` maps `deepagents`, `deepagents-acp`, and several partner packages to adjacent editable paths for that workspace. Those mappings intentionally make checkout development use local sources; they neither ship in the wheel nor demonstrate that a released install resolves against PyPI under the published requirements. Use the installed-wheel table and package metadata when assessing release compatibility, and use the editable dependency-floor diagnostic only to maintain a checkout environment.
 
 ### Optional capabilities
 
@@ -58,7 +74,7 @@ Extras are installation selections, not runtime flags. The authoritative names a
 
 - **Providers:** `anthropic`, `baseten`, `bedrock`, `cohere`, `deepseek`, `fireworks`, `google-genai`, `groq`, `huggingface`, `ibm`, `litellm`, `meta`, `mistralai`, `nvidia`, `ollama`, `openai`, `openrouter`, `perplexity`, `together`, `vertex`, and `xai`; `all-providers` aggregates them.
 - **Sandboxes:** `agentcore`, `daytona`, `modal`, `openshell`, `runloop`, and `vercel`; `all-sandboxes` aggregates them.
-- **Standalone:** `media` adds AV support; `quickjs` is an empty compatibility extra retained after the QuickJS integration became core.
+- **Standalone:** `media` adds AV support; `quickjs` is an empty backward-compatible extra.
 
 ## Install, remove, and inspect
 

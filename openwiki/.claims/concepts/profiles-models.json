@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f2ca4601884a3e6c0e5dd0c8bf1ba16f3df1248daf0253a7a3432915d4f9e847",
+  "pageVersion": "sha256:cb7eb8b4709d264455df88216bf8175c24ef28870f485d4c5ca787e0fbf2d419",
   "claims": [
     {
       "id": "claim_330a4f3533fb4ef2a594ae420abf3159",
       "statement": "Talon discovers selectable models from installed provider catalogs only when credentials are present in Talon's supplied environment, optionally augments the OpenAI catalog from a strictly validated LangSmith gateway endpoint, and requires exact catalog membership before building a nondefault model.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L72-L236",
-          "version": "repo-lines-v1:sha256:3c21ad7f81cf0f20f22bf74dc934d90f2f9e934b3ca7de390fbcf91d46c4a341:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhNTI2ZWE5YmNjNjJlMzg3NzJhMDljZDkzNmNiN2FjODhkMjgzMWQ2Yjg5M2JlMzBhOWQwZjQzN2EzZDc4ZjQ2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxYmZlZTMxOTcxY2ViNjQzYTk5MzZhNTc2YTlhNTdiNTBlZGZmZjc1Y2IxOWQwMTk5N2UwOWYxOTI3NjY5NDAyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1ZGUwYjk3OTQ5ZTFjMzM4OGRkZjRmNWFlMGQ3MmMzMDlkN2M5YWViZmFkYjlkN2U1ZDg5ZThlNzEyNDYxOGU4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmZDBiMDlhMzIxZWUwZDExY2EwYjU2YzRiOTg3OWJiNGMyY2NkNTk1YjE4MmZmMGQ3YjIzMDhmOGY0YzU1MGUzIn0"
+          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L72-L241",
+          "version": "repo-lines-v1:sha256:995e4e1aa235fad1c1657ae13b233ef03834356f0b34c1e8aba926004bd6eefc:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxYmZlZTMxOTcxY2ViNjQzYTk5MzZhNTc2YTlhNTdiNTBlZGZmZjc1Y2IxOWQwMTk5N2UwOWYxOTI3NjY5NDAyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1YmM2YjQ2MzJlODZlZDI5YjcyYTgzZDA3MDgzZTg1YmM3YzI0ODJmZjI4MWIzMmY4NDg2OWZhOTMyZTM5ZDcwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmZDBiMDlhMzIxZWUwZDExY2EwYjU2YzRiOTg3OWJiNGMyY2NkNTk1YjE4MmZmMGQ3YjIzMDhmOGY0YzU1MGUzIn0"
         },
         {
-          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L249-L383",
-          "version": "repo-lines-v1:sha256:75cf219bfea24d6f3ccead4e8bbc9bcb16113bc0b9308fd354b788fc88c9649e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmZGNlOGU2NDg3OTRkYWI4OWJlNTU3MzFkZjBlODVmZWUxZjViNTg1ZTJiNmNjNjQ0NzRkYjdlNjY5MjUyYjIwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzMGMxZjE4OGYxNDJlZDdhODI0NjgwYjIwNzE3MmM1NTE5YmM2MTRhNDhmZGE3Y2YxNjdlZGI4ZGRmNzk5NTZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzMjI2NGVmM2MxNmFlYTkyYTEwNWE1YzhmYmQwNjgxZGY5ZGRmMTE1OTRlNTFlOGJkZDMxZDY4MmNlNDcwYTQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZTA0MzlmYzgyNWIxOWY0YTliMzdjZjdhYjkzNWQyNDcwMjZiZTBhYzNhOTIxNTBkMjcwYTI3YzMzZjY5MmVmIn0"
+          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L249-L400",
+          "version": "repo-lines-v1:sha256:a78e40af935ef00547369750077e4b55cd7cfce9e78bbbf46fdf66fac5f59711:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlZTc3OGY0MjljNzNmZjc1YmJhNjk1OWRiZmVmMDA3YjIzMzdkYzg4MjBjYjJkYTc5ODk0NTcwYTkxYWYwYjRkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjYmY1YjFmYmRmODg5ZTExZmY2YTBkZmY5MTE4MDgxMTFhMTAyY2YwYzQxZGNmMGRmMTBiZmI5Y2Y3YmYyYWY4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3NDhjZGIxYTRlMzgxZWY1MzBlYWJlZDY4YWU5NGEzYTQ1ZjI1ZWU3YzUxYzZiMmZjZTM3NjJlNDcwNjFjYWQ2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4Y2M0YTdkMWNjNzk2YWJhM2U0NjcyMzMyN2Y1MTdlOWY4MTE5ODJkMjUwZjA3MDI5ODZlNGI1NzY0YWQ5NTg5In0"
         }
       ]
     },
@@ -21,16 +21,16 @@
       "statement": "Talon caches each validated nondefault model under a lock and binds it in ACTIVE_MODEL only for the current invocation; unavailable or stale selections fall back to the startup default rather than failing the turn.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L162-L236",
-          "version": "repo-lines-v1:sha256:7778cdb971751fc1702bdb878636a19c1ea46bfc3d3645026ae19a96c8208107:eyJzZWxlY3RlZExpbmVDb3VudCI6NzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzZjRiYWUwZjA3NTY1M2IwMTMyNTQ3MDEzMjNhNzE2Y2ZkNmI5ZGU1NTQ0NWE2ZjE2MGM3YmM2OGZlZDc2MzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiZmVlMzE5NzFjZWI2NDNhOTkzNmE1NzZhOWE1N2I1MGVkZmZmNzVjYjE5ZDAxOTk3ZTA5ZjE5Mjc2Njk0MDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjllMjI0ZjU1YWJkODk4Mzg5ZWFkNmFiMTBiYmU2YmE0ZjlmOGJiOWJmNmE3YmEzZmE5YzM0ZTgyNjkxYzY1YmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZkMGIwOWEzMjFlZTBkMTFjYTBiNTZjNGI5ODc5YmI0YzJjY2Q1OTViMTgyZmYwZDdiMjMwOGY4ZjRjNTUwZTMifQ"
+          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L162-L241",
+          "version": "repo-lines-v1:sha256:c56c5a1e88e617864fa7e4cdc05c2418721b24c972551fa0bea1f4ba41d90b22:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjNWQ2NTc4NGRjYWI0Yzk5ZTMyZjNmNjE0YWY0YjhiYzJjMTJkZWQ3Yzk0NDc4M2VjYmE3M2NkMmQzMjM2YTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiZmVlMzE5NzFjZWI2NDNhOTkzNmE1NzZhOWE1N2I1MGVkZmZmNzVjYjE5ZDAxOTk3ZTA5ZjE5Mjc2Njk0MDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNiMTczOTYxYzRiMzc2OThiNjJmYzBhNzgyNGE1OTZkODVjOTNlOTYwZjEzN2EzNjdlNmFjNWQ0Y2U5YzFlNDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZkMGIwOWEzMjFlZTBkMTFjYTBiNTZjNGI5ODc5YmI0YzJjY2Q1OTViMTgyZmYwZDdiMjMwOGY4ZjRjNTUwZTMifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L678-L713",
-          "version": "repo-lines-v1:sha256:7aa5fd93fa1ade9ff52f4e9a17b2a5e1101143c87aaf3e98d80aba1347f6193f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzZTg4YjFkY2VhMWQxNDNlYzJjNDAwMjcyNTNjNjIxMmE4ZmM4Mzg1Yzg2MzliZTM2Y2M2YzQzNWRlMDc1NmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMDc4MzkyZmZlOTM1MTNhNGNlYzA2MjQ2ODZhOTcyM2Y4MzgxYjM4YTNjNjBmYWQ0NmYzYjEwYTc2NjVlN2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkNDIxNjM2MGJkM2M5YmIxYzZlN2Q0ODZmMmFhZTIwY2VlMWE0MjIzMDJmNDY0ZDZmOGRlMTIzNzNmNWRmNjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE0ZjUyMzljOTVlZGQwZjgzMjFkN2IzOTJmOGVjYWNkYjEzOGViZDM3N2QwNTBkY2YwZTY4YTM1ZDkxMTAxY2UifQ"
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L678-L719",
+          "version": "repo-lines-v1:sha256:4a6f3f4c08dc80ae6e9ffc6ed9fae1a6017f1c05e7926125adefcd0dff07d93f:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmMTFlZTI3ODA5YjA0NTE1MGExMzk5YTMyMTllNGQwZTM1Y2MyY2EwZTA3NTU2ZjFmZTA4ZGUwNGRhNjU4N2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMDc4MzkyZmZlOTM1MTNhNGNlYzA2MjQ2ODZhOTcyM2Y4MzgxYjM4YTNjNjBmYWQ0NmYzYjEwYTc2NjVlN2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwOTUxZThlYmI4OWI4OWM2MGUyMmYzNGY5M2FhYTZlOTJjZTdjOWEzNzBhMDMyNzY3OTU1NzgwYjcwYzgzZWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE0ZjUyMzljOTVlZGQwZjgzMjFkN2IzOTJmOGVjYWNkYjEzOGViZDM3N2QwNTBkY2YwZTY4YTM1ZDkxMTAxY2UifQ"
         },
         {
-          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L216-L246",
-          "version": "repo-lines-v1:sha256:b38f9aba0dadeb6dd33913d97534fe58b923c666eb1ec4d26750c3141cd4f02d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkY2U4ZTY0ODc5NGRhYjg5YmU1NTczMWRmMGU4NWZlZTFmNWI1ODVlMmI2Y2M2NDQ3NGRiN2U2NjkyNTJiMjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkwY2UyYmQ0YjljYTQ2ZjcwMWZkZDFjNWYwY2QzY2VkMWY5MmEzZjA5ZDY1NTFlNjQ5MDUwNjFlOTYyMzU2ZDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4NDc4MjI0ZTM0M2Q3ODlkYjVjZDY5ZDdkNzgzODA2Y2EyNzkzMmE0ODk0OWY4MWE5MWM2ODk4ZWY4N2UxNTIifQ"
+          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L216-L264",
+          "version": "repo-lines-v1:sha256:0d5c49dd1799f0a5b9efa26dad5c3fb7088d9ea0b9513f17989103dd6b398895:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5ZjRkNGZiOWIyZTRiZTZiOGE3N2U0NTkyMTQ3ZGJiODk4MjU0OTgzMDM2YjlkZWY1NDgyZTY1ZjRkOTIxODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkwY2UyYmQ0YjljYTQ2ZjcwMWZkZDFjNWYwY2QzY2VkMWY5MmEzZjA5ZDY1NTFlNjQ5MDUwNjFlOTYyMzU2ZDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIxNzFlMjU5NDQxYzYzZTE5ZjEyZDRkYjFhODNjMzNjZjE4ZmUxNmU5NzRlYWE0N2M0MDI2ZmViNDRlZmIxMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4NDc4MjI0ZTM0M2Q3ODlkYjVjZDY5ZDdkNzgzODA2Y2EyNzkzMmE0ODk0OWY4MWE5MWM2ODk4ZWY4N2UxNTIifQ"
         }
       ]
     },
@@ -39,16 +39,16 @@
       "statement": "Talon's model-selection middleware overrides main-agent calls with the turn-scoped model without graph recompilation, while its replacement summarizer creates and caches selected-model-specific compaction middleware so context thresholds follow the selected model; subagents retain the startup summarizer.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L239-L390",
-          "version": "repo-lines-v1:sha256:99df9fdd21456a77930acb8a806902a1b285057f9bedaddef9026dd3074cd526:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0YzBiYWZjMGQzYzQ1MjRlYjFlNTI0OTY2NjJlYjM2NzM2ZTBhOWRhYzBjZmYzM2EyZGRjNWI2NDMwYmEyZTU4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzM2JjYTg4ODc2NmVmNzZlMTUxZjAwZGZhNzcxYzQzNDhlMzFhNTJmNzdlMWQyMDNmMWNjZWU1YmI4NjY5YzVmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlMWIyNmQ5MTA2Mjc2NDcwYjFlMGY1YWYzMGZiM2E5ZTRlNmFkNGZiODA5M2MzODE1MTRiZmRjYjgyOTBmZDYyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L244-L390",
+          "version": "repo-lines-v1:sha256:396ac35c3564cb4ba349dcd989aa870b2677663feaf2d2e2dc55326d81b0e6f6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQ3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0YzBiYWZjMGQzYzQ1MjRlYjFlNTI0OTY2NjJlYjM2NzM2ZTBhOWRhYzBjZmYzM2EyZGRjNWI2NDMwYmEyZTU4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NDEzMjRkNDNiN2IyYmU3YjZhZDc0OTViNzMwNzk5NGQ4MDczMjc4YTFiMmFjZjAxY2VhMmY2NWNhMjRkOWZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlMWIyNmQ5MTA2Mjc2NDcwYjFlMGY1YWYzMGZiM2E5ZTRlNmFkNGZiODA5M2MzODE1MTRiZmRjYjgyOTBmZDYyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L520-L535",
-          "version": "repo-lines-v1:sha256:60495ce2db39243b42e72ddf0e08eb2d8eb083414eb99eea3d07919b47cb1ba9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2YmVlYTU3ZmUzYjAzMDYxYjk5MDU5OTA3N2U5YmQ0OTRiM2VhMjA0Y2Q2Y2JiYjU0YWVlODdmYTEyZWU2YTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1ZGEzZmNmYTA2Y2MyZTA3NjdhZTkwNjFiZTQ1MTQwYTM4YjFlYWMwOGE2MjMxM2MxZGJkZmQwMzNjYTQ3MGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBkY2U5MDZmNzIxM2U3YWNiOWFhZjljOTUwMDVjMTQzMmY0ZDQ5ZTlmMGY1MzlhYTAyMGNjZDgyYTY2OTc3OTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIzMWRlODhhYWFmZmFjYzMxMTAyNjlhNTFkYzk3OWVjMTA5ZjVjOGI0MzdjNjAwNDUwZjVlOWNkZTRlNzM0ZjUifQ"
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L523-L539",
+          "version": "repo-lines-v1:sha256:11f062867dd4686973431435cdc13b8a4f731822c052396d0df7def6246e3632:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2YmVlYTU3ZmUzYjAzMDYxYjk5MDU5OTA3N2U5YmQ0OTRiM2VhMjA0Y2Q2Y2JiYjU0YWVlODdmYTEyZWU2YTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhYWU4YTBjYTc2Zjk4ZjdiN2RjNzk4NDk1MWQ2M2U1N2RiM2M2NDU1NzljYTUxYmFkNmE1MzlkNjE0ZWRiYmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBkY2U5MDZmNzIxM2U3YWNiOWFhZjljOTUwMDVjMTQzMmY0ZDQ5ZTlmMGY1MzlhYTAyMGNjZDgyYTY2OTc3OTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIzOGRmYjRkNTdmMjdmMTY0Yzc0OThjNTY1NTYyMDBiOTU4MmU4ZWRjNmYwYmJjNzhkYzcwNWI4MTQ5Mjk1NjAifQ"
         },
         {
-          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L580-L605",
-          "version": "repo-lines-v1:sha256:4e5c90fee9d35b22bbdad5fdb6dfcfa7ecba41aad79ad005181e239403d71cf1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg4ZjJjNmEyNDUxNDRmODQyZjBjZDk2MGU1NDBjMjRlMmY5ZDM2YmM2Yjk5OWE2ODU1ZGU2MTc5MmM0YTRmZGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3ZjNmMDczNWE0Njk5ZTkyODZlZTJiM2Q4YmVkMzhkNjQ1YjQ5YTQ0YTNkMjVmMDEzOWI5NDYwMmY4NzAyYmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAwMjA0Mzc2Mzc4MTg3YjM0ZjRjMGNlYmNhYmNjMjA4Y2YxYzMwZTI5ZjZmMWZlYTc4ZjI5MjUwMTFkMWE3N2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4NDc4MjI0ZTM0M2Q3ODlkYjVjZDY5ZDdkNzgzODA2Y2EyNzkzMmE0ODk0OWY4MWE5MWM2ODk4ZWY4N2UxNTIifQ"
+          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L580-L623",
+          "version": "repo-lines-v1:sha256:aa4655d6aab873304f504ed248c458f4914a2e9f3dc53bad21005175516066f2:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3ZjNmMDczNWE0Njk5ZTkyODZlZTJiM2Q4YmVkMzhkNjQ1YjQ5YTQ0YTNkMjVmMDEzOWI5NDYwMmY4NzAyYmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJjY2ZmNmEyMjM4NjcyMjVmYjI0NWRmNWYxNWY3OTk0YTNhMDRmN2NiMWM1NDgyOTg4YjIzYTg5YmFmYzc1MjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4NDc4MjI0ZTM0M2Q3ODlkYjVjZDY5ZDdkNzgzODA2Y2EyNzkzMmE0ODk0OWY4MWE5MWM2ODk4ZWY4N2UxNTIifQ"
         }
       ]
     },
@@ -57,20 +57,24 @@
       "statement": "Talon host-level model selections are operator-controlled and persisted across new conversations and restart; clearing to default removes persisted selection, and a switch made after a turn has started affects the next turn.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L785-L822",
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L790-L827",
           "version": "repo-lines-v1:sha256:b196f2f7e45208d69d4e408cf1457fe49ac4bb07dbfaf181de6889d9d85c68a3:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE4YTMyYzY1YjIzYzAzNzQyMTg1MWQ2ZmM0MmRkZGJhM2YxNTFhZmM2NmVkMDU3YTEzNjUwM2ViNmU2OTQwYTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5YjM2NDE3ZDc5OGU2OGY5YTNlMDcyNzQ4NmFhOTA0MmUyNmNiMDRiOTc2YWFkOWRiM2Q0OTUwMDk0ZjFjMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc4YjY2ODQwMTU3ZDU5MjVhYmI2Y2U3MWM2NzhkNzU5OWYzZGE1MDAwNDFjYzFkMjE5NTQ1MmQwOWZmZjViOTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyYjU1ZDY2MzUzZjcwNWQ2YWU1NjI3NTllODVmNWY4YmUyYTdhNzc3NWU1ZmFkMGM4YjBkMTA2MDFjNGE1YTAifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L909-L950",
-          "version": "repo-lines-v1:sha256:9992c6220dce41748a11b148150aee4c2c71c1d3e37a505fb51e8602df136666:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0ODc0NTYwMzI0YTczMjQ0YWY5NjM1YWZmY2VkMjYzMjY1NmJiMzc3NzI2YjZhZmRmNGZhMmY0OWI1NmIzYjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwZDlmNzM0YmU1YWEwMzkzNWM0OTliNzE0MTEzNTVjZWZhYzJhMmJmNTc5ODllMTI0NmQzNWE3MzUyYzdlOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwMWE2MjBhOWRkYWE4ZDk1YzlmYmQ0YWZlZDBmMThiMTZiNjVkNGIyOTBjMWNkMWQ0ZWQ2MzA4MjhkNDk2NWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4OGFlMmIwZTBjNGQ1MzQ0NDQwNjU1YTIyNzFjYTRhOWQ3ZDBiNDRiN2RiMDdiMTFkZGU2YmM1MmFhNTdmY2QifQ"
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L914-L963",
+          "version": "repo-lines-v1:sha256:95101bb25832dfd43eadfd8801eac267e391eba864a89e84c245d0e53951ad75:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0ODc0NTYwMzI0YTczMjQ0YWY5NjM1YWZmY2VkMjYzMjY1NmJiMzc3NzI2YjZhZmRmNGZhMmY0OWI1NmIzYjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlMzc2MDAwZDU3M2IyY2MxYjRjYzhmYjg0YzI2YWZiN2M1OGFlNDU3ZDhkNDVmZDk2ZTQ3OTMwOTY0MTkyNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwMWE2MjBhOWRkYWE4ZDk1YzlmYmQ0YWZlZDBmMThiMTZiNjVkNGIyOTBjMWNkMWQ0ZWQ2MzA4MjhkNDk2NWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxYzdkNTIzNTZmODZiY2E5NTc4MzBkY2ZmODQ1Y2M3ODE2NDc3Y2NkMjgxMDVhNTM1MjI5MzJiOTM2ZmFiZWYifQ"
         },
         {
-          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L397-L419",
+          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L160-L172",
+          "version": "repo-lines-v1:sha256:05a0f5ae33804d86ce72aac9c38e08ce69ac6959c3945d29b20043bc881230ba:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5NGUzNzM4OTc0MzhiNTY5Nzc2OGFmZWYxMWJjYjM5ZTBkMTk3YTgxMmU0Y2M3NDUzYjVkN2YxYWM3YTk0NDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3MGRhMDMyZmJmZGJkMWI0MjRlODE0YzIxMmFlNTg0ODRlNzZmNTdkYzU2ZGJmZDEzYmY4MDM3MzZkMzI0YjIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM5MmRhYTk2Njk5NTk3NjUyOTQ5N2E4MDYzOTZiNGY0ZmYwNzJkZGY3NGM4NTBmYTM2MGE0NDc2MmQ2MTEwYzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZkMWY3ZGRjYzc4MjAyODUzMWU1YmI0NDIzYjY3MmE0NDE1OTcwN2RhY2MyNDVkN2ZlZDU3YzJiNWRlMjBjNGYifQ"
+        },
+        {
+          "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L415-L437",
           "version": "repo-lines-v1:sha256:b4befa39916a5986a9cd66840ac7ece91725e70cc9668f90180c1f7c13490369:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMjBjYzdlZjNlNTc4ZWVhM2EwY2YzY2JkOTJjNmQ0NzQxODU2N2M1ZWRjNWUzNTQ5ZDdhOTk2NzRjNzExMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkOGU4MDVkN2EzMDQwMDJmYmU5NzY4YzAxYzBlMjc4MWJkMTIyZTdkMjFmODNhMDA0ODE5MjU2MjFmY2FmZjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzMWM1YjVkNGQ1Yzk1NTUyYmNmMjQyNTFjOTM3YjZjYzZhNTcwYWZjZGYxZGZkYTdiNjQ3Nzc3YjI3OTBiYTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzNWRhNGI3NmVjOGY1ZDUxYTIxYTdmNmM0NzhhYzc4NTA5MzI4NGU0N2QzZWY2NjEzN2UzODI4MzAwNTExNGUifQ"
         },
         {
           "resource": "repo://libs/talon/tests/unit_tests/test_model_selection.py#L75-L155",
-          "version": "repo-lines-v1:sha256:87f507439e4bb8d62071417bcf056aae08ed853a0a9232fbc2d05c55d11c3147:eyJzZWxlY3RlZExpbmVDb3VudCI6OTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4NzE1YjEzOGNjZGRhNWE1MWNiYWY1MzNhNzY1MmM4OWVhNzE2MWE4NWRlNTgzOTA0NDM4OTM0YTcxNjk5MTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3MjY1NWQ4MDRjODIxN2EyZDNiMmU4Njc1M2NlYjlmMjE5MTNkM2YxMDk0NmU4Mjk3YmQ3YTM4NDNiMDExYWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzM2U0ZGYzNzc5NTY2OWJkYjA1MWJkNTQwNjQxZDRkM2FlMTZhOTZkNzUyODU3NWRlMTgzOTRmNGJhYjExYzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRmZGQyYWIzNzhhMGExZDgyYjZkYzI2N2U2NTc3ODc0MzUyYjUzZDQ0NmRiNjMzMmEyOTFmMzFlYWFkODAxMDEifQ"
+          "version": "repo-lines-v1:sha256:30314be828ef85e3d0aa122e0c841183fe5ea706a361c1fa5656e860aa3ea09e:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4NzE1YjEzOGNjZGRhNWE1MWNiYWY1MzNhNzY1MmM4OWVhNzE2MWE4NWRlNTgzOTA0NDM4OTM0YTcxNjk5MTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjNzFlZGU0ZjRkN2Y1M2RlNzdhYmU5NTc3MTUyMmNmODZkYjMzMjc4ZGQ0YTU5ZGRhYjZhODA0ZDMyZDgzNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzM2U0ZGYzNzc5NTY2OWJkYjA1MWJkNTQwNjQxZDRkM2FlMTZhOTZkNzUyODU3NWRlMTgzOTRmNGJhYjExYzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY4YjU4MzQ3ZjFkYzg5ZmQxODI4YmQ3ZDA0YjA1ZjFlMjc3ZGQ1MGI2NTU0N2EzYTM2ZTA2ZTQxNGMxZGVmOTcifQ"
         }
       ]
     },
@@ -79,12 +83,12 @@
       "statement": "Talon's host persists a single global selected-model override only after an operator-requested model is validated and built; it captures that override when creating a turn, so later changes cannot alter an in-flight request.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L785-L822",
-          "version": "repo-lines-v1:sha256:b196f2f7e45208d69d4e408cf1457fe49ac4bb07dbfaf181de6889d9d85c68a3:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE4YTMyYzY1YjIzYzAzNzQyMTg1MWQ2ZmM0MmRkZGJhM2YxNTFhZmM2NmVkMDU3YTEzNjUwM2ViNmU2OTQwYTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5YjM2NDE3ZDc5OGU2OGY5YTNlMDcyNzQ4NmFhOTA0MmUyNmNiMDRiOTc2YWFkOWRiM2Q0OTUwMDk0ZjFjMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc4YjY2ODQwMTU3ZDU5MjVhYmI2Y2U3MWM2NzhkNzU5OWYzZGE1MDAwNDFjYzFkMjE5NTQ1MmQwOWZmZjViOTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyYjU1ZDY2MzUzZjcwNWQ2YWU1NjI3NTllODVmNWY4YmUyYTdhNzc3NWU1ZmFkMGM4YjBkMTA2MDFjNGE1YTAifQ"
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L810-L827",
+          "version": "repo-lines-v1:sha256:f906cde20d563d229f0d5b7c6653e1bacf482e46087201b853852c8532333815:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmMjljN2ExMDZmMmU2ODI2NzRmNjcxMzk2NWY4YmRkYWE1ZjllZTY2ZDcwMmVkNWM2YjdmYWZmMzE1NDZlOWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5YjM2NDE3ZDc5OGU2OGY5YTNlMDcyNzQ4NmFhOTA0MmUyNmNiMDRiOTc2YWFkOWRiM2Q0OTUwMDk0ZjFjMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlNjQwZjE0MzE3NjZkMjVmYTkyNmNjNDJiMjJmZmQ0NGRhOTMzYzI4OTllZjYwYmU0N2NmOGRjYTlhZmYxYTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyYjU1ZDY2MzUzZjcwNWQ2YWU1NjI3NTllODVmNWY4YmUyYTdhNzc3NWU1ZmFkMGM4YjBkMTA2MDFjNGE1YTAifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L909-L950",
-          "version": "repo-lines-v1:sha256:9992c6220dce41748a11b148150aee4c2c71c1d3e37a505fb51e8602df136666:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0ODc0NTYwMzI0YTczMjQ0YWY5NjM1YWZmY2VkMjYzMjY1NmJiMzc3NzI2YjZhZmRmNGZhMmY0OWI1NmIzYjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwZDlmNzM0YmU1YWEwMzkzNWM0OTliNzE0MTEzNTVjZWZhYzJhMmJmNTc5ODllMTI0NmQzNWE3MzUyYzdlOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwMWE2MjBhOWRkYWE4ZDk1YzlmYmQ0YWZlZDBmMThiMTZiNjVkNGIyOTBjMWNkMWQ0ZWQ2MzA4MjhkNDk2NWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4OGFlMmIwZTBjNGQ1MzQ0NDQwNjU1YTIyNzFjYTRhOWQ3ZDBiNDRiN2RiMDdiMTFkZGU2YmM1MmFhNTdmY2QifQ"
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L939-L963",
+          "version": "repo-lines-v1:sha256:181b0e0f01984e00c54574f5e6fd8030e81d26f005b4ee58a11f410385cc346a:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3MmZiMmU5NjkxMzY5MmRlZTNmMzFkZGZhY2NmYjMzNDJlMmE3MTU2MDk4NjJkN2YwNWYxMDAyYmU4NGUzMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlMzc2MDAwZDU3M2IyY2MxYjRjYzhmYjg0YzI2YWZiN2M1OGFlNDU3ZDhkNDVmZDk2ZTQ3OTMwOTY0MTkyNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwNmYyODZjYjgwZGUzMGYxM2IxZDUzMTNlNGQ0ZTJmMWM1ZmE1MWEyOWE4MWFjMGJkZTBlNzJhOTMyZWIyMDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxYzdkNTIzNTZmODZiY2E5NTc4MzBkY2ZmODQ1Y2M3ODE2NDc3Y2NkMjgxMDVhNTM1MjI5MzJiOTM2ZmFiZWYifQ"
         }
       ]
     },
@@ -93,11 +97,11 @@
       "statement": "Talon uses the same selected-model resolution path for context diagnostics as for invocation, so an unavailable selected model falls back to the startup model instead of preventing a context report.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L626-L643",
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L632-L649",
           "version": "repo-lines-v1:sha256:1a955f3e0f83ef75d96b70b4f4aa86f09d396c2927d8a5266e3eb45f45b55b30:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3OTc4ODhiZGJjNTIxZTQ5MGRkNTJkYmVjNjJhY2ZlMjZhOGE2NDQwMTkxYjdiMTMxZTY3ZjdiNmQ3NWJmMDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmYzM4MjMzNTZiMTA4N2RmYzUyNDhlM2Y3OGZiMjM0OWQ2MzRlMjYyODIyYTVkYzIxZjgyMTM2ZGQ2MDJmMTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA2NmQ5MjkwYWY4MTFiYzIwZjRmMmViMjE0YTA4NjI4YmQzZTA2NGNjZjJiNTgwMGViMGJmMzJiYTczMGRiNTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU0YTc2ODZlMjQ2MTc5Nzc4NDUwNDRhMWNkYmM2NmI0YjUwNWMzMGQwNDQzODNjNGQwZWIwNDBiMWNkNTM3M2IifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L698-L713",
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L704-L719",
           "version": "repo-lines-v1:sha256:a0184ff96b2e47eb22eff1de401ef41e9ca56c055d137eb882d957409399c3ef:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlOTA4Y2Q4OWE4MWY1MjZlODIxZTJmN2VjYjc2Y2E0NzAzYjkxYmQ1NzNhMzU0ODMyYTQ3M2Y2MWE0NTMzNWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMDc4MzkyZmZlOTM1MTNhNGNlYzA2MjQ2ODZhOTcyM2Y4MzgxYjM4YTNjNjBmYWQ0NmYzYjEwYTc2NjVlN2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQzNWExMTU0OTkyMGRlMzY4YTRlMjk5ODFjNzAyZmY0YjlhYTYxNDE2YmVhZjZmOGMzYzFhYjQzNmE5MzkxMWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE0ZjUyMzljOTVlZGQwZjgzMjFkN2IzOTJmOGVjYWNkYjEzOGViZDM3N2QwNTBkY2YwZTY4YTM1ZDkxMTAxY2UifQ"
         }
       ]
@@ -107,12 +111,12 @@
       "statement": "Talon's `/effort` is an operator-controlled, model-specific override persisted separately from `/model`; it validates a requested label before writing, restores each model's saved setting when that model is selected again, and captures the effective setting into each new turn.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L819-L854",
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L829-L864",
           "version": "repo-lines-v1:sha256:c754f00722a91cde33d35a80af587d718922eddb32df5c1d95a5a9933515e315:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjMTQxZWFhMTEyM2IxNzZiOWMwNGNiYTE2NWI5NWI2NjZhN2IyMWE4NGVmNmQ2MWYzNGMzYzFjNzYwZWY2MTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4Mzg3MzgzOTg0MjczOTMxMDRjODQ4NDg2N2U1NjgwYmVhYzQzYzcwZDQzOGJiODg2YTdkOTBlNDk0MTllMzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdiOWI1ODk5YTUwMTcwZTE4ZDVjMWJhMDgxMDM0ZjQyNDBiYTUyNmM2OWRjMjcxZmFiNTM1ZmQ2N2RiNmJlYzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI4MmQ5YTMzYmJiZTUxZjc4YmRhMjAzNGYyZWM0N2M1YThkNzI3ZTQzODIwZTU2NTUyNjZhYWI3ODZkYmQ4MTMifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L931-L945",
-          "version": "repo-lines-v1:sha256:1d1e35cecde1029077e0f0e9cc8181b360c086234738ab01e2f38d75d489c3b8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM4YmFhYTQyNjJhY2FlNDYyMmZkOTAyMjU4OGYzMTYxZmY1MjU1ZWZmMzBlOWNjMTUwYzRiM2JkN2ZjOTY2NzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwZDlmNzM0YmU1YWEwMzkzNWM0OTliNzE0MTEzNTVjZWZhYzJhMmJmNTc5ODllMTI0NmQzNWE3MzUyYzdlOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0NWFkYmU5M2U4MGViZTAxOTI3MjJlZDFlOWUzM2I2NGFkNDAzZmUxOTY0MDFiNzlhYzhjMmRlYzlmZDFiZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4OGFlMmIwZTBjNGQ1MzQ0NDQwNjU1YTIyNzFjYTRhOWQ3ZDBiNDRiN2RiMDdiMTFkZGU2YmM1MmFhNTdmY2QifQ"
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L939-L955",
+          "version": "repo-lines-v1:sha256:f6c42f1dd1b52a1ab4811d20b54a46559cbf3e3883fd9fbce4fca86e694e83df:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3MmZiMmU5NjkxMzY5MmRlZTNmMzFkZGZhY2NmYjMzNDJlMmE3MTU2MDk4NjJkN2YwNWYxMDAyYmU4NGUzMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwZDlmNzM0YmU1YWEwMzkzNWM0OTliNzE0MTEzNTVjZWZhYzJhMmJmNTc5ODllMTI0NmQzNWE3MzUyYzdlOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwNmYyODZjYjgwZGUzMGYxM2IxZDUzMTNlNGQ0ZTJmMWM1ZmE1MWEyOWE4MWFjMGJkZTBlNzJhOTMyZWIyMDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4OGFlMmIwZTBjNGQ1MzQ0NDQwNjU1YTIyNzFjYTRhOWQ3ZDBiNDRiN2RiMDdiMTFkZGU2YmM1MmFhNTdmY2QifQ"
         },
         {
           "resource": "repo://libs/talon/tests/unit_tests/test_effort.py#L63-L136",
@@ -125,19 +129,19 @@
       "statement": "Talon translates only allowlisted model-specific effort labels to provider invocation settings, scopes those settings in ACTIVE_EFFORT for one invocation, merges nested extra_body thinking settings without overwriting unrelated settings, and does not apply the override in delegated subagents.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/effort.py#L52-L140",
-          "version": "repo-lines-v1:sha256:c9c984f1005499b3b849881ee1b351b4928f6d1322eeafaf4b443648c1b07ce1:eyJzZWxlY3RlZExpbmVDb3VudCI6ODksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU0NzBhYjhlZDdiOTRjOWNmNDE4MWJiYjExMWRiMGM5OGY5NTYzMGM0YTNiOGQ2YWQ1NzMzMWNjNGFkNTkzOWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5NzE4OWI5ZjMzNTk1NGNhOGMyNThmOGQ2Y2NmNDc5NGQwZjg2NjRhMGM5ZWRlZTVkNzExZDc3ZGFlZjE0YzAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA5ZjkzMDgzYzE5NzEyMWI5ODI3MDBiYThhZmFiZDE3MjJjZjFkM2U3NDA0NTA5ZTgwZWZhMjcyNDdmNjJmMDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFlZDMyYjQ1ZWE2MzZhNzY1N2NlYTcxMDhkMmUyMWI3NTE2OTk5MGI0OWVhNTU5OTcyNGQ3MDllNGZkN2ZhOGYifQ"
+          "resource": "repo://libs/talon/deepagents_talon/effort.py#L54-L154",
+          "version": "repo-lines-v1:sha256:42c028a33102962ed96450ec5d70a94f2fbdeacb0b9e94715b37af3ea2aa40c5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1NDcwYWI4ZWQ3Yjk0YzljZjQxODFiYmIxMTFkYjBjOThmOTU2MzBjNGEzYjhkNmFkNTczMzFjYzRhZDU5MzlmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1YTRlZjJjOTEyZGI2MTkwOTczNWExZDFjOWE1NTllNDIzZGMyOTgxMDI3ZGI5Zjg2ZDQzMmEyOGI0OTAyYjZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwOWY5MzA4M2MxOTcxMjFiOTgyNzAwYmE4YWZhYmQxNzIyY2YxZDNlNzQwNDUwOWU4MGVmYTI3MjQ3ZjYyZjA3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L272-L291",
-          "version": "repo-lines-v1:sha256:45e4b1156a25308f20cac4f83aceb373b6a212f350069e3a96662b1500be935b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxZDQyNDYwYjRmMzNhYTA3MmI2ZWZlYzczZjhkYWI0NWMyYzhiYzIzMTQyMTlkNDZhY2Y2MjI2NDY2NzliYmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkN2UzNGFmMDU5MjhjODkyYzU5YjVhZmJjZGRkZDNkNzRkZjEzYTY5MjlmNzcyMmJkNjk4Mjk4MDgwNjViNjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzMTdmMzBmMGM1MDFiODk5ZjQ5NjExMmQ1NTBlMGUxYjc4NDU5NWI1Y2ZhZGE2NDhiOTBkZGQ3NWJiMWZkNjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIwNjk3MTJmMzlhMTdmNjYyOWM3MWI0MGZjYjM4YjUzMDQwNTI3ZDJkOTI4ZWRkZWE5YTgxNDc1ZWE5NWNiMzUifQ"
+          "resource": "repo://libs/talon/deepagents_talon/model_selection.py#L279-L298",
+          "version": "repo-lines-v1:sha256:45e4b1156a25308f20cac4f83aceb373b6a212f350069e3a96662b1500be935b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxZDQyNDYwYjRmMzNhYTA3MmI2ZWZlYzczZjhkYWI0NWMyYzhiYzIzMTQyMTlkNDZhY2Y2MjI2NDY2NzliYmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkN2UzNGFmMDU5MjhjODkyYzU5YjVhZmJjZGRkZDNkNzRkZjEzYTY5MjlmNzcyMmJkNjk4Mjk4MDgwNjViNjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzMTdmMzBmMGM1MDFiODk5ZjQ5NjExMmQ1NTBlMGUxYjc4NDU5NWI1Y2ZhZGE2NDhiOTBkZGQ3NWJiMWZkNjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdkNjA1YjE2ODQyN2M4YzYxNGQ3ZjhmMTYyMmJkNjMxMzlkMDM1MGI1M2Y3YjJlODY4OTc3MTE2ZDFmOThiZjIifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L678-L696",
+          "resource": "repo://libs/talon/deepagents_talon/runtime.py#L684-L702",
           "version": "repo-lines-v1:sha256:9486c05ecb5a7d658493b5c69b9c97b378732de6729a778d7815e19e19962136:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzZTg4YjFkY2VhMWQxNDNlYzJjNDAwMjcyNTNjNjIxMmE4ZmM4Mzg1Yzg2MzliZTM2Y2M2YzQzNWRlMDc1NmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzMDY1ZDVjMTZmMjczNjY1MGYzMzg0NjQ2MWFjMDkwNmE4ZDY0NjlhNTU0YWMxNzlhMWYzNjcxZmQ3NmQwZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkNDIxNjM2MGJkM2M5YmIxYzZlN2Q0ODZmMmFhZTIwY2VlMWE0MjIzMDJmNDY0ZDZmOGRlMTIzNzNmNWRmNjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZjZTA2ZWY2N2E1ZGNiZGJjMjI0NTMyYWY5MmE2ZjlkN2QzMzhiNTkyYTljN2IyYmIzZDgxMGRjYWJjYmRiNWMifQ"
         },
         {
-          "resource": "repo://libs/talon/tests/unit_tests/test_effort.py#L318-L362",
+          "resource": "repo://libs/talon/tests/unit_tests/test_effort.py#L336-L380",
           "version": "repo-lines-v1:sha256:3c1b39b69f7289e530677941e345e7a3aaf59cd5ed75d8483a2cf5cd59516904:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg0ZmUyOWM3ZmQ2NDc2ZDNjNWE2Njc2YzRjOWIzNTAyZGMyYmI0MDJmZGYyODAxMmM5ZDMzODk1MDFlNjhhZTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzODMyYzFiZDY3ZGE2NjcwZmI1ODg5NjVmOWQyZjljZWI5NDk0MWEyMWFiZWVlOWU4MjY2ZGM2ZTI0YWZiYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk5NDk3NTBhNzhkODc4YTFkMjI5NWQ3MGFlNDQ3OWUzOTc2MmVkMTE5NGZmYzg0Zjg3NWFjNTRjYjE3ZGVlOWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
@@ -147,11 +151,11 @@
       "statement": "Talon applies `/model` and `/effort` updates to in-memory host state only after the corresponding JSON state write succeeds, so a failed persistence operation leaves the prior selection effective.",
       "evidence": [
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L803-L820",
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L810-L827",
           "version": "repo-lines-v1:sha256:f906cde20d563d229f0d5b7c6653e1bacf482e46087201b853852c8532333815:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmMjljN2ExMDZmMmU2ODI2NzRmNjcxMzk2NWY4YmRkYWE1ZjllZTY2ZDcwMmVkNWM2YjdmYWZmMzE1NDZlOWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5YjM2NDE3ZDc5OGU2OGY5YTNlMDcyNzQ4NmFhOTA0MmUyNmNiMDRiOTc2YWFkOWRiM2Q0OTUwMDk0ZjFjMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlNjQwZjE0MzE3NjZkMjVmYTkyNmNjNDJiMjJmZmQ0NGRhOTMzYzI4OTllZjYwYmU0N2NmOGRjYTlhZmYxYTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyYjU1ZDY2MzUzZjcwNWQ2YWU1NjI3NTllODVmNWY4YmUyYTdhNzc3NWU1ZmFkMGM4YjBkMTA2MDFjNGE1YTAifQ"
         },
         {
-          "resource": "repo://libs/talon/deepagents_talon/host.py#L822-L857",
+          "resource": "repo://libs/talon/deepagents_talon/host.py#L829-L864",
           "version": "repo-lines-v1:sha256:c754f00722a91cde33d35a80af587d718922eddb32df5c1d95a5a9933515e315:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjMTQxZWFhMTEyM2IxNzZiOWMwNGNiYTE2NWI5NWI2NjZhN2IyMWE4NGVmNmQ2MWYzNGMzYzFjNzYwZWY2MTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4Mzg3MzgzOTg0MjczOTMxMDRjODQ4NDg2N2U1NjgwYmVhYzQzYzcwZDQzOGJiODg2YTdkOTBlNDk0MTllMzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdiOWI1ODk5YTUwMTcwZTE4ZDVjMWJhMDgxMDM0ZjQyNDBiYTUyNmM2OWRjMjcxZmFiNTM1ZmQ2N2RiNmJlYzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI4MmQ5YTMzYmJiZTUxZjc4YmRhMjAzNGYyZWM0N2M1YThkNzI3ZTQzODIwZTU2NTUyNjZhYWI3ODZkYmQ4MTMifQ"
         },
         {
@@ -159,10 +163,20 @@
           "version": "repo-lines-v1:sha256:855382807af321042d9fdd9390daeb33a2ad60dbe14ab76b64897dfec2ee5b5a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk0YTQ4YmQ0ZDJkZWRhMGQyYTczNmFiZGUxMzZiMWQ1OTYzYzA1YmU1ZTRkYzE4NTBhNDAxYThmZTFjN2FhMzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3MjY1NWQ4MDRjODIxN2EyZDNiMmU4Njc1M2NlYjlmMjE5MTNkM2YxMDk0NmU4Mjk3YmQ3YTM4NDNiMDExYWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZkMWY3ZGRjYzc4MjAyODUzMWU1YmI0NDIzYjY3MmE0NDE1OTcwN2RhY2MyNDVkN2ZlZDU3YzJiNWRlMjBjNGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQzZjhjODIwNDJhMDhmNmVhY2Q4YmZiMmEzYWRlMDVhYzdhNGVmMTMwNTFhNzYwNjg2YmM1M2QyNTA2NzkwNWUifQ"
         }
       ]
+    },
+    {
+      "id": "claim_1b5654bddb774cdcb1d09624791f5589",
+      "statement": "Talon resolves `models.json` and `effort.json` inside the per-assistant home and rejects configuration whose state path escapes that home.",
+      "evidence": [
+        {
+          "resource": "repo://libs/talon/deepagents_talon/config.py#L250-L272",
+          "version": "repo-lines-v1:sha256:dcd1527e83c0317ef94f71820079f19adfedbd6b6e97e7e1e21f58a39ee75490:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzZDAwY2YyNzA5NjRkNDRhMTNkZmFjODc1MmIwOWZjYzQzNWIwZjE5YjMxNmFiY2Y4MWE3YWE2NGJiMTIyZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJiMWQ2ZDI1MDc1ZDg5Njk4NDRlNWI5MjYxNmNhYjc3OTMwNDI2ODY3MTY1YzdmNGUyNjQ2YjgzYTc0N2UyZDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI1ZWI3OTE3MzZjODQxZjYxOGYzNDk5ODgxMmJiZDM2YzI2YmMzYzI1Yzk2ZDM5OThhMDU1NDUxZmRjYjY0ZTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhNzIwZmMxNTFjODdkMTU2MDdmOWQ2NTM4NTRkODkwODk4YzJhZjlkMDMwNzI5ZWI4MGQ0MGNhOGRlYWE3MzgifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-27T08:04:01.405Z"
+    "at": "2026-12-03T08:05:09.116Z"
   }
 }

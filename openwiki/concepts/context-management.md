@@ -1,11 +1,8 @@
 ---
 type: context management concept
 title: Context Management
-description: How Deep Agents compacts model-visible history without deleting raw state, preserves evicted history when possible, and defines what an isolated or forked subagent receives.
+description: How Deep Agents keeps checkpointed history while compacting the model-visible request, recovers from context overflow within a bounded budget, and projects context across subagent boundaries.
 tags: [deepagents, context-management, summarization, compaction, subagents, forks]
-verified:
-  - by: openwiki/0.4.2
-    at: 2026-11-14T08:03:44.053Z
 sources:
   - id: openwiki-source-0fc0e47059e4d07e23e50be2
     resource: repo://libs/deepagents/deepagents/graph.py
@@ -13,26 +10,31 @@ sources:
     resource: repo://libs/deepagents/deepagents/middleware/subagents.py
   - id: openwiki-source-f763e99e439a1356866a7aa4
     resource: repo://libs/deepagents/deepagents/middleware/summarization.py
+  - id: openwiki-source-6228ff9cf1d681a771797121
+    resource: repo://libs/deepagents/tests/unit_tests/middleware/test_compaction_recovery.py
   - id: openwiki-source-454da083c2cc29febd156c7e
     resource: repo://libs/deepagents/tests/unit_tests/middleware/test_subagent_middleware_init.py
   - id: openwiki-source-6d183faf1a4bc5a5ba451aba
     resource: repo://libs/deepagents/tests/unit_tests/test_graph.py
   - id: openwiki-source-ca8183c87e6002c442ee2d62
     resource: repo://libs/deepagents/tests/unit_tests/test_subagents.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-14T08:03:44.053Z" }
+verified:
+  - by: openwiki/0.4.2
+    at: 2026-12-05T08:03:33.385Z
+generated: { by: "openwiki/0.4.2", at: "2026-12-05T08:03:33.385Z" }
 ---
 
 # Context Management
 
-Deep Agents distinguishes **stored state** from the context sent to a model. `messages` remains the raw conversation state; `SummarizationMiddleware` records a private `_summarization_event` that reconstructs a shorter effective history for a request. Delegation has a second boundary: ordinary subagents are isolated, while experimental forks receive a carefully projected continuation of the parent's effective context.
+Deep Agents distinguishes **checkpointed raw state** from the context sent to a model. `messages` remains the raw conversation state; `SummarizationMiddleware` records a private `_summarization_event` that reconstructs a shorter effective history for a request. A backend archive is a third, optional recovery layer: it is useful when available but is not the source of truth for state or the model-visible view. Delegation has a second boundary: ordinary subagents are isolated, while experimental forks receive a deliberately projected continuation of the parent's effective context.
 
-See [State and Persistence](/openwiki/concepts/state-persistence.md) for checkpoint ownership, [Subagents and Skills](/openwiki/concepts/subagents-skills.md) for the wider delegation model, and [SDK Construction and Execution](/openwiki/architecture/sdk-construction-execution.md) for stack assembly.
+See [State and Persistence](/openwiki/concepts/state-persistence.md) for checkpoint ownership, [Subagents and Skills](/openwiki/concepts/subagents-skills.md) for the wider delegation model, [Tools and Filesystem](/openwiki/concepts/tools-filesystem.md) for backend access, and [Middleware Stack](/openwiki/architecture/middleware-stack.md) for stack composition.
 
 ## Compaction is a request-time view
 
 A `SummarizationEvent` contains a state cutoff, an optional ID for the message at that cutoff, a synthetic summary `HumanMessage`, an optional archive path, and the message count at which it was created. Before a model call, the middleware replaces the evicted prefix with that summary and retains the suffix. It prefers `cutoff_message_id` when that message is still present, so an earlier state edit does not silently shift the boundary. If the event is malformed, the middleware logs it and uses the unmodified messages; if its cutoff is beyond the state list, only the summary remains visible.
 
-When a retained message predates the event's creation boundary, provider-bound reasoning blocks are removed from that message before reuse. This avoids replaying reasoning that is tied to the earlier conversation. Chained compaction translates a cutoff chosen in effective-history coordinates back to raw state coordinates, accounting for the synthetic summary entry.
+When a retained message predates the event's creation boundary, provider-bound reasoning blocks are removed from that message before reuse. This avoids replaying reasoning that is tied to the earlier conversation. Chained compaction translates a cutoff chosen in effective-history coordinates back to raw-state coordinates, accounting for the synthetic summary entry.
 
 ```mermaid
 flowchart TD
@@ -46,13 +48,39 @@ flowchart TD
 
 *The event changes the model-visible view; it does not itself remove the raw message history.*
 
-## Automatic compaction, recovery, and archives
+## Automatic compaction and durable-history best effort
 
-`SummarizationMiddleware` counts the effective messages together with the system message and tools. It can first shorten oversized `write_file` and `edit_file` arguments in older AI tool calls, leaving the configured recent window unchanged. Compaction then follows configured token, message, or context-fraction triggers and retention settings. `create_summarization_middleware()` derives defaults from a model profile: it uses fraction-based thresholds when `max_input_tokens` is available and conservative fixed defaults otherwise.
+`SummarizationMiddleware` counts the complete effective request: messages, the system message, and tool schemas. It can first shorten oversized `write_file` and `edit_file` arguments in older AI tool calls, leaving the configured recent window unchanged. Compaction then follows configured token, message, or context-fraction triggers and retention settings. `create_summarization_middleware()` derives defaults from a model profile: it uses fraction-based thresholds when `max_input_tokens` is available and conservative fixed defaults otherwise.
 
-For a compaction, the middleware partitions old and retained messages, converts inline `data:` media to deduplicated backend files where possible, offloads the old portion, generates a summary, and returns the model response with state updates for the event and a per-invocation session ID. The session ID is retained on subsequent turns, so archive sections append to one `/conversation_history/{session_id}.md` file. Existing synthetic summary messages are not re-archived. Archive failure is non-fatal: the summary still takes effect, but its `file_path` is `None` and the old content is not recoverable from the backend. Failed media likewise becomes an explicit placeholder rather than being silently omitted.
+For a compaction, the middleware partitions old and retained messages, converts inline `data:` media to deduplicated backend files where possible, offloads the old portion, generates a summary, and returns the model response with state updates for the event and a per-invocation session ID. The session ID is retained on subsequent turns, so archive sections append to one `/conversation_history/{session_id}.md` file. Existing synthetic summary messages are not re-archived.
 
-The middleware reserves output-token budget and 5% input headroom when model profile information is available. A recognized provider context overflow triggers compaction/reduction and at most one strictly smaller retry. It rejects an unchanged rejected request or one that still exceeds the local budget with `ContextOverflowError`, rather than repeatedly calling the provider.
+The archive is **best effort**, not a prerequisite for compaction. Archive failure produces a warning and a summary event with `file_path=None`; compaction still changes the effective history, but the evicted content is not recoverable from the backend. Likewise, failed media is represented by an explicit placeholder instead of being silently omitted. Applications that require durable recovery must monitor backend failures and treat a null path as a failed archive, not as an empty archive.
+
+## Request budget and bounded overflow recovery
+
+When the request model advertises `max_input_tokens`, the middleware reserves configured output capacity and 5% headroom before deciding how much input fits. It considers the largest configured output setting among `max_tokens`, `max_completion_tokens`, and `max_output_tokens`; an implausible output setting equal to or larger than the window is capped at one quarter of the limit so that input still has room. If the complete request is already known to exceed the resulting input budget and cannot be reduced, it raises `ContextOverflowError` **without sending that known-oversized request**.
+
+A provider `ContextOverflowError`, or a recognized context-window error message, can initiate recovery. The middleware compacts when it has a cutoff and clips an oversized trailing tool-result tail as needed, preserving tool-call/result pairing. Recovery is bounded: after rejection it permits only one retry, and that retry must have a strictly smaller complete request than the rejected one. It never resends unchanged input or input still known to be above the local budget. A non-context provider error is propagated without retry.
+
+If the smaller retry also overflows, the middleware raises a terminal `ContextOverflowError` chained from the provider error rather than exposing another retryable HTTP-style response. This makes the operator action explicit: reduce input, tool definitions, or configured output tokens.
+
+```mermaid
+flowchart TD
+    Start["Assemble effective messages system and tools"] --> Budget{"Within local input budget"}
+    Budget -->|"no"| Reduce["Summarize or clip tail"]
+    Budget -->|"yes"| Send["Send request"]
+    Reduce --> Smaller{"Reduced request fits and is smaller"}
+    Smaller -->|"no"| Terminal["Raise ContextOverflowError"]
+    Smaller -->|"yes"| Retry["Send one recovery retry"]
+    Send --> Reply{"Context overflow"}
+    Reply -->|"no"| Done["Return response"]
+    Reply -->|"yes"| Reduce
+    Retry --> RetryReply{"Context overflow"}
+    RetryReply -->|"no"| Done
+    RetryReply -->|"yes"| Terminal
+```
+
+*The request is budgeted as a whole, and recovery can make progress only once.*
 
 `SummarizationToolMiddleware` exposes the same mechanism as `compact_conversation`; its factory constructs the engine but registers only the tool layer. To have threshold-based automatic compaction as well, register `SummarizationMiddleware` too (as `create_deep_agent()` normally does). The tool refuses to compact too early, at roughly half the automatic trigger threshold.
 
@@ -87,11 +115,12 @@ A declarative fork mirrors the parent's prompt-producing custom middleware. `cre
 
 Forks cannot set the declarative `skills` field, because that would make their skill sources diverge. A caller can nevertheless provide a `SkillsMiddleware` in the spec middleware and replace the inherited skills slot. Similarly, middleware that rewrites the inherited system prompt or changes tools can break request-prefix identity and give up cache reuse. Treat that as an intentional performance and cost tradeoff, not transparent inheritance.
 
-## Safe configuration and focused tests
+## Operations and focused tests
 
 - Use `isolated` unless the child genuinely needs the parent conversation. Forks are experimental, cannot declare `skills`, and must not be used to form recursive task trees.
 - Treat `_summarization_event` and `_summarization_session_id` as middleware-private state. Do not copy them into a child or mutate raw history merely to reproduce a compacted view.
 - A successful summary with `file_path=None` is still a compaction; it is not an archived recovery point. Monitor backend warnings if recovery history matters.
 - Keep a fork's prompt-producing middleware and tools aligned with its parent if prompt-cache reuse is operationally important.
+- If an overflow is terminal, reduce the system prompt, tool schemas, retained history, or output-token configuration. Retrying the same input cannot resolve it.
 
-`test_fork_payload.py` serializes real Anthropic and OpenAI fork requests and verifies system/tool-prefix identity, task-delivered instructions, and history shape. `test_subagent_middleware_init.py` covers fork prompt placement, dangling spawning-call removal, cache-sensitive tool ordering, skills rejection, and nested-delegation refusal. `test_compact_tool.py` exercises event application and the `compact_conversation` tool; `test_summarization_middleware.py` covers cutoff handling and effective-history behavior.
+`test_compaction_recovery.py` covers sync and async paths for complete-request budgeting, output reservation, recognized and unrecognized provider errors, a single strictly smaller retry, no-progress prevention, terminal error chaining, and tool-pair preservation. `test_summarization_middleware.py` covers event cutoff handling, effective-history reconstruction, offloading, and archive behavior. `test_fork_payload.py` serializes real Anthropic and OpenAI fork requests and verifies system/tool-prefix identity, task-delivered instructions, and history shape. `test_subagent_middleware_init.py` covers fork prompt placement, dangling spawning-call removal, cache-sensitive tool ordering, skills rejection, and nested-delegation refusal. `test_compact_tool.py` exercises event application and the `compact_conversation` tool.

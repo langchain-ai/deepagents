@@ -283,52 +283,6 @@ def _config() -> dict[str, Any]:
     return {"configurable": {"thread_id": _TEST_THREAD_ID}}
 
 
-def _make_capturing_agent() -> tuple[RemoteAgent, dict[str, Any]]:
-    """RemoteAgent whose mock graph records the kwargs passed to `astream`."""
-    agent = RemoteAgent(
-        url="http://localhost:8123", graph_name="agent", local_ownership=False
-    )
-    captured: dict[str, Any] = {}
-    mock_graph = MagicMock()
-
-    async def fake_astream(  # noqa: RUF029
-        input: Any,  # noqa: A002, ANN401, ARG001
-        **kwargs: Any,
-    ) -> Any:  # noqa: ANN401
-        captured.update(kwargs)
-        for ev in ():  # async generator that yields nothing
-            yield ev
-
-    mock_graph.astream = fake_astream
-    mock_graph.client.http.get = AsyncMock(return_value={"cost": None})
-    agent._graph = mock_graph
-    agent._workspaces[_TEST_THREAD_ID] = {"workspace_id": "test-workspace"}
-    return agent, captured
-
-
-class TestRemoteAgentReplicaForwarding:
-    """`astream` forwards the LangSmith replica project to the server SDK.
-
-    The server mirrors a run to an extra project only via the SDK's
-    `langsmith_tracing` field, so these lock the exact kwarg name and payload
-    shape `RemoteGraph.astream` (and thus `client.runs.stream`) expects.
-
-    `test_forwards_replica_project` / `test_no_kwarg_when_unset` assert the
-    payload against a mock graph that swallows any kwarg, so they verify only
-    the `RemoteAgent` side of the contract. `test_sdk_accepts_langsmith_tracing`
-    pins the *other* side — that the real SDK still accepts the kwarg and shape —
-    so a future SDK rename surfaces here rather than silently dropping replicas.
-    """
-
-    async def test_forwards_replica_project(self, monkeypatch) -> None:
-        """A configured replica is passed through as `langsmith_tracing`."""
-        monkeypatch.setenv(LANGSMITH_REPLICA_PROJECTS, "mason-dual-trace")
-        agent, captured = _make_capturing_agent()
-        async for _ in agent.astream({"messages": []}, config=_config()):
-            pass
-        assert captured["langsmith_tracing"] == {"project_name": "mason-dual-trace"}
-
-
 # ---------------------------------------------------------------------------
 # RemoteAgent — astream delegation
 # ---------------------------------------------------------------------------
@@ -336,16 +290,20 @@ class TestRemoteAgentReplicaForwarding:
 
 class TestRemoteAgentAstream:
     @pytest.mark.parametrize(
+        "replica_project", ["", "stream-replica"], ids=["no-replica", "replica"]
+    )
+    @pytest.mark.parametrize(
         ("local_ownership", "resume"), [(False, False), (True, False), (True, True)]
     )
-    async def test_ownership_uses_header_with_workspace_context(
+    async def test_stream_request_preserves_workspace_ownership_and_replica(
         self,
         tmp_path,
         monkeypatch: pytest.MonkeyPatch,
         local_ownership: bool,
         resume: bool,
+        replica_project: str,
     ) -> None:
-        """The real SDK sends context-compatible runs with ownership fencing."""
+        """Run and resume requests carry workspace, ownership, and tracing settings."""
         import json
 
         import httpx
@@ -357,6 +315,7 @@ class TestRemoteAgentAstream:
         from deepagents_code.thread_ownership import OWNER_KEY, held_lease, release_all
 
         monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+        monkeypatch.setenv(LANGSMITH_REPLICA_PROJECTS, replica_project)
         workspace = {"workspace_id": "test-workspace"}
         config = _config()
 
@@ -364,6 +323,10 @@ class TestRemoteAgentAstream:
             assert request.url.path == f"/threads/{_TEST_THREAD_ID}/runs/stream"
             payload = json.loads(request.content)
             assert payload["context"] == {"workspace": workspace}
+            if replica_project:
+                assert payload["langsmith_tracer"] == {"project_name": replica_project}
+            else:
+                assert "langsmith_tracer" not in payload
             # langgraph-api rejects nonempty configurable together with context.
             assert not payload["config"].get("configurable")
             lease = held_lease(_TEST_THREAD_ID)

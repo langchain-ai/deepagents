@@ -155,7 +155,7 @@ Every eval renders into one wire format consumed by the model:
 | Timeout / deadlock / OOM | `<error type="Timeout" \| "Deadlock" \| "OutOfMemory">...</error>` |
 | `console.*` output | separate `<stdout>...</stdout>` block |
 
-Results and stdout are independently truncated to `max_result_chars` (default 4000) before being sent back to the model.
+Results and stdout are independently truncated to `max_result_chars` (default 40000) before being sent back to the model.
 
 Numeric rendering follows Node's REPL convention — whole-valued floats (`42.0`) render as integers (`42`) so the model isn't confused by JS's single numeric type.
 
@@ -282,7 +282,7 @@ CodeInterpreterMiddleware(
     timeout=5.0,                     # per-call VM seconds; None disables the deadline
     max_ptc_calls=256,     # per-eval `tools.*` bridge calls, None disables (DoS risk)
     tool_name="eval",                # what the model calls it
-    max_result_chars=4000,           # result/stdout truncation, each
+    max_result_chars=40000,          # result/stdout truncation, each
     capture_console=True,            # install console.log/warn/error bridge
     subagents=True,                  # expose global `task(...)` when host has a Deep Agents task tool
     mode="thread",                   # "thread" | "turn" | "call"

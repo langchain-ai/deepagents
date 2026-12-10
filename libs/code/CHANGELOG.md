@@ -2,6 +2,25 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.19](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.18...deepagents-code==0.2.19) (2026-12-09)
+
+### Features
+
+- Add `owner_ls_user_id` to traces to support self-only access ([#8283](https://github.com/langchain-ai/deepagents/pull/8283)).
+
+### Bug Fixes
+
+- Require approval for MCP tools in ACP sessions ([#8257](https://github.com/langchain-ai/deepagents/pull/8257)).
+- Prevent copying or cutting the value of the masked API key field ([#8280](https://github.com/langchain-ai/deepagents/pull/8280)).
+- Fix opening the MCP viewer from the tool count in the header ([#8288](https://github.com/langchain-ai/deepagents/pull/8288)).
+- Remove Argon from model recommendations ([#8287](https://github.com/langchain-ai/deepagents/pull/8287)).
+
+### Dependencies
+
+- `langchain-aws`: `>=1.10.0,<2.0.0` → `>=1.10.2,<2.0.0` (`bedrock` extra)
+- `langchain-openai`: `>=1.8.7,<2.0.0` → `>=1.8.8,<2.0.0`
+- `langgraph-cli`: `>=0.4.45,<1.0.0` → `>=0.5.0,<1.0.0`
+
 ## [0.2.18](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.17...deepagents-code==0.2.18) (2026-12-07)
 
 ### Features

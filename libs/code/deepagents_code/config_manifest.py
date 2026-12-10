@@ -75,7 +75,7 @@ INTERPRETER_ENABLE_DEFAULT = True
 INTERPRETER_TIMEOUT_SECONDS_DEFAULT = 5.0
 INTERPRETER_MEMORY_LIMIT_MB_DEFAULT = 64
 INTERPRETER_MAX_PTC_CALLS_DEFAULT = 256
-INTERPRETER_MAX_RESULT_CHARS_DEFAULT = 4000
+INTERPRETER_MAX_RESULT_CHARS_DEFAULT = 40_000
 INTERPRETER_PTC_DEFAULT: str | bool | list[str] = "safe"
 INTERPRETER_PTC_ACKNOWLEDGE_UNSAFE_DEFAULT = False
 
@@ -2784,6 +2784,19 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         kind=OptionKind.BOOL,
         default=True,
         env_var=_env_vars.OLLAMA_DISCOVERY,
+    ),
+    ConfigOption(
+        key="models.mcp_tool_search_dispatch",
+        group="Tools",
+        summary=(
+            "Use experimental client-side MCP search and dispatch on the main agent "
+            "instead of provider-native search."
+        ),
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.MCP_TOOL_SEARCH_DISPATCH,
+        empty_env_is_false=True,
+        toml_keys=("models", "mcp_tool_search_dispatch"),
     ),
     ConfigOption(
         key="models.provider_tool_search",

@@ -332,6 +332,22 @@ class TestAuthPromptScreen:
             await pilot.pause()
             assert app.screen.query_one("#auth-prompt-input", Input).password is True
 
+    async def test_key_input_never_copies_or_cuts_its_value(self) -> None:
+        """Ctrl+C and Ctrl+X leave the clipboard and the key untouched."""
+        app = _AuthHostApp()
+        async with app.run_test() as pilot:
+            app.show_prompt("anthropic", "ANTHROPIC_API_KEY")
+            await pilot.pause()
+            field = app.screen.query_one("#auth-prompt-input", Input)
+            field.value = "sk-secret"
+            field.focus()
+            field.action_select_all()
+            await pilot.press("ctrl+c", "ctrl+x")
+            value = field.value
+
+        assert app.clipboard == ""
+        assert value == "sk-secret"
+
     async def test_provider_instructions_precede_advanced_details(self) -> None:
         """The default prompt starts with acquisition guidance, not env precedence."""
         app = _AuthHostApp()

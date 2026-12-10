@@ -323,19 +323,32 @@ async def test_runtime_discovers_and_executes_mcp_tool(
             fn["name"]: fn for item in definitions if (fn := item.get("function", item)).get("name")
         }
         assert {"read_file", "ls", "get_agent_tools"} <= functions.keys()
-        discovery = {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        discovery = {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools", "call_mcp_tool"}
         selected = any(
             isinstance(msg, ToolMessage) and msg.tool_call_id == "select" for msg in messages
         )
         eager = setting in {"0", "default-limit"}
         assert discovery.intersection(functions) == (set() if eager else discovery)
-        assert ("remote_search" in functions) is (eager or selected)
+        assert ("remote_search" in functions) is eager
         assert not any(fn.get("defer_loading") for fn in functions.values())
-        if "remote_search" in functions and responses is True:
-            assert functions["remote_search"]["strict"] is False
+        if responses is True:
+            assert functions["remote_search" if eager else "call_mcp_tool"]["strict"] is False
         if events:
+            if not eager:
+                assert any(
+                    call["name"] == "call_mcp_tool" and call["id"] == "lookup"
+                    for msg in messages
+                    if isinstance(msg, AIMessage)
+                    for call in msg.tool_calls
+                )
+                assert any(
+                    isinstance(msg, ToolMessage)
+                    and msg.tool_call_id == "lookup"
+                    and msg.name == "call_mcp_tool"
+                    for msg in messages
+                )
             message = AIMessage(content="done")
-        elif "remote_search" not in functions:
+        elif not eager and not selected:
             message = AIMessage(
                 content="",
                 tool_calls=[
@@ -348,7 +361,16 @@ async def test_runtime_discovers_and_executes_mcp_tool(
             )
         else:
             message = AIMessage(
-                content="", tool_calls=[{"id": "lookup", "name": "remote_search", "args": {}}]
+                content="",
+                tool_calls=[
+                    {"id": "lookup", "name": "remote_search", "args": {}}
+                    if eager
+                    else {
+                        "id": "lookup",
+                        "name": "call_mcp_tool",
+                        "args": {"name": "remote_search", "arguments": {}},
+                    }
+                ],
             )
         return ChatResult(generations=[ChatGeneration(message=message)])
 
@@ -412,7 +434,7 @@ async def test_search_only_defers_visible_mcp_tools(
         assert all(item["type"] != "tool_search" for item in definitions)
         names = {item["name"] for item in definitions}
         assert "remote_write" not in names
-        discovery = {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        discovery = {"list_mcp_tools", "search_mcp_tools", "select_mcp_tools", "call_mcp_tool"}
         assert discovery.intersection(names) == (discovery if grant_read else set())
         outputs = {
             msg.tool_call_id: json.loads(msg.content)
@@ -421,10 +443,12 @@ async def test_search_only_defers_visible_mcp_tools(
         }
         if "select" in outputs:
             assert outputs["list"] == {"remote": ["remote_lookup"]}
-            assert outputs["select"] == {"remote_lookup": "selected", "remote_write": "unavailable"}
-            assert "remote_lookup" in names
-        else:
-            assert "remote_lookup" not in names
+            assert outputs["select"]["status"] == {
+                "remote_lookup": "selected",
+                "remote_write": "unavailable",
+            }
+            assert outputs["select"]["tools"][0]["name"] == "remote_lookup"
+        assert "remote_lookup" not in names
         calls = (
             [
                 {"name": "list_mcp_tools", "id": "list", "args": {}},
@@ -452,7 +476,13 @@ async def test_search_only_defers_visible_mcp_tools(
     async def filter_tools(
         request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
     ) -> ModelResponse:
-        names = {"read_file", "list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
+        names = {
+            "read_file",
+            "list_mcp_tools",
+            "search_mcp_tools",
+            "select_mcp_tools",
+            "call_mcp_tool",
+        }
         if grant_read:
             names.add("remote_lookup")
         allowed = [

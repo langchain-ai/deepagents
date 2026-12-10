@@ -170,14 +170,14 @@ async def test_report_counts_model_visible_mcp_schemas(runtime, monkeypatch):
     await runtime.invoke(AgentRequest("chat", "continue with eager loading"))
 
     assert "active MCP tools: 0, deferred MCP tools: 2" in deferred
-    assert "active MCP tools: 1, deferred MCP tools: 1" in selected
+    assert "active MCP tools: 0, deferred MCP tools: 2, selected MCP tools: 1" in selected
     assert "active MCP tools: 0, deferred MCP tools: 2" in fresh
     assert "active MCP tools: 2" in eager
     assert "deferred MCP tools" not in eager
     mcp_names = {"lookup", "another_lookup", "skill_lookup"}
     assert [mcp_names.intersection(binding) for binding in model.schemas] == [
         set(),
-        {"lookup"},
+        set(),
         set(),
         {"lookup", "another_lookup"},
     ]

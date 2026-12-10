@@ -35,7 +35,9 @@ from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import (
+    DEFERRED_MCP_INSTRUCTION,
     DEFERRED_MCP_TURN,
+    DeferredMCPApprovalMiddleware,
     DeferredMCPTurn,
     deferred_mcp_middleware,
     talon_mcp_middleware,
@@ -529,7 +531,10 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
         SubagentControlMiddleware(),
     ]
     if approvals:
-        middleware.append(HumanInTheLoopMiddleware(interrupt_on=approvals))
+        approval_middleware = (
+            DeferredMCPApprovalMiddleware if deferred else HumanInTheLoopMiddleware
+        )
+        middleware.append(approval_middleware(interrupt_on=approvals))
     contract = _SUBAGENT_CONTRACT if subagent_contract is None else subagent_contract
     inherit = inherit_model_selection and "model" not in spec
 
@@ -561,10 +566,13 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
         effective_checkpointer: Checkpointer = (
             checkpointer if checkpointer is not None else (InMemorySaver() if hooks else False)
         )
+        prompt = contract + "\n\n" + spec.get("system_prompt", "")
+        if deferred:
+            prompt += "\n\n" + DEFERRED_MCP_INSTRUCTION
         graph = create_agent(
             model=effective_model,
             tools=spec.get("tools", []),
-            system_prompt=contract + "\n\n" + spec.get("system_prompt", ""),
+            system_prompt=prompt,
             middleware=[
                 *fresh_middleware,
                 *middleware,
@@ -617,7 +625,7 @@ def prepare_subagents(  # noqa: PLR0913  # keyword-only knobs keep Worker wiring
         subagent_contract: Optional override for the default worker instructions.
         inherit_model_selection: Whether local subagents without a pinned model
             inherit the turn's active `/model` and `/effort` selections.
-        defer_mcp: Whether Workers discover MCP tools locally before binding them.
+        defer_mcp: Whether Workers discover and call MCP tools through the local catalog.
         eager_mcp_tool_limit: Largest MCP tool set a Worker binds without discovery.
 
     Returns:

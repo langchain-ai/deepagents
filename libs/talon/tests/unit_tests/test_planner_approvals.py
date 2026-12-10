@@ -96,13 +96,20 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         ]
     )
     if defer_mcp:
+        worker_model.responses[0].tool_calls[0].update(
+            name="call_mcp_tool", args={"name": "deploy_fix", "arguments": {"target": "prod-1"}}
+        )
         worker_model.responses.insert(
             0,
             AIMessage(
                 content="",
                 tool_calls=[
                     {"name": "select_mcp_tools", "id": "select", "args": {"names": ["deploy_fix"]}},
-                    {"name": "deploy_fix", "id": "premature", "args": {"target": "must-not-run"}},
+                    {
+                        "name": "call_mcp_tool",
+                        "id": "premature",
+                        "args": {"name": "deploy_fix", "arguments": {"target": "must-not-run"}},
+                    },
                 ],
             ),
         )
@@ -177,6 +184,7 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
     assert seen_requests[0].goal == "patch-cve"
     assert seen_requests[0].source_label is not None
     assert "worker" in seen_requests[0].source_label
+    assert [a["name"] for a in seen_requests[0].action_requests] == ["deploy_fix"]
     assert [a["args"] for a in seen_requests[0].action_requests] == [{"target": "prod-1"}]
     assert ("deploy_fix" in worker_model._bound_tools[0]) is not defer_mcp
 

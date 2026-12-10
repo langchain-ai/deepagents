@@ -93,8 +93,10 @@ from deepagents_talon.interfaces import (
 from deepagents_talon.mcp import _cancel_mcp_elicitation, _catalog_description, track_mcp_changes
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import (
+    DEFERRED_MCP_INSTRUCTION,
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
+    DeferredMCPApprovalMiddleware,
     DeferredMCPMiddleware,
     DeferredMCPTurn,
     TalonMCPMiddleware,
@@ -607,7 +609,10 @@ class DeepAgentRuntime:
         main_interrupt_on = self._interrupt_on(
             snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
         )
-        middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
+        approval_middleware = (
+            DeferredMCPApprovalMiddleware if deferred else HumanInTheLoopMiddleware
+        )
+        middleware.append(approval_middleware(interrupt_on=main_interrupt_on))
         # after_model runs in reverse order: hooks must resolve before approval.
         middleware.append(
             ServerHooksMiddleware(
@@ -631,7 +636,7 @@ class DeepAgentRuntime:
         diagnostics = ContextDoctor(
             deferred_mcp_names=frozenset(deferred.names) if deferred else frozenset(),
             backend=self.backend,
-            system_prompt=self._resolve_system_prompt(),
+            system_prompt=self._resolve_system_prompt(deferred=deferred is not None),
             skills=tuple(self._resolve_skills() or ()),
             memory=tuple(self._resolve_memory() or ()),
         )
@@ -1908,7 +1913,7 @@ class DeepAgentRuntime:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
         return batch.resume(decision, reject_message)
 
-    def _resolve_system_prompt(self) -> str | None:
+    def _resolve_system_prompt(self, *, deferred: bool = False) -> str | None:
         prompt = self._base_system_prompt()
         progress = {
             1: (
@@ -1928,6 +1933,8 @@ class DeepAgentRuntime:
             ),
         }[self.verbosity]
         parts = [prompt, progress]
+        if deferred:
+            parts.append(DEFERRED_MCP_INSTRUCTION)
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         return "\n\n".join(part for part in parts if part)

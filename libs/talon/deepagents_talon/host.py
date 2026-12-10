@@ -2287,8 +2287,7 @@ class TalonHost:
             return
         target = _scheduled_target(channel, job)
         result = await send_with_retry(
-            lambda: self._send_scheduled_result(channel, job.origin, target, text),
-            max_retries=0 if job.recoverable_one_shot else 2,
+            lambda: self._send_scheduled_result(channel, job.origin, target, text)
         )
         if not result.success and self._origin_revoked(job.origin):
             raise ScheduledRunRevokedError(_WITHHELD_RESULT_MESSAGE)

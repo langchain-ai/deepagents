@@ -186,9 +186,6 @@ class PersistentCronScheduler:
                 else {}
             ),
         )
-        if claimed.recoverable_one_shot:
-            await self._run_one_shot(claimed)
-            return
         try:
             text = await self.run_job(claimed)
         except Exception as exc:
@@ -200,7 +197,11 @@ class PersistentCronScheduler:
                 job_name=claimed.name,
                 error=str(exc),
             )
-            if claimed.planner_wake:
+            if claimed.recoverable_one_shot:
+                await self._settle_one_shot(
+                    claimed, _one_shot_failure(exc), safe_retry=isinstance(exc, SafeCronModelError)
+                )
+            elif claimed.planner_wake:
                 self.store.record_planner_wake_failure(
                     [claimed], now=self.now(), error=f"Wake dispatch failed ({type(exc).__name__})"
                 )
@@ -213,44 +214,30 @@ class PersistentCronScheduler:
                 )
             return
 
-        if claimed.planner_wake:
+        if not claimed.planner_wake:
+            await self._complete_job(claimed, text)
+
+    async def _complete_job(self, job: CronJob, text: str) -> None:
+        if job.recoverable_one_shot:
+            if self.store.is_current_one_shot(job):
+                error = await self._deliver_output(job, text)
+                if error is not None:
+                    error = "Delivery outcome unknown; verify before retrying."
+                await self._settle_one_shot(job, error)
             return
-        self.store.mark_job_run(claimed.id, status="ok", error=None, now=self.now())
-        if (error := await self._deliver_output(claimed, text)) is not None:
+        self.store.mark_job_run(job.id, status="ok", error=None, now=self.now())
+        if (error := await self._deliver_output(job, text)) is not None:
             self.store.mark_job_run(
-                claimed.id, status="error", error=f"delivery failed: {error}", now=self.now()
+                job.id, status="error", error=f"delivery failed: {error}", now=self.now()
             )
 
-    async def _run_one_shot(self, job: CronJob) -> None:
-        try:
-            text = await self.run_job(job)
-        except Exception as exc:
-            logger.exception("Cron job %s failed", job.id)
-            if isinstance(exc, SafeCronModelError):
-                error = "Transient model connection failure before any work was dispatched."
-            elif isinstance(exc, CronOwnerActionRequiredError):
-                error = f"{exc} Earlier effects are unknown; verify before retrying."
-            else:
-                error = (
-                    f"Execution failed ({type(exc).__name__}). "
-                    "Outcome unknown; verify effects before retrying."
-                )
-            await self._settle_one_shot(job, error, safe_retry=isinstance(exc, SafeCronModelError))
-            return
-        if not self.store.is_current_one_shot(job):
-            return
-        if await self._deliver_output(job, text) is not None:
-            await self._settle_one_shot(
-                job, "Result delivery failed. Delivery outcome unknown; verify before retrying."
-            )
-        else:
-            self.store.finish_one_shot(job, now=self.now(), error=None)
-
-    async def _settle_one_shot(self, job: CronJob, error: str, *, safe_retry: bool = False) -> None:
+    async def _settle_one_shot(
+        self, job: CronJob, error: str | None, *, safe_retry: bool = False
+    ) -> None:
         updated = self.store.finish_one_shot(
             job, now=self.now(), error=error, safe_retry=safe_retry
         )
-        if updated is None:
+        if updated is None or error is None:
             return
         if updated.next_run_at is None:
             await self._report_one_shot_stop(updated)
@@ -320,6 +307,16 @@ class PersistentCronScheduler:
                 conversation_id=claimed.origin.conversation_id,
             )
         return None
+
+
+def _one_shot_failure(exc: Exception) -> str:
+    if isinstance(exc, SafeCronModelError):
+        return "Transient model connection failure before any work was dispatched."
+    if isinstance(exc, CronOwnerActionRequiredError):
+        return f"{exc} Earlier effects are unknown; verify before retrying."
+    return (
+        f"Execution failed ({type(exc).__name__}). Outcome unknown; verify effects before retrying."
+    )
 
 
 def is_silent(text: str) -> bool:

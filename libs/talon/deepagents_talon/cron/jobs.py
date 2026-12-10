@@ -1333,9 +1333,10 @@ class CronJobStore:
                         raise CronJobError(msg)
                     new_repeat = CronRepeat(times=repeat_times)
                 new_until = _edited_until(job.until, until, clear=clear_until)
-                reset = schedule is not None or (job.occurrence_id is not None and enabled is False)
-                if reset and schedule is None:
-                    next_run_at = None
+                if enabled and new_schedule.kind == "one_shot" and next_run_at is None:
+                    msg = "set a new schedule to enable a one-shot with no pending run"
+                    raise CronJobError(msg)
+                reset = schedule is not None or (enabled is False and job.claimed_at is not None)
                 if next_run_at is not None and (schedule is not None or not job.occurrence_id):
                     _check_until(new_schedule, next_run_at, new_until, allow_one_shot=True)
                 updated = replace(
@@ -1420,10 +1421,10 @@ class CronJobStore:
                 if not job.enabled or job.next_run_at is None or job.next_run_at > current:
                     result.append(job)
                     continue
-                if job.recoverable_one_shot and _past_deadline(job, now or datetime.now(UTC)):
-                    result.append(job)
-                    continue
                 if _is_expired(job, current):
+                    if job.recoverable_one_shot:
+                        result.append(job)  # The next sweep records and reports the stop.
+                        continue
                     result.append(replace(job, enabled=False, next_run_at=None))
                     expired = True
                     continue
@@ -1467,6 +1468,7 @@ class CronJobStore:
     def stop_one_shots(self, *, now: datetime) -> list[CronJob]:
         """Settle orphaned claims and deadlines before dispatch in the single-owner ticker."""
         stopped = []
+        current = _coerce_utc(now)
         with self._lock:
             for job in self.list_jobs():
                 if not job.recoverable_one_shot:
@@ -1476,7 +1478,7 @@ class CronJobStore:
                         "Previous attempt was interrupted. "
                         "Outcome unknown; verify effects before retrying."
                     )
-                elif job.enabled and job.next_run_at is not None and _past_deadline(job, now):
+                elif job.enabled and job.next_run_at is not None and _is_expired(job, current):
                     error = "Deadline passed before the scheduled attempt could start."
                 else:
                     continue
@@ -1798,10 +1800,6 @@ def _same_one_shot_claim(job: CronJob | None, claim: CronJob) -> bool:
     )
 
 
-def _past_deadline(job: CronJob, at: datetime) -> bool:
-    return job.until is not None and (at if at.tzinfo else at.replace(tzinfo=UTC)) > job.until
-
-
 def _one_shot_retry(
     job: CronJob, now: datetime, error: str | None, *, safe_retry: bool
 ) -> tuple[datetime | None, str | None]:
@@ -1810,7 +1808,7 @@ def _one_shot_retry(
     if not 1 <= job.attempt <= len(_ONE_SHOT_RETRY_DELAYS):
         return None, f"{error} Retry limit reached."
     retry_at = _coerce_utc(now) + _ONE_SHOT_RETRY_DELAYS[job.attempt - 1]
-    if _past_deadline(job, retry_at):
+    if job.until is not None and retry_at > job.until:
         return None, f"{error} Next retry would be past the deadline."
     return retry_at, error
 
@@ -1846,6 +1844,8 @@ def _is_finished(job: CronJob) -> bool:
 def _is_expired(job: CronJob, now: datetime) -> bool:
     # Subtract from `now` rather than add to `until`: `until` may sit at the
     # largest representable datetime, and adding the grace would overflow.
+    if job.recoverable_one_shot and job.attempt:
+        return job.until is not None and now > job.until
     return job.until is not None and now - _UNTIL_GRACE > job.until
 
 

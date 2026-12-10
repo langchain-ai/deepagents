@@ -92,9 +92,9 @@ from deepagents_talon.interfaces import (
     ToolApprovalTimeoutError,
 )
 from deepagents_talon.mcp import (
-    _authentication_required,
     _cancel_mcp_elicitation,
     _catalog_description,
+    mcp_authorization_required,
     track_mcp_changes,
 )
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
@@ -399,23 +399,6 @@ def _is_model_transport_error(exc: Exception) -> bool:
     return isinstance(exc, (ConnectionError, TimeoutError)) or any(
         cls.__name__ in _TRANSPORT_ERROR_NAMES for cls in type(exc).__mro__
     )
-
-
-def _mcp_auth_failure(exc: BaseException) -> bool:
-    pending = [exc]
-    seen: set[int] = set()
-    while pending:
-        error = pending.pop()
-        if id(error) in seen:
-            continue
-        seen.add(id(error))
-        if _authentication_required(error):
-            return True
-        if isinstance(error, BaseExceptionGroup):
-            pending.extend(error.exceptions)
-        if (cause := error.__cause__ or error.__context__) is not None:
-            pending.append(cause)
-    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1922,10 +1905,8 @@ class DeepAgentRuntime:
         config: dict[str, object],
         turn: RunTree | None,
     ) -> object:
-        if (evidence := _CRON_EVIDENCE.get()) is not None:
-            return await self._invoke_one_shot_payload(payload, config, evidence)
+        evidence = _CRON_EVIDENCE.get()
         invoke = self._graph_invoke()
-        last_exc: Exception | None = None
         for attempt in range(self.max_retries):
             if turn is not None:
                 turn.add_metadata({"retry_attempts": attempt})
@@ -1936,13 +1917,15 @@ class DeepAgentRuntime:
             try:
                 hooks = self._hooks.get()
                 kwargs = {"context": hooks.context} if hooks is not None else {}
+                if evidence is not None and hooks is not None:
+                    evidence.first_model_only = False
                 state = await invoke(payload, config=config, **kwargs)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
+                if evidence is not None:
+                    _raise_cron_failure(evidence, exc)
+                    raise
                 if not _is_retryable(exc) or attempt + 1 >= self.max_retries:
                     raise
-                last_exc = exc
                 backoff = min(2**attempt, 10)
                 logger.warning(
                     "Retryable agent error in conversation %s; retrying in %ds: %s",
@@ -1952,31 +1935,14 @@ class DeepAgentRuntime:
                 )
                 await asyncio.sleep(backoff)
             else:
+                if evidence is not None:
+                    evidence.first_model_only = False
+                    evidence.safe_error = None
                 if hooks is not None:
                     hooks.record(state)
                 return state
-        if last_exc is not None:
-            raise last_exc
         msg = "agent invocation retry loop exited unexpectedly"
         raise RuntimeError(msg)
-
-    async def _invoke_one_shot_payload(
-        self, payload: object, config: dict[str, object], evidence: _CronEvidence
-    ) -> object:
-        hooks = self._hooks.get()
-        kwargs = {"context": hooks.context} if hooks is not None else {}
-        if hooks is not None:
-            evidence.first_model_only = False
-        try:
-            state = await self._graph_invoke()(payload, config=config, **kwargs)
-        except Exception as exc:
-            _raise_cron_failure(evidence, exc)
-            raise
-        evidence.first_model_only = False
-        evidence.safe_error = None
-        if hooks is not None:
-            hooks.record(state)
-        return state
 
     def _configure_turn_callbacks(self, config: dict[str, object]) -> LangChainTracer | None:
         """Keep the turn's tracer available for cancellation cleanup."""
@@ -2584,7 +2550,7 @@ def _skill_entry(child: os.DirEntry[str]) -> tuple[str, int, int] | None:
 
 
 def _raise_cron_failure(evidence: _CronEvidence, exc: Exception) -> None:
-    if _mcp_auth_failure(exc):
+    if mcp_authorization_required(exc):
         msg = "Owner action required: authorize the MCP connection in an interactive chat."
         raise CronOwnerActionRequiredError(msg) from exc
     if _status_code(exc) in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:

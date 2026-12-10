@@ -197,7 +197,7 @@ async def test_auth_approval_and_unconfirmed_effects_are_not_replayed(harness, m
 
 @pytest.mark.parametrize("stop", ["remove", "disable", "deadline"])
 async def test_cancellation_or_deadline_before_retry(harness, stop) -> None:
-    run = await harness([ConnectionError("offline")])
+    run = await harness([ConnectionError("offline"), AIMessage("done")])
     due = NOW + timedelta(minutes=1)
     job = run.job(until=due + timedelta(minutes=1) if stop == "deadline" else None)
     await run.tick(due)
@@ -206,7 +206,6 @@ async def test_cancellation_or_deadline_before_retry(harness, stop) -> None:
         run.store().remove_job(job.id, origin=ORIGIN)
     elif stop == "disable":
         run.store().edit_job(job.id, origin=ORIGIN, enabled=False)
-        run.store().edit_job(job.id, origin=ORIGIN, enabled=True)
     for seconds in (61, 120):
         await run.tick(due + timedelta(seconds=seconds))
     assert run.model.calls == 1
@@ -215,6 +214,19 @@ async def test_cancellation_or_deadline_before_retry(harness, stop) -> None:
         assert "Deadline passed" in run.channel.sent[0][1]
     else:
         assert not run.channel.sent
+    if stop == "disable":
+        run.store().edit_job(job.id, origin=ORIGIN, enabled=True)
+        await run.tick(due + timedelta(minutes=3))
+        assert run.channel.sent == [("owner", "done")]
+        assert run.saved(job).attempt == 2
+
+
+async def test_first_attempt_at_deadline_allows_tick_latency(harness) -> None:
+    run = await harness([AIMessage("done")])
+    due = NOW + timedelta(minutes=1)
+    run.job(until=due)
+    await run.tick(due + timedelta(seconds=5))
+    assert run.channel.sent == [("owner", "done")]
 
 
 async def test_overlapping_tick_does_not_report_live_claim_as_orphaned(harness) -> None:
@@ -255,19 +267,23 @@ async def test_restart_with_unsettled_claim_reports_unknown_without_replay(harne
     assert "Outcome unknown" in run.channel.sent[0][1]
 
 
-async def test_unconfirmed_result_send_is_not_repeated(harness) -> None:
-    class LostAckChannel(RecordingChannel):
-        async def send_message(self, conversation_id: str, text: str) -> SendResult:
-            await super().send_message(conversation_id, text)
-            return SendResult(success=False, retryable=True)
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_transient_delivery_failure_retries_only_the_send(harness, stopped) -> None:
+    class RateLimitedChannel(RecordingChannel):
+        attempts = 0
 
-    run = await harness([AIMessage("done")], channel=LostAckChannel())
+        async def send_message(self, conversation_id: str, text: str) -> SendResult:
+            self.attempts += 1
+            if self.attempts == 1:
+                return SendResult(success=False, retryable=True)
+            return await super().send_message(conversation_id, text)
+
+    channel = RateLimitedChannel()
+    run = await harness([ValueError("failed") if stopped else AIMessage("done")], channel=channel)
     job = run.job()
-    for minute in (1, 2):
-        await run.tick(NOW + timedelta(minutes=minute))
+    await run.tick(NOW + timedelta(minutes=1))
     assert run.model.calls == 1
-    assert [text for _, text in run.channel.sent] == [
-        "done",
-        f"Scheduled job {job.id} stopped: Result delivery failed. "
-        "Delivery outcome unknown; verify before retrying.",
-    ]
+    assert channel.attempts == 2
+    assert len(channel.sent) == 1
+    text = channel.sent[0][1]
+    assert text.startswith(f"Scheduled job {job.id} stopped:") if stopped else text == "done"

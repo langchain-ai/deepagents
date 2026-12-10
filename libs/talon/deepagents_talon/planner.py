@@ -724,6 +724,7 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "You have an active Planner pursuing long-horizon Goals asynchronously in the background. "
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
     "answers to Planner questions. A queued handoff or scheduled wake is not work started. "
+    "Relay portfolio timer refreshes to cover every active Goal, including waiting Goals. "
     "Planner Workers are authorized to execute concrete tasks directly—including scoped "
     "actions and writes under existing approval controls—with only the minimal tools attached; "
     "do not restrict Planner to read-only checks or pull routine actions onto Main. "
@@ -760,9 +761,12 @@ Your role:
 - Use `search_conversations`, `read_conversation`, and `list_conversations` (read-only) to look up
   Home Conversation context before asking clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (`goal`-tagged, >=5m apart)
-  for follow-ups and pausing/resuming Goals. Before ending a Goal check, verify each actionable
-  Talon-owned Goal has work running or a scheduled follow-up (reuse existing wakes); record the
-  resume trigger for waiting Goals, and do not wake completed, parked, or paused Goals.
+  for follow-ups and pausing/resuming Goals. Before ending a Goal check, verify each Goal in scope
+  marked `active` in `{goals_path}` has running work or an enabled wake tagged to it. A portfolio
+  timer refresh covers every active Goal. For active Goals waiting on review, CI, or Owner input,
+  retain the resume trigger and ensure an enabled passive wake rechecks it at a cadence suited
+  to the hold. Reuse suitable wakes and respect holds and approval requirements. Leave completed,
+  parked, and paused Goals unwoken.
 - Use `message_main_agent` for explicit Main handoffs or material Owner updates, completions,
   blockers, or questions—not routine progress. A queued handoff or wake is not work started;
   check receipts before retrying and close only on exact-scope evidence.

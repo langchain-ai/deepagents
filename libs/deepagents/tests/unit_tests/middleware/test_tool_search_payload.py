@@ -35,6 +35,11 @@ if TYPE_CHECKING:
 
 tool_search = pytest.importorskip("langchain.agents.middleware.tool_search")
 
+pytestmark = [
+    pytest.mark.filterwarnings("ignore:The class `BM25ToolRetriever` is in beta:langchain_core._api.LangChainBetaWarning"),
+    pytest.mark.filterwarnings("ignore:The middleware `ToolSearchMiddleware` is in beta:langchain_core._api.LangChainBetaWarning"),
+]
+
 _NO_INLINE_TOOLS_MODEL = "claude-sonnet-5"
 """A model that can't take a tool mid-conversation, so found tools are bound."""
 

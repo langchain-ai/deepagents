@@ -1063,7 +1063,9 @@ async def test_make_bare_graph_retries_model_calls_when_asked(
 ) -> None:
     monkeypatch.setenv("HARBOR_MODEL_RETRIES", "3")
     kwargs = await _bare_graph_kwargs(monkeypatch, tmp_path)
-    (retry,) = kwargs["middleware"]
+    middleware = kwargs["middleware"]
+    assert isinstance(middleware, list)
+    (retry,) = middleware
     assert isinstance(retry, ModelRetryMiddleware)
     assert retry.max_retries == 3
     assert retry.on_failure == "error"

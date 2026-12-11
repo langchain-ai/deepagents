@@ -54,7 +54,9 @@ class CachedServer:
     tools: tuple[CachedTool, ...]
 
 
-def server_identity(transport: str, server_config: Mapping[str, Any]) -> str:
+def server_identity(
+    transport: str, server_config: Mapping[str, Any], *, cwd: str | None = None
+) -> str:
     """Return a digest of the fields that decide which server a name points to.
 
     Two projects can each configure a server called `db`. Matching on the
@@ -65,6 +67,8 @@ def server_identity(transport: str, server_config: Mapping[str, Any]) -> str:
     Args:
         transport: Resolved transport type (`stdio`, `http`, `sse`).
         server_config: The server's raw config entry.
+        cwd: Directory a stdio server runs in when its config sets none, so
+            `python server.py` in two projects stays two servers.
 
     Returns:
         A `sha256:` digest.
@@ -74,6 +78,7 @@ def server_identity(transport: str, server_config: Mapping[str, Any]) -> str:
         "url": server_config.get("url"),
         "command": server_config.get("command"),
         "args": server_config.get("args"),
+        "cwd": server_config.get("cwd") or cwd,
     }
     encoded = json.dumps(fields, sort_keys=True, default=str).encode()
     return f"sha256:{sha256(encoded).hexdigest()}"
@@ -204,7 +209,9 @@ def _atomic_write_json(path: Path, data: Mapping[str, Any]) -> None:
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(data, file, sort_keys=True)
+            # Key order is kept: a reordered schema changes the bytes sent in
+            # `tools` and misses the prompt cache.
+            json.dump(data, file)
         Path(tmp_name).replace(path)
     except BaseException:
         with suppress(OSError):

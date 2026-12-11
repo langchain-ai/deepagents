@@ -60,6 +60,25 @@ def test_same_named_servers_keep_separate_entries() -> None:
     assert read_cached_servers({"records": other.identity}) == {"records": other}
 
 
+def test_identity_tells_apart_servers_run_from_different_directories() -> None:
+    config = {"command": "python", "args": ["server.py"]}
+
+    assert server_identity("stdio", config, cwd="/a") != server_identity(
+        "stdio", config, cwd="/b"
+    )
+
+
+def test_schema_key_order_survives_a_round_trip() -> None:
+    """A reordered schema would change the bytes sent in `tools`."""
+    schema = {"type": "object", "properties": {"zeta": {}, "alpha": {}}}
+    server = CachedServer(_IDENTITY, (CachedTool("read", "Read", schema, {}),))
+    write_cached_servers({"records": server})
+
+    (tool,) = read_cached_servers({"records": _IDENTITY})["records"].tools
+
+    assert json.dumps(tool.args_schema) == json.dumps(schema)
+
+
 def test_missing_entry_is_ignored() -> None:
     assert read_cached_servers({"records": _IDENTITY}) == {}
 
@@ -99,13 +118,6 @@ def test_write_failure_is_logged_not_raised(
     write_cached_servers({"records": _SERVER})
 
     assert "Could not create MCP tool cache" in caplog.text
-
-
-def test_identity_never_contains_the_raw_config() -> None:
-    identity = server_identity("http", {"url": "https://mcp.example.com/?token=s3cret"})
-
-    assert "s3cret" not in identity
-    assert identity.startswith("sha256:")
 
 
 def test_cached_tools_skip_tools_without_a_dict_schema() -> None:

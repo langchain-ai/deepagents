@@ -1725,7 +1725,7 @@ def _cache_entry(identity: str, tools: Sequence[BaseTool]) -> CachedServer:
 
     Args:
         identity: The server's `server_identity` digest.
-        tools: The server's tools after filtering.
+        tools: The server's tools before filtering.
 
     Returns:
         The cache entry to persist.
@@ -2664,7 +2664,8 @@ async def _load_tools_from_config(
     )
 
     identities = {
-        name: server_identity(transports[name], cfg) for name, cfg in server_items
+        name: server_identity(transports[name], cfg, cwd=(server_cwds or {}).get(name))
+        for name, cfg in server_items
     }
     cached = (
         await asyncio.to_thread(
@@ -2683,6 +2684,8 @@ async def _load_tools_from_config(
             for tool in entry.tools
         ]
     )
+
+    discovered: dict[str, list[BaseTool]] = {}
 
     async def _build_server(
         server_name: str,
@@ -2719,6 +2722,9 @@ async def _load_tools_from_config(
                         **(tool.metadata or {}),
                         "_deepagents_code_skill_only": True,
                     }
+            # Cached before filtering, so naming sees the same tools whether
+            # the server is up or down, and a filter edit needs no reload.
+            discovered[server_name] = list(server_tools)
             server_tools = _apply_tool_filter(server_tools, server_name, server_config)
 
             # Pair each schema by the server-side name retained in the adapted
@@ -2777,7 +2783,7 @@ async def _load_tools_from_config(
 
     all_tools: list[BaseTool] = []
     server_infos: list[MCPServerInfo] = []
-    loaded: dict[str, list[BaseTool]] = {}
+    loaded: list[str] = []
     try:
         for server_name, server_config in server_items:
             if server_name in skipped:
@@ -2806,7 +2812,7 @@ async def _load_tools_from_config(
             all_tools.extend(server_tools)
             server_infos.append(server_info)
             if server_info.status == "ok":
-                loaded[server_name] = server_tools
+                loaded.append(server_name)
     except BaseException:
         await runtime_manager.cleanup()
         raise
@@ -2814,10 +2820,7 @@ async def _load_tools_from_config(
     if tool_cache:
         await asyncio.to_thread(
             write_cached_servers,
-            {
-                name: _cache_entry(identities[name], tools)
-                for name, tools in loaded.items()
-            },
+            {name: _cache_entry(identities[name], discovered[name]) for name in loaded},
         )
     all_tools.sort(key=lambda tool: tool.name)
     if session_manager is not None:

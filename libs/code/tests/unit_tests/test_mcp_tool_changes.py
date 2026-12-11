@@ -161,6 +161,26 @@ class TestPlanToolChanges:
 
         assert changes == [{"anchor": "h1", "removed": ["db_read"], "added": []}]
 
+    def test_a_tool_anthropic_drops_from_tools_is_never_named(self) -> None:
+        """`bind_tools` drops a root `anyOf` schema, so naming it would be a 400."""
+        rejected = StructuredTool(
+            name="db_read",
+            description="Read",
+            args_schema={"anyOf": [{"type": "object"}, {"type": "null"}]},
+            func=lambda **_: "",
+            metadata={
+                "_deepagents_code_mcp": True,
+                "_deepagents_code_mcp_stand_in": True,
+            },
+        )
+        stored: list[ToolChange] = [
+            {"anchor": "h1", "removed": ["db_read"], "added": []}
+        ]
+        messages = [HumanMessage("hi", id="h1")]
+
+        assert plan_tool_changes([], messages, [rejected]) == []
+        assert plan_tool_changes(stored, messages, [rejected]) == []
+
 
 def test_insert_places_each_change_after_its_tool_result_batch() -> None:
     messages = [

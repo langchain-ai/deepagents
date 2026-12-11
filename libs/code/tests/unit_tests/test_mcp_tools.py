@@ -5185,10 +5185,16 @@ class TestToolStandIns:
     async def test_failed_server_keeps_its_tools_declared(
         self, mcp_servers: MCPServerRegistry
     ) -> None:
-        """Stand-ins match what the model was offered, so references resolve."""
-        from langchain_core.utils.function_calling import convert_to_openai_tool
+        """Stand-ins send the same bytes as the live tools, so the cache holds."""
+        from langchain_anthropic import convert_to_anthropic_tool
 
-        mcp_servers.register("records", ("read", "Read a record"), "write")
+        records = mcp_servers.register("records", ("read", "Read a record"))
+
+        def query(zeta: str, alpha: int = 0) -> str:
+            """Query records."""
+            return zeta * alpha
+
+        records.server.tool(query)
         config = {"mcpServers": {"records": {"command": "node"}}}
         live, manager, _ = await _load_tools_from_config(config, stateless=True)
         assert manager is None
@@ -5202,8 +5208,8 @@ class TestToolStandIns:
         assert infos[0].status == "unauthenticated"
         assert infos[0].tools == ()
         assert [tool.name for tool in stand_ins] == [tool.name for tool in live]
-        assert [convert_to_openai_tool(tool) for tool in stand_ins] == [
-            convert_to_openai_tool(tool) for tool in live
+        assert [json.dumps(convert_to_anthropic_tool(tool)) for tool in stand_ins] == [
+            json.dumps(convert_to_anthropic_tool(tool)) for tool in live
         ]
         for tool in stand_ins:
             metadata = tool.metadata or {}
@@ -5245,24 +5251,24 @@ class TestToolStandIns:
     async def test_live_names_stay_put_while_a_colliding_server_is_down(
         self, mcp_servers: MCPServerRegistry
     ) -> None:
-        """`a`/`b_read` and `a_b`/`read` share a base name, so naming spans both."""
+        """`a`/`b_read` and `a_b`/`read` share a base name, even when filtered out."""
         mcp_servers.register("a", "b_read")
         mcp_servers.register("a_b", "read")
-        config = {"mcpServers": {name: {"command": "node"} for name in ("a", "a_b")}}
+        config = {
+            "mcpServers": {
+                "a": {"command": "node", "allowedTools": []},
+                "a_b": {"command": "node"},
+            }
+        }
         before, _, _ = await _load_tools_from_config(config, stateless=True)
-        del mcp_servers.servers["a_b"]
+        del mcp_servers.servers["a"]
 
         after, _, _ = await _load_tools_from_config(config, stateless=True)
 
-        assert sorted(_by_name(after)) == sorted(_by_name(before))
-        live = [
-            tool
-            for tool in after
-            if not (tool.metadata or {}).get("_deepagents_code_mcp_stand_in")
-        ]
+        assert [tool.name for tool in after] == [tool.name for tool in before]
         assert [
-            (tool.metadata or {})["_deepagents_code_mcp_server"] for tool in live
-        ] == ["a"]
+            (tool.metadata or {})["_deepagents_code_mcp_server"] for tool in after
+        ] == ["a_b"]
 
     async def test_tool_filters_apply_to_stand_ins(
         self, mcp_servers: MCPServerRegistry

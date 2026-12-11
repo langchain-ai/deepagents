@@ -163,7 +163,13 @@ def plan_tool_changes(
         The changes to send and record.
     """
     visible = {message.id for message in messages if message.id}
-    declared = {tool_name(tool) for tool in tools}
+    stand_ins = {
+        tool.name
+        for tool in tools
+        if isinstance(tool, BaseTool) and (tool.metadata or {}).get(_MCP_STAND_IN_KEY)
+    }
+    named = {name for change in stored for name in change["removed"] + change["added"]}
+    declared = _declared_names(tools, stand_ins | named)
     changes = [
         ToolChange(
             anchor=change["anchor"],
@@ -175,11 +181,7 @@ def plan_tool_changes(
     ]
     changes = [change for change in changes if change["removed"] or change["added"]]
     withdrawn = _withdrawn(changes)
-    stand_ins = {
-        tool.name
-        for tool in tools
-        if isinstance(tool, BaseTool) and (tool.metadata or {}).get(_MCP_STAND_IN_KEY)
-    }
+    stand_ins &= declared
     deferred = {
         tool.name
         for tool in tools
@@ -194,6 +196,34 @@ def plan_tool_changes(
     if (removed or added) and anchor is not None:
         changes.append(ToolChange(anchor=anchor, removed=removed, added=added))
     return changes
+
+
+def _declared_names(
+    tools: Sequence[BaseTool | dict[str, Any]], candidates: set[str]
+) -> set[str]:
+    """Return the names `ChatAnthropic` will send in `tools`.
+
+    `bind_tools` drops a tool whose root schema is a `oneOf` or `anyOf`, and a
+    change naming it would be rejected. Only `candidates`, the names a change
+    can carry, are converted to check.
+    """
+    return {
+        name
+        for tool in tools
+        if (name := tool_name(tool))
+        and not (
+            name in candidates
+            and isinstance(tool, BaseTool)
+            and _has_root_combinator(tool)
+        )
+    }
+
+
+def _has_root_combinator(tool: BaseTool) -> bool:
+    from langchain_anthropic import convert_to_anthropic_tool
+
+    schema = convert_to_anthropic_tool(tool).get("input_schema")
+    return isinstance(schema, dict) and any(key in schema for key in ("oneOf", "anyOf"))
 
 
 def insert_tool_changes(

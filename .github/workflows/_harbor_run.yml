@@ -110,10 +110,11 @@ on:
         type: string
         default: ""
       model_retries:
-        # Model-call retries for the Deep Agents `bare` graph (0 = none, the
-        # default). Every other harness rejects a non-zero value.
+        # Model-call retries for the Deep Agents `bare` graph. Empty keeps the
+        # graph's default (3); 0 turns retries off. Every other harness rejects
+        # a non-zero value.
         type: string
-        default: "0"
+        default: ""
       judge_models:
         # One grader for every LLM-judge verifier, including tau3 and DRBench. The DRBench
         # adapter registers this default with upstream's OpenAI routing allowlists. Other
@@ -371,7 +372,7 @@ jobs:
       HARBOR_N_RETRIES: ${{ inputs.n_retries || '0' }}
       HARBOR_AGENT_TIMEOUT_MULTIPLIER: ${{ inputs.agent_timeout_multiplier || '1.0' }}
       HARBOR_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
-      HARBOR_MODEL_RETRIES: ${{ inputs.model_retries || '0' }}
+      HARBOR_MODEL_RETRIES: ${{ inputs.model_retries }}
       HARBOR_ENV_BUILD_TIMEOUT_MULTIPLIER: ${{ inputs.env_build_timeout_multiplier || '1.0' }}
       HARBOR_OVERRIDE_STORAGE_MB: ${{ inputs.override_storage_mb || '0' }}
       HARBOR_DISABLE_VERIFICATION: ${{ inputs.disable_verification || 'false' }}
@@ -1046,19 +1047,22 @@ jobs:
           if [ "$HARBOR_CATEGORY" = "research" ]; then
             agent_env_args+=(--agent-env 'TAVILY_API_KEY=${TAVILY_API_KEY}')
           fi
-          # Opt-in model-call retries, read by the bare graph.
-          if ! [[ "$HARBOR_MODEL_RETRIES" =~ ^[0-9]+$ ]]; then
-            echo "::error::model_retries must be a non-negative integer: $HARBOR_MODEL_RETRIES"
-            exit 1
-          fi
-          if [ "$HARBOR_MODEL_RETRIES" != "0" ]; then
+          # Model-call retries, read by the bare graph. Empty keeps the graph's
+          # default; an explicit value (0 included) is forwarded.
+          if [ -n "$HARBOR_MODEL_RETRIES" ]; then
+            if ! [[ "$HARBOR_MODEL_RETRIES" =~ ^[0-9]+$ ]]; then
+              echo "::error::model_retries must be a non-negative integer: $HARBOR_MODEL_RETRIES"
+              exit 1
+            fi
             # Only the bare graph reads HARBOR_MODEL_RETRIES; reject the rest so a
             # run never reports retries it did not use.
-            if [ "$HARBOR_AGENT_IMPL" != "bare" ]; then
+            if [ "$HARBOR_AGENT_IMPL" != "bare" ] && [ "$HARBOR_MODEL_RETRIES" != "0" ]; then
               echo "::error::model_retries applies only to the bare graph, not $HARBOR_AGENT_IMPL"
               exit 1
             fi
-            agent_env_args+=(--agent-env "HARBOR_MODEL_RETRIES=$HARBOR_MODEL_RETRIES")
+            if [ "$HARBOR_AGENT_IMPL" = "bare" ]; then
+              agent_env_args+=(--agent-env "HARBOR_MODEL_RETRIES=$HARBOR_MODEL_RETRIES")
+            fi
           fi
           verifier_env_args=(
             # harbor-index (and other) verifiers are OpenAI LLM judges: they need

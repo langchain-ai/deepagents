@@ -4,6 +4,13 @@
 # with Docker or LangSmith sandboxes; terminal-bench is the default.
 # Models are selected via dropdown or comma-separated override.
 #
+# Picking a harness benchmark dataset from the dropdown (TB4 CPU-only, TBS,
+# APEX-Agents, Harvey LAB) runs it with the settings behind the published
+# harness benchmarks page, from libs/evals/benchmarks/suite.toml: the plot's
+# task subset, one shard per task, timeouts, judge, retries and Harbor pin
+# replace the matching inputs below. The model and harness still come from
+# this dispatch.
+#
 # Config (non-secret):
 #   OLLAMA_HOST is hardcoded to https://ollama.com in the workflow env for
 #   Ollama Cloud inference; it is not read from secrets.
@@ -30,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       dataset:
-        description: "Dataset to run through Harbor."
+        description: "Dataset to run through Harbor. The harness benchmark datasets (TB4 CPU-only, TBS, APEX-Agents, Harvey LAB) run the published page's task subset and settings from libs/evals/benchmarks/suite.toml."
         required: true
         default: "terminal-bench/terminal-bench-2"
         type: choice
@@ -40,6 +47,12 @@ on:
           - "sierra-research/tau3-bench"
           - "tau3-subset"
           - "harbor-index/harbor-index"
+          # Harness benchmark datasets: run with the page settings and task
+          # subsets from libs/evals/benchmarks/suite.toml.
+          - "terminal-bench/terminal-bench-cpu-only"
+          - "terminal-bench-science/terminal-bench-science"
+          - "mercor/apex-agents-1-1"
+          - "harveyai/lab"
       dataset_override:
         description: "Override: arbitrary Harbor dataset ref (e.g. 'owner/dataset'). Takes priority over the dataset dropdown when non-empty."
         required: false
@@ -206,6 +219,11 @@ on:
         required: false
         default: ""
         type: string
+      model_retries:
+        description: "Model-call retries for the bare graph. Empty keeps its default of 3; 0 turns retries off. Other harnesses reject a non-zero value."
+        required: false
+        default: ""
+        type: string
       judge_models:
         description: "Grader model for LLM-judge verifiers (e.g. harbor-index), used with an OpenAI judge. Prefer an independent grader, not the model under test."
         required: false
@@ -236,6 +254,21 @@ jobs:
       # Derived shard pool (dynamic dispatch) from the "🔒 Validate single
       # model + resource limits" step, for the run job's shard_parallel input.
       shard_parallel: ${{ steps.limits.outputs.shard_parallel }}
+      # Harness benchmark preset (empty unless the dataset is one of the suite's),
+      # used by the run job in place of the matching dispatch inputs.
+      benchmark: ${{ steps.preset.outputs.benchmark }}
+      dataset: ${{ steps.preset.outputs.dataset }}
+      include_tasks: ${{ steps.preset.outputs.include_tasks }}
+      n_shards: ${{ steps.preset.outputs.n_shards }}
+      sandbox_env: ${{ steps.preset.outputs.sandbox_env }}
+      rollouts: ${{ steps.preset.outputs.rollouts }}
+      concurrency: ${{ steps.preset.outputs.concurrency }}
+      n_retries: ${{ steps.preset.outputs.n_retries }}
+      reasoning_effort: ${{ steps.preset.outputs.reasoning_effort }}
+      agent_timeout_multiplier: ${{ steps.preset.outputs.agent_timeout_multiplier }}
+      env_build_timeout_multiplier: ${{ steps.preset.outputs.env_build_timeout_multiplier }}
+      harbor_package_override: ${{ steps.preset.outputs.harbor_package_override }}
+      judge_models: ${{ steps.preset.outputs.judge_models }}
     env:
       LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
     steps:
@@ -283,6 +316,24 @@ jobs:
       - name: "📋 Checkout Code"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: "📐 Apply harness benchmark preset"
+        # Writes the suite's settings when the dropdown dataset is a harness
+        # benchmark dataset (and no override or local path is set); writes
+        # nothing otherwise. Inputs via env; see benchmark_prep.py
+        # (unit-tested in test_benchmark_prep.py).
+        id: preset
+        env:
+          DATASET: ${{ (inputs.dataset_override == '' && inputs.dataset_path == '') && inputs.dataset || '' }}
+        run: |
+          python .github/scripts/evals/benchmark_prep.py
+          if [ -n "${GITHUB_OUTPUT:-}" ] && grep -q '^benchmark=' "$GITHUB_OUTPUT"; then
+            echo "Harness benchmark preset applied for ${DATASET}:" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "| Setting | Value |" >> "$GITHUB_STEP_SUMMARY"
+            echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+            grep -v '^include_tasks=' "$GITHUB_OUTPUT" | sed 's/^\([^=]*\)=\(.*\)$/| `\1` | `\2` |/' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: "🐍 Compute Harbor matrix"
         id: set-matrix
         run: python .github/scripts/evals/models.py harbor
@@ -301,9 +352,9 @@ jobs:
         # See validate_harbor_limits.py (unit-tested in test_validate_harbor_limits.py).
         id: limits
         env:
-          N_SHARDS: ${{ inputs.n_shards || '10' }}
-          CONCURRENCY: ${{ inputs.concurrency || '4' }}
-          ROLLOUTS: ${{ inputs.rollouts_per_task }}
+          N_SHARDS: ${{ steps.preset.outputs.n_shards || inputs.n_shards || '10' }}
+          CONCURRENCY: ${{ steps.preset.outputs.concurrency || inputs.concurrency || '4' }}
+          ROLLOUTS: ${{ steps.preset.outputs.rollouts || inputs.rollouts_per_task }}
           MODEL_MATRIX: ${{ steps.set-matrix.outputs.matrix }}
         run: python .github/scripts/evals/validate_harbor_limits.py
 
@@ -342,6 +393,8 @@ jobs:
     needs: prep
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
+    # A harness benchmark preset (needs.prep.outputs.*, empty for other
+    # datasets) takes precedence over the matching dispatch inputs.
     with:
       model: ${{ needs.prep.outputs.model }}
       category: ${{ needs.prep.outputs.category }}
@@ -350,22 +403,24 @@ jobs:
       agent_impl: ${{ inputs.agent_impl }}
       # Empty: the leaf derives the dataset name itself.
       langsmith_dataset: ${{ inputs.langsmith_dataset }}
-      rollouts: ${{ inputs.rollouts_per_task }}
-      n_shards: ${{ inputs.n_shards }}
+      rollouts: ${{ needs.prep.outputs.rollouts || inputs.rollouts_per_task }}
+      n_shards: ${{ needs.prep.outputs.n_shards || inputs.n_shards }}
       # Derived pool the shards drain through (dynamic dispatch), not n_shards
       # itself — see the prep job's "🔒 Validate single model + resource limits" step.
       shard_parallel: ${{ needs.prep.outputs.shard_parallel }}
-      concurrency: ${{ inputs.concurrency }}
-      sandbox_env: ${{ inputs.sandbox_env }}
-      n_retries: ${{ inputs.n_retries }}
-      n_tasks: ${{ inputs.n_tasks }}
-      include_tasks: ${{ inputs.include_tasks }}
-      agent_timeout_multiplier: ${{ inputs.agent_timeout_multiplier }}
-      reasoning_effort: ${{ inputs.reasoning_effort }}
-      env_build_timeout_multiplier: ${{ inputs.env_build_timeout_multiplier }}
+      concurrency: ${{ needs.prep.outputs.concurrency || inputs.concurrency }}
+      sandbox_env: ${{ needs.prep.outputs.sandbox_env || inputs.sandbox_env }}
+      n_retries: ${{ needs.prep.outputs.n_retries || inputs.n_retries }}
+      # A preset runs its whole task list (TB4: the whole dataset).
+      n_tasks: ${{ needs.prep.outputs.benchmark == '' && inputs.n_tasks || '0' }}
+      include_tasks: ${{ needs.prep.outputs.benchmark == '' && inputs.include_tasks || needs.prep.outputs.include_tasks }}
+      agent_timeout_multiplier: ${{ needs.prep.outputs.agent_timeout_multiplier || inputs.agent_timeout_multiplier }}
+      reasoning_effort: ${{ needs.prep.outputs.reasoning_effort || inputs.reasoning_effort }}
+      env_build_timeout_multiplier: ${{ needs.prep.outputs.env_build_timeout_multiplier || inputs.env_build_timeout_multiplier }}
       override_storage_mb: ${{ inputs.override_storage_mb }}
       disable_verification: ${{ inputs.disable_verification }}
       force_build: ${{ inputs.force_build }}
       prewarm_snapshots: ${{ inputs.prewarm_snapshots }}
-      harbor_package_override: ${{ inputs.harbor_package_override }}
-      judge_models: ${{ inputs.judge_models }}
+      harbor_package_override: ${{ needs.prep.outputs.harbor_package_override || inputs.harbor_package_override }}
+      judge_models: ${{ needs.prep.outputs.judge_models || inputs.judge_models }}
+      model_retries: ${{ inputs.model_retries }}

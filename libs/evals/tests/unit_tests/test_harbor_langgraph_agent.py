@@ -1050,25 +1050,29 @@ async def _bare_graph_kwargs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     return captured[0]
 
 
-async def test_make_bare_graph_adds_no_model_retry_by_default(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(("raw", "expected"), [(None, 3), ("", 3), ("5", 5)])
+async def test_make_bare_graph_retries_model_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str | None, expected: int
 ) -> None:
-    monkeypatch.delenv("HARBOR_MODEL_RETRIES", raising=False)
-    kwargs = await _bare_graph_kwargs(monkeypatch, tmp_path)
-    assert "middleware" not in kwargs
-
-
-async def test_make_bare_graph_retries_model_calls_when_asked(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("HARBOR_MODEL_RETRIES", "3")
+    if raw is None:
+        monkeypatch.delenv("HARBOR_MODEL_RETRIES", raising=False)
+    else:
+        monkeypatch.setenv("HARBOR_MODEL_RETRIES", raw)
     kwargs = await _bare_graph_kwargs(monkeypatch, tmp_path)
     middleware = kwargs["middleware"]
     assert isinstance(middleware, list)
     (retry,) = middleware
     assert isinstance(retry, ModelRetryMiddleware)
-    assert retry.max_retries == 3
+    assert retry.max_retries == expected
     assert retry.on_failure == "error"
+
+
+async def test_make_bare_graph_adds_no_model_retry_when_turned_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HARBOR_MODEL_RETRIES", "0")
+    kwargs = await _bare_graph_kwargs(monkeypatch, tmp_path)
+    assert "middleware" not in kwargs
 
 
 async def test_make_bare_graph_rejects_invalid_model_retries(

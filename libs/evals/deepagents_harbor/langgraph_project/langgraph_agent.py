@@ -516,16 +516,21 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
     )
 
 
-def _model_retries() -> int:
-    """Read the opt-in model-call retry count from `HARBOR_MODEL_RETRIES`.
+_DEFAULT_MODEL_RETRIES = 3
+"""Model-call retries for a bare eval run that does not set `HARBOR_MODEL_RETRIES`."""
 
-    Unset or `0` keeps the bare graph on SDK defaults (no retry), which is how
-    benchmark runs are scored unless a run asks for retries explicitly.
+
+def _model_retries() -> int:
+    """Read the model-call retry count from `HARBOR_MODEL_RETRIES`.
+
+    Unset uses `_DEFAULT_MODEL_RETRIES`, so a transient provider error does not
+    end a trial. `0` turns retries off. The SDK itself adds no retry; this
+    default applies only to eval runs of the bare graph.
 
     Raises:
         ValueError: If the value is not a non-negative integer.
     """
-    raw = os.environ.get("HARBOR_MODEL_RETRIES", "").strip() or "0"
+    raw = os.environ.get("HARBOR_MODEL_RETRIES", "").strip() or str(_DEFAULT_MODEL_RETRIES)
     if not raw.isdigit():
         msg = f"`HARBOR_MODEL_RETRIES` must be a non-negative integer, got {raw!r}"
         raise ValueError(msg)

@@ -1,12 +1,12 @@
 # Publish approved harness benchmark runs to the Hex dashboard.
 #
-# A harness benchmark run (harbor.yml, dispatched from a PR's branch) appends
-# its rows to src_deepagents_benchmarks and comments its numbers on the PR. To
-# show a run on the Hex dashboard, someone with write access comments
-# `/publish-evals <run id>` on the PR. When that PR merges, this workflow
-# appends the approved runs' summaries to
-# src_deepagents_benchmarks_published.results, which Hex reads, and comments on
-# the PR with what it published.
+# A harness benchmark run (harbor.yml, dispatched from a PR's branch) comments
+# its numbers on the PR; branch runs write nothing to BigQuery, and their
+# traces stay in LangSmith. To show a run on the Hex dashboard, someone with
+# write access comments `/publish-evals <run id>` on the PR. When that PR
+# merges, this workflow appends the approved runs' summaries
+# (src_deepagents_benchmarks.results) and trials (.trials), which Hex reads,
+# and comments on the PR with what it published.
 #
 # Only this workflow on main can sign in as the publisher (langchainplus
 # analytics Terraform), so a branch can't change what Hex shows. Approvals are
@@ -50,7 +50,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           python3 .github/scripts/evals/benchmark_publish.py --repo "$REPO" --sha "$SHA" --out-dir _publish
-          if [ -s _publish/published.jsonl ]; then
+          if [ -s _publish/results.jsonl ]; then
             echo "rows=true" >> "$GITHUB_OUTPUT"
           fi
           if [ -s _publish/comment.md ]; then
@@ -71,18 +71,25 @@ jobs:
 
       - name: "📥 Append published rows to BigQuery"
         if: ${{ steps.collect.outputs.rows == 'true' }}
-        # Streaming insert: append-only, no BigQuery job. Creates the table
-        # from the script's schema on first use.
+        # Streaming inserts: append-only, no BigQuery job. Creates a missing
+        # table from the script's schema. Trials go first, so results (what Hex
+        # charts) never point at a run without its trials.
         env:
-          TABLE: ${{ vars.DEEPAGENTS_BENCHMARKS_PUBLISHED_TABLE || 'langchain-prod:src_deepagents_benchmarks_published.results' }}
+          BQ_DATASET: ${{ vars.DEEPAGENTS_BENCHMARKS_DATASET || 'langchain-prod:src_deepagents_benchmarks' }}
         run: |
-          bq=(bq --project_id="${TABLE%%:*}")
-          "${bq[@]}" show "$TABLE" >/dev/null 2>&1 || "${bq[@]}" mk --table "$TABLE" _publish/results.schema.json
-          out="$("${bq[@]}" insert "$TABLE" _publish/published.jsonl 2>&1)" || { echo "$out"; exit 1; }
-          echo "$out"
-          # bq insert reports rejected rows without failing.
-          if grep -qi "error" <<<"$out"; then exit 1; fi
-          echo "Published $(wc -l < _publish/published.jsonl) rows to $TABLE." >> "$GITHUB_STEP_SUMMARY"
+          bq=(bq --project_id="${BQ_DATASET%%:*}")
+          append() {
+            "${bq[@]}" show "$BQ_DATASET.$1" >/dev/null 2>&1 \
+              || "${bq[@]}" mk --table "$BQ_DATASET.$1" "_publish/$1.schema.json"
+            [ -s "_publish/$1.jsonl" ] || return 0
+            out="$("${bq[@]}" insert "$BQ_DATASET.$1" "_publish/$1.jsonl" 2>&1)" || { echo "$out"; return 1; }
+            echo "$out"
+            # bq insert reports rejected rows without failing.
+            if grep -qi "error" <<<"$out"; then return 1; fi
+          }
+          append trials
+          append results
+          echo "Published $(wc -l < _publish/results.jsonl) results and $(wc -l < _publish/trials.jsonl) trials to $BQ_DATASET." >> "$GITHUB_STEP_SUMMARY"
 
       - name: "💬 Comment on the PR"
         if: ${{ steps.collect.outputs.pr != '' }}

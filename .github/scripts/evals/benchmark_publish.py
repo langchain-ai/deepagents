@@ -4,19 +4,21 @@
 Runs in `benchmark_publish.yml` on every push to main. Finds the PR merged as
 that commit and reads its `/publish-evals <run id>` comments. A comment counts
 when its author has write access, and its run is an "Evals - Harbor" run
-dispatched from the PR's branch. For each approved run it downloads the run
-rows (`benchmark-rows-*` artifacts, see `benchmark_rows.py`) and writes to
-`--out-dir`:
+dispatched from the PR's branch. For each approved run it downloads the rows
+the run built (`benchmark-rows-*` artifacts, see `benchmark_rows.py`) and
+writes to `--out-dir`, for the `src_deepagents_benchmarks` tables Hex reads:
 
-- `published.jsonl`: one row per benchmark, model and harness for
-  `src_deepagents_benchmarks_published.results`, which the Hex dashboard reads.
-  When several approved runs cover the same benchmark, model and harness, the
-  last approval wins.
-- `results.schema.json`: that table's BigQuery schema.
+- `results.jsonl`: one row per benchmark, model and harness: the run summary,
+  who approved it, the PR and the merge commit. When several approved runs
+  cover the same benchmark, model and harness, the last approval wins.
+- `trials.jsonl`: the trials of the runs in `results.jsonl`, for per-task
+  detail.
+- `results.schema.json`, `trials.schema.json`: the tables' BigQuery schemas.
 - `comment.md`: what was published, and which approvals were skipped and why.
 
-Rows are appended, never replaced: Hex shows the latest published row for each
-benchmark, model and harness.
+This is the only way rows reach BigQuery: branch runs write nothing, and their
+results stay in LangSmith. Rows are appended, never replaced: Hex shows the
+latest published row for each benchmark, model and harness.
 """
 
 from __future__ import annotations
@@ -34,15 +36,15 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from benchmark_rows import RUN_SCHEMA, bigquery_schema  # noqa: E402
+from benchmark_rows import RUN_SCHEMA, TRIAL_SCHEMA, bigquery_schema  # noqa: E402
 
 Gh = Callable[..., str]
 
 COMMAND = re.compile(r"^/publish-evals\s+(\d+)\s*$", re.MULTILINE)
 HARBOR_WORKFLOW = ".github/workflows/harbor.yml"
 KEY = ("benchmark", "model", "harness")
-# Run columns copied onto a published row; the rest of a run row stays in
-# src_deepagents_benchmarks.runs.
+# Run columns copied onto a published row; the rest of a run row (workflow,
+# actor, timings) only matters for the PR.
 RUN_COLUMNS = (
     "run_id",
     "run_attempt",
@@ -129,8 +131,15 @@ def run_problem(repo: str, run_id: str, branch: str, run: Gh) -> str | None:
     return None
 
 
-def run_rows(repo: str, run_id: str, run: Gh) -> list[dict[str, Any]]:
-    """Download a run's row artifacts and return its run rows."""
+Rows = list[dict[str, Any]]
+
+
+def _key(row: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(row.get(k) for k in KEY)
+
+
+def run_rows(repo: str, run_id: str, run: Gh) -> tuple[Rows, Rows]:
+    """Download a run's row artifacts and return its (run rows, trial rows)."""
     with tempfile.TemporaryDirectory() as tmp:
         try:
             run(
@@ -138,14 +147,17 @@ def run_rows(repo: str, run_id: str, run: Gh) -> list[dict[str, Any]]:
                 "--pattern", "benchmark-rows-*", "--dir", tmp,
             )  # fmt: skip
         except subprocess.CalledProcessError:
-            return []
-        rows = [
-            json.loads(line)
-            for path in sorted(Path(tmp).rglob("run.jsonl"))
-            for line in path.read_text().splitlines()
-            if line
-        ]
-    return rows
+            return [], []
+        return _read_all(Path(tmp), "run.jsonl"), _read_all(Path(tmp), "trials.jsonl")
+
+
+def _read_all(root: Path, name: str) -> Rows:
+    return [
+        json.loads(line)
+        for path in sorted(root.rglob(name))
+        for line in path.read_text().splitlines()
+        if line
+    ]
 
 
 def published_row(
@@ -171,6 +183,7 @@ class Collector:
         """Hold the merge being published."""
         self.repo, self.sha, self.pr, self.run = repo, sha, pr, run
         self.rows: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.trials: dict[tuple[Any, ...], Rows] = {}
         self.skipped: list[str] = []
         self._writers: dict[str, bool] = {}
 
@@ -178,15 +191,20 @@ class Collector:
         """Publish an approval's run, or record why it was skipped."""
         run_id, author = approval["run_id"], approval["author"]
         problem = self._problem(run_id, author)
-        rows = [] if problem else run_rows(self.repo, run_id, self.run)
+        rows, trials = ([], []) if problem else run_rows(self.repo, run_id, self.run)
         if not problem and not rows:
             problem = "no benchmark rows in its artifacts"
         if problem:
             self.skipped.append(f"`/publish-evals {run_id}` by @{author}: {problem}")
             return
         for row in self._latest_attempts(rows):
-            key = tuple(row.get(k) for k in KEY)
+            key = _key(row)
             self.rows[key] = published_row(row, approval, self.pr, self.sha)
+            self.trials[key] = [
+                t
+                for t in trials
+                if _key(t) == key and t.get("run_attempt") == row.get("run_attempt")
+            ]
 
     def _problem(self, run_id: str, author: str) -> str | None:
         if author not in self._writers:
@@ -201,7 +219,7 @@ class Collector:
         """Keep each benchmark, model and harness's latest run attempt."""
         latest: dict[tuple[Any, ...], dict[str, Any]] = {}
         for row in sorted(rows, key=lambda r: r.get("run_attempt") or 0):
-            latest[tuple(row.get(k) for k in KEY)] = row
+            latest[_key(row)] = row
         return list(latest.values())
 
 
@@ -225,9 +243,10 @@ def render_comment(collector: Collector) -> str:
 def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
     """Write the merged PR's approved rows and comment; return the row count."""
     out.mkdir(parents=True, exist_ok=True)
-    (out / "results.schema.json").write_text(
-        json.dumps(bigquery_schema(PUBLISHED_SCHEMA), indent=2) + "\n"
-    )
+    for table, schema in (("results", PUBLISHED_SCHEMA), ("trials", TRIAL_SCHEMA)):
+        (out / f"{table}.schema.json").write_text(
+            json.dumps(bigquery_schema(schema), indent=2) + "\n"
+        )
     pr = merged_pr(repo, sha, run)
     found = approvals(_comments(repo, pr, run)) if pr else []
     if not pr or not found:
@@ -236,10 +255,16 @@ def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
     for approval in found:
         collector.add(approval)
     rows = list(collector.rows.values())
-    (out / "published.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    trials = [t for ts in collector.trials.values() for t in ts]
+    _write_jsonl(out / "results.jsonl", rows)
+    _write_jsonl(out / "trials.jsonl", trials)
     (out / "comment.md").write_text(render_comment(collector))
     (out / "pr").write_text(f"{pr['number']}\n")
     return len(rows)
+
+
+def _write_jsonl(path: Path, rows: Rows) -> None:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
 def _comments(repo: str, pr: dict[str, Any], run: Gh) -> list[dict[str, Any]]:

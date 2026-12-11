@@ -191,10 +191,15 @@ class ExtensionRuntimeMiddleware(AgentMiddleware):
         live = {item.name: item.unit for item in self._registry.tool_units()}
         bound = {tool_name(tool) for tool in request.tools}
         stored = _stored_disclosures(request.state)
-        if stored is not None:
-            stored = {k: v for k, v in stored.items() if k not in bound}
+        # A name now bound in the graph's tools is shown live from there, so its
+        # entry is pruned from the record and its calls aren't checked against it.
+        kept = (
+            None
+            if stored is None
+            else {name: entry for name, entry in stored.items() if name not in bound}
+        )
         unbound = {name: tool for name, tool in live.items() if name not in bound}
-        disclosures = _next_disclosures(stored, unbound, request.messages)
+        disclosures = _next_disclosures(kept, unbound, request.messages)
         request = _expose(request, live, disclosures)
         return request, None if disclosures == stored else disclosures
 

@@ -196,6 +196,12 @@ def _run_tool(
     return middleware.wrap_tool_call(request, handler)
 
 
+@tool("existing")
+def _existing_v2(path: str = ".") -> str:
+    """Represent a graph-bound tool whose extension now has a new schema."""
+    return path
+
+
 @tool("late")
 def _late_tool_v2(path: str = ".") -> str:
     """Return a marker for a changed late registration."""
@@ -267,6 +273,22 @@ def test_lost_anchor_refreshes_live_tools_and_drops_removed_ones(
     _, record = _call(middleware, _anthropic(), messages, {**stale, **removed})
     assert record == {"late": {"anchor": "s1", "schema": _schema(_late_tool_v2)}}
     assert _run_tool(middleware, "late", record).content == "."
+
+
+def test_tool_now_bound_in_the_graph_leaves_the_record(tmp_path: Path) -> None:
+    """A recorded tool later bound in the graph's tools is shown and run live."""
+    registry = ExtensionRegistry()
+    registry.add_tool(_existing_v2, SourceInfo(tmp_path / "extension.py"))
+    middleware = ExtensionRuntimeMiddleware(registry)
+    messages: list[AnyMessage] = [HumanMessage("hi", id="h1")]
+    stale = {"existing": {"anchor": "h1", "schema": _schema(_existing)}}
+
+    request, record = _call(middleware, _anthropic(), messages, stale)
+    assert record == {}
+    assert [_schema(t) for t in request.tools if isinstance(t, BaseTool)] == [
+        _schema(_existing_v2)
+    ]
+    assert _run_tool(middleware, "existing", record).content == "."
 
 
 def test_unrecorded_tool_call_dispatches_through_the_registry(

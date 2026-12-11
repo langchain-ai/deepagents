@@ -36,7 +36,12 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from benchmark_rows import RUN_SCHEMA, TRIAL_SCHEMA, bigquery_schema  # noqa: E402
+from benchmark_rows import (  # noqa: E402
+    RUN_SCHEMA,
+    TRIAL_SCHEMA,
+    Schema,
+    bigquery_schema,
+)
 
 Gh = Callable[..., str]
 
@@ -243,6 +248,21 @@ def render_comment(collector: Collector) -> str:
     return "\n".join(lines) + "\n"
 
 
+def streamable(row: dict[str, Any], schema: Schema) -> dict[str, Any]:
+    """Return the row with its `JSON` columns encoded as strings.
+
+    `bq insert` streams rows through `tabledata.insertAll`, which takes a `JSON`
+    column as a JSON-encoded string, not as a nested object.
+    """
+    json_columns = {name for name, kind, _ in schema if kind == "JSON"}
+    return {
+        k: json.dumps(v)
+        if k in json_columns and not isinstance(v, (str, type(None)))
+        else v
+        for k, v in row.items()
+    }
+
+
 def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
     """Write the merged PR's approved rows and comment; return the row count."""
     out.mkdir(parents=True, exist_ok=True)
@@ -258,7 +278,9 @@ def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
     for approval in found:
         collector.add(approval)
     rows = list(collector.rows.values())
-    trials = [t for ts in collector.trials.values() for t in ts]
+    trials = [
+        streamable(t, TRIAL_SCHEMA) for ts in collector.trials.values() for t in ts
+    ]
     _write_jsonl(out / "results.jsonl", rows)
     _write_jsonl(out / "trials.jsonl", trials)
     (out / "comment.md").write_text(render_comment(collector))

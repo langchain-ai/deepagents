@@ -14,7 +14,9 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.runnables.config import ensure_config
 from langchain_openai import ChatOpenAI
+from langgraph.constants import TAG_NOSTREAM
 from pydantic import Field
 
 from deepagents_talon.background import _IN_SUBAGENT
@@ -38,6 +40,8 @@ from tests.test_host import BlockingAgent, _config, _wait_for_request
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from langchain_core.runnables import RunnableConfig
 
 
 class ReplyModel(FakeMessagesListChatModel):
@@ -656,6 +660,26 @@ async def test_summary_reuses_the_agent_prompt_prefix(tmp_path: Path) -> None:
     assert history == request.messages[: len(history)]
     assert "Do not call any tools" in instructions.text
     assert "the summary" in main.messages[0].text
+
+
+async def test_summary_call_is_tagged_nostream_without_internal_call_metadata(
+    tmp_path: Path,
+) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    configs: list[RunnableConfig] = []
+
+    async def handler(_seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        configs.append(ensure_config())
+        reply = "the summary" if len(configs) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    await middleware.awrap_model_call(request, handler)
+
+    summary, main = configs
+    assert TAG_NOSTREAM in summary["tags"]
+    assert summary["metadata"]["lc_source"] == "summarization"
+    assert "lc_internal_call" not in summary["metadata"]
+    assert TAG_NOSTREAM not in main["tags"]
 
 
 async def test_summary_falls_back_when_the_agent_calls_a_tool(tmp_path: Path) -> None:

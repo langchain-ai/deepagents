@@ -225,9 +225,9 @@ on:
         default: ""
         type: string
       judge_models:
-        description: "Grader model for LLM-judge verifiers (e.g. harbor-index), used with an OpenAI judge. Prefer an independent grader, not the model under test."
+        description: "Grader model for LLM-judge verifiers (e.g. harbor-index). Empty uses gpt-5.6-luna, or the benchmark's judge for a harness benchmark dataset (GLM-5.3 for APEX-Agents). Prefer an independent grader, not the model under test."
         required: false
-        default: "gpt-5.6-luna"
+        default: ""
         type: string
 permissions:
   contents: read
@@ -422,5 +422,5 @@ jobs:
       force_build: ${{ inputs.force_build }}
       prewarm_snapshots: ${{ inputs.prewarm_snapshots }}
       harbor_package_override: ${{ needs.prep.outputs.harbor_package_override || inputs.harbor_package_override }}
-      judge_models: ${{ needs.prep.outputs.judge_models || inputs.judge_models }}
+      judge_models: ${{ inputs.judge_models || needs.prep.outputs.judge_models }}
       model_retries: ${{ inputs.model_retries }}

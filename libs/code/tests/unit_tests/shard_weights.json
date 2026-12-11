@@ -154,7 +154,6 @@
   "test_resume_state.py": 0.06,
   "test_resume_workspace_errors.py": 0.11,
   "test_rubric_cli.py": 0.0,
-  "test_run_queue_wakeup.py": 0.0,
   "test_sandbox_config.py": 0.06,
   "test_sandbox_factory.py": 0.61,
   "test_sandbox_provider.py": 0.0,

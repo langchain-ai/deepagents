@@ -442,8 +442,7 @@ asyncio.run(main())
     ) -> None:
         """Sandbox creation must not run sync blocking I/O on the event loop.
 
-        `langgraph dev` arms the blockbuster guard
-        (`langgraph_runtime_inmem/queue.py` -> `_enable_blockbuster`), which
+        `langgraph dev` arms the blockbuster guard, which
         raises `BlockingError` when a patched blocking call runs on the
         asyncio loop. `_make_graphs` creates the sandbox synchronously, so
         `dcode --sandbox <provider>` fails the server readiness check with

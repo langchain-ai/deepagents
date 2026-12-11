@@ -79,6 +79,38 @@ async def test_oversized_tail_fits_before_send(*, asynchronous: bool, trigger: i
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("irreducible", [False, True])
+async def test_retained_media_recovery(*, asynchronous: bool, irreducible: bool) -> None:
+    request = _request(limit=10_000)
+    request.messages[-1].content = [
+        {"type": "text", "text": "Recording retrieved."},
+        {"type": "file", "mime_type": "audio/wav", "base64": "A" * 400},
+        {"type": "file", "mime_type": "video/quicktime", "base64": "A" * 20_000},
+    ]
+    if irreducible:
+        request = request.override(system_message=SystemMessage(content="s" * 10_000))
+
+    def handler(current: ModelRequest) -> ModelResponse:
+        assert not irreducible
+        assert _count(current.messages) <= 9500
+        assert isinstance(current.messages[-1], ToolMessage)
+        blocks = current.messages[-1].content_blocks
+        assert [block["type"] for block in blocks] == ["text", "file", "text"]
+        assert blocks[1]["base64"] == "A" * 400
+        assert "video/quicktime" in blocks[2]["text"]
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    middleware = _middleware(request, MockBackend())
+    if irreducible:
+        with pytest.raises(ContextOverflowError, match="above the input budget"):
+            await _invoke(middleware, request, handler, asynchronous=asynchronous)
+    else:
+        result = await _invoke(middleware, request, handler, asynchronous=asynchronous)
+        assert isinstance(result, ExtendedModelResponse)
+        assert result.model_response.result[0].content == "done"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("profile", [None, {}, {"max_input_tokens": True}])
 @pytest.mark.parametrize("trigger", [1, 100])
 @pytest.mark.parametrize("overflow", [False, True])

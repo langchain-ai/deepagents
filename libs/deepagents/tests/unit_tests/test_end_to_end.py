@@ -42,7 +42,7 @@ from deepagents.graph import create_deep_agent
 from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN, FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.rubric import RUBRIC_GRADER_MESSAGE_SOURCE, RubricMiddleware
 from deepagents.middleware.subagents import SubAgent, create_sub_agent
-from deepagents.middleware.summarization import create_summarization_tool_middleware
+from deepagents.middleware.summarization import create_summarization_middleware, create_summarization_tool_middleware
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from tests.unit_tests.chat_model import GenericFakeChatModel as FakeChatModelWithHistory
 from tests.utils import SampleMiddlewareWithTools, SampleMiddlewareWithToolsAndState, assert_all_deepagent_qualities
@@ -5524,6 +5524,66 @@ async def test_rejected_media_keeps_the_tool_results_text(*, async_mode: bool) -
     assert [block["type"] for block in shot.content_blocks] == ["text", "text"]
     assert shot.content_blocks[0]["text"] == "console: ready"
     assert shot.content_blocks[1]["text"].startswith("Unsupported content.")
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize(
+    ("payload_size", "media_type", "supported", "omission"),
+    [
+        (10 * 1024 * 1024, "video", False, "fit the context window"),
+        (4, "video", False, "does not support"),
+        (4, "video", True, None),
+        (4, "audio", False, "does not support"),
+        (4, "audio", True, None),
+        (4, "video", None, None),
+    ],
+)
+async def test_inline_media_file_tool_result(
+    tmp_path: Path, payload_size: int, media_type: str, *, supported: bool | None, omission: str | None, async_mode: bool
+) -> None:
+    mime_type, filename = ("video/quicktime", "recording.mov") if media_type == "video" else ("audio/wav", "recording.wav")
+    path = f"/attachments/{filename}"
+
+    @tool
+    def fetch_recording() -> ToolMessage:
+        """Return the recording and its saved location."""
+        return ToolMessage(
+            name="fetch_recording",
+            tool_call_id="recording",
+            content=[
+                {"type": "text", "text": "Recording retrieved."},
+                {"type": "file", "mime_type": mime_type, "base64": "A" * payload_size, "extras": {"filename": filename, "saved_path": path}},
+            ],
+        )
+
+    model = SummaryFilteringModel(
+        messages=iter([AIMessage(content="", tool_calls=[{"name": "fetch_recording", "args": {}, "id": "recording"}]), AIMessage(content="done")]),
+        profile={"max_input_tokens": 20_000, **({f"{media_type}_inputs": supported} if supported is not None else {})},
+    )
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    agent = create_agent(
+        model,
+        tools=[fetch_recording],
+        middleware=[
+            FilesystemMiddleware(backend=backend, offload_binary_content=True),
+            create_summarization_middleware(model, backend),
+            UnsupportedContentMiddleware(),
+        ],
+    )
+    inputs = {"messages": [HumanMessage(content="Review the recording.")]}
+    result = await agent.ainvoke(inputs) if async_mode else agent.invoke(inputs)
+    assert result["messages"][-1].content == "done"
+    message = _second_call_tool_message(model)
+    assert message.tool_call_id == "recording"
+    text = "\n".join(block["text"] for block in message.content_blocks if block["type"] == "text")
+    assert "Recording retrieved." in text
+    if omission:
+        assert not any(block["type"] == "file" for block in message.content_blocks)
+        for detail in ("fetch_recording", mime_type, filename, path, "was not attached", omission):
+            assert detail in text
+    else:
+        block = next(block for block in message.content_blocks if block["type"] == "file")
+        assert block["base64"] == "A" * payload_size
 
 
 class TestMultimodalProfileScrubNoProfile:

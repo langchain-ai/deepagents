@@ -103,8 +103,10 @@ from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from deepagents.backends import CompositeBackend
+from deepagents.middleware._blob_offload import _inline_payload
 from deepagents.middleware._overflow_clip import _aclip_overflow_tail, _clip_overflow_tail
 from deepagents.middleware._utils import append_to_system_message
+from deepagents.middleware.unsupported_content import _omitted_media_placeholder
 
 _MEDIA_REFERENCE_SUMMARY_PROMPT = """<media_reference_information>
 Conversation history may include XML media reference tags, for example:
@@ -1592,6 +1594,36 @@ A condensed summary follows:
         count = total_tokens if total_tokens is not None else self._count_tokens(request.messages, request.system_message, request.tools)
         return count > budget
 
+    def _reduce_retained_media(self, request: ModelRequest, original: ModelRequest, error: Exception | None) -> ModelRequest:
+        """Omit the largest inline payloads until the complete request can be sent."""
+        budget = self._input_budget(request)
+        if error is not None:
+            retry_limit = self._count_tokens(original.messages, original.system_message, original.tools) - 1
+            budget = retry_limit if budget is None else min(budget, retry_limit)
+        if budget is None or self._count_tokens(request.messages, request.system_message, request.tools) <= budget:
+            return request
+
+        messages = list(request.messages)
+        candidates = []
+        for message_index, message in enumerate(messages):
+            if not isinstance(message, (HumanMessage, ToolMessage)) or not isinstance(message.content, list):
+                continue
+            for block_index, block in enumerate(message.content):
+                if isinstance(block, dict) and (payload := _inline_payload(block)):
+                    candidates.append((len(payload[0]), message_index, block_index, block, payload[1]))
+
+        for _, message_index, block_index, block, mime_type in sorted(candidates, key=lambda candidate: candidate[0], reverse=True):
+            message = messages[message_index]
+            content = list(message.content)
+            content[block_index] = _omitted_media_placeholder(
+                block, message, reason="the request needed to fit the context window", mime_type=mime_type
+            )
+            messages[message_index] = message.model_copy(update={"content": content})
+            request = request.override(messages=messages)
+            if self._count_tokens(request.messages, request.system_message, request.tools) <= budget:
+                break
+        return request
+
     def _check_reduction(self, original: ModelRequest, reduced: ModelRequest, error: Exception | None) -> None:
         """Never resend an unchanged rejected request or a known oversized request."""
         count = self._count_tokens(reduced.messages, reduced.system_message, reduced.tools)
@@ -1613,6 +1645,7 @@ A condensed summary follows:
         """Check the complete request and allow one strictly smaller tail recovery."""
         original = rejected if rejected is not None else request
         replacements: list[AnyMessage] = []
+        media_reduced = False
         if error is not None or self._over_budget(request):
             messages, replacements = _clip_overflow_tail(
                 request.messages,
@@ -1623,13 +1656,16 @@ A condensed summary follows:
                 large_tool_results_prefix=self._large_tool_results_prefix,
             )
             request = request.override(messages=messages)
+            reduced = self._reduce_retained_media(request, original, error)
+            media_reduced = reduced is not request
+            request = reduced
             self._check_reduction(original, request, error)
         try:
             return handler(request), replacements
         except Exception as exc:
             if not _is_context_overflow(exc):
                 raise
-            if error is not None or replacements:
+            if error is not None or replacements or media_reduced:
                 self._raise_recovery_exhausted(exc)
             return self._call_with_budget(request, handler, error=exc)
 
@@ -1644,6 +1680,7 @@ A condensed summary follows:
         """Check the complete request and allow one strictly smaller tail recovery."""
         original = rejected if rejected is not None else request
         replacements: list[AnyMessage] = []
+        media_reduced = False
         if error is not None or self._over_budget(request):
             messages, replacements = await _aclip_overflow_tail(
                 request.messages,
@@ -1654,13 +1691,16 @@ A condensed summary follows:
                 large_tool_results_prefix=self._large_tool_results_prefix,
             )
             request = request.override(messages=messages)
+            reduced = self._reduce_retained_media(request, original, error)
+            media_reduced = reduced is not request
+            request = reduced
             self._check_reduction(original, request, error)
         try:
             return await handler(request), replacements
         except Exception as exc:
             if not _is_context_overflow(exc):
                 raise
-            if error is not None or replacements:
+            if error is not None or replacements or media_reduced:
                 self._raise_recovery_exhausted(exc)
             return await self._acall_with_budget(request, handler, error=exc)
 

@@ -42,22 +42,19 @@ _TOOL_MESSAGE_FIELD_BY_BLOCK_TYPE: Final[Mapping[str, str]] = {
 _PDF_MIME_TYPE: Final = "application/pdf"
 
 
+def _inline_av_type(block: ContentBlock) -> str | None:
+    """Identify audio and video carried as inline file blocks."""
+    if block["type"] == "file" and "base64" in block:
+        mime_type = block.get("mime_type") or ""
+        media_type, separator, _ = mime_type.lower().partition("/")
+        if separator and media_type in {"audio", "video"}:
+            return media_type
+    return None
+
+
 def _profile_accepts(block: ContentBlock, profile: Mapping[str, Any], *, in_tool_message: bool) -> bool:
-    """Return whether `profile` accepts `block`.
-
-    Missing `ModelProfile` fields read as supported, since profile coverage is
-    incomplete; only an explicit `False` rejects a block.
-
-    Args:
-        block: The input content block under consideration.
-        profile: The active model's profile, or an empty mapping if it has none.
-        in_tool_message: Whether `block` sits in a `ToolMessage`, which some
-            providers gate separately from ordinary input.
-
-    Returns:
-        `True` unless a profile field explicitly rejects the block.
-    """
-    block_type = block["type"]
+    """Return whether the profile explicitly allows or has no data for the block."""
+    block_type = _inline_av_type(block) or block["type"]
     field = _PROFILE_FIELD_BY_BLOCK_TYPE.get(block_type)
     if field is None:
         return True
@@ -78,8 +75,8 @@ def _profile_accepts(block: ContentBlock, profile: Mapping[str, Any], *, in_tool
 
 
 def _is_inline_document(block: ContentBlock) -> bool:
-    """Return whether `block` is a non-PDF base64 `file`, which no profile field describes."""
-    return block["type"] == "file" and "base64" in block and block.get("mime_type") != _PDF_MIME_TYPE
+    """Identify inline documents without a corresponding profile field."""
+    return block["type"] == "file" and "base64" in block and block.get("mime_type") != _PDF_MIME_TYPE and _inline_av_type(block) is None
 
 
 def _openai_file_model_types() -> tuple[type[Any], ...]:
@@ -99,6 +96,27 @@ def _openai_file_model_types() -> tuple[type[Any], ...]:
 def _openai_responses_accepts(block: ContentBlock, model: BaseChatModel) -> bool:
     """Return whether `model` is an OpenAI Responses model accepting `block`'s MIME type."""
     return block.get("mime_type") in _OPENAI_FILE_MIME_TYPES and isinstance(model, _openai_file_model_types()) and bool(model.use_responses_api)
+
+
+def _omitted_media_placeholder(block: Mapping[str, object], message: AnyMessage, *, reason: str, mime_type: str | None = None) -> dict[str, str]:
+    """Describe an omitted attachment and retain any available file details."""
+    extras = block.get("extras")
+    extras = extras if isinstance(extras, dict) else {}
+    filename = block.get("filename") or extras.get("filename")
+    path = (
+        block.get("saved_path")
+        or extras.get("saved_path")
+        or block.get("file_path")
+        or extras.get("file_path")
+        or message.additional_kwargs.get("read_file_path")
+        or message.additional_kwargs.get("saved_path")
+    )
+    source = (message.name or "tool result") if isinstance(message, ToolMessage) else "attachment"
+    media_mime = mime_type or block.get("mime_type") or "unknown MIME type"
+    details = f" {filename}" if filename else ""
+    if path:
+        details += f" (saved at {path})"
+    return {"type": "text", "text": f"[{source}: media{details} ({media_mime}) was not attached because {reason}.]"}
 
 
 def _read_file_placeholder(block: ContentBlock, message: AnyMessage) -> ContentBlock:
@@ -155,6 +173,8 @@ class UnsupportedContentMiddleware(AgentMiddleware[AgentState[ResponseT], Contex
 
     def _replace(self, block: ContentBlock, message: AnyMessage) -> ContentBlock:
         """Build the text block replacing a `block` the active model can't accept."""
+        if _inline_av_type(block):
+            return cast("ContentBlock", _omitted_media_placeholder(block, message, reason="this model does not support this media type"))
         return _read_file_placeholder(block, message)
 
     def _filter_message(self, message: AnyMessage, *, model: BaseChatModel) -> AnyMessage:

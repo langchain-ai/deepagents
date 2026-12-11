@@ -139,3 +139,33 @@ def test_comment_compares_each_run_and_says_how_to_publish(
 def test_comment_without_runs_fails(mod: ModuleType, tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="no benchmark runs"):
         mod.main(["comment", "--rows-dir", str(tmp_path), "--out", str(tmp_path / "c")])
+
+
+RUN_URL = "https://smith.langchain.com/o/t/datasets/d1/compare?selectedSessions=e1"
+
+
+@pytest.mark.parametrize(
+    ("run", "baseline", "cell"),
+    [
+        (
+            {"langsmith_url": RUN_URL, "langsmith_dataset_id": "d1"},
+            {"langsmith_experiment_id": "e0", "langsmith_dataset_id": "d1"},
+            f"[compare]({RUN_URL},e0)",
+        ),
+        (
+            {"langsmith_url": RUN_URL, "langsmith_dataset_id": "d1"},
+            {"langsmith_experiment_id": "e0", "langsmith_dataset_id": "d2"},
+            f"[run]({RUN_URL})",
+        ),
+        ({"langsmith_url": RUN_URL}, None, f"[run]({RUN_URL})"),
+        ({}, {"langsmith_experiment_id": "e0"}, "—"),
+    ],
+    ids=["same-dataset", "other-dataset", "no-baseline", "no-experiment"],
+)
+def test_langsmith_link_compares_only_experiments_of_one_dataset(
+    mod: ModuleType,
+    run: dict[str, Any],
+    baseline: dict[str, Any] | None,
+    cell: str,
+) -> None:
+    assert mod.table_row(_run(**run), baseline).endswith(f"| {cell} |")

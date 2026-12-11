@@ -60,6 +60,22 @@ def _change(current: float | None, baseline: float | None) -> str:
     return f"{(current - baseline) * 100:+.1f} pts"
 
 
+def langsmith_cell(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
+    """Link the run's experiment, compared with the published one when possible.
+
+    LangSmith compares experiments of one dataset, so a baseline on another
+    dataset (or one published before links were recorded) gets the run alone.
+    """
+    url = run.get("langsmith_url")
+    if not url:
+        return "—"
+    base = baseline or {}
+    base_id = base.get("langsmith_experiment_id")
+    if base_id and base.get("langsmith_dataset_id") == run.get("langsmith_dataset_id"):
+        return f"[compare]({url},{base_id})"
+    return f"[run]({url})"
+
+
 def table_row(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
     """Return one markdown table row comparing a run with its baseline."""
     base = baseline or {}
@@ -72,14 +88,15 @@ def table_row(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
         _dollars(_number(run.get("cost_usd"))),
         _dollars(_number(base.get("cost_usd"))),
         f"{run.get('n_trials')} ({run.get('n_errors')})",
+        langsmith_cell(run, baseline),
     ]
     return "| " + " | ".join(cells) + " |"
 
 
 HEADER = (
     "| Benchmark | Model | Harness | Score | Published | Change | Cost |"
-    " Published cost | Trials (errors) |\n"
-    "|---|---|---|---|---|---|---|---|---|"
+    " Published cost | Trials (errors) | LangSmith |\n"
+    "|---|---|---|---|---|---|---|---|---|---|"
 )
 
 
@@ -98,7 +115,8 @@ def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> 
         (
             f"Commit `{sha}` on `{first.get('branch')}`. **Published** is what the "
             "Hex dashboard shows now, from main. Score is the mean reward, with "
-            "errored trials counted as 0."
+            "errored trials counted as 0. **compare** opens "
+            "this run and the published one side by side in LangSmith, task by task."
         ),
         "",
         "**To publish this run to the Hex dashboard when this PR merges**, comment:",

@@ -1569,10 +1569,12 @@ jobs:
         continue-on-error: true
         # One run row and one row per trial, priced from suite.toml (see
         # benchmark_rows.py). The experiment name is
-        # recomputed with the helper the harbor job used, so each run links to
-        # its traces. A dispatch from a branch has branch "current": record the
-        # branch and commit it actually ran.
+        # recomputed with the helper the harbor job used, and its LangSmith ids
+        # are looked up, so the PR comment can link the comparison view. A
+        # dispatch from a branch has branch "current": record the branch and
+        # commit it actually ran.
         env:
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
           BENCHMARK: ${{ inputs.benchmark }}
           DATASET: ${{ matrix.dataset }}
           HARBOR_MODEL: ${{ inputs.model }}

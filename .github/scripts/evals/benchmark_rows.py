@@ -9,7 +9,9 @@ list prices from `libs/evals/benchmarks/suite.toml`, and writes to `--out-dir`:
 - `trials.jsonl`: one row per trial. Harbor deletes an attempt it retries, so
   only the attempt it kept has a `result.json`.
 - `run.jsonl`: one row describing the run (GitHub run, commit, branch,
-  settings) with a summary of its trials.
+  settings, LangSmith experiment) with a summary of its trials. With
+  `LANGSMITH_API_KEY` set, the experiment's ids and URL are looked up so the PR
+  comment can link LangSmith's comparison view.
 
 The workflow uploads them as a `benchmark-rows-*` artifact. The PR comment
 compares the run row with the published results, and `benchmark_publish.py`
@@ -25,8 +27,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tomllib
+import urllib.parse
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +40,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SUITE_PATH = REPO_ROOT / "libs" / "evals" / "benchmarks" / "suite.toml"
 REWARD_DETAILS = Path("verifier") / "reward-details.json"
 MAX_ERROR_CHARS = 500
+LANGSMITH_API = "https://api.smith.langchain.com"
+LANGSMITH_WEB = "https://smith.langchain.com"
 
 Schema = tuple[tuple[str, str, str], ...]
 
@@ -57,6 +64,9 @@ RUN_SCHEMA: Schema = (
     ("commit_sha", "STRING", "NULLABLE"),
     ("branch", "STRING", "NULLABLE"),
     ("langsmith_experiment", "STRING", "NULLABLE"),
+    ("langsmith_experiment_id", "STRING", "NULLABLE"),
+    ("langsmith_dataset_id", "STRING", "NULLABLE"),
+    ("langsmith_url", "STRING", "NULLABLE"),
     ("dataset", "STRING", "NULLABLE"),
     ("reasoning_effort", "STRING", "NULLABLE"),
     ("n_trials", "INTEGER", "REQUIRED"),
@@ -287,6 +297,47 @@ def run_row(run: dict[str, Any], trials: list[dict[str, Any]]) -> dict[str, Any]
     return _columns(RUN_SCHEMA, {**run, **summary})
 
 
+def experiment_link(
+    session: dict[str, Any], web: str = LANGSMITH_WEB
+) -> dict[str, Any]:
+    """Return the run columns that link a LangSmith experiment, from its session.
+
+    The URL opens the experiment in LangSmith's comparison view; the PR comment
+    appends the published run's experiment id to compare the two.
+    """
+    tenant, dataset, session_id = (
+        session.get(k) for k in ("tenant_id", "reference_dataset_id", "id")
+    )
+    if not (tenant and dataset and session_id):
+        return {}
+    return {
+        "langsmith_experiment_id": session_id,
+        "langsmith_dataset_id": dataset,
+        "langsmith_url": f"{web}/o/{tenant}/datasets/{dataset}/compare"
+        f"?selectedSessions={session_id}",
+    }
+
+
+def find_experiment(
+    name: str, api_key: str, api: str = LANGSMITH_API
+) -> dict[str, Any]:
+    """Return the LangSmith experiment (session) with this name, or `{}`.
+
+    A failed lookup only costs the PR comment its link, so it never fails the run.
+    """
+    query = urllib.parse.urlencode({"name": name, "include_stats": "false"})
+    request = urllib.request.Request(  # noqa: S310  # fixed https LangSmith API URL
+        f"{api}/api/v1/sessions?{query}", headers={"x-api-key": api_key}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # same URL
+            sessions = json.loads(response.read())
+    except (OSError, ValueError) as error:
+        print(f"::warning::LangSmith experiment lookup failed: {error}")
+        return {}
+    return sessions[0] if isinstance(sessions, list) and sessions else {}
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--print-schema", choices=sorted(SCHEMAS))
@@ -353,6 +404,9 @@ def main(argv: list[str] | None = None) -> int:
     suite = tomllib.loads(args.suite.read_text())
     prices = model_prices(suite, args.model)
     run = _run_columns(args)
+    api_key = os.environ.get("LANGSMITH_API_KEY", "")
+    if api_key and args.langsmith_experiment:
+        run |= experiment_link(find_experiment(args.langsmith_experiment, api_key))
     trials = build_rows(args.results_dir, run, prices)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)

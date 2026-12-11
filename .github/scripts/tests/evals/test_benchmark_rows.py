@@ -249,3 +249,20 @@ def test_missing_run_identity_is_rejected(mod: ModuleType, tmp_path: Path) -> No
                 "h",
             ]
         )
+
+
+def test_experiment_link_opens_the_comparison_view(mod: ModuleType) -> None:
+    session = {"id": "e1", "reference_dataset_id": "d1", "tenant_id": "t"}
+
+    assert mod.experiment_link(session) == {
+        "langsmith_experiment_id": "e1",
+        "langsmith_dataset_id": "d1",
+        "langsmith_url": "https://smith.langchain.com/o/t/datasets/d1/compare"
+        "?selectedSessions=e1",
+    }
+    assert mod.experiment_link({"id": "e1"}) == {}
+
+
+def test_failed_experiment_lookup_leaves_the_run_unlinked(mod: ModuleType) -> None:
+    # Port 9 (discard) on localhost refuses the connection without the network.
+    assert mod.find_experiment("exp", "key", api="http://127.0.0.1:9") == {}

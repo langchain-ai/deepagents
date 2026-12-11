@@ -3149,6 +3149,140 @@ class TestLoopbackHandlers:
         assert result.code == "abc"
         assert result.state == "xyz"
 
+    async def test_loopback_second_attempt_rebinds_and_returns_fresh_callback(
+        self, monkeypatch: pytest.MonkeyPatch, socket_enabled: object
+    ) -> None:
+        """A second OAuth attempt rebinds and returns the new callback result."""
+        import httpx
+
+        from deepagents_code.mcp_auth import build_oauth_provider
+
+        del socket_enabled
+        monkeypatch.setattr("webbrowser.get", lambda *_a, **_kw: object())
+        monkeypatch.setattr("webbrowser.open", lambda _url: True)
+        provider = build_oauth_provider(
+            server_name="notion",
+            server_url="https://mcp.notion.com/mcp",
+            storage=FileTokenStorage("notion"),
+        )
+        metadata = provider.context.client_metadata
+        assert metadata.redirect_uris is not None
+        redirect_uri = str(metadata.redirect_uris[0])
+        redirect_handler = provider.context.redirect_handler
+        callback_handler = provider.context.callback_handler
+        assert redirect_handler is not None
+        assert callback_handler is not None
+
+        await redirect_handler("https://auth.example/authorize?state=first")
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            first_response = await client.get(f"{redirect_uri}?code=code-1&state=first")
+        assert first_response.status_code == 200
+        first_result = await callback_handler()
+        assert first_result.code == "code-1"
+        assert first_result.state == "first"
+
+        await redirect_handler("https://auth.example/authorize?state=second")
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            second_response = await client.get(
+                f"{redirect_uri}?code=code-2&state=second"
+            )
+        assert second_response.status_code == 200
+        second_result = await callback_handler()
+        assert second_result.code == "code-2"
+        assert second_result.state == "second"
+
+    async def test_loopback_second_attempt_falls_back_when_rebind_fails(
+        self, monkeypatch: pytest.MonkeyPatch, socket_enabled: object
+    ) -> None:
+        """A bind failure on retry falls back instead of returning a prior attempt."""
+        import httpx
+
+        from deepagents_code.mcp_auth import (
+            _LoopbackOAuthCallbackServer,
+            build_oauth_provider,
+        )
+
+        del socket_enabled
+        opened_urls: list[str] = []
+        monkeypatch.setattr("webbrowser.get", lambda *_a, **_kw: object())
+        monkeypatch.setattr(
+            "webbrowser.open", lambda url: opened_urls.append(url) or True
+        )
+        provider = build_oauth_provider(
+            server_name="notion",
+            server_url="https://mcp.notion.com/mcp",
+            storage=FileTokenStorage("notion"),
+        )
+        metadata = provider.context.client_metadata
+        assert metadata.redirect_uris is not None
+        redirect_uri = str(metadata.redirect_uris[0])
+        redirect_handler = provider.context.redirect_handler
+        callback_handler = provider.context.callback_handler
+        assert redirect_handler is not None
+        assert callback_handler is not None
+
+        await redirect_handler("https://auth.example/authorize?state=first")
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            first_response = await client.get(f"{redirect_uri}?code=code-1&state=first")
+        assert first_response.status_code == 200
+        first_result = await callback_handler()
+        assert first_result.code == "code-1"
+        assert len(opened_urls) == 1
+
+        monkeypatch.setattr(
+            _LoopbackOAuthCallbackServer,
+            "start",
+            lambda _self: (_ for _ in ()).throw(OSError("Address already in use")),
+        )
+        monkeypatch.setattr(
+            "builtins.input",
+            lambda _: "https://localhost/?code=fallback-2&state=second",
+        )
+        await redirect_handler("https://auth.example/authorize?state=second")
+        assert len(opened_urls) == 1
+        second_result = await callback_handler()
+        assert second_result.code == "fallback-2"
+        assert second_result.state == "second"
+
+    async def test_loopback_second_attempt_recovers_after_error(
+        self, monkeypatch: pytest.MonkeyPatch, socket_enabled: object
+    ) -> None:
+        """A retry on the same provider succeeds after a denied first callback."""
+        import httpx
+
+        from deepagents_code.mcp_auth import build_oauth_provider
+
+        del socket_enabled
+        monkeypatch.setattr("webbrowser.get", lambda *_a, **_kw: object())
+        monkeypatch.setattr("webbrowser.open", lambda _url: True)
+        provider = build_oauth_provider(
+            server_name="notion",
+            server_url="https://mcp.notion.com/mcp",
+            storage=FileTokenStorage("notion"),
+        )
+        metadata = provider.context.client_metadata
+        assert metadata.redirect_uris is not None
+        redirect_uri = str(metadata.redirect_uris[0])
+        redirect_handler = provider.context.redirect_handler
+        callback_handler = provider.context.callback_handler
+        assert redirect_handler is not None
+        assert callback_handler is not None
+
+        await redirect_handler("https://auth.example/authorize?state=first")
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            denied = await client.get(f"{redirect_uri}?error=access_denied")
+        assert denied.status_code == 400
+        with pytest.raises(RuntimeError, match="access_denied"):
+            await callback_handler()
+
+        await redirect_handler("https://auth.example/authorize?state=second")
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            accepted = await client.get(f"{redirect_uri}?code=code-2&state=second")
+        assert accepted.status_code == 200
+        result = await callback_handler()
+        assert result.code == "code-2"
+        assert result.state == "second"
+
     async def test_loopback_callback_surfaces_provider_error(
         self, monkeypatch: pytest.MonkeyPatch, socket_enabled: object
     ) -> None:

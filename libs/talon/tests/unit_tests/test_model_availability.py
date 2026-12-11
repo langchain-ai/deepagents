@@ -71,3 +71,48 @@ async def test_turn_reports_model_availability(tmp_path: Path) -> None:
         assert "sensitive provider detail" not in text
     finally:
         await host.stop()
+
+
+@pytest.mark.parametrize(
+    ("code", "nested", "tools_ran"),
+    [
+        ("cyber_policy", True, True),
+        ("content_filter", False, False),
+        ("content_policy_violation", False, True),
+        ("private_unknown_code", True, False),
+    ],
+)
+async def test_turn_reports_recognized_policy_rejections(
+    tmp_path: Path, code: str, *, nested: bool, tools_ran: bool
+) -> None:
+    body = {"error": {"code": code}} if nested else {"code": code}
+    response = httpx.Response(400, request=httpx.Request("POST", "https://provider.example"))
+    rejection = openai.BadRequestError("sensitive provider detail", response=response, body=body)
+    error = RuntimeError("wrapped failure")
+    error.__cause__ = ValueError("another failure") if nested else rejection
+    if nested:
+        error.__context__ = rejection
+
+    class RejectedAgent(UnavailableAgent):
+        async def has_tool_activity(self, _conversation_id: str) -> bool:
+            return tools_ran
+
+    channel = RecordingChannel()
+    host = TalonHost(config=_config(tmp_path), agent=RejectedAgent(error), channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage("chat", "private request"))
+        await asyncio.wait_for(host._tasks["test:chat"], 2)
+        [(_, text)] = channel.sent
+        if code == "private_unknown_code":
+            assert text == "Something went wrong while working on that. Check Talon logs."
+        else:
+            assert "content policy" in text
+            assert code in text
+            assert "Rephrase your request to fit the provider's policy" in text
+        assert ("Actions may have partially completed" in text) is tools_ran
+        assert ("Check the results before retrying" in text) is tools_ran
+        assert "sensitive provider detail" not in text
+        assert "private request" not in text
+    finally:
+        await host.stop()

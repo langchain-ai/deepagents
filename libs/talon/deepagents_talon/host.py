@@ -237,6 +237,44 @@ def _provider_model_unavailable(error: BaseException) -> bool:
     return False
 
 
+def _policy_rejection_code(error: BaseException) -> str | None:
+    """Find an allowlisted OpenAI policy rejection in the exception chain."""
+    pending = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if code := _openai_policy_code(current):
+            return code
+        pending.extend(
+            item for item in (current.__context__, current.__cause__) if item is not None
+        )
+    return None
+
+
+def _openai_policy_code(error: BaseException) -> str | None:
+    """Read only recognized policy codes from OpenAI bad requests."""
+    if not any(
+        cls.__module__.split(".")[0] == "openai" and cls.__name__ == "BadRequestError"
+        for cls in type(error).__mro__
+    ):
+        return None
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        for detail in (body.get("error"), body):
+            if isinstance(detail, dict):
+                code = detail.get("code")
+                if isinstance(code, str) and code in {
+                    "cyber_policy",
+                    "content_filter",
+                    "content_policy_violation",
+                }:
+                    return code
+    return None
+
+
 class ScheduledRunRevokedError(RuntimeError):
     """Raised when revoking a paired sender stops a scheduled run from their DM."""
 
@@ -492,17 +530,24 @@ class TalonHost:
         self._stopped = asyncio.Event()
         self._running = False
 
-    async def _agent_failure_message(self, conversation_id: str) -> str:
+    async def _agent_failure_message(self, conversation_id: str, *, policy_code: str | None) -> str:
+        if policy_code is None:
+            text = _AGENT_FAILURE_MESSAGE
+        else:
+            text = (
+                f"The provider rejected this turn under its content policy ({policy_code}). "
+                "Rephrase your request to fit the provider's policy."
+            )
         check = getattr(self.agent, "has_tool_activity", None)
         try:
             if callable(check) and await check(conversation_id):
-                return (
-                    "Something went wrong after tools ran. Actions may have partially completed. "
-                    "Check the results before retrying, and check Talon logs."
-                )
+                warning = "Actions may have partially completed. Check the results before retrying"
+                if policy_code is not None:
+                    return f"{text} {warning}."
+                return f"Something went wrong after tools ran. {warning}, and check Talon logs."
         except Exception:  # noqa: BLE001  # State inspection must not hide the original failure.
             logger.warning("Could not inspect failed turn state", exc_info=True)
-        return _AGENT_FAILURE_MESSAGE
+        return text
 
     @asynccontextmanager
     async def _conversation_lock(self, conversation_root: str) -> AsyncGenerator[None]:
@@ -1973,11 +2018,14 @@ class TalonHost:
             )
             suppress_result = agent_conversation_id in self._terminal_authorizations
         except Exception as error:  # noqa: BLE001  # _invoke_agent logged the traceback for operators
-            text = await self._agent_failure_message(agent_conversation_id)
             if _is_model_unavailable(error):
                 text = (
                     f"Model {turn.model or getattr(self.agent, 'default_model', 'default')} "
                     "is unavailable. Send /model default or choose another model with /model."
+                )
+            else:
+                text = await self._agent_failure_message(
+                    agent_conversation_id, policy_code=_policy_rejection_code(error)
                 )
             result = AgentResult(text=text)
         finally:

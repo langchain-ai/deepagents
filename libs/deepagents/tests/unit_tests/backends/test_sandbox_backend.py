@@ -3003,3 +3003,213 @@ def test_grep_remote_tool_truncation(grep_shell: _ShellSandbox, tmp_path: Path, 
     assert result.error is None
     assert len(result.matches or []) == min(count, 3)
     assert result.truncated == (count > 3)
+
+
+# -- large edit temp-dir fallback & hook tests (issue #8329) ------------------
+
+
+class _WorkspaceScopedSandbox(MockSandbox):
+    """Mock sandbox whose upload_files() rejects paths outside its workspace."""
+
+    def __init__(self, workspace_root: str) -> None:
+        super().__init__()
+        self._workspace_root = workspace_root.rstrip("/")
+        self.upload_batches: list[list[str]] = []
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        self.upload_batches.append([path for path, _ in files])
+        responses: list[FileUploadResponse] = []
+        prefix = f"{self._workspace_root}/"
+        for path, content in files:
+            if not path.startswith(prefix):
+                responses.append(FileUploadResponse(path=path, error="permission_denied"))
+                continue
+            self._uploaded.append((path, content))
+            self._file_store[path] = content
+            responses.append(FileUploadResponse(path=path, error=None))
+        return responses
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_sandbox_edit_small_payload_uses_inline_when_tmp_disallowed(*, use_async: bool) -> None:
+    """Small edits stay on the inline execute() path and never call upload_files()."""
+    sandbox = _WorkspaceScopedSandbox("/workspace")
+    sandbox._next_output = json.dumps({"count": 1})
+
+    if use_async:
+        result = await sandbox.aedit("/workspace/notes.txt", "a" * 100, "b" * 100)
+    else:
+        result = sandbox.edit("/workspace/notes.txt", "a" * 100, "b" * 100)
+
+    assert result.error is None
+    assert result.path == "/workspace/notes.txt"
+    assert result.occurrences == 1
+    assert sandbox.upload_batches == []
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_sandbox_edit_large_payload_uses_tmp_when_writable(*, use_async: bool) -> None:
+    """Large edits use /tmp in a single upload round-trip when /tmp is writable."""
+    sandbox = MockSandbox()
+    large_old = "c" * (_EDIT_INLINE_MAX_BYTES + 1)
+    sandbox._file_store["/workspace/notes.txt"] = f"before {large_old} after".encode()
+
+    if use_async:
+        result = await sandbox.aedit("/workspace/notes.txt", large_old, "replacement")
+    else:
+        result = sandbox.edit("/workspace/notes.txt", large_old, "replacement")
+
+    assert result.error is None
+    assert result.path == "/workspace/notes.txt"
+    assert result.occurrences == 1
+    assert sandbox._file_store["/workspace/notes.txt"] == b"before replacement after"
+    assert len(sandbox._uploaded) == 2
+    assert all(path.startswith("/tmp/.deepagents_edit_") for path, _ in sandbox._uploaded)  # noqa: S108
+    assert not any(".deepagents_edit_" in key for key in sandbox._file_store)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_sandbox_edit_large_payload_falls_back_to_parent_when_tmp_upload_fails(*, use_async: bool) -> None:
+    """Large edits fall back to the target file's parent directory when /tmp upload fails."""
+    sandbox = _WorkspaceScopedSandbox("/workspace")
+    large_old = "c" * 30_000
+    large_new = "d" * 30_000
+    sandbox._file_store["/workspace/sub/notes.txt"] = f"head\n{large_old}\ntail\n".encode()
+
+    if use_async:
+        result = await sandbox.aedit("/workspace/sub/notes.txt", large_old, large_new)
+    else:
+        result = sandbox.edit("/workspace/sub/notes.txt", large_old, large_new)
+
+    assert result.error is None
+    assert result.path == "/workspace/sub/notes.txt"
+    assert result.occurrences == 1
+    assert sandbox._file_store["/workspace/sub/notes.txt"] == f"head\n{large_new}\ntail\n".encode()
+    assert len(sandbox.upload_batches) == 2
+    assert all(path.startswith("/tmp/.deepagents_edit_") for path in sandbox.upload_batches[0])  # noqa: S108
+    assert all(path.startswith("/workspace/sub/.deepagents_edit_") for path in sandbox.upload_batches[1])
+    assert not any(".deepagents_edit_" in key for key in sandbox._file_store)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_sandbox_edit_large_payload_falls_back_on_temp_read_failed(*, use_async: bool) -> None:
+    """Large edits fall back to the target parent when execute() cannot read /tmp temp files."""
+    sandbox = MockSandbox()
+    large_old = "e" * (_EDIT_INLINE_MAX_BYTES + 1)
+    sandbox._file_store["/workspace/notes.txt"] = f"start {large_old} end".encode()
+    original_execute = sandbox.execute
+
+    def execute_with_isolated_tmp(command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        old_m = re.search(r"old_path = base64\.b64decode\('([^']+)'\)", command)
+        if old_m is not None:
+            old_path = base64.b64decode(old_m.group(1)).decode("utf-8")
+            if old_path.startswith("/tmp/"):  # noqa: S108
+                return ExecuteResponse(
+                    output=json.dumps({"error": "temp_read_failed", "detail": "No such file or directory"}),
+                    exit_code=0,
+                )
+        return original_execute(command, timeout=timeout)
+
+    sandbox.execute = execute_with_isolated_tmp  # type: ignore[assignment]
+
+    if use_async:
+        result = await sandbox.aedit("/workspace/notes.txt", large_old, "updated")
+    else:
+        result = sandbox.edit("/workspace/notes.txt", large_old, "updated")
+
+    assert result.error is None
+    assert result.path == "/workspace/notes.txt"
+    assert result.occurrences == 1
+    assert sandbox._file_store["/workspace/notes.txt"] == b"start updated end"
+    assert any(path.startswith("/workspace/.deepagents_edit_") for path, _ in sandbox._uploaded)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_sandbox_edit_temp_dir_hook_skips_tmp(*, use_async: bool) -> None:
+    """Subclasses overriding _edit_temp_dir() upload directly there without touching /tmp."""
+
+    class _CustomTempDirSandbox(_WorkspaceScopedSandbox):
+        def _edit_temp_dir(self, file_path: str) -> str:
+            return str(PurePosixPath(file_path).parent)
+
+    sandbox = _CustomTempDirSandbox("/workspace")
+    large_old = "f" * (_EDIT_INLINE_MAX_BYTES + 1)
+    sandbox._file_store["/workspace/notes.txt"] = f"a{large_old}b".encode()
+
+    if use_async:
+        result = await sandbox.aedit("/workspace/notes.txt", large_old, "z")
+    else:
+        result = sandbox.edit("/workspace/notes.txt", large_old, "z")
+
+    assert result.error is None
+    assert result.occurrences == 1
+    assert sandbox._file_store["/workspace/notes.txt"] == b"azb"
+    assert len(sandbox.upload_batches) == 1
+    assert all(path.startswith("/workspace/.deepagents_edit_") for path in sandbox.upload_batches[0])
+
+
+def test_sandbox_edit_does_not_retry_when_target_is_already_in_tmp() -> None:
+    """When the target file lives in /tmp and upload fails, do not retry /tmp a second time."""
+    sandbox = _WorkspaceScopedSandbox("/workspace")
+    large_old = "g" * (_EDIT_INLINE_MAX_BYTES + 1)
+
+    result = sandbox.edit("/tmp/notes.txt", large_old, "new")  # noqa: S108
+
+    assert result.error is not None
+    assert "permission_denied" in result.error
+    assert len(sandbox.upload_batches) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not Path("/bin/sh").is_file(), reason="requires /bin/sh")
+def test_sandbox_edit_large_payload_real_shell_workspace_restricted(tmp_path: Path) -> None:
+    """End-to-end reproduction of #8329 with a real shell and workspace-scoped upload_files()."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    class _RealWorkspaceSandbox(BaseSandbox):
+        @property
+        def id(self) -> str:
+            return "real-workspace-sandbox"
+
+        def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+            proc = subprocess.run(  # noqa: S603
+                ["/bin/sh", "-c", command],
+                capture_output=True,
+                text=True,
+                cwd=str(workspace),
+                timeout=timeout,
+                check=False,
+            )
+            return ExecuteResponse(output=proc.stdout + proc.stderr, exit_code=proc.returncode)
+
+        def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+            responses: list[FileUploadResponse] = []
+            prefix = f"{workspace}/"
+            for path, content in files:
+                if not path.startswith(prefix):
+                    responses.append(FileUploadResponse(path=path, error="permission_denied"))
+                    continue
+                Path(path).write_bytes(content)
+                responses.append(FileUploadResponse(path=path, error=None))
+            return responses
+
+        def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
+            return [FileDownloadResponse(path=p, content=Path(p).read_bytes(), error=None) for p in paths]
+
+    sandbox = _RealWorkspaceSandbox()
+    target = str(workspace / "notes.txt")
+    small_old, small_new = "a" * 100, "b" * 100
+    large_old, large_new = "c" * 30_000, "d" * 30_000
+
+    assert sandbox.write(target, f"{small_old}\n{large_old}\n").error is None
+
+    small_res = sandbox.edit(target, small_old, small_new)
+    assert small_res.error is None
+    assert small_res.occurrences == 1
+
+    large_res = sandbox.edit(target, large_old, large_new)
+    assert large_res.error is None
+    assert large_res.path == target
+    assert large_res.occurrences == 1
+    assert Path(target).read_text(encoding="utf-8") == f"{small_new}\n{large_new}\n"
+    assert list(workspace.glob(".deepagents_edit_*")) == []

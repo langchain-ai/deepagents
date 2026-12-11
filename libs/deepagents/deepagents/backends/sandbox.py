@@ -1327,6 +1327,59 @@ def _build_edit_tmpfile_cmd(file_path: str, old_tmp: str, new_tmp: str, *, repla
     )
 
 
+def _format_unexpected_edit_response(raw_output: str, file_path: str) -> EditResult:
+    output = raw_output.rstrip()
+    detail = output[:200] if output else "(empty)"
+    return EditResult(error=f"Error editing file '{file_path}': unexpected server response: {detail}")
+
+
+def _check_edit_upload_responses(
+    resps: list[FileUploadResponse],
+    file_path: str,
+) -> tuple[EditResult | None, str | None, list[str]]:
+    """Inspect `upload_files` results for an edit temp-file upload."""
+    if len(resps) < 2:  # noqa: PLR2004  # expecting exactly 2 responses
+        return EditResult(error=f"Error editing file '{file_path}': upload returned no response"), None, []
+    upload_error = next((r.error for r in resps if r.error), None)
+    if upload_error is None:
+        return None, None, []
+    return None, upload_error, [r.path for r in resps if r.error is None]
+
+
+def _parse_edit_tmpfile_output(
+    raw_output: str,
+    file_path: str,
+    old_string: str,
+) -> tuple[EditResult | None, bool, bool]:
+    """Parse JSON output from `_EDIT_TMPFILE_TEMPLATE`.
+
+    Returns:
+        A 3-tuple `(result, needs_cleanup, temp_read_failed)`:
+        - `result`: `EditResult` on terminal success or error, or `None` when
+          `needs_cleanup` or `temp_read_failed` is `True`.
+        - `needs_cleanup`: `True` when the output was not valid JSON, indicating
+          the script may not have reached its `finally` cleanup block.
+        - `temp_read_failed`: `True` when the script reported
+          `temp_read_failed`, indicating the uploaded temp files could not be
+          read from `execute()`.
+    """
+    output = raw_output.rstrip()
+    try:
+        data = json.loads(output)
+    except (json.JSONDecodeError, ValueError):
+        return None, True, False
+
+    if not isinstance(data, dict):
+        return _format_unexpected_edit_response(raw_output, file_path), False, False
+
+    if "error" in data:
+        if data["error"] == "temp_read_failed":
+            return None, False, True
+        return _map_edit_error(data["error"], file_path, old_string), False, False
+
+    return EditResult(path=file_path, occurrences=data.get("count", 1)), False, False
+
+
 _EXECUTE_CAPTURE_SENTINEL: Final = "__DEEPAGENTS_EXEC_META__"
 """First-line marker identifying capture-wrapper output: `<sentinel> <exit_code> <offloaded> <capped> <omitted_lines>`."""
 
@@ -1913,6 +1966,45 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         result = await self.aexecute(_build_edit_inline_cmd(file_path, old_string, new_string, replace_all=replace_all))
         return _parse_edit_output(result.output, file_path, old_string)
 
+    def _edit_temp_dir(self, file_path: str) -> str:  # noqa: ARG002
+        """Return the directory used for temporary files during large edits.
+
+        Defaults to `"/tmp"`. Subclasses whose `upload_files()` API is scoped
+        to a workspace or whose `/tmp` is not shared with `execute()` may
+        override this method (for example returning
+        `str(PurePosixPath(file_path).parent)` or a workspace temp directory)
+        to avoid fallback retries.
+
+        Args:
+            file_path: Target file path being edited.
+
+        Returns:
+            Directory path in the sandbox where temporary edit files are placed.
+        """
+        return "/tmp"  # noqa: S108  # sandbox-internal temp dir for 80-bit random edit temp files
+
+    def _edit_temp_dirs(self, file_path: str) -> list[PurePosixPath]:
+        """Return deduplicated candidate temp directories: primary, then target parent."""
+        primary = PurePosixPath(self._edit_temp_dir(file_path))
+        parent = PurePosixPath(file_path).parent
+        return [primary, parent] if parent != primary else [primary]
+
+    def _cleanup_edit_temp_files(self, paths: list[str], file_path: str) -> None:
+        """Best-effort removal of uploaded edit temp files."""
+        if not paths:
+            return
+        cleanup = self.execute(f"rm -f {' '.join(shlex.quote(p) for p in paths)}")
+        if cleanup.exit_code != 0:
+            logger.warning("Failed to clean up temp files for edit %s: %s", file_path, cleanup.output[:200])
+
+    async def _acleanup_edit_temp_files(self, paths: list[str], file_path: str) -> None:
+        """Async version of `_cleanup_edit_temp_files`."""
+        if not paths:
+            return
+        cleanup = await self.aexecute(f"rm -f {' '.join(shlex.quote(p) for p in paths)}")
+        if cleanup.exit_code != 0:
+            logger.warning("Failed to clean up temp files for edit %s: %s", file_path, cleanup.output[:200])
+
     def _edit_via_upload(
         self,
         file_path: str,
@@ -1925,53 +2017,51 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         The source file never leaves the sandbox. Only the old/new strings are
         transferred via `upload_files()`, and a server-side script reads them,
         performs the replacement, and cleans up the temp files.
+
+        Tries `_edit_temp_dir(file_path)` (default `"/tmp"`) first. If uploading
+        to that directory fails or the server-side script cannot read the
+        uploaded temp files (`temp_read_failed`), retries in the target file's
+        parent directory.
         """
-        uid = base64.b32encode(os.urandom(10)).decode("ascii").lower()
-        old_tmp = f"/tmp/.deepagents_edit_{uid}_old"  # noqa: S108  # sandbox-internal temp file with 80-bit random uid
-        new_tmp = f"/tmp/.deepagents_edit_{uid}_new"  # noqa: S108
+        old_bytes = old_string.encode("utf-8")
+        new_bytes = new_string.encode("utf-8")
+        candidate_dirs = self._edit_temp_dirs(file_path)
 
-        resps = self.upload_files(
-            [
-                (old_tmp, old_string.encode("utf-8")),
-                (new_tmp, new_string.encode("utf-8")),
-            ]
-        )
-        if len(resps) < 2:  # noqa: PLR2004  # expecting exactly 2 responses
-            return EditResult(error=f"Error editing file '{file_path}': upload returned no response")
-        for r in resps:
-            if r.error:
-                return EditResult(error=f"Error editing file '{file_path}': {r.error}")
+        for idx, temp_dir in enumerate(candidate_dirs):
+            has_fallback = idx + 1 < len(candidate_dirs)
+            uid = base64.b32encode(os.urandom(10)).decode("ascii").lower()
+            old_tmp = str(temp_dir / f".deepagents_edit_{uid}_old")
+            new_tmp = str(temp_dir / f".deepagents_edit_{uid}_new")
 
-        cmd = _build_edit_tmpfile_cmd(file_path, old_tmp, new_tmp, replace_all=replace_all)
-        result = self.execute(cmd)
-        output = result.output.rstrip()
+            resps = self.upload_files([(old_tmp, old_bytes), (new_tmp, new_bytes)])
+            terminal_error, upload_error, uploaded_paths = _check_edit_upload_responses(resps, file_path)
+            if terminal_error is not None:
+                return terminal_error
+            if upload_error is not None:
+                self._cleanup_edit_temp_files(uploaded_paths, file_path)
+                if has_fallback:
+                    continue
+                return EditResult(error=f"Error editing file '{file_path}': {upload_error}")
 
-        try:
-            data = json.loads(output)
-        except (json.JSONDecodeError, ValueError):
-            # Script may not have started or its finally block may not have
-            # run — best-effort cleanup of temp files.
-            cleanup = self.execute(f"rm -f {shlex.quote(old_tmp)} {shlex.quote(new_tmp)}")
-            if cleanup.exit_code != 0:
-                logger.warning(
-                    "Failed to clean up temp files for edit %s: %s",
-                    file_path,
-                    cleanup.output[:200],
-                )
-            detail = output[:200] if output else "(empty)"
-            return EditResult(error=f"Error editing file '{file_path}': unexpected server response: {detail}")
+            cmd = _build_edit_tmpfile_cmd(file_path, old_tmp, new_tmp, replace_all=replace_all)
+            result = self.execute(cmd)
+            parsed, needs_cleanup, temp_read_failed = _parse_edit_tmpfile_output(result.output, file_path, old_string)
 
-        if not isinstance(data, dict):
-            detail = output[:200] if output else "(empty)"
-            return EditResult(error=f"Error editing file '{file_path}': unexpected server response: {detail}")
+            if needs_cleanup:
+                # Script may not have started or its finally block may not have
+                # run — best-effort cleanup of temp files.
+                self._cleanup_edit_temp_files([old_tmp, new_tmp], file_path)
+                return _format_unexpected_edit_response(result.output, file_path)
 
-        if "error" in data:
-            return _map_edit_error(data["error"], file_path, old_string)
+            if temp_read_failed:
+                if has_fallback:
+                    continue
+                return _map_edit_error("temp_read_failed", file_path, old_string)
 
-        return EditResult(
-            path=file_path,
-            occurrences=data.get("count", 1),
-        )
+            if parsed is not None:
+                return parsed
+
+        return EditResult(error=f"Error editing file '{file_path}': upload failed")
 
     async def _aedit_via_upload(
         self,
@@ -1981,47 +2071,43 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         replace_all: bool,  # noqa: FBT001
     ) -> EditResult:
         """Async version of `_edit_via_upload`, delegating to `aexecute` and `aupload_files`."""
-        uid = base64.b32encode(os.urandom(10)).decode("ascii").lower()
-        old_tmp = f"/tmp/.deepagents_edit_{uid}_old"  # noqa: S108
-        new_tmp = f"/tmp/.deepagents_edit_{uid}_new"  # noqa: S108
+        old_bytes = old_string.encode("utf-8")
+        new_bytes = new_string.encode("utf-8")
+        candidate_dirs = self._edit_temp_dirs(file_path)
 
-        resps = await self.aupload_files(
-            [
-                (old_tmp, old_string.encode("utf-8")),
-                (new_tmp, new_string.encode("utf-8")),
-            ]
-        )
-        if len(resps) < 2:  # noqa: PLR2004
-            return EditResult(error=f"Error editing file '{file_path}': upload returned no response")
-        for r in resps:
-            if r.error:
-                return EditResult(error=f"Error editing file '{file_path}': {r.error}")
+        for idx, temp_dir in enumerate(candidate_dirs):
+            has_fallback = idx + 1 < len(candidate_dirs)
+            uid = base64.b32encode(os.urandom(10)).decode("ascii").lower()
+            old_tmp = str(temp_dir / f".deepagents_edit_{uid}_old")
+            new_tmp = str(temp_dir / f".deepagents_edit_{uid}_new")
 
-        cmd = _build_edit_tmpfile_cmd(file_path, old_tmp, new_tmp, replace_all=replace_all)
-        result = await self.aexecute(cmd)
-        output = result.output.rstrip()
+            resps = await self.aupload_files([(old_tmp, old_bytes), (new_tmp, new_bytes)])
+            terminal_error, upload_error, uploaded_paths = _check_edit_upload_responses(resps, file_path)
+            if terminal_error is not None:
+                return terminal_error
+            if upload_error is not None:
+                await self._acleanup_edit_temp_files(uploaded_paths, file_path)
+                if has_fallback:
+                    continue
+                return EditResult(error=f"Error editing file '{file_path}': {upload_error}")
 
-        try:
-            data = json.loads(output)
-        except (json.JSONDecodeError, ValueError):
-            cleanup = await self.aexecute(f"rm -f {shlex.quote(old_tmp)} {shlex.quote(new_tmp)}")
-            if cleanup.exit_code != 0:
-                logger.warning(
-                    "Failed to clean up temp files for edit %s: %s",
-                    file_path,
-                    cleanup.output[:200],
-                )
-            detail = output[:200] if output else "(empty)"
-            return EditResult(error=f"Error editing file '{file_path}': unexpected server response: {detail}")
+            cmd = _build_edit_tmpfile_cmd(file_path, old_tmp, new_tmp, replace_all=replace_all)
+            result = await self.aexecute(cmd)
+            parsed, needs_cleanup, temp_read_failed = _parse_edit_tmpfile_output(result.output, file_path, old_string)
 
-        if not isinstance(data, dict):
-            detail = output[:200] if output else "(empty)"
-            return EditResult(error=f"Error editing file '{file_path}': unexpected server response: {detail}")
+            if needs_cleanup:
+                await self._acleanup_edit_temp_files([old_tmp, new_tmp], file_path)
+                return _format_unexpected_edit_response(result.output, file_path)
 
-        if "error" in data:
-            return _map_edit_error(data["error"], file_path, old_string)
+            if temp_read_failed:
+                if has_fallback:
+                    continue
+                return _map_edit_error("temp_read_failed", file_path, old_string)
 
-        return EditResult(path=file_path, occurrences=data.get("count", 1))
+            if parsed is not None:
+                return parsed
+
+        return EditResult(error=f"Error editing file '{file_path}': upload failed")
 
     def delete(self, file_path: str) -> DeleteResult:
         """Delete a file or directory from the sandbox via a server-side `rm`.

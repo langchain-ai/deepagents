@@ -1,0 +1,205 @@
+"""Tests for the per-trial BigQuery rows of a harness benchmark run.
+
+Import-by-path, stdlib + pytest only, so it runs under CI's
+`pytest .github/scripts/tests` (see `.github/workflows/ci.yml`).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+SCRIPT = REPO_ROOT / ".github" / "scripts" / "evals" / "benchmark_rows.py"
+MODEL = "anthropic:claude-opus-5-5"
+
+
+@pytest.fixture(scope="module")
+def mod() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("gha_benchmark_rows", SCRIPT)
+    if spec is None or spec.loader is None:
+        msg = f"Could not load module spec for {SCRIPT}"
+        raise AssertionError(msg)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _trial(root: Path, name: str, **result: Any) -> Path:
+    trial_dir = root / "shard-0" / "job" / name
+    trial_dir.mkdir(parents=True)
+    base = {
+        "id": f"id-{name}",
+        "task_name": f"org/{name.split('__')[0]}",
+        "trial_name": name,
+        "started_at": "2026-12-01T00:00:00Z",
+        "finished_at": "2026-12-01T00:10:00Z",
+        "agent_execution": {
+            "started_at": "2026-12-01T00:01:00Z",
+            "finished_at": "2026-12-01T00:09:00Z",
+        },
+    }
+    (trial_dir / "result.json").write_text(json.dumps({**base, **result}))
+    return trial_dir
+
+
+def _rows(
+    mod: ModuleType, root: Path, out: Path, model: str = MODEL
+) -> list[dict[str, Any]]:
+    args = [
+        "--results-dir",
+        str(root),
+        "--out",
+        str(out),
+        "--run-id",
+        "42",
+        "--run-attempt",
+        "2",
+    ]
+    args += [
+        "--benchmark",
+        "harvey",
+        "--model",
+        model,
+        "--harness",
+        "bare",
+        "--langsmith-experiment",
+        "exp",
+    ]
+    assert mod.main(args) == 0
+    return [json.loads(line) for line in out.read_text().splitlines()]
+
+
+def test_graded_trial_row_carries_run_reward_rubric_and_cost(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "shards"
+    trial_dir = _trial(
+        root,
+        "memo__abc",
+        verifier_result={"rewards": {"reward": 0.0}},
+        agent_result={
+            "n_input_tokens": 1_000_000,
+            "n_cache_tokens": 800_000,
+            "n_output_tokens": 10_000,
+            "cost_usd": 3.0,
+        },
+    )
+    criteria = [{"value": 1.0}, {"value": 1.0}, {"value": 0.0}]
+    (trial_dir / "verifier").mkdir()
+    (trial_dir / "verifier" / "reward-details.json").write_text(
+        json.dumps({"reward": {"criteria": criteria}})
+    )
+    # Harbor's job-level result.json has no task_name and is not a trial.
+    (root / "shard-0" / "job" / "result.json").write_text(json.dumps({"n_trials": 1}))
+
+    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+
+    assert (row["run_id"], row["run_attempt"], row["langsmith_experiment"]) == (
+        "42",
+        2,
+        "exp",
+    )
+    assert (row["task"], row["trial_name"], row["trial_id"]) == (
+        "memo",
+        "memo__abc",
+        "id-memo__abc",
+    )
+    assert row["reward"] == 0.0
+    assert row["rewards"] == {"reward": 0.0}
+    assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
+    # 200k uncached at $5, 800k cached at $0.20, 10k output at $20 per 1M tokens.
+    assert row["cost_usd"] == pytest.approx(1.0 + 0.16 + 0.2)
+    assert row["harbor_cost_usd"] == 3.0
+    assert (row["duration_s"], row["agent_duration_s"]) == (600.0, 480.0)
+    assert row["error_type"] is None
+
+
+def test_apex_criteria_come_from_ver_rewards(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    rewards = {"reward": 0.0, "ver_a": 1.0, "ver_b": 0.4, "ver_c": 1.0}
+    _trial(root, "world__x", verifier_result={"rewards": rewards})
+
+    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+
+    assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
+
+
+def test_errored_trial_keeps_its_error_without_a_score(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "shards"
+    error = {"exception_type": "RuntimeError", "exception_message": "x" * 2000}
+    _trial(
+        root, "task__err", verifier_result=None, agent_result=None, exception_info=error
+    )
+
+    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+
+    assert row["error_type"] == "RuntimeError"
+    assert len(row["error_message"]) == mod.MAX_ERROR_CHARS
+    assert row["reward"] is None
+    assert row["rewards"] is None
+    assert row["criteria_total"] is None
+    assert row["cost_usd"] is None
+
+
+def test_model_outside_the_suite_is_left_unpriced(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "shards"
+    tokens = {
+        "n_input_tokens": 10,
+        "n_cache_tokens": 0,
+        "n_output_tokens": 5,
+        "cost_usd": 0.1,
+    }
+    _trial(root, "task__a", agent_result=tokens)
+
+    [row] = _rows(mod, root, tmp_path / "rows.jsonl", model="openai:some-other-model")
+
+    assert row["input_tokens"] == 10
+    assert row["cost_usd"] is None
+    assert row["harbor_cost_usd"] == 0.1
+
+
+def test_every_row_column_is_in_the_schema(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    _trial(root, "task__a", verifier_result={"rewards": {"reward": 1.0}})
+
+    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+
+    assert list(row) == [column["name"] for column in mod.bigquery_schema()]
+
+
+def test_print_schema_writes_bigquery_json(
+    mod: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert mod.main(["--print-schema"]) == 0
+
+    schema = json.loads(capsys.readouterr().out)
+
+    assert {"name": "run_id", "type": "STRING", "mode": "REQUIRED"} in schema
+
+
+def test_missing_run_identity_is_rejected(mod: ModuleType, tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="run_id"):
+        mod.main(
+            [
+                "--results-dir",
+                str(tmp_path),
+                "--out",
+                str(tmp_path / "o"),
+                "--benchmark",
+                "b",
+                "--model",
+                "m",
+                "--harness",
+                "h",
+            ]
+        )

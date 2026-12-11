@@ -371,3 +371,4 @@ jobs:
       prewarm_snapshots: ${{ inputs.prewarm_snapshots }}
       harbor_package_override: ${{ needs.prep.outputs.harbor_package_override || inputs.harbor_package_override }}
       judge_models: ${{ inputs.judge_models || needs.prep.outputs.judge_models }}
+      benchmark: ${{ needs.prep.outputs.benchmark }}

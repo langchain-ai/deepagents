@@ -109,6 +109,12 @@ on:
         description: "Optional Harbor package spec(s) to install over the locked versions. Provide one spec per line; all specs are resolved together. Leave empty to keep the locked Harbor packages."
         type: string
         default: ""
+      benchmark:
+        # Harness benchmark key from libs/evals/benchmarks/suite.toml (tb4, tbs,
+        # apex, harvey) when the run uses a benchmark preset. Non-empty runs
+        # write one row per trial to BigQuery (see benchmark_rows.py).
+        type: string
+        default: ""
       judge_models:
         # One grader for every LLM-judge verifier, including tau3 and DRBench. The DRBench
         # adapter registers this default with upstream's OpenAI routing allowlists. Other
@@ -1366,6 +1372,7 @@ jobs:
     permissions:
       contents: read
       actions: write        # download shard artifacts, then delete them after merging
+      id-token: write       # sign in to BigQuery through workload identity (benchmark runs)
     # One leg per category to aggregate: a single leg for the plain
     # single-dataset call, or (on a flat multi-category run) one leg per
     # distinct category present in flat_matrix, each carrying its own dataset +
@@ -1540,6 +1547,93 @@ jobs:
             "${harbor_result_args[@]}" \
             --out-dir _shards
 
+      - name: "🧮 Build benchmark trial rows"
+        id: benchmark-rows
+        if: ${{ always() && inputs.benchmark != '' }}
+        continue-on-error: true
+        # One row per trial for src_deepagents_benchmarks, priced from
+        # suite.toml (see benchmark_rows.py). The experiment name is recomputed
+        # with the helper the harbor job used, so each row links to its traces.
+        env:
+          BENCHMARK: ${{ inputs.benchmark }}
+          DATASET: ${{ matrix.dataset }}
+          HARBOR_MODEL: ${{ inputs.model }}
+          HARBOR_AGENT_IMPL: ${{ matrix.agent_impl }}
+          HARBOR_CATEGORY: ${{ matrix.category }}
+          HARBOR_BRANCH: ${{ inputs.branch }}
+          HARBOR_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+          SOURCE_SHA: ${{ inputs.branch_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          experiment="$(python3 .github/scripts/evals/experiment_name.py)"
+          python3 .github/scripts/evals/benchmark_rows.py \
+            --results-dir _shards \
+            --out _rows/rows.jsonl \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --run-url "$RUN_URL" \
+            --commit-sha "$SOURCE_SHA" \
+            --branch "$HARBOR_BRANCH" \
+            --langsmith-experiment "$experiment" \
+            --benchmark "$BENCHMARK" \
+            --dataset "$DATASET" \
+            --model "$HARBOR_MODEL" \
+            --harness "$HARBOR_AGENT_IMPL" \
+            --reasoning-effort "$HARBOR_REASONING_EFFORT"
+          python3 .github/scripts/evals/benchmark_rows.py --print-schema > _rows/schema.json
+          echo "experiment=$experiment" >> "$GITHUB_OUTPUT"
+
+      - name: "📤 Upload benchmark trial rows"
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-rows-${{ steps.agent-slug.outputs.slug }}-${{ steps.slug.outputs.slug }}
+          path: _rows
+          if-no-files-found: warn
+
+      # BigQuery load: inert until the repo variables point at the workload
+      # identity provider and writer service account that langchainplus's
+      # analytics Terraform creates for src_deepagents_benchmarks.
+      - name: "🔐 Authenticate to Google Cloud"
+        id: gcp-auth
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER }}
+          service_account: ${{ vars.DEEPAGENTS_BENCHMARKS_SERVICE_ACCOUNT }}
+
+      - name: "☁️ Set up gcloud"
+        if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
+        continue-on-error: true
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: "📥 Load trial rows into BigQuery"
+        id: bigquery-load
+        if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
+        continue-on-error: true
+        # Replaces this leaf's rows (keyed by its LangSmith experiment name,
+        # unique per run, attempt, model and harness), so a re-run of the step
+        # never duplicates them. Creates the table from the script's schema on
+        # first use.
+        env:
+          TABLE: ${{ vars.DEEPAGENTS_BENCHMARKS_TABLE || 'langchain-prod:src_deepagents_benchmarks.trials' }}
+          EXPERIMENT: ${{ steps.benchmark-rows.outputs.experiment }}
+        run: |
+          if [ ! -s _rows/rows.jsonl ]; then
+            echo "::warning::No trial rows to load."
+            exit 0
+          fi
+          # Jobs run in the table's project, where the writer can run them.
+          bq=(bq --project_id="${TABLE%%:*}")
+          "${bq[@]}" show "$TABLE" >/dev/null 2>&1 || "${bq[@]}" mk --table "$TABLE" _rows/schema.json
+          sql_table="\`${TABLE/:/.}\`"
+          "${bq[@]}" query --use_legacy_sql=false --parameter="experiment:STRING:$EXPERIMENT" \
+            "DELETE FROM $sql_table WHERE langsmith_experiment = @experiment"
+          "${bq[@]}" load --source_format=NEWLINE_DELIMITED_JSON "$TABLE" _rows/rows.jsonl _rows/schema.json
+          echo "Loaded $(wc -l < _rows/rows.jsonl) trial rows into $TABLE." >> "$GITHUB_STEP_SUMMARY"
+
       - name: "📤 Upload combined results"
         id: upload-combined
         if: ${{ always() && hashFiles('_shards/summary.json') != '' }}
@@ -1547,7 +1641,7 @@ jobs:
         # One zip per category: the merged shard harbor data plus summary.json
         # and per_task.jsonl. The single-dataset path (flat_matrix unset) adds
         # only the sanitized agent slug, so one workflow run can call this leaf
-        # for several harnesses of the same model (benchmarks.yml) without the
+        # for several harnesses of the same model without the
         # uploads colliding; a flat multi-category run qualifies it by
         # the branch slug (inputs.branch can contain '/', which artifact names
         # reject) plus raw matrix.agent_impl / matrix.category, which are safe
@@ -1566,11 +1660,15 @@ jobs:
           DOWNLOAD_OUTCOME: ${{ steps.download-shards.outcome }}
           AGGREGATE_OUTCOME: ${{ steps.aggregate-shards.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload-combined.outcome }}
+          ROWS_OUTCOME: ${{ steps.benchmark-rows.outcome }}
+          BIGQUERY_OUTCOME: ${{ steps.bigquery-load.outcome }}
         run: |
           warnings=()
           [ "$DOWNLOAD_OUTCOME" = "failure" ] && warnings+=("shard artifact download step failed unexpectedly")
           [ "$AGGREGATE_OUTCOME" = "failure" ] && warnings+=("leaf aggregation step failed unexpectedly")
           [ "$UPLOAD_OUTCOME" = "failure" ] && warnings+=("combined leaf upload step failed unexpectedly")
+          [ "$ROWS_OUTCOME" = "failure" ] && warnings+=("benchmark trial rows step failed unexpectedly")
+          [ "$BIGQUERY_OUTCOME" = "failure" ] && warnings+=("BigQuery load step failed unexpectedly")
           if [ "${#warnings[@]}" -gt 0 ]; then
             {
               echo ""

@@ -2,6 +2,20 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.21](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.20...deepagents-code==0.2.21) (2026-12-11)
+
+
+### Features
+
+* **code:** keep the prompt cache when extensions add tools mid-session ([#7900](https://github.com/langchain-ai/deepagents/issues/7900)) ([80b2953](https://github.com/langchain-ai/deepagents/commit/80b2953dc11541a58593fc86ce50d671e37a004b))
+
+
+### Bug Fixes
+
+* **code:** drop langgraph-runtime-inmem for the built-in agent server runtime ([#8356](https://github.com/langchain-ai/deepagents/issues/8356)) ([2317b6f](https://github.com/langchain-ai/deepagents/commit/2317b6fc511a61f8ea5c2f4e5680ae81636bce72))
+* **code:** preserve skill-source guidance across SDK updates ([#7828](https://github.com/langchain-ai/deepagents/issues/7828)) ([222f822](https://github.com/langchain-ai/deepagents/commit/222f822e65064421c5362d44f59050eff8dadbe6))
+* **code:** reset loopback OAuth callback server between attempts ([#8360](https://github.com/langchain-ai/deepagents/issues/8360)) ([7197972](https://github.com/langchain-ai/deepagents/commit/71979724d9ff982936854750cbe1eb00e72c88a5))
+
 ## [0.2.20](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.19...deepagents-code==0.2.20) (2026-12-10)
 
 ### Features

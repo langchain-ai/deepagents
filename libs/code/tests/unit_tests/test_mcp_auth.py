@@ -3350,11 +3350,12 @@ class TestLoopbackHandlers:
             await callback_handler()
 
     async def test_loopback_falls_back_when_browser_unavailable(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, socket_enabled: object
     ) -> None:
         """When the browser cannot open, callback() falls back to paste-back at once."""
         from deepagents_code.mcp_auth import build_oauth_provider
 
+        del socket_enabled
         monkeypatch.setattr("webbrowser.get", lambda *_a, **_kw: object())
         monkeypatch.setattr("webbrowser.open", lambda _url: False)
         monkeypatch.setattr(

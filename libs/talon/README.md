@@ -27,7 +27,7 @@ AGENT_ASSISTANT_ID=local AGENT_MODEL=<provider>:<model-id> uv run deepagents-tal
 
 If `AGENT_MODEL` is unset, Talon starts with the echo runtime. This is useful for checking host lifecycle and channel wiring without provider credentials.
 
-Assistant state lives under `~/.deepagents/<assistant_id>/` by default. The host creates restrictive state directories for the materialized agent manifest, channel sessions, and cron jobs, and persists conversation checkpoints in `checkpoints.sqlite` so chat history survives restarts. Offloaded conversation history and large tool results live in the assistant home's `artifacts/` directory. The default local execution workspace is the current working directory; set `DEEPAGENTS_TALON_WORKSPACE` to use a different directory. The per-invocation graph recursion limit defaults to `500`; set `DEEPAGENTS_TALON_RECURSION_LIMIT` to tune it.
+Assistant state lives under `~/.deepagents/<assistant_id>/` by default. The host creates restrictive state directories for the materialized agent manifest, channel sessions, and cron jobs, and persists conversation checkpoints in `checkpoints.sqlite` so chat history survives restarts. Offloaded conversation history and large tool results live in the assistant home's `artifacts/` directory. The default local execution workspace is the current working directory; set `DEEPAGENTS_TALON_WORKSPACE` to use a different directory. The per-invocation graph recursion limit defaults to `5000`; set `DEEPAGENTS_TALON_RECURSION_LIMIT` to tune it.
 
 ## Checkpoint backends
 
@@ -92,13 +92,14 @@ restricted to the current channel and chat. History survives context compaction;
 text, tool-call arguments, and distinct message revisions are retained.
 
 - `/new` starts a fresh context while keeping earlier sessions searchable.
-- `/reset-all-history` stops active work, deletes this chat's archived sessions and
-  checkpoints, and starts a fresh context. Other chats are unaffected. Cancellation
-  timeouts leave history intact; deletion failures may leave a partial reset that
-  you can retry. Because the deletion cannot be undone and Talon does not ask for
-  confirmation, this command is deliberately left out of `/help` and is not
-  registered as a Discord slash command: type it in full to use it (on Slack,
-  `@Talon /reset-all-history` in a thread, or `/talon reset-all-history` in a DM).
+- To delete all of a chat's sessions and checkpoints, stop Talon and run
+  `deepagents-talon history reset <channel> <chat> --confirm <channel>:<chat>` on its host.
+  `<chat>` is the DM or chat ID, or the parent channel ID for Slack and Discord
+  threads, whose history is shared. Resetting the Planner's Home Conversation also
+  deletes Planner history and starts a new Planner thread. The command refuses to run
+  while a host holds the assistant home's `host.lock`, and a host refuses to start
+  while it runs; stop hosts on other machines that share remote backends yourself. A
+  failure may leave a partial reset; run the command again to finish.
 
 Reset does not remove cron jobs, memory files, downloaded media, traces, or backups.
 Attachment binaries and archive-tool results are not indexed. Scheduled runs do not
@@ -272,15 +273,14 @@ not. There are no patterns or per-agent policy files. The defaults are:
 }
 ```
 
-`ask_for_help` always requires an approval prompt when enabled, independently of
-this policy, because it sends the question to another model provider.
-
 Native and container startup create these defaults when the file is missing and
 preserve existing configuration. `send_message` prompts before an agent progress
 update, including one with Slack mentions. It does not gate the final reply or
 host-generated messages. Existing policy files retain their settings; add
-`"send_message": true` to an existing `tools.json` to opt in. Unspecified tools
-default to `false`; listing, searching, and reading conversation history do not prompt by default. A `false` value controls prompting, not tool
+`"send_message": true` to an existing `tools.json` to opt in. Local session sends (`message_claude_session`,
+`message_codex_session`, and `message_dcode_session`) prompt by default, including
+with existing policy files. Set an individual send tool to `false` to skip its
+prompt. Other unspecified tools default to `false`; listing, searching, and reading conversation history do not prompt by default. A `false` value controls prompting, not tool
 availability or authorization. There is no migration from the old approval settings.
 
 Read `get_tool_approvals` before editing:
@@ -347,7 +347,7 @@ AGENT_MODEL=<provider>:<model-id> \
 uv run deepagents-talon --whatsapp
 ```
 
-The bridge prints a QR code during pairing. By default, inbound exposure is `self`, so only messages from the paired account trigger the agent. Configure `DEEPAGENTS_TALON_WHATSAPP_EXPOSURE=allowlist` with `DEEPAGENTS_TALON_WHATSAPP_ALLOWLIST_CHATS` or `DEEPAGENTS_TALON_WHATSAPP_MENTION_PATTERNS` to allow specific chats. `DEEPAGENTS_TALON_WHATSAPP_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure. Outbound WhatsApp messages include a `deepagents bot` header by default so self-message conversations clearly distinguish agent replies from operator messages. Set `DEEPAGENTS_TALON_WHATSAPP_BOT_HEADER` to customize that label. Markdown image/video references in assistant replies may attach files only when they are relative paths inside `DEEPAGENTS_TALON_OUTBOUND_MEDIA_DIR`, or inside `DEEPAGENTS_TALON_WORKSPACE` when no outbound media directory is configured. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB), but WhatsApp is clamped to `67108864` (64 MiB) because the bridge library materializes downloads in memory before writing them.
+The bridge prints a QR code during pairing. By default, inbound exposure is `self`, so only messages from the paired account trigger the agent. Configure `DEEPAGENTS_TALON_WHATSAPP_EXPOSURE=allowlist` with `DEEPAGENTS_TALON_WHATSAPP_ALLOWLIST_CHATS` or `DEEPAGENTS_TALON_WHATSAPP_MENTION_PATTERNS` to allow specific chats. `DEEPAGENTS_TALON_WHATSAPP_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure. Outbound WhatsApp messages include a `deepagents bot` header by default so self-message conversations clearly distinguish agent replies from operator messages. Set `DEEPAGENTS_TALON_WHATSAPP_BOT_HEADER` to customize that label. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB), but WhatsApp is clamped to `67108864` (64 MiB) because the bridge library materializes downloads in memory before writing them.
 
 Inbound voice transcription is opt-in:
 
@@ -428,7 +428,7 @@ AGENT_MODEL=<provider>:<model-id> \
 uv run --directory libs/talon deepagents-talon --discord
 ```
 
-Talon's commands are also registered as native Discord slash commands, so typing `/` in a chat with the bot offers `/help`, `/new`, `/stop`, `/mcp-reload`, `/context-doctor`, and `/model` with autocomplete. The reply arrives as that command's own response rather than as a separate message. `/reset-all-history` is deliberately not registered, because it deletes stored history irreversibly and Talon has no confirmation step; it still works when typed in full.
+Talon's commands are also registered as native Discord slash commands, so typing `/` in a chat with the bot offers `/help`, `/new`, `/stop`, `/mcp-reload`, `/status`, and `/model` with autocomplete. The reply arrives as that command's own response rather than as a separate message.
 
 Registration needs the **`applications.commands`** scope alongside `bot` in the bot's invite URL. A bot invited with only `bot` still receives messages, but a guild-scoped registration is rejected. Registration runs once per process, the first time the Gateway reports ready; a failure is logged and leaves the channel connected and usable. Because Discord requires a response to every slash command, an invocation that the exposure policy refuses now receives a brief private refusal, where a typed command is silently ignored — slash commands are visible to anyone who can see the bot, so the exposure policy, not their visibility, is what restricts use.
 
@@ -440,7 +440,7 @@ To drop the mention requirement in particular channels, set `DEEPAGENTS_TALON_DI
 
 When the bot is addressed in an existing thread, it reads up to 40 earlier thread messages, including the message that started the thread, and gives the ones posted since its own last reply to the agent as context rather than instructions; anything older is already in its history. As on Slack, only messages from operators and `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_USERS` are included, other bots' messages are marked as bot-authored, the bot's own replies are left out because they are already in its history, and a message containing an OAuth callback URL is dropped whole. Set `DEEPAGENTS_TALON_DISCORD_INCLUDE_OTHER_THREAD_PARTICIPANTS=1` to include every participant, accepting that their text can steer an agent with privileged tools. If the history cannot be read, the agent is told so.
 
-`conversation_id` is the Discord channel ID of the DM or thread. A public guild thread, including one Talon opened, keeps its own conversation and reply destination, but its archived history is shared with its parent channel and other public threads there. Private threads and DMs retain separate history. Existing thread-scoped history is not moved into the parent channel. `/reset-all-history` in a public thread clears the parent channel's shared archive; `/new` starts a new conversation only in the current thread. In `allowlist` mode, `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_USERS` allows DMs from specific Discord user IDs regardless of channel, while `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_CHATS` allows messages from specific channel IDs (DM or guild); an allowlisted guild channel also admits every thread in it, so anyone there can mention the bot. `DEEPAGENTS_TALON_DISCORD_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure, the default mode, which only accepts DMs from those operators. Outbound text over Discord's 2000-character message limit is split into multiple separate messages sent in order; outbound media is sent as a file attachment with the caption as the message content when it fits, or as a preceding separate message otherwise. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB). If `AGENT_MODEL` and `DEEPAGENTS_TALON_MODEL` are both unset, Talon uses the echo runtime and replies with the inbound text unchanged.
+`conversation_id` is the Discord channel ID of the DM or thread. A public guild thread, including one Talon opened, keeps its own conversation and reply destination, but its archived history is shared with its parent channel and other public threads there. Private threads and DMs retain separate history. Existing thread-scoped history is not moved into the parent channel. `/new` starts a new conversation only in the current thread. In `allowlist` mode, `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_USERS` allows DMs from specific Discord user IDs regardless of channel, while `DEEPAGENTS_TALON_DISCORD_ALLOWLIST_CHATS` allows messages from specific channel IDs (DM or guild); an allowlisted guild channel also admits every thread in it, so anyone there can mention the bot. `DEEPAGENTS_TALON_DISCORD_OPERATOR_ID` accepts one or more comma-separated operator IDs for `self` exposure, the default mode, which only accepts DMs from those operators. Outbound text over Discord's 2000-character message limit is split into multiple separate messages sent in order; outbound media is sent as a file attachment with the caption as the message content when it fits, or as a preceding separate message otherwise. `DEEPAGENTS_TALON_MAX_MEDIA_BYTES` caps inbound and outbound channel media across providers and defaults to `1073741824` (1 GiB). If `AGENT_MODEL` and `DEEPAGENTS_TALON_MODEL` are both unset, Talon uses the echo runtime and replies with the inbound text unchanged.
 
 ## Slack
 
@@ -459,7 +459,7 @@ features:
   slash_commands:
     - command: /talon
       description: Run a Talon command
-      usage_hint: "[help | new | stop | mcp-reload | context-doctor]"
+      usage_hint: "[help | new | stop | mcp-reload | status]"
 oauth_config:
   scopes:
     bot:
@@ -493,11 +493,11 @@ AGENT_ASSISTANT_ID=slack-local \
 uv run --directory libs/talon deepagents-talon --slack
 ```
 
-A direct message with the bot is one conversation. In channels the bot answers only when mentioned, and it replies in a thread under the mentioning message. Each thread is its own active conversation, identified as `<channel id>:<thread ts>`, so mention the bot again in the thread to continue. Archived history for channel threads is shared by channel: `list_conversations`, `search_conversations`, and the other conversation tools can see sibling threads, but their active contexts and reply destinations remain separate. DMs keep separate history. Existing thread-scoped sessions continue writing to their original archive and are not included in channel-wide history tools or resets; use `/new` to start a channel-scoped archive without moving the old history. `/reset-all-history` in a channel thread clears its channel's shared archive; `/new` starts a new conversation only in that thread. Invite the bot to a channel with `/invite @Talon` before mentioning it there.
+A direct message with the bot is one conversation. In channels the bot answers only when mentioned, and it replies in a thread under the mentioning message. Each thread is its own active conversation, identified as `<channel id>:<thread ts>`, so mention the bot again in the thread to continue. Archived history for channel threads is shared by channel: `list_conversations`, `search_conversations`, and the other conversation tools can see sibling threads, but their active contexts and reply destinations remain separate. DMs keep separate history. Existing thread-scoped sessions continue writing to their original archive and are not included in channel-wide history tools or resets; use `/new` to start a channel-scoped archive without moving the old history. `/new` starts a new conversation only in that thread. Invite the bot to a channel with `/invite @Talon` before mentioning it there.
 
 When mentioned in an existing channel thread, Talon includes bounded preceding replies from configured operators and allowlisted users as model context. By default, replies from other senders are excluded, even in open or channel-allowlist exposure. Set `DEEPAGENTS_TALON_SLACK_INCLUDE_OTHER_THREAD_PARTICIPANTS=1` to include other humans' and bots' messages, such as a root question addressed to a different bot; the default is `0`. This changes historical context only, not who may trigger Talon. Enable it only where you trust every participant, including external Slack Connect participants: their messages can influence an agent using the operator's shell, MCP tools, and credentials. Escaping and labeling history as context do not prevent prompt injection. OAuth callback messages remain excluded. Existing installations must add `channels:history` (public channels) and `groups:history` (private channels) to the bot scopes and reinstall the app. If fetching history fails or exceeds the retrieval limit, Talon tells the model history is unavailable rather than supplying stale replies.
 
-Slack treats any message that starts with `/` as a slash command, so Talon's commands are reached through the single `/talon` command: `/talon new`, `/talon stop`, `/talon mcp-reload`, `/talon context-doctor`, and `/talon help` (the default when no argument is given). The command can have any name: an app that names it `/talon-dev` in its manifest uses `/talon-dev new`, and so on. Anything after the command name is passed along as typed, so `/talon model <provider>:<model>` behaves like `/model <provider>:<model>`. A slash command carries no thread, so `/talon` works only in a direct message with the bot. In a channel thread, mention the bot followed by the command instead, for example `@Talon /new`. Refusals from `/talon`, including one from the exposure policy, are shown only to the invoking user.
+Slack treats any message that starts with `/` as a slash command, so Talon's commands are reached through the single `/talon` command: `/talon new`, `/talon stop`, `/talon mcp-reload`, `/talon status`, and `/talon help` (the default when no argument is given). The command can have any name: an app that names it `/talon-dev` in its manifest uses `/talon-dev new`, and so on. Anything after the command name is passed along as typed, so `/talon model <provider>:<model>` behaves like `/model <provider>:<model>`. A slash command carries no thread, so `/talon` works only in a direct message with the bot. In a channel thread, mention the bot followed by the command instead, for example `@Talon /new`. Refusals from `/talon`, including one from the exposure policy, are shown only to the invoking user.
 
 `DEEPAGENTS_TALON_SLACK_OPERATOR_ID` accepts one or more comma-separated Slack user IDs (member IDs starting with `U`) for `self` exposure, the default mode. In `allowlist` mode, `DEEPAGENTS_TALON_SLACK_ALLOWLIST_USERS` allows DMs from specific user IDs, and `DEEPAGENTS_TALON_SLACK_ALLOWLIST_CHATS` allows mentions in specific channel IDs, covering every thread in them. `open` mode also requires `DEEPAGENTS_TALON_SLACK_OPEN_ACK=allow-arbitrary-senders`. Reactions are accepted only from operators and allowlisted users; a 👍 (`:+1:`, `:thumbsup:`, or `:thumbsup_all:`) or 👎 reaction on an approval prompt approves or rejects it, as on other channels. To finish an MCP OAuth sign-in, paste the callback URL into the DM, or into the thread after mentioning the bot.
 
@@ -543,10 +543,10 @@ normally. The destination is fixed by the host, and sending is disabled once the
 originating turn finishes or is superseded. Runs without a channel cannot send updates.
 
 Send `/help` for a brief guide to Talon, its built-in commands (`/new`, `/stop`,
-`/mcp-reload`, `/context-doctor`, `/model`, and `/smart-model`), and using MCP configuration and OAuth through chat. Help does
+`/mcp-reload`, `/status`, `/model`, and `/effort`), and using MCP configuration and OAuth through chat. Help does
 not interrupt current work or consume a pending approval or sign-in response.
 
-Send `/context-doctor` to estimate the token cost of the configured system prompt,
+Send `/status` to estimate the token cost of the configured system prompt,
 memory, skill index, and all active tool schemas (including MCP). It also shows
 the current conversation estimate and the last provider-reported input count,
 when available. Estimates exclude middleware additions and provider overhead.
@@ -566,32 +566,14 @@ larger or smaller context window changes when history is compacted. Scheduled jo
 and subagents keep their own models. The model is built the first time a chat
 selects it, so a model that cannot be loaded is reported when you switch to it.
 
-To let Talon ask a stronger model for one-off advice, set
-`DEEPAGENTS_TALON_HELP_MODEL=<provider>:<model-id>` alongside its provider credentials,
-or send `/smart-model <provider:model>` as an operator. `/smart-model` shows the
-assistant-wide selection, `/smart-model off` disables consultations, and
-`/smart-model default` restores the environment default. The choice persists across
-chats and restarts; unlike `/model`, it does not change the conversation's model.
-The command selects from models Talon can discover using its configured credentials;
-it cannot change provider URLs or API keys. An operator who uses two OpenAI endpoints
-must configure routing in the inference proxy or provider environment directly.
-When enabled, this adds `ask_for_help(question)` to the main agent only. The tool sends just the question and a fixed instruction to the
-configured model, not the chat history, tools, or filesystem. Only an operator's
-main conversation can use it, and a channel approval prompt is always required
-before the question leaves Talon; channels without approval support and scheduled
-runs cannot use it. Inspect the exact question before approving: the agent can
-include private content in it, and the destination provider receives that content.
-The response is advice, not an instruction to run tools. With no environment
-default or saved selection, the tool is omitted. The configured provider must be
-installed and credentialed; configuration and provider errors surface when the tool
-is called.
-
 Commands work as ordinary message text on every channel, and are case-insensitive
 with an optional `@bot` suffix. On Discord they are additionally registered as
 native slash commands, so typing `/` offers them with autocomplete and the reply
 arrives as that command's own response; see [Discord](#discord) below.
 
 ## MCP Tools
+
+When an agent has more than 10 ordinary MCP tools, the Main Agent and its Workers discover them through Talon's local catalog and load tool schemas after selection, regardless of model provider; smaller sets are bound on the first request. Set `DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT` to change that threshold (`0` always defers). Set `DEEPAGENTS_TALON_DEFER_MCP_TOOLS=0` before starting Talon to bind ordinary MCP tools eagerly across agents. Skill-only tools remain outside this catalog.
 
 Talon loads MCP servers from `~/.deepagents/.mcp.json`. Set `DEEPAGENTS_TALON_MCP_CONFIG` to use a different path. For user-level MCP servers, edit the standard file:
 
@@ -611,8 +593,8 @@ Telegram, or another interactive channel, ask Talon to authenticate that configu
 server. Talon calls the narrow `authenticate_mcp_server` capability, sends the
 authorization link directly to the originating conversation, and waits for the same
 operator to paste the full callback URL. The authorization link and callback bypass
-the model context and traces. Newly discovered tools are available on the next channel
-turn after login completes.
+the model context and traces. When login completes, Talon refreshes the tools and continues the
+authorized work in the same conversation.
 
 Run `deepagents-talon mcp config` to print the resolved config path. The terminal-only
 `deepagents-talon mcp login <server>` flow remains available as an alternative.
@@ -620,7 +602,8 @@ Run `deepagents-talon mcp config` to print the resolved config path. The termina
 On Linux/macOS, Talon can manage its MCP configuration through chat using
 `get_mcp_configuration` (redacted view) and `update_mcp_server` (add, replace, or
 remove one server). Updates require human approval by default through the
-`update_mcp_server` entry in `tools.json` and reload before the next turn.
+`update_mcp_server` entry in `tools.json`. After a chat turn saves changes,
+Talon reloads once and continues the conversation with the updated tools.
 Setting that entry to `false` disables its prompt, not validation or secret-safety
 restrictions. Unprompted updates that reuse `<redacted>` values may change only
 `allowedTools` and `disabledTools`; other managed settings must remain unchanged.
@@ -633,32 +616,7 @@ to keep the file outside the workspace. These tools do not sandbox Talon's local
 shell backend; deployments must enforce filesystem isolation separately.
 
 After editing the configuration manually, send `/mcp-reload` through an authorized channel to
-reload it without restarting Talon. The agent can also call
-`reload_mcp_configuration` autonomously; that schedules the same reload before the
-next agent turn.
-
-Fleet zip exports can be materialized into a Talon-local agent directory before
-starting the host:
-
-```bash
-deepagents-talon import-fleet <fleet-export.zip> [--assistant-id <id>] [--target-dir <dir>]
-```
-
-From the repository root:
-
-```bash
-uv run --directory libs/talon deepagents-talon import-fleet ./fleet-export.zip \
-  --assistant-id local
-```
-
-By default, `import-fleet` writes into the selected assistant manifest directory:
-`~/.deepagents/<assistant_id>/`, with subagent prompts in
-`~/.deepagents/<assistant_id>/agents/`. The selected assistant id comes from
-`DEEPAGENTS_TALON_ASSISTANT_ID` or `AGENT_ASSISTANT_ID`; when neither is set,
-the importer uses the Fleet export filename stem. For example, `crowbar.zip`
-imports into `~/.deepagents/crowbar/`. Pass `--assistant-id <id>` to select a
-different assistant for the import, or `--target-dir <dir>` to write all
-imported files under an explicit directory.
+reload it without restarting Talon.
 
 Talon loads local subagents from `agents/<name>/AGENTS.md` using YAML frontmatter:
 `description` is required, `name` defaults to the directory name, and `model` is

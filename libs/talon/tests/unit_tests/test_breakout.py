@@ -6,12 +6,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.breakout import BREAKOUT_HANDLER, breakout
 from deepagents_talon.channels.discord import DiscordChannel, _DiscordPyGateway
+from deepagents_talon.channels.slack import SlackChannel
+from deepagents_talon.channels.telegram import TelegramChannel
+from deepagents_talon.channels.whatsapp import WhatsAppChannel
+from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
+from deepagents_talon.runtime import DeepAgentRuntime
 from tests.channels.test_discord import RecordingGateway, _make_config
 from tests.channels.test_slack import _channel
 from tests.conftest import RecordingChannel
@@ -19,6 +25,38 @@ from tests.test_host import BlockingAgent, _config
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.mark.parametrize(
+    ("adapters", "expected"),
+    [
+        ((), False),
+        ((TelegramChannel, WhatsAppChannel), False),
+        ((DiscordChannel,), True),
+        ((SlackChannel, TelegramChannel), True),
+    ],
+)
+async def test_main_tool_inventory_matches_configured_capabilities(
+    tmp_path, monkeypatch, adapters, expected
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = TalonConfig.from_env({"AGENT_MODEL": "test:model"}, base_home=tmp_path)
+    model = FakeListChatModel(responses=["ok"])
+    monkeypatch.setattr(
+        "deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_kw: model
+    )
+    runtime = DeepAgentRuntime(model="test:model")
+    host = TalonHost(
+        config=config, agent=runtime, channels=[MagicMock(spec=adapter) for adapter in adapters]
+    )
+    await host.start()
+    try:
+        main = runtime._attachments[0]
+        assert main["name"] == "main"
+        assert ("breakout" in main["tools"]) is expected
+        assert "start_async_task" not in main["tools"]
+    finally:
+        await host.stop()
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,7 @@ import textwrap
 import threading
 import time
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2071,16 +2072,117 @@ class TestResolveAndLoadMcpTools:
         )
         caplog.set_level(logging.WARNING, logger="deepagents_code.mcp_tools")
 
-        tools, _manager, _infos = await resolve_and_load_mcp_tools(
+        tools, _manager, infos = await resolve_and_load_mcp_tools(
             trust_project_mcp=False,
         )
 
         assert tools == []
         assert mock_load.call_count == 0
+        # `False` is a "deny for this session" answer: settled, so the servers
+        # are logged but not re-surfaced as awaiting approval.
+        assert infos == []
         assert "Skipped untrusted project MCP servers:\n" in caplog.text
         assert "- evil [http]: http://169.254.169.254" in caplog.text
         assert "- docs-langchain [http]: https://docs.langchain.com/mcp" in caplog.text
         assert "; docs-langchain" not in caplog.text
+
+    @patch("deepagents_code.mcp_tools._load_tools_from_config")
+    @patch("deepagents_code.mcp_tools.discover_mcp_config_sources")
+    async def test_rejected_project_server_not_reported_as_untrusted(
+        self,
+        mock_discover: MagicMock,
+        mock_load: AsyncMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An explicitly rejected name is a settled choice, not pending approval."""
+        project_cfg = tmp_path / ".mcp.json"
+        project_cfg.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "rejected": {"transport": "http", "url": "https://a.test"},
+                        "pending": {"transport": "http", "url": "https://b.test"},
+                    }
+                }
+            )
+        )
+        mock_discover.return_value = [
+            DiscoveredMCPConfig(project_cfg, MCPConfigScope.PROJECT, tmp_path)
+        ]
+        mock_load.return_value = ([], None, [])
+        monkeypatch.setattr(
+            "deepagents_code.model_config.DEFAULT_CONFIG_PATH",
+            tmp_path / "config.toml",
+        )
+        monkeypatch.delenv(
+            model_config._env_vars.DANGEROUSLY_ENABLE_PROJECT_MCP_SERVERS,
+            raising=False,
+        )
+        monkeypatch.setenv("DEEPAGENTS_CODE_DISABLED_PROJECT_MCP_SERVERS", "rejected")
+
+        _tools, _manager, infos = await resolve_and_load_mcp_tools(
+            trust_project_mcp=None,
+        )
+
+        assert [(i.name, i.status) for i in infos] == [("pending", "untrusted")]
+
+        # A session-wide deny settles every dropped server, not just saved ones.
+        _tools, _manager, infos = await resolve_and_load_mcp_tools(
+            trust_project_mcp=False,
+        )
+
+        assert infos == []
+
+    @patch("deepagents_code.mcp_tools._load_tools_from_config")
+    @patch("deepagents_code.mcp_tools.discover_mcp_config_sources")
+    async def test_f2_disabled_unapproved_server_reported_as_disabled(
+        self,
+        mock_discover: MagicMock,
+        mock_load: AsyncMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Switching a server off with F2 wins over its pending approval."""
+        project_cfg = tmp_path / ".mcp.json"
+        project_cfg.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "off": {"transport": "http", "url": "https://a.test"},
+                        "pending": {"transport": "http", "url": "https://b.test"},
+                    }
+                }
+            )
+        )
+        mock_discover.return_value = [
+            DiscoveredMCPConfig(project_cfg, MCPConfigScope.PROJECT, tmp_path)
+        ]
+        monkeypatch.setattr(
+            "deepagents_code.model_config.DEFAULT_CONFIG_PATH",
+            tmp_path / "config.toml",
+        )
+        monkeypatch.delenv(
+            model_config._env_vars.DANGEROUSLY_ENABLE_PROJECT_MCP_SERVERS,
+            raising=False,
+        )
+        monkeypatch.delenv(
+            "DEEPAGENTS_CODE_DISABLED_PROJECT_MCP_SERVERS", raising=False
+        )
+
+        with patch(
+            "deepagents_code.mcp_disabled.get_disabled_servers",
+            return_value={"off"},
+        ):
+            _tools, _manager, infos = await resolve_and_load_mcp_tools(
+                trust_project_mcp=None,
+            )
+
+        assert mock_load.call_count == 0
+        assert [(i.name, i.status) for i in infos] == [
+            ("off", "disabled"),
+            ("pending", "untrusted"),
+        ]
 
     @patch("deepagents_code.mcp_tools._load_tools_from_config")
     @patch("deepagents_code.mcp_tools.discover_mcp_config_sources")
@@ -4759,3 +4861,310 @@ class TestStderrLogSink:
     def test_unsafe_server_name_cannot_choose_the_path(self) -> None:
         with pytest.raises(MCPConfigError, match="unsafe server name"):
             _server_stderr_log("../../etc/passwd")
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        (True, TypeError),
+        ("5", TypeError),
+        (0.5, ValueError),
+        (601, ValueError),
+        (float("nan"), ValueError),
+    ],
+)
+def test_startup_timeout_is_validated(value: object, error: type[Exception]) -> None:
+    with pytest.raises(error, match="'startupTimeout' must be"):
+        _validate_server_config("slow", {"command": "node", "startupTimeout": value})
+
+
+def test_startup_timeout_override_wins_over_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from deepagents_code import _env_vars
+    from deepagents_code.mcp_tools import _server_startup_timeouts
+
+    monkeypatch.setenv(_env_vars.MCP_STARTUP_TIMEOUT, "12")
+    timeouts = _server_startup_timeouts(
+        [("slow", {"command": "node", "startupTimeout": 90}), ("fast", {})]
+    )
+
+    assert timeouts == {"slow": 90.0, "fast": 12.0}
+
+
+class TestDiscoveryDeadline:
+    """A server that hangs during discovery is cut off without stalling others."""
+
+    @pytest.fixture(autouse=True)
+    def _bypass_stdio_health_check(self) -> Generator[None]:
+        with patch("deepagents_code.mcp_tools._check_stdio_server"):
+            yield
+
+    async def test_hung_server_times_out_and_siblings_load(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        for name in ("slow", "ready"):
+            mcp_servers.register(name, "tool")
+        from deepagents_code.launch_status import LaunchStatus
+
+        list_tools = StatefulProxyClient.list_tools
+        clients: list[StatefulProxyClient] = []
+        progress = LaunchStatus()
+
+        async def discover(client: StatefulProxyClient) -> list[Tool]:
+            clients.append(client)
+            if client.transport.server.name == "slow":
+                await asyncio.Event().wait()
+            return await list_tools(client)
+
+        config = {
+            "mcpServers": {name: {"command": "node"} for name in ("slow", "ready")}
+        }
+        with (
+            patch.object(StatefulProxyClient, "list_tools", discover),
+            patch.object(
+                module,
+                "_server_startup_timeouts",
+                lambda _items: {"slow": 0.05, "ready": 5.0},
+            ),
+        ):
+            tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config(config, progress=progress), timeout=5
+            )
+            # The timed-out attempt is reaped in the background.
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+        try:
+            by_name = {info.name: info for info in infos}
+            assert by_name["ready"].status == "ok"
+            assert by_name["slow"].status == "error"
+            assert "within 0.05s" in (by_name["slow"].error or "")
+            assert "startupTimeout" in (by_name["slow"].error or "")
+            assert isinstance(by_name["slow"].duration_ms, int)
+            assert (progress.mcp_settled, progress.mcp_total) == (2, 2)
+            assert [tool.name for tool in tools] == ["ready_tool"]
+            slow_clients = [c for c in clients if c.transport.server.name == "slow"]
+            assert slow_clients
+            assert not any(client.is_connected() for client in slow_clients)
+        finally:
+            if manager is not None:
+                await manager.cleanup()
+
+    async def test_queue_time_does_not_count_against_the_deadline(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """A server waiting for a free slot keeps its full deadline."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        for name in ("first", "second"):
+            mcp_servers.register(name, "tool")
+        list_tools = StatefulProxyClient.list_tools
+
+        async def slow_list(client: StatefulProxyClient) -> list[Tool]:
+            await asyncio.sleep(0.2)
+            return await list_tools(client)
+
+        config = {
+            "mcpServers": {name: {"command": "node"} for name in ("first", "second")}
+        }
+        with (
+            patch.object(StatefulProxyClient, "list_tools", slow_list),
+            patch.object(module, "_MCP_LOAD_CONCURRENCY", 1),
+            patch.object(
+                module,
+                "_server_startup_timeouts",
+                lambda _items: {"first": 0.35, "second": 0.35},
+            ),
+        ):
+            _tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config(config), timeout=10
+            )
+        if manager is not None:
+            await manager.cleanup()
+
+        assert [info.status for info in infos] == ["ok", "ok"]
+
+    async def test_slow_cancellation_does_not_delay_expiry_or_hold_the_slot(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """Expiry frees the slot at once, and the abandoned cleanup still finishes."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        for name in ("stuck", "next"):
+            mcp_servers.register(name, "tool")
+        list_tools = StatefulProxyClient.list_tools
+        next_listed = asyncio.Event()
+        overlapped: list[bool] = []
+
+        async def stubborn(client: StatefulProxyClient) -> list[Tool]:
+            if client.transport.server.name != "stuck":
+                next_listed.set()
+                return await list_tools(client)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                # Still unwinding: the next server must already have the slot.
+                try:
+                    await asyncio.wait_for(next_listed.wait(), timeout=20)
+                    overlapped.append(True)
+                except TimeoutError:
+                    overlapped.append(False)
+            return []
+
+        config = {
+            "mcpServers": {name: {"command": "node"} for name in ("stuck", "next")}
+        }
+        with (
+            patch.object(StatefulProxyClient, "list_tools", stubborn),
+            patch.object(module, "_MCP_LOAD_CONCURRENCY", 1),
+            patch.object(
+                module,
+                "_server_startup_timeouts",
+                lambda _items: {"stuck": 0.05, "next": 30.0},
+            ),
+        ):
+            _tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config(config), timeout=30
+            )
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+        if manager is not None:
+            await manager.cleanup()
+
+        by_name = {info.name: info for info in infos}
+        assert by_name["stuck"].status == "error"
+        assert by_name["next"].status == "ok"
+        assert overlapped == [True]
+
+    async def test_resources_opened_after_the_grace_period_are_closed(
+        self,
+    ) -> None:
+        """Resources an attempt opens after its grace period are still closed."""
+        from contextlib import AsyncExitStack
+
+        from deepagents_code import mcp_tools as module
+
+        owned = AsyncExitStack()
+        early_closed = asyncio.Event()
+        late_closed = asyncio.Event()
+        release = asyncio.Event()
+
+        async def close_early() -> None:
+            early_closed.set()
+
+        async def close_late() -> None:
+            late_closed.set()
+
+        async def attempt_body() -> None:
+            owned.push_async_callback(close_early)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+                owned.push_async_callback(close_late)
+
+        attempt = asyncio.create_task(attempt_body())
+        await asyncio.sleep(0)
+        with patch.object(module, "_MCP_REAP_TIMEOUT", 0.05):
+            module._abandon_attempt(attempt, owned)
+            await asyncio.wait_for(early_closed.wait(), timeout=5)
+            assert not late_closed.is_set()
+            release.set()
+            await asyncio.wait_for(late_closed.wait(), timeout=5)
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+
+    async def test_cancelling_the_load_does_not_wait_on_a_stubborn_attempt(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """Cancellation propagates after a bounded wait; late cleanup continues."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        mcp_servers.register("stuck", "tool")
+        listing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def stubborn(_client: StatefulProxyClient) -> list[Tool]:
+            listing.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+            return []
+
+        with (
+            patch("deepagents_code.mcp_tools._check_stdio_server"),
+            patch.object(StatefulProxyClient, "list_tools", stubborn),
+            patch.object(module, "_MCP_REAP_TIMEOUT", 0.05),
+            patch.object(
+                module, "_server_startup_timeouts", lambda _i: {"stuck": 30.0}
+            ),
+        ):
+            load = asyncio.create_task(
+                _load_tools_from_config({"mcpServers": {"stuck": {"command": "node"}}})
+            )
+            await asyncio.wait_for(listing.wait(), timeout=10)
+            load.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(load, timeout=5)
+            assert module._ABANDONED_ATTEMPTS
+            release.set()
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+
+    async def test_load_does_not_wait_for_a_stubborn_attempt(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """The final list is published while an abandoned attempt still unwinds."""
+        from fastmcp.server.providers.proxy import StatefulProxyClient
+
+        from deepagents_code import mcp_tools as module
+
+        mcp_servers.register("stuck", "tool")
+        release = asyncio.Event()
+
+        async def stubborn(_client: StatefulProxyClient) -> list[Tool]:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await release.wait()
+            return []
+
+        with (
+            patch("deepagents_code.mcp_tools._check_stdio_server"),
+            patch.object(StatefulProxyClient, "list_tools", stubborn),
+            patch.object(
+                module, "_server_startup_timeouts", lambda _i: {"stuck": 0.05}
+            ),
+        ):
+            _tools, manager, infos = await asyncio.wait_for(
+                _load_tools_from_config({"mcpServers": {"stuck": {"command": "node"}}}),
+                timeout=10,
+            )
+            assert infos[0].status == "error"
+            assert module._ABANDONED_ATTEMPTS
+            release.set()
+            await asyncio.gather(*module._ABANDONED_ATTEMPTS)
+        if manager is not None:
+            await manager.cleanup()
+
+
+def test_server_info_round_trips_through_the_status_payload() -> None:
+    info = MCPServerInfo(
+        name="notion",
+        transport="http",
+        tools=(MCPToolInfo("search", "Search pages", {"type": "object"}),),
+        uses_oauth=True,
+        duration_ms=412,
+    )
+
+    restored = MCPServerInfo.from_payload(json.loads(json.dumps(asdict(info))))
+
+    assert restored == info
+    assert restored.duration_ms == 412

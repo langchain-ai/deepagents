@@ -659,6 +659,23 @@ def test_list_skills_from_backend_single_skill(tmp_path: Path) -> None:
     ]
 
 
+def test_list_skills_from_a_source_that_is_one_skill(tmp_path: Path) -> None:
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+    skill_dir = tmp_path / "skills" / "my-skill"
+    skill_path = (skill_dir / "SKILL.md").as_posix()
+    nested_path = (skill_dir / "nested" / "SKILL.md").as_posix()
+    backend.upload_files(
+        [
+            (skill_path, make_skill_content("my-skill", "My test skill").encode("utf-8")),
+            (nested_path, make_skill_content("nested", "Nested skill").encode("utf-8")),
+        ]
+    )
+
+    skills = _list_skills(backend, skill_dir.as_posix())
+
+    assert [(skill["name"], skill["path"]) for skill in skills] == [("my-skill", skill_path)]
+
+
 def test_list_skills_from_backend_multiple_skills(tmp_path: Path) -> None:
     """Test listing multiple skills from filesystem backend."""
     backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
@@ -2415,3 +2432,72 @@ def test_modify_request_uses_custom_template() -> None:
     assert "WARN:" in appended
     assert "LIST:" in appended
     assert "## Skills System" not in appended  # default template marker absent
+
+
+def _render_skills_section(middleware: SkillsMiddleware, skills: list[SkillMetadata]) -> str:
+    request = ModelRequest(
+        model=GenericFakeChatModel(messages=iter([])),  # ty: ignore[unresolved-reference]
+        messages=[HumanMessage(content="hi")],
+        system_message=SystemMessage(content="base"),
+        state={"messages": [], "skills_metadata": skills},  # type: ignore[typeddict-unknown-key]
+    )
+    result = middleware.modify_request(request)
+    return list(result.system_message.content_blocks)[-1].get("text", "").strip()  # type: ignore[union-attr]
+
+
+_LISTED_SKILL = SkillMetadata(
+    path="/skills/web-research/SKILL.md",
+    name="web-research",
+    description="Research a topic on the web.",
+    license=None,
+    compatibility=None,
+    metadata={},
+    allowed_tools=[],
+)
+
+
+def test_public_format_hooks_replace_skills_listing() -> None:
+    """Subclasses can replace the listing through the public format hooks."""
+
+    class CompactSkillsMiddleware(SkillsMiddleware):
+        def format_skills_locations(self) -> str:
+            return f"Read `{self.sources[0]}<name>/SKILL.md`."
+
+        def format_skills_list(self, skills: list[SkillMetadata]) -> str:
+            return "\n".join(f"- {skill['name']}" for skill in skills)
+
+    middleware = CompactSkillsMiddleware(
+        backend=StateBackend(),
+        sources=["/skills/"],
+        system_prompt="LOC:{skills_locations}{skills_load_warnings}|LIST:{skills_list}",
+    )
+
+    assert _render_skills_section(middleware, [_LISTED_SKILL]) == "LOC:Read `/skills/<name>/SKILL.md`.|LIST:- web-research"
+
+
+def test_overriding_private_format_methods_still_changes_listing() -> None:
+    """Subclasses written against the private method names keep working."""
+
+    class LegacySkillsMiddleware(SkillsMiddleware):
+        def _format_skills_locations(self) -> str:
+            return "legacy locations"
+
+        def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
+            return f"legacy list of {len(skills)}"
+
+    middleware = LegacySkillsMiddleware(
+        backend=StateBackend(),
+        sources=["/skills/"],
+        system_prompt="LOC:{skills_locations}{skills_load_warnings}|LIST:{skills_list}",
+    )
+
+    assert _render_skills_section(middleware, [_LISTED_SKILL]) == "LOC:legacy locations|LIST:legacy list of 1"
+
+
+def test_default_format_hooks_match_private_names() -> None:
+    """The public hooks render the same default listing as the private names."""
+    middleware = SkillsMiddleware(backend=StateBackend(), sources=["/skills/"])
+
+    assert middleware.format_skills_locations() == middleware._format_skills_locations()
+    assert middleware.format_skills_list([_LISTED_SKILL]) == middleware._format_skills_list([_LISTED_SKILL])
+    assert "Read `/skills/web-research/SKILL.md` for full instructions" in middleware.format_skills_list([_LISTED_SKILL])

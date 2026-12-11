@@ -79,11 +79,12 @@ _RECOMMENDED_MODELS: dict[str, str] = {
     "anthropic:claude-fable-5-2": "Claude Fable 5.2",
     "anthropic:claude-opus-5-5": "Claude Opus 5.5",
     "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
-    "baseten:deepseek-ai/DeepSeek-V4-Pro-0813": "DeepSeek V4 Pro 0813",
     "baseten:deepseek-ai/DeepSeek-V4.1-Flash-1017": "DeepSeek V4.1 Flash 1017",
     "baseten:meta-models/muse-spark-open": "Muse Spark Open",
     "baseten:moonshotai/Kimi-K3.1-Pro": "Kimi K3.1 Pro",
-    "baseten:nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B": "Nemotron 3 Ultra 550B A55B",
+    "baseten:nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": (
+        "Nemotron 3.5 Super VL 120B A12B"
+    ),
     "baseten:zai-org/GLM-5.3": "GLM 5.3",
     "baseten:zai-org/GLM-5.3-Flash": "GLM 5.3 Flash",
     "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1017": (
@@ -95,7 +96,6 @@ _RECOMMENDED_MODELS: dict[str, str] = {
     "fireworks:accounts/fireworks/models/minimax-m3p1-flash": "MiniMax M3.1 Flash",
     "fireworks:accounts/fireworks/models/muse-spark-open": "Muse Spark Open",
     "fireworks:accounts/fireworks/models/qwen3p8-max": "Qwen 3.8 Max",
-    "google_genai:gemini-4-argon": "Gemini 4 Argon",
     "google_genai:gemini-4-carbon": "Gemini 4 Carbon",
     "google_genai:gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "google_genai:gemini-4-neon": "Gemini 4 Neon",
@@ -124,7 +124,6 @@ _RECOMMENDED_MODELS: dict[str, str] = {
     "openrouter:anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
     "openrouter:deepseek/deepseek-v4-pro-0813": "DeepSeek V4 Pro 0813",
     "openrouter:deepseek/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
-    "openrouter:google/gemini-4-argon": "Gemini 4 Argon",
     "openrouter:google/gemini-4-carbon": "Gemini 4 Carbon",
     "openrouter:google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "openrouter:google/gemini-4-neon": "Gemini 4 Neon",

@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from deepagents_code.configuration.resolver import ConfigResolver
     from deepagents_code.configuration.types import ProviderStatus
     from deepagents_code.hooks.trust import WorkspaceTrust
-    from deepagents_code.mcp_tools import MCPServerInfo, ProjectServerSummary
+    from deepagents_code.mcp_tools import ProjectServerSummary
     from deepagents_code.notifications import PendingNotification
     from deepagents_code.program_status import ProgramStatusReporter
     from deepagents_code.thread_ownership import ThreadLease
@@ -668,6 +668,7 @@ def _run_startup_auto_update(console: Console) -> None:
     from rich.markup import escape
 
     from deepagents_code._env_vars import DEBUG_UPDATE, RESTARTED_AFTER_UPDATE
+    from deepagents_code._update_progress import upgrade_progress_line
     from deepagents_code._version import __version__ as cli_version
     from deepagents_code.config import _is_editable_install
     from deepagents_code.update_check import (
@@ -858,16 +859,18 @@ def _run_startup_auto_update(console: Console) -> None:
                 # A notice can name a command to paste, so keep it on one line.
                 console.print(message, markup=False, highlight=False, soft_wrap=True)
 
-            success, output, _installed = asyncio.run(
-                perform_upgrade(
-                    on_notice=show_notice,
-                    log_path=log_path,
-                    target_version=latest,
-                    allow_python_migration=sole_session,
-                    on_migration_deferred=lambda: deferred.append(True),
-                    on_unverified_install=lambda: unverified.append(True),
+            with upgrade_progress_line(console) as on_progress:
+                success, output, _installed = asyncio.run(
+                    perform_upgrade(
+                        progress=on_progress,
+                        on_notice=show_notice,
+                        log_path=log_path,
+                        target_version=latest,
+                        allow_python_migration=sole_session,
+                        on_migration_deferred=lambda: deferred.append(True),
+                        on_unverified_install=lambda: unverified.append(True),
+                    )
                 )
-            )
         if success:
             pending_failure_version = None
             installed_version = latest
@@ -2183,65 +2186,6 @@ def format_tool_warning_cli(tool: str) -> str:
             f"{suppress}\n"
         )
     return f"{tool} is not installed."
-
-
-async def _preload_session_mcp_server_info(
-    *,
-    mcp_config_path: str | None,
-    no_mcp: bool,
-    trust_project_mcp: bool | None,
-) -> list[MCPServerInfo] | None:
-    """Load MCP metadata for the interactive TUI in server mode.
-
-    In server mode the actual MCP tools are created inside the LangGraph server
-    process, but the local Textual app still needs MCP metadata for the welcome
-    banner and `/mcp` viewer. This preloads the metadata in the app process and
-    immediately cleans up any temporary MCP sessions it opened.
-
-    Args:
-        mcp_config_path: Optional explicit MCP config path.
-        no_mcp: Whether MCP loading is disabled.
-        trust_project_mcp: Project-level MCP trust decision.
-
-    Returns:
-        MCP server metadata for the TUI, or `None` when MCP is disabled.
-    """
-    if no_mcp:
-        return None
-
-    from deepagents_code.mcp_tools import resolve_and_load_mcp_tools
-    from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
-    from deepagents_code.project_utils import ProjectContext
-
-    session_manager = None
-    try:
-        try:
-            project_context = ProjectContext.from_user_cwd(Path.cwd())
-        except OSError:
-            logger.warning("Could not determine working directory for MCP preload")
-            project_context = None
-        project_dir = (
-            project_context.project_root or project_context.user_cwd
-            if project_context is not None
-            else None
-        )
-        _tools, session_manager, server_info = await resolve_and_load_mcp_tools(
-            explicit_config_path=mcp_config_path,
-            no_mcp=no_mcp,
-            trust_project_mcp=trust_project_mcp,
-            project_context=project_context,
-            additional_configs=discover_plugin_mcp_configs(project_dir=project_dir),
-        )
-        return server_info
-    finally:
-        if session_manager is not None:
-            try:
-                await session_manager.cleanup()
-            except Exception:
-                logger.warning(
-                    "MCP metadata preload cleanup failed",
-                    exc_info=True,
-                )
 
 
 _HELP_SPECS: dict[str, tuple[str | None, str]] = {
@@ -3917,6 +3861,7 @@ async def _run_acp_cli_async(
                     model=session_model.model,
                     assistant_id=assistant_id,
                     tools=tools,
+                    mcp_tools=mcp_tools,
                     mcp_server_info=mcp_server_info,
                     checkpointer=checkpointer,
                     async_subagents=async_subagents,
@@ -5004,8 +4949,20 @@ def _check_mcp_project_trust(
     # never the repo — the same boundary the loader enforces). Scoped approvals
     # load only while the project root and server fingerprint match; disabled
     # names never load. The prompt asks only about unresolved servers.
+    from types import MappingProxyType
+
     from rich.console import Console as _Console
     from rich.markup import escape
+
+    from deepagents_code.config import _preview_dotenv_environ, use_environment
+    from deepagents_code.mcp_config import preview_env_interpolation
+
+    # Fingerprints cover `${VAR}` values after interpolation, so check and save
+    # approvals under the same project dotenv snapshot the server builds from
+    # the same workspace path before activating MCP servers.
+    mcp_environ = MappingProxyType(
+        _preview_dotenv_environ(start_path=project_context.user_cwd)
+    )
 
     prompt_console = _Console(stderr=True)
     prompt_servers: list[ProjectServerSummary] = []
@@ -5014,11 +4971,13 @@ def _check_mcp_project_trust(
         # Disabled first: reject precedence (a name in both lists is disabled).
         if name in trust_lists.disabled:
             continue
-        if trust_lists.is_enabled(
-            name,
-            project_root=project_root,
-            server=server_configs.get(name, {}),
-        ):
+        with use_environment(mcp_environ):
+            enabled = trust_lists.is_enabled(
+                name,
+                project_root=project_root,
+                server=server_configs.get(name, {}),
+            )
+        if enabled:
             continue
         prompt_servers.append(summary_row)
 
@@ -5046,6 +5005,19 @@ def _check_mcp_project_trust(
         prompt_console.print(
             f'  [bold]"{escape(name)}"[/bold] ({escape(kind)}):  {escape(summary)}'
         )
+        if "${" in summary:
+            # Show what the `${VAR}` references resolve to under the same
+            # snapshot the approval fingerprint binds, so the user approves the
+            # effective command or endpoint rather than placeholder text.
+            with use_environment(mcp_environ):
+                effective = preview_env_interpolation(summary)
+            if effective != summary:
+                verb = "runs" if kind == "stdio" else "connects to"
+                prompt_console.print(
+                    f"    [dim]{verb}: {escape(effective)}[/dim]",
+                    highlight=False,
+                    soft_wrap=True,
+                )
         source = server_sources.get(name)
         if source is not None:
             prompt_console.print(
@@ -5135,11 +5107,12 @@ def _check_mcp_project_trust(
         )
         return False
 
-    saved = debug_prompt or add_enabled_project_mcp_servers(
-        names,
-        project_root=project_root,
-        server_configs=server_configs,
-    )
+    with use_environment(mcp_environ):
+        saved = debug_prompt or add_enabled_project_mcp_servers(
+            names,
+            project_root=project_root,
+            server_configs=server_configs,
+        )
     remembered_count = len(names) if saved else 0
     if not saved:
         prompt_console.print(

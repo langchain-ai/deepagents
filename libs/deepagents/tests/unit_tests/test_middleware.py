@@ -15,6 +15,7 @@ from langchain_core.messages import (
     ToolCall,
     ToolMessage,
 )
+from langgraph.errors import GraphInterrupt, ParentCommand
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
@@ -528,6 +529,16 @@ class TestFilesystemMiddleware:
         assert result.status == "error"
         assert result.content == "Error: glob failed: path traversal not allowed"
 
+    @pytest.mark.parametrize("error", [GraphInterrupt(), ParentCommand(Command())], ids=["interrupt", "parent_command"])
+    def test_glob_propagates_graph_control_flow(self, error: Exception) -> None:
+        """An interrupt or parent command raised in the backend glob propagates instead of becoming a tool error."""
+        backend, _ = _make_backend()
+        middleware = FilesystemMiddleware(backend=backend)
+        glob_search_tool = next(tool for tool in middleware.tools if tool.name == "glob")
+
+        with patch.object(backend, "glob", side_effect=error), pytest.raises(type(error)):
+            glob_search_tool.invoke({"pattern": "**/*", "runtime": _runtime()})
+
     def test_glob_backend_timeouterror_not_misreported_as_glob_timeout(self):
         """A `TimeoutError` raised inside the backend must not be reported as a glob-pattern timeout.
 
@@ -860,6 +871,47 @@ class TestFilesystemMiddleware:
         assert "/one.py" in result.content
         assert "/two.py" not in result.content
         assert GREP_TRUNCATION_NOTE in result.content
+
+    def test_grep_tool_ignore_case_matches_any_capitalization(self):
+        """The model can request a case-insensitive search through the tool."""
+        content = "break costs\nBreak Costs\nBREAK COSTS"
+        backend, _ = _make_backend({"/terms.txt": FileData(content=content, modified_at="", created_at="")})
+        middleware = FilesystemMiddleware(backend=backend)
+        grep_search_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+        args = {"pattern": "Break Costs", "output_mode": "content", "runtime": _runtime()}
+
+        exact = grep_search_tool.invoke(args)
+        folded = grep_search_tool.invoke({**args, "ignore_case": True})
+
+        assert "BREAK COSTS" not in exact.content
+        assert "break costs" in folded.content
+        assert "Break Costs" in folded.content
+        assert "BREAK COSTS" in folded.content
+
+    def test_grep_tool_ignore_case_clips_long_line_around_match(self):
+        """A long line is clipped around the differently-cased match, not its head."""
+        line = "x" * 5000 + "BREAK COSTS" + "y" * 5000
+        backend, _ = _make_backend({"/result.txt": FileData(content=line, modified_at="", created_at="")})
+        middleware = FilesystemMiddleware(backend=backend)
+        grep_search_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+
+        result = grep_search_tool.invoke({"pattern": "break costs", "output_mode": "content", "ignore_case": True, "runtime": _runtime()})
+
+        assert "BREAK COSTS" in result.content
+
+    def test_grep_tool_offers_ignore_case_only_when_backend_supports_it(self):
+        """The model only sees `ignore_case` when the backend's `grep` accepts it."""
+
+        class LegacyBackend(StateBackend):
+            def grep(self, pattern, path=None, glob=None):  # type: ignore[override]
+                return GrepResult(matches=[{"path": "/one.py", "line": 1, "text": "needle"}])
+
+        def grep_args(backend: BackendProtocol) -> dict[str, object]:
+            return next(tool for tool in FilesystemMiddleware(backend=backend).tools if tool.name == "grep").args
+
+        assert "ignore_case" in grep_args(StateBackend())
+        assert "ignore_case" not in grep_args(LegacyBackend())
+        assert "max_count" in grep_args(LegacyBackend())
 
     @pytest.mark.parametrize("grep_max_count", [0, -1])
     def test_invalid_grep_max_count_raises(self, grep_max_count: int):
@@ -1561,6 +1613,25 @@ class TestFilesystemMiddleware:
         assert lines[2].startswith("3.2  ")
         assert lines[2].count("m") == 2000
         assert lines[3] == "  4  line4"
+
+    @pytest.mark.parametrize("limit", [None, 2])
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_read_file_default_limit_and_explicit_override(self, limit: int | None, *, use_async: bool) -> None:
+        content = "\n".join(f"line {i}" for i in range(1001))
+        backend, _ = _make_backend({"/notes.txt": create_file_data(content)})
+        middleware = FilesystemMiddleware(backend=backend)
+        read_file_tool = next(tool for tool in middleware.tools if tool.name == "read_file")
+        args = {"runtime": _runtime(), "file_path": "/notes.txt"}
+        if limit is not None:
+            args["limit"] = limit
+
+        result = await read_file_tool.ainvoke(args) if use_async else read_file_tool.invoke(args)
+
+        expected_limit = 1000 if limit is None else limit
+        assert isinstance(result, ToolMessage)
+        assert result.content == (
+            f"@@ lines 1-{expected_limit} of 1001 | next offset {expected_limit} @@\n" + "\n".join(f"line {i}" for i in range(expected_limit))
+        )
 
     def test_read_file_partial_window_includes_remaining_lines_notice(self):
         files = {

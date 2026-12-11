@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:7bf772d217fb24ef3fe2e166678dff49287a29d682140aeb7258bbca94602693",
+  "pageVersion": "sha256:251de4aca199351b0e4ab9119fa1b5c3b6141a2c2174f1fb238a204d54098d33",
   "claims": [
     {
       "id": "claim_286ee150b914416185b584672abca355",
@@ -121,16 +121,20 @@
       "statement": "Summarization counts the complete model request, can truncate large old write/edit tool arguments before compaction, and treats recognized context overflow as a single strictly smaller recovery attempt before raising ContextOverflowError when the input cannot be safely reduced.",
       "evidence": [
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1139-L1234",
+          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1142-L1237",
           "version": "repo-lines-v1:sha256:31ac4aa23deb8f4df05313d46ae3897619af375c84824b8f5f5fc273ef93d0b4:eyJzZWxlY3RlZExpbmVDb3VudCI6OTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwNGFkZTk2NjNlZDAwMTU2MTUzNDUyODAyODI5Zjg4MmUxMWJhZDk1YWQ5MjljZTY2MmY2NmRlNjc2ZTM1YmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNiMGRmN2QxMTcwZWM2OTQzYmJhZTgzMzY1N2ZiZThmZGI1NDllODFiYmQ0ZTdmZjNiNTYzNjhiYjBkYTgzYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZjN2M1YzIzNTc4YjhjNDg4Yjg0YjBkYTBiYTk2MGM4MDMxM2Y0MGEzM2I0YTQ4NzM1YjQ3MjVhM2MwZTNhM2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk2MmFiNzcwOThjMmQ5NjEzZmE5OWIyYmFiNjJjYWIyZTRlOTg1ZTViNDYxN2U4NjJjMmY4ZTk0ZjZhODRiNDMifQ"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1533-L1629",
-          "version": "repo-lines-v1:sha256:bf598e102d541e9e50957c5ec4f5d8a44df4719e8bde25d65f1bb89f1e379629:eyJzZWxlY3RlZExpbmVDb3VudCI6OTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxYWJjZDBjYzY5MTNkNGY1MWViMjFlNGY1YWZjMmU5MGY4NmQzNmE0NTBiYjQyY2IwNWM2ZjNlMGQ3MDZmOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3YzQ4ODg1NDY4ZTI5NDBkMTU0MDk0NjE5MzAyYThkZmU1MDJmMjJlMDQ5OWEwYTYwMTA2MGMyOWQ4MTE0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFlYjFmNDE5ZTQ0YjlmYWZiMGI1YjZjZTM5MjU4N2IwNDUxZWQ0N2FhMDNhYmEyYWViOTViNWM5OGJiZmQzNDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYyYTk2NjFkOGY1ZjViODU4OTFjNGNkNDg3ZmEyMzhkMGY0YzdmMDk2ZDc2OTAwZTJkZGIzOTY3N2MzNDE3NjgifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1537-L1640",
+          "version": "repo-lines-v1:sha256:8692898f057dc6f96e39fd8f4cd4551f448842cf9f48f28389e82cc1c2729f67:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMTAyNDFlOTVmNDg1ZDhjMWZkZGZkZGQ1MjM5OGZiNzRjOTFjZDRhNGU2YjE1NWE5MWYxYzI2NWYwNjM1MjM4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3N2M0ODg4NTQ2OGUyOTQwZDE1NDA5NDYxOTMwMmE4ZGZlNTAyZjIyZTA0OTlhMGE2MDEwNjBjMjlkODExNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiMTU3NTZjNjdiMTE3NDdkYjEwNWUwMzVlNjFkNjEyMjIwOTNjNzRlYzU1ODJkN2EwZmU5YTY3MWMzMGUzZDU4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2MmE5NjYxZDhmNWY1Yjg1ODkxYzRjZDQ4N2ZhMjM4ZDBmNGM3ZjA5NmQ3NjkwMGUyZGRiMzk2NzdjMzQxNzY4In0"
         },
         {
-          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1631-L1700",
-          "version": "repo-lines-v1:sha256:6f3bcaeafcb47eea0399bb91b4f29cce9a69cee9896bd7bdb86db1e9eaf6d087:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkyNzFhMGExMzM4YjZlODZjZGFiNjVjNjliODU0NzgxNzIxNWJkYjA0M2MxMDY3ZGM0MTU4MmUwMjE1ZWVmZTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiOTY0OTRmMjJkMzI1MWIxMzRmNDdjNjBjZDgzNDhhZjA0MzRmNzRhMzA2NmQzNDdhOGI0MzczYWY2YWMwMmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhYWI3ZDNmYmY3YjdkNjlhMWUxZjk5NjAxY2RiNzJkYjFiM2Y3YTQ0YTJjMjA3MjljNzliZWExZjg2NWY5OWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU5NzlhYjc1YjBiYzVmNTYyMzc0ZWM4ZjQzZDNjZWIyMmQ3YmE0ZjQ3NDM4ZjExMDRiNDIyMjJkZGU2NGJkODQifQ"
+          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1642-L1768",
+          "version": "repo-lines-v1:sha256:723fbb7d572c40d0b9c14f69eea0b421a676318453d79dce4716abb4421b3bc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5MjcxYTBhMTMzOGI2ZTg2Y2RhYjY1YzY5Yjg1NDc4MTcyMTViZGIwNDNjMTA2N2RjNDE1ODJlMDIxNWVlZmU1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1OTA5YTUzYTYxOGQwMjhlMWQzMDAwYzBhN2FiY2VlY2JlNWZiMzdmNGU1MTFlZmU0NjY0M2ZhZDZlNjY4NzJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwYWFiN2QzZmJmN2I3ZDY5YTFlMWY5OTYwMWNkYjcyZGIxYjNmN2E0NGEyYzIwNzI5Yzc5YmVhMWY4NjVmOTlmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwZWUzYjExNmMyMWRkZjg3OGVmNWIxMzZiODEzNjQ2NDJiZWJmOGVkNjBiZTgzM2JjMmExMTgxZjIzZjcwNmQzIn0"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_compaction_recovery.py#L112-L163",
+          "version": "repo-lines-v1:sha256:2b39798fe5761d60183c9c0824ff6f5bb24a4e9f7293ae30ba59287bb9831f48:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQxOTZkNGVkZDdjNzJkYTQxMTJiM2IzZjhiZGZjYzMxYzVhNTljMWUyODRlZTMzYWRmZjZlZmUwMGY1MWE3ODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlOWVjZTUxMDBiMmVjYTgwYjJkNmI5NGJmYjBjNDg1NzMzMzNiNzBhZGE2NDRiYTRjMjM2ZTJiOGQ4ZTIzMmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwN2Y2YjA2ZTkyOTcxMGFmZWZmNjgzNjBlN2VhZjkzMzZhNzUxYTc5NjM4NzdiYjk3YTg5MzRkYjg2MzhkNzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxYjdlMzhhZWQyODU0N2VkNzg3NTJmYTNkNWYxNTllZjVjZDkwMmY2ZmE5NTliZjgyNTE5NWZjMGE2ODk2NDIifQ"
         }
       ]
     },
@@ -143,10 +147,32 @@
           "version": "repo-lines-v1:sha256:309d2e6217e2bd0c8834f0527c7c992b8f47a74e0ddb1189f572b9cea448fc59:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4MjIzMGNjZDY4NmJhZTJjMTRlY2E5MDcwNzU1ZDg5OTgzZjM0YmYyNjI4M2YwYjZlNGI4NDE0MDAzYzFkNmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNmJjYzI1YTQ0NGUyNjk0YzYwMzBiM2I1YWYxMWRmZTRhODJmYWEwZmRkZmMwYWRlZmQyMTgxZDlhZWVlM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjYzRhN2QxY2M3OTZhYmEzZTQ2NzIzMzI3ZjUxN2U5ZjgxMTk4MmQyNTBmMDcwMjk4NmU0YjU3NjRhZDk1ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZmMDg4NGZkMGQwNTE3MmI1NzZhN2YzM2ViZjNmMmIzOGJiM2Y4ZGZkYjA0YThiOWQ0MTIzNTNiMzRlYWM3OTkifQ"
         }
       ]
+    },
+    {
+      "id": "claim_dd8120332eef42818b910714fa4d87f2",
+      "statement": "When a request model advertises an input limit, overflow handling reserves configured output tokens and 5% headroom from that limit, rejects irreducibly over-budget input before it reaches the provider, propagates unrelated provider errors, and converts an exhausted recognized-overflow retry into a terminal ContextOverflowError chained from the provider failure.",
+      "evidence": [
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1537-L1578",
+          "version": "repo-lines-v1:sha256:c6dbc4c1e5a8785750e9075048da68c77249cdc71817c3538147ae2d9d38fc76:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxMDI0MWU5NWY0ODVkOGMxZmRkZmRkZDUyMzk4ZmI3NGM5MWNkNGE0ZTZiMTU1YTkxZjFjMjY1ZjA2MzUyMzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxNjZhOTcxNjZkN2IwMzRmZWM0M2M4YTVmZjI0N2NmY2E0YWZmNjdjNWVmYjI3M2JmN2I0MjYzYzhjZjE2OWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIxNTc1NmM2N2IxMTc0N2RiMTA1ZTAzNWU2MWQ2MTIyMjA5M2M3NGVjNTU4MmQ3YTBmZTlhNjcxYzMwZTNkNTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE2YzRiM2JmNDVkZmY1Y2UwMDlmOGNjNzY5ZWRmZDBmYjIwNjNiZjUwMzNkNDZhNDBjNWYyYzUwMjdiMGZhODgifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/deepagents/middleware/summarization.py#L1602-L1640",
+          "version": "repo-lines-v1:sha256:04a4776ceb334318f1e2b02988ef91a6f12a61438415bd131b59170a4e82ff27:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1NjljYjA5MjgwZWUwNzgxOTQ1ZTQ4ZDQwNDFiZDJkZmFhZTY5MWFkMmVhYmY1ZDNjYmEwODQ2YzcyMTZjYWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3YzQ4ODg1NDY4ZTI5NDBkMTU0MDk0NjE5MzAyYThkZmU1MDJmMjJlMDQ5OWEwYTYwMTA2MGMyOWQ4MTE0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiMzYwMTdhY2MzZDZlNzFhNmQzNzY1MTFhNjk0NzhmZDUwMGNkYTdhZTczODE4MzY4Mjg1YTgxYmZmZDVhZTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYyYTk2NjFkOGY1ZjViODU4OTFjNGNkNDg3ZmEyMzhkMGY0YzdmMDk2ZDc2OTAwZTJkZGIzOTY3N2MzNDE3NjgifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_compaction_recovery.py#L166-L230",
+          "version": "repo-lines-v1:sha256:5c53dee4ed40ff079ca51c107572e1b3158c1a42337dc8da5cdde27d2c16b4e2:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQxOTZkNGVkZDdjNzJkYTQxMTJiM2IzZjhiZGZjYzMxYzVhNTljMWUyODRlZTMzYWRmZjZlZmUwMGY1MWE3ODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjllZjZmOGM2MDM5NzIwNjA0YWRmMjU3NGRjOGFkNzk5YTFkZDMyNzExNjU3ZmI5ZGJlMjQ2ZDY5NWNiNWJhMWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVmMmZjZjU3ZWUwZDg2NzM2YzE2YTRkMDdiNDc3OTM1MTgwMDNlOWM4ZWJhZjY2MTkzM2RkMTlmM2FjZGQ3ODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlMzYyZGMzOWYwOTExYTNlYjkzYjZlZjRiYzNmMDk0MTIyZTQ2N2I2ZTExYzcxMzE2MGE4NmRkZTUxNzljNzcifQ"
+        },
+        {
+          "resource": "repo://libs/deepagents/tests/unit_tests/middleware/test_compaction_recovery.py#L255-L284",
+          "version": "repo-lines-v1:sha256:d0c43305842ab65c7212e1f29b9f61577cefda1993c351392dfc26c8f42eab35:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQxOTZkNGVkZDdjNzJkYTQxMTJiM2IzZjhiZGZjYzMxYzVhNTljMWUyODRlZTMzYWRmZjZlZmUwMGY1MWE3ODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4NDM3YWZhNmI1ZTE4ODM5MjYyZDlhODcwNGNjMmM2NGFjZTMzMTA3NGY5N2VkNTMxYTNhNzQ4YjBhNmEzNTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg1ODA3ODI2OTUzODk4ZGY3OWE0M2ExZThkYTI5NWQ3NzVlZDI2YzY4NjliNWFkZDk1NzA3MTMwYzBmN2I1Y2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI1ODY0YmEzNTkxMTNiM2JjNTM3ZmQzMDJiMjY3NWRlMjZlYmY1YzdiOTUxYmQ2NTJjZGVkYWIyZDk4ZTY4ZDQifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-14T08:03:44.053Z"
+    "at": "2026-12-05T08:03:33.385Z"
   }
 }

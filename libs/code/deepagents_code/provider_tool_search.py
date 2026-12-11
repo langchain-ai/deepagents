@@ -1,9 +1,10 @@
-"""Provider-native discovery for MCP tools on supported models."""
+"""Discovery of MCP tools through native search or client-side dispatch."""
 
 from __future__ import annotations
 
 import logging
 import re
+import sys
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -43,6 +44,15 @@ def _supported_endpoint(endpoint: object, provider: str) -> bool:
     )
 
 
+def _loaded_class(module: str, name: str) -> type | None:
+    """Return a provider class only if its package is already imported.
+
+    A model instance implies its package is loaded, so this avoids importing
+    provider SDKs on the event loop just to rule them out.
+    """
+    return getattr(sys.modules.get(module), name, None)
+
+
 def _supported_provider(request: ModelRequest) -> str | None:
     """Return a supported provider on direct or LangSmith native-format routes."""
     model = request.model
@@ -53,18 +63,16 @@ def _supported_provider(request: ModelRequest) -> str | None:
     name = getattr(model, "model_name", None) or getattr(model, "model", "")
     if not isinstance(name, str):
         return None
-    from langchain_anthropic import ChatAnthropic
-    from langchain_openai import ChatOpenAI
-
     # Upstream profiles lack a native tool-search capability, and the middleware
     # validates providers only. Keep model gates until upstream exposes one;
     # profile.provider_tool_search overrides automatic detection in the meantime.
-    if type(model) is ChatOpenAI:
+    model_type = type(model)
+    if model_type is _loaded_class("langchain_openai", "ChatOpenAI"):
         endpoint = getattr(model, "openai_api_base", None)
         if capability is not True and not _supported_endpoint(endpoint, "openai"):
             return None
         if (
-            model.use_responses_api is False
+            getattr(model, "use_responses_api", None) is False
             or request.model_settings.get("use_responses_api") is False
         ):
             return None
@@ -81,7 +89,7 @@ def _supported_provider(request: ModelRequest) -> str | None:
             "gpt-6.2-sol",
         }:
             return "openai"
-    if type(model) is ChatAnthropic:
+    if model_type is _loaded_class("langchain_anthropic", "ChatAnthropic"):
         endpoint = getattr(model, "anthropic_api_url", None)
         if capability is not True and not _supported_endpoint(endpoint, "anthropic"):
             return None
@@ -153,13 +161,14 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
 
-    def __init__(self, tools: Sequence[BaseTool]) -> None:
+    def __init__(self, tools: Sequence[BaseTool], *, native: bool = True) -> None:
         """Retain eligible identities without modifying executor registrations."""
+        self._native = native
         self._tools = {id(tool) for tool in tools}
         self._warned: set[tuple[str, str]] = set()
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
-        provider = _supported_provider(request)
+        provider = _supported_provider(request) if self._native else None
         eligible = [
             tool
             for tool in request.tools
@@ -202,3 +211,30 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         """Return the async response after runtime model selection."""
         return await handler(self._prepare(request))
+
+
+def mcp_dispatch_middleware(tools: Sequence[BaseTool]) -> list[AgentMiddleware]:
+    """Return client-side dispatch and strip native search blocks on resume.
+
+    Raises:
+        ValueError: The installed LangChain has no client-side search middleware.
+    """
+    from langchain.agents import middleware
+    from langchain_core._api import (  # noqa: PLC2701  # re-exported in _api.__all__
+        suppress_langchain_beta_warning,
+    )
+
+    tool_search = getattr(middleware, "ToolSearchMiddleware", None)
+    retriever = getattr(middleware, "BM25ToolRetriever", None)
+    if tool_search is None or retriever is None:
+        msg = "MCP dispatch requires a LangChain build with client-side tool search."
+        raise ValueError(msg)
+    with suppress_langchain_beta_warning():
+        dispatch = tool_search(
+            retriever=retriever(),
+            loading="dispatch",
+            searchable_tools=[tool.name for tool in tools],
+            search_tool_name="search_tools",
+        )
+    dispatch.trace_policy = TracePolicy(process_inputs=omit_payload)
+    return [MCPProviderToolSearchMiddleware((), native=False), dispatch]

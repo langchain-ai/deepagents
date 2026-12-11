@@ -17,10 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from deepagents_talon._errors import TalonConfigError
+from deepagents_talon._flags import parse_flag
+from deepagents_talon.history.profiles import EmbeddingProfile, parse_profile
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from deepagents_talon.history_profiles import EmbeddingProfile
     from deepagents_talon.sandbox import SandboxSettings
 
 _ASSISTANT_ID_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -28,17 +31,11 @@ _ENV_PREFIX = "DEEPAGENTS_TALON_"
 _RUNTIME_ENV_PREFIXES = (_ENV_PREFIX, "AGENT_", "LANGSMITH_", "OPENAI_", "SPEECH_", "TELEGRAM_")
 _RUNTIME_ENV_KEYS = frozenset(
     {
-        "BUILTIN_MCP_URL",
-        "HOST_LANGCHAIN_API_URL",
         "TELEGRAM_BOT_TOKEN",
         "VOYAGE_API_KEY",
         "OPENROUTER_API_KEY",
     }
 )
-
-
-class TalonConfigError(ValueError):
-    """Raised when Talon runtime configuration is invalid."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,11 +210,11 @@ class TalonConfig:
     @property
     def history_vector_search(self) -> bool:
         """Whether optional semantic history indexing is enabled."""
-        value = self.env.get("DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH", "false").strip().lower()
-        if value not in {"", "0", "false", "no", "off", "1", "true", "yes", "on"}:
+        parsed = parse_flag(self.env.get("DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH"), blank=False)
+        if parsed is None:
             msg = "DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH must be a boolean"
             raise TalonConfigError(msg)
-        return value in {"1", "true", "yes", "on"}
+        return parsed
 
     @property
     def history_reindex(self) -> bool:
@@ -231,8 +228,6 @@ class TalonConfig:
     @property
     def history_embedding_profile(self) -> EmbeddingProfile:
         """Validated embedding settings without importing optional provider packages."""
-        from deepagents_talon.history_profiles import parse_profile  # noqa: PLC0415
-
         return parse_profile(self.env)
 
     @property
@@ -268,9 +263,14 @@ class TalonConfig:
         return self._state_path("effort.json", "reasoning effort state")
 
     @property
-    def smart_model_state_path(self) -> Path:
-        """JSON file holding the assistant's `/smart-model` override."""
-        return self._state_path("smart-model.json", "smart model selection state")
+    def planner_dir(self) -> Path:
+        """Directory reserved for Planner markdown state."""
+        return self._state_path("planner", "planner workspace")
+
+    @property
+    def planner_state_path(self) -> Path:
+        """JSON file holding Planner toggle and Home Conversation state."""
+        return self._state_path("planner.json", "planner state")
 
     def _state_path(self, name: str, description: str) -> Path:
         home = self.home.resolve()
@@ -285,6 +285,11 @@ class TalonConfig:
     def inbound_media_dir(self) -> Path:
         """Directory reserved for downloaded inbound channel media."""
         return self.home / "media" / "inbound"
+
+    @property
+    def outbound_media_dir(self) -> Path:
+        """Directory where files the agent sends are staged for channel upload."""
+        return self.home / "media" / "outbound"
 
 
 def _create_home(home: Path) -> None:

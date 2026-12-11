@@ -851,12 +851,14 @@ def _choose_loopback_port() -> int:
 
 
 class _LoopbackOAuthCallbackServer:
-    """Single-use loopback HTTP server for CLI OAuth callbacks.
+    """Reusable loopback HTTP server for CLI OAuth callbacks.
 
     Port selection and socket binding are intentionally separated: the
     redirect URI is fixed at construction time so it can be registered with
     the OAuth provider, while the socket is not opened until `start()` is
-    called from the redirect handler.
+    called from the redirect handler. Calling `reset()` between attempts
+    clears the prior socket and future so retries on the same provider wait
+    for a fresh callback instead of reusing a completed result.
     """
 
     def __init__(self, *, port: int) -> None:
@@ -882,17 +884,27 @@ class _LoopbackOAuthCallbackServer:
         """Loopback TCP port this server will bind on `start()`."""
         return self._port
 
+    def reset(self) -> None:
+        """Stop any previous listener and prepare a fresh future for a new attempt."""
+        self.close()
+        self._future = concurrent.futures.Future()
+        self._started = False
+        self._closed = False
+
     def start(self) -> None:
         """Bind and start serving callback requests in a background thread."""
-        if self._started:
+        if self._started and not self._closed:
             return
+        if self._closed:
+            self.reset()
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         parent = self
+        attempt_future = self._future
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                parent._handle_get(self)
+                parent._handle_get(self, attempt_future)
 
             def log_message(  # noqa: PLR6301  # stdlib override
                 self,
@@ -901,20 +913,23 @@ class _LoopbackOAuthCallbackServer:
             ) -> None:
                 del format, args
 
-        self._server = ThreadingHTTPServer((_LOOPBACK_BIND_HOST, self._port), Handler)
+        server = ThreadingHTTPServer((_LOOPBACK_BIND_HOST, self._port), Handler)
+        self._server = server
         self._started = True
         self._thread = threading.Thread(
             target=self._serve_forever,
+            args=(server,),
             name="deepagents-mcp-oauth-callback",
             daemon=True,
         )
         self._thread.start()
 
-    def _serve_forever(self) -> None:
+    @staticmethod
+    def _serve_forever(server: object) -> None:
         from http.server import ThreadingHTTPServer
 
-        if isinstance(self._server, ThreadingHTTPServer):
-            self._server.serve_forever()
+        if isinstance(server, ThreadingHTTPServer):
+            server.serve_forever()
 
     async def wait(self) -> AuthorizationCodeResult:
         """Wait for the authorization callback and return its parsed result.
@@ -959,21 +974,31 @@ class _LoopbackOAuthCallbackServer:
             if self._started:
                 self._server.shutdown()
             self._server.server_close()
+        if (
+            self._thread is not None
+            and self._thread is not threading.current_thread()
+            and self._thread.is_alive()
+        ):
+            self._thread.join(timeout=5.0)
 
-    def _handle_get(self, request: object) -> None:
+    def _handle_get(
+        self,
+        request: object,
+        future: concurrent.futures.Future[AuthorizationCodeResult],
+    ) -> None:
         from http.server import BaseHTTPRequestHandler
 
         handler = request
         if not isinstance(handler, BaseHTTPRequestHandler):
             return
 
-        if self._future.done():
+        if future.done():
             # Duplicate browser request (retry, prefetch, favicon) after the
             # flow already completed. Respond and return without touching the
             # future — avoids InvalidStateError from a concurrent set_result.
             # Branch on the future's terminal state: a previous error must
             # not be papered over with a success page.
-            if self._future.exception() is None:
+            if future.exception() is None:
                 self._send_html(
                     handler,
                     200,
@@ -1008,17 +1033,17 @@ class _LoopbackOAuthCallbackServer:
             err_desc = (params.get("error_description") or [""])[0]
             detail = f": {err_desc}" if err_desc else ""
             msg = f"Authorization denied by provider: {err_code}{detail}"
-            self._future.set_exception(RuntimeError(msg))
+            future.set_exception(RuntimeError(msg))
             self._send_html(handler, 400, _oauth_error_html(msg))
             return
 
         if "code" not in params or not params["code"]:
             msg = "Callback URL is missing the 'code' parameter."
-            self._future.set_exception(RuntimeError(msg))
+            future.set_exception(RuntimeError(msg))
             self._send_html(handler, 400, _oauth_error_html(msg))
             return
 
-        self._future.set_result(
+        future.set_result(
             AuthorizationCodeResult(
                 code=params["code"][0],
                 state=(params.get("state") or [None])[0],
@@ -1242,6 +1267,7 @@ def _make_loopback_handlers(
         import webbrowser
 
         nonlocal last_authorize_url, browser_opened
+        callback_server.reset()
         browser_opened = False
         final_url = _append_query_params(auth_url, extras) if extras else auth_url
         last_authorize_url = final_url
@@ -1256,11 +1282,7 @@ def _make_loopback_handlers(
         except webbrowser.Error:
             has_browser = False
 
-        if has_browser:
-            opened = await asyncio.to_thread(webbrowser.open, final_url)
-        else:
-            opened = False
-        if not opened:
+        if not has_browser:
             callback_server.fail(
                 _LoopbackCallbackUnavailableError(
                     "No browser is available to complete the OAuth flow.",
@@ -1280,6 +1302,16 @@ def _make_loopback_handlers(
             callback_server.fail(_LoopbackCallbackUnavailableError(msg))
             await interaction.show_notice(
                 "Could not start the local OAuth callback server.",
+            )
+            await interaction.show_authorize_url(final_url, opened_in_browser=False)
+            return
+        opened = await asyncio.to_thread(webbrowser.open, final_url)
+        if not opened:
+            callback_server.close()
+            callback_server.fail(
+                _LoopbackCallbackUnavailableError(
+                    "No browser is available to complete the OAuth flow.",
+                ),
             )
             await interaction.show_authorize_url(final_url, opened_in_browser=False)
             return

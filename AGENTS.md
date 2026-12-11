@@ -7,14 +7,6 @@ This file contains repository-wide rules for agents and contributors. Use these 
 - [`.github/RELEASING.md`](.github/RELEASING.md) — releases, version lines, fan-out, CI labels, and troubleshooting.
 - [LangChain contributing guide](https://docs.langchain.com/oss/python/contributing/overview) — general contribution policy.
 
-<corridor>
-
-## Corridor security analysis
-
-When Corridor's `analyzePlan` tool is available, create a plan and use the tool to analyze it before generating or modifying code. Apply the resulting security guidance before writing code.
-
-</corridor>
-
 ## Development workflow
 
 Work inside the package you are changing; [`libs/DEVELOPMENT.md`](libs/DEVELOPMENT.md) covers environment setup (`uv`, `make`) and the edit-test-lint loop.
@@ -72,6 +64,8 @@ Preserve exported function signatures, argument positions, and names. Before cha
 - Add new parameters as keyword-only with defaults.
 - Mark experimental features with MkDocs Material docstring warnings.
 - Warn the developer about any signature change, even if it appears compatible.
+
+Do not import, call, access, or override private (leading-underscore) modules, symbols, methods, or attributes from another package — including sibling packages in this monorepo. Independently versioned packages may change private internals at any time; if a consumer needs a hook or capability, expose a public API in the owning package first.
 
 ### Code and documentation
 

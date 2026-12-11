@@ -8,7 +8,6 @@ import hashlib
 import json
 import math
 import os
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +42,7 @@ from mcp.shared.auth import (
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, SecretStr, ValidationError
 
+from deepagents_talon._files import atomic_write_private_json, locked_path
 from deepagents_talon._version import __version__
 from deepagents_talon.authorization import (
     AuthorizationBinding,
@@ -53,7 +53,7 @@ from deepagents_talon.authorization import (
     current_authorization_handler,
     current_authorization_invocation,
 )
-from deepagents_talon.mcp_config import locked_path, warn_agent_workspace_path
+from deepagents_talon.mcp_config import warn_agent_workspace_path
 from deepagents_talon.mcp_oauth import MCPOAuthConfig
 
 if TYPE_CHECKING:
@@ -87,24 +87,13 @@ _UNSAFE_ENDPOINT_MESSAGE = "OAuth endpoint is not a safe public HTTPS URL."
 
 
 def _no_authorization_channel_error(server_name: str) -> MCPAuthorizationError:
-    """Return the failure for a run with nowhere to send an authorization prompt.
-
-    The conversation may well be interactive; what is missing is a handler for
-    this run. Scheduled jobs invoke the agent without one, and a background
-    subagent does not inherit it, so name the remedy instead of the channel.
-
-    Args:
-        server_name: Configured MCP server name, for the login command.
-
-    Returns:
-        The error to raise.
-    """
+    """Explain how to log in when the run has no authorization handler."""
     msg = (
         "MCP authorization has no conversation to prompt in: this run was not "
         "started by a channel message (a scheduled job or a background subagent). "
         f"Authorize from a chat, or run: deepagents-talon mcp login {server_name}"
     )
-    return MCPAuthorizationError(msg)
+    return MCPLoginRequiredError(msg)
 
 
 class _AuthorizationServerMetadata(BaseModel):
@@ -161,6 +150,10 @@ class MCPAuthorizationError(RuntimeError):
     """An MCP authorization flow could not be completed safely."""
 
 
+class MCPLoginRequiredError(MCPAuthorizationError):
+    """An MCP server needs authorization that the current run cannot provide."""
+
+
 class FileTokenStorage:
     """Store MCP OAuth credentials in the user's Deep Agents state directory."""
 
@@ -205,6 +198,7 @@ class FileTokenStorage:
         warn_agent_workspace_path(path, agent_root, subject="MCP credential storage")
         self.path = path
         self._force_authorization = force_authorization
+        self._oauth = oauth or MCPOAuthConfig()
 
     async def get_tokens(self) -> OAuthToken | None:
         """Return stored OAuth tokens."""
@@ -259,21 +253,41 @@ class FileTokenStorage:
         values = {
             "tokens": json.loads(tokens.model_dump_json()),
             "expires_at": _token_expiry(tokens),
-            "client_info": json.loads(client_info.model_dump_json(exclude_none=True)),
+            "client_info": self._persisted_client_info(client_info),
         }
         await asyncio.to_thread(self._update_values, values)
         _mark_authorization_complete()
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
-        """Return stored OAuth client registration."""
+        """Return stored OAuth client registration.
+
+        A configured `client_secret` is never written to disk, so it is
+        attached here, and only to the client it was issued for.
+        """
         data = await asyncio.to_thread(self._read)
         raw = data.get("client_info") if data is not None else None
-        return OAuthClientInformationFull.model_validate(raw) if raw is not None else None
+        if raw is None:
+            return None
+        client_info = OAuthClientInformationFull.model_validate(raw)
+        if self._oauth.client_secret is None or client_info.client_id != self._oauth.client_id:
+            return client_info
+        return client_info.model_copy(
+            update={
+                "client_secret": self._oauth.client_secret,
+                "token_endpoint_auth_method": self._oauth.token_endpoint_auth_method,
+            }
+        )
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
-        """Persist OAuth client registration."""
-        value = json.loads(client_info.model_dump_json(exclude_none=True))
+        """Persist OAuth client registration, without a configured secret."""
+        value = self._persisted_client_info(client_info)
         await asyncio.to_thread(self._update, "client_info", value)
+
+    def _persisted_client_info(self, client_info: OAuthClientInformationFull) -> dict[str, object]:
+        # The configured secret lives in the environment; a copy in this file
+        # would outlive rotation and widen where it can be read from.
+        exclude = {"client_secret"} if self._oauth.client_secret is not None else set()
+        return json.loads(client_info.model_dump_json(exclude_none=True, exclude=exclude))
 
     def _read(self) -> dict[str, object] | None:
         try:
@@ -306,27 +320,10 @@ class FileTokenStorage:
             if keep_refresh_token:
                 values = _with_stored_refresh_token(values, data)
             data.update(values)
-            self._write(data, directory)
+            self._write(data)
 
-    def _write(self, data: dict[str, object], directory: Path) -> None:
-        descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=".tokens-", text=True)
-        try:
-            os.fchmod(descriptor, 0o600)
-            stream = os.fdopen(descriptor, "w", encoding="utf-8")
-            # fdopen owns the descriptor from here, and this runs on a worker
-            # thread: closing it twice could close an unrelated reused fd.
-            descriptor = -1
-            with stream as file:
-                json.dump(data, file)
-                file.flush()
-                os.fsync(file.fileno())
-            Path(temporary).replace(self.path)
-        except BaseException:
-            if descriptor != -1:
-                with contextlib.suppress(OSError):
-                    os.close(descriptor)
-            Path(temporary).unlink(missing_ok=True)
-            raise
+    def _write(self, data: dict[str, object]) -> None:
+        atomic_write_private_json(self.path, data, prefix=".tokens-")
 
 
 def _token_expiry(tokens: OAuthToken) -> float | None:
@@ -964,7 +961,7 @@ def build_oauth_provider(
         server_url: Remote MCP endpoint URL.
         storage: Credential storage bound to the server identity.
         interactive: Whether to use terminal instead of channel authorization.
-        oauth: Optional assigned public-client settings.
+        oauth: Optional pre-registered client settings.
 
     Returns:
         A configured MCP SDK OAuth provider.
@@ -1001,7 +998,31 @@ def build_oauth_provider(
         callback_handler=callback,
     )
     provider.configured_scopes = oauth.scopes
+    _strip_body_client_id_under_basic_auth(provider.context)
     return provider
+
+
+def _strip_body_client_id_under_basic_auth(context: OAuthContext) -> None:
+    """Send the client identity once when token requests use HTTP Basic.
+
+    The MCP SDK puts `client_id` in the token-request body on both the code
+    exchange and refresh, and for `client_secret_basic` also in the
+    `Authorization` header. RFC 6749 section 2.3.1 carries it in the header
+    alone, and some authorization servers reject the duplicate. Mirrors the
+    same workaround in `deepagents_code.mcp_auth`.
+    """
+    original = context.prepare_token_auth
+
+    def prepare_token_auth(
+        data: dict[str, str], headers: dict[str, str] | None = None
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        data, headers = original(data, headers)
+        # RFC 7617 makes the scheme token case-insensitive.
+        if headers.get("Authorization", "").lower().startswith("basic "):
+            data = {key: value for key, value in data.items() if key != "client_id"}
+        return data, headers
+
+    context.prepare_token_auth = prepare_token_auth  # ty: ignore[invalid-assignment]
 
 
 async def prepare_oauth_login(
@@ -1012,7 +1033,7 @@ async def prepare_oauth_login(
     Args:
         server_url: Remote MCP endpoint URL.
         storage: Credential storage bound to the server identity.
-        oauth: Optional assigned public-client settings.
+        oauth: Optional pre-registered client settings.
     """
     if oauth is not None and oauth.client_id is not None:
         redirect_uri = oauth.callback_url or (
@@ -1021,6 +1042,9 @@ async def prepare_oauth_login(
         client_info = OAuthClientInformationFull(
             **_client_metadata(redirect_uri).model_dump(), client_id=oauth.client_id
         )
+        if oauth.client_secret is not None:
+            client_info.client_secret = oauth.client_secret
+            client_info.token_endpoint_auth_method = oauth.token_endpoint_auth_method
         await storage.set_client_info(client_info)
     elif _is_slack_mcp_url(server_url):
         await _preseed_slack_client_info(storage)
@@ -1195,21 +1219,35 @@ async def _preseed_slack_client_info(storage: FileTokenStorage) -> None:
     await storage.set_client_info(client_info)
 
 
+def _authorization_remedy(exc: BaseException | None) -> str | None:
+    """Find an actionable authorization failure in the exception chain."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, MCPAuthorizationError):
+            return str(exc) or "OAuth authorization failed; retry login."
+        if isinstance(exc, TimeoutError):
+            return "OAuth login timed out; retry login and complete the callback promptly."
+        if isinstance(exc, BaseExceptionGroup):
+            exc = exc.exceptions[0]
+        else:
+            exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def format_login_error(exc: BaseException) -> str:
     """Return a credential-safe OAuth failure message."""
-    if isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
-    if isinstance(exc, MCPAuthorizationError):
-        return str(exc) or "OAuth authorization failed; retry login."
-    if isinstance(exc, TimeoutError):
-        return "OAuth login timed out; retry login and complete the callback promptly."
+    if isinstance(exc, (RuntimeError, TimeoutError)) and (remedy := _authorization_remedy(exc)):
+        return remedy
     if isinstance(exc, (httpx.HTTPError, httpx2.HTTPError)):
         return "OAuth network request failed; check connectivity and retry login."
     if type(exc).__name__ == "OAuthFlowError":
         return (
-            "OAuth login was rejected; verify the assigned client_id, registered callback_url "
-            "and scopes, then retry with a fresh callback. Servers without dynamic registration "
-            "require an explicit client_id."
+            "OAuth login was rejected; verify the assigned client_id, client_secret, registered "
+            "callback_url and scopes, then retry with a fresh callback. Servers without dynamic "
+            "registration require an explicit client_id."
         )
     if isinstance(exc, (OSError, ValidationError, TypeError, ValueError)):
         first = str(exc).splitlines()

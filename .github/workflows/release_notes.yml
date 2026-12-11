@@ -115,10 +115,14 @@ jobs:
     environment: release-bot
     permissions:
       contents: read
+    outputs:
+      # Release PR head the posted draft was generated against (draftWithRetries
+      # may have retried onto a newer head). The chained apply binds to it.
+      head: ${{ steps.post.outputs.head }}
     steps:
       - name: Generate release bot token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           client-id: ${{ vars.ORG_MEMBERSHIP_APP_CLIENT_ID }}
           private-key: ${{ secrets.ORG_MEMBERSHIP_APP_PRIVATE_KEY }}
@@ -186,9 +190,9 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const { execFileSync } = require('node:child_process');
-            const { draftWithRetries } = require('./trusted-source/.github/scripts/release/release-notes.js');
+            const { draftWithRetries, parseOverrideComment } = require('./trusted-source/.github/scripts/release/release-notes.js');
             try {
-              await draftWithRetries({
+              const comment = await draftWithRetries({
                 github,
                 ...context.repo,
                 number: Number(process.env.PR_NUMBER),
@@ -217,6 +221,12 @@ jobs:
                   }
                 },
               });
+              const head = parseOverrideComment(comment)?.metadata['release-pr-head'];
+              if (head) {
+                core.setOutput('head', head);
+              } else {
+                core.warning('Could not read the drafted head from the posted comment; skipping automatic apply');
+              }
             } catch (error) {
               core.setOutput('error', error instanceof Error ? error.message : String(error));
               throw error;
@@ -297,10 +307,21 @@ jobs:
           echo "::error::Curated release-note drafting failed; see the PR comment and earlier step logs."
           exit 1
 
+  # Runs for a manual `@release-bot apply`, and automatically after every
+  # successful draft (automatic or manual) so the common no-edit path needs no
+  # second command. Maintainers can still edit the draft comment afterwards and
+  # run `@release-bot apply` to re-apply; the merge gate fails until they do.
   apply:
     name: Apply curated release notes
-    needs: validate
-    if: needs.validate.outputs.should-run == 'true' && needs.validate.outputs.command == 'apply'
+    needs: [validate, draft]
+    # `!cancelled()` is required because `draft` is skipped for a manual apply.
+    if: >-
+      !cancelled() &&
+      needs.validate.outputs.should-run == 'true' &&
+      (needs.validate.outputs.command == 'apply' ||
+        (needs.validate.outputs.command == 'draft' &&
+          needs.draft.result == 'success' &&
+          needs.draft.outputs.head != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release-bot
@@ -314,7 +335,7 @@ jobs:
     steps:
       - name: Generate release bot token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           client-id: ${{ vars.ORG_MEMBERSHIP_APP_CLIENT_ID }}
           private-key: ${{ secrets.ORG_MEMBERSHIP_APP_PRIVATE_KEY }}
@@ -332,7 +353,9 @@ jobs:
 
       - name: Acknowledge manual command
         id: acknowledge
-        if: github.event_name == 'issue_comment'
+        # A chained apply after `@release-bot draft` must not re-react to the
+        # draft command comment; the draft job already owns its reactions.
+        if: github.event_name == 'issue_comment' && needs.validate.outputs.command == 'apply'
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -359,7 +382,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ needs.validate.outputs.number }}
-          PR_HEAD: ${{ needs.validate.outputs.head }}
+          PR_HEAD: ${{ needs.draft.outputs.head || needs.validate.outputs.head }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           BOT_LOGIN: ${{ vars.RELEASE_BOT_LOGIN }}
           BOT_ID: ${{ vars.RELEASE_BOT_ID }}
@@ -499,7 +522,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ needs.validate.outputs.number }}
-          PR_HEAD: ${{ needs.validate.outputs.head }}
+          PR_HEAD: ${{ needs.draft.outputs.head || needs.validate.outputs.head }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           BOT_LOGIN: ${{ vars.RELEASE_BOT_LOGIN }}
           BOT_ID: ${{ vars.RELEASE_BOT_ID }}

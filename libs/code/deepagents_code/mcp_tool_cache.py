@@ -138,8 +138,10 @@ def _cache_dir() -> Path:
     return PATHS.profile.state_dir / "mcp-tool-cache"
 
 
-def _cache_file(server_name: str) -> Path:
-    digest = sha256(server_name.encode()).hexdigest()[:32]
+def _cache_file(server_name: str, identity: str) -> Path:
+    # Keyed by identity too, so same-named servers in two projects don't
+    # overwrite each other's entry.
+    digest = sha256(f"{server_name}\0{identity}".encode()).hexdigest()[:32]
     return _cache_dir() / f"{digest}.json"
 
 
@@ -157,7 +159,7 @@ def read_cached_servers(identities: Mapping[str, str]) -> dict[str, CachedServer
     """
     found: dict[str, CachedServer] = {}
     for server_name, identity in identities.items():
-        path = _cache_file(server_name)
+        path = _cache_file(server_name, identity)
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -189,7 +191,7 @@ def write_cached_servers(servers: Mapping[str, CachedServer]) -> None:
         logger.warning("Could not create MCP tool cache %s", directory, exc_info=True)
         return
     for server_name, server in servers.items():
-        path = _cache_file(server_name)
+        path = _cache_file(server_name, server.identity)
         try:
             _atomic_write_json(path, _encode(server_name, server))
         except OSError, TypeError, ValueError:

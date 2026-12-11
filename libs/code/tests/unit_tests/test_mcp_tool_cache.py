@@ -47,6 +47,19 @@ def test_entry_for_another_definition_is_ignored() -> None:
     assert read_cached_servers({"records": other}) == {}
 
 
+def test_same_named_servers_keep_separate_entries() -> None:
+    other = CachedServer(
+        server_identity("stdio", {"command": "node", "args": ["other.js"]}),
+        (CachedTool("write", "Write a record", {"type": "object"}, {}),),
+    )
+
+    write_cached_servers({"records": _SERVER})
+    write_cached_servers({"records": other})
+
+    assert read_cached_servers({"records": _IDENTITY}) == {"records": _SERVER}
+    assert read_cached_servers({"records": other.identity}) == {"records": other}
+
+
 def test_missing_entry_is_ignored() -> None:
     assert read_cached_servers({"records": _IDENTITY}) == {}
 
@@ -69,7 +82,9 @@ def test_missing_entry_is_ignored() -> None:
 )
 def test_unreadable_entry_is_ignored(payload: str) -> None:
     write_cached_servers({"records": _SERVER})
-    mcp_tool_cache._cache_file("records").write_text(payload, encoding="utf-8")
+    mcp_tool_cache._cache_file("records", _IDENTITY).write_text(
+        payload, encoding="utf-8"
+    )
 
     assert read_cached_servers({"records": _IDENTITY}) == {}
 

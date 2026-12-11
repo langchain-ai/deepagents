@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any, NotRequired
+from typing import TYPE_CHECKING, Annotated, Any, NotRequired, TypedDict, cast
 
 from deepagents.backends.filesystem import FilesystemBackend
 
@@ -20,6 +20,9 @@ from langchain.agents.middleware.types import (
     TracePolicy,
     omit_payload,
 )
+from langchain_core.messages import ToolMessage
+from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
 
 from deepagents_code.extensions.registry import ExtensionError
@@ -32,64 +35,128 @@ if TYPE_CHECKING:
         ModelResponse,
         ToolCallRequest,
     )
-    from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
-    from langchain_core.tools import BaseTool
+    from langchain_core.messages import AIMessage, AnyMessage
 
     from deepagents_code.extensions.registry import ExtensionRegistry, RegisteredUnit
 
-_ANCHORS_KEY = "_extension_tool_anchors"
-"""Private state key mapping each runtime extension tool to where it is disclosed."""
+_DISCLOSURES_KEY = "_extension_tool_disclosures"
+"""Private state key recording what the model was shown of each runtime tool."""
 
-_Anchors = dict[str, str | None]
-"""Tool name to the ID of the message it is disclosed after, or `None` if in `tools`."""
+
+class _Disclosure(TypedDict):
+    """Where a runtime extension tool reaches the model, and the schema it was shown."""
+
+    anchor: str | None
+    """ID of the message the tool is disclosed after, or `None` if it is in `tools`."""
+
+    schema: dict[str, Any]
+    """The tool's OpenAI function schema when first disclosed."""
+
+
+_Disclosures = dict[str, _Disclosure]
 
 
 class ExtensionToolsState(AgentState):
-    """Where each extension tool missing from the built graph reaches the model."""
+    """What the model was shown of each extension tool missing from the built graph."""
 
-    _extension_tool_anchors: Annotated[NotRequired[_Anchors], PrivateStateAttr]
-    """Tools registered by the thread's first model call map to `None` and stay
-    in `tools`; later ones map to the message they were first disclosed after,
-    so their inline disclosure keeps its position and the prompt cache."""
+    _extension_tool_disclosures: Annotated[NotRequired[_Disclosures], PrivateStateAttr]
+    """Tools registered by the thread's first model call are anchored to `None`
+    and stay in `tools`; later ones are anchored to the message they were first
+    disclosed after. Each keeps the schema it was first shown with, so a tool
+    changed or removed mid-thread doesn't rewrite the cached prefix."""
 
 
-def _stored_anchors(state: Mapping[str, object]) -> _Anchors | None:
-    """Return the recorded anchors, or `None` before the thread's first model call.
+def _schema(tool: BaseTool) -> dict[str, Any]:
+    """Return the function schema that identifies what the model is shown of `tool`."""
+    return convert_to_openai_tool(tool)["function"]
+
+
+def _stored_disclosures(state: Mapping[str, object]) -> _Disclosures | None:
+    """Return the recorded disclosures, or `None` before the thread's first model call.
 
     A malformed record reads as missing, so every live tool is bound in `tools`.
     """
-    record = state.get(_ANCHORS_KEY)
+    record = state.get(_DISCLOSURES_KEY)
     if not isinstance(record, dict):
         return None
-    anchors: _Anchors = {}
-    for name, anchor in record.items():
-        if not isinstance(name, str) or not (anchor is None or isinstance(anchor, str)):
+    disclosures: _Disclosures = {}
+    for name, entry in record.items():
+        if not (isinstance(name, str) and isinstance(entry, dict)):
             return None
-        anchors[name] = anchor
-    return anchors
+        anchor, schema = entry.get("anchor"), entry.get("schema")
+        if not (anchor is None or isinstance(anchor, str)) or not isinstance(
+            schema, dict
+        ):
+            return None
+        disclosures[name] = _Disclosure(
+            anchor=anchor, schema=cast("dict[str, Any]", schema)
+        )
+    return disclosures
 
 
-def _next_anchors(
-    stored: _Anchors | None, names: Sequence[str], messages: Sequence[AnyMessage]
-) -> _Anchors:
-    """Anchor each of `names`, keeping a recorded anchor while its message is visible.
+def _next_disclosures(
+    stored: _Disclosures | None,
+    live: Mapping[str, BaseTool],
+    messages: Sequence[AnyMessage],
+) -> _Disclosures:
+    """Record each tool the model is shown, keeping entries whose anchor is visible.
 
-    A tool new to the record, or whose anchor message was compacted away, is
-    anchored at the latest message. Unregistered tools drop out of the record,
-    so one registered again is disclosed where it reappears.
+    A kept entry keeps its schema even if the live tool changed or was removed,
+    so the model's view and the cached prefix stay put; calls to it are rejected
+    at tool time instead. A tool new to the record, or whose anchor message was
+    compacted away (so the cache past it is lost anyway), is recorded afresh at
+    the latest message, and dropped if it is no longer registered.
 
     Returns:
-        The anchors for `names`.
+        The disclosures to expose.
     """
     if stored is None:
-        return dict.fromkeys(names)
+        return {
+            name: _Disclosure(anchor=None, schema=_schema(tool))
+            for name, tool in live.items()
+        }
     visible = {message.id for message in messages if message.id}
     tail = next((message.id for message in reversed(messages) if message.id), None)
-    anchors: _Anchors = {}
-    for name in names:
-        kept = name in stored and (stored[name] is None or stored[name] in visible)
-        anchors[name] = stored[name] if kept else tail
-    return anchors
+    disclosures: _Disclosures = {}
+    for name, entry in stored.items():
+        if entry["anchor"] is None or entry["anchor"] in visible:
+            disclosures[name] = entry
+    for name, tool in live.items():
+        if name not in disclosures:
+            disclosures[name] = _Disclosure(anchor=tail, schema=_schema(tool))
+    return disclosures
+
+
+def _stale_reason(
+    entry: _Disclosure | None, live: RegisteredUnit[BaseTool] | None
+) -> str | None:
+    """Return why a call to a disclosed tool can't run, or `None` if it can."""
+    if entry is None:
+        return None
+    if live is None:
+        return "was unregistered"
+    if _schema(live.unit) != entry["schema"]:
+        return "changed"
+    return None
+
+
+def _withdrawn(**_: object) -> str:
+    msg = "A withdrawn extension tool is rejected before it is run"
+    raise RuntimeError(msg)
+
+
+def _shown(name: str, entry: _Disclosure, live: Mapping[str, BaseTool]) -> BaseTool:
+    """Return the live tool if it still matches what was shown, else a stand-in."""
+    tool = live.get(name)
+    if tool is not None and _schema(tool) == entry["schema"]:
+        return tool
+    schema = entry["schema"]
+    return StructuredTool(
+        name=name,
+        description=schema.get("description", ""),
+        args_schema=schema.get("parameters", {}),
+        func=_withdrawn,
+    )
 
 
 class ExtensionRuntimeMiddleware(AgentMiddleware):
@@ -98,6 +165,8 @@ class ExtensionRuntimeMiddleware(AgentMiddleware):
     Tools registered by a thread's first model call are bound in `tools`. Later
     ones are disclosed inline after the message they first appeared at, when the
     model supports it, so the request's tool list and cached prefix stay stable.
+    A tool changed or unregistered mid-thread keeps the schema it was shown,
+    and calls to it are rejected.
     """
 
     name = "__deepagents_extension_runtime__"
@@ -113,19 +182,21 @@ class ExtensionRuntimeMiddleware(AgentMiddleware):
 
     def _prepare(
         self, request: ModelRequest[Any]
-    ) -> tuple[ModelRequest[Any], _Anchors | None]:
-        """Expose the live extension tools to `request`.
+    ) -> tuple[ModelRequest[Any], _Disclosures | None]:
+        """Expose the extension tools the thread has been shown to `request`.
 
         Returns:
-            The request to send, and the anchors to record if they changed.
+            The request to send, and the disclosures to record if they changed.
         """
-        live = self._registry.tool_units()
+        live = {item.name: item.unit for item in self._registry.tool_units()}
         bound = {tool_name(tool) for tool in request.tools}
-        stored = _stored_anchors(request.state)
-        unbound = [item.name for item in live if item.name not in bound]
-        anchors = _next_anchors(stored, unbound, request.messages)
-        request = _expose(request, live, anchors)
-        return request, None if anchors == stored else anchors
+        stored = _stored_disclosures(request.state)
+        if stored is not None:
+            stored = {k: v for k, v in stored.items() if k not in bound}
+        unbound = {name: tool for name, tool in live.items() if name not in bound}
+        disclosures = _next_disclosures(stored, unbound, request.messages)
+        request = _expose(request, live, disclosures)
+        return request, None if disclosures == stored else disclosures
 
     def wrap_model_call(
         self,
@@ -135,10 +206,10 @@ class ExtensionRuntimeMiddleware(AgentMiddleware):
         """Expose the latest extension-tool snapshot to a sync model call.
 
         Returns:
-            The wrapped model response, recording any new tool anchors.
+            The wrapped model response, recording any new disclosures.
         """
-        request, anchors = self._prepare(request)
-        return _respond(handler(request), anchors)
+        request, disclosures = self._prepare(request)
+        return _respond(handler(request), disclosures)
 
     async def awrap_model_call(
         self,
@@ -148,13 +219,29 @@ class ExtensionRuntimeMiddleware(AgentMiddleware):
         """Expose the latest extension-tool snapshot to an async model call.
 
         Returns:
-            The wrapped model response, recording any new tool anchors.
+            The wrapped model response, recording any new disclosures.
         """
-        request, anchors = self._prepare(request)
-        return _respond(await handler(request), anchors)
+        request, disclosures = self._prepare(request)
+        return _respond(await handler(request), disclosures)
 
-    def _tool_request(self, request: ToolCallRequest) -> ToolCallRequest:
-        registered = self._registry.find_tool(request.tool_call["name"])
+    def _tool_request(self, request: ToolCallRequest) -> ToolCallRequest | ToolMessage:
+        """Route a call to the registry, or reject one to a withdrawn tool.
+
+        Returns:
+            The request to run, or the error result for a withdrawn tool.
+        """
+        call = request.tool_call
+        registered = self._registry.find_tool(call["name"])
+        stored = _stored_disclosures(request.state) or {}
+        reason = _stale_reason(stored.get(call["name"]), registered)
+        if reason is not None:
+            return ToolMessage(
+                f"Tool {call['name']!r} {reason} after this conversation was "
+                "shown it, so the call was not run. Don't call it again.",
+                tool_call_id=call["id"],
+                name=call["name"],
+                status="error",
+            )
         return request if registered is None else request.override(tool=registered.unit)
 
     def wrap_tool_call(
@@ -167,7 +254,8 @@ class ExtensionRuntimeMiddleware(AgentMiddleware):
         Returns:
             The wrapped tool result.
         """
-        return handler(self._tool_request(request))
+        routed = self._tool_request(request)
+        return routed if isinstance(routed, ToolMessage) else handler(routed)
 
     async def awrap_tool_call(
         self,
@@ -179,46 +267,50 @@ class ExtensionRuntimeMiddleware(AgentMiddleware):
         Returns:
             The wrapped tool result.
         """
-        return await handler(self._tool_request(request))
+        routed = self._tool_request(request)
+        return routed if isinstance(routed, ToolMessage) else await handler(routed)
 
 
 def _expose(
     request: ModelRequest[Any],
-    live: Sequence[RegisteredUnit[BaseTool]],
-    anchors: _Anchors,
+    live: Mapping[str, BaseTool],
+    disclosures: _Disclosures,
 ) -> ModelRequest[Any]:
     """Bind the graph's and initial extension tools, and disclose the later ones.
 
     A registered tool replaces a bound tool of the same name in place, so its
-    current schema reaches the model.
+    current schema reaches the model. Every other extension tool is shown as it
+    was first disclosed.
 
     Returns:
-        The request with the live extension tools exposed.
+        The request with the extension tools exposed.
     """
     tools = list(request.tools)
     indexes = {tool_name(tool): index for index, tool in enumerate(tools)}
+    for name, tool in live.items():
+        if name in indexes:
+            tools[indexes[name]] = tool
     positions = {message.id: i for i, message in enumerate(request.messages)}
     disclosure = ToolDisclosure()
-    for item in live:
-        anchor = anchors.get(item.name)
-        if item.name in indexes:
-            tools[indexes[item.name]] = item.unit
-        elif anchor is None:
-            tools.append(item.unit)
+    for name, entry in disclosures.items():
+        shown = _shown(name, entry, live)
+        if entry["anchor"] is None:
+            tools.append(shown)
         else:
-            disclosure.added[item.name] = item.unit
-            disclosure.anchors[item.name] = positions[anchor]
+            disclosure.added[name] = shown
+            disclosure.anchors[name] = positions[entry["anchor"]]
     return disclose_tools(request.override(tools=tools), disclosure)
 
 
 def _respond(
-    response: ModelResponse[Any], anchors: _Anchors | None
+    response: ModelResponse[Any], disclosures: _Disclosures | None
 ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
-    """Return `response`, recording `anchors` in state when they changed."""
-    if anchors is None:
+    """Return `response`, recording `disclosures` in state when they changed."""
+    if disclosures is None:
         return response
     return ExtendedModelResponse(
-        model_response=response, command=Command(update={_ANCHORS_KEY: anchors})
+        model_response=response,
+        command=Command(update={_DISCLOSURES_KEY: disclosures}),
     )
 
 

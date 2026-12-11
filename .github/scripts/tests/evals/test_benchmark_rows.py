@@ -1,4 +1,4 @@
-"""Tests for the per-trial BigQuery rows of a harness benchmark run.
+"""Tests for the BigQuery run and trial rows of a harness benchmark run.
 
 Import-by-path, stdlib + pytest only, so it runs under CI's
 `pytest .github/scripts/tests` (see `.github/workflows/ci.yml`).
@@ -48,13 +48,18 @@ def _trial(root: Path, name: str, **result: Any) -> Path:
     return trial_dir
 
 
+def _read(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
 def _rows(
     mod: ModuleType, root: Path, out: Path, model: str = MODEL
 ) -> list[dict[str, Any]]:
+    """Run the script and return its trial rows."""
     args = [
         "--results-dir",
         str(root),
-        "--out",
+        "--out-dir",
         str(out),
         "--run-id",
         "42",
@@ -72,7 +77,7 @@ def _rows(
         "exp",
     ]
     assert mod.main(args) == 0
-    return [json.loads(line) for line in out.read_text().splitlines()]
+    return _read(out / "trials.jsonl")
 
 
 def test_graded_trial_row_carries_run_reward_rubric_and_cost(
@@ -98,13 +103,9 @@ def test_graded_trial_row_carries_run_reward_rubric_and_cost(
     # Harbor's job-level result.json has no task_name and is not a trial.
     (root / "shard-0" / "job" / "result.json").write_text(json.dumps({"n_trials": 1}))
 
-    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+    [row] = _rows(mod, root, tmp_path / "rows")
 
-    assert (row["run_id"], row["run_attempt"], row["langsmith_experiment"]) == (
-        "42",
-        2,
-        "exp",
-    )
+    assert (row["run_id"], row["run_attempt"], row["harness"]) == ("42", 2, "bare")
     assert (row["task"], row["trial_name"], row["trial_id"]) == (
         "memo",
         "memo__abc",
@@ -125,7 +126,7 @@ def test_apex_criteria_come_from_ver_rewards(mod: ModuleType, tmp_path: Path) ->
     rewards = {"reward": 0.0, "ver_a": 1.0, "ver_b": 0.4, "ver_c": 1.0}
     _trial(root, "world__x", verifier_result={"rewards": rewards})
 
-    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+    [row] = _rows(mod, root, tmp_path / "rows")
 
     assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
 
@@ -139,7 +140,7 @@ def test_errored_trial_keeps_its_error_without_a_score(
         root, "task__err", verifier_result=None, agent_result=None, exception_info=error
     )
 
-    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+    [row] = _rows(mod, root, tmp_path / "rows")
 
     assert row["error_type"] == "RuntimeError"
     assert len(row["error_message"]) == mod.MAX_ERROR_CHARS
@@ -161,26 +162,71 @@ def test_model_outside_the_suite_is_left_unpriced(
     }
     _trial(root, "task__a", agent_result=tokens)
 
-    [row] = _rows(mod, root, tmp_path / "rows.jsonl", model="openai:some-other-model")
+    [row] = _rows(mod, root, tmp_path / "rows", model="openai:some-other-model")
 
     assert row["input_tokens"] == 10
     assert row["cost_usd"] is None
     assert row["harbor_cost_usd"] == 0.1
 
 
-def test_every_row_column_is_in_the_schema(mod: ModuleType, tmp_path: Path) -> None:
+def test_rows_match_the_schemas_written_beside_them(
+    mod: ModuleType, tmp_path: Path
+) -> None:
     root = tmp_path / "shards"
     _trial(root, "task__a", verifier_result={"rewards": {"reward": 1.0}})
+    out = tmp_path / "rows"
 
-    [row] = _rows(mod, root, tmp_path / "rows.jsonl")
+    _rows(mod, root, out)
 
-    assert list(row) == [column["name"] for column in mod.bigquery_schema()]
+    for table, rows_file in (("trials", "trials.jsonl"), ("runs", "run.jsonl")):
+        schema = json.loads((out / f"{table}.schema.json").read_text())
+        [row] = _read(out / rows_file)
+        assert list(row) == [column["name"] for column in schema]
 
 
-def test_print_schema_writes_bigquery_json(
-    mod: ModuleType, capsys: pytest.CaptureFixture[str]
+def test_run_row_summarizes_its_trials(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    tokens = {"n_input_tokens": 100, "n_cache_tokens": 0, "n_output_tokens": 10}
+    _trial(
+        root, "a__1", verifier_result={"rewards": {"reward": 1.0}}, agent_result=tokens
+    )
+    _trial(
+        root, "b__1", verifier_result={"rewards": {"reward": 0.5}}, agent_result=tokens
+    )
+    _trial(root, "c__1", exception_info={"exception_type": "RuntimeError"})
+    out = tmp_path / "rows"
+
+    _rows(mod, root, out)
+
+    [run] = _read(out / "run.jsonl")
+    assert (run["run_id"], run["langsmith_experiment"], run["harness"]) == (
+        "42",
+        "exp",
+        "bare",
+    )
+    assert (run["n_trials"], run["n_scored"], run["n_errors"]) == (3, 2, 1)
+    # The errored trial counts as 0.
+    assert run["score"] == pytest.approx(0.5)
+    assert (run["input_tokens"], run["output_tokens"]) == (200, 20)
+    assert run["started_at"] == "2026-12-01T00:00:00Z"
+
+
+def test_run_without_trials_has_an_empty_summary(
+    mod: ModuleType, tmp_path: Path
 ) -> None:
-    assert mod.main(["--print-schema"]) == 0
+    out = tmp_path / "rows"
+
+    assert _rows(mod, tmp_path / "missing", out) == []
+
+    [run] = _read(out / "run.jsonl")
+    assert (run["n_trials"], run["score"], run["cost_usd"]) == (0, None, None)
+
+
+@pytest.mark.parametrize("table", ["runs", "trials"])
+def test_print_schema_writes_bigquery_json(
+    mod: ModuleType, capsys: pytest.CaptureFixture[str], table: str
+) -> None:
+    assert mod.main(["--print-schema", table]) == 0
 
     schema = json.loads(capsys.readouterr().out)
 
@@ -193,7 +239,7 @@ def test_missing_run_identity_is_rejected(mod: ModuleType, tmp_path: Path) -> No
             [
                 "--results-dir",
                 str(tmp_path),
-                "--out",
+                "--out-dir",
                 str(tmp_path / "o"),
                 "--benchmark",
                 "b",

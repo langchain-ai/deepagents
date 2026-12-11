@@ -112,16 +112,10 @@ on:
       benchmark:
         # Harness benchmark key from libs/evals/benchmarks/suite.toml (tb4, tbs,
         # apex, harvey) when the run uses a benchmark preset. Non-empty runs
-        # build one row per trial (see benchmark_rows.py) and upload them as an
-        # artifact; publish_results decides whether they reach BigQuery.
+        # build run and trial rows (see benchmark_rows.py), upload them as an
+        # artifact and append them to BigQuery.
         type: string
         default: ""
-      publish_results:
-        # Write the benchmark trial rows to BigQuery, which feeds the Hex
-        # dashboard. Only honored on main: runs from other branches never
-        # write, and Google Cloud refuses them credentials anyway.
-        type: boolean
-        default: false
       judge_models:
         # One grader for every LLM-judge verifier, including tau3 and DRBench. The DRBench
         # adapter registers this default with upstream's OpenAI routing allowlists. Other
@@ -152,6 +146,21 @@ jobs:
       # over this.
       aggregate_matrix: ${{ steps.agg-matrix.outputs.aggregate_matrix }}
     steps:
+      - name: "🔒 Require write access"
+        # Only org members with write access may run evals (they spend model
+        # credits and write benchmark rows to BigQuery). GitHub already limits
+        # workflow_dispatch to them; this also covers re-runs by someone else.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          permission="$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo none)"
+          case "$permission" in
+            admin|write) echo "$ACTOR has $permission access." ;;
+            *) echo "::error::$ACTOR needs write access to $REPO to run evals (has: $permission)."; exit 1 ;;
+          esac
+
       - name: "📋 Checkout Code"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1554,13 +1563,15 @@ jobs:
             "${harbor_result_args[@]}" \
             --out-dir _shards
 
-      - name: "🧮 Build benchmark trial rows"
+      - name: "🧮 Build benchmark rows"
         id: benchmark-rows
         if: ${{ always() && inputs.benchmark != '' }}
         continue-on-error: true
-        # One row per trial for src_deepagents_benchmarks, priced from
-        # suite.toml (see benchmark_rows.py). The experiment name is recomputed
-        # with the helper the harbor job used, so each row links to its traces.
+        # One run row and one row per trial for src_deepagents_benchmarks,
+        # priced from suite.toml (see benchmark_rows.py). The experiment name is
+        # recomputed with the helper the harbor job used, so each run links to
+        # its traces. A dispatch from a branch has branch "current": record the
+        # branch and commit it actually ran.
         env:
           BENCHMARK: ${{ inputs.benchmark }}
           DATASET: ${{ matrix.dataset }}
@@ -1569,58 +1580,46 @@ jobs:
           HARBOR_CATEGORY: ${{ matrix.category }}
           HARBOR_BRANCH: ${{ inputs.branch }}
           HARBOR_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
-          SOURCE_SHA: ${{ inputs.branch_sha }}
+          ROW_BRANCH: ${{ (inputs.branch == '' || inputs.branch == 'current') && github.ref_name || inputs.branch }}
+          ROW_SHA: ${{ inputs.branch_sha || github.sha }}
+          WORKFLOW: ${{ github.workflow }}
+          ACTOR: ${{ github.triggering_actor }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           experiment="$(python3 .github/scripts/evals/experiment_name.py)"
           python3 .github/scripts/evals/benchmark_rows.py \
             --results-dir _shards \
-            --out _rows/rows.jsonl \
+            --out-dir _rows \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --run-url "$RUN_URL" \
-            --commit-sha "$SOURCE_SHA" \
-            --branch "$HARBOR_BRANCH" \
+            --workflow "$WORKFLOW" \
+            --actor "$ACTOR" \
+            --commit-sha "$ROW_SHA" \
+            --branch "$ROW_BRANCH" \
             --langsmith-experiment "$experiment" \
             --benchmark "$BENCHMARK" \
             --dataset "$DATASET" \
             --model "$HARBOR_MODEL" \
             --harness "$HARBOR_AGENT_IMPL" \
             --reasoning-effort "$HARBOR_REASONING_EFFORT"
-          python3 .github/scripts/evals/benchmark_rows.py --print-schema > _rows/schema.json
-          echo "experiment=$experiment" >> "$GITHUB_OUTPUT"
 
-      - name: "📤 Upload benchmark trial rows"
-        if: ${{ always() && steps.benchmark-rows.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: benchmark-rows-${{ steps.agent-slug.outputs.slug }}-${{ steps.slug.outputs.slug }}
-          path: _rows
-          if-no-files-found: warn
-
-      # BigQuery load (feeds the Hex dashboard). Main-only: only runs
-      # dispatched from main with publish_results write rows, so branch
-      # experiments never show up in Hex. The workload identity provider in
-      # langchainplus's analytics Terraform enforces the same rule: it only
-      # issues credentials to this workflow on refs/heads/main. Inert until the
-      # repo variables point at that provider and the writer service account.
+      # BigQuery (feeds the PR comparison and, once published, Hex). Every
+      # benchmark run, from any branch, appends its run and trial rows to
+      # src_deepagents_benchmarks. The Hex dashboard only reads
+      # src_deepagents_benchmarks_published, which benchmark_publish.yml appends
+      # to on main when a PR with a `/publish-evals` comment merges. The writer
+      # identity (langchainplus analytics Terraform) can only append rows and
+      # create missing tables; it can't update, delete or run queries. Inert
+      # until the repo variables point at the identity provider and writer.
       - name: "ℹ️ Note skipped BigQuery write"
-        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && !(inputs.publish_results && github.ref == 'refs/heads/main') }}
-        env:
-          PUBLISH: ${{ inputs.publish_results }}
-          REF: ${{ github.ref }}
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER == '' }}
         run: |
-          if [ "$REF" != "refs/heads/main" ]; then
-            reason="it ran from ${REF#refs/heads/}, and only main runs are written"
-          else
-            reason="show_on_hex was unchecked"
-          fi
-          echo "Trial rows not written to BigQuery (Hex): ${reason}. They are in the benchmark-rows artifact." >> "$GITHUB_STEP_SUMMARY"
+          echo "Benchmark rows not written to BigQuery: DEEPAGENTS_BENCHMARKS_WIF_PROVIDER is unset. They are in the benchmark-rows artifact." >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🔐 Authenticate to Google Cloud"
         id: gcp-auth
-        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && inputs.publish_results && github.ref == 'refs/heads/main' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER != '' }}
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER != '' }}
         continue-on-error: true
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -1632,30 +1631,55 @@ jobs:
         continue-on-error: true
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      - name: "📥 Load trial rows into BigQuery"
+      - name: "📥 Append run and trial rows to BigQuery"
         id: bigquery-load
         if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
         continue-on-error: true
-        # Replaces this leaf's rows (keyed by its LangSmith experiment name,
-        # unique per run, attempt, model and harness), so a re-run of the step
-        # never duplicates them. Creates the table from the script's schema on
-        # first use.
+        # Streaming inserts: append-only, no BigQuery job. Creates a missing
+        # table from the script's schema. A GitHub re-run appends rows with a
+        # higher run_attempt instead of replacing these.
         env:
-          TABLE: ${{ vars.DEEPAGENTS_BENCHMARKS_TABLE || 'langchain-prod:src_deepagents_benchmarks.trials' }}
-          EXPERIMENT: ${{ steps.benchmark-rows.outputs.experiment }}
+          BQ_DATASET: ${{ vars.DEEPAGENTS_BENCHMARKS_DATASET || 'langchain-prod:src_deepagents_benchmarks' }}
         run: |
-          if [ ! -s _rows/rows.jsonl ]; then
-            echo "::warning::No trial rows to load."
-            exit 0
+          bq=(bq --project_id="${BQ_DATASET%%:*}")
+          append() {
+            "${bq[@]}" show "$BQ_DATASET.$1" >/dev/null 2>&1 \
+              || "${bq[@]}" mk --table "$BQ_DATASET.$1" "_rows/$1.schema.json"
+            if [ -s "$2" ]; then
+              out="$("${bq[@]}" insert "$BQ_DATASET.$1" "$2" 2>&1)" || { echo "$out"; return 1; }
+              echo "$out"
+              # bq insert reports rejected rows without failing.
+              if grep -qi "error" <<<"$out"; then return 1; fi
+            fi
+          }
+          append trials _rows/trials.jsonl
+          append runs _rows/run.jsonl
+          echo "Appended $(wc -l < _rows/trials.jsonl) trial rows and the run row to $BQ_DATASET." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "📊 Read the published baseline"
+        if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
+        continue-on-error: true
+        # The published rows (what Hex shows) for the PR comment's comparison.
+        # A table read, not a query: the writer can't run queries.
+        env:
+          PUBLISHED_TABLE: ${{ vars.DEEPAGENTS_BENCHMARKS_PUBLISHED_TABLE || 'langchain-prod:src_deepagents_benchmarks_published.results' }}
+        run: |
+          bq=(bq --project_id="${PUBLISHED_TABLE%%:*}")
+          if ! "${bq[@]}" head --format=json -n 100000 "$PUBLISHED_TABLE" > _rows/published.json 2>/dev/null; then
+            echo "[]" > _rows/published.json
           fi
-          # Jobs run in the table's project, where the writer can run them.
-          bq=(bq --project_id="${TABLE%%:*}")
-          "${bq[@]}" show "$TABLE" >/dev/null 2>&1 || "${bq[@]}" mk --table "$TABLE" _rows/schema.json
-          sql_table="\`${TABLE/:/.}\`"
-          "${bq[@]}" query --use_legacy_sql=false --parameter="experiment:STRING:$EXPERIMENT" \
-            "DELETE FROM $sql_table WHERE langsmith_experiment = @experiment"
-          "${bq[@]}" load --source_format=NEWLINE_DELIMITED_JSON "$TABLE" _rows/rows.jsonl _rows/schema.json
-          echo "Loaded $(wc -l < _rows/rows.jsonl) trial rows into $TABLE." >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/evals/benchmark_report.py baseline \
+            --run _rows/run.jsonl --published _rows/published.json --out _rows/baseline.json
+          rm _rows/published.json
+
+      - name: "📤 Upload benchmark rows"
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-rows-${{ steps.agent-slug.outputs.slug }}-${{ steps.slug.outputs.slug }}
+          path: _rows
+          if-no-files-found: warn
 
       - name: "📤 Upload combined results"
         id: upload-combined
@@ -1690,8 +1714,8 @@ jobs:
           [ "$DOWNLOAD_OUTCOME" = "failure" ] && warnings+=("shard artifact download step failed unexpectedly")
           [ "$AGGREGATE_OUTCOME" = "failure" ] && warnings+=("leaf aggregation step failed unexpectedly")
           [ "$UPLOAD_OUTCOME" = "failure" ] && warnings+=("combined leaf upload step failed unexpectedly")
-          [ "$ROWS_OUTCOME" = "failure" ] && warnings+=("benchmark trial rows step failed unexpectedly")
-          [ "$BIGQUERY_OUTCOME" = "failure" ] && warnings+=("BigQuery load step failed unexpectedly")
+          [ "$ROWS_OUTCOME" = "failure" ] && warnings+=("benchmark rows step failed unexpectedly")
+          [ "$BIGQUERY_OUTCOME" = "failure" ] && warnings+=("BigQuery append step failed unexpectedly")
           if [ "${#warnings[@]}" -gt 0 ]; then
             {
               echo ""

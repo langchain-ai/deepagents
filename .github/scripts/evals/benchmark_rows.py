@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Build one BigQuery row per trial of a harness benchmark run.
+"""Build the BigQuery rows of one harness benchmark run.
 
 Runs in the aggregate job of `_harbor_run.yml` after the shard results are
-merged. Reads every trial's Harbor `result.json` under the merged directory,
-prices its tokens with the model's list prices from
-`libs/evals/benchmarks/suite.toml`, and writes newline-delimited JSON rows
-that the workflow loads into `src_deepagents_benchmarks.trials`.
+merged, once per benchmark, model and harness. Reads every trial's Harbor
+`result.json` under the merged directory, prices its tokens with the model's
+list prices from `libs/evals/benchmarks/suite.toml`, and writes to `--out-dir`:
 
-Rows are raw per-trial facts. Scoring rules (which trials count, how a
-benchmark is scored) live in the dbt model on top, so they can change without
-reloading data.
+- `trials.jsonl`: one row per trial for `src_deepagents_benchmarks.trials`.
+- `run.jsonl`: one row for `src_deepagents_benchmarks.runs` describing the
+  run (GitHub run, commit, branch, settings) with a summary of its trials.
+- `trials.schema.json`, `runs.schema.json`: the tables' BigQuery schemas, so
+  the workflow creates a missing table from the same definition.
 
-`--print-schema` writes the BigQuery schema the rows follow instead, so the
-workflow creates the table from the same definition.
+Both tables are append-only. A GitHub re-run adds rows with a higher
+`run_attempt` rather than replacing them. Harbor deletes an attempt it retries,
+so only the attempt it kept has a `result.json`.
+
+Trial rows are raw facts; scoring rules belong in the dbt models on top. The
+run summary's `score` (mean reward, a trial without one counting as 0) is the
+headline the PR comment compares against the published results.
 """
 
 from __future__ import annotations
@@ -30,19 +36,44 @@ SUITE_PATH = REPO_ROOT / "libs" / "evals" / "benchmarks" / "suite.toml"
 REWARD_DETAILS = Path("verifier") / "reward-details.json"
 MAX_ERROR_CHARS = 500
 
+Schema = tuple[tuple[str, str, str], ...]
+
 # (name, BigQuery type, mode). Order is the column order of a new table.
-SCHEMA: tuple[tuple[str, str, str], ...] = (
+# A run is one benchmark, model and harness of a GitHub run attempt; trials
+# reference it by these columns.
+RUN_KEY: Schema = (
     ("run_id", "STRING", "REQUIRED"),
     ("run_attempt", "INTEGER", "REQUIRED"),
+    ("benchmark", "STRING", "REQUIRED"),
+    ("model", "STRING", "REQUIRED"),
+    ("harness", "STRING", "REQUIRED"),
+)
+
+RUN_SCHEMA: Schema = (
+    *RUN_KEY,
     ("run_url", "STRING", "NULLABLE"),
+    ("workflow", "STRING", "NULLABLE"),
+    ("actor", "STRING", "NULLABLE"),
     ("commit_sha", "STRING", "NULLABLE"),
     ("branch", "STRING", "NULLABLE"),
     ("langsmith_experiment", "STRING", "NULLABLE"),
-    ("benchmark", "STRING", "REQUIRED"),
     ("dataset", "STRING", "NULLABLE"),
-    ("model", "STRING", "REQUIRED"),
-    ("harness", "STRING", "REQUIRED"),
     ("reasoning_effort", "STRING", "NULLABLE"),
+    ("n_trials", "INTEGER", "REQUIRED"),
+    ("n_scored", "INTEGER", "REQUIRED"),
+    ("n_errors", "INTEGER", "REQUIRED"),
+    ("score", "FLOAT", "NULLABLE"),
+    ("cost_usd", "FLOAT", "NULLABLE"),
+    ("input_tokens", "INTEGER", "NULLABLE"),
+    ("cached_tokens", "INTEGER", "NULLABLE"),
+    ("output_tokens", "INTEGER", "NULLABLE"),
+    ("started_at", "TIMESTAMP", "NULLABLE"),
+    ("finished_at", "TIMESTAMP", "NULLABLE"),
+    ("scored_at", "TIMESTAMP", "REQUIRED"),
+)
+
+TRIAL_SCHEMA: Schema = (
+    *RUN_KEY,
     ("task", "STRING", "REQUIRED"),
     ("trial_name", "STRING", "REQUIRED"),
     ("trial_id", "STRING", "NULLABLE"),
@@ -65,9 +96,12 @@ SCHEMA: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def bigquery_schema() -> list[dict[str, str]]:
-    """Return `SCHEMA` in the JSON form `bq mk` and `bq load` accept."""
-    return [{"name": n, "type": t, "mode": m} for n, t, m in SCHEMA]
+SCHEMAS = {"runs": RUN_SCHEMA, "trials": TRIAL_SCHEMA}
+
+
+def bigquery_schema(schema: Schema) -> list[dict[str, str]]:
+    """Return a schema in the JSON form `bq mk` accepts."""
+    return [{"name": n, "type": t, "mode": m} for n, t, m in schema]
 
 
 def model_prices(suite: dict[str, Any], model: str) -> dict[str, float] | None:
@@ -207,32 +241,65 @@ def trial_results(root: Path) -> list[tuple[dict[str, Any], Path]]:
     return found
 
 
+def _columns(schema: Schema, values: dict[str, Any]) -> dict[str, Any]:
+    """Return exactly the schema's columns, in its order."""
+    return {name: values.get(name) for name, _, _ in schema}
+
+
 def build_rows(
     root: Path, run: dict[str, Any], prices: dict[str, float] | None
 ) -> list[dict[str, Any]]:
-    """Return one row per trial under `root`, each carrying the run columns.
-
-    Columns follow `SCHEMA` order, so every row has exactly the table's columns.
-    """
+    """Return one trial row per trial under `root`, keyed to the run."""
     scored_at = datetime.now(UTC).isoformat()
-    rows = []
-    for result, trial_dir in trial_results(root):
-        values = {**run, **trial_row(result, trial_dir, prices), "scored_at": scored_at}
-        rows.append({name: values.get(name) for name, _, _ in SCHEMA})
-    return rows
+    return [
+        _columns(
+            TRIAL_SCHEMA,
+            {**run, **trial_row(result, trial_dir, prices), "scored_at": scored_at},
+        )
+        for result, trial_dir in trial_results(root)
+    ]
+
+
+def _total(trials: list[dict[str, Any]], column: str) -> int | float | None:
+    """Sum a column over trials; `None` when no trial has it."""
+    values = [t[column] for t in trials if t[column] is not None]
+    return sum(values) if values else None
+
+
+def run_row(run: dict[str, Any], trials: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the run's row: its columns plus a summary of its trials."""
+    rewards = [t["reward"] for t in trials]
+    starts = [t["started_at"] for t in trials if t["started_at"]]
+    ends = [t["finished_at"] for t in trials if t["finished_at"]]
+    summary = {
+        "n_trials": len(trials),
+        "n_scored": sum(r is not None for r in rewards),
+        "n_errors": sum(t["error_type"] is not None for t in trials),
+        "score": sum(r or 0 for r in rewards) / len(trials) if trials else None,
+        "started_at": min(starts, default=None),
+        "finished_at": max(ends, default=None),
+        "scored_at": trials[0]["scored_at"]
+        if trials
+        else datetime.now(UTC).isoformat(),
+    }
+    for column in ("cost_usd", "input_tokens", "cached_tokens", "output_tokens"):
+        summary[column] = _total(trials, column)
+    return _columns(RUN_SCHEMA, {**run, **summary})
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--print-schema", action="store_true")
+    parser.add_argument("--print-schema", choices=sorted(SCHEMAS))
     parser.add_argument("--results-dir", type=Path)
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--suite", type=Path, default=SUITE_PATH)
     for name in ("run-id", "benchmark", "model", "harness"):
         parser.add_argument(f"--{name}", default="")
     parser.add_argument("--run-attempt", type=int, default=1)
     for name in (
         "run-url",
+        "workflow",
+        "actor",
         "commit-sha",
         "branch",
         "langsmith-experiment",
@@ -248,6 +315,8 @@ def _run_columns(args: argparse.Namespace) -> dict[str, Any]:
     names = (
         "run_id",
         "run_url",
+        "workflow",
+        "actor",
         "commit_sha",
         "branch",
         "langsmith_experiment",
@@ -262,15 +331,20 @@ def _run_columns(args: argparse.Namespace) -> dict[str, Any]:
     return columns
 
 
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Write the schema, or the rows of one run, as JSON."""
+    """Write a table's schema, or the rows of one run, as JSON."""
     args = _parse_args(argv)
     if args.print_schema:
-        sys.stdout.write(json.dumps(bigquery_schema(), indent=2) + "\n")
+        schema = bigquery_schema(SCHEMAS[args.print_schema])
+        sys.stdout.write(json.dumps(schema, indent=2) + "\n")
         return 0
     missing = [
         n
-        for n in ("results_dir", "out", "run_id", "benchmark", "model", "harness")
+        for n in ("results_dir", "out_dir", "run_id", "benchmark", "model", "harness")
         if not getattr(args, n)
     ]
     if missing:
@@ -278,11 +352,18 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(msg)
     suite = tomllib.loads(args.suite.read_text())
     prices = model_prices(suite, args.model)
-    rows = build_rows(args.results_dir, _run_columns(args), prices)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    run = _run_columns(args)
+    trials = build_rows(args.results_dir, run, prices)
+    out = args.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+    _write_jsonl(out / "trials.jsonl", trials)
+    _write_jsonl(out / "run.jsonl", [run_row(run, trials)])
+    for table, schema in SCHEMAS.items():
+        (out / f"{table}.schema.json").write_text(
+            json.dumps(bigquery_schema(schema), indent=2) + "\n"
+        )
     priced = "priced" if prices else "unpriced (model not in suite.toml)"
-    print(f"Wrote {len(rows)} trial rows to {args.out}, {priced}.")
+    print(f"Wrote {len(trials)} trial rows and the run row to {out}, {priced}.")
     return 0
 
 

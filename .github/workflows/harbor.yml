@@ -11,12 +11,13 @@
 # replace the matching inputs below. The model and harness still come from
 # this dispatch.
 #
-# Hex dashboard: a harness benchmark run on main with "show_on_hex" checked
-# writes one row per trial to BigQuery (src_deepagents_benchmarks.trials),
-# which the Hex dashboard reads. Runs dispatched from any other branch never
-# write there: Google Cloud only issues credentials to this workflow on main
-# (langchainplus analytics Terraform). Every run still uploads its rows as a
-# `benchmark-rows-*` artifact.
+# Benchmark results and the Hex dashboard: dispatch this workflow from your
+# branch. A harness benchmark run appends a run row and one row per trial to
+# BigQuery (src_deepagents_benchmarks.runs/.trials, append-only) and comments
+# on the branch's open PR with the numbers next to what Hex shows now. To put
+# them on the Hex dashboard, comment `/publish-evals <run id>` on the PR:
+# benchmark_publish.yml publishes the run when the PR merges to main. Only
+# people with write access can run evals or publish them.
 #
 # Config (non-secret):
 #   OLLAMA_HOST is hardcoded to https://ollama.com in the workflow env for
@@ -167,11 +168,6 @@ on:
         required: false
         default: ""
         type: string
-      show_on_hex:
-        description: "Show this run on the Hex dashboard: write its trial rows to BigQuery. Only harness benchmark datasets dispatched from main are written; other branches never are. Uncheck for exploratory runs on main."
-        required: false
-        default: true
-        type: boolean
       judge_models:
         description: "Grader model for LLM-judge verifiers (e.g. harbor-index). Empty uses gpt-5.6-luna, or the benchmark's judge for a harness benchmark dataset (GLM-5.3 for APEX-Agents). Prefer an independent grader, not the model under test."
         required: false
@@ -354,8 +350,8 @@ jobs:
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
     # A caller caps the called workflow's token. id-token lets its aggregate job
-    # sign in to Google Cloud for the BigQuery load (main runs with show_on_hex
-    # only); no other job in _harbor_run.yml asks for it.
+    # sign in to Google Cloud to append benchmark rows; no other job in
+    # _harbor_run.yml asks for it.
     permissions:
       contents: read
       actions: write
@@ -391,4 +387,43 @@ jobs:
       harbor_package_override: ${{ needs.prep.outputs.harbor_package_override || inputs.harbor_package_override }}
       judge_models: ${{ inputs.judge_models || needs.prep.outputs.judge_models }}
       benchmark: ${{ needs.prep.outputs.benchmark }}
-      publish_results: ${{ inputs.show_on_hex }}
+
+  report:
+    name: "💬 Comment benchmark results on the PR"
+    needs: [prep, run]
+    # Harness benchmark runs only; runs even when some shards failed, as long
+    # as rows were uploaded.
+    if: ${{ always() && needs.prep.outputs.benchmark != '' && needs.run.result != 'skipped' && needs.run.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read         # download this run's benchmark-rows artifacts
+      pull-requests: write  # comment on the branch's PR
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.ref_name }}
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "📥 Download benchmark rows"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: benchmark-rows-*
+          path: _rows
+
+      - name: "💬 Comment on the PR"
+        # One comment per workflow run: this run's numbers next to the
+        # published ones (what Hex shows now) and the `/publish-evals` command
+        # that puts them on Hex when the PR merges. Without an open PR for the
+        # branch, the comparison only goes to the job summary.
+        run: |
+          python3 .github/scripts/evals/benchmark_report.py comment --rows-dir _rows --out comment.md
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+          pr="$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$pr" ]; then
+            echo "No open PR for $BRANCH; results are in the job summary."
+            exit 0
+          fi
+          gh pr comment "$pr" --repo "$REPO" --body-file comment.md

@@ -1871,6 +1871,43 @@ class TestListThreadsCommandNames:
         assert "unnamed" in rendered
         assert "Not a name" not in rendered
 
+    async def test_verbose_values_with_rich_markup_render_as_literal_text(self) -> None:
+        from io import StringIO
+
+        from rich.console import Console
+
+        threads: list[sessions.ThreadInfo] = [
+            {
+                "thread_id": "bracketed",
+                "agent_name": "agent[/x]",
+                "git_branch": "feature/[slug]",
+                "cwd": "/tmp/[workspace]",
+                "initial_prompt": "Explain the [/api/users] route",
+                "created_at": None,
+                "updated_at": None,
+            }
+        ]
+        output = StringIO()
+        console = Console(file=output, width=160, color_system=None)
+        with (
+            patch.object(sessions, "list_threads", AsyncMock(return_value=threads)),
+            patch.object(
+                sessions,
+                "populate_thread_checkpoint_details",
+                AsyncMock(),
+            ),
+            patch("deepagents_code.config.console", console),
+        ):
+            await sessions.list_threads_command(
+                verbose=True, sort_by="updated", relative=False
+            )
+
+        rendered = output.getvalue()
+        assert "agent[/x]" in rendered
+        assert "feature/[slug]" in rendered
+        assert "/tmp/[workspace]" in rendered
+        assert "Explain the [/api/users] route" in rendered
+
 
 class TestListThreadsCommandJson:
     """Tests for list_threads_command JSON output."""

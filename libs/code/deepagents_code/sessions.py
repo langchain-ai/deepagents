@@ -2332,7 +2332,7 @@ async def list_threads_command(
         row: list[str] = [
             t["thread_id"],
             escape_markup(t.get("thread_name") or ""),
-            t["agent_name"] or "unknown",
+            escape_markup(t["agent_name"] or "unknown"),
             str(t.get("message_count", 0)),
         ]
         if verbose:
@@ -2344,9 +2344,9 @@ async def list_threads_command(
                 prompt = prompt[: prompt_max - 3] + "..."
             row.extend(
                 [
-                    t.get("git_branch") or "",
-                    format_path(t.get("cwd")),
-                    prompt,
+                    escape_markup(t.get("git_branch") or ""),
+                    escape_markup(format_path(t.get("cwd"))),
+                    escape_markup(prompt),
                 ]
             )
         table.add_row(*row)

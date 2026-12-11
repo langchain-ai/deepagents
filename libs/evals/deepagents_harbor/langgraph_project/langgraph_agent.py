@@ -506,44 +506,16 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
     search_tool = _web_search_tool()
     if search_tool is not None:
         tools.append(search_tool)
-    retries = _model_retries()
     return create_deep_agent(
         model=model,
         backend=backend,
         tools=tools or None,
         skills=_skills(configurable),
-        **({"middleware": [_model_retry_middleware(retries)]} if retries else {}),
+        # Retry a failed model call so a transient provider error does not end
+        # the trial; an error that outlasts the retries still errors the trial
+        # rather than scoring it as a failure.
+        middleware=[ModelRetryMiddleware(max_retries=3, on_failure="error")],
     )
-
-
-_DEFAULT_MODEL_RETRIES = 3
-"""Model-call retries for a bare eval run that does not set `HARBOR_MODEL_RETRIES`."""
-
-
-def _model_retries() -> int:
-    """Read the model-call retry count from `HARBOR_MODEL_RETRIES`.
-
-    Unset uses `_DEFAULT_MODEL_RETRIES`, so a transient provider error does not
-    end a trial. `0` turns retries off. The SDK itself adds no retry; this
-    default applies only to eval runs of the bare graph.
-
-    Raises:
-        ValueError: If the value is not a non-negative integer.
-    """
-    raw = os.environ.get("HARBOR_MODEL_RETRIES", "").strip() or str(_DEFAULT_MODEL_RETRIES)
-    if not raw.isdigit():
-        msg = f"`HARBOR_MODEL_RETRIES` must be a non-negative integer, got {raw!r}"
-        raise ValueError(msg)
-    return int(raw)
-
-
-def _model_retry_middleware(retries: int) -> ModelRetryMiddleware:
-    """Retry a failed model call from the start, up to `retries` times.
-
-    `on_failure="error"` keeps a model error that outlasts the retries an
-    errored trial rather than a scored failure.
-    """
-    return ModelRetryMiddleware(max_retries=retries, on_failure="error")
 
 
 def _mcp_connections(configurable: dict[str, object]) -> dict[str, Any]:

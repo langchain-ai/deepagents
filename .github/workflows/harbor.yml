@@ -160,11 +160,6 @@ on:
         required: false
         default: ""
         type: string
-      model_retries:
-        description: "Model-call retries for the bare graph. Empty keeps its default of 3; 0 turns retries off. Other harnesses reject a non-zero value."
-        required: false
-        default: ""
-        type: string
       judge_models:
         description: "Grader model for LLM-judge verifiers (e.g. harbor-index). Empty uses gpt-5.6-luna, or the benchmark's judge for a harness benchmark dataset (GLM-5.3 for APEX-Agents). Prefer an independent grader, not the model under test."
         required: false
@@ -376,4 +371,3 @@ jobs:
       prewarm_snapshots: ${{ inputs.prewarm_snapshots }}
       harbor_package_override: ${{ needs.prep.outputs.harbor_package_override || inputs.harbor_package_override }}
       judge_models: ${{ inputs.judge_models || needs.prep.outputs.judge_models }}
-      model_retries: ${{ inputs.model_retries }}

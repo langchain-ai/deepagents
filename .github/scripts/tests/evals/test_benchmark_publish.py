@@ -307,3 +307,14 @@ def test_only_the_published_attempts_trials_are_published(
     assert {(t["run_id"], t["run_attempt"]) for t in trials} == {("102", 2)}
     schema = json.loads((tmp_path / "trials.schema.json").read_text())
     assert {"name": "task", "type": "STRING", "mode": "REQUIRED"} in schema
+
+
+def test_json_columns_are_streamed_as_strings(mod: ModuleType) -> None:
+    row = {"task": "t", "rewards": {"reward": 1.0}, "reward": 1.0}
+
+    assert mod.streamable(row, mod.TRIAL_SCHEMA) == {
+        "task": "t",
+        "rewards": '{"reward": 1.0}',
+        "reward": 1.0,
+    }
+    assert mod.streamable({"rewards": None}, mod.TRIAL_SCHEMA) == {"rewards": None}

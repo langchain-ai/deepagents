@@ -40,7 +40,6 @@ from deepagents.middleware.summarization import (
     _cutoff_message_id,
     compute_summarization_defaults,
 )
-from langchain.agents.middleware.internal_call_transformer import internal_call_metadata
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     ExtendedModelResponse,
@@ -444,7 +443,7 @@ def _summary_call() -> Generator[None]:
     Planner goals are left out, so the summary instructions stay the model's last input.
     """
     extra: RunnableConfig = {
-        "metadata": {"lc_source": "summarization", **internal_call_metadata()},
+        "metadata": {"lc_source": "summarization"},
         "tags": [TAG_NOSTREAM],
     }
     token = var_child_runnable_config.set(merge_configs(ensure_config(), extra))

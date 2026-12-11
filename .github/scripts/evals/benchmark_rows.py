@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""Build the BigQuery rows of one harness benchmark run.
+"""Build the rows of one harness benchmark run.
 
 Runs in the aggregate job of `_harbor_run.yml` after the shard results are
 merged, once per benchmark, model and harness. Reads every trial's Harbor
 `result.json` under the merged directory, prices its tokens with the model's
 list prices from `libs/evals/benchmarks/suite.toml`, and writes to `--out-dir`:
 
-- `trials.jsonl`: one row per trial for `src_deepagents_benchmarks.trials`.
-- `run.jsonl`: one row for `src_deepagents_benchmarks.runs` describing the
-  run (GitHub run, commit, branch, settings) with a summary of its trials.
-- `trials.schema.json`, `runs.schema.json`: the tables' BigQuery schemas, so
-  the workflow creates a missing table from the same definition.
+- `trials.jsonl`: one row per trial. Harbor deletes an attempt it retries, so
+  only the attempt it kept has a `result.json`.
+- `run.jsonl`: one row describing the run (GitHub run, commit, branch,
+  settings) with a summary of its trials.
 
-Both tables are append-only. A GitHub re-run adds rows with a higher
-`run_attempt` rather than replacing them. Harbor deletes an attempt it retries,
-so only the attempt it kept has a `result.json`.
+The workflow uploads them as a `benchmark-rows-*` artifact. The PR comment
+compares the run row with the published results, and `benchmark_publish.py`
+appends both to `src_deepagents_benchmarks` when a PR approving the run with
+`/publish-evals` merges. Branch runs write nothing to BigQuery.
 
 Trial rows are raw facts; scoring rules belong in the dbt models on top. The
 run summary's `score` (mean reward, a trial without one counting as 0) is the
-headline the PR comment compares against the published results.
+headline the PR comment and the published results use.
 """
 
 from __future__ import annotations
@@ -358,10 +358,6 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     _write_jsonl(out / "trials.jsonl", trials)
     _write_jsonl(out / "run.jsonl", [run_row(run, trials)])
-    for table, schema in SCHEMAS.items():
-        (out / f"{table}.schema.json").write_text(
-            json.dumps(bigquery_schema(schema), indent=2) + "\n"
-        )
     priced = "priced" if prices else "unpriced (model not in suite.toml)"
     print(f"Wrote {len(trials)} trial rows and the run row to {out}, {priced}.")
     return 0

@@ -12,13 +12,13 @@
 # this dispatch.
 #
 # Benchmark results and the Hex dashboard: dispatch this workflow from your
-# branch. A harness benchmark run appends a run row and one row per trial to
-# BigQuery (src_deepagents_benchmarks.runs/.trials, append-only) and comments
-# on the branch's open PR with the numbers next to what Hex shows now. To put
-# them on the Hex dashboard, comment `/publish-evals <run id>` on the PR:
-# benchmark_publish.yml publishes the run when the PR merges to main. Only
+# branch. A harness benchmark run comments its numbers on the branch's open PR
+# next to what Hex shows now; its traces are in LangSmith. To put the numbers
+# on the Hex dashboard, comment `/publish-evals <run id>` on the PR:
+# benchmark_publish.yml appends the run to BigQuery (src_deepagents_benchmarks)
+# when the PR merges to main. Branch runs write nothing to BigQuery. Only
 # people with write access can run evals or publish them.
-#
+
 # Config (non-secret):
 #   OLLAMA_HOST is hardcoded to https://ollama.com in the workflow env for
 #   Ollama Cloud inference; it is not read from secrets.
@@ -350,7 +350,7 @@ jobs:
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
     # A caller caps the called workflow's token. id-token lets its aggregate job
-    # sign in to Google Cloud to append benchmark rows; no other job in
+    # sign in to Google Cloud to read the published baseline; no other job in
     # _harbor_run.yml asks for it.
     permissions:
       contents: read

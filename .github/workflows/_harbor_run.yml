@@ -112,8 +112,8 @@ on:
       benchmark:
         # Harness benchmark key from libs/evals/benchmarks/suite.toml (tb4, tbs,
         # apex, harvey) when the run uses a benchmark preset. Non-empty runs
-        # build run and trial rows (see benchmark_rows.py), upload them as an
-        # artifact and append them to BigQuery.
+        # build run and trial rows (see benchmark_rows.py) and upload them as
+        # an artifact, which the PR comment and benchmark_publish.yml read.
         type: string
         default: ""
       judge_models:
@@ -1388,7 +1388,7 @@ jobs:
     permissions:
       contents: read
       actions: write        # download shard artifacts, then delete them after merging
-      id-token: write       # sign in to BigQuery through workload identity (benchmark runs)
+      id-token: write       # read the published baseline through workload identity (benchmark runs)
     # One leg per category to aggregate: a single leg for the plain
     # single-dataset call, or (on a flat multi-category run) one leg per
     # distinct category present in flat_matrix, each carrying its own dataset +
@@ -1567,8 +1567,8 @@ jobs:
         id: benchmark-rows
         if: ${{ always() && inputs.benchmark != '' }}
         continue-on-error: true
-        # One run row and one row per trial for src_deepagents_benchmarks,
-        # priced from suite.toml (see benchmark_rows.py). The experiment name is
+        # One run row and one row per trial, priced from suite.toml (see
+        # benchmark_rows.py). The experiment name is
         # recomputed with the helper the harbor job used, so each run links to
         # its traces. A dispatch from a branch has branch "current": record the
         # branch and commit it actually ran.
@@ -1604,18 +1604,17 @@ jobs:
             --harness "$HARBOR_AGENT_IMPL" \
             --reasoning-effort "$HARBOR_REASONING_EFFORT"
 
-      # BigQuery (feeds the PR comparison and, once published, Hex). Every
-      # benchmark run, from any branch, appends its run and trial rows to
-      # src_deepagents_benchmarks. The Hex dashboard only reads
-      # src_deepagents_benchmarks_published, which benchmark_publish.yml appends
-      # to on main when a PR with a `/publish-evals` comment merges. The writer
-      # identity (langchainplus analytics Terraform) can only append rows and
-      # create missing tables; it can't update, delete or run queries. Inert
-      # until the repo variables point at the identity provider and writer.
-      - name: "ℹ️ Note skipped BigQuery write"
+      # Baseline for the PR comparison: what the Hex dashboard shows now. Branch
+      # runs write nothing to BigQuery; their results stay in LangSmith and in
+      # the benchmark-rows artifact. Only benchmark_publish.yml on main appends
+      # to src_deepagents_benchmarks, for runs approved with `/publish-evals`
+      # on a merged PR. The reader identity (langchainplus analytics Terraform)
+      # can only read tables, not write or run queries. Inert until the repo
+      # variables point at the identity provider and reader.
+      - name: "ℹ️ Note missing baseline"
         if: ${{ always() && steps.benchmark-rows.outcome == 'success' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER == '' }}
         run: |
-          echo "Benchmark rows not written to BigQuery: DEEPAGENTS_BENCHMARKS_WIF_PROVIDER is unset. They are in the benchmark-rows artifact." >> "$GITHUB_STEP_SUMMARY"
+          echo "No published baseline to compare with: DEEPAGENTS_BENCHMARKS_WIF_PROVIDER is unset." >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🔐 Authenticate to Google Cloud"
         id: gcp-auth
@@ -1624,48 +1623,24 @@ jobs:
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER }}
-          service_account: ${{ vars.DEEPAGENTS_BENCHMARKS_SERVICE_ACCOUNT }}
+          service_account: ${{ vars.DEEPAGENTS_BENCHMARKS_READER_SERVICE_ACCOUNT }}
 
       - name: "☁️ Set up gcloud"
         if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
         continue-on-error: true
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      - name: "📥 Append run and trial rows to BigQuery"
-        id: bigquery-load
-        if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
-        continue-on-error: true
-        # Streaming inserts: append-only, no BigQuery job. Creates a missing
-        # table from the script's schema. A GitHub re-run appends rows with a
-        # higher run_attempt instead of replacing these.
-        env:
-          BQ_DATASET: ${{ vars.DEEPAGENTS_BENCHMARKS_DATASET || 'langchain-prod:src_deepagents_benchmarks' }}
-        run: |
-          bq=(bq --project_id="${BQ_DATASET%%:*}")
-          append() {
-            "${bq[@]}" show "$BQ_DATASET.$1" >/dev/null 2>&1 \
-              || "${bq[@]}" mk --table "$BQ_DATASET.$1" "_rows/$1.schema.json"
-            if [ -s "$2" ]; then
-              out="$("${bq[@]}" insert "$BQ_DATASET.$1" "$2" 2>&1)" || { echo "$out"; return 1; }
-              echo "$out"
-              # bq insert reports rejected rows without failing.
-              if grep -qi "error" <<<"$out"; then return 1; fi
-            fi
-          }
-          append trials _rows/trials.jsonl
-          append runs _rows/run.jsonl
-          echo "Appended $(wc -l < _rows/trials.jsonl) trial rows and the run row to $BQ_DATASET." >> "$GITHUB_STEP_SUMMARY"
-
       - name: "📊 Read the published baseline"
+        id: baseline
         if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
         continue-on-error: true
-        # The published rows (what Hex shows) for the PR comment's comparison.
-        # A table read, not a query: the writer can't run queries.
+        # A table read (tabledata.list), not a query: the reader can't run
+        # queries. A missing table means nothing is published yet.
         env:
-          PUBLISHED_TABLE: ${{ vars.DEEPAGENTS_BENCHMARKS_PUBLISHED_TABLE || 'langchain-prod:src_deepagents_benchmarks_published.results' }}
+          RESULTS_TABLE: ${{ vars.DEEPAGENTS_BENCHMARKS_RESULTS_TABLE || 'langchain-prod:src_deepagents_benchmarks.results' }}
         run: |
-          bq=(bq --project_id="${PUBLISHED_TABLE%%:*}")
-          if ! "${bq[@]}" head --format=json -n 100000 "$PUBLISHED_TABLE" > _rows/published.json 2>/dev/null; then
+          bq=(bq --project_id="${RESULTS_TABLE%%:*}")
+          if ! "${bq[@]}" head --format=json -n 100000 "$RESULTS_TABLE" > _rows/published.json 2>/dev/null; then
             echo "[]" > _rows/published.json
           fi
           python3 .github/scripts/evals/benchmark_report.py baseline \
@@ -1708,14 +1683,14 @@ jobs:
           AGGREGATE_OUTCOME: ${{ steps.aggregate-shards.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload-combined.outcome }}
           ROWS_OUTCOME: ${{ steps.benchmark-rows.outcome }}
-          BIGQUERY_OUTCOME: ${{ steps.bigquery-load.outcome }}
+          BASELINE_OUTCOME: ${{ steps.baseline.outcome }}
         run: |
           warnings=()
           [ "$DOWNLOAD_OUTCOME" = "failure" ] && warnings+=("shard artifact download step failed unexpectedly")
           [ "$AGGREGATE_OUTCOME" = "failure" ] && warnings+=("leaf aggregation step failed unexpectedly")
           [ "$UPLOAD_OUTCOME" = "failure" ] && warnings+=("combined leaf upload step failed unexpectedly")
           [ "$ROWS_OUTCOME" = "failure" ] && warnings+=("benchmark rows step failed unexpectedly")
-          [ "$BIGQUERY_OUTCOME" = "failure" ] && warnings+=("BigQuery append step failed unexpectedly")
+          [ "$BASELINE_OUTCOME" = "failure" ] && warnings+=("published baseline step failed unexpectedly")
           if [ "${#warnings[@]}" -gt 0 ]; then
             {
               echo ""

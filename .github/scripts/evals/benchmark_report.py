@@ -4,7 +4,7 @@
 Two subcommands, both run by the Harbor workflows:
 
 - `baseline` (aggregate job of `_harbor_run.yml`): from the published rows
-  (`bq head --format=json` of `src_deepagents_benchmarks_published.results`),
+  (`bq head --format=json` of `src_deepagents_benchmarks.results`),
   write the latest one for the run's benchmark, model and harness, or `null`.
 - `comment` (report job of `harbor.yml`): render the PR comment that sets each
   run of the workflow run next to its baseline, and says how to publish it.

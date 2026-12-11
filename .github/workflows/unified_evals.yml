@@ -316,7 +316,7 @@ jobs:
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
     # A caller caps the called workflow's token, and _harbor_run.yml's aggregate
-    # job requests id-token for the BigQuery append, so the run fails to start
+    # job requests id-token to read the published baseline, so the run fails to start
     # without it. It only signs in for harness benchmark runs, which this
     # workflow doesn't start.
     permissions:

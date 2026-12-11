@@ -169,19 +169,19 @@ def test_model_outside_the_suite_is_left_unpriced(
     assert row["harbor_cost_usd"] == 0.1
 
 
-def test_rows_match_the_schemas_written_beside_them(
-    mod: ModuleType, tmp_path: Path
-) -> None:
+def test_rows_match_their_schemas(mod: ModuleType, tmp_path: Path) -> None:
     root = tmp_path / "shards"
     _trial(root, "task__a", verifier_result={"rewards": {"reward": 1.0}})
     out = tmp_path / "rows"
 
     _rows(mod, root, out)
 
-    for table, rows_file in (("trials", "trials.jsonl"), ("runs", "run.jsonl")):
-        schema = json.loads((out / f"{table}.schema.json").read_text())
+    for schema, rows_file in (
+        (mod.TRIAL_SCHEMA, "trials.jsonl"),
+        (mod.RUN_SCHEMA, "run.jsonl"),
+    ):
         [row] = _read(out / rows_file)
-        assert list(row) == [column["name"] for column in schema]
+        assert list(row) == [column["name"] for column in mod.bigquery_schema(schema)]
 
 
 def test_run_row_summarizes_its_trials(mod: ModuleType, tmp_path: Path) -> None:

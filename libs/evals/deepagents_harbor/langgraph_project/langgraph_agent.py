@@ -18,6 +18,7 @@ from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
 from deepagents_code.config import detect_provider, runtime_state
 from deepagents_code.model_config import ModelSpec
+from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.chat_models import init_chat_model
 from langchain.mcp import MCPAdapter
 
@@ -510,6 +511,10 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
         backend=backend,
         tools=tools or None,
         skills=_skills(configurable),
+        # Retry a failed model call so a transient provider error does not end
+        # the trial; an error that outlasts the retries still errors the trial
+        # rather than scoring it as a failure.
+        middleware=[ModelRetryMiddleware(max_retries=3, on_failure="error")],
     )
 
 

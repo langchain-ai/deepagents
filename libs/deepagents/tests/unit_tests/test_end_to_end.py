@@ -40,7 +40,7 @@ from deepagents.backends.store import StoreBackend
 from deepagents.backends.utils import TOOL_RESULT_TOKEN_LIMIT, create_file_data
 from deepagents.graph import create_deep_agent
 from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN, FilesystemMiddleware, FilesystemPermission
-from deepagents.middleware.rubric import RUBRIC_GRADER_MESSAGE_SOURCE, RubricMiddleware
+from deepagents.middleware.rubric import RUBRIC_GRADER_MESSAGE_SOURCE, GraderResponse, RubricMiddleware
 from deepagents.middleware.subagents import SubAgent, create_sub_agent
 from deepagents.middleware.summarization import create_summarization_tool_middleware
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
@@ -5131,6 +5131,67 @@ class TestRubricMiddlewareEndToEnd:
         # The custom prompt must reach the grader model as the system message.
         assert captured_grader_prompts, "expected the grader model to receive at least one system prompt"
         assert "CUSTOM_GRADER_MARKER" in captured_grader_prompts[0]
+
+    def test_pre_check_short_circuits_then_falls_through_to_llm_grader(self) -> None:
+        """A `pre_check` catches a deterministic defect on pass 0 without invoking the LLM grader, then delegates on pass 1."""
+        main_model = FixedGenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="plain text draft"),
+                    AIMessage(content='{"answer": 42}'),
+                ]
+            )
+        )
+        grader_calls = 0
+
+        class _CountingGraderModel(FixedGenericFakeChatModel):
+            def _generate(self, messages: list[Any], *args: Any, **kwargs: Any) -> ChatResult:
+                nonlocal grader_calls
+                grader_calls += 1
+                return super()._generate(messages, *args, **kwargs)
+
+        grader_model = _CountingGraderModel(
+            messages=iter(
+                [
+                    self._grader_call(
+                        result="satisfied",
+                        explanation="JSON and answer look good.",
+                        criteria=[
+                            {"name": "Valid JSON", "passed": True},
+                            {"name": "Contains answer", "passed": True},
+                        ],
+                        call_id="grader_1",
+                    )
+                ]
+            )
+        )
+
+        def require_json(state: dict[str, Any], _iteration: int) -> GraderResponse | None:
+            last_ai = next((m for m in reversed(state["messages"]) if isinstance(m, AIMessage)), None)
+            if last_ai is None or not str(last_ai.content).strip().startswith("{"):
+                return GraderResponse(
+                    result="needs_revision",
+                    explanation="Output must be a JSON object.",
+                    criteria=[{"name": "Valid JSON", "passed": False, "gap": "Return a JSON object starting with '{'."}],
+                )
+            return None
+
+        agent = create_deep_agent(
+            model=main_model,
+            middleware=[RubricMiddleware(model=grader_model, pre_check=require_json, max_iterations=3)],
+            checkpointer=InMemorySaver(),
+        )
+        config = {"configurable": {"thread_id": "rubric-e2e-pre-check"}}
+        agent.invoke(
+            {"messages": [HumanMessage(content="answer as json")], "rubric": "- Valid JSON\n- Contains answer"},
+            config=config,
+        )
+
+        assert grader_calls == 1
+        state = agent.get_state(config).values
+        assert state["_rubric_status"] == "satisfied"
+        assert state["_rubric_iterations"] == 2
+        assert state["_rubric_criteria"] == ["Valid JSON", "Contains answer"]
 
 
 class TestFilesystemMiddlewareToolsAllowlist:

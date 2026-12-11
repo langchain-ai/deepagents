@@ -12,6 +12,7 @@ or `failed`, or `max_iterations` is reached.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import secrets
@@ -55,7 +56,7 @@ from pydantic import BaseModel, Discriminator, Field, model_validator
 from typing_extensions import TypedDict
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from langchain_core.language_models import BaseChatModel
     from langchain_core.tools import BaseTool
@@ -531,6 +532,15 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         build_grader_state: Optional callback that adds custom fields to the
             nested grader input. It cannot replace the SDK-owned `messages`
             field.
+        pre_check: Optional deterministic check invoked before the LLM grader
+            on each evaluation pass with `(state, iteration)`.
+
+            Return a `GraderResponse` to short-circuit the LLM grader for that
+            pass (still subject to `max_iterations`, `on_evaluation`, and
+            stream events), or `None` to fall through to the LLM grader.
+            Async callables are supported under async execution (`aafter_agent`).
+            Pre-check verdicts bypass LLM coverage checks and do not freeze
+            `_rubric_criteria`.
         max_iterations: Maximum grader iterations per rubric attempt; must be a
             positive integer.
 
@@ -566,6 +576,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         grader_state_schema: type[AgentState[Any]] | None = None,
         prepare_messages_for_grader: Callable[[list[AnyMessage]], list[AnyMessage]] | None = None,
         build_grader_state: Callable[[RubricState, int], Mapping[str, Any]] | None = None,
+        pre_check: Callable[[RubricState, int], GraderResponse | None | Awaitable[GraderResponse | None]] | None = None,
         max_iterations: int = 3,
         on_evaluation: Callable[[RubricEvaluation], None] | None = None,
     ) -> None:
@@ -584,6 +595,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         for name, callback in (
             ("prepare_messages_for_grader", prepare_messages_for_grader),
             ("build_grader_state", build_grader_state),
+            ("pre_check", pre_check),
         ):
             if callback is not None and not callable(callback):
                 msg = f"RubricMiddleware: `{name}` must be callable."
@@ -599,6 +611,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         self._grader_state_schema = grader_state_schema
         self._prepare_messages_for_grader = prepare_messages_for_grader
         self._build_grader_state = build_grader_state
+        self._pre_check = pre_check
         self._on_evaluation = on_evaluation
         # Built lazily so importing the middleware doesn't construct a model
         # client (which can trigger env-var lookups / API key validation).
@@ -683,7 +696,10 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         grading_run_id, iteration = prep
 
         try:
-            graded = self._grade(state, iteration, context=getattr(runtime, "context", None))
+            graded = self._run_pre_check(state, iteration)
+            from_pre_check = graded is not None
+            if graded is None:
+                graded = self._grade(state, iteration, context=getattr(runtime, "context", None))
         except GraphBubbleUp:
             # A grader with tools can interrupt (e.g. human-in-the-loop).
             # That is control flow, not a grading failure, so it must not be
@@ -692,7 +708,14 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         except Exception as exc:  # noqa: BLE001
             return self._handle_grader_exception(runtime, state, grading_run_id, iteration, exc)
 
-        return self._finalize_evaluation(graded, state, runtime, grading_run_id, iteration)
+        return self._finalize_evaluation(
+            graded,
+            state,
+            runtime,
+            grading_run_id,
+            iteration,
+            from_pre_check=from_pre_check,
+        )
 
     async def aafter_agent(
         self,
@@ -710,14 +733,56 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         grading_run_id, iteration = prep
 
         try:
-            graded = await self._agrade(state, iteration, context=getattr(runtime, "context", None))
+            graded = await self._arun_pre_check(state, iteration)
+            from_pre_check = graded is not None
+            if graded is None:
+                graded = await self._agrade(state, iteration, context=getattr(runtime, "context", None))
         except GraphBubbleUp:
             # See `after_agent`: control flow, not a grading failure.
             raise
         except Exception as exc:  # noqa: BLE001
             return self._handle_grader_exception(runtime, state, grading_run_id, iteration, exc)
 
-        return self._finalize_evaluation(graded, state, runtime, grading_run_id, iteration)
+        return self._finalize_evaluation(
+            graded,
+            state,
+            runtime,
+            grading_run_id,
+            iteration,
+            from_pre_check=from_pre_check,
+        )
+
+    @staticmethod
+    def _validate_pre_check_result(result: object) -> GraderResponse | None:
+        """Ensure a `pre_check` callback returned `GraderResponse` or `None`."""
+        if result is None or isinstance(result, GraderResponse):
+            return result
+        msg = f"RubricMiddleware: `pre_check` must return a GraderResponse or None, got {type(result).__name__}."
+        raise TypeError(msg)
+
+    def _run_pre_check(self, state: RubricState, iteration: int) -> GraderResponse | None:
+        """Invoke synchronous `pre_check` if configured."""
+        if self._pre_check is None:
+            return None
+        result = self._pre_check(state, iteration)
+        if inspect.isawaitable(result):
+            if inspect.iscoroutine(result):
+                result.close()
+            msg = (
+                "RubricMiddleware: async `pre_check` cannot be used with synchronous execution; "
+                "use `ainvoke`/`astream` or provide a synchronous `pre_check`."
+            )
+            raise TypeError(msg)
+        return self._validate_pre_check_result(result)
+
+    async def _arun_pre_check(self, state: RubricState, iteration: int) -> GraderResponse | None:
+        """Invoke sync or async `pre_check` if configured."""
+        if self._pre_check is None:
+            return None
+        result = self._pre_check(state, iteration)
+        if inspect.isawaitable(result):
+            result = await result
+        return self._validate_pre_check_result(result)
 
     def _prepare_evaluation(
         self,
@@ -743,6 +808,8 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         runtime: Runtime[ContextT],
         grading_run_id: str,
         iteration: int,
+        *,
+        from_pre_check: bool = False,
     ) -> dict[str, Any]:
         """Record the evaluation, emit the end event, and compose state update.
 
@@ -751,7 +818,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         (sync `_grade` vs `await _agrade`).
         """
         evaluation = self._build_evaluation(graded, grading_run_id, iteration)
-        correction = self._usability_correction(state, graded)
+        correction = None if from_pre_check else self._usability_correction(state, graded)
         if correction is not None and evaluation["result"] == "satisfied":
             # The grader under-reported twice, so nothing verified this pass.
             # Downgrading keeps the loop alive rather than ending on a
@@ -805,7 +872,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
                 raise
             except Exception:
                 logger.exception("RubricMiddleware on_evaluation callback raised")
-        return self._compose_update(state, evaluation)
+        return self._compose_update(state, evaluation, freeze_criteria=not from_pre_check)
 
     def _ensure_grader(self) -> Any:  # noqa: ANN401
         if self._grader is not None:
@@ -1230,6 +1297,8 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         self,
         state: RubricState,
         evaluation: RubricEvaluation,
+        *,
+        freeze_criteria: bool = True,
     ) -> dict[str, Any]:
         iteration = evaluation["iteration"]
         next_iteration = iteration + 1
@@ -1245,7 +1314,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, ContextT, ResponseT]):
         # iterations grade the same list instead of re-deriving it from prose.
         # `failed` is skipped: its criteria carry no coverage meaning, which is
         # why `_usability_correction` exempts that verdict too.
-        if not state.get("_rubric_criteria") and evaluation["criteria"] and evaluation["result"] != "failed":
+        if freeze_criteria and not state.get("_rubric_criteria") and evaluation["criteria"] and evaluation["result"] != "failed":
             frozen = [c["name"] for c in evaluation["criteria"]]
             # The count is unvalidated -- the rubric is never parsed, so a
             # first-pass under-report is frozen as ground truth. Logged so the

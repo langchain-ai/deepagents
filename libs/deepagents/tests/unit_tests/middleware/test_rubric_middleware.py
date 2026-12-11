@@ -208,7 +208,7 @@ class TestConstruction:
         with pytest.raises(ValueError, match="`grader_state_schema` is required"):
             RubricMiddleware(model=_STUB_MODEL, build_grader_state=lambda _state, _iteration: {})
 
-    @pytest.mark.parametrize("name", ["prepare_messages_for_grader", "build_grader_state"])
+    @pytest.mark.parametrize("name", ["prepare_messages_for_grader", "build_grader_state", "pre_check"])
     def test_non_callable_grader_callback_rejected(self, name: str) -> None:
         kwargs: dict[str, Any] = {name: "invalid"}
         if name == "build_grader_state":
@@ -2099,3 +2099,273 @@ class TestGraderExtensionContract:
 
         end = next(e for e in events if e["type"] == "rubric_evaluation_end")
         assert end["unverified"] is False
+
+
+class TestPreCheck:
+    """Deterministic `pre_check` callback behavior before the LLM grader."""
+
+    def _state(self, **overrides: Any) -> dict[str, Any]:
+        base: dict[str, Any] = {
+            "messages": [HumanMessage(content="format as json"), AIMessage(content="not json")],
+            "rubric": "- Output valid JSON\n- Include a summary field",
+            "_active_rubric": "- Output valid JSON\n- Include a summary field",
+            "_current_grading_run_id": "pre-check-run",
+            "_rubric_iterations": 0,
+        }
+        base.update(overrides)
+        return base
+
+    def test_short_circuits_satisfied_without_invoking_llm(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        observed: list[RubricEvaluation] = []
+        mw = RubricMiddleware(
+            model=_STUB_MODEL,
+            pre_check=lambda _state, _iteration: GraderResponse(
+                result="satisfied",
+                explanation="Deterministic checks passed.",
+                criteria=[],
+            ),
+            on_evaluation=observed.append,
+        )
+        grader_calls = _stub_grader(mw, monkeypatch, GraderResponse(result="failed", explanation="unused", criteria=[]))
+        events: list[dict[str, Any]] = []
+
+        update = mw.after_agent(self._state(), _runtime(events))
+
+        assert update is not None
+        assert update["_rubric_status"] == "satisfied"
+        assert update["_rubric_iterations"] == 1
+        assert "jump_to" not in update
+        assert "_rubric_criteria" not in update
+        assert update["_rubric_evaluations"][0]["unverified"] is False
+        assert grader_calls == []
+        assert mw._grader is None
+        assert [e["type"] for e in events] == ["rubric_evaluation_start", "rubric_evaluation_end"]
+        assert len(observed) == 1
+        assert observed[0]["result"] == "satisfied"
+
+    def test_short_circuits_needs_revision_without_freezing_criteria(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mw = RubricMiddleware(
+            model=_STUB_MODEL,
+            pre_check=lambda _state, _iteration: GraderResponse(
+                result="needs_revision",
+                explanation="Output is not valid JSON.",
+                criteria=[{"name": "Valid JSON", "passed": False, "gap": "Parse error"}],
+            ),
+        )
+        grader_calls = _stub_grader(mw, monkeypatch)
+
+        update = mw.after_agent(self._state(), _runtime())
+
+        assert update is not None
+        assert update["_rubric_status"] == "needs_revision"
+        assert update["jump_to"] == "model"
+        assert "_rubric_criteria" not in update
+        assert grader_calls == []
+        injected = update["messages"][0]
+        assert isinstance(injected, HumanMessage)
+        assert injected.additional_kwargs["lc_source"] == RUBRIC_GRADER_MESSAGE_SOURCE
+        assert "Valid JSON: Parse error" in injected.content
+
+    def test_short_circuits_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mw = RubricMiddleware(
+            model=_STUB_MODEL,
+            pre_check=lambda _state, _iteration: GraderResponse(
+                result="failed",
+                explanation="Rubric could not be checked.",
+                criteria=[],
+            ),
+        )
+        grader_calls = _stub_grader(mw, monkeypatch)
+
+        update = mw.after_agent(self._state(), _runtime())
+
+        assert update is not None
+        assert update["_rubric_status"] == "failed"
+        assert "jump_to" not in update
+        assert grader_calls == []
+
+    def test_none_falls_through_to_llm_grader(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[tuple[int, str]] = []
+
+        def check(state: RubricState, iteration: int) -> GraderResponse | None:
+            seen.append((iteration, state["rubric"]))
+            return None
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=check)
+        grader_calls = _stub_grader(
+            mw,
+            monkeypatch,
+            GraderResponse(
+                result="satisfied",
+                explanation="All good.",
+                criteria=[
+                    {"name": "Valid JSON", "passed": True},
+                    {"name": "Summary field", "passed": True},
+                ],
+            ),
+        )
+
+        update = mw.after_agent(self._state(_rubric_iterations=1), _runtime())
+
+        assert update is not None
+        assert seen == [(1, "- Output valid JSON\n- Include a summary field")]
+        assert grader_calls == [1]
+        assert update["_rubric_status"] == "satisfied"
+        assert update["_rubric_criteria"] == ["Valid JSON", "Summary field"]
+
+    def test_respects_max_iterations(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mw = RubricMiddleware(
+            model=_STUB_MODEL,
+            max_iterations=1,
+            pre_check=lambda _state, _iteration: GraderResponse(
+                result="needs_revision",
+                explanation="Still invalid.",
+                criteria=[{"name": "Valid JSON", "passed": False, "gap": "Missing brace"}],
+            ),
+        )
+        grader_calls = _stub_grader(mw, monkeypatch)
+        events: list[dict[str, Any]] = []
+
+        update = mw.after_agent(self._state(), _runtime(events))
+
+        assert update is not None
+        assert update["_rubric_status"] == "max_iterations_reached"
+        assert "jump_to" not in update
+        assert grader_calls == []
+        end = next(e for e in events if e["type"] == "rubric_evaluation_end")
+        assert end["result"] == "max_iterations_reached"
+
+    def test_not_called_without_rubric(self) -> None:
+        called = False
+
+        def check(_state: RubricState, _iteration: int) -> GraderResponse | None:
+            nonlocal called
+            called = True
+            return None
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=check)
+        assert mw.after_agent({"messages": []}, _runtime()) is None
+        assert called is False
+
+    def test_satisfied_not_downgraded_with_prior_frozen_criteria(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mw = RubricMiddleware(
+            model=_STUB_MODEL,
+            pre_check=lambda _state, _iteration: GraderResponse(
+                result="satisfied",
+                explanation="Deterministic verifier confirmed pass.",
+                criteria=[{"name": "Exact match", "passed": True}],
+            ),
+        )
+        grader_calls = _stub_grader(mw, monkeypatch)
+
+        update = mw.after_agent(self._state(_rubric_criteria=["Criterion A", "Criterion B"]), _runtime())
+
+        assert update is not None
+        assert update["_rubric_status"] == "satisfied"
+        assert update["_rubric_evaluations"][0]["unverified"] is False
+        assert grader_calls == []
+
+    async def test_async_pre_check_works_in_aafter_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def check(_state: RubricState, iteration: int) -> GraderResponse | None:
+            return GraderResponse(
+                result="satisfied",
+                explanation=f"Async pass on iteration {iteration}.",
+                criteria=[],
+            )
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=check)
+        grader_calls = _stub_grader(mw, monkeypatch)
+
+        update = await mw.aafter_agent(self._state(), _runtime())
+
+        assert update is not None
+        assert update["_rubric_status"] == "satisfied"
+        assert "Async pass on iteration 0." in update["_rubric_evaluations"][0]["explanation"]
+        assert grader_calls == []
+
+    async def test_sync_pre_check_works_in_aafter_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mw = RubricMiddleware(
+            model=_STUB_MODEL,
+            pre_check=lambda _state, _iteration: GraderResponse(
+                result="satisfied",
+                explanation="Sync pass in async hook.",
+                criteria=[],
+            ),
+        )
+        grader_calls = _stub_grader(mw, monkeypatch)
+
+        update = await mw.aafter_agent(self._state(), _runtime())
+
+        assert update is not None
+        assert update["_rubric_status"] == "satisfied"
+        assert grader_calls == []
+
+    def test_async_pre_check_in_sync_after_agent_records_grader_error(self) -> None:
+        async def async_check(_state: RubricState, _iteration: int) -> GraderResponse | None:
+            return None
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=async_check)
+        events: list[dict[str, Any]] = []
+
+        update = mw.after_agent(self._state(), _runtime(events))
+
+        assert update is not None
+        assert update["_rubric_status"] == "grader_error"
+        assert "TypeError" in update["_rubric_evaluations"][0]["explanation"]
+        assert "async `pre_check`" in update["_rubric_evaluations"][0]["explanation"]
+        assert [e["type"] for e in events] == ["rubric_evaluation_start", "rubric_evaluation_end"]
+
+    def test_invalid_return_type_records_grader_error(self) -> None:
+        mw = RubricMiddleware(
+            model=_STUB_MODEL,
+            pre_check=lambda _state, _iteration: "satisfied",  # type: ignore[arg-type, return-value]
+        )
+
+        update = mw.after_agent(self._state(), _runtime())
+
+        assert update is not None
+        assert update["_rubric_status"] == "grader_error"
+        assert "must return a GraderResponse or None" in update["_rubric_evaluations"][0]["explanation"]
+
+    def test_exception_records_grader_error(self) -> None:
+        def failing_check(_state: RubricState, _iteration: int) -> GraderResponse | None:
+            msg = "validator crashed"
+            raise RuntimeError(msg)
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=failing_check)
+
+        update = mw.after_agent(self._state(), _runtime())
+
+        assert update is not None
+        assert update["_rubric_status"] == "grader_error"
+        assert "validator crashed" in update["_rubric_evaluations"][0]["explanation"]
+
+    def test_graph_bubble_up_propagates(self) -> None:
+        def interrupting_check(_state: RubricState, _iteration: int) -> GraderResponse | None:
+            msg = "paused"
+            raise GraphBubbleUp(msg)
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=interrupting_check)
+
+        with pytest.raises(GraphBubbleUp):
+            mw.after_agent(self._state(), _runtime())
+
+    async def test_graph_bubble_up_propagates_async(self) -> None:
+        async def interrupting_check(_state: RubricState, _iteration: int) -> GraderResponse | None:
+            msg = "paused"
+            raise GraphBubbleUp(msg)
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=interrupting_check)
+
+        with pytest.raises(GraphBubbleUp):
+            await mw.aafter_agent(self._state(), _runtime())
+
+    def test_keyboard_interrupt_propagates(self) -> None:
+        def interrupted_check(_state: RubricState, _iteration: int) -> GraderResponse | None:
+            msg = "ctrl-c"
+            raise KeyboardInterrupt(msg)
+
+        mw = RubricMiddleware(model=_STUB_MODEL, pre_check=interrupted_check)
+
+        with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
+            mw.after_agent(self._state(), _runtime())

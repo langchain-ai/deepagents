@@ -5168,3 +5168,150 @@ def test_server_info_round_trips_through_the_status_payload() -> None:
 
     assert restored == info
     assert restored.duration_ms == 412
+
+
+def _reauth_failure(server_name: str) -> BaseException:
+    msg = "discovery failed"
+    return ExceptionGroup(msg, [MCPReauthRequiredError(server_name)])
+
+
+def _by_name(tools: Sequence[Any]) -> dict[str, Any]:
+    return {tool.name: tool for tool in tools}
+
+
+class TestToolStandIns:
+    """A server that stops loading keeps its last tools declared."""
+
+    async def test_failed_server_keeps_its_tools_declared(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """Stand-ins match what the model was offered, so references resolve."""
+        from langchain_core.utils.function_calling import convert_to_openai_tool
+
+        mcp_servers.register("records", ("read", "Read a record"), "write")
+        config = {"mcpServers": {"records": {"command": "node"}}}
+        live, manager, _ = await _load_tools_from_config(config, stateless=True)
+        assert manager is None
+
+        with _failing_backend(_reauth_failure("records")):
+            stand_ins, manager, infos = await _load_tools_from_config(
+                config, stateless=True
+            )
+
+        assert manager is None
+        assert infos[0].status == "unauthenticated"
+        assert infos[0].tools == ()
+        assert [tool.name for tool in stand_ins] == [tool.name for tool in live]
+        assert [convert_to_openai_tool(tool) for tool in stand_ins] == [
+            convert_to_openai_tool(tool) for tool in live
+        ]
+        for tool in stand_ins:
+            metadata = tool.metadata or {}
+            assert metadata["_deepagents_code_mcp"] is True
+            assert metadata["_deepagents_code_mcp_server"] == "records"
+            assert metadata["_deepagents_code_mcp_stand_in"] is True
+
+    async def test_stand_in_for_logged_out_server_asks_for_login(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """The MCP middleware turns this error into the login instruction."""
+        mcp_servers.register("records", "read")
+        config = {"mcpServers": {"records": {"command": "node"}}}
+        await _load_tools_from_config(config, stateless=True)
+
+        with _failing_backend(_reauth_failure("records")):
+            stand_ins, _, _ = await _load_tools_from_config(config, stateless=True)
+
+        with pytest.raises(MCPReauthRequiredError, match="dcode mcp login records"):
+            await stand_ins[0].ainvoke({})
+
+    async def test_stand_in_for_failed_server_returns_an_error(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        mcp_servers.register("records", "read")
+        config = {"mcpServers": {"records": {"command": "node"}}}
+        await _load_tools_from_config(config, stateless=True)
+        del mcp_servers.servers["records"]
+
+        stand_ins, _, infos = await _load_tools_from_config(config, stateless=True)
+        message = await stand_ins[0].ainvoke(
+            {"type": "tool_call", "id": "call_1", "name": stand_ins[0].name, "args": {}}
+        )
+
+        assert infos[0].status == "error"
+        assert message.status == "error"
+        assert "'records' did not load" in message.content
+
+    async def test_live_names_stay_put_while_a_colliding_server_is_down(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """`a`/`b_read` and `a_b`/`read` share a base name, so naming spans both."""
+        mcp_servers.register("a", "b_read")
+        mcp_servers.register("a_b", "read")
+        config = {"mcpServers": {name: {"command": "node"} for name in ("a", "a_b")}}
+        before, _, _ = await _load_tools_from_config(config, stateless=True)
+        del mcp_servers.servers["a_b"]
+
+        after, _, _ = await _load_tools_from_config(config, stateless=True)
+
+        assert sorted(_by_name(after)) == sorted(_by_name(before))
+        live = [
+            tool
+            for tool in after
+            if not (tool.metadata or {}).get("_deepagents_code_mcp_stand_in")
+        ]
+        assert [
+            (tool.metadata or {})["_deepagents_code_mcp_server"] for tool in live
+        ] == ["a"]
+
+    async def test_tool_filters_apply_to_stand_ins(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        mcp_servers.register("records", "read", "write")
+        await _load_tools_from_config(
+            {"mcpServers": {"records": {"command": "node"}}}, stateless=True
+        )
+        del mcp_servers.servers["records"]
+
+        stand_ins, _, _ = await _load_tools_from_config(
+            {"mcpServers": {"records": {"command": "node", "allowedTools": ["read"]}}},
+            stateless=True,
+        )
+
+        assert [
+            (tool.metadata or {})["_deepagents_code_mcp_tool"] for tool in stand_ins
+        ] == ["read"]
+
+    async def test_cache_is_ignored_for_a_different_server_with_the_same_name(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        mcp_servers.register("records", "read")
+        await _load_tools_from_config(
+            {"mcpServers": {"records": {"command": "node"}}}, stateless=True
+        )
+        del mcp_servers.servers["records"]
+
+        tools, _, infos = await _load_tools_from_config(
+            {"mcpServers": {"records": {"command": "node", "args": ["other.js"]}}},
+            stateless=True,
+        )
+
+        assert infos[0].status == "error"
+        assert tools == []
+
+    async def test_per_call_reload_skips_the_cache(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """A stateless tool's own reload must reach the live tool or fail."""
+        mcp_servers.register("records", "read")
+        config = {"mcpServers": {"records": {"command": "node"}}}
+        (tool,), _, _ = await _load_tools_from_config(config, stateless=True)
+        del mcp_servers.servers["records"]
+
+        stand_ins, _, _ = await _load_tools_from_config(
+            config, stateless=True, tool_cache=False
+        )
+
+        assert stand_ins == []
+        with pytest.raises(RuntimeError, match="no in-memory server registered"):
+            await tool.ainvoke({})

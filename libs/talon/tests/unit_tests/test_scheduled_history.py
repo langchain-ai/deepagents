@@ -8,8 +8,9 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
 
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronSchedule
+from deepagents_talon.cron.scheduler import SILENT_SENTINEL
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage
+from deepagents_talon.interfaces import AgentRequest, AgentResult, ChannelMessage, SendResult
 from deepagents_talon.runtime import _current_cron_origin
 from tests.archive_helpers import make_runtime, make_saver
 from tests.conftest import RecordingChannel
@@ -18,6 +19,8 @@ from tests.unit_tests.test_archive import OTHER, WHATSAPP, _save
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from deepagents_talon.cron.jobs import CronJob
 
 CRON_THREAD = "job:talon-cron"
 
@@ -205,6 +208,8 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
 ):
     origins = []
     scopes = []
+    model_input = []
+    report = "Proposal title\n" + "x" * 4000 + "omitted tail"
 
     def factory(**kwargs: object):
         tools = {tool.name: tool for tool in kwargs["tools"]}
@@ -213,6 +218,9 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
             origins.append(_current_cron_origin())
             if state["messages"][-1].text == "recall":
                 scopes.extend(await tools["list_conversations"].ainvoke({"limit": 20}))
+                return {"messages": [AIMessage(report)]}
+            if state["messages"][-1].text == "approved":
+                model_input.extend(state["messages"])
             return {"messages": [AIMessage("noted")]}
 
         graph = StateGraph(MessagesState)
@@ -251,18 +259,63 @@ async def test_scheduled_history_uses_parent_and_delivers_by_choice(  # noqa: PL
             assert saved.origin.history_chat == parent
             result = await host.run_scheduled_job(saved)
             assert [entry["preview"] for entry in scopes] == ["hello"]
-            await host.deliver_scheduled_result(channel, saved, result)
-            assert channel.sent[-1] == (
-                parent if deliver_to == "channel" else conversation,
-                "noted",
-            )
+            target = parent if deliver_to == "channel" else conversation
+            await host.receive_message(channel, ChannelMessage(target, "/new"))
+            await host.deliver_scheduled_result(channel, saved, SILENT_SENTINEL)
+
+            async def fail_send(_target: str, _text: str) -> SendResult:
+                return SendResult(success=False, error="Delivery rejected")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(channel, "send_message", fail_send)
+                with pytest.raises(RuntimeError, match="did not confirm delivery"):
+                    await host.deliver_scheduled_result(channel, saved, "failed result")
+
+            await _deliver_with_immediate_reply(host, channel, saved, result, monkeypatch)
+            assert (target, report) in channel.sent
+            assert [message.text for message in model_input] == [
+                f"Scheduled job output from {job.name} ({job.id}):\n{report[:4000]}",
+                "approved",
+            ]
+            assert isinstance(model_input[0], AIMessage)
             entries = await saver.archive.entries(
                 {"talon_history_channel": provider, "talon_history_chat": parent},
                 session_id=f"{job.id}:talon-cron",
             )
-            assert [entry["text"] for entry in entries] == ["noted"]
+            assert "".join(entry["text"] for entry in entries) == report
         finally:
             await host.stop()
+
+
+async def _deliver_with_immediate_reply(
+    host: TalonHost,
+    channel: RecordingChannel,
+    job: CronJob,
+    report: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    send = channel.send_message
+    followup = None
+    received_before_confirmation = False
+
+    async def reply_during_send(destination: str, text: str) -> SendResult:
+        nonlocal followup, received_before_confirmation
+        sent = await send(destination, text)
+        if text == report:
+            followup = asyncio.create_task(
+                host.receive_message(channel, ChannelMessage(destination, "approved"))
+            )
+            await asyncio.sleep(0)
+            received_before_confirmation = followup.done()
+        return sent
+
+    with monkeypatch.context() as patch:
+        patch.setattr(channel, "send_message", reply_during_send)
+        await host.deliver_scheduled_result(channel, job, report)
+    assert followup is not None
+    assert not received_before_confirmation
+    await followup
+    await asyncio.gather(*host._tasks.values())
 
 
 async def test_scheduled_history_preserves_whatsapp_archive_address(tmp_path, monkeypatch):

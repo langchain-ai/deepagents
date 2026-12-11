@@ -69,6 +69,7 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
     ProgressMessageHandler,
     ReactionChannelAdapter,
+    ScheduledDeliveryRuntime,
     SendResult,
     ThreadedChannelAdapter,
     ToolApprovalDecision,
@@ -2265,17 +2266,7 @@ class TalonHost:
         job: CronJob,
         text: str,
     ) -> None:
-        """Route scheduled output to chat, or send wake notices directly to Planner.
-
-        Args:
-            channel: Delivery channel, or `None` to resolve the job's origin.
-            job: Scheduled job that produced the output.
-            text: Message text to send.
-
-        Raises:
-            ScheduledRunRevokedError: If the paired sender who created the job was
-                revoked before the result went out, so nothing was sent.
-        """
+        """Route scheduled output to its destination chat or the Planner queue."""
         if job.planner_wake:
             self.enqueue_planner_event(PlannerEvent(source="wake", text=text, goal=job.goal))
             return
@@ -2285,10 +2276,7 @@ class TalonHost:
                 raise RuntimeError(msg)
             logger.warning("No channel serves cron job %s; dropping its result", job.id)
             return
-        target = _scheduled_target(channel, job)
-        result = await send_with_retry(
-            lambda: self._send_scheduled_result(channel, job.origin, target, text)
-        )
+        result = await self._deliver_scheduled_to_chat(channel, job, text)
         if not result.success and self._origin_revoked(job.origin):
             raise ScheduledRunRevokedError(_WITHHELD_RESULT_MESSAGE)
         if not result.success and job.recoverable_one_shot:
@@ -2299,6 +2287,26 @@ class TalonHost:
             chat = job.origin.history_chat or job.origin.conversation_id
             async with self._history_lock((provider, chat)):
                 await self._record_delivery(f"{job.id}{_CRON_THREAD_SUFFIX}", provider, chat, text)
+
+    async def _deliver_scheduled_to_chat(
+        self, channel: ChannelAdapter, job: CronJob, text: str
+    ) -> SendResult:
+        target = _scheduled_target(channel, job)
+        provider = await _channel_provider(channel)
+        root = self._conversation_root(_channel_key(channel, provider), target)
+        async with self._conversation_lock(root):
+            result = await send_with_retry(
+                lambda: self._send_scheduled_result(channel, job.origin, target, text)
+            )
+            if (
+                result.success
+                and not is_silent(text)
+                and isinstance(self.agent, ScheduledDeliveryRuntime)
+            ):
+                self.agent.queue_scheduled_reply(
+                    self._agent_conversation_id(root), job.name, job.id, text
+                )
+        return result
 
     async def _send_scheduled_result(
         self, channel: ChannelAdapter, origin: CronOrigin, target: str, text: str
@@ -3261,13 +3269,7 @@ class TalonHost:
 
 
 def _scheduled_target(channel: ChannelAdapter, job: CronJob) -> str:
-    """Return the conversation a scheduled result posts to.
-
-    A `channel` job made in a thread posts to the parent channel, so a result
-    that fires weeks later is not buried in an old thread. Only the send moves:
-    the job stays scoped to, and records history under, its origin thread. A
-    private Discord thread has no known parent, so its results stay inside it.
-    """
+    """Resolve the post destination independently of the job's archive scope."""
     origin = job.origin
     if job.deliver_to == "thread":
         return origin.conversation_id

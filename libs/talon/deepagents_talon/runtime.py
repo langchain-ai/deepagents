@@ -31,7 +31,7 @@ from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddlewar
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.callbacks import AsyncCallbackManager
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
@@ -542,6 +542,7 @@ class DeepAgentRuntime:
             CodexSessions(self.background) if codex_sessions_enabled(self.env) else None,
             DcodeSessions(self.env) if dcode_sessions_enabled(self.env) else None,
         )
+        self._scheduled_replies: dict[str, list[AIMessage]] = {}
         self._pending_results: contextvars.ContextVar[dict[str, str] | None] = (
             contextvars.ContextVar("talon_subagent_results", default=None)
         )
@@ -1512,6 +1513,16 @@ class DeepAgentRuntime:
         """Whether this runtime uses the persistent conversation archive."""
         return isinstance(self.checkpointer, ConversationSaver)
 
+    def queue_scheduled_reply(
+        self, conversation_id: str, job_name: str, job_id: str, text: str
+    ) -> None:
+        """Queue a delivered job excerpt ahead of the next human message."""
+        message = AIMessage(
+            content=f"Scheduled job output from {job_name} ({job_id}):\n{text[:4000]}",
+            id=str(uuid4()),
+        )
+        self._scheduled_replies.setdefault(conversation_id, []).append(message)
+
     async def record_delivered_reply(
         self, conversation_id: str, channel: str, chat: str, text: str
     ) -> None:
@@ -1782,8 +1793,11 @@ class DeepAgentRuntime:
         pinned_skills: Sequence[str] = (),
     ) -> object:
         conversation_id = request.conversation_id
+        scheduled = self._scheduled_replies.get(conversation_id, []) if source == "user" else []
+        scheduled_count = len(scheduled)
         payload: dict[str, object] = {
             "messages": [
+                *scheduled,
                 *[
                     {
                         "role": "user",
@@ -1815,6 +1829,10 @@ class DeepAgentRuntime:
         except BaseException:
             self._skills_seen.pop(conversation_id, None)
             raise
+        if scheduled_count:
+            del scheduled[:scheduled_count]
+            if not scheduled:
+                self._scheduled_replies.pop(conversation_id, None)
         return await resume_interrupts(
             state,
             self._hooks.get(),

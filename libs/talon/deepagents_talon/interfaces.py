@@ -454,6 +454,16 @@ class ConversationDeliveryRuntime(Protocol):
 
 
 @runtime_checkable
+class ScheduledDeliveryRuntime(Protocol):
+    """Optional runtime support for bringing scheduled posts into Main's context."""
+
+    def queue_scheduled_reply(
+        self, conversation_id: str, job_name: str, job_id: str, text: str
+    ) -> None:
+        """Queue a delivered job result for the destination conversation."""
+
+
+@runtime_checkable
 class ConversationHistoryRuntime(Protocol):
     """Optional runtime support for erasing conversation history."""
 

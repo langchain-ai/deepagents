@@ -102,7 +102,16 @@ class FakeGh:
             leaf = Path(target) / f"benchmark-rows-{i}"
             leaf.mkdir(parents=True)
             (leaf / "run.jsonl").write_text(json.dumps(row) + "\n")
+            trials = [_trial(row, task) for task in ("a", "b")]
+            (leaf / "trials.jsonl").write_text(
+                "".join(json.dumps(t) + "\n" for t in trials)
+            )
         return ""
+
+
+def _trial(row: dict[str, Any], task: str) -> dict[str, Any]:
+    keys = ("run_id", "run_attempt", "benchmark", "model", "harness")
+    return {**{k: row[k] for k in keys}, "task": task, "reward": 1.0}
 
 
 def _comment(body: str, author: str, at: str) -> dict[str, Any]:
@@ -119,7 +128,7 @@ def _collect(
     mod: ModuleType, tmp_path: Path, fake: FakeGh
 ) -> tuple[int, list[dict[str, Any]], str]:
     count = mod.collect(REPO, SHA, tmp_path, fake)
-    published = tmp_path / "published.jsonl"
+    published = tmp_path / "results.jsonl"
     rows = (
         [json.loads(line) for line in published.read_text().splitlines()]
         if published.exists()
@@ -158,6 +167,16 @@ def test_approved_run_is_published_with_who_approved_it(
     assert row["score"] == 0.6
     # Run-only columns stay in the runs table.
     assert "workflow" not in row
+    trials = [
+        json.loads(line)
+        for line in (tmp_path / "trials.jsonl").read_text().splitlines()
+    ]
+    assert sorted((t["harness"], t["task"]) for t in trials) == [
+        ("bare", "a"),
+        ("bare", "b"),
+        ("claude-code", "a"),
+        ("claude-code", "b"),
+    ]
     assert list(row) == [
         c["name"] for c in json.loads((tmp_path / "results.schema.json").read_text())
     ]
@@ -261,3 +280,30 @@ def test_direct_push_or_pr_without_approvals_publishes_nothing(
     assert mod.collect(REPO, SHA, tmp_path / "a", direct) == 0
     assert mod.collect(REPO, SHA, tmp_path / "b", unapproved) == 0
     assert not (tmp_path / "b" / "comment.md").exists()
+
+
+def test_only_the_published_attempts_trials_are_published(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    fake = FakeGh(
+        comments=[
+            _comment("/publish-evals 101", "alice", "2026-12-10T01:00:00Z"),
+            _comment("/publish-evals 102", "alice", "2026-12-10T02:00:00Z"),
+        ],
+        runs={"101": _harbor_run(), "102": _harbor_run()},
+        rows={
+            "101": [_run_row("101")],
+            "102": [_run_row("102", run_attempt=2), _run_row("102")],
+        },
+        writers={"alice"},
+    )
+
+    mod.collect(REPO, SHA, tmp_path, fake)
+
+    trials = [
+        json.loads(line)
+        for line in (tmp_path / "trials.jsonl").read_text().splitlines()
+    ]
+    assert {(t["run_id"], t["run_attempt"]) for t in trials} == {("102", 2)}
+    schema = json.loads((tmp_path / "trials.schema.json").read_text())
+    assert {"name": "task", "type": "STRING", "mode": "REQUIRED"} in schema

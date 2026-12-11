@@ -315,6 +315,13 @@ jobs:
       matrix: ${{ fromJson(needs.prep.outputs.eval_matrix) }}
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
+    # A caller caps the called workflow's token, and _harbor_run.yml's aggregate
+    # job requests id-token for the BigQuery load, so the run fails to start
+    # without it. This workflow never sets publish_results, so it never signs in.
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
     with:
       model: ${{ matrix.model }}
       branch: ${{ matrix.branch }}

@@ -353,6 +353,13 @@ jobs:
     needs: prep
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
+    # A caller caps the called workflow's token. id-token lets its aggregate job
+    # sign in to Google Cloud for the BigQuery load (main runs with show_on_hex
+    # only); no other job in _harbor_run.yml asks for it.
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
     # A harness benchmark preset (needs.prep.outputs.*, empty for other
     # datasets) takes precedence over the matching dispatch inputs.
     with:

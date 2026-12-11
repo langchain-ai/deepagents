@@ -2,6 +2,13 @@
 
 # Changelog
 
+## [0.1.1](https://github.com/langchain-ai/deepagents/compare/deepagents-acp==0.1.0...deepagents-acp==0.1.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **acp:** exclude orjson through the SDK minimum ([#8363](https://github.com/langchain-ai/deepagents/issues/8363)) ([2e3a115](https://github.com/langchain-ai/deepagents/commit/2e3a1150df05ce9de1908432bcb53e966ef903b7))
+
 ## [0.1.0](https://github.com/langchain-ai/deepagents/compare/deepagents-acp==0.0.13...deepagents-acp==0.1.0) (2026-11-20)
 
 ### ⚠ BREAKING CHANGES

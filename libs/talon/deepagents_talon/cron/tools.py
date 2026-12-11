@@ -36,7 +36,10 @@ for later days and thread delivery for short follow-ups."""
 
 SKILLS_HELP = "Pin up to 8 installed skills by name."
 
-_JOB_HELP = f"""{SCHEDULE_HELP}
+_JOB_HELP = f"""Jobs run unattended. A tool that requires interactive approval or login stops the
+gated work and ends a one-shot run. Use jobs for supported work without those gates. Keep gated
+work in the interactive turn and follow existing approvals.
+{SCHEDULE_HELP}
 {UNTIL_HELP}
 {DELIVER_TO_HELP}
 {SKILLS_HELP}

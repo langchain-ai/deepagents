@@ -5,12 +5,15 @@ import json
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
+from langchain_core.tracers.langchain import wait_for_all_tracers
+from langsmith import tracing_context
 from pydantic import PrivateAttr
 
 from deepagents_talon.cron import CronJob, CronJobStore, CronOrigin, CronSchedule
@@ -82,11 +85,14 @@ class Harness:
 async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     runs: list[DeepAgentRuntime] = []
 
-    async def build(script, *, tools=(), channel=None, approvals=None):
+    async def build(script, *, tools=(), channel=None, approvals=None, tracing=False):
         model = ScriptedModel(responses=[], profile={"max_input_tokens": 200_000})
         model._script = script
         monkeypatch.setattr("deepagents._models.init_chat_model", lambda *_a, **_kw: model)
         monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+        env = {"DEEPAGENTS_TALON_HOME": str(tmp_path)}
+        if tracing:
+            env.update(LANGSMITH_TRACING="true", LANGSMITH_API_KEY="key")
         runtime = DeepAgentRuntime(
             model="test:model",
             tools=tools,
@@ -94,7 +100,7 @@ async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             skills=(),
             memory=(),
             assistant_dir=tmp_path,
-            env={"DEEPAGENTS_TALON_HOME": str(tmp_path)},
+            env=env,
         )
         if approvals is not None:
             (tmp_path / "tools.json").write_text(json.dumps(approvals))
@@ -154,7 +160,9 @@ async def test_exhaustion_notifies_owner_once(harness) -> None:
 
 
 @pytest.mark.parametrize("mode", ["auth", "approval", "post-dispatch", "no-tool-result"])
-async def test_auth_approval_and_unconfirmed_effects_are_not_replayed(harness, mode) -> None:
+async def test_auth_approval_and_unconfirmed_effects_are_not_replayed(
+    harness, mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
     effects = []
 
     @tool
@@ -170,13 +178,18 @@ async def test_auth_approval_and_unconfirmed_effects_are_not_replayed(harness, m
         return "changed"
 
     call = AIMessage("", tool_calls=[{"name": "apply_change", "args": {}, "id": "one"}])
+    gated = mode in {"auth", "approval"}
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
     run = await harness(
         [call, ConnectionError("offline")],
         tools=(apply_change,),
         approvals={"apply_change": True} if mode == "approval" else None,
+        tracing=gated,
     )
     job = run.job()
-    await run.tick(NOW + timedelta(minutes=1))
+    with tracing_context(enabled=gated, client=client):
+        await run.tick(NOW + timedelta(minutes=1))
     await run.tick(NOW + timedelta(minutes=10))
     saved = run.saved(job)
     assert saved.attempt == 1
@@ -193,6 +206,19 @@ async def test_auth_approval_and_unconfirmed_effects_are_not_replayed(harness, m
         assert not effects
         assert run.model.calls == 1
         assert "Owner action required" in text
+        await asyncio.to_thread(wait_for_all_tracers)
+        (root,) = [
+            call.kwargs
+            for call in client.create_run.call_args_list
+            if not call.kwargs.get("parent_run_id")
+        ]
+        assert root["name"] == "talon_turn"
+        (update,) = [
+            call.kwargs
+            for call in client.update_run.call_args_list
+            if call.kwargs["run_id"] == root["id"]
+        ]
+        assert "CronOwnerActionRequiredError" in update["error"]
 
 
 @pytest.mark.parametrize("stop", ["remove", "disable", "deadline"])

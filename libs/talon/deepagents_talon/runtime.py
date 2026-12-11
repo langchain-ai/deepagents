@@ -1810,18 +1810,21 @@ class DeepAgentRuntime:
         invoke = partial(
             self._invoke_payload_with_retries, conversation_id=conversation_id, activity=activity
         )
+        resume = partial(
+            resume_interrupts,
+            hooks=self._hooks.get(),
+            approve=partial(self._build_approval_resume, request),
+            invoke=invoke,
+            recursion_limit=self.recursion_limit,
+        )
         try:
+            if _CRON_EVIDENCE.get() is not None:
+                return await invoke(payload, finish=resume)
             state = await invoke(payload)
         except BaseException:
             self._skills_seen.pop(conversation_id, None)
             raise
-        return await resume_interrupts(
-            state,
-            self._hooks.get(),
-            partial(self._build_approval_resume, request),
-            invoke,
-            recursion_limit=self.recursion_limit,
-        )
+        return await resume(state)
 
     def _skills_changed(self, conversation_id: str) -> bool:
         """Record the host skills this turn sees; true if this process has not seen them."""
@@ -1848,6 +1851,8 @@ class DeepAgentRuntime:
         payload: object,
         conversation_id: str,
         activity: AgentActivityCallback | None,
+        *,
+        finish: Callable[[object], Awaitable[object]] | None = None,
     ) -> object:
         config: dict[str, object] = {
             "recursion_limit": self.recursion_limit,
@@ -1887,6 +1892,8 @@ class DeepAgentRuntime:
             tracer = self._configure_turn_callbacks(config) if turn is not None else None
             try:
                 state = await self._invoke_payload_attempts(payload, conversation_id, config, turn)
+                if finish is not None:
+                    state = await finish(state)
             except asyncio.CancelledError as exc:
                 with contextlib.suppress(asyncio.CancelledError):
                     if turn is not None:

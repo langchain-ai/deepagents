@@ -93,7 +93,7 @@ class _FreshAgentState(FilesystemState, DeepAgentState):
 
 _DELEGATION_CONTRACT = """
 Delegate a bounded task with relevant constraints and expected evidence. Keep research
-read-only. Delegate authorized actions in a separate task to a worker scoped for execution.
+read-only. Run authorized actions on Main unless a configured worker can perform them.
 Check get_agent_tools for its configured capabilities and attach only the additional
 tools the task requires. Unknown inventories do not establish access.
 Reuse supported findings; follow up on gaps, contradictions, suspicious claims or

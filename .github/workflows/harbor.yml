@@ -11,6 +11,13 @@
 # replace the matching inputs below. The model and harness still come from
 # this dispatch.
 #
+# Hex dashboard: a harness benchmark run on main with "show_on_hex" checked
+# writes one row per trial to BigQuery (src_deepagents_benchmarks.trials),
+# which the Hex dashboard reads. Runs dispatched from any other branch never
+# write there: Google Cloud only issues credentials to this workflow on main
+# (langchainplus analytics Terraform). Every run still uploads its rows as a
+# `benchmark-rows-*` artifact.
+#
 # Config (non-secret):
 #   OLLAMA_HOST is hardcoded to https://ollama.com in the workflow env for
 #   Ollama Cloud inference; it is not read from secrets.
@@ -160,6 +167,11 @@ on:
         required: false
         default: ""
         type: string
+      show_on_hex:
+        description: "Show this run on the Hex dashboard: write its trial rows to BigQuery. Only harness benchmark datasets dispatched from main are written; other branches never are. Uncheck for exploratory runs on main."
+        required: false
+        default: true
+        type: boolean
       judge_models:
         description: "Grader model for LLM-judge verifiers (e.g. harbor-index). Empty uses gpt-5.6-luna, or the benchmark's judge for a harness benchmark dataset (GLM-5.3 for APEX-Agents). Prefer an independent grader, not the model under test."
         required: false
@@ -372,3 +384,4 @@ jobs:
       harbor_package_override: ${{ needs.prep.outputs.harbor_package_override || inputs.harbor_package_override }}
       judge_models: ${{ inputs.judge_models || needs.prep.outputs.judge_models }}
       benchmark: ${{ needs.prep.outputs.benchmark }}
+      publish_results: ${{ inputs.show_on_hex }}

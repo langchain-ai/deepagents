@@ -112,9 +112,16 @@ on:
       benchmark:
         # Harness benchmark key from libs/evals/benchmarks/suite.toml (tb4, tbs,
         # apex, harvey) when the run uses a benchmark preset. Non-empty runs
-        # write one row per trial to BigQuery (see benchmark_rows.py).
+        # build one row per trial (see benchmark_rows.py) and upload them as an
+        # artifact; publish_results decides whether they reach BigQuery.
         type: string
         default: ""
+      publish_results:
+        # Write the benchmark trial rows to BigQuery, which feeds the Hex
+        # dashboard. Only honored on main: runs from other branches never
+        # write, and Google Cloud refuses them credentials anyway.
+        type: boolean
+        default: false
       judge_models:
         # One grader for every LLM-judge verifier, including tau3 and DRBench. The DRBench
         # adapter registers this default with upstream's OpenAI routing allowlists. Other
@@ -1592,12 +1599,28 @@ jobs:
           path: _rows
           if-no-files-found: warn
 
-      # BigQuery load: inert until the repo variables point at the workload
-      # identity provider and writer service account that langchainplus's
-      # analytics Terraform creates for src_deepagents_benchmarks.
+      # BigQuery load (feeds the Hex dashboard). Main-only: only runs
+      # dispatched from main with publish_results write rows, so branch
+      # experiments never show up in Hex. The workload identity provider in
+      # langchainplus's analytics Terraform enforces the same rule: it only
+      # issues credentials to this workflow on refs/heads/main. Inert until the
+      # repo variables point at that provider and the writer service account.
+      - name: "ℹ️ Note skipped BigQuery write"
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && !(inputs.publish_results && github.ref == 'refs/heads/main') }}
+        env:
+          PUBLISH: ${{ inputs.publish_results }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            reason="it ran from ${REF#refs/heads/}, and only main runs are written"
+          else
+            reason="show_on_hex was unchecked"
+          fi
+          echo "Trial rows not written to BigQuery (Hex): ${reason}. They are in the benchmark-rows artifact." >> "$GITHUB_STEP_SUMMARY"
+
       - name: "🔐 Authenticate to Google Cloud"
         id: gcp-auth
-        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER != '' }}
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && inputs.publish_results && github.ref == 'refs/heads/main' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER != '' }}
         continue-on-error: true
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:

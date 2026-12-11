@@ -7,6 +7,7 @@ without constructing an agent or wiring up LangGraph state.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import uuid
@@ -96,6 +97,22 @@ _TOP_LEVEL_RETURN_HINT = (
     " Code runs at the top level, not in a function: remove `return` and end "
     "with the expression whose value you want."
 )
+_CODE_TAIL_CHARS = 200
+_CUT_CODE_HINT = (
+    'If your code continues past that, an unescaped `"` in the tool-call '
+    "arguments likely ended the `code` string early. Escape double quotes "
+    "inside the code."
+)
+
+
+def _describe_code_end(code: str) -> str:
+    """Show the end of the received code, JSON-encoded so quotes and spaces show."""
+    ellipsis = "…" if len(code) > _CODE_TAIL_CHARS else ""
+    tail = json.dumps(code[-_CODE_TAIL_CHARS:], ensure_ascii=False)
+    return (
+        f"\nThe code as received ends with (JSON-encoded): {ellipsis}{tail}"
+        f"\n{_CUT_CODE_HINT}"
+    )
 
 
 @dataclass(frozen=True)
@@ -697,7 +714,7 @@ class _Slot:
             # Do not record anything in `outcome`; the call is dead.
             raise asyncio.CancelledError from None
         except JSError as e:
-            self._record_js_error(outcome, e)
+            self._record_js_error(outcome, e, code)
             _clear_exception_references(e)
         except ConcurrentEvalError as e:
             outcome.error_type = "ConcurrentEval"
@@ -728,11 +745,14 @@ class _Slot:
             self._eval_running = False
         return outcome
 
-    def _record_js_error(self, outcome: EvalOutcome, e: JSError) -> None:
+    def _record_js_error(self, outcome: EvalOutcome, e: JSError, code: str) -> None:
         outcome.error_type = e.name
         outcome.error_message = e.message
         if e.name == "SyntaxError" and "'return' statement" in e.message:
             outcome.error_message += _TOP_LEVEL_RETURN_HINT
+        elif e.name == "SyntaxError" and e.stack is None:
+            # A parse error carries no position, so show where the code ends.
+            outcome.error_message += _describe_code_end(code)
         outcome.error_stack = e.stack
 
     def _dispose_context(self) -> None:

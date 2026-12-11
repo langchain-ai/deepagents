@@ -31,7 +31,7 @@
 
 name: "📊 Evals - Harbor"
 run-name: >-
-  📊 Evals - Harbor — ${{ inputs.models_override && (contains(inputs.models_override, ',') && 'custom models' || inputs.models_override) || inputs.models || 'all' }} / ${{ inputs.sandbox_env }} / ${{ inputs.agent_impl || 'dcode' }}
+  📊 Evals - Harbor — ${{ inputs.models || 'fireworks:accounts/fireworks/models/glm-5p2' }} / ${{ inputs.sandbox_env }} / ${{ inputs.agent_impl || 'dcode' }}
 
 on:
   workflow_dispatch:
@@ -58,69 +58,15 @@ on:
         required: false
         default: ""
         type: string
-      langsmith_dataset:
-        description: "Optional LangSmith dataset name to log experiments under (created if missing). Empty derives it from the Harbor dataset ref."
-        required: false
-        default: ""
-        type: string
       dataset_path:
         description: "Optional local dataset path relative to libs/evals (for example, datasets/context-retrieval-evals). Takes priority over registry inputs."
         required: false
         default: ""
         type: string
       models:
-        description: "The single model to evaluate (provider:model). This workflow runs exactly one model — model groups are not accepted. Override with models_override."
+        description: "The single model to evaluate, as provider:model (e.g. 'openai:gpt-6.1-sol', 'anthropic:claude-opus-5-5', 'fireworks:accounts/fireworks/models/kimi-k3p1-pro'). Must resolve to exactly one model."
         required: true
         default: "fireworks:accounts/fireworks/models/glm-5p2"
-        type: choice
-        options:
-          - "anthropic:claude-haiku-4-5"
-          - "anthropic:claude-sonnet-4-5-20250929"
-          - "anthropic:claude-sonnet-4-6"
-          - "anthropic:claude-opus-4-5-20251101"
-          - "anthropic:claude-opus-4-6"
-          - "anthropic:claude-opus-4-7"
-          - "baseten:MiniMaxAI/MiniMax-M2.5"
-          - "baseten:moonshotai/Kimi-K2.6"
-          - "baseten:nvidia/Nemotron-120B-A12B"
-          - "baseten:Qwen/Qwen3-Coder-480B-A35B-Instruct"
-          - "fireworks:accounts/fireworks/models/deepseek-v3p2"
-          - "fireworks:accounts/fireworks/models/deepseek-v3-0324"
-          - "fireworks:accounts/fireworks/models/deepseek-v4-pro"
-          - "fireworks:accounts/fireworks/models/kimi-k2p6"
-          - "fireworks:accounts/fireworks/models/glm-5p2"
-          - "fireworks:accounts/fireworks/models/minimax-m2p5"
-          - "fireworks:accounts/fireworks/models/minimax-m2p7"
-          - "fireworks:accounts/fireworks/models/minimax-m3"
-          - "fireworks:accounts/fireworks/models/qwen3-vl-235b-a22b-thinking"
-          - "google_genai:gemini-3.5-flash-lite"
-          - "google_genai:gemini-3.8-flash"
-          - "google_genai:gemini-3-flash-preview"
-          - "google_genai:gemini-3.1-pro-preview"
-          - "groq:openai/gpt-oss-120b"
-          - "groq:qwen/qwen3-32b"
-          - "groq:moonshotai/kimi-k2-instruct"
-          - "ollama:minimax-m2.5:cloud"
-          - "ollama:minimax-m2.7:cloud"
-          - "ollama:qwen3.5:cloud"
-          - "openai:gpt-4.1"
-          - "openai:gpt-5.1-codex"
-          - "openai:gpt-5.2-codex"
-          - "openai:gpt-5.3-codex"
-          - "openai:gpt-5.4"
-          - "openai:gpt-5.4-mini"
-          - "openai:gpt-5.5"
-          - "openai:gpt-5.5-pro"
-          - "openrouter:minimax/minimax-m2.7"
-          - "openrouter:moonshotai/kimi-k2.6"
-          - "openrouter:z-ai/glm-5.2"
-          - "openrouter:deepseek/deepseek-v4-pro"
-          - "xai:grok-4"
-          - "xai:grok-3-mini-fast"
-      models_override:
-        description: "Override: a single model ref not in the dropdown (e.g. 'openai:gpt-5.6'). Takes priority over the dropdown when non-empty. Must resolve to exactly one model."
-        required: false
-        default: ""
         type: string
       sandbox_env:
         description: "Harbor sandbox environment."
@@ -189,16 +135,11 @@ on:
         required: false
         default: "1.0"
         type: string
-      override_storage_mb:
-        description: "Override the sandbox snapshot filesystem size (MB), raising harbor's 32 GiB floor. Use for heavy harbor-index images that fail the LangSmith snapshot build by exhausting storage (e.g. 65536 = 64 GiB). 0 = don't override."
+      extra_options:
+        description: "Optional rarely used settings, as space-separated key=value: override_storage_mb=65536 (sandbox snapshot size in MB, above harbor's 32 GiB floor), disable_verification=true (skip the task verifier), langsmith_dataset=<name> (LangSmith dataset to log under; empty derives it from the Harbor dataset). Example: override_storage_mb=65536 disable_verification=true"
         required: false
-        default: "0"
+        default: ""
         type: string
-      disable_verification:
-        description: "Skip the task verifier (tests). For setup/concurrency stress tests where task pass/fail is not the goal."
-        required: false
-        default: false
-        type: boolean
       force_build:
         description: "Force a rebuild of each task's environment image/snapshot, bypassing any cached or stale record. Required the first time a local dataset runs on the LangSmith sandbox (the snapshot must be built), and to recover from a broken snapshot record."
         required: false
@@ -248,6 +189,10 @@ jobs:
     outputs:
       # The single resolved model spec (this workflow accepts exactly one model).
       model: ${{ steps.extract-model.outputs.model }}
+      # Settings parsed from the extra_options input (defaults filled in).
+      override_storage_mb: ${{ steps.extra-options.outputs.override_storage_mb }}
+      disable_verification: ${{ steps.extra-options.outputs.disable_verification }}
+      langsmith_dataset: ${{ steps.extra-options.outputs.langsmith_dataset }}
       # Eval category derived from the dataset inputs, consumed by the leaf
       # workflow's unified reporting (autonomous | conversation | context).
       category: ${{ steps.category.outputs.category }}
@@ -276,7 +221,7 @@ jobs:
         continue-on-error: true
         env:
           MODELS: ${{ inputs.models }}
-          MODELS_OVERRIDE: ${{ inputs.models_override || '(empty)' }}
+          EXTRA_OPTIONS: ${{ inputs.extra_options }}
           SANDBOX_ENV: ${{ inputs.sandbox_env }}
           AGENT_IMPL: ${{ inputs.agent_impl }}
           DATASET: ${{ inputs.dataset_override || inputs.dataset || 'terminal-bench/terminal-bench-2' }}
@@ -290,11 +235,7 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "| Input | Value |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${MODELS_OVERRIDE}" != "(empty)" ]; then
-            echo "| \`models_override\` | \`${MODELS_OVERRIDE}\` |" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "| \`models\` | \`${MODELS}\` |" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          echo "| \`models\` | \`${MODELS}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| \`sandbox_env\` | \`${SANDBOX_ENV}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| \`agent_impl\` | \`${AGENT_IMPL}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| \`dataset\` | \`${DATASET}\` |" >> "$GITHUB_STEP_SUMMARY"
@@ -311,10 +252,22 @@ jobs:
           echo "| \`rollouts_per_task\` | \`${ROLLOUTS_PER_TASK}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| \`concurrency\` | \`${CONCURRENCY}\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| \`reasoning_effort\` | \`${REASONING_EFFORT:-(provider default)}\` |" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${EXTRA_OPTIONS}" ]; then
+            echo "| \`extra_options\` | \`${EXTRA_OPTIONS}\` |" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "" >> "$GITHUB_STEP_SUMMARY"
 
       - name: "📋 Checkout Code"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🧩 Parse extra options"
+        # Rarely used settings share the extra_options input (workflow_dispatch
+        # allows at most 25 inputs). Fails on an unknown key or bad value; see
+        # harbor_options.py (unit-tested in test_harbor_options.py).
+        id: extra-options
+        env:
+          EXTRA_OPTIONS: ${{ inputs.extra_options }}
+        run: python .github/scripts/evals/harbor_options.py
 
       - name: "📐 Apply harness benchmark preset"
         # Writes the suite's settings when the dropdown dataset is a harness
@@ -338,7 +291,7 @@ jobs:
         id: set-matrix
         run: python .github/scripts/evals/models.py harbor
         env:
-          HARBOR_MODELS: ${{ inputs.models_override || inputs.models || 'fireworks:accounts/fireworks/models/glm-5p2' }}
+          HARBOR_MODELS: ${{ inputs.models || 'fireworks:accounts/fireworks/models/glm-5p2' }}
 
       - name: "🔒 Validate single model + resource limits"
         # This workflow evaluates exactly ONE model. Fail fast (before the matrix
@@ -402,7 +355,7 @@ jobs:
       dataset_path: ${{ inputs.dataset_path }}
       agent_impl: ${{ inputs.agent_impl }}
       # Empty: the leaf derives the dataset name itself.
-      langsmith_dataset: ${{ inputs.langsmith_dataset }}
+      langsmith_dataset: ${{ needs.prep.outputs.langsmith_dataset }}
       rollouts: ${{ needs.prep.outputs.rollouts || inputs.rollouts_per_task }}
       n_shards: ${{ needs.prep.outputs.n_shards || inputs.n_shards }}
       # Derived pool the shards drain through (dynamic dispatch), not n_shards
@@ -417,8 +370,8 @@ jobs:
       agent_timeout_multiplier: ${{ needs.prep.outputs.agent_timeout_multiplier || inputs.agent_timeout_multiplier }}
       reasoning_effort: ${{ needs.prep.outputs.reasoning_effort || inputs.reasoning_effort }}
       env_build_timeout_multiplier: ${{ needs.prep.outputs.env_build_timeout_multiplier || inputs.env_build_timeout_multiplier }}
-      override_storage_mb: ${{ inputs.override_storage_mb }}
-      disable_verification: ${{ inputs.disable_verification }}
+      override_storage_mb: ${{ needs.prep.outputs.override_storage_mb }}
+      disable_verification: ${{ needs.prep.outputs.disable_verification == 'true' }}
       force_build: ${{ inputs.force_build }}
       prewarm_snapshots: ${{ inputs.prewarm_snapshots }}
       harbor_package_override: ${{ needs.prep.outputs.harbor_package_override || inputs.harbor_package_override }}

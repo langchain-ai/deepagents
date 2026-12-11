@@ -1872,6 +1872,50 @@ class TestListThreadsCommandNames:
         assert "Not a name" not in rendered
 
 
+class TestListThreadsCommandMarkup:
+    """Thread listing renders dynamic cell values as plain text."""
+
+    async def test_verbose_cells_preserve_square_brackets(self) -> None:
+        from io import StringIO
+
+        from rich.console import Console
+
+        threads: list[sessions.ThreadInfo] = [
+            {
+                "thread_id": "bracketed",
+                "agent_name": "[bold]agent[/bold]",
+                "thread_name": "Bracketed values",
+                "initial_prompt": "Explain the [/api/users] route",
+                "git_branch": "feature/[slug]",
+                "cwd": "/tmp/app/[slug]",
+                "message_count": 1,
+                "updated_at": None,
+                "created_at": None,
+            }
+        ]
+        output = StringIO()
+        console = Console(file=output, width=220, color_system=None)
+        with (
+            patch.object(sessions, "list_threads", AsyncMock(return_value=threads)),
+            patch.object(
+                sessions,
+                "populate_thread_checkpoint_details",
+                AsyncMock(),
+            ),
+            patch("deepagents_code.config.console", console),
+        ):
+            await sessions.list_threads_command(
+                sort_by="updated",
+                relative=False,
+                verbose=True,
+            )
+        rendered = output.getvalue()
+        assert "[bold]agent[/bold]" in rendered
+        assert "feature/[slug]" in rendered
+        assert "/tmp/app/[slug]" in rendered
+        assert "Explain the [/api/users] route" in rendered
+
+
 class TestListThreadsCommandJson:
     """Tests for list_threads_command JSON output."""
 

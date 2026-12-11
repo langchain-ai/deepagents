@@ -17,7 +17,7 @@ dependencies = [
     "httpx>=0.28.1",
     "markdownify>=1.2.2",
     "python-dotenv>=1.2.2",
-    "langgraph-cli[inmem]>=0.4.30",
+    "langgraph-cli[inmem]>=0.5.1",
 ]
 
 [tool.uv]

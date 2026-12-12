@@ -39,6 +39,24 @@ _HEAVY_MODULE_PREFIXES = (
 )
 
 
+def test_app_import_defers_transcript_renderers() -> None:
+    """Opening the TUI should not load question validation or diff rendering."""
+    code = """
+        import sys
+        import deepagents_code.app
+
+        for name in (
+            "deepagents_code._ask_user_types",
+            "pydantic",
+            "deepagents_code.tui.widgets.diff",
+        ):
+            assert name not in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
 def _run_cli_main(argv: list[str]) -> subprocess.CompletedProcess[str]:
     # `check_cli_dependencies` is patched purely for environment portability —
     # it only calls `importlib.util.find_spec` (no real imports), so patching

@@ -213,6 +213,11 @@ def _passed_skills_sources(middleware: Sequence[AgentMiddleware[Any, Any, Any]])
     return next((m.sources for m in middleware if isinstance(m, SkillsMiddleware) and m.name == "SkillsMiddleware"), None)
 
 
+def _passed_tool_search(middleware: Sequence[AgentMiddleware[Any, Any, Any]]) -> list[AgentMiddleware[Any, Any, Any]]:
+    """Tool search middleware passed in `middleware`, matched by name as the stack's other slots are."""
+    return [m for m in middleware if m.name == "ToolSearchMiddleware"]
+
+
 def _bind_backend(middleware: Sequence[AgentMiddleware[Any, Any, Any]], backend: BackendProtocol) -> None:
     """Give `backend` to each middleware that asks for the agent's backend."""
     for m in middleware:
@@ -411,6 +416,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
 
             - Harness profile `extra_middleware` (if any)
             - [`SkillsMiddleware`][deepagents.middleware.skills.SkillsMiddleware] (if `skills` is provided)
+            - `ToolSearchMiddleware` (if passed here)
             - [`AnthropicPromptCachingMiddleware`][langchain_anthropic.middleware.AnthropicPromptCachingMiddleware] (unconditional; no-ops for
                 non-Anthropic models)
             - [`BedrockPromptCachingMiddleware`](https://reference.langchain.com/python/langchain-aws/middleware/prompt_caching/BedrockPromptCachingMiddleware)
@@ -431,6 +437,12 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             `before_model`, and can't edit the skills section of the system
             prompt in `wrap_model_call`. Passing a middleware whose `name` is
             `"SkillsMiddleware"` still replaces it in place.
+
+            A middleware whose `name` is `"ToolSearchMiddleware"` is the
+            exception: it runs after `SkillsMiddleware`, so reading a skill
+            still discloses a searchable tool the skill names. It is also
+            given to the general-purpose subagent, and to each declarative
+            subagent that sets no `tools` of its own.
 
             After assembly, any entries in the profile's
             `excluded_middleware` are filtered from the final stack. Class
@@ -791,6 +803,12 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             if subagent_skills is None:
                 subagent_skills = _passed_skills_sources(spec.get("middleware", []))
 
+            # The parent's tool search goes wherever the parent's searchable tools
+            # go: to a fork, and to a subagent that declares no `tools` of its own.
+            subagent_tool_search = _passed_tool_search(spec.get("middleware", []))
+            if not subagent_tool_search and (is_forked or "tools" not in spec):
+                subagent_tool_search = _passed_tool_search(middleware or ())
+
             # Build middleware: base stack + user's middleware + profile + skills (if specified).
             # A fork also mirrors the parent's prompt-producing middleware, in the
             # parent's order, so its own stack rebuilds the parent's system message
@@ -812,6 +830,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             subagent_middleware.extend(_subagent_profile.materialize_extra_middleware())
             if subagent_skills is not None:
                 subagent_middleware.append(SkillsMiddleware(backend=backend, sources=subagent_skills))
+            subagent_middleware.extend(subagent_tool_search)
 
             append_prompt_caching_middleware(subagent_middleware)
             if is_forked and memory is not None:
@@ -911,6 +930,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         gp_middleware.extend(_profile.materialize_extra_middleware())
         if skills is not None:
             gp_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
+        # It is given every main-agent tool, so it needs the tool search that
+        # hides the searchable ones.
+        gp_middleware.extend(_passed_tool_search(middleware or ()))
 
         append_prompt_caching_middleware(gp_middleware)
         gp_middleware.append(ModelRefusalMiddleware())
@@ -1010,6 +1032,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         # routing middleware). Kept out of `_main_core_names` so novel user
         # middleware still lands ahead of it.
         deepagent_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
+    # Tool search removes searchable tools from the request, so it runs inside
+    # Skills, which can only disclose a tool a skill names while it is still there.
+    deepagent_middleware.extend(_passed_tool_search(middleware or ()))
     append_prompt_caching_middleware(deepagent_middleware)
     if memory is not None:
         # MemoryMiddleware applies the cache_control breakpoint only when the

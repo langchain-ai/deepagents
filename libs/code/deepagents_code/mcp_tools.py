@@ -1714,42 +1714,32 @@ async def _build_mcp_tool(
 _MCP_STAND_IN_KEY = "_deepagents_code_mcp_stand_in"
 """Metadata flag on a tool declared from cache for a server that did not load."""
 
-_MCP_ANNOTATION_KEYS = frozenset(
-    {"title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
-)
-"""MCP `ToolAnnotations` fields `_build_mcp_tool` copies into tool metadata."""
 
+def _cache_entry(server: str, identity: str, tools: Sequence[BaseTool]) -> CachedServer:
+    """Return normalized schemas and MCP annotations without runtime metadata."""
+    from deepagents_code.mcp_tool_cache import CachedServer, CachedTool
 
-def _cache_entry(identity: str, tools: Sequence[BaseTool]) -> CachedServer:
-    """Capture a loaded server's tools exactly as the model was offered them.
-
-    Args:
-        identity: The server's `server_identity` digest.
-        tools: The server's tools before filtering.
-
-    Returns:
-        The cache entry to persist.
-    """
-    from deepagents_code.mcp_tool_cache import CachedServer, cached_tools
-
-    return CachedServer(
-        identity,
-        cached_tools(
-            [
-                (
-                    (tool.metadata or {})[_MCP_ORIGINAL_TOOL_NAME_KEY],
-                    tool.description or "",
-                    tool.args_schema,
-                    {
-                        key: value
-                        for key, value in (tool.metadata or {}).items()
-                        if key in _MCP_ANNOTATION_KEYS
-                    },
-                )
-                for tool in tools
-            ]
-        ),
-    )
+    hints = {
+        "title",
+        "readOnlyHint",
+        "destructiveHint",
+        "idempotentHint",
+        "openWorldHint",
+    }
+    entries = []
+    for tool in tools:
+        if not isinstance(tool.args_schema, dict):
+            continue
+        metadata = tool.metadata or {}
+        entries.append(
+            CachedTool(
+                metadata[_MCP_ORIGINAL_TOOL_NAME_KEY],
+                tool.description or "",
+                tool.args_schema,
+                {key: value for key, value in metadata.items() if key in hints},
+            )
+        )
+    return CachedServer(1, server, identity, tuple(entries))
 
 
 def _stand_in_tools(
@@ -1760,22 +1750,7 @@ def _stand_in_tools(
     *,
     status: MCPServerStatus,
 ) -> list[BaseTool]:
-    """Declare a failed server's last loaded tools so the thread stays valid.
-
-    Each stand-in keeps the name, description, schema, and annotations the
-    model was offered, so `tools` matches the history's tool references and
-    keeps the same bytes. Calling one returns what the user can do about it.
-
-    Args:
-        server_name: The server that did not load.
-        server_config: Its config entry, for tool filters and `skillOnly`.
-        cached: Its last cached tool list.
-        tool_names: Exported names keyed by `(server, original name)`.
-        status: Why the server did not load.
-
-    Returns:
-        Stand-in tools, filtered the same way loaded tools are.
-    """
+    """Return stand-ins that keep references valid and explain how to recover."""
     from langchain_core.tools import StructuredTool, ToolException
 
     from deepagents_code.mcp_auth import MCPReauthRequiredError
@@ -1789,34 +1764,28 @@ def _stand_in_tools(
         )
         raise ToolException(msg)
 
+    metadata = {
+        "_deepagents_code_mcp": True,
+        "_deepagents_code_mcp_server": server_name,
+        _MCP_STAND_IN_KEY: True,
+    }
+    if server_config.get("skillOnly"):
+        metadata["_deepagents_code_skill_only"] = True
     tools: list[BaseTool] = [
         StructuredTool(
             name=tool_names[server_name, entry.name],
             description=entry.description,
-            args_schema=copy.deepcopy(entry.args_schema),
+            args_schema=entry.args_schema,
             coroutine=unavailable,
             handle_tool_error=True,
             metadata={
                 **entry.annotations,
-                "_deepagents_code_mcp": True,
-                "_deepagents_code_mcp_server": server_name,
+                **metadata,
                 _MCP_ORIGINAL_TOOL_NAME_KEY: entry.name,
-                _MCP_STAND_IN_KEY: True,
-                **(
-                    {"_deepagents_code_skill_only": True}
-                    if server_config.get("skillOnly")
-                    else {}
-                ),
             },
         )
         for entry in cached
     ]
-    if tools:
-        logger.info(
-            "MCP server '%s' did not load; declaring its %d last known tool(s)",
-            server_name,
-            len(tools),
-        )
     return _apply_tool_filter(tools, server_name, server_config)
 
 
@@ -2666,26 +2635,9 @@ async def _load_tools_from_config(
     identities = {
         name: server_identity(transports[name], cfg, cwd=(server_cwds or {}).get(name))
         for name, cfg in server_items
+        if tool_cache
     }
-    cached = (
-        await asyncio.to_thread(
-            read_cached_servers, {name: identities[name] for name in skipped}
-        )
-        if tool_cache and skipped
-        else {}
-    )
-    # Cached tools take part in naming so a live tool keeps the name it had
-    # while every server was up.
-    tool_names = _unique_mcp_tool_names(
-        [(server, tool.name) for server, tools in by_server.items() for tool in tools]
-        + [
-            (server, tool.name)
-            for server, entry in cached.items()
-            for tool in entry.tools
-        ]
-    )
-
-    discovered: dict[str, list[BaseTool]] = {}
+    loaded: list[CachedServer] = []
 
     async def _build_server(
         server_name: str,
@@ -2722,9 +2674,7 @@ async def _load_tools_from_config(
                         **(tool.metadata or {}),
                         "_deepagents_code_skill_only": True,
                     }
-            # Cached before filtering, so naming sees the same tools whether
-            # the server is up or down, and a filter edit needs no reload.
-            discovered[server_name] = list(server_tools)
+            unfiltered = server_tools
             server_tools = _apply_tool_filter(server_tools, server_name, server_config)
 
             # Pair each schema by the server-side name retained in the adapted
@@ -2773,6 +2723,10 @@ async def _load_tools_from_config(
                 duration_ms=durations.get(server_name),
             )
 
+        if tool_cache:
+            loaded.append(
+                _cache_entry(server_name, identities[server_name], unfiltered)
+            )
         return server_tools, MCPServerInfo(
             name=server_name,
             transport=transports[server_name],
@@ -2783,8 +2737,19 @@ async def _load_tools_from_config(
 
     all_tools: list[BaseTool] = []
     server_infos: list[MCPServerInfo] = []
-    loaded: list[str] = []
     try:
+        cached = {}
+        if tool_cache and skipped:
+            cached = await asyncio.to_thread(
+                read_cached_servers, {name: identities[name] for name in skipped}
+            )
+        tool_names = _unique_mcp_tool_names(
+            [
+                (server, tool.name)
+                for server, tools in (by_server | cached).items()
+                for tool in tools
+            ]
+        )
         for server_name, server_config in server_items:
             if server_name in skipped:
                 status, error = skipped[server_name]
@@ -2802,7 +2767,7 @@ async def _load_tools_from_config(
                         _stand_in_tools(
                             server_name,
                             server_config,
-                            cached[server_name].tools,
+                            cached[server_name],
                             tool_names,
                             status=status,
                         )
@@ -2811,17 +2776,12 @@ async def _load_tools_from_config(
             server_tools, server_info = await _build_server(server_name, server_config)
             all_tools.extend(server_tools)
             server_infos.append(server_info)
-            if server_info.status == "ok":
-                loaded.append(server_name)
+        if loaded:
+            await asyncio.to_thread(write_cached_servers, loaded)
     except BaseException:
         await runtime_manager.cleanup()
         raise
 
-    if tool_cache:
-        await asyncio.to_thread(
-            write_cached_servers,
-            {name: _cache_entry(identities[name], discovered[name]) for name in loaded},
-        )
     all_tools.sort(key=lambda tool: tool.name)
     if session_manager is not None:
         try:

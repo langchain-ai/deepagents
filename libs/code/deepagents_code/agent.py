@@ -2787,6 +2787,9 @@ def create_cli_agent(
         mcp_dispatch_middleware,
     )
 
+    if mcp_tools:
+        from deepagents_code.mcp_tool_changes import MCPToolChangesMiddleware
+
     search_option = get_option("models.provider_tool_search")
     provider_tool_search = bool(
         search_option
@@ -2989,8 +2992,6 @@ def create_cli_agent(
         if provider_tool_search and mcp_tools:
             middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
         if mcp_tools:
-            from deepagents_code.mcp_tool_changes import MCPToolChangesMiddleware
-
             middleware.append(MCPToolChangesMiddleware())
         return middleware
 
@@ -3259,8 +3260,6 @@ def create_cli_agent(
     elif provider_tool_search and mcp_tools:
         agent_middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
     if mcp_tools:
-        from deepagents_code.mcp_tool_changes import MCPToolChangesMiddleware
-
         agent_middleware.append(MCPToolChangesMiddleware())
 
     if enable_interpreter:

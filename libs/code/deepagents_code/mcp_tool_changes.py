@@ -1,30 +1,10 @@
-"""Tell Anthropic models when an MCP server's tools stop or start working.
-
-A server that fails to load keeps its tools declared as stand-ins (see
-`mcp_tools._stand_in_tools`), so `tools` keeps the same bytes. On
-models that take mid-conversation tool changes, this withdraws those tools
-with a `tool_removal` block, and offers them again with a `tool_addition` once
-the server is back. Anthropic's documented way to change tool availability
-without editing `tools`:
-https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#mid-conversation-tool-changes
-
-Each change is recorded against the message it follows and re-inserted at the
-same index with the same bytes on every later call, like the SDK's inline
-tool disclosures, so nothing is written into the thread's messages.
-"""
+"""Replay Anthropic tool changes at stable message positions without editing history."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any, NotRequired, TypedDict, cast, override
+import sys
+from typing import TYPE_CHECKING, Annotated, Any, NotRequired, TypedDict, override
 
-# Private SDK modules: `deepagents-code` pins an exact `deepagents` version.
-from deepagents.middleware._tool_disclosure import (  # noqa: PLC2701
-    DEFER_LOADING,
-    insertion_point,
-    tool_name,
-    unwrap_bound,
-)
-from deepagents.middleware._utils import is_anthropic_chat_model  # noqa: PLC2701
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     AgentState,
@@ -34,13 +14,15 @@ from langchain.agents.middleware.types import (
     omit_payload,
 )
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableBinding
 from langchain_core.tools import BaseTool
 from langgraph.types import Command
+from pydantic import TypeAdapter, ValidationError
 
 from deepagents_code.mcp_tools import _MCP_STAND_IN_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.messages import AnyMessage
@@ -64,43 +46,7 @@ class MCPToolChangesState(AgentState):
     _mcp_tool_changes: Annotated[NotRequired[list[ToolChange]], PrivateStateAttr]
 
 
-def _stored_changes(state: Mapping[str, object]) -> list[ToolChange]:
-    """Return the recorded changes; a malformed record reads as none."""
-    record = state.get(_STATE_KEY)
-    if not isinstance(record, list):
-        return []
-    changes: list[ToolChange] = []
-    for entry in record:
-        if not isinstance(entry, dict):
-            return []
-        anchor, removed, added = (
-            entry.get("anchor"),
-            entry.get("removed"),
-            entry.get("added"),
-        )
-        if not (isinstance(anchor, str) and _is_names(removed) and _is_names(added)):
-            return []
-        changes.append(
-            ToolChange(
-                anchor=anchor,
-                removed=list(cast("list[str]", removed)),
-                added=list(cast("list[str]", added)),
-            )
-        )
-    return changes
-
-
-def _is_names(value: object) -> bool:
-    return isinstance(value, list) and all(isinstance(name, str) for name in value)
-
-
-def _withdrawn(changes: Iterable[ToolChange]) -> set[str]:
-    """Return the tools withdrawn after replaying `changes` in order."""
-    withdrawn: set[str] = set()
-    for change in changes:
-        withdrawn |= set(change["removed"])
-        withdrawn -= set(change["added"])
-    return withdrawn
+_CHANGES = TypeAdapter(list[ToolChange])
 
 
 def _seen_tool_names(messages: Sequence[AnyMessage]) -> set[str]:
@@ -126,19 +72,50 @@ def _collect_tool_references(value: object, names: set[str]) -> None:
             _collect_tool_references(item, names)
 
 
-def _anchor(messages: Sequence[AnyMessage]) -> str | None:
-    """Return the message a new change can follow, if this call allows one.
+def _declared_names(
+    tools: Sequence[BaseTool | dict[str, Any]], candidates: set[str]
+) -> set[str]:
+    """Return names excluding root unions dropped by Anthropic."""
+    from langchain_anthropic import convert_to_anthropic_tool
 
-    Anthropic takes tool changes only right after a user turn, which tool
-    results count as.
-    """
-    last = next(
-        (message for message in reversed(messages) if message.type != "system"),
-        None,
-    )
-    if isinstance(last, HumanMessage | ToolMessage):
-        return last.id
-    return None
+    declared: set[str] = set()
+    for tool in tools:
+        if isinstance(tool, BaseTool):
+            if tool.name not in candidates:
+                continue
+            schema = convert_to_anthropic_tool(tool).get("input_schema")
+            if isinstance(schema, dict) and ("oneOf" in schema or "anyOf" in schema):
+                continue
+            declared.add(tool.name)
+        else:
+            function = tool.get("function")
+            name = tool.get("name") or (
+                function.get("name") if isinstance(function, dict) else None
+            )
+            if name:
+                declared.add(name)
+    return declared
+
+
+def _replay(
+    stored: Sequence[ToolChange], messages: Sequence[AnyMessage], declared: set[str]
+) -> tuple[list[ToolChange], set[str]]:
+    """Return surviving changes and withdrawals after compaction or tool edits."""
+    visible = {message.id for message in messages if message.id}
+    changes: list[ToolChange] = []
+    withdrawn: set[str] = set()
+    for change in stored:
+        if change["anchor"] not in visible:
+            continue
+        removed = [name for name in change["removed"] if name in declared]
+        added = [name for name in change["added"] if name in declared]
+        if removed or added:
+            changes.append(
+                ToolChange(anchor=change["anchor"], removed=removed, added=added)
+            )
+            withdrawn.update(removed)
+            withdrawn.difference_update(added)
+    return changes, withdrawn
 
 
 def plan_tool_changes(
@@ -146,97 +123,55 @@ def plan_tool_changes(
     messages: Sequence[AnyMessage],
     tools: Sequence[BaseTool | dict[str, Any]],
 ) -> list[ToolChange]:
-    """Return every change the model should see, adding one for this call if due.
-
-    A recorded change is dropped once its anchor is compacted away, and names
-    no longer declared in `tools` are dropped from it, since the API rejects a
-    reference to an undeclared tool. Stand-ins are withdrawn once the model can
-    see them: when they are sent up front, or a deferred one has been surfaced
-    by search or called. Withdrawn tools that are live again are re-offered.
-
-    Args:
-        stored: Changes recorded on earlier calls, in order.
-        messages: The request's messages.
-        tools: The request's tools, after tool-search deferral.
-
-    Returns:
-        The changes to send and record.
-    """
-    visible = {message.id for message in messages if message.id}
+    """Return changes to withdraw visible stand-ins and re-offer live tools."""
     stand_ins = {
         tool.name
         for tool in tools
         if isinstance(tool, BaseTool) and (tool.metadata or {}).get(_MCP_STAND_IN_KEY)
     }
+    if not stand_ins and not stored:
+        return []
     named = {name for change in stored for name in change["removed"] + change["added"]}
     declared = _declared_names(tools, stand_ins | named)
-    changes = [
-        ToolChange(
-            anchor=change["anchor"],
-            removed=[name for name in change["removed"] if name in declared],
-            added=[name for name in change["added"] if name in declared],
-        )
-        for change in stored
-        if change["anchor"] in visible
-    ]
-    changes = [change for change in changes if change["removed"] or change["added"]]
-    withdrawn = _withdrawn(changes)
-    stand_ins &= declared
+    changes, withdrawn = _replay(stored, messages, declared)
+    last = next((m for m in reversed(messages) if m.type != "system"), None)
+    if not isinstance(last, HumanMessage | ToolMessage) or last.id is None:
+        return changes
+
+    removed = (stand_ins & declared) - withdrawn
     deferred = {
         tool.name
         for tool in tools
-        if isinstance(tool, BaseTool) and (tool.extras or {}).get(DEFER_LOADING)
+        if isinstance(tool, BaseTool) and (tool.extras or {}).get("defer_loading")
     }
-    seen = _seen_tool_names(messages)
-    removed = sorted(
-        name for name in stand_ins - withdrawn if name not in deferred or name in seen
-    )
-    added = sorted(withdrawn - stand_ins)
-    anchor = _anchor(messages)
-    if (removed or added) and anchor is not None:
-        changes.append(ToolChange(anchor=anchor, removed=removed, added=added))
-    return changes
-
-
-def _declared_names(
-    tools: Sequence[BaseTool | dict[str, Any]], candidates: set[str]
-) -> set[str]:
-    """Return the names `ChatAnthropic` will send in `tools`.
-
-    `bind_tools` drops a tool whose root schema is a `oneOf` or `anyOf`, and a
-    change naming it would be rejected. Only `candidates`, the names a change
-    can carry, are converted to check.
-    """
-    return {
-        name
-        for tool in tools
-        if (name := tool_name(tool))
-        and not (
-            name in candidates
-            and isinstance(tool, BaseTool)
-            and _has_root_combinator(tool)
+    if removed & deferred:
+        seen = _seen_tool_names(messages)
+        removed = {name for name in removed if name not in deferred or name in seen}
+    added = withdrawn - stand_ins
+    if removed or added:
+        changes.append(
+            ToolChange(anchor=last.id, removed=sorted(removed), added=sorted(added))
         )
-    }
-
-
-def _has_root_combinator(tool: BaseTool) -> bool:
-    from langchain_anthropic import convert_to_anthropic_tool
-
-    schema = convert_to_anthropic_tool(tool).get("input_schema")
-    return isinstance(schema, dict) and any(key in schema for key in ("oneOf", "anyOf"))
+    return changes
 
 
 def insert_tool_changes(
     messages: Sequence[AnyMessage], changes: Sequence[ToolChange]
 ) -> list[AnyMessage]:
-    """Return `messages` with one system message per change, after its anchor.
-
-    Every anchor must be among `messages`; `plan_tool_changes` drops the rest.
-    """
+    """Return messages with changes after complete user/tool-result batches."""
     positions = {message.id: index for index, message in enumerate(messages)}
     by_index: dict[int, list[str | dict[Any, Any]]] = {}
     for change in changes:
-        index = insertion_point(messages, positions[change["anchor"]])
+        index = positions[change["anchor"]] + 1
+        while index < len(messages):
+            message = messages[index]
+            if not isinstance(message, HumanMessage | ToolMessage) and not (
+                isinstance(message, AIMessage)
+                and not message.content
+                and not message.tool_calls
+            ):
+                break
+            index += 1
         by_index.setdefault(index, []).extend(
             [_block("tool_removal", name) for name in change["removed"]]
             + [_block("tool_addition", name) for name in change["added"]]
@@ -253,8 +188,9 @@ def _block(kind: str, name: str) -> dict[str, Any]:
 
 def supports_tool_changes(model: object) -> bool:
     """Return whether `model` takes `tool_removal` and `tool_addition` in place."""
-    chat_model = unwrap_bound(model)
-    if not is_anthropic_chat_model(chat_model):
+    chat_model = model.bound if isinstance(model, RunnableBinding) else model
+    anthropic = sys.modules.get("langchain_anthropic.chat_models")
+    if anthropic is None or not isinstance(chat_model, anthropic.ChatAnthropic):
         return False
     profile = chat_model.profile or {}
     return bool(
@@ -264,11 +200,7 @@ def supports_tool_changes(model: object) -> bool:
 
 
 class MCPToolChangesMiddleware(AgentMiddleware):
-    """Withdraw a failed MCP server's tools and re-offer them once it is back.
-
-    Place it after `MCPProviderToolSearchMiddleware`, so it sees which tools
-    are deferred.
-    """
+    """Run after tool search so only visible stand-ins are withdrawn."""
 
     state_schema = MCPToolChangesState
 
@@ -280,11 +212,7 @@ class MCPToolChangesMiddleware(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
     ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
-        """Send the thread's tool changes with a sync model call.
-
-        Returns:
-            The model response, recording the changes if they changed.
-        """
+        """Return the sync response with any new transitions to checkpoint."""
         request, changes = _prepare(request)
         return _respond(handler(request), changes)
 
@@ -294,11 +222,7 @@ class MCPToolChangesMiddleware(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
-        """Send the thread's tool changes with an async model call.
-
-        Returns:
-            The model response, recording the changes if they changed.
-        """
+        """Return the async response with any new transitions to checkpoint."""
         request, changes = _prepare(request)
         return _respond(await handler(request), changes)
 
@@ -309,7 +233,12 @@ def _prepare(
     """Return the request to send, and the changes to record if they changed."""
     if not supports_tool_changes(request.model):
         return request, None
-    stored = _stored_changes(request.state)
+    try:
+        stored = _CHANGES.validate_python(
+            request.state.get(_STATE_KEY, []), strict=True
+        )
+    except ValidationError:
+        stored = []
     changes = plan_tool_changes(stored, request.messages, request.tools)
     if changes:
         request = request.override(

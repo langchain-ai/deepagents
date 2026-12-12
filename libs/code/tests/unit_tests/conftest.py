@@ -419,22 +419,6 @@ def _isolate_user_hooks_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 
 
 @pytest.fixture(autouse=True)
-def _isolate_mcp_tool_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Keep each test's MCP tool cache to itself.
-
-    The loader caches every server it loads and declares stand-ins for one
-    that later fails. The test profile is shared across a worker, so without
-    this a server one test loads would hand stand-ins to another test that
-    expects the same server to fail with no tools.
-    """
-    from deepagents_code import mcp_tool_cache
-
-    monkeypatch.setattr(
-        mcp_tool_cache, "_cache_dir", lambda: tmp_path / "mcp-tool-cache"
-    )
-
-
-@pytest.fixture(autouse=True)
 def _clear_debug_notifications_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent the debug-notifications override from changing suppression tests.
 

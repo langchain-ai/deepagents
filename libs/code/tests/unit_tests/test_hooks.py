@@ -56,6 +56,37 @@ class TestLoadHooks:
 
         assert result == []
 
+    def test_v2_document_is_skipped_without_warning(self, tmp_path, caplog):
+        """A Hooks v2 event map yields no legacy hooks and logs no warning."""
+        v2 = {
+            "hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}]
+            }
+        }
+        (tmp_path / "hooks.json").write_text(json.dumps(v2))
+
+        with (
+            patch("deepagents_code.model_config.DEFAULT_CONFIG_DIR", tmp_path),
+            caplog.at_level("WARNING", logger=hooks_mod.logger.name),
+        ):
+            result = hooks_mod._load_hooks()
+
+        assert result == []
+        assert not caplog.records
+
+    def test_non_list_non_map_hooks_warns(self, tmp_path, caplog):
+        """A `hooks` value that is neither a list nor a map still warns."""
+        (tmp_path / "hooks.json").write_text('{"hooks": "oops"}')
+
+        with (
+            patch("deepagents_code.model_config.DEFAULT_CONFIG_DIR", tmp_path),
+            caplog.at_level("WARNING", logger=hooks_mod.logger.name),
+        ):
+            result = hooks_mod._load_hooks()
+
+        assert result == []
+        assert "must be a list" in caplog.text
+
 
 # ---------------------------------------------------------------------------
 # dispatch_hook

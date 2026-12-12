@@ -5532,6 +5532,25 @@ def _require_managed_config_or_exit() -> None:
         sys.exit(78)
 
 
+def _skip_final_gc() -> None:
+    """Exclude the current heap from the interpreter's final GC passes.
+
+    A finished run leaves a large heap, and the full GC passes of interpreter
+    shutdown walk all of it, which adds roughly 0.1s to 0.3s to every exit.
+    Freezing moves the heap into the permanent generation, which those passes
+    skip. `atexit` handlers, non-daemon thread joins and the standard stream
+    flush still run.
+
+    Call this last, and only after the event loop has shut down completely.
+    The collector never examines the frozen objects again, so shutdown skips
+    each finalizer that only a GC pass would run: a `__del__` may not run, and
+    a coroutine that is still suspended may never reach its `finally` blocks.
+    """
+    import gc
+
+    gc.freeze()
+
+
 def cli_main() -> None:
     """Entry point for console script.
 
@@ -6710,6 +6729,7 @@ def cli_main() -> None:
             program_status = _start_headless_program_status()
             exit_code: int | None = None
             failure = ""
+            interrupted = False
             try:
                 exit_code = asyncio.run(
                     asyncio.wait_for(
@@ -6773,6 +6793,7 @@ def cli_main() -> None:
                 # `wait_for`; mirror its exit code 130 here so Ctrl-C is a
                 # quiet exit instead of a traceback.
                 exit_code = 130
+                interrupted = True
             except Exception as exc:
                 # An unexpected crash exits 1 with a traceback; report it as
                 # `error` instead of clearing. A signal's `SystemExit` is not
@@ -6785,6 +6806,14 @@ def cli_main() -> None:
                 from deepagents_code.program_status import exit_status
 
                 program_status.report(exit_status(exit_code, reason=failure))
+            # `asyncio.run` returned or timed out, so the event loop is fully
+            # shut down: the run has stopped the server, drained the hooks and
+            # released the thread lease. An interrupt keeps the full shutdown,
+            # because a repeated Ctrl+C can abandon the run mid-teardown and
+            # its `finally` blocks then run only when the interpreter finalizes
+            # the coroutine. A crash or a terminating signal never gets here.
+            if not interrupted:
+                _skip_final_gc()
             sys.exit(exit_code)
         else:
             _print_configured_profile_notice()
@@ -7032,13 +7061,9 @@ def cli_main() -> None:
             except Exception:
                 logger.warning("Failed to display exit update banner", exc_info=True)
 
-            # The session leaves a large heap, and the interpreter's final full
-            # GC pass over it adds about 0.3s to every exit after the terminal
-            # is restored. Nothing durable remains to run, so move the heap into
-            # the permanent generation and let shutdown skip it.
-            import gc
-
-            gc.freeze()
+            # The app returned normally and all exit output is printed, so
+            # nothing durable remains to run.
+            _skip_final_gc()
     except KeyboardInterrupt:
         # Suppress the traceback while preserving the conventional SIGINT status.
         # `console` may not be bound if Ctrl+C arrives during config import.

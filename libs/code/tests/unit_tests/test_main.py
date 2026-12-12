@@ -653,8 +653,8 @@ class TestStartupAutoUpdate:
         assert "Updating dcode" not in printed
         assert "did not complete" not in printed
 
-    def test_windows_deferral_is_repeated_by_perform_upgrade(self) -> None:
-        """Windows defers updates without a migration too, so none is assumed."""
+    def test_windows_deferral_does_not_create_update_log(self, tmp_path: Path) -> None:
+        """A Windows uv update shows manual guidance without creating a log."""
         console = MagicMock()
         guidance = "On Windows, dcode cannot rebuild the environment it runs from."
 
@@ -669,16 +669,29 @@ class TestStartupAutoUpdate:
             return False, guidance, None
 
         upgrade = AsyncMock(side_effect=defer)
-        with self._pending_migration(
-            deferred_before=True, sole=False, upgrade=upgrade, windows=True
-        ) as mark_failed:
+        log_path = tmp_path / "update.log"
+        with (
+            self._pending_migration(
+                deferred_before=True, sole=False, upgrade=upgrade, windows=True
+            ) as mark_failed,
+            patch(
+                "deepagents_code.update_check.detect_install_method", return_value="uv"
+            ),
+            patch(
+                "deepagents_code.update_check.create_update_log_file",
+                side_effect=log_path.touch,
+            ),
+        ):
             _run_startup_auto_update(console)
 
+        assert not log_path.exists()
         upgrade.assert_awaited_once()
         mark_failed.assert_called_once_with("9.9.9", deferred=True)
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
         assert guidance in printed
         assert "needs a Python update" not in printed
+        assert "Update log:" not in printed
+        assert "Updating dcode" not in printed
         assert "Continuing with v" in printed
 
     def test_unverified_install_exits_instead_of_launching(self) -> None:

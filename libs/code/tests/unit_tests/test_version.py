@@ -102,23 +102,42 @@ def test_cli_version_flag() -> None:
     assert "###" not in result.stdout
 
 
-async def test_version_slash_command_update_hint_when_auto_update_disabled() -> None:
-    """Verify `/version` points to `/update` when auto-update is disabled."""
+@pytest.mark.parametrize(
+    ("windows", "auto_update"), [(False, False), (True, False), (True, True)]
+)
+async def test_version_slash_command_update_hint(
+    *, windows: bool, auto_update: bool
+) -> None:
+    """Verify `/version` gives actionable guidance for the current install."""
     from deepagents_code.app import DeepAgentsApp
     from deepagents_code.tui.widgets.messages import AppMessage
 
+    command = 'uv tool install -U "deepagents-code==99.99.99"'
     app = DeepAgentsApp()
     async with app.run_test() as pilot:
         await pilot.pause()
         app._update_available = (True, "99.99.99")
         with (
+            patch("deepagents_code.update_check._is_windows", return_value=windows),
+            patch(
+                "deepagents_code.update_check._target_python",
+                return_value=(None, False),
+            ),
+            patch(
+                "deepagents_code.update_check.release_requires_prereleases",
+                return_value=False,
+            ),
+            patch(
+                "deepagents_code.update_check.upgrade_install_command",
+                return_value=command,
+            ),
             patch(
                 "deepagents_code.update_check.detect_install_method",
                 return_value="uv",
             ),
             patch(
                 "deepagents_code.update_check.is_auto_update_enabled",
-                return_value=False,
+                return_value=auto_update,
             ),
         ):
             await app._handle_command("/version")
@@ -127,11 +146,13 @@ async def test_version_slash_command_update_hint_when_auto_update_disabled() -> 
         app_msgs = [m for m in app.query(AppMessage) if not m._is_markdown]
         content = str(app_msgs[-1]._content)
         assert "Update available: v99.99.99" in content
+        assert "automatically" not in content
+    if windows:
+        assert command in content
+        assert "Quit every dcode session" in content
+    else:
         assert "/update" in content
         assert "dcode update" in content
-        # The manual hint must not falsely promise an automatic install.
-        assert "automatically" not in content
-        assert "uv tool install" not in content
 
 
 async def test_version_slash_command_does_not_promise_unsupported_update() -> None:
@@ -174,6 +195,7 @@ async def test_version_slash_command_falls_back_when_preference_lookup_fails() -
         await pilot.pause()
         app._update_available = (True, "99.99.99")
         with (
+            patch("deepagents_code.update_check._is_windows", return_value=False),
             patch(
                 "deepagents_code.update_check.detect_install_method",
                 return_value="uv",

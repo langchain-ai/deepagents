@@ -883,8 +883,8 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         Normalized canonical path starting with `/` and using forward slashes.
 
     Raises:
-        ValueError: If path contains traversal sequences (`..` or `~`), is a
-            Windows absolute path (e.g., `C:/...`), or does not start with an
+        ValueError: If path contains a null character or traversal sequences
+            (`..` or `~`), is a Windows absolute path (e.g., `C:/...`), or does not start with an
             allowed prefix when `allowed_prefixes` is specified.
 
     Example:
@@ -897,6 +897,10 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         validate_path("/etc/file.txt", allowed_prefixes=["/data/"])  # Raises ValueError
         ```
     """
+    if "\0" in path:
+        msg = f"Path contains a null character: {path!r}"
+        raise ValueError(msg)
+
     # Check for traversal as a path component (not substring) to avoid
     # false-positive rejection of legitimate filenames like "foo..bar.txt"
     parts = PurePosixPath(to_posix_path(path)).parts

@@ -2,6 +2,16 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.22](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.21...deepagents-code==0.2.22) (2026-12-12)
+
+### Features
+
+- Added GPT-6.3 Astra to the model picker ([#8376](https://github.com/langchain-ai/deepagents/pull/8376)).
+
+### Bug Fixes
+
+- Fixed context-manager support in the lazy console proxy ([#8377](https://github.com/langchain-ai/deepagents/pull/8377)).
+
 ## [0.2.21](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.20...deepagents-code==0.2.21) (2026-12-11)
 
 ### Features

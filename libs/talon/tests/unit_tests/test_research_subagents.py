@@ -5,9 +5,10 @@ import json
 import shlex
 from itertools import pairwise
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import pytest
-from deepagents.backends import StateBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
@@ -27,10 +28,11 @@ from deepagents_talon.authorization import (
 )
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_auth import _channel_handlers
+from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
-from deepagents_talon.tool_approvals import ToolApprovalStore
+from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT, ToolApprovalStore
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -81,25 +83,6 @@ def _runtime(root, monkeypatch, parent, child, **kwargs: object):
         skills=(),
         **{"include_web_tools": False, "memory": (), **kwargs},
     )
-
-
-async def test_custom_help_tool_remains_attachable_without_builtin(tmp_path, monkeypatch) -> None:
-    _write_agent(tmp_path, "[ask_for_help]")
-
-    @tool
-    def ask_for_help(question: str) -> str:
-        """Answer a local question."""
-        return question
-
-    model = ToolModel(responses=[AIMessage(content="done")])
-    runtime = _runtime(tmp_path, monkeypatch, model, model, tools=[ask_for_help])
-    await runtime.start()
-    try:
-        inventory = await _inventory(runtime)
-        researcher = next(agent for agent in inventory["agents"] if agent["name"] == "researcher")
-        assert researcher["tools"] == ["ask_for_help"]
-    finally:
-        await runtime.stop()
 
 
 @pytest.mark.parametrize("background", [False, True])
@@ -280,6 +263,7 @@ async def test_local_subagents_retain_mcp_protections(
     )
     child = ToolModel(
         responses=[
+            AIMessage(content="", tool_calls=[_call("select_mcp_tools", names=["remote_search"])]),
             AIMessage(content="", tool_calls=[_call("remote_search", query="", optional="")]),
             AIMessage(content="Research complete"),
         ]
@@ -457,6 +441,7 @@ async def test_compiled_subagent_policy_changes_keep_parent_usable(
         parent,
         parent,
         subagents=[{"name": "child", "description": "Research", "runnable": RunnableLambda(child)}],
+        tools=[MCPConfigStore(tmp_path / ".mcp.json", lambda: None).batch_tool()],
         approval_store=store,
     )
     if not background:
@@ -520,30 +505,83 @@ async def test_fork_is_rejected(tmp_path, source):
 
 
 @pytest.mark.parametrize(
-    "selection",
-    [{"tools": ["missing"]}, {"tools": ["task"]}, {"tools": ["read_file", "read_file"]}],
+    ("selection", "errors"),
+    [
+        (["task"], ["Unknown tool 'task'"]),
+        (
+            ["openswe_create_thread", "missing", "read_file", "read_file"],
+            [
+                "Unknown tool 'openswe_create_thread'",
+                "Did you mean openswe_start_thread?",
+                "Unknown tool 'missing'",
+                "Duplicate tool 'read_file'",
+            ],
+        ),
+    ],
 )
 @pytest.mark.parametrize("name", ["researcher", "prepared"])
-async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, name):
+async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, errors, name):
     _write_agent(tmp_path)
     _write_agent(tmp_path, name="prepared")
+
+    @tool
+    def openswe_start_thread() -> str:
+        """Start a thread."""
+        return "Thread started"
+
     parent = ToolModel(
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[_call("task", subagent_type=name, description="Work", **selection)],
+                tool_calls=[_call("task", subagent_type=name, description="Work", tools=selection)],
             ),
             AIMessage(content="Done"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _call(
+                        "task",
+                        subagent_type=name,
+                        description="Work",
+                        tools=["openswe_start_thread"],
+                    )
+                ],
+            ),
+            AIMessage(content="Delegated"),
         ]
     )
-    child = ToolModel(responses=[AIMessage(content="Must not run")])
-    runtime = _runtime(tmp_path, monkeypatch, parent, child)
+    child = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call("openswe_start_thread")]),
+            AIMessage(content="Worker finished"),
+        ]
+    )
+    runtime = _runtime(tmp_path, monkeypatch, parent, child, tools=[openswe_start_thread])
     await runtime.start()
     try:
+        events = []
+        runtime.background.set_lifecycle_handler(events.append)
         await runtime.invoke(AgentRequest("chat", "Work"))
-        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        message = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
+        assert message.tool_call_id == "task"
+        assert message.status == "error"
+        for error in errors:
+            assert error in message.content
+        assert not events
+        assert not runtime.background.active_jobs()
+        assert not runtime.background.results("chat")
         assert not child._seen
-        assert "Specify tools" in next(iter(runtime.background.results("chat").values()))
+
+        await runtime.invoke(AgentRequest("chat", "Retry"))
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert events[0].kind == "started"
+        assert any(
+            "Worker finished" in result for result in runtime.background.results("chat").values()
+        )
+        assert any(
+            isinstance(message, ToolMessage) and message.content == "Thread started"
+            for message in child._seen[-1]
+        )
     finally:
         await runtime.stop()
 
@@ -770,7 +808,7 @@ async def test_per_task_agent_runs_with_an_explicit_config_and_survives_no_messa
     finally:
         await runtime.stop()
 
-    assert captured["config"]["recursion_limit"] == 500
+    assert captured["config"]["recursion_limit"] == DEFAULT_RECURSION_LIMIT
     assert captured["config"]["metadata"]["lc_subagent_tool_call_id"] == "task"
     assert captured["config"]["metadata"]["lc_agent_name"] == "researcher"
     assert captured["config"]["configurable"]["ls_agent_type"] == "subagent"
@@ -899,7 +937,8 @@ class SummarizingToolModel(ToolModel):
         return self.bind(research_call=True)
 
     def _generate(self, messages, *args: object, **kwargs: object):
-        if not kwargs.pop("research_call", False):
+        research = kwargs.pop("research_call", False)
+        if not research or "Context Extraction Assistant" in messages[-1].text:
             self._summaries.append(messages)
             return ChatResult(
                 generations=[ChatGeneration(message=AIMessage(content="Page summary"))]
@@ -985,6 +1024,7 @@ async def test_transcript_reads_compact_fresh_subagent_history(
     spec = {
         "name": "researcher",
         "description": "Research",
+        "system_prompt": "Review the transcript pages.",
         "tools": [] if dynamic else [read_transcript],
     }
     if override:
@@ -1008,7 +1048,7 @@ async def test_transcript_reads_compact_fresh_subagent_history(
         research = [
             messages
             for messages in child._seen
-            if "Answer the delegated question" in str(messages[0].content)
+            if "Review the transcript pages." in str(messages[0].content)
         ]
         sizes = [count_tokens_approximately(messages) for messages in research]
         assert len(sizes) == 17
@@ -1019,3 +1059,171 @@ async def test_transcript_reads_compact_fresh_subagent_history(
         assert list((tmp_path / "artifacts").rglob("*.md"))
     finally:
         await runtime.stop()
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("background", [False, True])
+async def test_task_can_page_and_hand_off_its_own_result(
+    tmp_path, monkeypatch, dynamic, background
+):
+    _write_agent(tmp_path, "[]" if dynamic else "[lookup]")
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    backend.write("/large_tool_results/another-task", "private result")
+    content = "evidence\n" * 6000 + "MIDDLE\n" + "evidence\n" * 6000
+
+    @tool
+    def lookup() -> str:
+        """Look up evidence."""
+        return content
+
+    archive_id = UUID(int=1)
+    monkeypatch.setattr("deepagents_talon.result_paging.uuid4", lambda: archive_id)
+    path = f"/large_tool_results/{archive_id.hex}"
+    child = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call("lookup")]),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {**_call("read_file", file_path=path, offset=6000, limit=1), "id": "own"},
+                    {
+                        **_call("read_file", file_path="/large_tool_results/another-task"),
+                        "id": "other",
+                    },
+                ],
+            ),
+            AIMessage(content=path),
+        ],
+        profile={"max_input_tokens": 1_000_000},
+    )
+    launch = {"tools": ["lookup"]} if dynamic else {}
+    parent = ToolModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _call("task", subagent_type="researcher", description="Find evidence", **launch)
+                ],
+            ),
+            AIMessage(content="Done"),
+        ]
+    )
+    runtime = _runtime(tmp_path, monkeypatch, parent, child, tools=[lookup], backend=backend)
+    if not background:
+        monkeypatch.setattr(runtime.background, "configured", lambda _: AgentMiddleware())
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "Research"))
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        answer = (
+            next(iter(runtime.background.results("chat").values()))
+            if background
+            else next(
+                m.text for m in parent._seen[-1] if isinstance(m, ToolMessage) and m.name == "task"
+            )
+        )
+        assert path in answer
+        assert path in child._seen[1][-1].text
+        assert backend.download_files([path])[0].content == content.encode()
+        assert child._tools == [
+            ["lookup"],
+            ["lookup", "read_file"],
+            ["lookup", "read_file"],
+        ]
+        assert "MIDDLE" not in str(child._seen[1])
+        replies = {m.tool_call_id: m for m in child._seen[-1] if isinstance(m, ToolMessage)}
+        assert "MIDDLE" in replies["own"].text
+        assert replies["other"].status == "error"
+        assert "private result" not in replies["other"].text
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("storage", ["fallback", "state", "routed-state", "write-error"])
+async def test_fresh_result_stays_inline_without_a_durable_archive(tmp_path, storage):
+    backend = None
+    if storage == "state":
+        backend = StateBackend()
+    elif storage == "routed-state":
+        backend = CompositeBackend(
+            default=FilesystemBackend(root_dir=tmp_path, virtual_mode=True),
+            routes={"/large_tool_results/": StateBackend()},
+        )
+    elif storage == "write-error":
+        (tmp_path / "large_tool_results").touch()
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    content = "x" * 85_000
+
+    @tool
+    def lookup() -> str:
+        """Retrieve research evidence."""
+        return content
+
+    model = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call("lookup")]),
+            AIMessage(content="Reviewed"),
+        ],
+        profile={"max_input_tokens": 1_000_000},
+    )
+    prepared, _ = prepare_subagents(
+        [{"name": "researcher", "description": "Research", "tools": [lookup]}],
+        model,
+        None,
+        backend=backend,
+    )
+    result = await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Review")]})
+    assert next(m.text for m in model._seen[-1] if isinstance(m, ToolMessage)) == content
+    assert not result.get("files")
+    assert model._tools[-1] == ["lookup"]
+
+
+@pytest.mark.parametrize(
+    ("name", "size"), [("lookup", 79_999), ("lookup", 80_000), ("read_file", 100_000)]
+)
+async def test_fresh_subagent_retains_small_and_excluded_results(tmp_path, name, size) -> None:
+    content = "x" * size
+    lookup = StructuredTool.from_function(lambda: content, name=name, description="Read evidence")
+    model = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call(name)]),
+            AIMessage(content="Reviewed"),
+        ],
+        profile={"max_input_tokens": 1_000_000},
+    )
+    prepared, _ = prepare_subagents(
+        [{"name": "researcher", "description": "Research", "tools": [lookup]}],
+        model,
+        None,
+        backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=True),
+    )
+    result = await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Review")]})
+    message = next(item for item in model._seen[-1] if isinstance(item, ToolMessage))
+    assert message.content == content
+    assert not result.get("files")
+    assert all(names == [name] for names in model._tools)
+
+
+async def test_fresh_subagent_filters_binary_attachments() -> None:
+    @tool
+    def attachment() -> list[dict[str, str]]:
+        """Read a binary attachment."""
+        return [{"type": "file", "mime_type": "application/octet-stream", "base64": "/w=="}]
+
+    model = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[_call("attachment")]),
+            AIMessage(content="Attachment unavailable"),
+        ]
+    )
+    prepared, _ = prepare_subagents(
+        [{"name": "researcher", "description": "Research", "tools": [attachment]}], model, None
+    )
+    result = await prepared[0]["runnable"].ainvoke({"messages": [HumanMessage("Read attachment")]})
+    assert result["messages"][-1].content == "Attachment unavailable"
+    message = next(item for item in model._seen[-1] if isinstance(item, ToolMessage))
+    assert "application/octet-stream" in str(message.content)
+    assert "/w==" not in str(message.content)
+    assert not any(
+        isinstance(block, dict) and block.get("type") == "file" for block in message.content
+    )

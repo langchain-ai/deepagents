@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID
 
 import collect_langsmith_usage as usage
 import pytest
@@ -24,17 +29,42 @@ class FakeClient:
         self.responses = responses
         self.calls = 0
 
-    def list_runs(
-        self, *, project_name: str, is_root: bool, select: list[str]
-    ) -> list[FakeRun]:
+    @property
+    def runs(self) -> FakeClient:
+        return self
+
+    async def aread_project(self, *, project_name: str) -> SimpleNamespace:
         assert project_name == "experiment"
+        return SimpleNamespace(id=UUID(int=1), start_time=datetime(2026, 10, 2, tzinfo=UTC))
+
+    async def query(
+        self,
+        *,
+        project_ids: list[str],
+        min_start_time: datetime,
+        is_root: bool,
+        include_subtree_usage: bool,
+        selects: list[str],
+    ) -> AsyncIterator[FakeRun]:
+        assert project_ids == [str(UUID(int=1))]
+        assert min_start_time <= datetime(2026, 10, 2, tzinfo=UTC)
         assert is_root is True
-        assert select == usage.SELECT_FIELDS
+        assert include_subtree_usage is True
+        assert set(selects) == {
+            "ID",
+            "TAGS",
+            "PROMPT_TOKENS",
+            "COMPLETION_TOKENS",
+            "TOTAL_TOKENS",
+            "TOTAL_COST",
+            "ERROR",
+        }
         response = self.responses[min(self.calls, len(self.responses) - 1)]
         self.calls += 1
         if isinstance(response, Exception):
             raise response
-        return response
+        for run in response:
+            yield run
 
 
 def _run(
@@ -139,12 +169,11 @@ def test_collect_all_retries_until_usage_and_price_are_complete() -> None:
     )
     sleeps: list[float] = []
 
-    result = usage.collect_all(
-        {"experiment": 2},
-        client,
-        attempts=3,
-        sleep=sleeps.append,
-        delays=(0.0,),
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    result = asyncio.run(
+        usage.collect_all({"experiment": 2}, client, attempts=3, sleep=sleep, delays=(0.0,))
     )
     experiment = result["experiments"]["experiment"]
 
@@ -157,12 +186,7 @@ def test_collect_all_retries_until_usage_and_price_are_complete() -> None:
 def test_collect_all_retains_best_partial_result() -> None:
     client = FakeClient([[_run()], RuntimeError("temporary")])
 
-    result = usage.collect_all(
-        {"experiment": 2},
-        client,
-        attempts=2,
-        sleep=lambda _delay: None,
-    )
+    result = asyncio.run(usage.collect_all({"experiment": 2}, client, attempts=2, delays=(0.0,)))
     experiment = result["experiments"]["experiment"]
 
     assert experiment["status"] == "partial"
@@ -170,7 +194,7 @@ def test_collect_all_retains_best_partial_result() -> None:
 
 
 def test_collect_all_marks_experiments_unavailable_without_client() -> None:
-    result = usage.collect_all({"experiment": 2}, None)
+    result = asyncio.run(usage.collect_all({"experiment": 2}, None))
 
     assert result["schema_version"] == 1
     assert result["experiments"]["experiment"]["status"] == "unavailable"
@@ -188,7 +212,9 @@ def test_load_experiments_reads_name_to_expected_map(tmp_path: Path) -> None:
     assert usage.load_experiments(f) == {"exp-a": 6, "exp-b": 8}
 
 
-def test_load_experiments_nulls_bad_expected_and_skips_empty_names(tmp_path: Path) -> None:
+def test_load_experiments_nulls_bad_expected_and_skips_empty_names(
+    tmp_path: Path,
+) -> None:
     f = _write_experiments(
         tmp_path / "e.json",
         {"exp-a": None, "exp-b": "nope", "exp-c": -1, "": 5},

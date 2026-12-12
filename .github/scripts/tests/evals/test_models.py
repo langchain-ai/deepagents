@@ -13,7 +13,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[4]
 MODELS_SCRIPT = REPO_ROOT / ".github" / "scripts" / "evals" / "models.py"
 EVALS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "evals.yml"
-HARBOR_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "harbor.yml"
 
 
 def _load_models_script() -> ModuleType:
@@ -428,7 +427,7 @@ def _expected_dropdown_options(models: ModuleType) -> set[str]:
 
 @pytest.mark.parametrize(
     "workflow_path",
-    [EVALS_WORKFLOW, HARBOR_WORKFLOW],
+    [EVALS_WORKFLOW],
     ids=lambda p: p.name,
 )
 def test_workflow_models_dropdown_matches_registry(
@@ -449,18 +448,9 @@ def test_workflow_models_dropdown_matches_registry(
     options = triggers["workflow_dispatch"]["inputs"]["models"]["options"]
     declared = {str(o) for o in options}
 
-    if workflow_path == HARBOR_WORKFLOW:
-        # harbor.yml evaluates a SINGLE model, so its dropdown lists explicit
-        # specs only — no presets/providers/all/empty, which resolve to more than
-        # one model and are rejected at dispatch. It must still surface every
-        # registered spec so users can pick any one without typing an override.
-        expected = {m.spec for m in models.REGISTRY}
-        allow_empty: set[str] = set()
-        kind = "REGISTRY specs"
-    else:
-        expected = _expected_dropdown_options(models)
-        allow_empty = {""}  # empty sentinel handled by default
-        kind = "REGISTRY/presets/providers"
+    expected = _expected_dropdown_options(models)
+    allow_empty = {""}  # empty sentinel handled by default
+    kind = "REGISTRY/presets/providers"
 
     orphan = declared - expected
     missing = expected - declared - allow_empty

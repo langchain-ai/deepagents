@@ -398,7 +398,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ startsWith(matrix.model, 'anthropic:') && secrets.ANTHROPIC_API_KEY || '' }}
           BASETEN_API_KEY: ${{ startsWith(matrix.model, 'baseten:') && secrets.BASETEN_API_KEY || '' }}
-          FIREWORKS_API_KEY: ${{ startsWith(matrix.model, 'fireworks:') && secrets.FIREWORKS_API_KEY || '' }}
+          FIREWORKS_API_KEY: ${{ (startsWith(matrix.model, 'fireworks:') || startsWith(inputs.judge_models, 'fireworks_ai/')) && secrets.FIREWORKS_API_KEY || '' }}
           GOOGLE_API_KEY: ${{ startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY || '' }}
           GROQ_API_KEY: ${{ startsWith(matrix.model, 'groq:') && secrets.GROQ_API_KEY || '' }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
@@ -505,6 +505,9 @@ jobs:
               echo "::error::judge_models must be a single openrouter/<vendor>/<model> slug: $HARBOR_JUDGE_MODELS"
               exit 1
             fi
+          fi
+          if [[ "$HARBOR_JUDGE_MODELS" == fireworks_ai/* ]]; then
+            [ -z "$FIREWORKS_API_KEY" ] && missing+=("FIREWORKS_API_KEY")
           fi
 
           if [ ${#missing[@]} -gt 0 ]; then
@@ -698,7 +701,7 @@ jobs:
           # Harvey LAB verifiers judge with Claude regardless of the model under test.
           ANTHROPIC_API_KEY: ${{ (startsWith(matrix.model, 'anthropic:') || startsWith(matrix.dataset || inputs.dataset, 'harveyai/')) && secrets.ANTHROPIC_API_KEY || '' }}
           BASETEN_API_KEY: ${{ startsWith(matrix.model, 'baseten:') && secrets.BASETEN_API_KEY || '' }}
-          FIREWORKS_API_KEY: ${{ startsWith(matrix.model, 'fireworks:') && secrets.FIREWORKS_API_KEY || '' }}
+          FIREWORKS_API_KEY: ${{ (startsWith(matrix.model, 'fireworks:') || startsWith(inputs.judge_models, 'fireworks_ai/')) && secrets.FIREWORKS_API_KEY || '' }}
           GOOGLE_API_KEY: ${{ startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY || '' }}
           GROQ_API_KEY: ${{ startsWith(matrix.model, 'groq:') && secrets.GROQ_API_KEY || '' }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
@@ -1018,7 +1021,7 @@ jobs:
           # source of truth. prep computes the same names to hand the usage collector,
           # and combine recomputes them to map usage back, so they can't drift. Scoped
           # by category (one model spans three datasets) and by run id/attempt (keep
-          # re-runs separate); shards of a category share it, so harbor's stock plugin
+          # re-runs separate); shards of a category share it, so harbor's LangSmith plugin
           # (>=harbor-langsmith 0.3.0) converges them into one experiment. Reads
           # HARBOR_MODEL/BRANCH/AGENT_IMPL/CATEGORY/REASONING_EFFORT + GITHUB_RUN_ID/ATTEMPT from the env.
           HARBOR_LANGSMITH_EXPERIMENT="$(python3 "$GITHUB_WORKSPACE/.github/scripts/evals/experiment_name.py")"
@@ -1059,7 +1062,19 @@ jobs:
             --verifier-env "DRBENCH_JUDGE_MODEL=${HARBOR_DRBENCH_JUDGE_RESOLVED:-$HARBOR_DRBENCH_JUDGE}"
             --verifier-env 'JUDGE_REPEATS=1'
             --verifier-env 'JUDGE_CONCURRENCY=1'
+            # APEX-Agents graders read a LiteLLM model string from GRADING_MODEL and
+            # otherwise use each task's default judge (a Vercel AI Gateway model we
+            # hold no key for). Bare OpenAI names get the `openai/` route.
+            --verifier-env "GRADING_MODEL=$( [[ "$HARBOR_JUDGE_MODELS" == */* ]] && echo "$HARBOR_JUDGE_MODELS" || echo "openai/$HARBOR_JUDGE_MODELS" )"
           )
+          # A Fireworks judge (LiteLLM `fireworks_ai/...`) reads the Fireworks key
+          # under either name.
+          if [[ "$HARBOR_JUDGE_MODELS" == fireworks_ai/* ]]; then
+            verifier_env_args+=(
+              --verifier-env 'FIREWORKS_API_KEY=${FIREWORKS_API_KEY}'
+              --verifier-env 'FIREWORKS_AI_API_KEY=${FIREWORKS_API_KEY}'
+            )
+          fi
           # Harbor applies OPENAI_BASE_URL (forwarded or in its own env) to every
           # provider, and pi treats it as a custom endpoint, so only OpenAI models on
           # non-pi agents get it. Verifiers get it as a literal before the unset.
@@ -1101,15 +1116,24 @@ jobs:
           case "$HARBOR_AGENT_IMPL" in
             codex|claude-code|pi) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
           esac
+          # Context windows for Fireworks models the CLIs don't recognize. Without
+          # them Pi assumes 128K, Codex 258K and Claude Code 200K, and each compacts
+          # early.
+          fireworks_context_window=null
+          case "$HARBOR_MODEL" in
+            fireworks:accounts/fireworks/models/glm-5p3) fireworks_context_window=1048573 ;;
+            fireworks:accounts/fireworks/models/kimi-k3p1-pro) fireworks_context_window=1048576 ;;
+          esac
           # Codex defaults the `openai` provider to remote compaction, which
           # Fireworks lacks; a custom provider compacts locally instead.
-          codex_fireworks_config=$(jq -cn --arg url "$FIREWORKS_BASE_URL/v1" '{
+          codex_fireworks_config=$(jq -cn --arg url "$FIREWORKS_BASE_URL/v1" \
+            --argjson window "$fireworks_context_window" '{
             model_provider: "fireworks",
             model_providers: {fireworks: {
               name: "Fireworks", base_url: $url, env_key: "OPENAI_API_KEY",
               wire_api: "responses", capabilities: {remote_compaction: "unsupported"}
             }}
-          }')
+          } + (if $window then {model_context_window: $window} else {} end)')
           # Fireworks serves OpenAI Responses and Anthropic Messages, so each CLI
           # reaches it through its native protocol as a custom endpoint.
           case "$HARBOR_AGENT_IMPL:$model_provider" in
@@ -1121,12 +1145,11 @@ jobs:
               )
               if [ "$HARBOR_AGENT_IMPL" = pi ]; then
                 agent_args+=(--agent-kwarg model_api=openai-responses --agent-kwarg max_output_tokens=262144)
-                # Pi assumes a 128K window for unrecognized models and compacts near 112K.
-                if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
-                  agent_args+=(--agent-kwarg context_window=1048573)
+                if [ "$fireworks_context_window" != null ]; then
+                  agent_args+=(--agent-kwarg "context_window=$fireworks_context_window")
                 fi
               else
-                agent_args+=(--agent-kwarg "config=$codex_fireworks_config")
+                codex_config=$codex_fireworks_config
               fi
               ;;
             claude-code:fireworks)
@@ -1139,11 +1162,30 @@ jobs:
               )
               # Harbor forwards this from the host env; the CLI default is 32000.
               export CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536
-              # Unrecognized model IDs otherwise get an assumed 200K window.
+              if [ "$fireworks_context_window" != null ]; then
+                agent_env_args+=(--agent-env "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$fireworks_context_window")
+              fi
               if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
-                agent_env_args+=(--agent-env CLAUDE_CODE_MAX_CONTEXT_TOKENS=1048573)
                 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000
               fi
+              ;;
+          esac
+          # Headless CLIs can start their first turn before task MCP servers
+          # connect, leaving the turn without the task's tools (APEX `world`).
+          case "$HARBOR_AGENT_IMPL" in
+            claude-code)
+              agent_env_args+=(
+                --agent-env CLAUDE_CODE_MCP_STARTUP_WAIT_MS=120000
+                --agent-env MCP_CONNECTION_NONBLOCKING=0
+                --agent-env MCP_CONNECT_TIMEOUT_MS=120000
+                --agent-env MCP_TIMEOUT=120000
+              )
+              ;;
+            codex)
+              # 0 waits each server's full `startup_timeout_sec` instead of 1s.
+              [ -n "${codex_config:-}" ] || codex_config='{}'
+              codex_config=$(jq -c '. + {mcp_optional_startup_grace_ms: 0}' <<<"$codex_config")
+              agent_args+=(--agent-kwarg "config=$codex_config")
               ;;
           esac
 
@@ -1167,7 +1209,7 @@ jobs:
             --jobs-dir "$HARBOR_JOBS_DIR" \
             $env_flag \
             --model "$agent_model" \
-            --plugin langsmith \
+            --plugin deepagents_harbor.langsmith_plugin:LangSmithPlugin \
             --plugin-kwarg dataset_name="$HARBOR_LANGSMITH_DATASET" \
             --plugin-kwarg experiment_name="$HARBOR_LANGSMITH_EXPERIMENT"
 
@@ -1503,8 +1545,10 @@ jobs:
         if: ${{ always() && hashFiles('_shards/summary.json') != '' }}
         continue-on-error: true
         # One zip per category: the merged shard harbor data plus summary.json
-        # and per_task.jsonl. The single-dataset path (flat_matrix unset) keeps
-        # the plain unqualified name; a flat multi-category run qualifies it by
+        # and per_task.jsonl. The single-dataset path (flat_matrix unset) adds
+        # only the sanitized agent slug, so one workflow run can call this leaf
+        # for several harnesses of the same model (benchmarks.yml) without the
+        # uploads colliding; a flat multi-category run qualifies it by
         # the branch slug (inputs.branch can contain '/', which artifact names
         # reject) plus raw matrix.agent_impl / matrix.category, which are safe
         # because prep restricts agent_impl to the upstream enum and cat-slug
@@ -1512,7 +1556,7 @@ jobs:
         # Attribution is read from summary.json downstream, not this name.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flat_matrix == '' && format('harbor-combined-{0}', steps.slug.outputs.slug) || format('harbor-combined-{0}-{1}-{2}-{3}', steps.branch-slug.outputs.slug, matrix.agent_impl, matrix.category, steps.slug.outputs.slug) }}
+          name: ${{ inputs.flat_matrix == '' && format('harbor-combined-{0}-{1}', steps.agent-slug.outputs.slug, steps.slug.outputs.slug) || format('harbor-combined-{0}-{1}-{2}-{3}', steps.branch-slug.outputs.slug, matrix.agent_impl, matrix.category, steps.slug.outputs.slug) }}
           path: _shards
           if-no-files-found: warn
 

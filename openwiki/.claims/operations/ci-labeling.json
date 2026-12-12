@@ -1,126 +1,18 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:18f9645f17747cb0b23d4311b1edb6c96fa8c4cadc013e8d7de10446dfeadb8d",
+  "pageVersion": "sha256:1107a09f12406033eaf730c158318ff8a43c7aeca9253328507c538ad5d55b0a",
   "claims": [
     {
-      "id": "claim_10c098882c8a4f6ca2ae373df529e738",
-      "statement": "The reusable `_test.yml` workflow validates required JSON matrix inputs before expanding a non-fail-fast build matrix, then checks out code, uses the local uv setup action, synchronizes the test group, runs platform-specific unit-test commands, and verifies a clean working tree.",
-      "evidence": [
-        {
-          "resource": "repo://.github/workflows/_test.yml#L338-L370",
-          "version": "repo-lines-v1:sha256:da12caa5682d78c82f05e2a8498419648846bebfa60a93cdac267f0be3881557:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYzMDFmNWFhNDEwMTM3MjM4YzcxOGNhNWNiN2M3ODVhNzlkMTMwZGU1ZTdkY2ZmNDY2YzhiODFkMmM3OWE1NmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjMzMwYzU3MjBjZjQ4Mjg1MGQ0NWFkY2IyZmQ1MmVmNzdmY2VmOTkxNWY0MDE0ZWEwMjJhY2ZjMTU4MzEyMTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc2ZjgwNTJiMzkzZDE3NDJhZjA1OTg5YzU2MDcwMTVjNzMxYWRiMGNmN2I4YmUzNTI0MTU1Mzc5MTIzMGE4MzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/_test.yml#L45-L105",
-          "version": "repo-lines-v1:sha256:0c1f9c61c54bd0fcbd295a82c36bd5de701c66f56965ca9b5344e11a595a1ae2:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5ZDgwMTU0ZWQ0MmZjNWM3NzliMTMzMTU3OGI1OGI4OWM4MDFlYWNlNzRmMjRjZDQ4ZWI0YTIzNTc5NDBhOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhZDQxMTE1OWE2ODM2MWE3YjBjZWQ3OTQwMmVmYWNmN2VjYjlhNzZmMjlkYzNlYjg1NGNhMmMwMzVmOWQ0ZDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU0MjBjZWQwODkzNGVlMDMxMDAzNTVjYjQ0ZGM3MWQxNDkzZTI2NDhlMTljOGI1MGU0YzZhMTgwYTk4ZGI5NTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIyMjEzMzA2ZjI5Mzk1ZjZiYmNiNjViY2Y2MjRjOWE2M2MzY2Y4MjUzZmMwMzA4NmJhYjYyNjY5NzEzOWUxZTQifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_740e76465c5748d19581a37b076bce93",
-      "statement": "`_test.yml` reads maintainer bypass labels from the live GitHub API only for pull-request runs and fails closed if that lookup fails; `ci:allow-warnings` adds `-W default`, while the narrowly scoped release ripgrep bypass can tolerate an install failure and record an artifact without weakening push or merge-group enforcement.",
-      "evidence": [
-        {
-          "resource": "repo://.github/workflows/_test.yml#L119-L222",
-          "version": "repo-lines-v1:sha256:2cc9e2353956c6b7e5950aafbd0a4ca4b5f3fe7256bcd320c2e73e1a8b916262:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhYjI0YTRmNDJiNTU1ODU1MThlMDJhNTdhYTRkZWNmZTM1ODQ4Njk4ODZhYzA2YzJhMzk2M2JjOGE0NjlkZWU4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NjhhYmFiNGRkNDgyYzM0MDVmOTViOWEwNzM1OTlmNGNlNjJhMGI2M2QxMTg1NDA1NGY2ODFlNTY3NzQ0YjRmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1ZThiYTJlMjMyMTBlNWM4NTBhZmVmYmZiMzFhNDM2NDk1ZWRlMWM3MWEzYzE5MzA0MTM3ODVmNTg1Y2RlNWFiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3ZDg5MzczYWVjNmNkNjY3MWRmY2NmNWRjNzcxY2JmM2VmNzgxYzNlNjZhNTA4YWI5YTMzYjlmNGI4NTU2MjcxIn0"
-        },
-        {
-          "resource": "repo://.github/workflows/_test.yml#L297-L362",
-          "version": "repo-lines-v1:sha256:5242acce011f0d73d19bf5022e3a06869bea8feb3814b24e7459f6218d6f1945:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzOWJhYjgwNmMyNGZlNjBhZDgxYTUzNWQzYThkYzdlMWM4MDliMThhMzQwOGFjYThhNTJjNzRkMzk4ZDg3M2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1Njg4OGJjZDQ1YTY3M2FlYzZmMjA3NTRjOTEwYTZhY2U2NTRiOGFhY2ExYjQ5NjUwNzQ4YmQ2NzcyNWI0NjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg0MWU3MTdmNWE0MWI4NTBiZmIwZGI0NDI1ZmFlN2FjNjYyNzUwNTI3Njk5YTc2MDZhNzMxMjZhMjAwYjk5ZDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyNGNlY2QyNTk0NDkxMTM5ZThkMzk4YzgzOGJjMGM5MDI0OGQ0ZDk2OGJjMjdkYzJlZGFiOWY4NzhmZTRiYWEifQ"
-        }
-      ]
-    },
-    {
       "id": "claim_3d50ef74dc4f4bd298cb245f0617a5e2",
-      "statement": "The `✅ CI Success` gate runs trusted base-ref gate logic, always requires lockfile validation, requires scheduled text hygiene, and permits only failed Talon jobs on qualifying non-Talon-source pull requests to be waived with advisory reporting; merge-group evaluation remains strict while push cancellations are tolerated.",
+      "statement": "The `✅ CI Success` gate always runs an inline validator that fails closed on missing, unknown, failed, or unexpectedly skipped required job results; lockfile and scheduled hygiene failures block, while `check-release-options` may skip only on unchanged pull requests. It waives only failed Talon lint/test jobs on pull requests with `talon-src=false`, keeps merge-group evaluation strict, and tolerates a push cancellation only when a branch-head lookup proves the run was superseded.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/checks/ci_gate.py#L43-L87",
-          "version": "repo-lines-v1:sha256:f0d2f19221662d80a5e3e1c38d08debc66f83d571610bf9de77bcdde15e976a3:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxNDA0ZTJmMWM4NDU4YzljZjM4MDJlZDYxODcyZWFhMzNjNjcxOTAzYTczMjAxOWNhNDkwNWYxNDI1NmVhZGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFiMjE4YjBkMDgyZGE0NmZmNDM0NjY5MmJlNzI5MjUxYzNlOTU4ZGIyZjEzMWI0ZGUzODA1ZjE5NTk1NzA0NjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0MTU3NzZhOTlmMTQxNTY1OWRlMjZlYjRkYjI2MTg2M2ZhMTIxOTY2NjBjOTU3ODUzYTYzMTMxOWJmZDliODYifQ"
+          "resource": "repo://.github/workflows/ci.yml#L653-L750",
+          "version": "repo-lines-v1:sha256:0c5a28786a8014d095f0b44aeaf1a2caae94950fc4f898f528504d8eeedfde70:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2NjcxNDI2YTY4ZDA4MjIzOGFlMTRmZTc0NjdjZWE0OTFmNGE1MGQwNWNlZWMyMGIzNGQ2YmZjZTA1ZWRiYjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMzMGQ1NWUyZmY5ODgzODk3MWNkNjc0MDM5M2RiNjRiZDg1YjA3MzE3M2VkODFhMjRjOTI2OWFlMzY0NjA4ODgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIyZmMxZDFiYmQzNzlkOWZmMzZkOTE5OGM0ODZjNDkyZjRjY2I3Yjk3NWRjMDAyNzViYWY0NjU1ZGI4ZmUxMzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkzYmI5YTFiMzc5ZTU3M2YzMDRlNjUyOTczNDUyMTc1ZjVlMTkwNTEzNzBmOGU2MjQ4M2NkZTU1ZGYzMDgwYzgifQ"
         },
         {
-          "resource": "repo://.github/scripts/tests/workflows/test_ci_workflow.py#L191-L231",
-          "version": "repo-lines-v1:sha256:e4099603708ed7d8a4b126bfcbe9a4b6e874b6c77fe1efacd03171adbe46aae2:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhNjU1YmRmOWMxNmYxZjBhOTVjODFmZmIwZGQ1MDIyNmY1YjhjY2U0MDczZmFlNjRjZTY5Nzk0MGU5ZThmMDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmNTAwYzA5N2U5ZmE4YTU1MGQyYmNhNTI3ZGViZGY3ZWJlM2JmODQ5NjJkMWQ3OTBlM2IzMjc2OWFkM2E1OGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzZDE3MWRlNzU0MzFhMDIxYTBkOTRmYTc2ZmFiZjBkNzEzOWM4OThjMWEwYjQ0YjQzY2E2MDkwM2ZhMWI4NDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFiZjhjMWM1ZGVhNTAwNmVlNDg3Y2VkNjNlMmU1YmJhNmQwN2MyMjRhYTBlNGMwMTM2YzFhYWMyNWZjNjg4NWIifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/ci.yml#L744-L983",
-          "version": "repo-lines-v1:sha256:6dd8b3a01137bfee4f44fca8997d8c3565634f8145c72bfd028bd2736dbb43fc:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlNjlkMDlhNjA3MWYxZmMxMDAyYTViN2MxNmI2NDE3YmM3MThiYzQyMjEzODNjMzRiM2VjODJlZDU1MmVjOTA1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NjhhYmFiNGRkNDgyYzM0MDVmOTViOWEwNzM1OTlmNGNlNjJhMGI2M2QxMTg1NDA1NGY2ODFlNTY3NzQ0YjRmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1MWQ1MWQxZDU3NmJhMDMzMjg1MDdkYjFjZTE4ZjQxMGRiYTc0M2E1Mjg3YWU0NzM0YzBkNjUyYjc1OWQzY2FlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
-        }
-      ]
-    },
-    {
-      "id": "claim_6c8f87c83b374bc880adf62a63033e7c",
-      "statement": "`ci.yml` selects package lint/test jobs from path filters for pull requests and merge-group runs while running them all on pushes to `main`; filters include CI infrastructure and editable SDK dependencies, and CI ends in a single `✅ CI Success` gate.",
-      "evidence": [
-        {
-          "resource": "repo://.github/workflows/ci.yml#L12-L17",
-          "version": "repo-lines-v1:sha256:8c0c481d1ea0fed6cadd74e1e9cade5a776abc9f06d77886c99edfb9d534f8dc:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTk2ZGM0ODE0OWY1YTgzZDFlZDZkYmIzOWJiYzdlMmI5MDJhYTNkMzRkNmJkNWFlNGIyOTFiNjhkZjBjYTc5YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTI4MjgyYWNmZGY5YTI3MTM1NmEwNTA3YWMyNTAxY2IzYmVmMzI3NjUzZDMwYWMzYjc2MDMwNjdmMzg2MDAyOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjQwMGY3MDc5MzQ1ZGQ3M2NhNmUyMDg2MDI0NWJhNmU3NDk2ZjFhYjU4Mjg4OWMxMjg5YjZhOTBmMmRmYTI3YyJ9"
-        },
-        {
-          "resource": "repo://.github/workflows/ci.yml#L744-L774",
-          "version": "repo-lines-v1:sha256:e54661d4883d6b6ad2ea3572b22c3acf3dfa34e3a6327045f2372c2e91d94c79:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2OWQwOWE2MDcxZjFmYzEwMDJhNWI3YzE2YjY0MTdiYzcxOGJjNDIyMTM4M2MzNGIzZWM4MmVkNTUyZWM5MDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmNzM3N2I0OWRmNGQxYjNkM2M2MTE2MTQwNzBiOWFjOGRkYjQ5YTNjMjZjZDE1MjllMGZjZGU3NzRjOTM4ZGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxZDUxZDFkNTc2YmEwMzMyODUwN2RiMWNlMThmNDEwZGJhNzQzYTUyODdhZTQ3MzRjMGQ2NTJiNzU5ZDNjYWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxMDRhZWI0YjgzYTJmNDk1MjEyN2ExZTQwNmZjMTU5MzA4ZGM5MDBjZmFkN2ZhNGYyZjAzN2EyMGQ4NDY2OWMifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/ci.yml#L93-L293",
-          "version": "repo-lines-v1:sha256:3026ebb6ecbdeb596fcec2ff1c2bd15b5a8364b8a96aca077c2426987d4876af:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNjI3MTZkMjkzNTQ0ODYyMjNjMDUxZGVlM2YyZjFkMjU5MDAxN2VmNDEwYWY1NWMxZjc2ZjRmMWVlYWViMmU4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2OGRkZDYwMzFiOTUxZWVhYjAxMGY4MzFhMGI5ZWYzOWE3OGI5NTY0MDBhZWYyZTcxYWQ3OTA3OGEzYWE3NzVmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzN2EwY2U2YTAxZmUzMTNmMjgzNDdhNmViZjFiZDVkMmYwYTlmYjI4NDExMjU3MjA1NTA4MzIzMGRjM2NhZDMxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1Y2U1ODdjMzIwMWFkMjFhODJkYzRhNmMxZjA0MWMwMmZmMDhiZDJmZDJiYTZlNGNlYWJiNWE4NDhjNjAyYTA2In0"
-        }
-      ]
-    },
-    {
-      "id": "claim_e40e45056c98489e9ecd55dbdfad1818",
-      "statement": "The local `uv_setup` composite action pins setup-uv and uv, supports cache control and working-directory-scoped dependency globs, and enables cache pruning.",
-      "evidence": [
-        {
-          "resource": "repo://.github/actions/uv_setup/action.yml#L6-L47",
-          "version": "repo-lines-v1:sha256:35a0f616392e2ba9bbc874d11f38b58784e95f8241bb6f691b521ee2d4128e6d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkZWE1YTE3ZTE4ZGQ2ZDBjMzRiNGUzYTVjOTcxYTliN2FlYjYzM2Q2MWE1NTZiZTU0NDU2N2E0ZDkxMmFiOTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlY2JiZDhlMTk1MDI2ODg1MjAxOWU2YzQ4NjEyMjhjZmMyYWJiMDE2M2M3ZmZjMzE1YWVjNmZlMjIxMDZjYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhmZDY2OTk2NmU0YWQyYjZmZjc3NjM5NDhlZjlkZTI0YWZjNDhkMTRkMmY0YzY4NTBjYzY4ZGUzYjg1Yjk2NjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_96292e8aaf134f9ab3662a14e70929c6",
-      "statement": "CI unconditionally calls the reusable lockfile workflow, which performs a credential-less checkout and checks every discovered package lockfile when invoked without paths; a separate non-push text-hygiene job runs `make -C libs hygiene` for the PR or merge-group range, and either control blocks the shared gate.",
-      "evidence": [
-        {
-          "resource": "repo://.github/scripts/checks/check_lockfiles_pre_commit.py#L17-L33",
-          "version": "repo-lines-v1:sha256:72058a554ccbcc038aaeeeeb6ac6ce1574fd0f4932af1325fa5e7ddf2ef01bb1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmZWE1YjFiZmFjY2EyYjYyZGRjOTJmZTczODdmNWMzZDBjMjgyMTQ0MWNjZWU2MDgwZmJkODY1YjcxYmY2N2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmMWZjMWM1OTE4NTA2YmEzMjdkMTFjNzdiZDE1MzQyODUzMTg0MzY3NzdiZTE3Mjk4YzhiNzA2MGJhNjY4YTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5OTkzMzQyYTgzODdkMjJkMzFkNjYyOGU4ODhkZWRkYTllZjU3MThiZWM2OTY3NTZmY2ZhNmQyOTVhN2FmZjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZmOTIwNTdhYzZhZGI1YzM3MWE2MmVlMzQ2NzU3MDJlYjIwMDBlNDc3NTc4MjQzOTMwYjQ2ZmNmNmQ1N2QxNDEifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/checks/check_lockfiles_pre_commit.py#L94-L145",
-          "version": "repo-lines-v1:sha256:8cf5190a669ddec91e7ff262e46b2f6a41402b1c1c6f9b7030cba1ecd8e4fc3d:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImViNDQyOGQ5NzhhNDJlOWI5YmY4MWFhMDkyYjhhNDhhZWUxNTU4MTcxNDg2ZjU2OGMwMmZhOGFhNjJkNjJlODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmMjc5OTRiZDE0NWMzMmY5MjYxOTg4YjYwMjMwYWE3YmQxYzIxMWRlMmEzM2NmZTNlOGU0MTY4ZDEwZGQ3ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzOWE5YTVjM2QxOGMxMDdlNjcxZjc4ZjBiY2Q0OTYzOTQ1MDM2MThmZjQ5MDFmZDdmMzVlNDY4NjMwZWNhNmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA1NzIyYjhjNGYyODMxYTA4YTZmZjE2OGQxNjUxMTRiNmZkYmFjZjk4NDIxNTM2NjI3NzY5M2JkY2IzYmQwMjAifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/workflows/test_ci_workflow.py#L191-L276",
-          "version": "repo-lines-v1:sha256:38dc588f8aae2e193ae4f950a41f30626427f98b31d698fde141544d429cfdc6:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhNjU1YmRmOWMxNmYxZjBhOTVjODFmZmIwZGQ1MDIyNmY1YjhjY2U0MDczZmFlNjRjZTY5Nzk0MGU5ZThmMDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1NTIxM2ExYmI4NDljY2M0OWZjZWU5ZGNlNjk5NDUwZjFkNTI4N2RjMGU5OTY3Y2MzZmU5Y2I1ZWIxMThkOWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzZDE3MWRlNzU0MzFhMDIxYTBkOTRmYTc2ZmFiZjBkNzEzOWM4OThjMWEwYjQ0YjQzY2E2MDkwM2ZhMWI4NDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwNWU0ZTc4ZTc1OTAyNDBiNjJkYjI1ZmZmMjQ2MmM5Yzk5MjUzMDBhYzIwZTJmM2VjNzgxYjljZDZlZWQ5MTIifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/check_lockfiles.yml#L10-L36",
-          "version": "repo-lines-v1:sha256:cf65a70065e9ba3ead09b26f06277bdaab24528c56495b0b3c4f78fcefea2525:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1MjYyNDdlZGUwMDZlOWJkYWI5YzY4NTA3Mjg0MjVkMWI0MTY2Y2FmNWNhYzUwY2YwOTU1YzQ0ZDI0YzFhOGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlM2M4ODAzMjQxZjlhNGQyMzg2MDc1YzA1NGM0ODAwZjYxZjQ3NTE4OWY3OTVkN2RkMWFiMjRiNjZhMTc5NDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmNDE2NmJjMzk5N2NhMTMyN2Y4N2U1MzExNGQ0ZjgyNGE3ODc4NTMxNjAxNGZkZDM3NzIyMDE5ZmRkOGFhZmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/ci.yml#L43-L91",
-          "version": "repo-lines-v1:sha256:321c7baa4a5f908688bb178e403dd484735989630dc70d90d59c6a9cdd5386b7:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5ZDgwMTU0ZWQ0MmZjNWM3NzliMTMzMTU3OGI1OGI4OWM4MDFlYWNlNzRmMjRjZDQ4ZWI0YTIzNTc5NDBhOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIxODdjZTRmMDJhYjRmY2Y3Y2Q4MTc2ODMxNTgzNDVjN2ZjNTI0OTc5MzEwMWMxYWVkNWM4NGMxNGViMjg3ZmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiNjUzNTk1OTcwZDhiYWVkNmIzMTAxMmYxOTdhYzdkM2M2M2E2NWRlNjY1ZWYzNjNmZjkxNTNiZmIzYjM2ZjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhNzlhZmQ3NjY5N2E3ODExMWE1ZTYwOTMyYjU4YmIzYjU1NmUyMjA3MDgyY2M4ZWJkYWM0Mzc0NTUxMTBlYjMifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/ci.yml#L744-L917",
-          "version": "repo-lines-v1:sha256:8bf3840916455f5510854138e1db78dc6082c97d8bb4a4a8d5ef6aa407d90df0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlNjlkMDlhNjA3MWYxZmMxMDAyYTViN2MxNmI2NDE3YmM3MThiYzQyMjEzODNjMzRiM2VjODJlZDU1MmVjOTA1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZjU1OTc5Y2U3MzAyMDMzZTZiMmZkN2Q4OGY1MzdhM2I4ZTA5MWVhMzA1YzgxMWZmYTEyNzRiZjU3NjRlYTVlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1MWQ1MWQxZDU3NmJhMDMzMjg1MDdkYjFjZTE4ZjQxMGRiYTc0M2E1Mjg3YWU0NzM0YzBkNjUyYjc1OWQzY2FlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2NDVlMWYxYjlkMjZlODkxZTBjMTZkZTc2MmFiYjAzYTE2M2Y0OGNiMDI0YzJjNThhOGQyYzA1ZTRlZjFkNjA1In0"
-        }
-      ]
-    },
-    {
-      "id": "claim_a244f13284d64b1c890774f5b659d3ad",
-      "statement": "The lockfile checker limits explicit-path validation to owning package directories, expands changed manifests through transitive local `[tool.uv.sources]` consumers, and reports a package-specific relock command when `uv lock --check` fails.",
-      "evidence": [
-        {
-          "resource": "repo://.github/scripts/checks/check_lockfiles_pre_commit.py#L36-L80",
-          "version": "repo-lines-v1:sha256:946b729897bc724f29ec767e77edcd98a9369b746f38c5a70086ad903c34982d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjNmJlYTJiYWM1YzMxNTQ0ZGQzNGIyNjc4ZTUwMWZlMjg1ZmFiNTZkNGUzY2ZhNWVmNzk5ZmUyYzgyZGRlZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRjY2I0NjQ4NzI1YmNlOTVhZGYwNWJhM2ZmNzA1MzJmZGE1MzgyZDk1MWU0YjliMTc5Njg2OTM4N2Q1OTBlOWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYyZDM3ZDk0MjJmOWFkNTQ0YjhlYzU2NzQ0N2FhYmU1ZDk5ODdmY2Q1Zjk1ZmUxOGU4N2UyOTg2OWQyZDYwYTIifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/checks/check_lockfiles_pre_commit.py#L89-L126",
-          "version": "repo-lines-v1:sha256:73b775137c4bca7d617667750cd49377ebffb7fb7887b4ede1ffd7d1a3c94fb0:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxNmY2MGQxM2NmOWZjZGNiNmQ1YWNkYWVmNDExN2M2Y2VmZWM1NGI4ZTY1ZmU2NWQwMTI0OGRlMWY4NWZhOGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMwNDE4ODcxNzFmNTI1NGI4MTcxYTAxNTk3MTkyOWVlODhhNTViNDNhMjQ2NDc4ZWNkZThhNTlmMDAwYmNjMjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUwYzEyMTk1ZWY0MGM1MDZkYzBiOWZmZjE1NmJiNTEyMGNjMTdkNTYyMGYzMGUyNjRlY2Y2MTI5NDFlOWRjN2EifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/checks/test_check_lockfiles_pre_commit.py#L21-L103",
-          "version": "repo-lines-v1:sha256:a50f6174b3e954723496c452835e14449032ce1817e2c45742835d23b35b1c91:eyJzZWxlY3RlZExpbmVDb3VudCI6ODMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzZWM3NjAzM2ViMWM5Y2MwYjcxOWUzMzM1NDMxN2U4M2E4N2UwNWEzY2EwNzBmZGNkM2QxODIyZjBiMTg2Y2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2MGVjZDc4YjIyMWI3ZjZlODU5ZTg3MWI4NTUyMzM0MDUxNTRlZjA3NDJhMjdhNDA4YjczZGMyOTU3N2Q5ZDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ5ODExNGMzYzA1NTdlNjM2NWFlODVhYWRjMDljZjQ2MjE3NWE1YTM1OWFlMGI0YTJlNmIyY2U0ZWY0OTMyMDAifQ"
+          "resource": "repo://.github/workflows/ci.yml#L852-L957",
+          "version": "repo-lines-v1:sha256:61ee0fbd6db422ec1180b9278514b6f7117b09a7364a54842853f5fd320b99ee:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5YWM0NzhhMjIxNDUyYjcwMmVkYjk2YzY0ZTZhMDI0N2E5Y2ZmY2E4YTM1OGQ3ZTVjOGVkMmYwYTgwZDgyODFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzM2NmNDZkN2ZjNGY5YTU1MjFlOTkwYmFjMTNjOTczNTJjYThiMDhmN2JiMmI5NDgzMGQwMWRjZjYwZDcyZjQ0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwMWUzYjU4MGE5YzE5ZGYwNGEzMDc0MWJmODhiNmZlZGU4M2M2MTliNjQwNTZhMzFhYzZjYjcxMThmMzZkYWYxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MSwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlMzRiNWYwMjIzYzExODlkZTkwOWQ5ZjQ5NjE1ODk1YzdhZDNmMTYzY2MwMzZiOTQxY2NjMzJkMjgxODQyYjFkIn0"
         }
       ]
     },
@@ -133,294 +25,224 @@
           "version": "repo-lines-v1:sha256:092d1d0371dbdc61538e29be831834ddaa4313a06da822fe705565ec5abf3189:eyJzZWxlY3RlZExpbmVDb3VudCI6NjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0ZGY2MDdkMTg2OTQ4NzdkYmYwNzQ2ZjQ4ODNlNTcyOTI2NWYwNzZiZDc2YjJlM2QzYjc4NmZlYzAwMDliNzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE0M2UxM2E2NTlmMjkyMzAzOWFlMDM2MzM4ZjgyNjRjZjQwZGRhMzNiMGFiYzcyNzZiOTI1NDMyMGE1YjZmMjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3Y2RhMzg0MTlmOWNjN2M4NzljMjk0ZTk4ZTBhMGZkYzA1M2MyOThmZWQ0YjlhYThjMWE2YjdiODlkYzhhMmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA1NzIyYjhjNGYyODMxYTA4YTZmZjE2OGQxNjUxMTRiNmZkYmFjZjk4NDIxNTM2NjI3NzY5M2JkY2IzYmQwMjAifQ"
         },
         {
-          "resource": "repo://.github/scripts/tests/workflows/test_ci_workflow.py#L301-L352",
-          "version": "repo-lines-v1:sha256:7639830e7ef45f52369894f02e213f6cc2a9e9b58f7189f5cc74afabf523ad9a:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzODNkZjNmNDAyN2YzNDM3Yzg3ODM4MTc3NGNjZjIzY2Q1OGRjYjY3ZDZkYTM3NDNkNzY3NTZiNGQ2ZWQ1YWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3OTNkMTYwZWIzZjRmNmQwN2U1MGJhMGJkNjNiZDM1YTRkZGFlYjAwOTZmNmY4Mzg3ZWYzNWQ2MjkzYjEyNzAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmNDIyMGE5MTdlYTFhMWM0OWMyZmExNDE1OWQ4ODY0MWM5NmY2ZjE5NjcxMjAwNDgyM2Q4MDlkYWYzMDZhMGIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRhNTc5ZTg2MDU5ODc3ZDMzMjY1NDFiMGZkYTA4ZGYwODY5YzU1OTI4NWMwMTU1NmVlOTM2MzU1MWYxODMxNjYifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/workflows/test_inherited_ci_diagnostics.py#L73-L161",
-          "version": "repo-lines-v1:sha256:4ab3d474508e6e1ea37a37f9676672078d051d2c512669ce89e1ff102cc37ab3:eyJzZWxlY3RlZExpbmVDb3VudCI6ODksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2NmUyOWQxNjY1ZTQyOWE4YTljYmQzMTVlNzAyY2ZjOTA5OGM1YjZlMDVhZDYwMDlhYjQzMDM2MTRhNWNmMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjYjA0YTdiNTI5ZTg0MTRhYWZkNTNlNmIzN2U4MjM0ZTc3N2I2YmRhNjgyM2Y5ZTRjYjA5OThmZmQ3NmI2YTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk2ZGIwN2Q0YWY3MDU5Y2YwYjk1N2IzZjllMDYzOTAwZWE5M2QxOTRiZDI1NDAxZjVkZTE4MzE1NDZlYmJjZjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU2ODBiMGYyOTI4YWMwZGJmM2RkNGEzMWQ1YzE2ZTkxOThhMjlhNjA4NmQzOWNmYjU3YzIwZjYwYmUzM2E2NWQifQ"
-        },
-        {
           "resource": "repo://.github/workflows/ci.yml#L127-L186",
           "version": "repo-lines-v1:sha256:d633e8523bd6d94a7df228a29c617718bbbc8c34c861ae1c2cbaa9fd92555b41:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3YjMzZjQ5ZGM0MDk4NDA3YzdjZDgwYzEyMTNkNjg0OTJlN2VhYzIzODkwZWNkOWFhZWVmM2ZiODA3MzE2YTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3ZWUzMjI4NDA0YWU0MTY0NTIyMzhiYzIwYTRkNmEwMzk4ZTMxOTBmYmY4MWJlYWU1MGMxMGQxOWZkMDkwZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY1NDc0MGM1MzcxYTdhZjg2ZTE2MDJiN2I3MTAyZGYzMjE1NWY0YWY0M2Q4MDAyOWI1ZDkyZTQ2ZjllNTU1MDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmYjUwY2U5ZDVlZTE4Njg3YmQzMjBmYTJjNjU1OTQ4NzcyZTM0Y2RjYjA0YmZjZDRkMzkzNTVjMWUzOGZiZGMifQ"
         },
         {
-          "resource": "repo://.github/workflows/ci.yml#L828-L892",
-          "version": "repo-lines-v1:sha256:0bc794b56f1e8e87656d06c7d0bd8b28af751ef485255f7c0490de101cd91683:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjZTQ5ZjYxOGQ4YjFhM2VjODMzNGU0MjMxMDQxZTI2MDJhNTU2ZjE4ZDliOTFkODM5M2ZmNjBlZjQzMWVhMzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmYzIyNjMzNjAzNjEzMjY0NmMyYThjMzYyZjE3ZWRkYTBlZDkyMWViMzAzNmYyYjg5YzdlM2YxY2Q0NDU3MDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU5ZjIxMGI2N2I2MmY3ZmQ1OWQ1MGQ2YzFiMTRlMjdhZDcwZDJkN2M4ZmM4MDhhYjNiMGJiZDU0YjZmOWM5ZmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZmOTk1MTEyZjVjN2VlZjQ0MjA2NTlmYTg4MjVmNzNmMTk1Y2NlNjUyMzI5ZjBjYzdiYmIxYmRmZWVjOGI0MTgifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/ci.yml#L894-L925",
-          "version": "repo-lines-v1:sha256:930971122e4c9070d775c4fd9e64f15170bdf55f3e8b4d9a995fe826906e21ae:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlhYzQ3OGEyMjE0NTJiNzAyZWRiOTZjNjRlNmEwMjQ3YTljZmZjYThhMzU4ZDdlNWM4ZWQyZjBhODBkODI4MWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmNTU5NzljZTczMDIwMzNlNmIyZmQ3ZDg4ZjUzN2EzYjhlMDkxZWEzMDVjODExZmZhMTI3NGJmNTc2NGVhNWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAxZTNiNTgwYTljMTlkZjA0YTMwNzQxYmY4OGI2ZmVkZTgzYzYxOWI2NDA1NmEzMWFjNmNiNzExOGYzNmRhZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU2NzYwODEzNzRkNTU0MmVkM2Q1NDZjOWE3YzYxNmY0YjY5ZTM3OTEyMGFlOGZhMDdlODdhODhkYzA3YmU5YWIifQ"
+          "resource": "repo://.github/workflows/ci.yml#L828-L925",
+          "version": "repo-lines-v1:sha256:a5a830520fd63b5532ca91b3f2c38be7be1b1db932e3f4f0fc14982e12ab5649:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1MDI0MmM4OGIwYThhYjQ1Nzc2OGVkOWVmNmRjODJhM2IwZmMyNjUzYmU4NjIwODcwZDZjMDFlZGQ1ODYyYWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0N2EzMWMxZGUyNzMyMTk2MzI2NGI2YTk3ZTE3YTM0ZWM3MTY3OGI2YWEzN2ZiZjAxZmFhM2Y0NDY5YTJkZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZjMjUyOGIxYWYyYzAzMDQ5YzllMjMxYWI1NTM5ZGRhNGM3ZGQwMDBiZjFjNWUwZmE2ZWU1Y2YzMWU5Y2ZhNTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIzNDdmNDUxMTdlMGI1MGRlNTkyZmEwYmMyYTQzYmVjNDA0NjE1ZTA4MDE5NGU2NGI4ODJiNTZmMTE0MWQ1ZjEifQ"
         }
       ]
     },
     {
-      "id": "claim_8b1142005e01467f84d4f8e4f327cf09",
-      "statement": "The release-please fan-out detector derives managed components and bump-worthy title types from trusted configuration, excludes each package's configured excluded files such as tests and `uv.lock`, and reports multi-component release-relevant edits; the workflow blocks those results unless the exact acknowledgement label is present.",
+      "id": "claim_a864968bf4d8486485b1c41dc94d982a",
+      "statement": "The standalone Project README check re-runs on PR title and label changes so `docs:` retitling and `ci:ack-readme` toggling take effect without restarting aggregate CI; it is outside `✅ CI Success` and blocks merges only when branch protection requires its own status check.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/release/check_lockfile_release_scope.py#L130-L243",
-          "version": "repo-lines-v1:sha256:3e8635e9bed5aa026b8a6a42f557f1794024126a73a0179f3c70a669d3fd8233:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MDA5YTcyNGNmZjgyODI1ZTQ1ZmQyMzUxN2Q0ODY2N2NmZTkzNzgxNjJjOWZiMWZlOTUwZDk0MWExNGRlNDI5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNjIzM2IzZmZlYTMyYTIzZGY1MzA2NTM0MzQ4ZjJkZWU3NzZhNWE2Zjc0ZmI1MzMxNzVkZGM1MzlhOGZlNDY0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwOWVlYjUyYWEzMGJlMDQxMzVmNTViYjFmOGI5MWUwMDJhYjc4OTNjMWU1YTMxM2E1OTE0YTc2YWYzNjZlNTJjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZDQxMzQwY2MyMzlhMTU5Y2U5YjYwMjJlOWY2MzIyODMyZTJlYWQ3NmNhZTllNDc1NGQyMTBlYjhmYjZkNWU4In0"
+          "resource": "repo://.github/workflows/project_readme_check.yml#L17-L34",
+          "version": "repo-lines-v1:sha256:0bfcd38a310c29f012398badba1e399296acb16516e6878482d54347f3470996:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE4YWE0MTJkNWY5MTlmM2Y0OWNhZjJlNjUwMzg2OWQyOTYzY2NmNGQyOTAxMjkwNjBhMGFkNTNiYmU5ZjRiZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhZWJlNjRiNjAwZWViNzI4MzhhY2YyNWFmNmU1NWJhOTdlNWVmZTk4MWEzNjk4ZDEzOGQyNDQyOTRiYmZmNDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE3MWU3ZDA1YjgyN2FkM2FiMjkwNzU4MGM4ZmY1YzUxZDdiMTIzNzllYmUyNmYwM2U4MWNlNjBlMTNlMjBhNWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIyNDY4OGRlMzc2NjA0YzQ5OWQzYzc4YWJkNjQ5NjVhNDJkMTJmNDg0N2U3YzNjMzBiNTIyY2EyZTI1NjlkZDMifQ"
         },
         {
-          "resource": "repo://.github/scripts/release/check_lockfile_release_scope.py#L71-L117",
-          "version": "repo-lines-v1:sha256:6da66d4174f57922adb872eef3f2193212eb56bccd3c036c77bc088f32f1c970:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEzNGIxYzEwMzVlOGNjNjdjY2JlZDgwYTYxODVmMjRjNDU4YzBmZTBjODA1MTAyMTk4NWU2YjYwMWZlYjc3YmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk1YzkyZjBkMWNmOTUwNGQzZmIzYjA1OTE2NjcxZDVjM2VjZWRmNjI4MzkzMjFhOTQ0NDA4MTAzNjA0YjhmNzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFlMDk5ZWUwMmEyY2M1ZDBhNWE2Nzc0YTc0ZDIyOTlhNTkyMTc0OTM0ZmRhODU5OGYwYjIxMzNlZmFlOTUyMjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE0OTU3ZTExNjBlYzc3MTUxYjM5ZWY0MDM1ODczNGExNmU2NTA3MzQxNzA5MDZjMjkzMzNkNTA1MDhmYjRmMzkifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/release/test_check_lockfile_release_scope.py#L49-L103",
-          "version": "repo-lines-v1:sha256:33285405bf09a3246f4332090750fe6276851c5c533c892995be8f921adb4cf3:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwM2EyZjc4OWVjYjkzY2ZiOWFhZTZjNjk1OGQ1MzUyZDUyN2Y0ZDQ5MzM3Y2RjYjVhMDQ2ZjMyYmM2Y2E4OWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE5ODNlYmI0ZjhlMTFkM2E3NDRiOWQ1ZGI5MzlmZjVkOTIxNGQ3YWU1N2Q0MTVhYzU1MWJkNDVmNmVlNDhhMDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiYmNhYWMwNGQ4MTBlODc4ODc0MDhkZjhlOWFlM2FkNGU5Y2QyY2VhYzk5NGM5OTBkODYyYzUzOWYzNDMzZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRlYTZjOTRmNDFjMzM1NmM3YWVkMmFmM2QzYmUxZjRhNjM0NTBjNTgxYTkzNGRmYjA5YWY5NTgyMGU2Mzk4MmUifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/release_please_scope_check.yml#L281-L318",
-          "version": "repo-lines-v1:sha256:af88c6594ec0144104e0d570b685b95a50fce3a02421011beae5446816b64862:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1OTlmZmQ5YjY0NjQ2OTc1NDM4NWI3NGFhYTFkNTQwY2I0YjUxNmI1MDI4MzZiYTU5OTc3ODgxYWJiNTY1YWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3ZTkzNjA1MzJiOTczMGRjZjU0ODE1ZTUzZjEyMTMwOGQ5OGViMDE1ZGJhOGNjZjQ1NjgxMmFkNDA2ZmQ5ZmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM0OGQ2ZDA3MmI0NDI4MGMxYmE5MjBlNDI3OWE5OTYwMDJmYTQxMWE5OWFlN2UzN2UzMzEwYTlmOTQxZjcxZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+          "resource": "repo://.github/workflows/project_readme_check.yml#L65-L84",
+          "version": "repo-lines-v1:sha256:77ded629f329e4c0cb3051909d5ca2e2490e0c0c08d919322495462775559136:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhNmI2YTI3N2Y4NTZiYzZhNTkzMGUwNmVhOTJkYmFmMzhhYmRhYzcyYjY1YjY0YmM1NTM4NTkzOGRmNjYwNGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0YTc5NmEwMWY4NDU4Yzg5OWQ1YjIyODkwZTVkZjQ0ODAzY2E0ZDgwMTdjMzg3OGQ3Zjg3OTQ0NDkxMjBjOGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFjMTRhNzcwZjE3YTY5MGExMWFlZDI0MjA2NTI2YmQ3YzE1MmUxYmM1MjZmMTdjZTAwZjliNDY1MmMzNjVhNGIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY4OTUyYzkzNjAyNTA0Yjc0ZDI5YTI5YTQ3MWI2MTI3YjBmMmIzNmVhYTQzZDBiZGE0OGFkY2M1NWU0MzNkMjcifQ"
         }
       ]
     },
     {
-      "id": "claim_2954aeae016c4f9f9b68ac280427bbeb",
-      "statement": "The standalone PR trailer-lint workflow serializes per-PR runs, scans both the prospective squash-merge message and a complete PR commit list for the ruleset-aligned banned Claude attribution forms, retries branch-change races, and fails closed on capped, incomplete, or errored enumeration; it records failure before best-effort sticky-comment reporting.",
+      "id": "claim_b8a114fe359a48c8b189d4f62fea7496",
+      "statement": "The README detector protects the root and package landing-page READMEs, exempts only a valid lowercase `docs` Conventional Commit type, and treats a pre-rename protected path as an edit; its tests derive the protected package set from manifests to catch coverage drift.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/pr_lint_trailer.yml#L121-L179",
-          "version": "repo-lines-v1:sha256:a9b16618eba8b284d20ec1d671700f7c593b5beff3ea05bc63905d335b0fcc2a:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmNTc3Y2Y1MDQxNDM5ZmMwZDE1ZGQxOTJhMzAwOGE0YzA1NDMwZDlmMjU2MWE3NWFmYWQ5OWY5YzFlOTlkNzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlMzU3ZDMyODBjNjRjZmUzZTNiYjEwYzdkZjE3NzJkZTIwNDA0MmQyNjgyNTgwZDUzMjA5YjcwNzg2NTI0ZGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMzYTcxZWE0NjA0OTYxOGExZjUxMzU4MGM1MTQ5NDc5MzM0Y2UzMDVmY2YzY2E5NDYxNjI3NWUxNzkwZmIzMmQifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/pr_lint_trailer.yml#L192-L332",
-          "version": "repo-lines-v1:sha256:45c41e0aa88d76254bdd91b073a4d16746f8321420bdb8e1d4ec21934009c7ce:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5ODU0MzI5MWJjYmNlNWE5Yzg0YjhjOTlkZGZjOGE3MmQ4ZWFiOWExYzZmZDg4NzA4MWY1MmEzODRmOWI4ODNiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5M2IwNTk3ODk2MjFjNGIyYWE5NjU5N2RiZDU0NDFmNTIxMDZlNDlmNWJmYjdhYmY1ZTc3Yzg5YTQ0NDNlYzAwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyMzgxYjQyNWE5M2Q2MDI2ZWJjMmYyZWRhMjg5ODE4Y2JiNTFhNjkxZmFjMmNiYTI1YzkyNTQ1MGFiN2E5NzMxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
-        },
-        {
-          "resource": "repo://.github/workflows/pr_lint_trailer.yml#L45-L68",
-          "version": "repo-lines-v1:sha256:bdccdfa358844ebf2305dde4ef6f3cffc73f8d4f5bebd1d6cd5f23a9a82fb2b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1NzY2ZThlZjk1MWI2Mzc5ZGUwZTRlMDk0MmExNjdlYWIzZDczMTE2NjYwYmVlZjJmYTM1YTQ3YmI3Yjc1YjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxNGUxYzkwNDI2NzBhZDEzNWE2Y2VlMWFiYzBkZjU0ZjI2ZDk0ZjQ0ZjgxNzhjNDRmMWFiN2FmM2I2YTk4YTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI1YTRiNGJkN2Q2OTIyZjIyZDY5OWYxZjBmMDQ5NGI4YjFjMDMwYmIyMWRmNWEyMDAwNjZlNTk0NmY3ZWJjZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkYmE1ZjA0ZjYyZTEyOTRkOTgwNDBkZDlkOWNjOTk2MGE4ZTk4MWM0NTliYWI1NTBhZjU2MTJlNzhiYzNmYTcifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/pr_lint_trailer.yml#L5-L32",
-          "version": "repo-lines-v1:sha256:fbde9bac7cafe64c19f823378d766018730d73359bb1d7744c5f0048ae951905:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5NmRjNDgxNDlmNWE4M2QxZWQ2ZGJiMzliYmM3ZTJiOTAyYWEzZDM0ZDZiZDVhZTRiMjkxYjY4ZGYwY2E3OWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0MmI4NmEzNzEyNTFhZjExYTRiZDZiMjJmZDJmMWM1YmFiMTAwZjJiNjMzZTk1MjFmM2ZmOGQ4ZWU5YzI5YzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU4NzMwNjBjMDc1MzhkODI3YWNlYjQ5ZWVlNzdmMmRlMTc3MjhmNzMxMWMzYzgxZTEzMzEyNTc3MjRkNzVlNDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ4OTVhZjEwMDE3YzkzMjVlY2EwOTg1MjdkNWNkNWNiODIxOWVjZmMxZTkyMTA2YjFkZWVkYzc1ZjUyM2JiNzMifQ"
+          "resource": "repo://.github/scripts/checks/check_project_readmes.py#L37-L102",
+          "version": "repo-lines-v1:sha256:d72e3c359d9272709cf054abb86aa98500f74ef4da7c5fc2c2dee3faf90ffc53:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5MjAwNWE5OWI5MmY5MzkxYzUyNmJmZjA2NDhhODQ0OWI1MzQyNzM2NzI0ODdhYzczNGY2YzA2MWQ4N2FmZTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmMjk5NmRlZTA0YjEyMDE5ZWMwZDQ5MDgxYTg2ZGVmNDNmZTgyMTUwMjFiNTVmNjUwZDgxMjllNzBmNWQ4NjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdmNmI4M2U1YWU0ZTQxNjEyNDMyM2QwMzA3NGFiYmZhOGMyYWU1MWU4NTQ1NTAyYjE3MzNjOGYyNzMwYjAwMDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjZjhmMDAwYTJjYjQ0ZGRlYjk0MTViYjUwYzAzNWRlYzE3YjhiZjE1NTdkYmZmNWRmMzJmMGI0YzkzYTgzYzYifQ"
         }
       ]
     },
     {
-      "id": "claim_fa15f8d74fc441e0a414823b83998dbb",
-      "statement": "`check_pr_scope_files.py` derives title-scope and changed-directory package identity from the labeler configuration, ignores lockfile churn, and limits its release-shaped exception to a fully allowlisted set of release artifacts; malformed configuration exits with a failing status rather than producing a clean result.",
+      "id": "claim_09946e8d985e4bc2a8ef630974f54a0a",
+      "statement": "README enforcement paginates changed files and live labels, fails closed on malformed input, unexplained incomplete file lists, invalid verdicts, or label-lookup failure, and makes the documented 3,000-file API cap an acknowledgement-required unknown; notifications cannot change the failure, and fork PRs report through the summary instead of attempting comments.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/labeling/check_pr_scope_files.py#L1-L11",
-          "version": "repo-lines-v1:sha256:e94ccafbb8e60fdfa1bc57d91e3ca3753d03d37d7f9fdbf5ebc9cf78cd93ea74:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlMDk0YWFkZGE0NTMxZmY3YjdjMzRkOGMzMWY2NGI5Y2ZiNDUxNzYyZjY5N2RmNmU2MDg3ZjNiZWNiMTU4MmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZiNTE3YjdlOWE2OWNhYmMwYTA3NzVmZWQ3NmU2OTNiOWM4ZWVjOTQxODFiNWU1OTgwNmJhYTEwYTY1NDA2ZWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE2ZmYxZTI3ODJlM2MxY2M4ODU1MjA3Mjg3MjNhNTBjOTY3MTgxOWE4Nzc5NjRlZGQ3YjAwOGEwZGQzZDFmMTYifQ"
+          "resource": "repo://.github/scripts/checks/readme-gate.js#L104-L147",
+          "version": "repo-lines-v1:sha256:15015d476b049b839623b328f54fb39c92780312969e69482aafe3c7b1c69eea:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhZjIyY2YwNzMyNTkyYzI0NzE0MWNiZTYxZWZhMTEwMTI2MTJmNWEzMTIyYjlhZjliYmFmNTJmNTcyNGQxOTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA5NGZjMGMxNzNkMWVjM2ZjNTAxZDdkZmE5Mjg1NTAxYzUyN2NmYjQ3MTI1ODNkYTNjYzM2MTgwNTY2YjRiZTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVmM2E2NDFkMTkyN2I3N2U3YTBlMDQ5YzUzZmRiN2NmNmU4YjczYzZjNDI2MDcwZDg2NzY0MzllMTM4YjFmZmUifQ"
         },
         {
-          "resource": "repo://.github/scripts/labeling/check_pr_scope_files.py#L246-L419",
-          "version": "repo-lines-v1:sha256:289fa958c116d90f07c863162a3424a6cd0e875d05e20d29eb2787fb4070908b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNThjYjBlYmE5MzI2NjFiOTFmNzI1YzQzODM4ZGUxY2NiNDA0ZjNiNmU2YzU0ODA0N2Y4NjZjNzgzYTg0ZWNmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNjIzM2IzZmZlYTMyYTIzZGY1MzA2NTM0MzQ4ZjJkZWU3NzZhNWE2Zjc0ZmI1MzMxNzVkZGM1MzlhOGZlNDY0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0ZmJkMDA5MzE0YmMyNzA4NDE2NzM0YTAyYWU1ZmYzOWExZTQ4YTA1MGJlOTFmNDNiMmZhYTkyMDAyYzYyYmZjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZDQxMzQwY2MyMzlhMTU5Y2U5YjYwMjJlOWY2MzIyODMyZTJlYWQ3NmNhZTllNDc1NGQyMTBlYjhmYjZkNWU4In0"
+          "resource": "repo://.github/scripts/checks/readme-gate.js#L16-L84",
+          "version": "repo-lines-v1:sha256:944e3f2e17d5da5baa0d3b102c3ee6ec51ee8db320950ebb788a4bc3183fe3ff:eyJzZWxlY3RlZExpbmVDb3VudCI6NjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmMmFlZWFhYWM0MTA5ZjhiNmYyYTRmZmI0OTRlZTIwZDhmYjBmZTM3ZjQyMzQ1MzA3NjI0MWEwYjVmMGRmYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzYjJmNmFhMjg2YzIzMWY1NjAwNTEzZGI3ZDlkMWMzY2I1MjE5OWJmZWYxZDhlNTM0YTI1MjM4ZDk2MmVlODEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlYTg3ODdjYzZhMzEyMjk1NmY4OTZkMjI0MTE4MTY1YWI2MGY1ZDM2YjNiODQxNGE3YzMyZmY3Y2I5ODYyN2EifQ"
         },
         {
-          "resource": "repo://.github/scripts/labeling/check_pr_scope_files.py#L78-L156",
-          "version": "repo-lines-v1:sha256:aff028b895a89cfe69aa839deb8b85f2b319f3aee0a6b84edbea533733542de4:eyJzZWxlY3RlZExpbmVDb3VudCI6NzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2NTgzYzFhNTMwMjc3ZTE0YTIzZTgyY2JmYjk1ZjRhOGIxYTg3YWYyMGE3NjA4ZWFkODk2ZGM2YmUzODYzYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwYzFmMTg4ZjE0MmVkN2E4MjQ2ODBiMjA3MTcyYzU1MTliYzYxNGE0OGZkYTdjZjE2N2VkYjhkZGY3OTk1NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwNGM5N2EwMzRhN2Q5NGQ5MzEzYWZhMWYyMTlhOGJkMDAzMjlmYjYxMjk3YjI5OWNmZjI4ZDg3MDBjYTBmMjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY1YjBhZTUzMDIwYTVlNmMxNmFjZGQ5OGZmMzYwZjQ4NWU0NGE0ZmQwY2JjY2I1OWNhNzg3YWQxZTY4MGJmYWEifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/labeling/test_check_pr_scope_files.py#L241-L329",
-          "version": "repo-lines-v1:sha256:c2a11c973616d87ef932dc1482068109fd88c8495c5f387d79a8959c3f112875:eyJzZWxlY3RlZExpbmVDb3VudCI6ODksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4YTIxODY1MzdlYjQ3OWU3ZDc4YzBlZmE5YmMxMGVjMWU5MmI4OTE4ZDk1ZDg0MjdkN2VhNzFmMjY0ZWNlODciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjNzY2OTBiZmU5MWJhYTJjYjk3YTdjYjJhZTg4YjM3ODIyMWUxYzJmMGE5NDJiYjdlNWVkYTI2MjI2ZGMxMTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlhODJlYmU5ZWQ0MDdjM2E2YmE0YjAwMzQyOTJiYWE1MmMxMWNlNWFlMjg2MTA3NDAyZGU0NzkyZWVlY2FjZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhZTNmNTc1ZjljNTk0YzllYTZkYzU4ZmY3YmIyY2U0MDNjZGNkNzM3NGQ1NjA0NzdmMWMyZjE1ZDBmNDFkY2MifQ"
-        },
-        {
-          "resource": "repo://.github/scripts/tests/labeling/test_check_pr_scope_files.py#L53-L69",
-          "version": "repo-lines-v1:sha256:989dcec3d202f2870cc526818ab99ef289c0f13d63a95b4285f0fdcf834b9cce:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5MDU2OWMzZjJmMjg3YTFiNjcxZThlNjE5YmU0ZmMxMWExNmU1MDQ3MjAwMGU4ZTU5Y2JkMjBiYTM5ZjhmZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkZDI0NDU4MmI2ZmIwM2QyM2I4NDE1YWJlY2QzNDZiMGM5ZjQ2NmI2Zjc1MmIwNjgxODljZTdlOWEyZGMzNTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlhODJlYmU5ZWQ0MDdjM2E2YmE0YjAwMzQyOTJiYWE1MmMxMWNlNWFlMjg2MTA3NDAyZGU0NzkyZWVlY2FjZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhkZTMyNmZjZTRhNzI3NGQ0NjI4Zjc2ZGY1NGQ1Y2QwYmFjZWRhYjNjNTYxNDBjNzJhOGM4OTY1NjA0Njg4NTIifQ"
+          "resource": "repo://.github/scripts/checks/readme-gate.js#L173-L254",
+          "version": "repo-lines-v1:sha256:6570d4b4c2dc018706ea36744d079c6cad917fc792e81a1984f129b07df99f68:eyJzZWxlY3RlZExpbmVDb3VudCI6ODIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImViZDYxYjRlY2QxMjUxZWMyYmQwMzViZGJjMzFhMjc4MzdlMzk4YTlhMzIyYTJkYjQ5OTEyYTUwNzRmYzIxZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhNWE5NGI2NDc2MGVjMjYyMjNjOTExMGJlMmJkZGE3YWMzM2M5NTdmNDU5YzZkNTk0Yjk2YjQzZDJhOGI3MTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMwNjVjZmQ1M2IwY2NiNjI3NmVmYzkxZDAyYjJkYzA4N2I3MzFkMjg3NTliNDI0YzBhZTFkN2EzY2ZiYjAxMmEifQ"
         }
       ]
     },
     {
-      "id": "claim_6f4ff77d1688477780e2d495bf487a2a",
-      "statement": "The PR scope-file workflow runs trusted base-revision detector/configuration against PR-title and API-derived changed-file inputs, fails closed on incomplete lists or invalid detector output, and makes `ci:allow-scope-mismatch` an explicit passing acknowledgement with a sticky release-fan-out consequence warning.",
+      "id": "claim_34ad33431e764b22892e475612dc1f93",
+      "statement": "The PR labeler runs under `pull_request_target` but checks out only the trusted base branch; it serializes label changes per PR, canonicalizes non-release title scopes, derives size/file/branch/title/topic labels through shared configuration, and creates managed labels before batch application.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/pr_scope_file_check.yml#L184-L337",
-          "version": "repo-lines-v1:sha256:1c74a865ea36282144762d5177e3233270f963d41bc907d036046139b86f97da:eyJzZWxlY3RlZExpbmVDb3VudCI6MTU0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlMWIxNTJmZDM1N2JhNWZjZTQwYmUwNDEyYTA2ZGIyMmE0YjYyM2Q2NTA4ZDQwMzIxYTYzMmU1Mjc0NTQ5ZGVkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlZTQyNzEyODIzMzI3NThmZmJlMDNhNjI4MDFlYmFiNWVlZmM4NTVmZmQwYjRmZjA1ZGI3NTA5ODRjMmNlMzJhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzNWJhZWM5NTU5NjQ0YWYwOTA4NDhmM2I5YjkyYjlkN2Q1ZDg3OGRkMDllNDY3ZTM2MzMwYzU5NTE4OTBmNWFhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://.github/scripts/labeling/pr-labeler.js#L101-L165",
+          "version": "repo-lines-v1:sha256:3d6c92ba578c3a144178a62c3704f05ee02d08ed1c5165763518e8f138bb6e7e:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIyMDQxNmU5OTAwODFmZmU1ZjdlNmYyMjNiNGEyOTNmN2JmOGVjY2QyNTdhYzA2NGM5Y2E1MmNmN2Y5Mjg5ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJkYWQ5YzU2ODE1ZTMxODJjMWUyM2EzODY2OGQyODlhODkwYTc0MzcwZTgzYjgxOGYzNDlhOWM0YmMwMWQ1NGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3ZDg2MzJlNTRlOTI5OGFiYjk1ODcyN2UyZDUxNDA4YWJhZjEzNjYwMzUzNzkxMDE0MGFiZjY1YjMwYWI2MTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI4ZTZkOGZkODRkM2M1YTUzNmIyNzY5Y2YyMjFjZDU2NTMwM2NkMDM2YTUwYTM3YjBjOWNiNjc4OGQ2M2EyMmMifQ"
         },
         {
-          "resource": "repo://.github/workflows/pr_scope_file_check.yml#L28-L55",
-          "version": "repo-lines-v1:sha256:1d299a9dc7d2bd747a2839701e3b0392288e6068fc79f8478f7c5ea612fef838:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5NGIyZjI3M2E1YTU4ZWRjM2Y1Y2Q1ZGFjZmFmZjIxOGY1NDY0OTBmNGI3MzEyOGI2ZjBiMzRkYTI1ODEzMzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1OTFlNGY2MzU2YWIxZTUyMzNkNWMyNDU5YzlmOWQ4NmZiOWNhZGZjODI2NTExNGUyNzQyMmQ4N2NhMTEzMTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMxOTFiMTY1YTliNTQwMTQ1M2FkZmQ2NjlkNDliN2ViOGI2NTBjNTgyYzE1NjYxNzg3ZDk3MTA5ZWFmYTk4MDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU2MjdiOGY5MzMzOGI2Y2UwN2Y5Yzg4NmE2ZThkNzM1ZDdhYzZlMTVlNDQxOTliNjcwNDczZmU3N2M3NWVkYTUifQ"
+          "resource": "repo://.github/scripts/labeling/pr-labeler.js#L253-L312",
+          "version": "repo-lines-v1:sha256:01592573dbff54ff0146a7fc15b8a0e94c4829bed28bbe10c8ff68bb0f22804c:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyNGUzYTA3YzdjYTE5MTIwYmNkMmFkN2JmMGRhOTFhOTg4MzBhOGVmNDYyMTE5ODM2ODg2YjdlMmZlZGYxNzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY4ODE0MTI4YmE2M2ZkYWQzMjVkYTQ4YWUxZDZjMWFiNzZlZjY2OWJjOWVmZGVkYmZmMGZhYjI5MWVjZmUxMzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM4MDAyYWY5NWFiZmViNGM0M2ZiNTBjNzhiZGNiZmM1N2Q3OGUzNzM0ZTFmN2EzYzRkZWM3NWRmODQ3ZWE5ZTEifQ"
         },
         {
-          "resource": "repo://.github/workflows/pr_scope_file_check.yml#L75-L169",
-          "version": "repo-lines-v1:sha256:333d37939fcfb4393717bc7fe8378615f5da72e12e878e6b84332ece9ee45dfe:eyJzZWxlY3RlZExpbmVDb3VudCI6OTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2YzJlYWMwNmM2ZmRiMjdmMzI3MDZhOTU1NTNkNDlhZmYzYzhkMWVjZjA1ZmE3NDU1YTNhNTI0MzkyNTY1OTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU0Mzk5NDc4OWM4MWE2ZGFlY2IyMWQzOWU2NGZmYTliODA2ZjczYWFiNjQzMTQ4MGFmZmY4MzE3MTExNTA5ZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYxMTE4OGU0ZjU0MGYwMzQ2YzAxZjNhOTQ2NjdjOGZiYzEyNjU2ZjU3NzNlNWQ4ODIzMDM0NWJhZTMxZDA4YzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI3ZGU2YTBjODZmYjE0MzJhZjJhYzY5OWUxNTkyZDVjOWU4MmEzMTA4ZDM2NzVmZmU5MDEyNTk5YzhlNTM2ZGUifQ"
+          "resource": "repo://.github/scripts/labeling/pr-labeler.js#L68-L99",
+          "version": "repo-lines-v1:sha256:d539c035aabae5aed96eb175403ef5a080830cf08af2fbacf88c05ad27804761:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4NjY4MTcwMGRmNjJiOWVmZmZiMTNjYmQxODY1NWQyZTU3MGI0ZGM3MzgyZmFmM2M3YWZjMjQxNWJjNTZjZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgyNzViM2YxMjk5ZmU1ZGUyZWY0Y2Q2MDc0MGQ3ZjMzYzAxZGJhYzRkODI2ZTZkNzE4YTAyOTcxMGNhOTExNjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRiZWZjZDVjY2Q5OWJlNzY3ODhmN2Y1YTg3YTVlYjhjNGE5OTVjMDAyZjE3Yjk1ZDkxZDEwNDRiNGRhZjFlZTMifQ"
+        },
+        {
+          "resource": "repo://.github/workflows/pr_labeler.yml#L28-L59",
+          "version": "repo-lines-v1:sha256:b47985aace495955c8ada58a616533181d5e76302871d6769823582a1578ee94:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3Y2E2NmNmM2FlZWQzNmQ1MDk5ZDgxNzJiNTkxMmUxZGZmYzI5YWRiOTk4MTU5MTBkNzQ2MDYxOTNjZGFiMjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzZDRmZGEzNDc1NDk2ODZkYTEwODkzOTc4YzczNTk2ZjI2YzZmM2QzMjQ2NjIyZGRkNDcwMTY1MzIyYjUzMTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMyNzczZjVlY2Q0YmM3ODU2NjU0Y2JkMDJlZTVkMDIxOGMzMjFlZjNlMTRiOWNmY2Q2OWM0NDM4MDI0NzhjOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFjMGNiZDBjODUyOWU3MTUwNzQxNzVmNWYxMTZlODhlOGEwZGEyMTc0ZDhlMDllZWRhY2FlMjUyN2VkYmE0YjkifQ"
+        },
+        {
+          "resource": "repo://.github/workflows/pr_labeler.yml#L93-L249",
+          "version": "repo-lines-v1:sha256:618572c16e4b30cd840dda9ca3015418f7c3396143ae655ce23a753c15240ec7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTU3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkNmE4Yzc0ZmVlZjc0N2I2NDVkYTQzMDM1MTc5ZjJjNzcyOWU1ODljMWQ4NmQ2NzhjYTVhODYyZWQ1ZDU0MGU0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxOTMzNThiMjZhZmQ5YjRjNzRkMDAxNmUzY2E0YjE5OGE3NTFiMzM1NzZlZDY0ZWIyMjE2ODkzZjlkMDc3ZGJhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1YTRjMWVhZDNhNDEyOGNkNDJmOThlNTM4OGYyMDA4OTZkMDQ0NzAxY2IwOGJkYjFiYmZhNGI1NjBjMjY3M2FhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyOGQ3ZDE1Zjg3OGM3MGM4YzAzNmRlZWU2ZTdhMGE2MTQ0MzhjZTk0ZGI0MTE3OTAzODMwNDdjMDZkYTQ4ZWQ0In0"
         }
       ]
     },
     {
-      "id": "claim_35fffa9e1c0647bf8ead0141436979e9",
-      "statement": "The CI label taxonomy defines `ci:*` labels as human acknowledgements or overrides read by gates; `ci:allow-scope-mismatch` and `ci:allow-lockfile-release` respectively acknowledge scope/path mismatch and multi-package release scope, while the latter label name predates lockfile exclusion.",
+      "id": "claim_edeacd82c59447d4b35eb890d1408fd2",
+      "statement": "PR and issue contributor classification uses a GitHub App to resolve organization membership: active members are internal, a 404 is external, bots are internal, and other membership API failures fail; external contributors may receive tier labels, while manual backfills bound work and fail when individual records cannot be processed without stripping unknown tier labels.",
       "evidence": [
         {
-          "resource": "repo://.github/LABELS.md#L135-L153",
-          "version": "repo-lines-v1:sha256:d2764dca676f364d0d99cccae584d631dc427c37564aa1b3052af5133c571f90:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFiZGQ0Y2IzNzU3MWY2M2I3YzU4OGY1OWEzMmU3MjRiZDg4MDljMThkNTFkZWYzMjdhMDhmZTNhMjQ3YzM3NzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzM2ZjOWE2ZTM2Zjc4Yjg3NGJkMTZkMGQxZWE4MDQ4YmFhZDViMjdkOGY2YmE4ZTI0NjMzMGZlNWRiNjgxMWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUyMWVlOTU0YjY1Mjk2NzViYmFmMGU0NWI2OTY1N2VkMTMzODViYzQ2YWM0YzhhODAxNzIyOTRmODM2NWMzNDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNiNmYzZjE3MTgyMWRmNzc2ZGJlZjg3ZGNiNjdlYmRmZWYyMmM1MmE1ZjU5YTJmNmEwODQyZTIyOGU3OTQ5ZWUifQ"
+          "resource": "repo://.github/scripts/labeling/pr-labeler.js#L314-L344",
+          "version": "repo-lines-v1:sha256:8ad94acc41a7af1aa0b6f064c57e06071f0cb8779872e7804f6ca582fbd20a5e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxODA4NTExZWRjM2I5OGMxM2E1MDZlYmEzMDJmNDVhYjIyYTA1OTE0ZTBjMTgzODEyNWI4ZDNmNmM4NDgxOTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI0MDRmNThkNzIxYWQ2OTQwOWM3ZTk1N2U4YTM2OGUwNjRiMDJlN2EwODg2MjNkYzM2ZWE1ZDk2NjE1ZjAwMDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRjNDdkYTIwYjEzMjQ1MzUzOGRiZThmNzIzOWY3OTc2MGYzMDU5OWZkZWQwZGE1MWVhOWJhYTY3OGY2YzA1MjYifQ"
         },
         {
-          "resource": "repo://.github/LABELS.md#L3-L25",
-          "version": "repo-lines-v1:sha256:7e69ddb0d1eb0ec9bb9e61c702cee9e5dd308bd1b54de9fa8f2afd5d3be79ff5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5NTJlY2FiMGQzMTdiNzEzNzE2MTEzOTNlMjZiYjVjMDg4NjZjYTlkN2U1OGZmM2JlOTQ3ZDc1YzEwODRkMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEzNDJjNjRkNDY5ZWM1ZmIwZGI4NmVkMGYwYTY4ZThkNzMwNzJmN2Q0NjkyYjQ3OTM1MjNkMjFlYzQ2ZWJiOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFiMTBhMmRmNmU5MzRiYjQ3NWFkMzI2YzAyODI2ZThjMmVlYjRiZGIzNWFhZmZjZWM1MTg5ZGE5NWQ0YWZhYTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY1MzRhMzg2YjcxMjJmNWRmZTI1OTZlMGMyN2ZmMGViMzdmMDI4YzExNzNjYmEyMDYwNmMxN2JhYzA4Mjg1NzQifQ"
+          "resource": "repo://.github/workflows/pr_labeler.yml#L251-L281",
+          "version": "repo-lines-v1:sha256:c7d7f8846332c595643c4438bba3bd60723869eeb716af35bec2726e6f1058df:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2ODIyMmI2MjZkYjAyOGYzY2I5ZDNiYWFhNTI4YTJkYjU5NmI2NWU5NzMyYTI5ODhmODUxNDllNDU0NDMyMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlNDYyYmQ4NWVhMzUyMjgyMmE5YWQzZWIyNDA5OWIwMzJhMWI2MjdiZWNmZDdjNTgzMWU5OTI3ZDRiYWM0MGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhOGY3Y2Y0MDQ2NjU5ZTI2ZGZkMDc3OTc4NjBhMmVmMjY5Y2Q2NDliZDcyZThiNWJmOGUyZDU0NWQxMDQxMDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU2Njc2YzBhMTc5MjdjMTA5Y2Q4YTdlZGQzMjU4NTRjMGNmNGE3MjFmODhhYzMwNjZkNDA2YTNiZGE2MWI1NmYifQ"
+        },
+        {
+          "resource": "repo://.github/workflows/pr_labeler.yml#L61-L91",
+          "version": "repo-lines-v1:sha256:63cb3e566daf03df224765c98daf9a54af3120bced9b0db6dee10f505577c625:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkZDVkY2FjOGRkZWNhZmM5MzE5ZjMyZjEwYWU3YWY3YWQ5MTU1MWFiMGE0NTI1YjBkY2U3MGRmMjkzYjhjNDQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4NzA5MDgwYjM5ZjQ4YjUwMzQzMmYzMTg0MDgxZTk3YzAyY2E4N2I4ZjVmYTk3ZjMwMDZlM2U5YTgzZmRmZGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU5OWVmYzA5N2Y4ZmZmMGVhNjkzOTQ1M2EyMDk1YjVjODkwNmQ4ODJhOGNlZDU1Yzc1NDM3YzFmOTQyZDBhZTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkzYWNhZjUyYmQwYTk2ZjhiMTc1ZjU5NDMzNjVjYjI1YWVmNWVmMzNmMTY1ODQ0YjU1OWI2ZTJjMDcyOWU3MDgifQ"
+        },
+        {
+          "resource": "repo://.github/workflows/pr_labeler_backfill.yml#L48-L170",
+          "version": "repo-lines-v1:sha256:bc076f7692c3f4b2ab4ad41de30bca4d2ff4640dac0e54b20f4b2492d24490dc:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNDhmNzMxOTQxMGZjN2ZjYjIxYjEyOTFkYjIzNmM4NmViOTcxZmQ0MmViMjljNGRjNTMwMzU2NTFjNWU5ODlkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3ZTlhYWRiZjI1MTJjNGI0N2QxYzAxY2YwMDlkMWNhODE0OTk0NGY2NDNhOTljNTM4MjAyN2U0ZGRjMzM3YjQ4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmN2RkNjAzMDk2MWM2NmVkYTZkNDYxOTMyYjhhZjYxMjU2YWUyODNlYjQzZWY2Yjk5MmQ0NWFmODQ3OTJhMGVmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MSwiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1NTIyYzQyY2QxOWM2ZDAzZDgwOGM0NTI3MjA1NTI4MjViN2VhMWM1YjQ5MWIyMTg1MTFjYWM3NDE1Y2Y5ZDliIn0"
+        },
+        {
+          "resource": "repo://.github/workflows/tag-external-issues.yml#L43-L110",
+          "version": "repo-lines-v1:sha256:b2dff5177be492d8e98caea5aae3f2bfc88affab11696e4a6fb1bf5cdfc9eb65:eyJzZWxlY3RlZExpbmVDb3VudCI6NjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5ZDgwMTU0ZWQ0MmZjNWM3NzliMTMzMTU3OGI1OGI4OWM4MDFlYWNlNzRmMjRjZDQ4ZWI0YTIzNTc5NDBhOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1MTQ1MGIwOGRiYTM1YzJmMmE4NzYwMjg5OWJhNzhmNDRiMjVjM2Q2YmQ0MTA0NWNlOGRlZmQwMDU0OGM0ZWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY2NGNiOTdkMGJlNTBjM2YwYTBlZTRlZWQyODkzMTQ2NGE3N2Y3ODYzMDlmYTlkZTZkMGYzODQ5NDMyZTFlOTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM3MmFlMzk1MmIxMDhlNzc0ZDI2Y2UyMzIxOWYzZjhkYjQ3ZDRmOWM3MTcxODc3MjYwYjMyZTdlODQzMDNhMmYifQ"
         }
       ]
     },
     {
-      "id": "claim_145e42c12e7c4254ac76d919e2061d42",
-      "statement": "The release fan-out bypass-warning workflow is advisory rather than load-bearing: it serializes per-PR updates, reads live labels to handle label-event races, and maintains a sticky warning naming touched release components while either fan-out acknowledgement label remains.",
+      "id": "claim_ecf7c1f94048445dadd86c593f83786c",
+      "statement": "The unchecked-issue workflow closes external submissions that bypass issue type/form labeling or required template content, while exempting internal users from the remaining checkbox and section rules and recognizing transferred issues; it comments before closing as `not_planned`.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/release_fanout_bypass_warn.yml#L1-L44",
-          "version": "repo-lines-v1:sha256:bbc7459b6f26cce7425c50dc7584fc019f5ea2b0f7e9a7e4660f53354c55dba0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhNTU3NWI2Y2I1NjBjNDExOWNhNGM4MDI2MTQ2M2Q2NmYwNmJmZTE1ZmUyODhiY2RkYjAwMWY3ZmRiMGRiOWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2ZmI4YjNiMzEzZjJlZjQ4YWQxM2QyYWZiYjEwNWM5MzdjYWFlMmRhNzZlZDNjOWI5NDc1YTU2ZGE4YTJkMWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhMWUyYjRkN2ZiMmE0NTE3ZTc2YzNmZmY3YWUyYjExZDM0YjNjYzJhMjExYTMyZGM4N2MxZjk0N2I1NmI0NTkifQ"
+          "resource": "repo://.github/workflows/close_unchecked_issues.yml#L1-L16",
+          "version": "repo-lines-v1:sha256:64e9e456fbfbbfe5ec1006a1936290642a2b74f9272eee53f0fe6b7cfaf6fcfe:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZlNjJiMjI0NTc5NjFkM2FiYTZmZDJjMTdhYTY0OTBlNzZkMzcyMTg1MmUxNDYwZDAyYWM2YzUyZTU0YzFmMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ3NDAwMWZiNmMyYTczODM4ZTIzOGZkNjc0NGIwMTJjM2ZmZDBkYjUwNmNhYTdhZmZmM2QwNTk4MTg1YzFjZWYifQ"
         },
         {
-          "resource": "repo://.github/workflows/release_fanout_bypass_warn.yml#L159-L230",
-          "version": "repo-lines-v1:sha256:fe1464715d18fbadf75dbd70e98a60fdad3f72cb31331612e884f26b1ca8c22c:eyJzZWxlY3RlZExpbmVDb3VudCI6NzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiNTJmYzlmNzY3NDQ2MTJjMmJhMzMzMjcwZGUzMDA1ZGQyYjViOGEyY2RkOTZkNGNiNzRhODliODc4ZDk5YTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhMDY0NjZlMDc5YTYwZmY3MzQxMjYzNWRlMzk4YzBhZjk1N2UzN2EzODZiMTE0YTY3ODhhOTczNTlkNDViNmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlMzU3ZDMyODBjNjRjZmUzZTNiYjEwYzdkZjE3NzJkZTIwNDA0MmQyNjgyNTgwZDUzMjA5YjcwNzg2NTI0ZGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkzYjA1OTc4OTYyMWM0YjJhYTk2NTk3ZGJkNTQ0MWY1MjEwNmU0OWY1YmZiN2FiZjVlNzdjODlhNDQ0M2VjMDAifQ"
+          "resource": "repo://.github/workflows/close_unchecked_issues.yml#L194-L235",
+          "version": "repo-lines-v1:sha256:5404ac1e922543086f3f3babed73a864a0a5828a2bb72eb35f6c7851702d46d8:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlMmZhODZjNTFlMzNiNmI0MTJjZWM2YzczNmVmYjk4NGE5Y2JlZTVkMWVjYWRkOTBlOGUwMzM3OGUxYTYwOTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkMDc3ZTBiZTkwNTE4MmVlMjI0YzU4MjA5ODEyYTVmZmQ1ZTUyMjk1ZDk1MGZkY2NmYTU4MThjNjExMGEyYjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNjZmI3NThjZjdjMWI5YjQ0NTk1Y2MxNjcxZTkxZDMzYWNkODlkM2Q3OTg3MTkwMDYyYjU3MWQ3YjIzMGQ4YjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
-          "resource": "repo://.github/workflows/release_fanout_bypass_warn.yml#L57-L106",
-          "version": "repo-lines-v1:sha256:a67d1e82b5ddddbbc73d1928251ac008b6dec56ab82c11cbe211cd7e1d34b8f4:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjllZTViMGMzMThmYzJmZjc4YWM2OGMzYTMzYmYyNmFlY2FmZTk3NDkyYzEzOGI1M2Y0NzE3YTQ1MjFhZGJjMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU0Mzk5NDc4OWM4MWE2ZGFlY2IyMWQzOWU2NGZmYTliODA2ZjczYWFiNjQzMTQ4MGFmZmY4MzE3MTExNTA5ZTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI1NDIyMTM3OTkwMDk0ODZjZGI1NmY4ZjY5MWEyMGU2YjQyYTg3ZmE1ZjMzOGVkNjcwNzA2NjllYmFkMjU3YmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJmMmFmYzM2NGI0MDY3ZmJhNThhM2RhNGUyZDZlNDBhNGZmOTE3NDNlYmY3YmYwYjFiZjQyNGY0MzcxYWVmZDkifQ"
+          "resource": "repo://.github/workflows/close_unchecked_issues.yml#L96-L192",
+          "version": "repo-lines-v1:sha256:f0feb53f75331f13fbe836e6058af8bedab03109d6e8323a3940e637c0ce9b5a:eyJzZWxlY3RlZExpbmVDb3VudCI6OTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlODBiMTI3NTFkNzRiNzkwMDJlNGNiODA5ZjFjODFiMGNiZjdmYjI3ZGU4ZGZjOTQzNjgzODU4YjI1YTUyYTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM4ZmFjNTc5ZWU5NWRmZWU0NWY2M2ZhMzI1NTcxMzg2YTg4NWFiYzM2YTU3MDU2NDlkMjA1MzhlNTU2YTQwZDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ4YmJmZTIxYzMzMGQ4ZjdkYzQyZjBkNWYwNDlhZDcxMTM0YTZjYTNlMDhhNzE2ODk0YWZiOTQ2MjhlMWM5Y2UifQ"
         }
       ]
     },
     {
-      "id": "claim_52a8d7508d764dbfb7c839b95a04b87c",
-      "statement": "The post-merge release-please fan-out watch uses full `main` history and tags to detect managed components whose delta since their manifest-derived release tag contains no release-relevant files, then flags only matching open release-please branches; it is advisory and skips a component temporarily when its release tag is not published.",
+      "id": "claim_e98421c21e2a46959cd332ab9b49a2bc",
+      "statement": "Daily topic-manifest sync merges discovered repository `topic:*` labels with existing choices, preserves choices absent from the repository, refuses an empty discovery, and maintains a single automation PR; its manual classifier mode is read-only and uploads classifier scores as an artifact.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/release/check_open_release_fanout.py#L1-L27",
-          "version": "repo-lines-v1:sha256:50a4a407380c34ce51f97e257717bd6755bb4a08f84554f77dfecd491eb1ec03:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3NGEwYzVkZTg3MjgzZGRmYzA5YjU5M2ZhOWRkMGFmNjUyMDhkNDI2ZTVlMjJjNjFmNmQ5N2I5MWM2NGRmNjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhZjFmYWIzYjUzN2U5ZDkxOTEyNjdjODQ3NDA3MzQwYjlkOTIwMzQ4ZTJhMDc4MTgyYjY3Y2Q3MjFmMzQxNjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFhYWY3NjM3Y2I2ZTdlNWRiODVkNjM0Mjc0NjAxNGRmMDQxY2NkNTU4YTkyMGIyOWViNmFjNzE5ZDdiYWY1YzIifQ"
+          "resource": "repo://.github/scripts/labeling/sync-topic-labels.js#L3-L27",
+          "version": "repo-lines-v1:sha256:57b3ad20618322f9aaffcc7284627ea895a85f96c16fbf7392fc3706d66bcccd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4ZWQxMWQxYWQxZDBhZmNmNzU1Y2EzMGZiOGQwNjE5NDY5NGRiZjFlMGJmZGY3YmNlZTI1MDNmZTYzMTRkYmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4ZTk1ZDUzNDFjZTVhOTE4NzgwYjgzYWZlMDFhMGJkYWQxNDUxYWFiNjMwNTljMjMyNjZjNmFlMTZhOWIwZTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI2NjE4Y2QyYWM2MDYxMThmZDEyNzFlZmQ5MTU2YWY3MGRhYWRmYThiNjU3ZGQ2NTRkZTg3YTQxNWZkYmZkNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNhMTg3OTJkNjEyODgzM2Y1NTQ4MTdhZjdhZjAyZGI1NGVjMGI5NGU0YzJhYmNlOWIwZjEzYTNkYmRlYmIxOWUifQ"
         },
         {
-          "resource": "repo://.github/scripts/release/check_open_release_fanout.py#L156-L271",
-          "version": "repo-lines-v1:sha256:9ba9e41c22202ba53b8ad6dcf7e675289c998ccee4c1dad505c2831afbbace93:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlMmY2MDBlZmQzMmNlNDc3MzI5NjEyYzA4MmMxNjgwZmFlYjI0ZDRjNjY4ZWJlZDM5MDU1YmY2Y2IwYzEzNjhjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNjIzM2IzZmZlYTMyYTIzZGY1MzA2NTM0MzQ4ZjJkZWU3NzZhNWE2Zjc0ZmI1MzMxNzVkZGM1MzlhOGZlNDY0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyNDUwOTMwMmQ0OTkyMjUwMjc3ODY5MzQwMTg4ZjZkMmJjMGY3MjExMmFlMWJjMmM1NjZkNGRmMTc5NDE1YzcxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZDQxMzQwY2MyMzlhMTU5Y2U5YjYwMjJlOWY2MzIyODMyZTJlYWQ3NmNhZTllNDc1NGQyMTBlYjhmYjZkNWU4In0"
+          "resource": "repo://.github/workflows/sync_topic_labels.yml#L3-L64",
+          "version": "repo-lines-v1:sha256:14c7724b5b5770c41a317d0334cc160b39b94ea8599eca839b625b251709c16e:eyJzZWxlY3RlZExpbmVDb3VudCI6NjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5NmRjNDgxNDlmNWE4M2QxZWQ2ZGJiMzliYmM3ZTJiOTAyYWEzZDM0ZDZiZDVhZTRiMjkxYjY4ZGYwY2E3OWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlZGFmNWYyNTgxMmM3MDViOTA4MzIyNTczOWE1MzFjZmY5NmM4MDE3M2UyMTJmMzAzZWZjYjg5ZWU0MDc3NzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5NTM1OTM4MTgyYThmNGQxNjViM2ZhNjI4MmUzOGY2MzNlYTdiYTc1NmQ3ZmM0MDEwNjI2YzliYThjZjM4NTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4NjE5ZjcxZjhjOWVkMjI1OWI3NGU3YzAwODc3ZjY5NzgwNGIwYWViMThkZGQ1ODY5Nzg3NzRjN2JiMDAwN2YifQ"
         },
         {
-          "resource": "repo://.github/scripts/tests/release/test_check_open_release_fanout.py#L197-L254",
-          "version": "repo-lines-v1:sha256:e1f755457c3444a541f2a2b0a1983662e795ec310b766e230dfe88a627734773:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhOWM0ZmI5NjZkYTJmMjg5YzlhZTM1ODQwY2ViZTFiNGY1YWNjOWRlODVlMjE4MjFjYTQwMGY4MGRlODhkMTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MTIzZjUzNzZjNGExM2Q5YTM3MGM0ZmZlYmVjYjlmNjYxOTliMmM5NzBhYWIzOGRkOGI4YTVjYzk4NTZhMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODQwNWExZjUyYWNmZmY2ODFjODA3NTY0YjU5OThiY2Q1ODg5YzhmNDRjODQ3YzhhN2ZiZjc3Njg4N2MyMjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/release_please_fanout_watch.yml#L120-L205",
-          "version": "repo-lines-v1:sha256:5804e3e55c5d9db2e704748307a83b103b7f2b8fda6cf820184e2afc6a6a5b8b:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk1YmFlYjYwMmQyMDAyNmMxMDNhOTBhMGVkMjU4OTdjYTJkZmRkMTg1ZGRkOGVhYzA0MjU2MWQwNmQwYWFmZjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlZTRkOTEzYjMzY2YxMzhhYjY2NzNhMGFkZDJhOGM2ZTdmMWJjZWFlMTY3OWY4MDFhMzIxMGVjZWQ4NWU1OGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkYjBkMTY1MmUxNDQ0YmE0NDg2ZmUyNzE0ZDA2NjA1M2FhYWY3ODc1Y2VkZDJiM2E5YmRhZDRiMjYwMTBjMDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkzYjA1OTc4OTYyMWM0YjJhYTk2NTk3ZGJkNTQ0MWY1MjEwNmU0OWY1YmZiN2FiZjVlNzdjODlhNDQ0M2VjMDAifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/release_please_fanout_watch.yml#L17-L24",
-          "version": "repo-lines-v1:sha256:90c8dd147c699fdc356de8305607a4256358af6e8246a56484c8ac8d4632627b:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjE5Y2I3OWExMDg1ZDU2NTIzZWM5OTNiZTk1NjAzZDMxNzMxMmU3Yzc0NjMxODZhMTBmYTA4MDc1ZjM1NzYzNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWZhNmU2NzFkNWQ2ZWFkNWI5NDlmMGFkOGM1YzM2MjM0MzQyMDg2NmFhNzk5NWIwY2UwYTJkZTI2MGY1YTJiZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjNlNGM2ZDY2NTVmZDcwYzAzNmU0ODQ2NmQ2MDA5ZWVjZDYwZDY2ZTNhYjc0ZDM0ODE4NjhiNzM4OGUyYTAxOCJ9"
-        },
-        {
-          "resource": "repo://.github/workflows/release_please_fanout_watch.yml#L55-L94",
-          "version": "repo-lines-v1:sha256:e0ef27082af9164b0ca913481714951245c9f6b545e289a3ae6c1550a449229e:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwYTYxMmY1YTBiMDRkMGVhZGQ3ZTM1YzVmZTBiOTc0OTdkNjE4NWJmYTQxM2EwZmM2NTQzMmM5YTZmZTE3NWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFiNWQ4MmM1OWFmYTE5NzUwMjY2MmJhMTllNTU5OWI4NDZiMDgyY2U1MzUyZWYzY2Q2Yzg2MTE1NzdhNGY4MjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZlYzdmOWEyMmU3MjliYTUxOWVlZTEwOWU5YWNiMDAwNjRmM2ZjZWE3OWI1OWQ2OGQ1ZjRkMjEwMmU5Mzg2NWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdiMWE4MjhkYmMxMWRjZTYzYjhjZTg0Y2Y3MjQ5ZmM0ZjQ0ZjUwN2I4NDM3NzY3ZThhMDM1NWUzODljYjFjYzcifQ"
+          "resource": "repo://.github/workflows/sync_topic_labels.yml#L66-L140",
+          "version": "repo-lines-v1:sha256:1bf3cac770c5f0e53b2464b3625cb71e4886c3d64796efccdfb91af9e25e2322:eyJzZWxlY3RlZExpbmVDb3VudCI6NzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImExOGVlYmQyYmI5YTEwOWQ1YTY4MzQ1NzhmNzFmOGM4NWZlMzk2YWE4OTVmZDNiYjk1NDU1ZDIyMWIxNGVjNDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmNTU5NzljZTczMDIwMzNlNmIyZmQ3ZDg4ZjUzN2EzYjhlMDkxZWEzMDVjODExZmZhMTI3NGJmNTc2NGVhNWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ0NTM2ZjhhOGQ3NDBmY2QwZjEyNjQxOGNiOWNiYjg0NDU3MGMyMTNmYTA0MTg3NTEzZWJhOWY3OGM5OWY1NmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     },
     {
-      "id": "claim_cf3a39b696984e17bb058326236f84ef",
-      "statement": "The dependency-freshness workflow runs only for release-titled PRs, advises on stale bounds in changed release manifests, then builds the selected wheel, validates wheel metadata, and installs it with dependencies resolved only from PyPI.",
+      "id": "claim_7cb594a34d2c479fadea6115d2e5e04c",
+      "statement": "Dependabot lockfile repair permits its contents-write path only for same-repository `dependabot[bot]` `dependabot/uv/` PRs, validates that the changed files are trusted-configured uv manifests or lockfiles, regenerates locks in a credential-less PR-head checkout before minting an App token, and pushes only staged regenerated lockfiles.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/release/check_dep_freshness.py#L488-L597",
-          "version": "repo-lines-v1:sha256:6bf2416b826fa6619a2dba51403042a9c129429f0e46bbcfe195bfed23dc4000:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjMTcwNjc0MzQzMzU0MzA3N2MxZDE1Yzk5MTY5MmQ0ODE0Zjg1ODk4ZThmNWJlZDg0Y2FmZmM0OWI0MWU0ZjlhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNjIzM2IzZmZlYTMyYTIzZGY1MzA2NTM0MzQ4ZjJkZWU3NzZhNWE2Zjc0ZmI1MzMxNzVkZGM1MzlhOGZlNDY0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzMTFkN2I0Nzg0NDYwNmEyNDhmMzlhNWNhMDc4OGEyMzk3MjZiYTM0NWUyZTFhNWU1MWEwYWI5ZTVmZmIzMjQxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1NDhkNzQ4M2QwNjBmMTcyMmUyNDUzNjg4ODMzNDI1NmI1NDkwZThiYmU4Njk4MjA2NzZjYTllYWYzNTA5Y2M5In0"
+          "resource": "repo://.github/workflows/dependabot_lockfile_fix.yml#L17-L71",
+          "version": "repo-lines-v1:sha256:d570dd9c989d882f08ec1d2dc1ff0cabd91f9c0df7e1b6d8fb03029429a1fbd5:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5ZDgwMTU0ZWQ0MmZjNWM3NzliMTMzMTU3OGI1OGI4OWM4MDFlYWNlNzRmMjRjZDQ4ZWI0YTIzNTc5NDBhOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4MmMwOGVjOGZlM2Y4NjFkZTY1MjY0MTMxNmY5MjFmZmE4NzZhNGUzYTQ5MjRlZGI2YzA4Nzg4NjZmYjAxYmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAzZTM1MTZlNTRiMTUzODI3NDRmMTBiMTBlNzIxZTMyODQ0MjkxZjk2ZWRmOTViODZiNmQ0NmY0NzJkNTVmNGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZmYTI2NDdhMDg2ZmRhM2E0NTQyNDEyMjIwNzgxYzgwZmMxOGZjNzZjODNjODA5ZDVmOTYxNzdjMTlkMGI2YmIifQ"
         },
         {
-          "resource": "repo://.github/scripts/tests/release/test_check_wheel_dep_freshness.py#L802-L827",
-          "version": "repo-lines-v1:sha256:e11238d9772edb387f6b1a444c9c365a6ad532d6a62030870c8f564c0703f285:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwZmUyNmFiOGM4MzdkNDM0NDEzNmQxYmUzOWE1MzM0MzAyYjI5NzdlMzE0OWVlMzc3ZTk4MDM4MWM4NDllNGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlZWE3YTFmZDE1NTc3ZjQ2NDc4NjlhNTNhNjA4NzU3YWZjNmMwYWViMjU0YTliMmU3OTNlMGJhZjc5NDc0MjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZjMzdhNzU1ZmViOWE3ZDk2NWZiNGZlYmRkNjU4OTUyNzMyNDUyMTA5NzBmN2JmYTg0ZDk2MzM1MDQ1YTU4MzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+          "resource": "repo://.github/workflows/dependabot_lockfile_fix.yml#L214-L285",
+          "version": "repo-lines-v1:sha256:5936e70109259ac7c2c803b7dc174a39373a4dcd0444efd1af34b1e48548bd84:eyJzZWxlY3RlZExpbmVDb3VudCI6NzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1NmNjNzEzZjZmN2NhNTgyMDIxYWVjZmZlMmQ0NWQxOTBkYTUxZTU4ODY3YzBiMjVjNzZmZjhiOTYzZDUyNGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwODMwZjMzZDEyOGMxYmM2NjgyM2ZiNGRlNjE0ZWY0ODY0YTAyMjI1MjRjY2ZkYzlkMGVjZmRjMTdhNDVlZTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdmOWFlZTg0MTg4ZTc4ZTU4Njc5NmFlOGFiOWU5MDlhZGNlMWRiZWIyZmYwZTFjYjNhNjU5YzY4NjhmZDQzMTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
-          "resource": "repo://.github/workflows/check_dep_freshness.yml#L17-L123",
-          "version": "repo-lines-v1:sha256:56950635b94d272f9e7d09750534be0de8dad60d2e829bc49bf3bf79a113d31b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlOWQ4MDE1NGVkNDJmYzVjNzc5YjEzMzE1NzhiNThiODljODAxZWFjZTc0ZjI0Y2Q0OGViNGEyMzU3OTQwYTk1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkNzBhN2Q0NWU2N2FjYjVhZWVjMWZjNzc5NmM2NTYyMzY5Nzg2OWQ4ZmE3M2Q5OTY1NzBhOTRhNWViNmQxZGI2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2ZjFkNzBkNzJiYWQyMzFkNDNjNTc1YWNlZjY5NDY1ODBlNDM5Yzg3OTc5NGVkMmVhMWY0YTQwMzQwMjQ1MTcyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3MDlmNTY3YjhhODgyZTU5MmIyYzkyYjdlNzJkMGVjY2UwYTc5MjllNDgwMGQ1MWE3ZDM3ZmVjYjg2YjBkYWIyIn0"
+          "resource": "repo://.github/workflows/dependabot_lockfile_fix.yml#L73-L212",
+          "version": "repo-lines-v1:sha256:9146cb94f3576412c034c459d6c0be9b700c2f6672d781402ececdcfeb8bb8b7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5ZDk3YzViZjNiNWRmYzAzZTI4YWYxOGQzY2RkZWM4MGI0MGI5NWJmYzk5M2NhNjRlMGUxNGU3YzZmYTlkNTRjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NjlkNmI0YTA1Mzc1ZDVjNjc0NjE4MDc1ZTk5M2QyZmVhYTRlNTEwMGVkNWE5MjIzMjg5ZjFiYzhiMzc0MGMwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxNDQ1OGU1NTNjNjBlNDNkMmQ5OTM0ODZkY2NjM2ZkOWNjNGVjZWMwMTk4ODJlMjkxNDAyOWNlMTg3Njc1NjY5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMTVjYjA5YTRlOTgwMzM3NjM0ZTc2NmI0MTdiZjY3YjllYzEzNWJhODQ1NWU2N2JlOWM0OWE1M2JhNmU0YWM1In0"
         }
       ]
     },
     {
-      "id": "claim_58e4dfa364a0410e8ba4cf879f9de951",
-      "statement": "Manifest dependency freshness is advisory for bounded non-local dependencies, but indeterminate PyPI queries preserve an existing sticky warning; built-wheel validation fails direct URLs, unavailable compatible metadata, real Python-coverage gaps, and stale repository-sibling metadata.",
+      "id": "claim_9ee2fc6d98564475a2873a80d24c5a38",
+      "statement": "OpenWiki Update runs daily or manually, stages only generated documentation paths after restoring its workflow file and running hygiene, then uses an App token to maintain one repository-owned update PR; it verifies the PR's base, head repository/ref, exact SHA, open/mergeable state before attempting a SHA-pinned squash merge and retries only merge-requirement responses.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/release/check_dep_freshness.py#L270-L378",
-          "version": "repo-lines-v1:sha256:6837a4ad99c955daaa2b4583e65af82d1b8ccf00e10a2f277c2ffd6474c0edde:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2NjE0MmU4OTYyZjZmODc4MTNhOGJiZjIzNDQ2N2UwNGMxNzYxYTM5MDI2Y2ZhZjlhZDI5YWM1ZjQ0MDYzYzRhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkNmFmZWU3OWEyZGM1ZTkzMDlmNDYzM2Q4YWFmNTgwOWE5MzM5ZGQ1YmUzYzk1OGJkMWFhNjk1ZjM0MzM2YmIwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4Y2M0YTdkMWNjNzk2YWJhM2U0NjcyMzMyN2Y1MTdlOWY4MTE5ODJkMjUwZjA3MDI5ODZlNGI1NzY0YWQ5NTg5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1ZWU5YzAzMzM3NmY5OGNlN2YwOTNhMDdmNzZiNWQwMDhjMmI5YjcyYTE0NGU0OGY0N2Y2ZTYxN2ZhNmYxYjFhIn0"
+          "resource": "repo://.github/workflows/openwiki-update.yml#L1-L54",
+          "version": "repo-lines-v1:sha256:ff88b932af9a52be6f20ca0d85512905414e3bc765864ceddc434adee47b89f3:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2MDI3ODdhZjZkY2MwODM0ZGUxMjFjYmIxY2I5NWY5NDU5YjcyMWVhYjAzNDlmMTA1MDFiOTk2YzFjNzdmZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYzMmY3OWIyM2Y3NjVkODRjMmViOTk1ODQxOTRkNmQ3Njc0ZmQ5NWUyN2JiMDFhMGNhYjRkNGYwZmUwMzllMmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhkZWVlZWUzZTEyMGQ5ZDEwNGI3NmU1YzcxYTYyMjZlNDVjMDkzNWNiNWM2ZjI1MTIyZTUyNTdmYjFjMzgyNDIifQ"
         },
         {
-          "resource": "repo://.github/scripts/release/check_dep_freshness.py#L488-L597",
-          "version": "repo-lines-v1:sha256:6bf2416b826fa6619a2dba51403042a9c129429f0e46bbcfe195bfed23dc4000:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjMTcwNjc0MzQzMzU0MzA3N2MxZDE1Yzk5MTY5MmQ0ODE0Zjg1ODk4ZThmNWJlZDg0Y2FmZmM0OWI0MWU0ZjlhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNjIzM2IzZmZlYTMyYTIzZGY1MzA2NTM0MzQ4ZjJkZWU3NzZhNWE2Zjc0ZmI1MzMxNzVkZGM1MzlhOGZlNDY0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzMTFkN2I0Nzg0NDYwNmEyNDhmMzlhNWNhMDc4OGEyMzk3MjZiYTM0NWUyZTFhNWU1MWEwYWI5ZTVmZmIzMjQxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1NDhkNzQ4M2QwNjBmMTcyMmUyNDUzNjg4ODMzNDI1NmI1NDkwZThiYmU4Njk4MjA2NzZjYTllYWYzNTA5Y2M5In0"
+          "resource": "repo://.github/workflows/openwiki-update.yml#L130-L177",
+          "version": "repo-lines-v1:sha256:419b3331e41633de16d79b04a3b4ba0015f916057b9cdb0313da220e3b100881:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmZDA0MDBkOThjMjAxYjk3ZDU5Mzc1ODk5NmU1ZDU1ZGQ3MzcxYWEyNDdkNTVhZmYwNjVhMmM2NDg3MjdiYzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIxODdjZTRmMDJhYjRmY2Y3Y2Q4MTc2ODMxNTgzNDVjN2ZjNTI0OTc5MzEwMWMxYWVkNWM4NGMxNGViMjg3ZmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBkYjg3ZmRhZDY1MTFiYzM2MDIyMGE2Mzk5YWUwNWQzMWY4MzVmMTY0Y2VlN2I2NWFmN2IzMGUwZmIxZTUzNzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
-          "resource": "repo://.github/scripts/release/check_wheel_dep_freshness.py#L821-L947",
-          "version": "repo-lines-v1:sha256:986f7156ad3fdbd3846e71bba473c1cb8c79d3ab31b6a440471477463002bf5a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhYWNiZjhhZDJhMTJkY2Q5MmJlM2Y1MzY3YzkyMDg4OGQwNDRmMTVlM2ZmOTlmZDQ4NTYxZWVhYjdmNjkwMDdkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhYjUzNWJlZDc2YmEyYTM2YWU3Y2Y5Y2VhZTY2OWEzY2UyYjE3ZmYzOGM5ZGUyNWUwOWU1M2Q4MTY4NTMyYjNlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4Y2M0YTdkMWNjNzk2YWJhM2U0NjcyMzMyN2Y1MTdlOWY4MTE5ODJkMjUwZjA3MDI5ODZlNGI1NzY0YWQ5NTg5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1ZWU5YzAzMzM3NmY5OGNlN2YwOTNhMDdmNzZiNWQwMDhjMmI5YjcyYTE0NGU0OGY0N2Y2ZTYxN2ZhNmYxYjFhIn0"
-        },
-        {
-          "resource": "repo://.github/workflows/check_dep_freshness.yml#L125-L210",
-          "version": "repo-lines-v1:sha256:97beaf03345ab8fc084d04a610d7f255ff0c925208ae159edf07acb1ef5217bc:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjMjcxODZlMGIwNWFmODJkOGJhNGZhZjE0ZTU0YjE2ZmZjNjc0ZWYyZTJjZmI3ZTYxYzQ0MDBmYTI0ODI3MzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjViM2JkNWRkMTM4ZDdjZDQyMGI5NDJmYWQ3MWJlODViNDA4MWYyYzE4NzU1YmM3Mjg3YjM4OGRkZGNhYjdiMjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+          "resource": "repo://.github/workflows/openwiki-update.yml#L56-L128",
+          "version": "repo-lines-v1:sha256:913205f2dd3df75dc1fa078063225cfa0dc2e91950fe92b1606b243ed31cc939:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxY2ZmNGFkMzNiYTkxYjE0OGUxYjFiODI5MGI4ZmZmMjdiMjAzZmFiZmVlNTg3MDI4MmRlMzY3MzgzYjFiZTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3MDRiMzFhNTI5YzM0ZmRhOTBjZGE1Mjk0YTk4MDRlZWJjOWU3MTM1MzcyY2U0NWE1MzRkMmJlOTI5MWUzZDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZmYyODQ3OTI4NTg4OTE4Y2FlMDJmMzhmMTYzZWZhNWZiN2EwZjlkNmMyNjZhYTEzZDZkZGI1M2Q1N2JmNTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ2ODAwNTNjZDE3ZjU2MDljMGFhMmIyMDQwMmFkOGNkYWY0MDBlODE2MTU2ZmNiY2UxNTFmNTFlNDcwOTc2OWMifQ"
         }
       ]
     },
     {
-      "id": "claim_48f1792cf0e54d5a8bd2b65697248800",
-      "statement": "The manually dispatched Harbor workflow resolves one model, validates resource limits before calling `_harbor_run.yml`, and bounds the shard pool; the leaf validates required credentials, supports best-effort snapshot prewarming, and rejects unsafe dataset and agent combinations.",
+      "id": "claim_0e0af98166b144d696052e45f56f4212",
+      "statement": "Curated release-note automation executes helpers from a trusted `main` checkout and treats release-PR data as untrusted API input; it accepts only validated same-repository release-please PRs and authorized maintainer commands, and applies notes through a non-force App-token update before explicitly dispatching the required release-note check for the new head.",
       "evidence": [
         {
-          "resource": "repo://.github/scripts/tests/evals/test_validate_harbor_limits.py",
-          "version": "repo-file-v1:sha256:7e7665f5a1c81d69076b8d016d346372e661e182520a7dd6b3efc1ebb907c644"
+          "resource": "repo://.github/scripts/release/release-notes.js#L181-L223",
+          "version": "repo-lines-v1:sha256:094c44eb808ae0be3b878e2a5b1c9082b61fe145336c4c67004a242b5b906f5c:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhNjVkNWZlYjBiOTk2NjFhYzg2Mzg1NWRmZDgzNjhmNDE2NzVjMTZkMzJmMTI4ZGRjYTE5Y2JhYzQ5ZGE0MzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIxNmM3ODQxYzEwMTk4Y2ExODEwNjFlZThlOTRiOTMyNzRmMmE1YjdiOGE4YzAxMzQ2ZWNhYjVmNTJiMGY1ZTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE0ZGI3ZGQzMmJkMDJhNzI0YWMyMjI4OGVhZTMxOWI3ZDdhODlkM2Q5YzlmMzA2NmJlMjIxOWM1Y2U0NWM2NmMifQ"
         },
         {
-          "resource": "repo://.github/workflows/_harbor_run.yml#L267-L332",
-          "version": "repo-lines-v1:sha256:b4673960f206d6a7e58f8c39f6f1cfffd0488831f1d0eec33ef731c31c39fc14:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMGExN2RmOWI4NDlmOWExMDcwODdiN2M1YTYyZmNhNjkyOWU2N2RjMGY4NDNlZDQyNTIyYTg5NzgxOGMxNTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxMjI4ZWY5NmUzMGU4MGJjMDhmMTIyNjI1MDg1YjBmYzBjZTQzOTAwODU0ZDg1NWM1MDdjYjFiMTVlZTY0NGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjllMjM5NzE3YjYxZTUwMTNiYmRmNGViYzdiMDY4ZTNmZjg1YzY1YjFhMDU3ODNkZDk4OGM4ZmYzODAzYTllZTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNiNGUzOGExNTU5NTcwYjhjYmZkYWMyNjRjNTM2NTE4YzFkNjY3YWU1ZTAwMGFkYmViMzI1OWQ4YzhiZDY5NTkifQ"
+          "resource": "repo://.github/scripts/release/release-notes.js#L337-L341",
+          "version": "repo-lines-v1:sha256:a8dd4c343f353c0e6a9220cef1f8d688dcd75ac3e8d9e0cc8061335aec2ef90e:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjYwNWQwYzM1NDUzZDNlYTgwMTJkNzZlMmFhMDNkZDk3ZTZkNGIwYjY3ODU0ZjBkZGE2YWE5NzUzNTk2ODVhMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNmE4NTY3NzU0MWU1YjMyMjEwNGZhMDgwZDg3YTJkMTZlMmFkM2ViOWZlMGQ1NDk1N2E2NjczYTEwZDk4YmI1NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTllOWNmNDQ2MjViNDNjNjQ4ZjkwODBiYzUyNGZmOTgwM2FlMTI5NjFlNzZkYjVhMWRkOTcxYjc5ZGUyZmM3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDg0ZWJmNDllNjJlNWNmYjgxZTk5OTdkNjdkZTg4YjQ3YzY5N2UyYmY2YmQyZTFiNTdkMzEwZGVkY2IzYWJlYSJ9"
         },
         {
-          "resource": "repo://.github/workflows/_harbor_run.yml#L396-L514",
-          "version": "repo-lines-v1:sha256:5b2d9338c166d6e47f537cddc3500613f3bac9474943672072d4004529ef987d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMDQ0NmNmNmJkOWM3OGI0Y2U4NDkzZDc3ZTc2YTVmZTdlNTljYzgwYTQ2MmRiNGRmMzU0MmIzMDJhNzhlMzg5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZDBmN2YxZDZmNGNjMDJhZjA4YjFkZDVmNDM4ZDFjNDlmMGMzZjRkY2Q4ZTBhYjEyZjU3MDI0NGQ3Yzc4OGZmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyOWEyYTNkNTM3ZmVmYzdmMTdjOWVlMzY1NmQwM2ZkNjAxMjBjMzk5OTRlNjQxYjNlNTU3MDEyN2QwY2MxMTFmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjMTQ0YmMzODJjMGFiNTkwMzhlODIxYTRlNDM4OGQ4MzBlOTlhZTNmNmZjNGU0ZGZiOWI2ZGFmNzU4NWJiYmNiIn0"
+          "resource": "repo://.github/workflows/release_notes.yml#L1-L13",
+          "version": "repo-lines-v1:sha256:28f2a8a087b37f7011f2c8264a27fec0f2b88ff62ad7d42675936e4d7c4537f4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI4ODJhMjI1YzVhYmYyNTQ4NmQyYTMzNTE1NmZlMzljOTUyMGMxMWE0NWE2MWQzM2RmYTU5NGQyOWUwNGEzZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlZGI4NDc3NzZlZTA4ZDEzNWJlZTZlYWM3MjllOTc4NTQyNGQ2Yzk0NTQzZGQ4NGZiYTE4MDM1OWRmYTc3MDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJlNDdhZTE4OWE3ODk1ODQ2Y2ZlYTBhNzdiNDIxY2ZkNjM1ZmU5YTYxNjI3ZGY4OWJiZDMzNTU2M2U1MTk2YTAifQ"
         },
         {
-          "resource": "repo://.github/workflows/_harbor_run.yml#L832-L1000",
-          "version": "repo-lines-v1:sha256:981ba1ad29e60a54c6e43584aec6939641284c60cda8b2d8f5e6e44496edfd70:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxMDUyN2I1ZDg1MzRlZDhmYTBiOTk0NTQ1MmUwMGUwMzgzOGY4YzhjMjM5ODk3NjE0YzIwYjAzYjZhOWEyYTI1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2ZTA2Y2VhYzk4ZGMyNDVmYzcwODBlZTUxOWRmMmY1ZWY4NmYzM2QxOWEzM2U0YTRiOTYwNzBhN2RmZjA4MWM1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiYjI1NjRlZmE5ZWE1MWYzZWUwMWY2MDEzMjBlMGM0MWRmMmYxNDczODNjNDJkZGQ0MDM2MWQ4OGJkNDg2Y2EwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlYzg2Mjg0ZTFmMGU5OTAxNDRmNjFiMDhjOGM1ZTA2NjM5ZDMxZDNjNTc1MDU1MWVjNTQ5MDc4YzY0N2UzODU0In0"
+          "resource": "repo://.github/workflows/release_notes.yml#L300-L468",
+          "version": "repo-lines-v1:sha256:0d1529ffc36ad2c6db196ff3e8a112ce219611cd1689428550764c09eafbff82:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNWFhYzE5NjAwNmY1YzZmNmQ1ZGY2OGEzNGE1ZWIyNDUwYzBhYTQzNjJmZjkwYjg5NDIwMDNjYjNhZGE1NDkzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NTIyYzQyY2QxOWM2ZDAzZDgwOGM0NTI3MjA1NTI4MjViN2VhMWM1YjQ5MWIyMTg1MTFjYWM3NDE1Y2Y5ZDliIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyNWRmMmIzODJlNDEyY2M2YjU5OTZlZjQ1MDliNzQ4ZThkNGQ4YzFiYTI4ZTcyZjNhZDQ2ZjcwMWNjMzQwN2RjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhM2JmZjZhZWEwZmIxNWVhN2JhNjQ5NzdkNDcwMTZmZmJmOGM0ZGVjMDNiZDAwZGJlZDVhYzY1ODU0ZWE5Y2YyIn0"
         },
         {
-          "resource": "repo://.github/workflows/harbor.yml#L286-L370",
-          "version": "repo-lines-v1:sha256:f1c922d622601f6870ef756baddce435180d944df9c2e5d7c9911289986a1179:eyJzZWxlY3RlZExpbmVDb3VudCI6ODUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY4MDliMTAxYjU0ODVhN2E2YTQ5YWYwOTA3OWViNGJlMTkyODNmZDI3NTA2NmY3YzllMWMwM2ZiZTM1ZDY3MTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0YmM2OTI0OTMzZWM5MzdjZDMwMDg5NzdjOGVkNDkyZTMyMWJkZDg2OTNkMjUyYjIxODlkMzAxMGEzNWY1YmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZiY2EwZGEwNTkzYTZiMjI3ZjY5OGVmMTQzYjU5YTFkOTYwNDg4MWYyMTRmODFkMDJiMTRiNTRjN2U5Y2YwYmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNiNDc4ZTQ0YjgxNjhmNDg3MDM1ODE1ODI1YWQ5ZGZiY2RkMzM0MzhjMDU5YjU0MDBlZThlYWUzODkzMDg0YTkifQ"
+          "resource": "repo://.github/workflows/release_notes.yml#L60-L86",
+          "version": "repo-lines-v1:sha256:c054ee43795805a9e5daf20c08cacb4d44b0ea0e520da493ad995615c163a9f9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxNDZjOTFiYTRjNGZkZWQyNjY4Y2YwM2QxNWZjZTU0OTA3MGQwNTcwM2FhOWFlOGY3ZDg3ZjE2MzA4YjYxMzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVmNWJkNmE4MzdiYjYzNTg1ZDI3ZWZmNDI4NDNiOTUwYzk3ODE0YWJkY2ZmZWE0ZTQ0NjA2NDNjYmYwNGI3YzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEzZDM4Y2Q4MDVlYThhMTU3YWQwMTBjNTRjODIwN2FlZjFiYWRjN2NjNTMyYzk4Y2QxMjlmMzVhYTc4ZDRiNTMifQ"
         }
       ]
     },
     {
-      "id": "claim_f1f0400fb7054fde80aea5857f4a69e4",
-      "statement": "Unified evaluations prepare a flat per-model/category/shard matrix, overlay only validated compared-agent source while retaining workflow-revision infrastructure, and isolate LangSmith usage collection from write-capable best-effort aggregation and asset publication.",
+      "id": "claim_8b49ee7f6f14423fb50d8e86569e78c6",
+      "statement": "PR title lint runs in the ordinary `pull_request` context, enforces configured Conventional Commit titles after explicit whitespace and empty-scope checks, and treats `ci:skip-title-lint` as a visible lint bypass whose companion workflow maintains a best-effort sticky warning based on live labels.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/_harbor_run.yml#L639-L673",
-          "version": "repo-lines-v1:sha256:57d5642de80d6cf83923f07b7e3c3ff593b24db941c422a8b2e8b8fb0838d6ba:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4OGZhZjU2MjAwNjg2ZmViMzJiNDRmYmUwYmE4ODhmZDlhNTJkYWViYWY2NmI3ZDJjZjUyNzQ2MmE1YmI4NmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZlOGQyY2MzNmVjZWE0NzcwMjc3ZGRhOTMyNTgxOWM3OTk2NzgyNWIyOThjNjJiNGI5MWFjZDhiYzRmODY5YjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNjZjA2NjQwYTY5OGJhYWI4MjRiMWU0YWE0MjEwZGNlZDJmZTdlMzM3ZTRiYTA0MjQ0N2EyNDlmZjQ4M2M1MTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZhNTg3YTFkZGIwMzA1YjE1OGE1MjZlOWZkODJhYjMwZDQ1NTg2M2NiMWY2Nzg0MWQ1ZDJjMDIzOWY4Mjc4NGUifQ"
+          "resource": "repo://.github/workflows/pr_lint.yml#L145-L276",
+          "version": "repo-lines-v1:sha256:112c60789e8663a432523074e5d2acc348e964c62608f41db4e8d8b4924a62a5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjOTVjNzlkNWUyZGIyMmU3NjYwYWJkNGVlYmVhOTZiOGZiYTgyODhhNWQ3ZDk2ZGE2OGM4MjgzYTNkYjFjNmRlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5M2IwNTk3ODk2MjFjNGIyYWE5NjU5N2RiZDU0NDFmNTIxMDZlNDlmNWJmYjdhYmY1ZTc3Yzg5YTQ0NDNlYzAwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1OGVmYWQ3YWU3MWNiNGFlMzdjYzU2ODRhZmQ0MzY4N2U0ZDRjMjI1NGUyNDIwZWU0OWU5Nzg0OTE0ZDYzMDZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         },
         {
-          "resource": "repo://.github/workflows/unified_evals.yml#L306-L414",
-          "version": "repo-lines-v1:sha256:5c6e2c22337fafc041c36a106f8f24077062f02cc907cb3cac4d59147888e172:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNTZjMmYwOGRkNzI3ZDlkMWE4MDE2MGMzYmNjYWFiYjA4NTlkYmRhMjM5YjhmMmFlZWRiZWQxNjRlZDBmZTkxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3MmUwNzAwZDAwZDMyNThkNDllNzYyYzU2M2UxNGU2NmVmN2UzYjUyY2IxODA0YTYxYWY0ZGM5YTJmZDQ2YThlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiNjIxZTk1N2Y2ZmViNDNiZDZkMTdmNWM1ZjZmMGYwYjZkYzJlOWM1YWQ1NmM3NjMzMTVhMTczZWI0NDBjMDcxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5ZDE1YTA4YjE3ZmU4ZDE5ZGI3NjJkMGQwNGU1Mzk2MDU2MGE1NDAwMTU3OTU0YWZlNWNlODlmMjcyNjE3ZDY4In0"
-        },
-        {
-          "resource": "repo://.github/workflows/unified_evals.yml#L405-L537",
-          "version": "repo-lines-v1:sha256:73fa684e00981a18854e5796acd1fc648fa7d4e945a68abaac828390305e6c8b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MGI5ZjEzNjFkYzhlMWI1OTY5ZWJmYzY3Njc4NzJiYjU5ZTdmMzJhM2Y4NTVjM2Y2OThjYmMzY2ZhZTE2N2MwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzOGEyYTc2OTIzMjFjYTZlMTljNDhjMjIzNjg4ZWVkMWRlNWQxMmY0YWNkNDYwYTkyMWFhOWYyNjZkMTRiN2Q4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzNTA3YTQ4Mzc2MmJkYzUyODVlMjRkNmM0ZWE3NTVhYTE3MmYyYTZlOWI1Njg2Y2Y0OTgzYjc1ZGQ3Y2ZjY2UyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkYmM0NDBlOWJkNTQwZDZhYjAyN2FiOGUwZGQ5ZGM4YmFlZTU0ZmI5ZjI0MmExMzkwNTM0Nzg4NmE4YmU4YTBjIn0"
-        },
-        {
-          "resource": "repo://.github/workflows/unified_evals.yml#L93-L230",
-          "version": "repo-lines-v1:sha256:fd5c574a16d496a14a82a29d344365f339faf6d14cf09b07106d882cd5f62388:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlOWQ4MDE1NGVkNDJmYzVjNzc5YjEzMzE1NzhiNThiODljODAxZWFjZTc0ZjI0Y2Q0OGViNGEyMzU3OTQwYTk1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyOWNmOGMyMmUwZmU4NDQwMDU1MjllN2RkYzBmZWM5ZjU2MTY4NzgxMDQ5OThkMmQ3MmI4NmI3Mzg4ZDNjMzhiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMjMwYWU4YjA0Nzg1NDVjMDU4OWQ2NWYzOWY4NzcyOTBmMjc4OGE3NjZjMGMyNzY5ZWRkNDNhNGUyYmIxZjQ3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjMjNmNjRlODc0OGNmMzFjYWQ4MDZiMTNjMzY1ZTMzOWE0M2U5MjZhYjYxMzI1ODgyZGVlNTk2ZmJiYmE4YWQ0In0"
-        }
-      ]
-    },
-    {
-      "id": "claim_109919e3eb5e4d529ae6d68ff2d4bbc6",
-      "statement": "The dispatch-only release workflow validates normal release SHA and version integrity, separates read-only building from checksum-verified id-token publishing, exposes dangerous release exceptions, and makes release notes fail-open while preserving guarded release-PR label transitions.",
-      "evidence": [
-        {
-          "resource": "repo://.github/workflows/release.yml#L1-L84",
-          "version": "repo-lines-v1:sha256:316148b604d1324c1cd915f3bbb23e8696c61e5069b03b1c8f2d30b93b59d961:eyJzZWxlY3RlZExpbmVDb3VudCI6ODQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJlZjkzY2Y2MzA3OTJmODZlZDkxMjdiODQwOWUyODBjZjQyZjA2ZmZjMmIwZDgyNjFjOTg3MDNhNWMzZWZjNjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAyNTY4MDhkYjkwMmVjYThmNWIzMmE2MWU4ZGEwODc0MGU5OTdkN2Y1OWEzYjM2MGEzNjcwMDk1MDE3NDJmNDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk2MzBmM2U0MDZhN2UzNGNiODI5NTQ0YTIyYWQyMDQ0ZjZmNTkzMDIwYTQ2MTQ3YjQxMmZlMDJhZTQzMGQyMDgifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/release.yml#L240-L329",
-          "version": "repo-lines-v1:sha256:0e3a3a1e13d95a080d60e36e2c316db638c0281ca374538299c5502674324771:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAyMDZmMzEwY2ZlYWY4ODJlODY4OThmMzI0OGRkZmZjZWMwNDk4Zjg1MDJkYzA5YmM1NjQ3YzE3Y2ZmMmI2NzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE0OTYxNmRkMTVmMmVjNTRkZTIwNzY3MDBlYmEyMTUyNjc2NTI2MjYwZWM1ODkwMGI0MTUyOWU3NjhlODhlODIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiNTc5ZmNiMTUxOTAzMGM5YzFhNGMxMzRhMzY0YThjODQ1YjU1MGYwNWU3YTQ2YWY1MDUxZjgyZDFiNDM4NDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3YzIyYzMwZWUzNWQyNzE2MWNlYWZjNmJjZTU3NTZiY2NjOTUzNmI3YWVmODFhMzY4ZTA1MjY4ZDJiMTZjZGQifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/release.yml#L600-L659",
-          "version": "repo-lines-v1:sha256:f4028aecc28e61e3fae9de1d382ed9a004a20348d869dddb9a886c580213b989:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyZGJiM2FkNWFmNDYyZTMzMjA0MTA5OGRlNDNkZWIyOGZjNzk4MmU4NzdkNmI1M2JiM2VkOTZiNjNlNjUxZDMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5NTljMzRiYzEyOGU4YTBjZTc3N2U0MGJmODIxMDM4ZWFkYTNlOTM3MTQxMzM2ZGFlZTBmOTk1ZDFlZmYxN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcyZWMyNjI3YTdiNGIzNzkxNTM5Zjg2Yjk5MTkwMTc1MWM1YmFhYWNjMDZkMjBhNmExZTRmN2ZiOGQ3NGMzMDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjNzVlMGU2ODgxODY0ZGYyMDVlOWI0ZTg1NzJlNjkzZTRlZTM5YjE5YjdkYjNkMTdlNDIzMGIwMTljYTcwMzUifQ"
-        },
-        {
-          "resource": "repo://.github/workflows/release.yml#L661-L951",
-          "version": "repo-lines-v1:sha256:090031d40aadb37c24dcf1693c23931175edbdce278673361ba87f0289559507:eyJzZWxlY3RlZExpbmVDb3VudCI6MjkxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNmI2OTNjOWRmMzU1MThmNzEyODQwN2UyNDhiODM3ZTAxZjBlZmJmNTQ4ZTg4MGUyMDA4NTgyZDdmMTI3MDdmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhOTU5YzM0YmMxMjhlOGEwY2U3NzdlNDBiZjgyMTAzOGVhZGEzZTkzNzE0MTMzNmRhZWUwZjk5NWQxZWZmMTdkIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxNTkyOTYzNThkYzlmZGU5OWNhMmEwMWYxZDdiNzg1NDdmMjgxMzVjZWM0Yjk5OWI3M2IwNGM2ZjVlZDU1NzY5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5MDljNmMyNWVmZDZiMTU3OWNjN2EzM2Q4ZDUzYWYwMjUyZWIxM2FiODRmZWZmYjFkMmFmYjE1NDRmNmM2NGM3In0"
-        },
-        {
-          "resource": "repo://.github/workflows/release.yml#L953-L1212",
-          "version": "repo-lines-v1:sha256:538c4bfb4a01363f968947b0b2bae1077a5281c429da5c17e0ac21cec93e13bd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNjA4OTA2NTM2NDY2ZWE1NzUwMDllZjJkMjBkNWQxZTQwNzJhMzVmZTI0ZTIyODYyYTAyNjY4ZDcwY2VmZmNjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZjU1OTc5Y2U3MzAyMDMzZTZiMmZkN2Q4OGY1MzdhM2I4ZTA5MWVhMzA1YzgxMWZmYTEyNzRiZjU3NjRlYTVlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxNTkyOTYzNThkYzlmZGU5OWNhMmEwMWYxZDdiNzg1NDdmMjgxMzVjZWM0Yjk5OWI3M2IwNGM2ZjVlZDU1NzY5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhMTMyODNhZGUyYmY5NWUwMTY0NTViNzk0NTZiNzNhMDQzNThlNGVlNzEyNjU1MGE3YzQ0NzJiNjQxMDFjZmRhIn0"
+          "resource": "repo://.github/workflows/pr_lint.yml#L47-L143",
+          "version": "repo-lines-v1:sha256:9b4184397aaf81af9d84151c31323c1662abed11598fc92b78c62859a4446761:eyJzZWxlY3RlZExpbmVDb3VudCI6OTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNhY2ZmOWJkYTJhMDFlZTYzMjgxZmI3YzEzYzczODUxMzBjYjlmNDExYWM1ZTU4NDIwNmIxYTJmNWQxODM3YzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwZTM3MmZjMTRkODI0MjcxZjkwNDkzNDM1M2FmZDJmMTJiZjAxZGQ1NTgwOGJjNDllYjQ4MjVhYWFiYWMwOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY5Yzc1MTJkNGI5ZDVmN2I2YjUzOWUzZWM3MjliZGMyNjg2NzQwMWRhY2NiZjFlZjZlNzM5ZDYxOTVjMmViMzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImExYjU5NzhhM2UwYjQxZmQzZjQ3N2QzNDhmMGFkYTEyYTBlZGQ4YTc4ZmRhZmFjYzYzYzI2YzRiN2QyZDdkNmIifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.4.2",
-    "at": "2026-11-20T08:04:05.944Z"
+    "at": "2026-12-02T08:05:04.744Z"
   }
 }

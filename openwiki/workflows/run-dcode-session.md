@@ -1,62 +1,24 @@
 ---
 type: operator workflow guide
 title: Run a dcode Session
-description: Run dcode through ACP, the interactive TUI, or a bounded headless session, including local runtime startup, hook interruption, approval policy, terminal status, failure handling, and shutdown.
+description: Run dcode through ACP, the interactive TUI, or a bounded headless session, including local-server readiness, durable workspace binding, remote transport invariants, interrupts, cancellation, and cleanup.
 tags: [dcode, cli, sessions, headless, acp, server-lifecycle, hooks]
 verified:
   - by: openwiki/0.4.2
-    at: 2026-11-18T08:03:59.609Z
+    at: 2026-12-03T08:05:09.116Z
 sources:
-  - id: openwiki-source-526a6c8ea414f4f02ee9c4a9
-    resource: repo://libs/code/deepagents_code/_run_queue_wakeup.py
-  - id: openwiki-source-05106e66a949150d557266a2
-    resource: repo://libs/code/deepagents_code/agent.py
-  - id: openwiki-source-b044ed8f5923ae8730e26602
-    resource: repo://libs/code/deepagents_code/client/headless_resume.py
-  - id: openwiki-source-aca1796101b673bc6401248f
-    resource: repo://libs/code/deepagents_code/client/launch/_server_bootstrap.py
-  - id: openwiki-source-b9ef532d79a0667acf40e58b
-    resource: repo://libs/code/deepagents_code/client/launch/server_manager.py
   - id: openwiki-source-074ce96a8baea27a6c43328b
     resource: repo://libs/code/deepagents_code/client/launch/server.py
-  - id: openwiki-source-ecf20e7a2684ba0d2ae7d701
-    resource: repo://libs/code/deepagents_code/client/non_interactive.py
   - id: openwiki-source-b7d66cbdbe9dae9f133a7c5e
     resource: repo://libs/code/deepagents_code/client/remote_client.py
-  - id: openwiki-source-a56bc888b2c3520dd1147a79
-    resource: repo://libs/code/deepagents_code/hooks/client.py
-  - id: openwiki-source-95960a358c0efd2540b626cf
-    resource: repo://libs/code/deepagents_code/hooks/server_middleware.py
-  - id: openwiki-source-2e03fee957625ca21a1c21af
-    resource: repo://libs/code/deepagents_code/main.py
-  - id: openwiki-source-ea1089f0d7536fbc96c64866
-    resource: repo://libs/code/deepagents_code/offload_api.py
-  - id: openwiki-source-e910f60434eab1ae29c9c630
-    resource: repo://libs/code/deepagents_code/program_status.py
-  - id: openwiki-source-a9eb680bb6bdae179f52a3ac
-    resource: repo://libs/code/deepagents_code/server_graph.py
-  - id: openwiki-source-91c9283d1547adfffd627c43
-    resource: repo://libs/code/deepagents_code/thread_ownership.py
-  - id: openwiki-source-49979ea2511a33d679dbbf04
-    resource: repo://libs/code/tests/unit_tests/hooks/test_server_lifecycle.py
-  - id: openwiki-source-9e2836fc0f978f6fd8407320
-    resource: repo://libs/code/tests/unit_tests/test_app_program_status.py
-  - id: openwiki-source-751c5d5cc88fba59d93e7cc1
-    resource: repo://libs/code/tests/unit_tests/test_headless_resume.py
-  - id: openwiki-source-367158c802f149f08ef8801f
-    resource: repo://libs/code/tests/unit_tests/test_main_args.py
-  - id: openwiki-source-d86dd82872da8545a6c8d896
-    resource: repo://libs/code/tests/unit_tests/test_non_interactive.py
   - id: openwiki-source-439d3e6c6f1b62e6d282df3f
     resource: repo://libs/code/tests/unit_tests/test_remote_client.py
-  - id: openwiki-source-0c1ad33c13d023a3467dbca9
-    resource: repo://libs/code/tests/unit_tests/test_startup_fast_paths.py
-generated: { by: "openwiki/0.4.2", at: "2026-11-18T08:03:59.609Z" }
+generated: { by: "openwiki/0.4.2", at: "2026-12-03T08:05:09.116Z" }
 ---
 
 # Run a dcode Session
 
-`dcode` has three execution surfaces: the interactive Textual UI, a one-task headless run, and ACP. Interactive and headless sessions use an app-owned loopback LangGraph server through `RemoteAgent`; ACP dispatches to its protocol server before stdin is considered. The server—not the client—authorizes a thread's durable workspace and selected runtime. See [code agent architecture](../architecture/code-agent.md), [hooks lifecycle](../concepts/hooks-lifecycle.md), [profiles and models](../concepts/profiles-models.md), [ACP](../integrations/acp.md), [MCP](../integrations/mcp.md), and [cost and sessions](../operations/cost-and-sessions.md).
+`dcode` has three execution surfaces: the interactive Textual UI, a one-task headless run, and ACP. Interactive and headless sessions use an app-owned loopback LangGraph server through `RemoteAgent`; ACP dispatches to its protocol server before stdin is considered. The server, rather than the client, authorizes a thread's durable workspace and selected runtime. See [code agent architecture](../architecture/code-agent.md), [ACP](../integrations/acp.md), [installation and updates](../operations/dcode-install-and-update.md), [quickstart](../quickstart.md), and [testing guide](../testing/testing-guide.md).
 
 ## Choose the execution surface
 
@@ -74,9 +36,9 @@ git diff | dcode --stdin --skill code-review -q
 dcode --acp
 ```
 
-Before dispatch, the CLI parses `--model-params` and `--profile-override`, resolves the summarization model once, and determines retry settings for the provider that will build the selected model. dcode owns the retry budget: provider retry parameters passed through `--model-params` are overridden, so use `--max-retries` or `[retries].max_retries` instead.
+Before dispatch, the CLI validates JSON `--model-params` and `--profile-override`, resolves the summarization model once, and computes retry configuration for the provider that will build the selected model. dcode owns the retry budget: provider retry parameters in `--model-params` are overridden; use `--max-retries` or `[retries].max_retries` instead.
 
-ACP is selected **before** stdin is processed. It resolves approval mode, requires a prior interactive acknowledgement for YOLO, accepts `--auto-classifier-model` only for Auto mode, and rejects the `--no-mcp` plus `--mcp-config` combination. For non-ACP session launches, stdin normalization determines the surface: a final nonempty `non_interactive_message` runs headless; otherwise dcode opens the TUI.
+ACP is selected **before** stdin handling. It resolves approval mode, requires an earlier interactive acknowledgement for YOLO, accepts `--auto-classifier-model` only in ACP Auto mode, and rejects `--no-mcp` with `--mcp-config`. For other session launches, finalized stdin selects the surface: a nonempty `non_interactive_message` runs headless, otherwise dcode opens the TUI.
 
 ```mermaid
 flowchart TD
@@ -96,13 +58,15 @@ flowchart TD
 - `--max-turns`, `--timeout`, `--quiet`, `--no-stream`, and rubric options require a headless message. `--goal` is interactive-only and cannot be combined with an initial message or skill.
 - `--auto-classifier-model` is rejected for headless runs and sandboxed interactive runs. An explicit `--auto-approve` or `--yolo` in headless mode is warned about and ignored.
 - `--no-mcp` and `--mcp-config` are mutually exclusive. An explicit MCP configuration is preflight-validated before local-server spawn.
-- Help-only and selected diagnostic paths avoid settings bootstrap and heavy runtime imports.
+- Help-only and selected diagnostics avoid settings bootstrap and heavy runtime imports.
 
-## Local runtime startup and workspace handoff
+## Local runtime startup, readiness, and workspace handoff
 
-The TUI and headless runner enter `start_server_and_get_agent`—headless via `server_session`. It captures project context, validates explicit MCP input, derives `ServerConfig`, scaffolds an owned temporary runtime directory, and launches a loopback `langgraph dev` subprocess. The manager waits for HTTP health and then `GET /assistants/agent/graph`; the graph request forces lazy construction, so credential, provider, sandbox, and marked startup failures occur before an agent is handed to the caller.
+The TUI and headless runner enter `start_server_and_get_agent`—headless via `server_session`. It captures project context, validates explicit MCP input, derives `ServerConfig`, scaffolds an owned temporary runtime directory, and launches a loopback `langgraph dev` subprocess. The client always waits for HTTP health. It waits for the `agent` graph when graph readiness is required; otherwise it waits only for resolved model metadata. The latter supports interactive startup reporting while graph assembly and MCP discovery continue server-side.
 
-Once both gates succeed, the manager creates `RemoteAgent` and assigns the cwd, workspace-policy claim, and fingerprint. On every streamed turn, `RemoteAgent` binds or verifies the thread through the workspace route, sends the returned descriptor as run context, and uses thread-ownership headers while removing an incompatible configurable owner value. The server canonicalizes the directory, refuses client assertions of project workspace policy, durably binds a new thread, builds or validates the selected runtime before replying, and returns workspace conflicts as HTTP 409.
+The server exposes a versioned launch snapshot at `GET /dcode/mcp/status`. It has a process epoch and monotonic revision, separate runtime states (`building`, `ready`, `failed`), and MCP states (`pending`, `settled`, `disabled`, `failed`). Status is produced by the server's single runtime build, avoiding a second client-side MCP discovery; public error text is sanitized before it is returned.
+
+Once its readiness gate succeeds, the manager creates `RemoteAgent` and assigns cwd, a session workspace-policy claim, and a fingerprint. On a streamed turn, `RemoteAgent` requires a workspace, binds or verifies the thread through the workspace route, sends the server-returned descriptor as run context, and supplies thread-ownership headers after removing the incompatible configurable owner value. The server canonicalizes the directory, rejects client claims of project workspace policy, durably binds the thread, builds or validates the selected runtime before replying, and returns conflicts as HTTP 409.
 
 ```mermaid
 sequenceDiagram
@@ -112,36 +76,41 @@ sequenceDiagram
     participant Remote as RemoteAgent
     participant Runtime as Local runtime
     participant Graph as Agent graph
-    Client->>Manager: start with resolved configuration
-    Manager->>Process: scaffold and spawn loopback runtime
-    Process->>Runtime: health check
-    Process->>Runtime: verify agent graph
-    Manager->>Remote: set workspace claim and fingerprint
-    Client->>Remote: stream turn with thread ID
-    Remote->>Runtime: bind or validate workspace
-    Runtime->>Graph: select workspace runtime
-    Graph-->>Remote: messages updates and custom events
-    Remote-->>Client: normalized stream events
+    Client->>Manager: Start with resolved configuration
+    Manager->>Process: Scaffold and spawn loopback runtime
+    Manager->>Process: Wait for health and readiness gate
+    Manager->>Remote: Set workspace claim and fingerprint
+    Client->>Remote: Stream turn with thread ID
+    Remote->>Runtime: Bind or validate workspace
+    Runtime->>Graph: Select workspace runtime
+    Graph-->>Remote: Messages updates and custom events
+    Remote-->>Client: Normalized stream events
 ```
 
-*The graph is not exposed to a session client until both health and graph readiness succeed, and runtime selection is server-validated.*
+*The client does not construct a local agent graph; the server validates the workspace and selects its runtime for every thread.*
 
-Startup cleanup is cancellation-safe. `ServerProcess.start()` serializes lifecycle work and reaps a child if spawning, its post-spawn gate, or health checking fails or is cancelled. If graph readiness or workspace setup fails after startup, `start_server_and_get_agent` stops the unhanded server. `PrespawnedServer` may overlap child spawning with TUI first paint, but cancellation reaps an unadopted prespawn. `server_session` owns normal teardown and emits any preserved debug-log notice after stopping the server.
+### Remote transport invariants
 
-The server child environment pins the chosen profile and prevents persistent or scoped overrides from replacing the profile, inherited `PYTHONPATH`, or LangSmith carrier values. This preserves a consistent server configuration while keeping unsafe interpreter-path injection out of server startup.
+`RemoteAgent` is a thin HTTP+SSE adapter around LangGraph `RemoteGraph`. It shallow-copies the complete incoming runnable configuration before replacing its nested `configurable` mapping. Consequently, top-level fields—including LangSmith trace `tags` such as `dcode:resume`—reach the remote run rather than being lost at the client/server seam. Do not narrow this copy to a whitelist when adding client metadata.
 
-## Headless lifecycle: policy, hooks, output, and status
+The app-owned endpoint is loopback traffic, not proxy traffic. SDK `RemoteGraph` clients are expected to bypass configured proxies for `127.0.0.1`, `localhost`, and `[::1]`; health polling likewise uses an `httpx.AsyncClient` with `trust_env=False` for a local server. This avoids routing session control, SSE streams, or health checks through an enterprise proxy even when `HTTP_PROXY` is set.
 
-A headless run first selects or validates its thread, then runs `--startup-cmd` if configured, starts optional MCP metadata preload, reserves a resumed thread, resolves approval policy, and enters `server_session`. It creates an agent with `interactive=False`, streams the initial prompt, and can issue further `Command(resume=...)` streams only to resolve interrupts.
+Startup cleanup is cancellation-safe. `ServerProcess.start()` serializes lifecycle work and reaps a child when spawning, post-spawn work, or health checks fail or are cancelled. If readiness or workspace setup fails after startup, `start_server_and_get_agent` stops the unhanded server. `PrespawnedServer` may overlap spawning with TUI first paint, but cancellation reaps an unadopted prespawn. `server_session` owns normal teardown and emits preserved debug-log notices after stopping the server.
+
+The server child environment pins the active profile and prevents persistent or scoped overrides from replacing the profile, inherited Python path, or LangSmith carrier values. This keeps the child configuration aligned with its launcher and prevents unsafe interpreter-path injection.
+
+## Headless lifecycle: resume, policy, hooks, and output
+
+A headless run validates or selects its thread, runs `--startup-cmd` if configured, then reserves a resumed thread, resolves shell and hook policy, and enters `server_session` with `interactive=False`. It reads MCP status from the ready server rather than preloading metadata in the client; a non-quiet run reports the number of settled MCP tools when status is available. It streams the initial prompt and sends further `Command(resume=...)` streams only to resolve interrupts.
 
 ```mermaid
 flowchart TD
     Begin["Select or resume thread"] --> Command["Run startup command when configured"]
-    Command --> Preload["Start MCP metadata preload when eligible"]
-    Preload --> Reserve["Reserve resumed thread"]
+    Command --> Reserve["Reserve resumed thread"]
     Reserve --> Policy["Resolve shell policy and client hooks"]
     Policy --> Server["Start server session"]
-    Server --> Stream["Stream initial turn"]
+    Server --> Status["Read server MCP status"]
+    Status --> Stream["Stream initial turn"]
     Stream --> Interrupt{"Interrupt pending"}
     Interrupt -->|no| Complete["Finish output and session hooks"]
     Interrupt -->|yes| Hook["Fulfill server hook interrupts"]
@@ -150,49 +119,49 @@ flowchart TD
     Resume --> Stream
 ```
 
-*Headless execution performs local setup before server startup; hook and approval interruptions are folded into the next graph resume.*
+*Headless execution does local setup before server startup; server-owned discovery is reported after readiness, and hook and approval interruptions are folded into the next graph resume.*
+
+### Resume and startup command
+
+A new invocation generates a new thread ID. `-r <id>` never degrades to a new thread: it checks existence, resume-age policy, and persisted directory compatibility before side effects, and reserves the existing thread before server startup. It can adopt the saved agent and, unless `-M` was supplied, the saved model. A model that no longer resolves produces a warning and falls back to the launch model; a workspace conflict remains fatal.
+
+`--startup-cmd` is local pre-agent shell work, not prompt context. After resume validation but before reservation and local-server startup, dcode executes it with the project LangSmith environment restored. Launch failure, a 60-second timeout, and a nonzero exit warn but do not abort the task. Cancellation terminates and reaps the command; because reservation is later, cancellation there leaves a resumed thread unreserved.
 
 ### Approval policy and hook interruption
 
-A headless run is deliberately non-interactive. Its actual approval behavior is derived from `--shell-allow-list`, not the ignored `--auto-approve` or `--yolo` flags:
+A headless run is deliberately non-interactive. Actual authorization derives from `--shell-allow-list`, not the ignored `--auto-approve` or `--yolo` flags:
 
 - no allow-list disables shell access and auto-approves other tools;
-- `recommended` or a concrete list enables shell access but interrupts only shell calls for allow-list enforcement;
+- `recommended` or a concrete list enables shell access but interrupts shell calls for allow-list enforcement;
 - `all` enables unrestricted shell access and auto-approves all tools.
 
-Permission-request hooks override those middleware shortcuts so gated calls reach the hook runtime. Project hooks require explicit invocation trust: persisted interactive hook trust does not enable project hooks in a headless run.
+Permission-request hooks override those middleware shortcuts so gated calls reach the hook runtime. Project hooks require explicit invocation trust: persisted interactive hook trust does not enable project hooks for a headless run.
 
-The client establishes one hook identity for the headless turn, starts the hook session before submitting the prompt, and can add hook-provided context or suppress the original prompt. A stop from session start or prompt submission ends the hook session and becomes an intentional headless stop. Server-owned lifecycle middleware is installed for the main agent and subagents. It gates events from the per-run hook snapshot, runs pre-tool hooks before downstream HITL routing, checkpoints post-tool work, and conveys `PreCompact`, pre/post-tool, `Stop`, and subagent lifecycle requests by LangGraph interrupt.
+The client establishes one hook identity for the headless turn and starts the hook session before prompt submission. Session and prompt hooks can add context, suppress the original prompt, or intentionally stop the run. Server lifecycle middleware conveys hook requests through LangGraph interrupts. The client validates each snapshot, deduplicates fulfillment by snapshot and invocation ID, fulfills hook interrupts before regular HITL decisions, and merges hook, HITL, and skill-trust responses into the next `Command(resume=...)`.
 
-When the stream contains hook interrupts, the client validates the request snapshot, invokes the local handler, presents its decision, and returns a typed resume value. A session-scoped fulfillment ledger deduplicates concurrent or replayed deliveries by snapshot and invocation ID. The headless loop fulfills these pending hook interrupts before processing regular HITL decisions and merges both payloads into the next `Command(resume=...)`. This preserves server ownership of graph lifecycle while permitting client-side hook commands and policy decisions.
+### Streaming, limits, status, and cancellation
 
-### Streaming, terminal status, and completion
+`--quiet` routes console output, status, tool notices, HITL decisions, and errors to stderr, while response text writes directly to stdout; it still prints the thread ID for later resume. Normal streaming writes chunks as they arrive. `--no-stream` buffers final response text, while reasoning remains on stderr. Completed non-quiet runs can print invocation usage statistics and a completed background LangSmith thread link.
 
-`--quiet` routes status, headers, tool notices, HITL decisions, and errors to stderr so response text remains usable on stdout; it still emits the thread identifier for later resume. Normal streaming writes response chunks immediately. `--no-stream` buffers response text until completion, while reasoning stays on stderr and is not folded into the final response. In a non-quiet session, the runner records invocation statistics and, when enabled, prints a usage table with wall-clock duration; a completed background LangSmith thread-link lookup can also be shown without delaying completion.
+The initial stream counts as turn 1 and each HITL resume consumes another turn. An omitted `--max-turns` gets an internal safety default. The runner checks before the next resume and returns exit code 124 when its turn budget is exhausted. It maps Ctrl-C to 130, intentional hook stops to 0, and other errors to 1; its finalizer drains background hook work without replacing that selected exit code and releases any resumed thread lease.
 
-Headless CLI dispatch reports an OSC 7501 `working` terminal record before calling the runner. It resolves `display.terminal_status` with a default of enabled and uses a reporter configured not to clear at process exit. In its `finally`, dispatch maps exit code 0 to `done`, known failure codes to `error` (including the turn budget or timeout at 124), and Ctrl-C at 130 or an unknown result to `clear`. Reporting is best-effort and cannot break the session. The interactive app instead tracks working, done, error, and permission/question blockers continuously and clears its record when it closes.
+Headless dispatch reports OSC 7501 `working` before execution and, in a `finally`, maps the exit to persistent `done`, `error`, or `clear`. The interactive application continuously tracks working, permission/question blockers, and the latest outcome until it closes.
 
-After a startup command has finished, a non-quiet MCP-enabled run starts a best-effort MCP metadata-preload task. It runs concurrently with thread reservation, policy setup, and server startup. Once the server session is ready, the runner awaits that task only to display the loaded-tool count; preload creation or completion errors are logged and do not prevent the task from running. Quiet or `--no-mcp` runs do not create this display-oriented preload.
+Remote cancellation is best-effort for active runs. If a recovery-state write returns a busy conflict, the client cancels pending and running runs with bounded waits and retries that write once.
 
-The initial stream counts as turn 1 and each HITL resume consumes another turn. If `--max-turns` is omitted, an internal safety default bounds the loop. The runner checks the limit before another resume and returns exit code 124 when it is exhausted. On cancellation or error it ends the hook session, drains pending fire-and-forget hook tasks without replacing the selected exit code, and releases a resumed thread ownership lease.
+## Server runtime and shutdown
 
-`--startup-cmd` is local pre-agent shell work, not prompt context. After a resume target has passed lookup and directory checks (and before MCP preload, thread reservation, and local-server startup), the runner executes it. Its output follows normal console routing and it restores the project LangSmith environment for the child process; launch failure, a 60-second timeout, and nonzero exit warn but do not abort the task. Cancellation terminates and reaps it. Because reservation happens later, cancellation during this command leaves a resumed thread unreserved.
+At local-server startup, the lifespan patches a compatible in-memory run scheduler to wake on insertion and begins cached runtime construction while the client polls for health. The runtime build resolves the model, performs MCP discovery once, constructs the agent and server-owned offload operation, and records launch progress. On shutdown, lifespan cancellation joins the prebuild, shuts down server extensions, and performs a bounded best-effort LangSmith trace flush.
 
-## Resume, failures, and shutdown
+Workspace runtimes snapshot their workspace environment and pin compatible tracing settings for the server process lifetime; a second workspace with incompatible LangSmith settings is refused rather than rerouting cached or concurrent runtimes. Thread leases and ownership tokens fence stale checkpoint writers.
 
-Headless execution chooses its thread before server startup. A new invocation generates a new ID. `-r <id>` never degrades to a new thread: it verifies existence and resume-age policy, rejects a mismatched or unavailable persisted directory, and reserves the existing thread before startup. It may adopt the saved agent and—unless `-M` was supplied—the saved model. If the saved model cannot be resolved, it warns and continues with the launch model; a workspace conflict remains fatal.
+`ServerProcess` serializes asynchronous start and restart actions, while a state lock protects synchronous teardown. Terminal `stop()` is idempotent and increments a stop generation. A restart captures that generation before stopping the old child; if terminal stop wins the race, replacement spawn is cancelled rather than recreating the server.
 
-Remote cancellation is best effort for active runs. When a recovery-state write conflicts because the server still sees the thread as busy, the client cancels pending and running runs with bounded waits and retries that write once.
-
-At local-server startup, the lifespan can patch a compatible in-memory run scheduler to wake on insertion and begins building the cached runtime while the client waits for health. Shutdown cancels that prebuild, shuts down extensions, and performs a bounded best-effort LangSmith trace flush. Workspace runtimes snapshot workspace environment and pin compatible tracing settings; thread leases and ownership tokens fence stale checkpoint writers.
-
-`ServerProcess` serializes asynchronous start and restart actions, while a state lock protects synchronous teardown. Terminal `stop()` is idempotent and increments a stop generation. A restart captures that generation before stopping its old child; if a terminal stop wins the race, the replacement spawn is cancelled rather than recreating the server.
-
-On POSIX, bootstrap uses a parent-death pipe and a dedicated process group. EOF before dispatch suppresses launch; EOF after dispatch triggers termination. Normal shutdown signals only that group with `SIGTERM`, waits, then escalates to `SIGKILL`, and refuses to signal dcode's own group. Windows attempts Ctrl+Break and finally terminates the root process, so descendants may survive and are reported. Debug mode preserves and announces server logs after terminal restoration; ordinary teardown removes them.
+On POSIX, bootstrap uses a parent-death pipe and a dedicated process group. EOF before dispatch suppresses launch; EOF after dispatch triggers termination. Normal shutdown signals only that process group with `SIGTERM`, waits, and escalates to `SIGKILL`; it refuses to signal dcode's own group. Windows attempts Ctrl+Break and ultimately terminates the root process, so surviving descendants can be orphaned and are reported. Debug mode preserves and announces server logs after terminal restoration; ordinary teardown removes them.
 
 ## Focused validation
 
-Run focused tests from `libs/code` when modifying this workflow:
+Run focused tests from `libs/code` when changing this workflow:
 
 ```bash
 make test TEST_FILE=tests/unit_tests/test_main_args.py
@@ -200,9 +169,7 @@ make test TEST_FILE=tests/unit_tests/test_non_interactive.py
 make test TEST_FILE=tests/unit_tests/test_headless_resume.py
 make test TEST_FILE=tests/unit_tests/test_remote_client.py
 make test TEST_FILE=tests/unit_tests/test_server_manager.py
-make test TEST_FILE=tests/unit_tests/hooks/test_server_lifecycle.py
-make test TEST_FILE=tests/unit_tests/test_app_program_status.py
-make test TEST_FILE=tests/unit_tests/test_mcp_tools.py
+make test TEST_FILE=tests/unit_tests/test_server_tracing.py
 ```
 
-Protect mode routing before stdin processing, headless-only argument errors, shell allow-list policy, quiet/no-stream routing, hook trust, hook-interrupt deduplication and resume ordering, HITL turn accounting, and exit code 124. Cover the OSC 7501 headless transition from `working` to final `done`, `error`, or `clear`, and the TUI's working/blocked/outcome transitions. For startup changes, cover the order of resume validation, `--startup-cmd`, MCP preload, reservation, and server launch—especially cancellation before a lease is acquired. For server and hook changes, cover health plus graph readiness, hook execution across main and subagent tool calls, resumable post-tool lifecycle, and cancellation cleanup. For MCP hook changes, retain original server/tool identity through routed names and ensure a headless guard cannot bypass a hook decision.
+Protect ACP-before-stdin routing, headless-only argument errors, retry ownership, resume validation, startup-command ordering and cancellation before lease acquisition. Cover shell allow-list policy, explicit project-hook trust, hook interrupt deduplication and resume ordering, quiet/no-stream output, turn accounting, and exit code 124. For transport changes, test preservation of top-level trace tags and direct loopback connectivity with proxy environment variables set. For server changes, cover health and selected readiness gates, server-produced MCP launch status, workspace-policy refusal and HTTP 409 behavior, tracing compatibility, offload/cancellation recovery, and cancellation-safe server cleanup.

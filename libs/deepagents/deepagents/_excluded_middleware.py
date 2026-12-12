@@ -117,10 +117,7 @@ def _apply_excluded_middleware(
 
     When `matched_classes` / `matched_names` are supplied, matches are
     recorded there so `_verify_excluded_middleware_coverage` can confirm
-    every entry matched *somewhere* across the stacks the profile applies to
-    (main agent + GP subagent). Per-stack checking would be too strict —
-    a profile legitimately targets middleware only one stack carries. Omit
-    the sets for single-stack filters where aggregation isn't meaningful.
+    each audited exclusion matched at least one stack.
 
     Args:
         stack: Fully assembled middleware list for a single agent/subagent.
@@ -177,14 +174,14 @@ def _apply_excluded_middleware(
 
 
 def _verify_excluded_middleware_coverage(
-    profile: HarnessProfile,
+    excluded: frozenset[type[AgentMiddleware[Any, Any, Any]] | str],
     matched_classes: set[type[AgentMiddleware[Any, Any, Any]]],
     matched_names: set[str],
     *,
     required_classes: frozenset[type[AgentMiddleware[Any, Any, Any]]],
     required_names: frozenset[str],
 ) -> None:
-    """Raise `ValueError` if any `profile.excluded_middleware` entry matched nothing.
+    """Raise `ValueError` if any exclusion matched nothing.
 
     Run after every stack has been filtered so the accumulated `matched_*`
     sets reflect matches anywhere. An entry that matched nothing is almost
@@ -193,7 +190,7 @@ def _verify_excluded_middleware_coverage(
     `_validate_excluded_middleware_config`.
 
     Args:
-        profile: Profile whose `excluded_middleware` is being audited.
+        excluded: Middleware exclusions to audit.
         matched_classes: Accumulated class matches across filter calls.
         matched_names: Accumulated name matches across filter calls.
         required_classes: Scaffolding classes; subtracted from unmatched so
@@ -205,7 +202,6 @@ def _verify_excluded_middleware_coverage(
     Raises:
         ValueError: If any entry is missing from the corresponding `matched_*` set.
     """
-    excluded = profile.excluded_middleware
     if not excluded:
         return
 

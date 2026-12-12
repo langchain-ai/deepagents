@@ -151,19 +151,19 @@ def _talon_config(tmp_path: Path, env: dict[str, str]) -> TalonConfig:
 
 
 def _stub_download(monkeypatch, *, content: bytes = b"data"):
-    def fake_download(url, destination, timeout, max_bytes):  # noqa: ARG001  # test fake
+    async def fake_download(client, url, destination, *, max_bytes):  # noqa: ARG001  # test fake
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(content)
 
-    monkeypatch.setattr(discord_module, "_download_attachment_file", fake_download)
+    monkeypatch.setattr(discord_module, "download_bounded_media", fake_download)
 
 
 def _stub_failing_download(monkeypatch):
-    def fake_download(url, destination, timeout, max_bytes):  # noqa: ARG001  # test fake
+    async def fake_download(client, url, destination, *, max_bytes):  # noqa: ARG001  # test fake
         msg = "network down"
         raise OSError(msg)
 
-    monkeypatch.setattr(discord_module, "_download_attachment_file", fake_download)
+    monkeypatch.setattr(discord_module, "download_bounded_media", fake_download)
 
 
 class _GatewayFailureError(Exception):
@@ -586,6 +586,7 @@ def test_discord_thread_history_scope(
     monkeypatch.setattr(discord_module.discord, "Thread", FakeThread)
     channel = FakeThread(parent_id) if is_thread else SimpleNamespace(id=100)
     message = SimpleNamespace(
+        reference=None,
         channel=channel,
         guild=SimpleNamespace(id=1),
         id=10,
@@ -814,7 +815,7 @@ async def test_inbound_message_with_attachment_downloads_media(tmp_path, monkeyp
             from_self=False,
             attachments=(
                 _DiscordAttachment(
-                    url="https://cdn.discord/x.png",
+                    url="https://cdn.discordapp.com/x.png",
                     filename="x.png",
                     content_type="image/png",
                     size=10,
@@ -855,7 +856,7 @@ async def test_inbound_attachment_over_size_cap_is_skipped(tmp_path, monkeypatch
             from_self=False,
             attachments=(
                 _DiscordAttachment(
-                    url="https://cdn.discord/x.png",
+                    url="https://cdn.discordapp.com/x.png",
                     filename="x.png",
                     content_type="image/png",
                     size=999,
@@ -870,7 +871,16 @@ async def test_inbound_attachment_over_size_cap_is_skipped(tmp_path, monkeypatch
     assert "media_error" in message.metadata
 
 
-async def test_inbound_attachment_download_failure_is_skipped(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("url", "error"),
+    [
+        ("https://cdn.discordapp.com/x.png", "network down"),
+        ("https://media.discordapp.net/x.png", "network down"),
+        ("https://cdn.discordapp.com.invalid/x.png", "unexpected host"),
+        ("http://127.0.0.1/x.png", "unexpected host"),
+    ],
+)
+async def test_inbound_attachment_download_failure_is_skipped(tmp_path, monkeypatch, url, error):
     _stub_failing_download(monkeypatch)
     config = _make_config(
         tmp_path,
@@ -892,7 +902,7 @@ async def test_inbound_attachment_download_failure_is_skipped(tmp_path, monkeypa
             from_self=False,
             attachments=(
                 _DiscordAttachment(
-                    url="https://cdn.discord/x.png",
+                    url=url,
                     filename="x.png",
                     content_type="image/png",
                     size=10,
@@ -903,7 +913,7 @@ async def test_inbound_attachment_download_failure_is_skipped(tmp_path, monkeypa
 
     assert len(received) == 1
     assert received[0].metadata["has_media"] is False
-    assert "media_error" in received[0].metadata
+    assert error in received[0].metadata["media_error"]
 
 
 # --- media type inference tests -----------------------------------------------
@@ -1253,7 +1263,7 @@ async def test_concurrent_slash_commands_answer_their_own_interaction(tmp_path):
 
 
 async def test_hidden_commands_still_dispatch_when_typed(tmp_path):
-    """`/reset-all-history` is unregistered, not disabled."""
+    """`/pair` is unregistered, not disabled."""
     gateway = RecordingGateway()
     channel = _operator_channel(tmp_path, gateway)
     received, handler = _collector()
@@ -1265,13 +1275,13 @@ async def test_hidden_commands_still_dispatch_when_typed(tmp_path):
             channel_id="chan-1",
             message_id="m1",
             sender_id="op-1",
-            text="/reset-all-history",
+            text="/pair",
             is_dm=True,
             from_self=False,
         ),
     )
 
-    assert [message.text for message in received] == ["/reset-all-history"]
+    assert [message.text for message in received] == ["/pair"]
 
 
 # --- application command registration tests -----------------------------------
@@ -1301,6 +1311,7 @@ async def test_gateway_registers_every_advertised_command(monkeypatch: pytest.Mo
     tree = created[0].tree
     assert tree is not None
     assert set(tree.commands) == {command.name for command in visible_commands()}
+    assert "status" in tree.commands
     assert tree.allowed_contexts.dm_channel is True
     assert tree.allowed_installs.guild is True
 
@@ -1739,6 +1750,7 @@ async def test_allowlisted_channel_admits_its_threads(tmp_path):
 
 def _mention_message(content: str, *, mentions=(), role_mentions=(), bot: bool = False):
     return SimpleNamespace(
+        reference=None,
         channel=SimpleNamespace(id=100),
         guild=SimpleNamespace(id=1),
         id=10,

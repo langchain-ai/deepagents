@@ -6,11 +6,11 @@ import pytest
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import empty_checkpoint
 
-from deepagents_talon.archive import CHUNK_SIZE, ArchiveScope
+from deepagents_talon.history.records import CHUNK_SIZE, ArchiveScope
 from tests.archive_helpers import make_saver
 
 if TYPE_CHECKING:
-    from deepagents_talon.archive_saver import ConversationSaver
+    from deepagents_talon.history.checkpoints import ConversationSaver
 
 SCOPE = ArchiveScope(talon_history_channel="whatsapp", talon_history_chat="chat")
 

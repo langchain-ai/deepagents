@@ -8,10 +8,9 @@ from langchain_core.messages import HumanMessage
 from langgraph.store.base import PutOp
 from langgraph.store.memory import InMemoryStore
 
-from deepagents_talon.history_backends import _sqlite_store
-from deepagents_talon.history_vectors import HistoryVectorIndex
-from deepagents_talon.store_archive import StoreConversationArchive
-from deepagents_talon.store_archive_index import StoreVectorArchive
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.backends import _sqlite_store
+from deepagents_talon.history.vectors import HistoryVectorIndex
 from tests.store_archive_contract import StaticEmbeddings
 from tests.unit_tests.test_history_vectors import OTHER, SCOPE, settled, vector_store
 
@@ -136,7 +135,7 @@ async def test_legacy_index_backfills_without_reembedding(tmp_path: Path) -> Non
             archive = StoreConversationArchive(metadata, namespace=("content",))
             await archive.append(SCOPE, "session", "old", [HumanMessage("same", id="old")])
             root = await archive.records.root()
-            index = HistoryVectorIndex(StoreVectorArchive(archive), store)
+            index = HistoryVectorIndex(archive, store)
             index.identity = str(root["identity"])
             entry = (await archive.entries(SCOPE))[0]
             await store.aput(
@@ -193,11 +192,10 @@ async def test_partial_content_catalog_write_recovers_before_indexing(
     await archive.append(
         SCOPE, "session", "time", [HumanMessage("same", id="one"), HumanMessage("same", id="two")]
     )
-    index = StoreVectorArchive(archive)
-    await index.prepare()
+    await archive.prepare_index()
     metadata.boundary = boundary
     with pytest.raises(OSError, match="interrupted catalog"):
-        await index.rows("", indexing=True, limit=4)
+        await archive.index_rows("", indexing=True, limit=4)
     async with (
         vector_store("memory", tmp_path / "unused", embed) as store,
         StoreConversationArchive(

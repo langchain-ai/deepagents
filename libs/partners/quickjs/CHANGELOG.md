@@ -2,6 +2,40 @@
 
 # Changelog
 
+## [0.4.2](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.4.1...langchain-quickjs==0.4.2) (2026-12-12)
+
+### Bug Fixes
+
+- Raised minimum dependency versions to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/pull/8346)).
+
+### Dependencies
+
+- `deepagents`: `>=0.7.46,<0.8.0` → `>=0.7.49,<0.8.0`
+- `langchain`: `>=1.5.3,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-core`: `>=1.9.2,<2.0.0` → `>=1.9.4,<2.0.0`
+
+## [0.4.1](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.4.0...langchain-quickjs==0.4.1) (2026-12-10)
+
+### Features
+
+- Add support for `deferred_tools` for programmatic tool calling ([#8150](https://github.com/langchain-ai/deepagents/pull/8150)).
+- Allow code to read images through `fs` and show them to the model ([#8112](https://github.com/langchain-ai/deepagents/pull/8112)).
+
+### Bug Fixes
+
+- Preserve `tools.*` bindings when a rebuilt agent resumes a paused evaluation ([#7973](https://github.com/langchain-ai/deepagents/pull/7973)).
+- Make tools discovered through tool search easier to call from code ([#8128](https://github.com/langchain-ai/deepagents/pull/8128)).
+- Increase the default `max_result_chars` to 40,000 and state the output limit in the interpreter prompt ([#8284](https://github.com/langchain-ai/deepagents/pull/8284), [#8146](https://github.com/langchain-ai/deepagents/pull/8146)).
+- Clarify that `eval` has no built-in filesystem and instruct the model to run one `eval` at a time ([#8285](https://github.com/langchain-ai/deepagents/pull/8285), [#8142](https://github.com/langchain-ai/deepagents/pull/8142)).
+- Raise the minimum required versions of LangGraph and Postgres checkpoint dependencies ([#8339](https://github.com/langchain-ai/deepagents/pull/8339)).
+
+### Dependencies
+
+- `deepagents`: `>=0.7.40,<0.8.0` → `>=0.7.46,<0.8.0`
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.5.3,<2.0.0`
+- `langchain-core`: `>=1.8.3,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langgraph`: `>=1.2.22,<2.0.0` → `>=1.3.2,<2.0.0`
+
 ## [0.4.0](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.3.12...langchain-quickjs==0.4.0) (2026-11-19)
 
 langchain-quickjs 0.4.0 is out! Code mode gets a real filesystem, tools that actually update your agent's state, and a much lighter footprint.

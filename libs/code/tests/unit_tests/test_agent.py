@@ -2989,14 +2989,18 @@ class TestCreateCliAgentProjectContext:
         # Give the two mechanisms different values, so neither one alone can
         # satisfy the assertions below. `LANGSMITH_PROFILE` comes from the
         # launch shell and must win over the project `.env`;
-        # `LANGSMITH_CONFIG_FILE` is set only in the project `.env`.
+        # `LANGSMITH_WORKSPACE_ID` is set only in the project `.env`.
+        # `LANGSMITH_CONFIG_FILE` is denied from a project `.env`, so it must not
+        # reach the shell from there.
         monkeypatch.setattr(
             config_mod, "_GLOBAL_DOTENV_PATH", tmp_path / "missing-global.env"
         )
         launch = dict.fromkeys(config_mod._USER_LANGSMITH_ENV_VARS)
         launch["LANGSMITH_PROFILE"] = "oauth"
         (tmp_path / ".env").write_text(
-            "LANGSMITH_PROFILE=from-dotenv\nLANGSMITH_CONFIG_FILE=/tmp/langsmith.json\n"
+            "LANGSMITH_PROFILE=from-dotenv\n"
+            "LANGSMITH_WORKSPACE_ID=ws-from-dotenv\n"
+            "LANGSMITH_CONFIG_FILE=/tmp/langsmith.json\n"
         )
         monkeypatch.setenv(
             config_mod._USER_LANGSMITH_ENV_CARRIER,
@@ -3017,7 +3021,8 @@ class TestCreateCliAgentProjectContext:
         assert "DEEPAGENTS_CODE_LANGSMITH_API_KEY" not in env
         assert config_mod._USER_LANGSMITH_ENV_CARRIER not in env
         assert env["LANGSMITH_PROFILE"] == "oauth"
-        assert env["LANGSMITH_CONFIG_FILE"] == "/tmp/langsmith.json"
+        assert env["LANGSMITH_WORKSPACE_ID"] == "ws-from-dotenv"
+        assert "LANGSMITH_CONFIG_FILE" not in env
 
     def test_cwd_sets_local_filesystem_root_dir_without_shell(
         self, tmp_path: Path

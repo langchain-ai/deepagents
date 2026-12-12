@@ -19,6 +19,7 @@ from deepagents_code.plugins.marketplace import (
     _HttpsOnlyRedirectHandler,
     _redact_url_credentials,
     _run_git,
+    load_marketplace,
     materialize_plugin_source,
     parse_marketplace_source,
     unresolved_source_message,
@@ -391,3 +392,36 @@ def test_materialize_plugin_source_logs_rejected_paths(
     assert (
         "ignoring plugins.my-plugin.source: path must not contain '..'" in caplog.text
     )
+
+
+def test_load_marketplace_skips_unsupported_source_without_warning_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    manifest = tmp_path / ".claude-plugin" / "marketplace.json"
+    manifest.parent.mkdir()
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": "catalog",
+                "plugins": [
+                    {"name": "kept", "source": "./kept"},
+                    {
+                        "name": "unsupported",
+                        "source": {"source": "command", "command": "locate-plugin"},
+                    },
+                ],
+            }
+        )
+    )
+
+    with caplog.at_level(logging.WARNING):
+        marketplace = load_marketplace(tmp_path)
+
+    assert [plugin.name for plugin in marketplace.plugins] == ["kept"]
+    assert marketplace.warnings == (
+        (
+            "Skipping marketplace plugin 'unsupported': unsupported source 'command' "
+            "(supported: local, github, git-subdir, url)"
+        ),
+    )
+    assert not caplog.records

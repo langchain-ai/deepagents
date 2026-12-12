@@ -284,6 +284,44 @@ class TestCostDisplayCallbacks:
             "was free."
         )
 
+    @pytest.mark.parametrize("legacy_cost", [0.0, 0.5])
+    async def test_cost_summary_restores_model_totals(self, legacy_cost: float) -> None:
+        """Saved rows include prior and new charges without counting live rows twice."""
+        from deepagents_code.app import _ThreadHistoryPayload
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+
+        app = DeepAgentsApp(thread_id="thread-1")
+        breakdown = _empty_cost_breakdown()
+        breakdown["by_model_usd"] = {"openai:gpt-5.5": 0.25}
+        await app._load_thread_history(
+            thread_id="thread-1",
+            preloaded_payload=_ThreadHistoryPayload(
+                messages=[],
+                context_tokens=0,
+                model_spec="",
+                session_cost_usd=0.25 + legacy_cost,
+                session_cost_breakdown=breakdown,
+            ),
+        )
+
+        summary = app._format_cost_summary()
+        assert "By model (thread total):" in summary
+        assert "openai:gpt-5.5: $0.25" in summary
+        assert "Per-type details are unavailable for restored usage." in summary
+        assert ("not attributed to a model" in summary) == (legacy_cost > 0)
+
+        app._thread_stats.record_request(
+            "gpt-5.5", 100, 10, provider="openai", cost_usd=0.25
+        )
+        breakdown = {**breakdown, "by_model_usd": {"openai:gpt-5.5": 0.5}}
+        app._set_session_cost(0.5 + legacy_cost, breakdown=breakdown)
+
+        summary = app._format_cost_summary()
+        assert "openai:gpt-5.5: $0.50" in summary
+        assert summary.count("openai:gpt-5.5") == 1
+        assert "By type since this thread was loaded:" in summary
+        assert ("not attributed to a model" in summary) == (legacy_cost > 0)
+
     def test_cost_summary_warns_when_current_details_are_incomplete(self) -> None:
         """Checkpoint spend missing from streamed stats is called out."""
         stats = SessionStats()

@@ -319,6 +319,56 @@ async def test_acp_agent_prompt_streams_content_before_tool_calls() -> None:
     assert kinds.index("agent_message_chunk") < kinds.index("tool_call")
 
 
+def _fragment(args: str, *, call_id: str | None = None, name: str | None = None) -> AIMessageChunk:
+    """Build a chunk carrying one streamed piece of a tool call's arguments."""
+    return AIMessageChunk(
+        content="",
+        tool_call_chunks=[
+            {"id": call_id, "name": name, "args": args, "index": 0, "type": "tool_call_chunk"}
+        ],
+    )
+
+
+def _started_calls(client: FakeACPClient) -> dict[str, Any]:
+    starts = [e["update"] for e in client.events if e["update"].session_update == "tool_call"]
+    assert len({start.tool_call_id for start in starts}) == len(starts)
+    return {start.tool_call_id: start.raw_input for start in starts}
+
+
+async def test_acp_agent_prompt_starts_a_fragmented_tool_call_once_its_arguments_complete() -> None:
+    agent, client = _streaming_server(
+        [
+            ((), _fragment('{"path": ', call_id="call-1", name="ls")),
+            # Ends in a brace that is still inside the string.
+            ((), _fragment('"/a}')),
+            ((), _fragment('b"} ')),
+            ((), _fragment("\n", call_id="call-1", name="ls")),
+        ]
+    )
+    session = await agent.new_session(cwd="/tmp", mcp_servers=[])
+
+    await agent.prompt([TextContentBlock(type="text", text="Hi")], session_id=session.session_id)
+
+    assert _started_calls(client) == {"call-1": {"path": "/a}b"}}
+
+
+async def test_acp_agent_prompt_keeps_parallel_subagent_tool_calls_apart() -> None:
+    one, two = ("tools:1",), ("tools:2",)
+    agent, client = _streaming_server(
+        [
+            (one, _fragment('{"path": ', call_id="call-1", name="ls")),
+            (two, _fragment('{"path": ', call_id="call-2", name="ls")),
+            (one, _fragment('"/one"}')),
+            (two, _fragment('"/two"}')),
+        ]
+    )
+    session = await agent.new_session(cwd="/tmp", mcp_servers=[])
+
+    await agent.prompt([TextContentBlock(type="text", text="Hi")], session_id=session.session_id)
+
+    assert _started_calls(client) == {"call-1": {"path": "/one"}, "call-2": {"path": "/two"}}
+
+
 async def test_acp_agent_cancel_stops_prompt() -> None:
     model = GenericFakeChatModel(messages=iter([AIMessage(content="Should not appear")]))
     graph = create_deep_agent(model=model, checkpointer=MemorySaver())
@@ -855,43 +905,6 @@ async def test_acp_deep_agent_hitl_interrupt_on_edit_file_requests_permission() 
     permission_requests = [e for e in client.events if e["type"] == "request_permission"]
     assert permission_requests
     assert permission_requests[0]["tool_call"].title == "Edit `/tmp/x.txt`"
-
-
-async def test_acp_agent_tool_call_chunk_starts_tool_call() -> None:
-    model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]), stream_delimiter=None)
-    graph = create_deep_agent(model=model, checkpointer=MemorySaver())
-
-    agent = AgentServerACP(agent=graph)
-    client = FakeACPClient()
-    agent.on_connect(client)  # type: ignore[arg-type]
-
-    session = await agent.new_session(cwd="/tmp", mcp_servers=[])
-
-    msg = AIMessageChunk(
-        content="",
-        tool_call_chunks=[
-            {
-                "id": "call_123",
-                "name": "read_file",
-                "args": '{"file_path": "/tmp/x.txt"}',
-                "index": 0,
-            }
-        ],
-    )
-
-    active_tool_calls: dict[str, Any] = {}
-    tool_call_accumulator: dict[int, Any] = {}
-
-    await agent._process_tool_call_chunks(
-        session_id=session.session_id,
-        message_chunk=msg,
-        active_tool_calls=active_tool_calls,
-        tool_call_accumulator=tool_call_accumulator,
-    )
-
-    assert active_tool_calls == {
-        "call_123": {"name": "read_file", "args": {"file_path": "/tmp/x.txt"}}
-    }
 
 
 async def test_acp_agent_tool_result_completes_tool_call() -> None:

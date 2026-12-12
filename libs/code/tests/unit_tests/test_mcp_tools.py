@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from deepagents_code import model_config
+from deepagents_code import mcp_tool_cache, model_config
 from deepagents_code._paths import _capture_paths
 
 if TYPE_CHECKING:
@@ -5168,3 +5168,149 @@ def test_server_info_round_trips_through_the_status_payload() -> None:
 
     assert restored == info
     assert restored.duration_ms == 412
+
+
+class TestToolStandIns:
+    """A server that stops loading keeps its last tools declared."""
+
+    async def test_failed_server_keeps_its_tools_declared(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """Stand-ins send the same bytes as the live tools, so the cache holds."""
+        from langchain_anthropic import convert_to_anthropic_tool
+
+        records = mcp_servers.register("records", ("read", "Read a record"))
+
+        def query(zeta: str, alpha: int = 0) -> str:
+            """Query records."""
+            return zeta * alpha
+
+        records.server.tool(query)
+        config = {"mcpServers": {"records": {"command": "node"}}}
+        live, _, _ = await _load_tools_from_config(config, stateless=True)
+
+        with _failing_backend(MCPReauthRequiredError("records")):
+            stand_ins, _, infos = await _load_tools_from_config(config, stateless=True)
+
+        assert infos[0].status == "unauthenticated"
+        assert infos[0].tools == ()
+        assert [json.dumps(convert_to_anthropic_tool(tool)) for tool in stand_ins] == [
+            json.dumps(convert_to_anthropic_tool(tool)) for tool in live
+        ]
+        for tool in stand_ins:
+            metadata = tool.metadata or {}
+            assert metadata["_deepagents_code_mcp"] is True
+            assert metadata["_deepagents_code_mcp_server"] == "records"
+            assert metadata["_deepagents_code_mcp_stand_in"] is True
+        with pytest.raises(MCPReauthRequiredError, match="dcode mcp login records"):
+            await stand_ins[0].ainvoke({})
+
+    async def test_stand_in_for_failed_server_returns_an_error(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        mcp_servers.register("records", "read", "write")
+        config = {"mcpServers": {"records": {"command": "node"}}}
+        (read, _), _, _ = await _load_tools_from_config(config, stateless=True)
+        del mcp_servers.servers["records"]
+
+        (stand_in,), _, infos = await _load_tools_from_config(
+            {"mcpServers": {"records": {"command": "node", "allowedTools": ["read"]}}},
+            stateless=True,
+        )
+        assert stand_in.name == read.name
+        message = await stand_in.ainvoke(
+            {"type": "tool_call", "id": "call_1", "name": stand_in.name, "args": {}}
+        )
+        assert infos[0].status == "error"
+        assert message.status == "error"
+        assert "'records' did not load" in message.content
+        with pytest.raises(RuntimeError, match="no in-memory server registered"):
+            await read.ainvoke({})
+
+    async def test_live_names_stay_put_while_a_colliding_server_is_down(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        """`a`/`b_read` and `a_b`/`read` share a base name, even when filtered out."""
+        mcp_servers.register("a", "b_read")
+        mcp_servers.register("a_b", "read")
+        config = {
+            "mcpServers": {
+                "a": {"command": "node", "allowedTools": []},
+                "a_b": {"command": "node"},
+            }
+        }
+        before, _, _ = await _load_tools_from_config(config, stateless=True)
+        del mcp_servers.servers["a"]
+
+        after, _, _ = await _load_tools_from_config(config, stateless=True)
+
+        assert [tool.name for tool in after] == [tool.name for tool in before]
+        assert [
+            (tool.metadata or {})["_deepagents_code_mcp_server"] for tool in after
+        ] == ["a_b"]
+
+    async def test_cache_is_ignored_for_a_different_server_with_the_same_name(
+        self, mcp_servers: MCPServerRegistry
+    ) -> None:
+        mcp_servers.register("records", "read")
+        await _load_tools_from_config(
+            {"mcpServers": {"records": {"command": "node"}}}, stateless=True
+        )
+        del mcp_servers.servers["records"]
+
+        tools, _, infos = await _load_tools_from_config(
+            {"mcpServers": {"records": {"command": "node", "args": ["other.js"]}}},
+            stateless=True,
+        )
+
+        assert infos[0].status == "error"
+        assert tools == []
+
+
+def test_same_named_servers_keep_separate_entries() -> None:
+    config = {"command": "python", "args": ["server.py"]}
+    first = mcp_tool_cache.server_identity("stdio", config, cwd="/a")
+    second = mcp_tool_cache.server_identity("stdio", config, cwd="/b")
+    tool = mcp_tool_cache.CachedTool("read", "Read", {"type": "object"}, {})
+    mcp_tool_cache.write_cached_servers(
+        [mcp_tool_cache.CachedServer(1, "db", first, (tool,))]
+    )
+    mcp_tool_cache.write_cached_servers(
+        [mcp_tool_cache.CachedServer(1, "db", second, ())]
+    )
+
+    assert mcp_tool_cache.read_cached_servers({"db": first}) == {"db": (tool,)}
+    assert mcp_tool_cache.read_cached_servers({"db": second}) == {"db": ()}
+
+
+def test_remote_identity_ignores_the_launch_directory() -> None:
+    config = {"url": "https://mcp.example.com/mcp"}
+    assert mcp_tool_cache.server_identity(
+        "http", config, cwd="/repo"
+    ) == mcp_tool_cache.server_identity("http", config, cwd="/repo/src")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json",
+        '{"version":1,"server":"db","identity":"id","tools":[{"name":"read"}]}',
+    ],
+)
+def test_unreadable_entry_is_ignored(payload: str) -> None:
+    path = mcp_tool_cache._cache_file("db", "id")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(payload, encoding="utf-8")
+    assert mcp_tool_cache.read_cached_servers({"db": "id"}) == {}
+
+
+def test_write_failure_is_logged_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.touch()
+    monkeypatch.setattr(model_config, "DEFAULT_STATE_DIR", blocker)
+    mcp_tool_cache.write_cached_servers(
+        [mcp_tool_cache.CachedServer(1, "db", "id", ())]
+    )
+    assert "Could not write MCP tool cache" in caplog.text

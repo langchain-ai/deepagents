@@ -133,7 +133,7 @@ def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> 
         *(table_row(run, base) for run, base in runs),
         "",
         (
-            f"Commit `{sha}` on `{first.get('branch')}`. **Published** is what the "
+            f"Commit `{sha}` on `{first.get('branch')}`. **was** is what the "
             "Hex dashboard shows now, from main. Score is the mean reward, with "
             "errored trials counted as 0. 🟢 / 🔴: up or down "
             f"{NOISE_PTS:g} pt or more from the published score; ⚪: within that. "

@@ -120,6 +120,26 @@ async def test_runtime_marks_real_inputs_separately_from_subagents_and_nudges(
 
 @pytest.mark.parametrize("outcome", ["delivered", "failed", "suppressed", "superseded"])
 async def test_host_indexes_only_acknowledged_final_delivery(tmp_path: Path, outcome: str) -> None:
+    credential = "lsv2_pt_" + "A" * 32 + "1234"
+    reply = " ".join(
+        (
+            f"final {credential}",
+            "lsv2_sk_" + "S" * 20,
+            "AKIA" + "B" * 16,
+            "ghp_" + "C" * 30,
+            "github_pat_" + "D_" * 20,
+            "xoxb-" + "E-" * 10,
+            "sk-" + "F_" * 16,
+            'aws_secret_access_key = "' + "G/" * 20 + '"',
+            "lsv2_pt_test xoxb-fake 0123456789abcdef",
+        )
+    )
+    masked = (
+        "final lsv2_pt_[redacted]1234 lsv2_sk_[redacted]SSSS AKIA[redacted]BBBB "
+        "ghp_[redacted]CCCC github_pat_[redacted]D_D_ xoxb-[redacted]E-E- "
+        'sk-[redacted]F_F_ aws_secret_access_key = "[redacted]G/G/" '
+        "lsv2_pt_test xoxb-fake 0123456789abcdef"
+    )
     embed = CountingEmbeddings()
     async with (
         vector_store("memory", tmp_path / "unused", embed) as store,
@@ -141,18 +161,20 @@ async def test_host_indexes_only_acknowledged_final_delivery(tmp_path: Path, out
         channel = Channel(provider="whatsapp")
         host = TalonHost(config=_config(tmp_path), agent=Agent(), channels=[channel])
         host._generations["session"] = 2 if outcome == "superseded" else 1
-        await archive.append(SCOPE, "session", "time", [AIMessage("final", id="reply")])
+        await archive.append(SCOPE, "session", "time", [AIMessage(reply, id="reply")])
         await settled(archive)
         await host._settle_agent_turn(
             _Turn("session", "session", "whatsapp", 1, recovery_degraded=False),
-            AgentResult("final"),
+            AgentResult(reply),
             channel=channel,
             reply_conversation_id="one",
             history_chat="one",
             suppress_result=outcome == "suppressed",
         )
         await settled(archive)
-        assert embed.documents == (["final"] if outcome == "delivered" else [])
+        assert embed.documents == ([masked] if outcome == "delivered" else [])
+        if outcome == "delivered":
+            assert channel.sent == [("one", masked)]
 
 
 async def test_policy_upgrade_removes_old_vectors_without_losing_keyword_history(

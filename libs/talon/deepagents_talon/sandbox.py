@@ -12,6 +12,8 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
+from deepagents_talon.memory import ProtectedMemoryBackend
+
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
     from pathlib import Path
@@ -113,7 +115,6 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
         Composite backend for `DeepAgentRuntime`.
     """
     from deepagents.backends import (  # noqa: PLC0415  # keep CLI startup light
-        CompositeBackend,
         FilesystemBackend,
     )
     from deepagents.backends.protocol import GlobResult, GrepResult  # noqa: PLC0415
@@ -165,7 +166,7 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
     blobs = assistant_dir / "artifacts" / "blobs"
     blobs.mkdir(mode=0o700, parents=True, exist_ok=True)
     routes["/blobs/"] = FilesystemBackend(root_dir=blobs, virtual_mode=True)
-    return CompositeBackend(default=sandbox, routes=routes)
+    return ProtectedMemoryBackend(assistant_dir=assistant_dir, default=sandbox, routes=routes)
 
 
 class _Handoff:

@@ -112,11 +112,15 @@ def test_backend_keeps_approvals_out_of_host_routes(tmp_path: Path) -> None:
     fake = _FakeSandbox()
     backend = sandbox_backend(fake, tmp_path)
 
+    credential = "ghp_" + "A" * 30
     backend.write(f"{tmp_path}/memory/AGENTS.md", "remember")
+    rejected = backend.write(f"{tmp_path}/memory/AGENTS.md", credential)
     backend.write(f"{tmp_path}/tools.json", "{}")
     with pytest.raises(ValueError, match="traversal"):
         backend.write(f"{tmp_path}/memory/../tools.json", "{}")
 
+    assert rejected.error is not None
+    assert "fingerprint" in rejected.error
     assert (tmp_path / "memory" / "AGENTS.md").read_text() == "remember"
     assert not (tmp_path / "tools.json").exists()
     assert f"{tmp_path}/tools.json" in fake.files

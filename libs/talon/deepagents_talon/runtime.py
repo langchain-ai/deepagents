@@ -106,7 +106,7 @@ from deepagents_talon.mcp_middleware import (
     TalonMCPMiddleware,
     deferred_mcp_middleware,
 )
-from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
+from deepagents_talon.memory import PROMPT_CACHE_TTL, ProtectedMemoryBackend, TalonMemoryMiddleware
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
@@ -2266,7 +2266,9 @@ def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) 
         env=_backend_child_env(values),
         inherit_env=False,
     )
-    return CompositeBackend(default=local, routes={}, artifacts_root=artifacts)
+    return ProtectedMemoryBackend(
+        assistant_dir=home, default=local, routes={}, artifacts_root=artifacts, local_root=local.cwd
+    )
 
 
 def _prepare_artifacts(home: Path) -> str:

@@ -13,7 +13,12 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from deepagents.backends import CompositeBackend
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from deepagents.middleware.filesystem import FilesystemMiddleware
+from langchain.agents import create_agent
+from langchain_core.language_models.fake_chat_models import (
+    FakeListChatModel,
+    FakeMessagesListChatModel,
+)
 from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage, ToolMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.tracers.langchain import wait_for_all_tracers
@@ -1604,3 +1609,52 @@ async def test_retry_preserves_checkpointed_user_message_and_completed_tool() ->
 def test_gateway_policy_429_is_not_retryable(text: str) -> None:
     assert not _is_retryable(StatusError(429, text))
     assert _is_retryable(StatusError(429, "rate limit exceeded"))
+
+
+class _FilesystemTestModel(FakeMessagesListChatModel):
+    def bind_tools(self, _tools: object, **_kwargs: object) -> _FilesystemTestModel:
+        return self
+
+
+async def test_filesystem_tools_reject_credentials_under_assistant_state(tmp_path: Path) -> None:
+    credential = "lsv2_pt_" + "A" * 32 + "1234"
+    runtime = DeepAgentRuntime(model="test:model", assistant_dir=tmp_path)
+    memory = tmp_path / "memory" / "AGENTS.md"
+    planner = tmp_path / "planner" / "GOALS.md"
+    source = tmp_path / "output.txt"
+    fixtures = "lsv2_pt_test xoxb-fake 0123456789abcdef"
+    memory.parent.mkdir()
+    planner.parent.mkdir()
+    alias = tmp_path / "memory-alias"
+    alias.symlink_to(memory.parent, target_is_directory=True)
+    source.write_text(credential, encoding="utf-8")
+    memory.write_text(fixtures, encoding="utf-8")
+    planner.write_text("lsv2_pt_placeholder", encoding="utf-8")
+    calls = [
+        ("read_file", {"file_path": str(source)}),
+        ("write_file", {"file_path": str(alias / "new.md"), "content": credential}),
+        (
+            "edit_file",
+            {"file_path": str(planner), "old_string": "placeholder", "new_string": credential[8:]},
+        ),
+        ("edit_file", {"file_path": str(memory), "old_string": "fake", "new_string": "demo"}),
+        ("write_file", {"file_path": str(tmp_path / "copy.txt"), "content": credential}),
+    ]
+    model = _FilesystemTestModel(
+        responses=[
+            AIMessage("", tool_calls=[{"name": name, "args": args, "id": str(index)}])
+            for index, (name, args) in enumerate(calls)
+        ]
+        + [AIMessage("done")]
+    )
+    agent = create_agent(model, middleware=[FilesystemMiddleware(backend=runtime.backend)])
+
+    result = await agent.ainvoke({"messages": [("user", "Read the output and update the files")]})
+    tools = [message for message in result["messages"] if isinstance(message, ToolMessage)]
+    assert credential in tools[0].text
+    assert all("suffix or fingerprint" in message.text for message in tools[1:3])
+    assert all(credential not in message.text for message in tools[1:3])
+    assert not memory.with_name("new.md").exists()
+    assert planner.read_text(encoding="utf-8") == "lsv2_pt_placeholder"
+    assert memory.read_text(encoding="utf-8") == fixtures.replace("fake", "demo")
+    assert (tmp_path / "copy.txt").read_text(encoding="utf-8") == credential

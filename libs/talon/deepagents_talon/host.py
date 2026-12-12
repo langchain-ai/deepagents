@@ -85,6 +85,7 @@ from deepagents_talon.media import (
     build_inbound_text,
     build_model_content,
 )
+from deepagents_talon.memory import redact_credentials
 from deepagents_talon.observability import (
     USER_INTERRUPTED,
     langsmith_trace_context,
@@ -1900,7 +1901,7 @@ class TalonHost:
         async def send_progress(text: str) -> SendResult:
             if not (active and self._turn_reaches_chat(turn, agent_conversation_id)):
                 return SendResult(success=False)
-            return await channel.send_message(message.conversation_id, text)
+            return await channel.send_message(message.conversation_id, redact_credentials(text))
 
         async def message_handler(text: str) -> SendResult:
             return await send_with_retry(lambda: send_progress(text))
@@ -2286,6 +2287,7 @@ class TalonHost:
             logger.warning("No channel serves cron job %s; dropping its result", job.id)
             return
         target = _scheduled_target(channel, job)
+        text = redact_credentials(text)
         result = await send_with_retry(
             lambda: self._send_scheduled_result(channel, job.origin, target, text)
         )
@@ -3200,14 +3202,15 @@ class TalonHost:
     ) -> str | None:
         if not result.text:
             return None
+        text = redact_credentials(result.text)
 
         async def send() -> SendResult:
             if not self._turn_reaches_chat(turn, turn.conversation_id):
                 return SendResult(success=False)
-            return await channel.send_message(conversation_id, result.text)
+            return await channel.send_message(conversation_id, text)
 
         sent = await send_with_retry(send)
-        return result.text if sent.success else None
+        return text if sent.success else None
 
     def _track_conversation_task(
         self,

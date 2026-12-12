@@ -7549,10 +7549,9 @@ class DeepAgentsApp(App):
         Phase 1 contacts PyPI, records the latest version on the app, and
         refreshes the stale-install header so a long-running session can reveal
         or hide the banner in place.
-        Phase 2 surfaces a detected update without installing it in-session
-        (the actual install runs at startup via `_run_startup_auto_update`):
-        when auto-update is enabled it mounts a durable prompt to restart so the
-        startup path can upgrade. Otherwise it registers an actionable notice,
+        Phase 2 surfaces a detected update without installing it in-session.
+        When auto-update is enabled it mounts a durable message with update
+        instructions for the current platform. Otherwise it registers a notice,
         reachable via ctrl+n on either path. A periodic recheck also mounts a
         durable message pointing at it; the initial check schedules the update
         modal instead.
@@ -7618,16 +7617,28 @@ class DeepAgentsApp(App):
         try:
             from deepagents_code._version import __version__ as cli_version
             from deepagents_code.update_check import (
+                _is_windows,
+                detect_install_method,
                 format_installed_age_suffix,
                 format_release_age_parenthetical,
                 mark_update_notified,
                 release_requires_prereleases,
                 should_notify_update,
+                windows_uv_update_guidance,
             )
 
             if is_auto_update_enabled():
                 if not await asyncio.to_thread(should_notify_update, latest):
                     return
+                if (
+                    _is_windows()
+                    and await asyncio.to_thread(detect_install_method) == "uv"
+                ):
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                else:
+                    hint = (
+                        "Quit and relaunch dcode to install the update automatically."
+                    )
                 release_age = await asyncio.to_thread(
                     format_release_age_parenthetical,
                     latest,
@@ -7643,7 +7654,7 @@ class DeepAgentsApp(App):
                         release_age=release_age,
                         installed_age=installed_age,
                     )
-                    + "Quit and relaunch dcode to install the update automatically."
+                    + hint
                 )
                 await self._surface_update_message(
                     latest,
@@ -9264,13 +9275,17 @@ class DeepAgentsApp(App):
                 # are resolved here at call time. Hoisting this to module scope
                 # would silently defeat those patches.
                 from deepagents_code.update_check import (
+                    _is_windows,
                     detect_install_method,
                     is_auto_update_enabled,
+                    windows_uv_update_guidance,
                 )
 
                 method = await asyncio.to_thread(detect_install_method)
                 upgrade_supported = method in {"uv", "brew"}
-                if upgrade_supported:
+                if method == "uv" and _is_windows():
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                elif upgrade_supported:
                     if await asyncio.to_thread(is_auto_update_enabled):
                         hint = "Quit and relaunch dcode to install it automatically."
                     else:

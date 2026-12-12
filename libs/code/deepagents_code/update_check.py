@@ -2871,6 +2871,28 @@ def _windows_upgrade_command(
         return f"{command} (reselect extras and added packages)"
 
 
+def windows_uv_update_guidance(target_version: str) -> str:
+    """Return instructions for upgrading a Windows uv install from the shell.
+
+    Args:
+        target_version: The available dcode release.
+
+    Returns:
+        The manual upgrade instructions or an incompatible Python explanation.
+    """
+    try:
+        python, _ = _target_python(target_version)
+    except _PythonMigrationRefusedError as exc:
+        return str(exc)
+    include_prereleases = _resolve_include_prereleases(
+        None
+    ) or release_requires_prereleases(target_version)
+    command = _windows_upgrade_command(
+        target_version, python=python, include_prereleases=include_prereleases
+    )
+    return _windows_install_deferral(command)
+
+
 _MIGRATION_RECOVERY = (
     "Do not uninstall dcode first. "
     f"Recovery installer: {_PYTHON_MIGRATION_INSTALL_COMMAND} "

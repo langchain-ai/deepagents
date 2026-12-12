@@ -674,6 +674,7 @@ def _run_startup_auto_update(console: Console) -> None:
         _is_windows,
         clear_startup_auto_update_failure,
         create_update_log_file,
+        detect_install_method,
         detect_shadowed_dcode_safe,
         format_log_follow_command,
         format_release_age_parenthetical,
@@ -766,7 +767,8 @@ def _run_startup_auto_update(console: Console) -> None:
                 highlight=False,
             )
             return
-        if should_announce_auto_update_default():
+        windows_uv = _is_windows() and detect_install_method() == "uv"
+        if not windows_uv and should_announce_auto_update_default():
             # First-run consent/migration: auto-update is on only because of the
             # opt-out default, not an explicit choice. Announce it once and skip
             # this install so the user can opt out before anything runs.
@@ -833,14 +835,15 @@ def _run_startup_auto_update(console: Console) -> None:
                     highlight=False,
                 )
                 return
-            release_age = format_release_age_parenthetical(latest)
-            console.print(
-                f"Updating dcode from v{cli_version} to v{latest}{release_age}..."
-            )
+            if not windows_uv:
+                release_age = format_release_age_parenthetical(latest)
+                console.print(
+                    f"Updating dcode from v{cli_version} to v{latest}{release_age}..."
+                )
             if os.environ.get(DEBUG_UPDATE):
                 console.print("Skipped update install (debug mode).", style="dim")
                 return
-            log_path = create_update_log_file()
+            log_path = None if windows_uv else create_update_log_file()
             if log_path is not None:
                 console.print(
                     f"Update log: {format_log_follow_command(log_path)}",

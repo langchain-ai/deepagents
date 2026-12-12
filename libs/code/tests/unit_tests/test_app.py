@@ -1584,6 +1584,59 @@ class TestFooterCostBreakdown:
             assert "<$0.01" in rendered
             assert (get_glyphs().warning in rendered) is not priced
 
+    @pytest.mark.parametrize(
+        ("restored", "graph_requests", "graph_unpriced", "flagged"),
+        [
+            (0, 1, 0, True),
+            (0, 2, 0, False),
+            (0, 2, 1, True),
+            (5, 6, 0, True),
+            (5, 7, 0, False),
+            (5, 7, 1, True),
+        ],
+    )
+    async def test_graph_pricing_clears_stale_local_unpriced_request(
+        self, restored: int, graph_requests: int, graph_unpriced: int, flagged: bool
+    ) -> None:
+        """The graph's breakdown wins once it covers this session's requests.
+
+        The UI prices with its own catalog, which can lack a model until its
+        background refresh lands; the graph may have priced the same request.
+        When the graph could not price it either, `/cost` still names the model.
+        """
+        from deepagents_code.config import get_glyphs
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+        from deepagents_code.tui.widgets.status import MetricsLine
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            if restored:
+                baseline = dict(_empty_cost_breakdown())
+                baseline.update(request_count=restored, priced_request_count=restored)
+                app._reset_thread_usage(
+                    1.0, has_restored_model_usage=True, breakdown=baseline
+                )
+            app._thread_stats.record_request(
+                "late-priced", 100, 10, provider="custom", cost_usd=None
+            )
+            app._thread_stats.record_request(
+                "priced-model", 100, 10, provider="custom", cost_usd=0.5
+            )
+            breakdown = dict(_empty_cost_breakdown())
+            breakdown.update(
+                request_count=graph_requests,
+                priced_request_count=graph_requests - graph_unpriced,
+            )
+            app._set_session_cost(1.75, breakdown=breakdown)
+            await pilot.pause()
+
+            rendered = str(app.query_one("#tokens-display", MetricsLine).render())
+            assert (get_glyphs().warning in rendered) is flagged
+            summary = app._format_cost_summary()
+            assert ("Pricing was unavailable for:" in summary) is flagged
+            assert summary.startswith("Estimated thread cost") is not flagged
+
     @pytest.mark.parametrize("priced", [False, True])
     async def test_footer_flags_partial_cost_after_resume(self, priced: bool) -> None:
         """A restored breakdown with unpriced requests flags the footer."""

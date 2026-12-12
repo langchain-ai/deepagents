@@ -4931,6 +4931,9 @@ class DeepAgentsApp(App):
         self._thread_restored_side_cost_usd: float = 0.0
         """Side-request spend already included in `_thread_restored_cost_usd`."""
 
+        self._thread_restored_request_count: int = 0
+        """Requests the checkpointed breakdown held when this thread was loaded."""
+
         self._thread_has_restored_model_usage: bool = False
         """Whether checkpoint history proves model usage predating local stats."""
 
@@ -9738,12 +9741,37 @@ class DeepAgentsApp(App):
             `True` when a recorded request was unpriced or restored usage has
                 no pricing details.
         """
-        stats = self._thread_stats
         return (
-            stats.priced_request_count < stats.request_count
+            self._has_unsettled_unpriced_requests()
             or self._has_unknown_restored_usage()
             or self._breakdown_has_unpriced_requests()
         )
+
+    def _has_unsettled_unpriced_requests(self) -> bool:
+        """Report local unpriced requests the graph has not priced since.
+
+        The UI and the graph each load their own pricing catalog, and models
+        missing from the bundled one only gain prices once a background refresh
+        lands. A request the UI saw before its refresh finished stays unpriced
+        locally even when the graph priced it. Once the checkpointed breakdown
+        covers every request made since this thread was loaded, that breakdown
+        decides, through `_breakdown_has_unpriced_requests`.
+
+        Returns:
+            `True` when a local request is unpriced and the graph has not yet
+                settled all requests made since this thread was loaded.
+        """
+        stats = self._thread_stats
+        if stats.priced_request_count >= stats.request_count:
+            return False
+        breakdown = self._session_cost_breakdown
+        if not isinstance(breakdown, Mapping):
+            return True
+        requests = breakdown.get("request_count")
+        if not isinstance(requests, int):
+            return True
+        settled = requests - self._thread_restored_request_count
+        return settled < stats.request_count
 
     def _breakdown_has_unpriced_requests(self) -> bool:
         """Report unpriced requests recorded in the thread-wide breakdown.
@@ -9784,6 +9812,12 @@ class DeepAgentsApp(App):
         self._session_cost_breakdown = breakdown
         self._thread_restored_cost_usd = _coerce_session_cost_usd(cost_usd)
         self._thread_restored_side_cost_usd = _coerce_session_cost_usd(side_cost_usd)
+        restored_requests = (
+            breakdown.get("request_count") if isinstance(breakdown, Mapping) else None
+        )
+        self._thread_restored_request_count = (
+            restored_requests if isinstance(restored_requests, int) else 0
+        )
         self._thread_has_restored_model_usage = (
             has_restored_model_usage or self._thread_restored_cost_usd > 0
         )
@@ -9983,7 +10017,12 @@ class DeepAgentsApp(App):
                 )
             return "\n".join(lines)
 
-        has_unpriced_requests = priced_request_count < request_count
+        # A breakdown that settled these requests but priced fewer of them
+        # confirms the local gap, so keep naming the unpriced models.
+        has_unpriced_requests = self._has_unsettled_unpriced_requests() or (
+            priced_request_count < request_count
+            and self._breakdown_has_unpriced_requests()
+        )
         is_partial = self._thread_cost_is_partial()
         heading = (
             "Estimated cost for priced requests"

@@ -715,8 +715,14 @@ def _parse_plugin_source(
         return LocalPluginSource(source_type="local", path=path)
     source_type = _external_plugin_repository_source_type(kind)
     if source_type is None:
+        reason = (
+            " (dcode does not run marketplace commands to locate plugins)"
+            if kind == "command"
+            else ""
+        )
         warnings.append(
-            f"Skipping marketplace plugin {plugin_name!r}: unsupported source {kind!r}"
+            f"Skipping marketplace plugin {plugin_name!r}: "
+            f"unsupported source {kind!r}{reason}"
         )
         return None
     repo, repo_valid = _optional_source_string(
@@ -830,8 +836,11 @@ def _load_marketplace_from_path(root: Path, manifest_path: Path) -> PluginMarket
         for entry in plugins_raw
         if (plugin := _parse_entry(entry, warnings=warnings)) is not None
     )
+    # Skipped entries are third-party catalog content the user never chose, and
+    # the plugin manager shows them from `PluginMarketplace.warnings`, so they
+    # stay out of the warning log that every catalog load would otherwise hit.
     for warning in warnings:
-        logger.warning("%s", warning)
+        logger.debug("%s", warning)
     metadata = json_object(raw.get("metadata"))
     return PluginMarketplace(
         name=name,

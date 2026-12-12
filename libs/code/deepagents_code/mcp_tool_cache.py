@@ -6,7 +6,7 @@ request's `tools` on every request. When a server stops loading (an expired
 login, a crashed process), its tools leave `tools` and every later request in
 that thread fails with `400 Tool reference '...' not found`. Keeping the last
 known definitions lets the loader declare stand-ins instead, so the history
-stays valid and the prompt cache keeps matching.
+stays valid and `tools` keeps the same bytes.
 """
 
 from __future__ import annotations
@@ -75,10 +75,12 @@ def server_identity(
     """
     fields = {
         "transport": transport,
+        # Only a stdio server runs in a directory; for a remote one the
+        # launch directory would split one server across many entries.
+        "cwd": (server_config.get("cwd") or cwd) if transport == "stdio" else None,
         "url": server_config.get("url"),
         "command": server_config.get("command"),
         "args": server_config.get("args"),
-        "cwd": server_config.get("cwd") or cwd,
     }
     encoded = json.dumps(fields, sort_keys=True, default=str).encode()
     return f"sha256:{sha256(encoded).hexdigest()}"

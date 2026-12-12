@@ -1,7 +1,7 @@
 """Tell Anthropic models when an MCP server's tools stop or start working.
 
 A server that fails to load keeps its tools declared as stand-ins (see
-`mcp_tools._stand_in_tools`), so `tools` and the prompt cache stay put. On
+`mcp_tools._stand_in_tools`), so `tools` keeps the same bytes. On
 models that take mid-conversation tool changes, this withdraws those tools
 with a `tool_removal` block, and offers them again with a `tool_addition` once
 the server is back. Anthropic's documented way to change tool availability

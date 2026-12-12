@@ -60,11 +60,19 @@ def test_same_named_servers_keep_separate_entries() -> None:
     assert read_cached_servers({"records": other.identity}) == {"records": other}
 
 
-def test_identity_tells_apart_servers_run_from_different_directories() -> None:
+def test_stdio_identity_includes_the_working_directory() -> None:
     config = {"command": "python", "args": ["server.py"]}
 
     assert server_identity("stdio", config, cwd="/a") != server_identity(
         "stdio", config, cwd="/b"
+    )
+
+
+def test_remote_identity_ignores_the_launch_directory() -> None:
+    config = {"url": "https://mcp.example.com/mcp"}
+
+    assert server_identity("http", config, cwd="/repo") == server_identity(
+        "http", config, cwd="/repo/src"
     )
 
 

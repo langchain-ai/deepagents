@@ -1764,7 +1764,7 @@ def _stand_in_tools(
 
     Each stand-in keeps the name, description, schema, and annotations the
     model was offered, so `tools` matches the history's tool references and
-    the prompt cache. Calling one returns what the user can do about it.
+    keeps the same bytes. Calling one returns what the user can do about it.
 
     Args:
         server_name: The server that did not load.

@@ -3163,6 +3163,60 @@ class TestFilesystemMiddleware:
         assert "grep" not in rewritten_execute.description
         assert "glob" not in rewritten_execute.description
 
+    @pytest.mark.parametrize(
+        ("tool_name", "allowlist", "hidden"),
+        [
+            # grep drops its execute fallback when `execute` is not in the allowlist.
+            ("grep", ["read_file", "ls", "grep"], set()),
+            # execute drops its glob guidance when `glob` is filtered from the request.
+            ("execute", None, {"glob"}),
+        ],
+    )
+    def test_description_swapped_tool_is_reused_across_model_calls(self, tool_name, allowlist, hidden):
+        """Swapped copies are reused, so langchain-core's per-instance schema memoization survives."""
+        kwargs = {"tools": allowlist} if allowlist else {}
+        middleware = FilesystemMiddleware(backend=_SandboxBackend(), system_prompt="", **kwargs)
+        registered_tool = next(tool for tool in middleware.tools if tool.name == tool_name)
+
+        def swapped_tool():
+            request = MagicMock()
+            request.tools = [tool for tool in middleware.tools if tool.name not in hidden]
+            request.runtime = _runtime()
+            request.override.return_value = request
+            middleware._filter_unsupported_tools_and_apply_prompt(request)
+            override = [call.kwargs["tools"] for call in request.override.call_args_list if "tools" in call.kwargs][-1]
+            return next(tool for tool in override if tool.name == tool_name)
+
+        first = swapped_tool()
+        second = swapped_tool()
+
+        assert first is not registered_tool
+        assert first is second
+        assert first.tool_call_schema is second.tool_call_schema
+
+    def test_description_swap_cache_keys_on_target_description(self):
+        """Different target descriptions yield different copies; each is reused on repeat."""
+        middleware = FilesystemMiddleware(backend=StateBackend(), system_prompt="")
+        grep = next(tool for tool in middleware.tools if tool.name == "grep")
+
+        without_execute = middleware._with_filtered_grep_description([grep], include_execution=False)[0]
+        assert without_execute is not grep
+        assert middleware._with_filtered_grep_description([grep], include_execution=False)[0] is without_execute
+
+        # Same description as the registered tool: nothing to copy.
+        assert middleware._with_filtered_grep_description([grep], include_execution=True)[0] is grep
+
+    def test_description_swap_cache_does_not_serve_a_different_source_tool(self):
+        """A copy made from one tool instance is never returned for another instance."""
+        middleware = FilesystemMiddleware(backend=StateBackend(), system_prompt="")
+        grep = next(tool for tool in middleware.tools if tool.name == "grep")
+        other_grep = grep.model_copy()
+
+        first = middleware._with_filtered_grep_description([grep], include_execution=False)[0]
+        second = middleware._with_filtered_grep_description([other_grep], include_execution=False)[0]
+
+        assert first is not second
+
     def test_delete_invalid_path_returns_error(self):
         """The sync delete tool rejects a traversal path before deleting."""
         middleware = FilesystemMiddleware(backend=StateBackend(), system_prompt="")

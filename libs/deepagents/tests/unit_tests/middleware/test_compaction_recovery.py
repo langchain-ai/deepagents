@@ -7,6 +7,7 @@ import pytest
 from langchain.agents.middleware.types import AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables.config import ensure_config
 
 from deepagents.middleware.summarization import SummarizationMiddleware
 from tests.unit_tests.middleware.test_summarization_middleware import MockBackend, make_mock_model, make_mock_runtime
@@ -47,13 +48,18 @@ async def _invoke(
     *,
     asynchronous: bool,
 ) -> ModelResponse | ExtendedModelResponse:
+    def handle_request(current: ModelRequest) -> ModelResponse:
+        if ensure_config()["metadata"].get("lc_source") == "summarization":
+            return ModelResponse(result=[AIMessage(content="summary")])
+        return handler(current)
+
     if asynchronous:
 
         async def async_handler(current: ModelRequest) -> ModelResponse:
-            return handler(current)
+            return handle_request(current)
 
         return await middleware.awrap_model_call(request, async_handler)
-    return middleware.wrap_model_call(request, handler)
+    return middleware.wrap_model_call(request, handle_request)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

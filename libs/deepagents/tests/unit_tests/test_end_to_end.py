@@ -157,8 +157,8 @@ class SummaryFilteringModel(FixedGenericFakeChatModel):
     """Serves summarization's summary-generation call separately from the action script.
 
     A summarization event makes an extra model call to write the summary, in
-    addition to the normal turn's call. Detecting that call by the summary
-    prompt's `<messages>` marker and returning a canned summary lets the scripted
+    addition to the normal turn's call. Returning a canned response for calls
+    tagged with summarization metadata lets the scripted
     `messages` iterator hold only the agent's turn-by-turn actions, without
     predicting when summarization fires.
     """
@@ -170,7 +170,7 @@ class SummaryFilteringModel(FixedGenericFakeChatModel):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        if any(isinstance(m.content, str) and "<messages>" in m.content for m in messages):
+        if run_manager and run_manager.metadata.get("lc_source") == "summarization":
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="summary"))])
         return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
 

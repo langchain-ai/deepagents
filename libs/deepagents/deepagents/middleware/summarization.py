@@ -71,6 +71,7 @@ import urllib.parse
 import uuid
 import warnings
 from collections.abc import Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Never, NotRequired, cast
 
@@ -98,13 +99,16 @@ from langchain_core.messages import (
     get_buffer_string,
 )
 from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.runnables.config import ensure_config, merge_configs, var_child_runnable_config
+from langgraph.constants import TAG_NOSTREAM
+from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from deepagents.backends import CompositeBackend
 from deepagents.middleware._overflow_clip import _aclip_overflow_tail, _clip_overflow_tail
-from deepagents.middleware._utils import append_to_system_message
+from deepagents.middleware._utils import append_to_system_message, is_anthropic_chat_model
 
 _MEDIA_REFERENCE_SUMMARY_PROMPT = """<media_reference_information>
 Conversation history may include XML media reference tags, for example:
@@ -126,10 +130,10 @@ DEEPAGENTS_DEFAULT_SUMMARY_PROMPT = DEFAULT_SUMMARY_PROMPT.replace(
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
     from langchain.agents.middleware.summarization import Summarizer
-    from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langchain.agents.middleware.types import ModelCallResult, ModelRequest, ModelResponse
     from langchain.chat_models import BaseChatModel
     from langchain_core.tools import BaseTool
 
@@ -139,6 +143,30 @@ logger = logging.getLogger(__name__)
 
 _OUTPUT_RESERVE_CAP_DIVISOR = 4
 """Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
+
+
+@contextmanager
+def _summary_call() -> Iterator[None]:
+    config = merge_configs(ensure_config(), {"tags": [TAG_NOSTREAM], "metadata": {"lc_source": "summarization"}})
+    token = var_child_runnable_config.set(config)
+    try:
+        yield
+    except GraphBubbleUp:
+        raise
+    except Exception:
+        logger.exception("Shared summary request failed; using standalone summarization.")
+    finally:
+        var_child_runnable_config.reset(token)
+
+
+def _summary_text(response: ModelCallResult) -> str | None:
+    if isinstance(response, ExtendedModelResponse):
+        response = response.model_response
+    messages = [response] if isinstance(response, AIMessage) else response.result
+    if any(isinstance(message, AIMessage) and (message.tool_calls or message.invalid_tool_calls) for message in messages):
+        return None
+    message = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
+    return (message.text.strip() or None) if message else None
 
 
 class CompactConversationSchema(BaseModel):
@@ -773,6 +801,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             **deprecated_kwargs,
         )
 
+        self._share_summary_prompt = summarizer is None
+
         # Whether the configured token counter accepts a `tools` kwarg. Resolved
         # once here (the counter is fixed after construction) so the per-call
         # token count never pays signature-introspection cost. `None` means the
@@ -839,6 +869,37 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
     async def _acreate_summary(self, messages_to_summarize: list[AnyMessage]) -> str:
         """Generate summary for the given messages (async)."""
         return await self._lc_helper._acreate_summary(messages_to_summarize)
+
+    def _shared_summary_request(self, request: ModelRequest, messages: list[AnyMessage]) -> ModelRequest | None:
+        if not self._share_summary_prompt or not messages:
+            return None
+        prompt = self._lc_helper.summary_prompt.replace("<messages>", "").replace("</messages>", "")
+        instructions = "Pause the task and use the preceding messages to write the summary. Reply with only the summary, without calling tools."
+        prompt = f"{instructions}\n\n{prompt.format(messages='The preceding conversation messages.').rstrip()}"
+        fork = request.override(messages=[*messages, HumanMessage(content=prompt)])
+        # Automatic caching places the breakpoint on the instruction block, within one block of the history.
+        if is_anthropic_chat_model(fork.model) and "cache_control" not in fork.model_settings:
+            fork = fork.override(model_settings={**fork.model_settings, "cache_control": {"type": "ephemeral"}})
+        if self._over_budget(fork):
+            return None
+        return fork
+
+    def _summarize_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse], messages: list[AnyMessage]) -> str:
+        # Subclasses can supply their own automatic summary path through this hook.
+        if type(self)._create_summary is SummarizationMiddleware._create_summary:
+            with _summary_call():
+                if (fork := self._shared_summary_request(request, messages)) is not None and (summary := _summary_text(handler(fork))):
+                    return summary
+        return self._create_summary(messages)
+
+    async def _asummarize_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]], messages: list[AnyMessage]
+    ) -> str:
+        if type(self)._acreate_summary is SummarizationMiddleware._acreate_summary:
+            with _summary_call():
+                if (fork := self._shared_summary_request(request, messages)) is not None and (summary := _summary_text(await handler(fork))):
+                    return summary
+        return await self._acreate_summary(messages)
 
     def _resolve_session_id(self, state: Mapping[str, Any]) -> tuple[str, bool]:
         """Resolve the history-file id and whether this call created it.
@@ -1764,7 +1825,7 @@ A condensed summary follows:
             warnings.warn(msg, stacklevel=2)
 
         # Generate summary
-        summary = self._create_summary(offloaded_media_messages)
+        summary = self._summarize_model_call(request, handler, offloaded_media_messages)
 
         # Build summary message with file path reference
         new_messages = self._build_new_messages_with_path(summary, file_path)
@@ -1891,7 +1952,7 @@ A condensed summary follows:
         # If offload fails, summarization still proceeds (with file_path=None).
         file_path, summary = await asyncio.gather(
             self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
-            self._acreate_summary(offloaded_media_messages),
+            self._asummarize_model_call(request, handler, offloaded_media_messages),
         )
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."

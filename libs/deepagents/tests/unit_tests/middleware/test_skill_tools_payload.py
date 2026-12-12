@@ -19,6 +19,7 @@ import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_aws import ChatAnthropicBedrock, ChatAnthropicMantle
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool, tool
@@ -243,6 +244,7 @@ def test_compacting_the_first_read_moves_the_anchor_to_the_second(tmp_path: Path
     model, stub = stub_anthropic(monkeypatch, [[read("r1")], [read("r2")], [call("ls", "l1", path="/")], "done"])
     summarization = SummarizationMiddleware(
         model=GenericFakeChatModel(messages=iter(["summary"] * 3)),
+        summarizer=lambda _: "summary",
         backend=skills_backend(tmp_path),
         # Seven messages: compaction keeps the second read onward, dropping the first.
         trigger=("messages", 7),
@@ -326,6 +328,7 @@ def test_unsupported_models_bind_disclosed_tools_until_compaction(
     model, stub = _stub(provider, monkeypatch, turns, **model_kwargs)
     summarization = SummarizationMiddleware(
         model=GenericFakeChatModel(messages=iter(["summary"])),
+        summarizer=lambda _: "summary",
         backend=skills_backend(tmp_path),
         trigger=("messages", 7),
         keep=("messages", 2),
@@ -631,6 +634,7 @@ def test_tool_two_read_skills_produce_is_anchored_at_the_earliest_remaining_read
     resolver = RecordingResolver({"linear": [list_issues, create_issue], "tracker": [create_issue]})
     summarization = SummarizationMiddleware(
         model=GenericFakeChatModel(messages=iter(["summary"] * 3)),
+        summarizer=lambda _: "summary",
         backend=skills_backend(tmp_path),
         # Seven messages: compaction keeps the second read onward, dropping the first.
         trigger=("messages", 7),
@@ -646,3 +650,32 @@ def test_tool_two_read_skills_produce_is_anchored_at_the_earliest_remaining_read
     [(index, _)] = _anthropic_system_turns(compacted)
     assert index == _anthropic_tool_result_index(compacted, "r2") + 1
     assert _disclosed_names("anthropic", compacted) == [CREATE_ISSUE]
+
+
+def test_compaction_shares_anthropic_wire_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    model, stub = stub_anthropic(monkeypatch, ["Prior reply", "Summary", "Agent reply"])
+    summarization = SummarizationMiddleware(
+        model=model,
+        backend=skills_backend(tmp_path),
+        trigger=("messages", 5),
+        keep=("messages", 2),
+    )
+    agent = create_agent(
+        model,
+        tools=[search_tickets],
+        system_prompt="Agent instructions",
+        middleware=[summarization, AnthropicPromptCachingMiddleware()],
+    )
+    history = [HumanMessage("First question"), AIMessage("First reply"), HumanMessage("Second question")]
+    prior = invoke(agent, {"messages": history}, mode)
+    result = invoke(agent, {"messages": [*prior["messages"], HumanMessage("Third question"), HumanMessage("More detail")]}, mode)
+
+    warmed, summary, resumed = stub.bodies
+    assert summary["system"] == warmed["system"]
+    assert summary["tools"] == warmed["tools"]
+    assert summary["messages"][: len(warmed["messages"])] == warmed["messages"]
+    assert summary["cache_control"] == warmed["cache_control"]
+    assert summary["cache_control"]["type"] == "ephemeral"
+    assert len(summary["messages"]) == len(warmed["messages"]) + 2
+    assert "Summary" in resumed["messages"][0]["content"][0]["text"]
+    assert result["messages"][-1].text == "Agent reply"

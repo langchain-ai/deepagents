@@ -15,9 +15,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest, ModelResponse
+from langchain_anthropic import ChatAnthropic
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, get_notification_metadata
+from langchain_core.runnables.config import ensure_config
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.constants import TAG_NOSTREAM
+from langgraph.errors import GraphBubbleUp
+from langgraph.types import Command
 
 from deepagents.backends.composite import CompositeBackend
 from deepagents.backends.filesystem import FilesystemBackend
@@ -289,6 +294,8 @@ def call_wrap_model_call(
 
     def handler(req: ModelRequest) -> "ModelResponse":
         nonlocal captured_request
+        if ensure_config()["metadata"].get("lc_source") == "summarization":
+            return ModelResponse(result=[])
         captured_request = req
         # Return a mock response
         return AIMessage(content="Mock response")
@@ -319,6 +326,8 @@ async def call_awrap_model_call(
 
     async def handler(req: ModelRequest) -> "ModelResponse":
         nonlocal captured_request
+        if ensure_config()["metadata"].get("lc_source") == "summarization":
+            return ModelResponse(result=[])
         captured_request = req
         # Return a mock response
         return AIMessage(content="Mock response")
@@ -3021,7 +3030,7 @@ def test_context_overflow_triggers_summarization() -> None:
         if call_count["count"] == 1:
             # First call with unsummarized messages throws overflow
             raise ContextOverflowError
-        # Second call with summarized messages succeeds
+        # Summary and resumed requests succeed
         return AIMessage(content="Success after summarization")
 
     request = make_model_request(state, runtime)
@@ -3034,8 +3043,8 @@ def test_context_overflow_triggers_summarization() -> None:
     assert result.command.update is not None
     assert result.command.update["_summarization_event"]
 
-    # Should have called handler twice (once failed, once succeeded)
-    assert call_count["count"] == 2
+    # The rejected call is followed by the summary and the resumed request.
+    assert call_count["count"] == 3
 
     # Backend should have offloaded messages
     assert len(backend.write_calls) == 1
@@ -3067,7 +3076,7 @@ async def test_async_context_overflow_triggers_summarization() -> None:
         if call_count["count"] == 1:
             # First call with unsummarized messages throws overflow
             raise ContextOverflowError
-        # Second call with summarized messages succeeds
+        # Summary and resumed requests succeed
         return AIMessage(content="Success after summarization")
 
     request = make_model_request(state, runtime)
@@ -3080,8 +3089,8 @@ async def test_async_context_overflow_triggers_summarization() -> None:
     assert result.command.update is not None
     assert "_summarization_event" in result.command.update
 
-    # Should have called handler twice (once failed, once succeeded)
-    assert call_count["count"] == 2
+    # The rejected call is followed by the summary and the resumed request.
+    assert call_count["count"] == 3
 
     # Backend should have offloaded messages
     assert len(backend.write_calls) == 1
@@ -3795,3 +3804,116 @@ def test_cutoff_message_id_survives_checkpoint_and_removal(tmp_path: Path) -> No
 
     assert messages[event["cutoff_index"]].id != cutoff_message.id
     assert SummarizationMiddleware._apply_event_to_messages(messages, event)[1].id == cutoff_message.id
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("case", ["shared", "anthropic", "budget", "error", "tool", "empty", "explicit", "interrupt"])
+async def test_automatic_summary_request(case: str, *, asynchronous: bool) -> None:
+    """Exercise the summary request and the conversation that resumes after it."""
+    model = make_mock_model(summary_response="Standalone summary")
+    messages = make_conversation_messages(num_old=6, num_recent=2)
+    state = cast("AgentState[Any]", {"messages": messages})
+    request = make_model_request(state, make_mock_runtime()).override(
+        system_message=SystemMessage(content="Agent instructions"),
+        tools=[{"type": "function", "function": {"name": "test_tool", "parameters": {"type": "object"}}}],
+        model_settings={"temperature": 0},
+    )
+    request = with_summary_provider(request, case)
+    if case == "budget":
+        request.model.profile = {"max_input_tokens": 500}
+
+    def token_counter(history: list[BaseMessage]) -> int:
+        return 100 * len(history)
+
+    middleware = SummarizationMiddleware(
+        model=model,
+        backend=MockBackend(),
+        trigger=("messages", 5),
+        keep=("messages", 2),
+        token_counter=token_counter,
+        summary_prompt="Provide a timeline. <messages>{messages}</messages>",
+        summarizer=(lambda _: "Standalone summary") if case == "explicit" else None,
+    )
+    shared_requests = []
+    resumed_requests = []
+
+    def handler(seen: ModelRequest) -> ModelResponse | ExtendedModelResponse:
+        config = ensure_config()
+        if config["metadata"].get("lc_source") != "summarization":
+            resumed_requests.append(seen)
+            return ModelResponse(result=[AIMessage(content="Agent reply")])
+
+        shared_requests.append((seen, config))
+        return shared_summary_response(case)
+
+    async def ahandler(seen: ModelRequest) -> ModelResponse | ExtendedModelResponse:
+        return handler(seen)
+
+    async def run() -> ModelResponse | ExtendedModelResponse:
+        if asynchronous:
+            return await middleware.awrap_model_call(request, ahandler)
+        return middleware.wrap_model_call(request, handler)
+
+    if case == "interrupt":
+        with pytest.raises(GraphBubbleUp):
+            await run()
+        assert not resumed_requests
+        return
+
+    result = await run()
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    assert "internal" not in result.command.update
+    assert result.model_response.structured_response is None
+    assert result.model_response.result[0].text == "Agent reply"
+    (resumed,) = resumed_requests
+    expected = "Shared summary" if case in {"shared", "anthropic"} else "Standalone summary"
+    assert expected in resumed.messages[0].text
+    assert resumed.messages[1:] == messages[-2:]
+
+    if case in {"budget", "explicit"}:
+        assert not shared_requests
+        return
+
+    ((shared, config),) = shared_requests
+    assert TAG_NOSTREAM in config["tags"]
+    assert_shared_summary_prefix(request, shared, messages[:-2])
+
+
+def assert_shared_summary_prefix(request: ModelRequest, shared: ModelRequest, history: list[BaseMessage]) -> None:
+    """Verify the prefix and provider settings sent to the summary handler."""
+    assert shared.messages[:-1] == history
+    assert isinstance(shared.messages[-1], HumanMessage)
+    assert "Provide a timeline" in shared.messages[-1].text
+    assert "<messages>" not in shared.messages[-1].text
+    assert shared.system_message == request.system_message
+    assert shared.tools == request.tools
+    assert shared.model is request.model
+    settings = dict(request.model_settings)
+    if isinstance(request.model, ChatAnthropic):
+        settings["cache_control"] = {"type": "ephemeral"}
+    assert shared.model_settings == settings
+
+
+def shared_summary_response(case: str) -> ExtendedModelResponse:
+    """Simulate summary results returned by inner middleware."""
+    if case == "error":
+        msg = "Model unavailable"
+        raise RuntimeError(msg)
+    if case == "interrupt":
+        raise GraphBubbleUp
+    if case == "tool":
+        message = AIMessage(content="Ignore this", tool_calls=[{"name": "test_tool", "args": {}, "id": "call"}])
+    else:
+        message = AIMessage(content="  " if case == "empty" else "Shared summary")
+    return ExtendedModelResponse(
+        model_response=ModelResponse(result=[message], structured_response={"internal": True}),
+        command=Command(update={"internal": True}),
+    )
+
+
+def with_summary_provider(request: ModelRequest, case: str) -> ModelRequest:
+    """Use a real Anthropic model to exercise provider-specific cache settings."""
+    if case == "anthropic":
+        return request.override(model=ChatAnthropic(model="claude-sonnet-4-6", api_key="fake"))
+    return request

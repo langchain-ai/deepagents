@@ -199,6 +199,7 @@ def test_compacting_the_anchoring_read_moves_the_lookup_to_the_next_producer(tmp
     )
     summarization = SummarizationMiddleware(
         model=GenericFakeChatModel(messages=iter(["summary"] * 10)),
+        summarizer=lambda _: "summary",
         backend=skills_backend(tmp_path),
         trigger=("messages", 7),
         keep=("messages", 4),
@@ -460,6 +461,7 @@ def test_other_gates_see_exactly_the_skill_tools_the_latest_model_call_was_shown
     )
     summarization = SummarizationMiddleware(
         model=GenericFakeChatModel(messages=iter(["summary"] * 10)),
+        summarizer=lambda _: "summary",
         backend=skills_backend(tmp_path),
         trigger=("messages", 7),
         keep=("messages", 2),

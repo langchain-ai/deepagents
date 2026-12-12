@@ -222,7 +222,9 @@ def test_pinned_skill_discloses_its_tools_until_summarized_away(tmp_path: Path) 
         ai(call("create_customer_request", "c2", title="b")),
     )
     summary_model = GenericFakeChatModel(messages=iter(["summary"] * 10))
-    summarization = SummarizationMiddleware(model=summary_model, backend=skills_backend(tmp_path), trigger=("messages", 5), keep=("messages", 2))
+    summarization = SummarizationMiddleware(
+        model=summary_model, summarizer=summary_model, backend=skills_backend(tmp_path), trigger=("messages", 5), keep=("messages", 2)
+    )
     agent = skills_agent(tmp_path, model, middleware=[summarization], checkpointer=InMemorySaver())
 
     result = agent.invoke({"messages": [HumanMessage("file two requests")], "pinned_skills": ["crm"]}, CONFIG)

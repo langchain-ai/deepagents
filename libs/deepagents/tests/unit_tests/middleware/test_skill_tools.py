@@ -129,7 +129,9 @@ def test_skill_tool_no_skill_names_gets_the_invalid_tool_error(tmp_path: Path, m
 def _compacting(tmp_path: Path, trigger: int) -> SummarizationMiddleware:
     """Summarize once the effective conversation reaches `trigger` messages, keeping the last two."""
     summary_model = GenericFakeChatModel(messages=iter(["summary"] * 10))
-    return SummarizationMiddleware(model=summary_model, backend=skills_backend(tmp_path), trigger=("messages", trigger), keep=("messages", 2))
+    return SummarizationMiddleware(
+        model=summary_model, summarizer=summary_model, backend=skills_backend(tmp_path), trigger=("messages", trigger), keep=("messages", 2)
+    )
 
 
 def test_compaction_that_drops_the_read_withdraws_the_tool(tmp_path: Path, mode: str) -> None:

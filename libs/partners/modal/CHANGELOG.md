@@ -2,6 +2,16 @@
 
 # Changelog
 
+## [0.0.9](https://github.com/langchain-ai/deepagents/compare/langchain-modal==0.0.8...langchain-modal==0.0.9) (2026-12-12)
+
+### Bug Fixes
+
+- Raised minimum dependency versions to exclude orjson. ([#8346](https://github.com/langchain-ai/deepagents/pull/8346))
+
+### Dependencies
+
+- `deepagents`: `>=0.7.37,<0.8.0` → `>=0.7.49,<0.8.0`
+
 ## [0.0.8](https://github.com/langchain-ai/deepagents/compare/langchain-modal==0.0.7...langchain-modal==0.0.8) (2026-11-13)
 
 ### Bug Fixes

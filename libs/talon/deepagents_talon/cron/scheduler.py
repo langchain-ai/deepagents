@@ -167,6 +167,11 @@ class PersistentCronScheduler:
 
     async def _run_due_job(self, job: CronJob, now: datetime) -> None:
         """Offer due wakes without acknowledging them at enqueue time."""
+        if job.retry_at is not None:
+            now = self.now()
+            stopped = self.store.stop_recurring_retry(job.id, now=now)
+            if stopped is not None:
+                await self._report_recurring_stop(stopped)
         claimed = self.store.advance_next_run(
             job.id, now=self.now() if job.recoverable_one_shot else now
         )
@@ -199,19 +204,14 @@ class PersistentCronScheduler:
             )
             if claimed.recoverable_one_shot:
                 await self._settle_one_shot(
-                    claimed, _one_shot_failure(exc), safe_retry=isinstance(exc, SafeCronModelError)
+                    claimed, _cron_failure(exc), safe_retry=isinstance(exc, SafeCronModelError)
                 )
             elif claimed.planner_wake:
                 self.store.record_planner_wake_failure(
                     [claimed], now=self.now(), error=f"Wake dispatch failed ({type(exc).__name__})"
                 )
             else:
-                self.store.mark_job_run(
-                    claimed.id,
-                    status="error",
-                    error=str(exc),
-                    now=self.now(),
-                )
+                await self._settle_recurring_failure(claimed, exc)
             return
 
         if not claimed.planner_wake:
@@ -225,11 +225,35 @@ class PersistentCronScheduler:
                     error = "Delivery outcome unknown; verify before retrying."
                 await self._settle_one_shot(job, error)
             return
-        self.store.mark_job_run(job.id, status="ok", error=None, now=self.now())
-        if (error := await self._deliver_output(job, text)) is not None:
-            self.store.mark_job_run(
-                job.id, status="error", error=f"delivery failed: {error}", now=self.now()
-            )
+        error = await self._deliver_output(job, text)
+        self.store.finish_recurring(
+            job, now=self.now(), error=f"delivery failed: {error}" if error is not None else None
+        )
+
+    async def _settle_recurring_failure(self, job: CronJob, exc: Exception) -> None:
+        updated = self.store.finish_recurring(
+            job,
+            now=self.now(),
+            error=_cron_failure(exc) if (safe := isinstance(exc, SafeCronModelError)) else str(exc),
+            safe_retry=safe,
+        )
+        if updated is None:
+            return
+        if updated.retry_at is None:
+            await self._report_recurring_stop(updated, reason=None if safe else _cron_failure(exc))
+        else:
+            self._log_retry(job, updated.retry_at, updated.last_error)
+
+    async def _report_recurring_stop(self, job: CronJob, *, reason: str | None = None) -> None:
+        next_run = (
+            f"Next regular firing: {job.next_run_at.isoformat()}."
+            if job.enabled and job.next_run_at is not None
+            else "There is no next firing."
+        )
+        await self._deliver_terminal_notice(
+            job,
+            f"Scheduled job {job.name} ({job.id}) failed: {reason or job.last_error} {next_run}",
+        )
 
     async def _settle_one_shot(
         self, job: CronJob, error: str | None, *, safe_retry: bool = False
@@ -242,15 +266,19 @@ class PersistentCronScheduler:
         if updated.next_run_at is None:
             await self._report_one_shot_stop(updated)
         else:
-            log_event(
-                logger,
-                "cron.retry_scheduled",
-                job_id=job.id,
-                occurrence_id=job.occurrence_id,
-                attempt=job.attempt,
-                retry_at=updated.next_run_at.isoformat(),
-                error=error,
-            )
+            self._log_retry(job, updated.next_run_at, error)
+
+    @staticmethod
+    def _log_retry(job: CronJob, retry_at: datetime, error: str | None) -> None:
+        log_event(
+            logger,
+            "cron.retry_scheduled",
+            job_id=job.id,
+            occurrence_id=job.occurrence_id,
+            attempt=job.attempt,
+            retry_at=retry_at.isoformat(),
+            error=error,
+        )
 
     async def _report_one_shot_stop(self, job: CronJob) -> None:
         log_event(
@@ -261,11 +289,13 @@ class PersistentCronScheduler:
             attempt=job.attempt,
             error=job.last_error,
         )
+        await self._deliver_terminal_notice(
+            job, f"Scheduled job {job.id} stopped: {job.last_error}"
+        )
+
+    async def _deliver_terminal_notice(self, job: CronJob, text: str) -> None:
         try:
-            await self.deliver_result(
-                replace(job, deliver_to="thread"),
-                f"Scheduled job {job.id} stopped: {job.last_error}",
-            )
+            await self.deliver_result(replace(job, deliver_to="thread"), text)
         except Exception:
             logger.exception("Could not deliver terminal notice for cron job %s", job.id)
 
@@ -309,7 +339,7 @@ class PersistentCronScheduler:
         return None
 
 
-def _one_shot_failure(exc: Exception) -> str:
+def _cron_failure(exc: Exception) -> str:
     if isinstance(exc, SafeCronModelError):
         return "Transient model connection failure before any work was dispatched."
     if isinstance(exc, CronOwnerActionRequiredError):

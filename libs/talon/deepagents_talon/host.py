@@ -2294,7 +2294,10 @@ class TalonHost:
         if not result.success and job.recoverable_one_shot:
             msg = "Origin channel did not confirm delivery"
             raise RuntimeError(msg)
-        if result.success and not is_silent(text):
+        if not result.success:
+            logger.warning("Origin channel did not confirm delivery for cron job %s", job.id)
+            return
+        if not is_silent(text):
             provider = _channel_key(channel, job.origin.channel)
             chat = job.origin.history_chat or job.origin.conversation_id
             async with self._history_lock((provider, chat)):
@@ -3410,7 +3413,7 @@ def _scheduled_metadata(job: CronJob) -> dict[str, object]:
         "cron_job_name": job.name,
         **(
             {"cron_occurrence_id": job.occurrence_id, "cron_attempt": job.attempt}
-            if job.occurrence_id
+            if job.recoverable_one_shot and job.occurrence_id
             else {}
         ),
         "origin_conversation_id": job.origin.conversation_id,

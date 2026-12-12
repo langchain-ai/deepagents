@@ -355,6 +355,7 @@ class EchoAgentRuntime:
 @dataclass
 class _CronEvidence:
     first_model_only: bool
+    stop_for_owner_action: bool
     safe_error: Exception | None = None
 
 
@@ -1333,12 +1334,11 @@ class DeepAgentRuntime:
         return AgentResult(text=text, background_results=tuple(pending))
 
     def _cron_evidence(self, request: AgentRequest) -> _CronEvidence | None:
-        if request.metadata.get("trigger") != "cron" or not request.metadata.get(
-            "cron_occurrence_id"
-        ):
+        if request.metadata.get("trigger") != "cron":
             return None
         return _CronEvidence(
-            first_model_only=all(type(layer) is TalonMCPMiddleware for layer in self.middleware)
+            first_model_only=all(type(layer) is TalonMCPMiddleware for layer in self.middleware),
+            stop_for_owner_action=bool(request.metadata.get("cron_occurrence_id")),
         )
 
     async def _run_main_turns(
@@ -1968,8 +1968,10 @@ class DeepAgentRuntime:
         self, request: AgentRequest, interrupts: Sequence[object]
     ) -> dict[str, object]:
         batch = extract_approval_batch(interrupts, other_response=_cancel_mcp_elicitation)
+        evidence = _CRON_EVIDENCE.get()
+        stop_for_owner_action = evidence is not None and evidence.stop_for_owner_action
         if not batch.actions:
-            if batch.other_responses and _CRON_EVIDENCE.get() is not None:
+            if batch.other_responses and stop_for_owner_action:
                 msg = "Owner action required: handle the MCP request from an interactive chat."
                 raise CronOwnerActionRequiredError(msg)
             return batch.other_responses
@@ -1979,7 +1981,7 @@ class DeepAgentRuntime:
         ]
         for audit in audits:
             _log_approval_interrupt(audit)
-        if _CRON_EVIDENCE.get() is not None:
+        if stop_for_owner_action:
             msg = "Owner action required: approve the gated work from an interactive chat."
             raise CronOwnerActionRequiredError(msg)
         decision, reject_message, resolution = await _approval_decision(

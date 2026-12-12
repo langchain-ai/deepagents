@@ -80,6 +80,11 @@ _MAX_YEAR = 9999
 
 _PLANNER_WAKE_RETRY_DELAY = timedelta(minutes=15)
 _ONE_SHOT_RETRY_DELAYS = (timedelta(minutes=1), timedelta(minutes=5))
+_RECURRING_RETRY_DELAYS = (
+    _ONE_SHOT_RETRY_DELAYS[0],
+    timedelta(minutes=2),
+    _ONE_SHOT_RETRY_DELAYS[1],
+)
 
 _UNTIL_GRACE = timedelta(minutes=5)
 """How late a run scheduled inside a job's `until` window may still start.
@@ -193,6 +198,7 @@ class CronJobDict(TypedDict):
     claimed_at: NotRequired[int | None]
     occurrence_id: NotRequired[str]
     attempt: NotRequired[int]
+    retry_at: NotRequired[int]
     deliver_to: NotRequired[DeliverTo]
     skills: NotRequired[list[str]]
     planner_wake: NotRequired[bool]
@@ -711,8 +717,9 @@ class CronJob:
         skills: Skill names whose full instructions load into each run.
         planner_wake: Whether this record is a direct Planner Wake rather than a user cron.
         goal: Optional Goal label associated with a Planner Wake.
-        occurrence_id: Stable identifier shared by attempts of a Main one-shot.
+        occurrence_id: Stable identifier shared by attempts of a Main cron occurrence.
         attempt: Number of attempts claimed for that occurrence.
+        retry_at: Pending recurring retry, independent of the regular schedule.
         paused_by_planner_off: Whether `/planner off` paused this Planner Wake so
             `/planner on` can resume it without overriding Planner-paused wakes.
     """
@@ -739,6 +746,7 @@ class CronJob:
     paused_by_planner_off: bool = field(default=False, kw_only=True)
     occurrence_id: str | None = field(default=None, kw_only=True)
     attempt: int = field(default=0, kw_only=True)
+    retry_at: datetime | None = field(default=None, kw_only=True)
 
     @property
     def recoverable_one_shot(self) -> bool:
@@ -813,6 +821,7 @@ class CronJob:
                 if self.occurrence_id
                 else {}
             ),
+            **({"retry_at": _to_epoch(self.retry_at)} if self.retry_at is not None else {}),
             **({"planner_wake": True} if self.planner_wake else {}),
             **({"goal": self.goal} if self.goal is not None else {}),
             **({"paused_by_planner_off": True} if self.paused_by_planner_off else {}),
@@ -896,6 +905,7 @@ class CronJob:
             paused_by_planner_off=_optional_bool_field(record, "paused_by_planner_off"),
             occurrence_id=_optional_str_field(record, "occurrence_id"),
             attempt=_optional_int_field(record, "attempt") or 0,
+            retry_at=_from_optional_epoch(_optional_int_field(record, "retry_at")),
         )
 
 
@@ -1251,7 +1261,7 @@ class CronJobStore:
         current = _coerce_utc(now)
         return sorted(
             [job for job in self.list_jobs() if _is_due(job, current)],
-            key=lambda job: cast("datetime", job.next_run_at),
+            key=lambda job: cast("datetime", job.retry_at or job.next_run_at),
         )
 
     def get_job(self, job_id: str, *, origin: CronOrigin | None = None) -> CronJob | None:
@@ -1336,8 +1346,12 @@ class CronJobStore:
                 if enabled and new_schedule.kind == "one_shot" and next_run_at is None:
                     msg = "set a new schedule to enable a one-shot with no pending run"
                     raise CronJobError(msg)
-                reset = schedule is not None or (enabled is False and job.claimed_at is not None)
-                if next_run_at is not None and (schedule is not None or not job.occurrence_id):
+                reset = schedule is not None or (
+                    enabled is False and (job.claimed_at is not None or job.retry_at is not None)
+                )
+                if next_run_at is not None and (
+                    schedule is not None or not (job.recoverable_one_shot and job.occurrence_id)
+                ):
                     _check_until(new_schedule, next_run_at, new_until, allow_one_shot=True)
                 updated = replace(
                     job,
@@ -1350,6 +1364,7 @@ class CronJobStore:
                     claimed_at=None if reset and job.occurrence_id else job.claimed_at,
                     occurrence_id=None if reset else job.occurrence_id,
                     attempt=0 if reset else job.attempt,
+                    retry_at=None if reset else job.retry_at,
                     until=new_until,
                     deliver_to=job.deliver_to if deliver_to is None else deliver_to,
                     skills=job.skills if pinned is None else pinned,
@@ -1394,20 +1409,7 @@ class CronJobStore:
             return removed
 
     def advance_next_run(self, job_id: str, *, now: datetime | None = None) -> CronJob | None:
-        """Claim a due job; only ordinary cron advances before execution.
-
-        Args:
-            job_id: Job identifier.
-            now: Current timestamp override for deterministic tests.
-
-        A job whose `until` has passed, beyond a short grace for tick latency,
-        is finished instead of claimed, so a run missed during host downtime is
-        not delivered after its window closed.
-
-        Returns:
-            Updated claimed job, or `None` if the job is no longer due or has
-            expired.
-        """
+        """Claim a due job, advancing the regular schedule only on its first attempt."""
         with self._lock:
             current = _coerce_utc(now)
             jobs = self.list_jobs()
@@ -1417,6 +1419,10 @@ class CronJobStore:
             for job in jobs:
                 if job.id != job_id:
                     result.append(job)
+                    continue
+                if job.retry_at is not None:
+                    claimed = _claim_recurring_retry(job, current)
+                    result.append(job if claimed is None else claimed)
                     continue
                 if not job.enabled or job.next_run_at is None or job.next_run_at > current:
                     result.append(job)
@@ -1431,20 +1437,7 @@ class CronJobStore:
                 if not _is_due(job, current):
                     result.append(job)
                     continue
-                if job.planner_wake:
-                    claimed = (
-                        job
-                        if job.claimed_at
-                        else replace(job, claimed_at=_from_epoch(_to_epoch(current)))
-                    )
-                elif job.recoverable_one_shot:
-                    claimed = replace(
-                        _advance_claimed_job(job, current),
-                        occurrence_id=job.occurrence_id or uuid.uuid4().hex,
-                        attempt=job.attempt + 1,
-                    )
-                else:
-                    claimed = _advance_claimed_job(job, current)
+                claimed = _claim_due_job(job, current)
                 result.append(claimed)
             if expired or result != jobs:
                 self._write_jobs(result)
@@ -1452,7 +1445,7 @@ class CronJobStore:
 
     def is_current_one_shot(self, claim: CronJob) -> bool:
         """Check whether a claimed occurrence is still current before delivery."""
-        return _same_one_shot_claim(self.get_job(claim.id), claim)
+        return _same_cron_claim(self.get_job(claim.id), claim)
 
     def finish_one_shot(
         self, claim: CronJob, *, now: datetime, error: str | None, safe_retry: bool = False
@@ -1460,10 +1453,56 @@ class CronJobStore:
         """Settle only the matching attempt, or persist its next retry atomically."""
         with self._lock:
             job = self.get_job(claim.id)
-            if job is None or not _same_one_shot_claim(job, claim):
+            if job is None or not _same_cron_claim(job, claim):
                 return None
-            retry_at, error = _one_shot_retry(job, now, error, safe_retry=safe_retry)
+            retry_at, error = _retry_time(
+                job, now, error, delays=_ONE_SHOT_RETRY_DELAYS, safe_retry=safe_retry
+            )
             return self._save_one_shot_outcome(job, now, error, retry_at=retry_at)
+
+    def finish_recurring(
+        self, claim: CronJob, *, now: datetime, error: str | None, safe_retry: bool = False
+    ) -> CronJob | None:
+        """Settle the matching recurring attempt without changing its regular schedule."""
+        with self._lock:
+            job = self.get_job(claim.id)
+            if job is None or job.schedule.kind != "recurring" or not _same_cron_claim(job, claim):
+                return None
+            retry_at, error = _retry_time(
+                job, now, error, delays=_RECURRING_RETRY_DELAYS, safe_retry=safe_retry
+            )
+            if retry_at is not None and (cutoff := _recurring_retry_cutoff(job, retry_at)):
+                return self._save_recurring_outcome(job, now, f"{error} {cutoff}")
+            return self._save_recurring_outcome(job, now, error, retry_at=retry_at)
+
+    def stop_recurring_retry(self, job_id: str, *, now: datetime) -> CronJob | None:
+        """Retire a pending retry whose dispatch window has closed."""
+        with self._lock:
+            job = self.get_job(job_id)
+            if job is None or job.retry_at is None:
+                return None
+            cutoff = _recurring_retry_cutoff(job, now)
+            if cutoff is None:
+                return None
+            return self._save_recurring_outcome(job, now, f"{job.last_error} {cutoff}")
+
+    def _save_recurring_outcome(
+        self, job: CronJob, now: datetime, error: str | None, *, retry_at: datetime | None = None
+    ) -> CronJob:
+        updated = replace(
+            job,
+            claimed_at=None,
+            occurrence_id=job.occurrence_id if retry_at is not None else None,
+            attempt=job.attempt if retry_at is not None else 0,
+            retry_at=retry_at,
+            last_run_at=_coerce_utc(now),
+            last_error=error,
+            last_status="error" if error is not None else "ok",
+        )
+        self._write_jobs(
+            [updated if record.id == job.id else record for record in self.list_jobs()]
+        )
+        return updated
 
     def stop_one_shots(self, *, now: datetime) -> list[CronJob]:
         """Settle orphaned claims and deadlines before dispatch in the single-owner ticker."""
@@ -1641,7 +1680,7 @@ class CronJobStore:
             removed: list[CronJob] = []
             for job in jobs:
                 expired = not job.recoverable_one_shot and _is_expired(job, current)
-                if not (expired or _is_finished(job)):
+                if job.retry_at is not None or not (expired or _is_finished(job)):
                     kept.append(job)
                 elif job.last_status != "error" and job.claimed_at is None:
                     removed.append(job)
@@ -1681,11 +1720,16 @@ class CronJobStore:
             removed: list[CronJob] = []
             for job in self.list_jobs():
                 reference = job.last_run_at or job.created_at
-                awaiting_recovery = job.occurrence_id is not None and job.claimed_at is not None
+                awaiting_recovery = (
+                    job.recoverable_one_shot
+                    and job.occurrence_id is not None
+                    and job.claimed_at is not None
+                )
                 if (
                     not job.enabled
                     and job.next_run_at is None
                     and not awaiting_recovery
+                    and job.retry_at is None
                     and reference <= cutoff
                 ):
                     removed.append(job)
@@ -1780,6 +1824,8 @@ class CronJobStore:
 
 
 def _is_due(job: CronJob, now: datetime) -> bool:
+    if job.retry_at is not None:
+        return job.retry_at <= now or _recurring_retry_cutoff(job, now) is not None
     retry_at = job.planner_wake_retry_at
     return (
         job.enabled
@@ -1789,7 +1835,7 @@ def _is_due(job: CronJob, now: datetime) -> bool:
     )
 
 
-def _same_one_shot_claim(job: CronJob | None, claim: CronJob) -> bool:
+def _same_cron_claim(job: CronJob | None, claim: CronJob) -> bool:
     return (
         job is not None
         and job.occurrence_id is not None
@@ -1800,17 +1846,30 @@ def _same_one_shot_claim(job: CronJob | None, claim: CronJob) -> bool:
     )
 
 
-def _one_shot_retry(
-    job: CronJob, now: datetime, error: str | None, *, safe_retry: bool
+def _retry_time(
+    job: CronJob,
+    now: datetime,
+    error: str | None,
+    *,
+    delays: tuple[timedelta, ...],
+    safe_retry: bool,
 ) -> tuple[datetime | None, str | None]:
     if not safe_retry:
         return None, error
-    if not 1 <= job.attempt <= len(_ONE_SHOT_RETRY_DELAYS):
+    if not 1 <= job.attempt <= len(delays):
         return None, f"{error} Retry limit reached."
-    retry_at = _coerce_utc(now) + _ONE_SHOT_RETRY_DELAYS[job.attempt - 1]
+    retry_at = _coerce_utc(now) + delays[job.attempt - 1]
     if job.until is not None and retry_at > job.until:
         return None, f"{error} Next retry would be past the deadline."
     return retry_at, error
+
+
+def _recurring_retry_cutoff(job: CronJob, when: datetime) -> str | None:
+    if job.until is not None and when > job.until:
+        return "The retry window ends at the deadline."
+    if job.next_run_at is not None and when >= job.next_run_at:
+        return "The retry window ends at the next regular firing."
+    return None
 
 
 def _same_wake_claim(job: CronJob, wake: CronJob) -> bool:
@@ -1820,6 +1879,23 @@ def _same_wake_claim(job: CronJob, wake: CronJob) -> bool:
         and job.claimed_at == wake.claimed_at
         and job.next_run_at == wake.next_run_at
     )
+
+
+def _claim_recurring_retry(job: CronJob, now: datetime) -> CronJob | None:
+    if job.retry_at is None or job.retry_at > now or _recurring_retry_cutoff(job, now):
+        return None
+    return replace(job, retry_at=None, claimed_at=now, attempt=job.attempt + 1)
+
+
+def _claim_due_job(job: CronJob, now: datetime) -> CronJob:
+    if job.planner_wake:
+        return job if job.claimed_at else replace(job, claimed_at=now)
+    claimed = _advance_claimed_job(job, now)
+    if job.recoverable_one_shot:
+        return replace(
+            claimed, occurrence_id=job.occurrence_id or uuid.uuid4().hex, attempt=job.attempt + 1
+        )
+    return replace(claimed, occurrence_id=uuid.uuid4().hex, attempt=1)
 
 
 def _advance_claimed_job(job: CronJob, now: datetime) -> CronJob:

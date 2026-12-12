@@ -14,9 +14,10 @@ from langchain_core.tools import tool
 from pydantic import PrivateAttr
 
 from deepagents_talon.cron import CronJob, CronJobStore, CronOrigin, CronSchedule
+from deepagents_talon.cron.errors import SafeCronModelError
 from deepagents_talon.cron.scheduler import PersistentCronScheduler
 from deepagents_talon.host import TalonHost
-from deepagents_talon.interfaces import SendResult
+from deepagents_talon.interfaces import AgentRequest, SendResult
 from deepagents_talon.mcp_auth import _no_authorization_channel_error
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.conftest import RecordingChannel
@@ -107,6 +108,18 @@ async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     yield build
     for runtime in runs:
         await runtime.stop()
+
+
+async def test_cron_without_occurrence_metadata_reports_safe_model_failure(harness) -> None:
+    run = await harness([ConnectionError("offline")])
+    request = AgentRequest(
+        conversation_id="cron", text="check status", metadata={"trigger": "cron"}
+    )
+
+    with pytest.raises(SafeCronModelError):
+        await run.host.agent.invoke(request)
+
+    assert run.model.calls == 1
 
 
 async def test_safe_retry_keeps_occurrence_across_restart_and_runs_once(harness) -> None:
@@ -287,3 +300,25 @@ async def test_transient_delivery_failure_retries_only_the_send(harness, stopped
     assert len(channel.sent) == 1
     text = channel.sent[0][1]
     assert text.startswith(f"Scheduled job {job.id} stopped:") if stopped else text == "done"
+
+
+async def test_recurring_notice_logs_unconfirmed_delivery(harness, caplog) -> None:
+    class UnavailableChannel(RecordingChannel):
+        async def send_message(self, conversation_id: str, text: str) -> SendResult:
+            self.sent.append((conversation_id, text))
+            return SendResult(success=False)
+
+    channel = UnavailableChannel()
+    run = await harness([ValueError("failed")], channel=channel)
+    job = run.store().create_job(
+        prompt="check the result",
+        schedule=CronSchedule.parse("every 5m"),
+        origin=ORIGIN,
+        now=NOW,
+    )
+    await run.tick(NOW + timedelta(minutes=5))
+
+    assert run.saved(job).last_status == "error"
+    assert len(channel.sent) == 1
+    assert job.id in channel.sent[0][1]
+    assert "Origin channel did not confirm delivery" in caplog.text

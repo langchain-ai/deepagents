@@ -5,7 +5,10 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from deepagents_talon.cron import CronJob, CronJobStore, CronOrigin, CronSchedule
+from deepagents_talon.cron.errors import SafeCronModelError
 from deepagents_talon.cron.scheduler import PersistentCronScheduler
 
 
@@ -123,7 +126,8 @@ async def test_scheduler_suppresses_trailing_silent_result(tmp_path) -> None:
     assert store.list_jobs()[0].last_status == "ok"
 
 
-async def test_scheduler_records_error_after_claiming_job(tmp_path) -> None:
+@pytest.mark.parametrize("delivery_fails", [False, True])
+async def test_scheduler_records_error_after_claiming_job(tmp_path, caplog, delivery_fails) -> None:
     now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     store = _store(tmp_path)
     job = store.create_job(
@@ -137,10 +141,20 @@ async def test_scheduler_records_error_after_claiming_job(tmp_path) -> None:
         msg = "model unavailable"
         raise RuntimeError(msg)
 
+    notices: list[str] = []
+
+    async def deliver_result(claimed: CronJob, text: str) -> None:
+        assert claimed.deliver_to == "thread"
+        assert claimed.origin == job.origin
+        notices.append(text)
+        if delivery_fails:
+            msg = "chat unavailable"
+            raise RuntimeError(msg)
+
     scheduler = PersistentCronScheduler(
         store=store,
         run_job=run_job,
-        deliver_result=_deliver_returned_text,
+        deliver_result=deliver_result,
         now=lambda: now + timedelta(minutes=5),
     )
 
@@ -151,6 +165,11 @@ async def test_scheduler_records_error_after_claiming_job(tmp_path) -> None:
     assert updated.last_status == "error"
     assert updated.last_error == "model unavailable"
     assert updated.next_run_at == now + timedelta(minutes=10)
+    assert len(notices) == 1
+    assert job.id in notices[0]
+    assert "Execution failed (RuntimeError)" in notices[0]
+    assert updated.next_run_at.isoformat() in notices[0]
+    assert ("Could not deliver terminal notice" in caplog.text) == delivery_fails
 
 
 async def test_scheduler_records_delivery_error(tmp_path) -> None:
@@ -327,3 +346,95 @@ async def test_a_stalled_job_does_not_silence_the_others(tmp_path) -> None:
     assert healthy_after is not None
     assert stalled_after.last_status == "error"
     assert healthy_after.last_status == "ok"
+
+
+@pytest.mark.parametrize("outcome", ["success", "final_success", "exhausted", "deadline"])
+async def test_recurring_retries_persist(tmp_path, outcome: str) -> None:
+    start = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    now = start + timedelta(minutes=15)
+    job = _store(tmp_path).create_job(
+        prompt="check status",
+        schedule=CronSchedule.parse("every 15m"),
+        origin=CronOrigin(conversation_id="chat"),
+        repeat_times=None if outcome == "success" else 1,
+        until=None if outcome == "success" else start + timedelta(minutes=23),
+        now=start,
+    )
+    attempts: list[datetime] = []
+    delivered: list[str] = []
+
+    async def run_job(_: CronJob) -> str:
+        attempts.append(now)
+        if len(attempts) < 4 or outcome == "exhausted":
+            raise SafeCronModelError
+        return "digest"
+
+    for minute in (15, 16, 17, 18, 22, 24 if outcome == "deadline" else 23):
+        now = start + timedelta(minutes=minute)
+        store = _store(tmp_path)
+        scheduler = PersistentCronScheduler(
+            store=store,
+            run_job=run_job,
+            deliver_result=lambda _, text: _append(delivered, text),
+            now=lambda now=now: now,
+        )
+        await scheduler.tick_once()
+
+    updated = store.get_job(job.id)
+    assert updated is not None
+    assert updated.next_run_at == (start + timedelta(minutes=30) if outcome == "success" else None)
+    assert updated.repeat.completed == 1
+    expected_minutes = (15, 16, 18) if outcome == "deadline" else (15, 16, 18, 23)
+    assert attempts == [start + timedelta(minutes=minute) for minute in expected_minutes]
+    assert len(delivered) == 1
+    if outcome in {"success", "final_success"}:
+        assert updated.last_status == "ok"
+        assert delivered == ["digest"]
+    else:
+        assert updated.last_status == "error"
+        reason = (
+            "Retry limit reached" if outcome == "exhausted" else "retry window ends at the deadline"
+        )
+        assert reason in delivered[0]
+        assert "There is no next firing" in delivered[0]
+
+
+@pytest.mark.parametrize("interval", [1, 2])
+async def test_recurring_retry_stops_at_next_regular_firing(tmp_path, interval) -> None:
+    start = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    now = start + timedelta(minutes=interval)
+    store = _store(tmp_path)
+    job = store.create_job(
+        prompt="check status",
+        schedule=CronSchedule.parse(f"every {interval}m"),
+        origin=CronOrigin(conversation_id="chat"),
+        now=start,
+    )
+    delivered: list[str] = []
+    attempts: list[datetime] = []
+
+    async def run_job(_: CronJob) -> str:
+        attempts.append(now)
+        if len(attempts) == 1:
+            raise SafeCronModelError
+        return "next digest"
+
+    scheduler = PersistentCronScheduler(
+        store=store,
+        run_job=run_job,
+        deliver_result=lambda _, text: _append(delivered, text),
+        now=lambda: now,
+    )
+    await scheduler.tick_once()
+    assert len(delivered) == (1 if interval == 1 else 0)
+
+    now = start + timedelta(minutes=2 * interval)
+    await scheduler.tick_once()
+    assert attempts == [start + timedelta(minutes=interval), now]
+    assert "retry window ends at the next regular firing" in delivered[0]
+    assert now.isoformat() in delivered[0]
+    assert delivered[1:] == ["next digest"]
+    updated = store.get_job(job.id)
+    assert updated is not None
+    assert updated.repeat.completed == 2
+    assert updated.next_run_at == start + timedelta(minutes=3 * interval)

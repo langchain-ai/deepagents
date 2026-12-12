@@ -156,6 +156,11 @@ def _load_hooks() -> list[dict[str, Any]]:
             _hooks_config = []
             return _hooks_config
         hooks = data.get("hooks", [])
+        if isinstance(hooks, dict):
+            # An event-keyed map is a Hooks v2 document, which the v2 loader
+            # reads from the same file; it has no legacy entries to dispatch.
+            _hooks_config = []
+            return _hooks_config
         if not isinstance(hooks, list):
             logger.warning(
                 "Hooks config 'hooks' key at %s must be a list, got %s",

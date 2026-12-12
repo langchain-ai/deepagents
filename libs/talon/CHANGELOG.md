@@ -1,5 +1,81 @@
 # Changelog
 
+## [0.1.3](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.2...deepagents-talon==0.1.3) (2026-12-12)
+
+
+### Features
+
+* **talon:** add a `send_file` tool for channel attachments ([#8019](https://github.com/langchain-ai/deepagents/issues/8019)) ([9db4ce1](https://github.com/langchain-ai/deepagents/commit/9db4ce12c4e3026f83f0292813e71df9c81fcca9))
+* **talon:** add checkpointed planner workers and shared approvals ([#8217](https://github.com/langchain-ai/deepagents/issues/8217)) ([edbcd9e](https://github.com/langchain-ai/deepagents/commit/edbcd9e27c8d0499c64b80ec4463a57b6852c2b9))
+* **talon:** add direct planner wakes and cron scheduling ([#8216](https://github.com/langchain-ai/deepagents/issues/8216)) ([85428df](https://github.com/langchain-ai/deepagents/commit/85428df49292eb2a52866b034f7e973f62681fe3))
+* **talon:** add persistent planner and scoped home history ([#8215](https://github.com/langchain-ai/deepagents/issues/8215)) ([610b7ab](https://github.com/langchain-ai/deepagents/commit/610b7ab42a12b08a46ba2170a2ed5e9238c317a5))
+* **talon:** add read-only `list_mcp_server_tools` catalog ([#8274](https://github.com/langchain-ai/deepagents/issues/8274)) ([8b778a3](https://github.com/langchain-ai/deepagents/commit/8b778a3150224ce4fd99834b0dacd52f416c8b6c))
+* **talon:** batch MCP configuration changes under one approval ([#8297](https://github.com/langchain-ai/deepagents/issues/8297)) ([070b917](https://github.com/langchain-ai/deepagents/commit/070b91743c663c8a184fe76c4e166e9ead91a055))
+* **talon:** combine MCP server status and catalog inspection ([#8293](https://github.com/langchain-ai/deepagents/issues/8293)) ([b5855f7](https://github.com/langchain-ai/deepagents/commit/b5855f782cb19d329e884513f81ec59b6c58ec45))
+* **talon:** compact idle conversations after 55 minutes ([#8267](https://github.com/langchain-ai/deepagents/issues/8267)) ([c6eb70a](https://github.com/langchain-ai/deepagents/commit/c6eb70a9d7d416c6724798a2902f55ed2a48b9d5))
+* **talon:** consolidate conversation and planner history tools ([#8294](https://github.com/langchain-ai/deepagents/issues/8294)) ([d2b514c](https://github.com/langchain-ai/deepagents/commit/d2b514cb9a69be8ef203da9cb56bd1db0a812fb1))
+* **talon:** continue the conversation after MCP edits and login ([#8295](https://github.com/langchain-ai/deepagents/issues/8295)) ([934df91](https://github.com/langchain-ai/deepagents/commit/934df91f4297a0938511911008612ffffb5ec828))
+* **talon:** enable deferred MCP tools by default ([#8242](https://github.com/langchain-ai/deepagents/issues/8242)) ([15418e7](https://github.com/langchain-ai/deepagents/commit/15418e7b6e2dd191b57d0c931acb94fe1d56117c))
+* **talon:** load MCP schemas on exact-name selection ([#8234](https://github.com/langchain-ai/deepagents/issues/8234)) ([1082d79](https://github.com/langchain-ai/deepagents/commit/1082d79b5a7b4fdb200e7434507cc26245a73682))
+* **talon:** move history reset to an operator-only CLI command ([#8306](https://github.com/langchain-ai/deepagents/issues/8306)) ([4a5c504](https://github.com/langchain-ai/deepagents/commit/4a5c504c06ccc89d6084ed22ee6dc4629ff1004b))
+* **talon:** raise the recursion limit to 5000 and drop approval round caps ([#8292](https://github.com/langchain-ai/deepagents/issues/8292)) ([e38a5c2](https://github.com/langchain-ai/deepagents/commit/e38a5c2f7e90188e678f17b7818d14752de6199f))
+* **talon:** read `AI_GATEWAY_API_KEY` for history embeddings on Vercel AI Gateway ([#8369](https://github.com/langchain-ai/deepagents/issues/8369)) ([ba0fdfc](https://github.com/langchain-ai/deepagents/commit/ba0fdfc399b4309fd0c0cd1d9c71bacf78d26c62))
+* **talon:** remove the `import-fleet` command ([#8052](https://github.com/langchain-ai/deepagents/issues/8052)) ([f486823](https://github.com/langchain-ai/deepagents/commit/f48682313a8b2fca4f4a30904e90dbab3183a553))
+* **talon:** search deferred MCP tools by keyword ([#8240](https://github.com/langchain-ai/deepagents/issues/8240)) ([6a10756](https://github.com/langchain-ai/deepagents/commit/6a10756bd88056c5eeded2bbf5969e9fbee6700b))
+
+
+### Bug Fixes
+
+* **deps:** raise dependency minimums to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/issues/8346)) ([dbc4481](https://github.com/langchain-ai/deepagents/commit/dbc4481ab5849af885c4dceae20e582cc53a50fc))
+* **talon:** account for active MCP schemas in Context Doctor ([#8244](https://github.com/langchain-ai/deepagents/issues/8244)) ([55a9f33](https://github.com/langchain-ai/deepagents/commit/55a9f332814e6d16c255cbce53bd23d57486bc68))
+* **talon:** bind small MCP tool sets on the first request ([#8270](https://github.com/langchain-ai/deepagents/issues/8270)) ([0e44250](https://github.com/langchain-ai/deepagents/commit/0e44250148e084599a569b297c2f925b11cef56a))
+* **talon:** bound local model resource use ([#8254](https://github.com/langchain-ai/deepagents/issues/8254)) ([6dac17a](https://github.com/langchain-ai/deepagents/commit/6dac17a2866812109d377817a0d507816c1f3846))
+* **talon:** bound remote MCP HTTP/SSE timeouts ([#8120](https://github.com/langchain-ai/deepagents/issues/8120)) ([11dccc5](https://github.com/langchain-ai/deepagents/commit/11dccc50a6d28052e081b3e886b21746b74c8ebf))
+* **talon:** bump LangGraph and LangSmith dependency minimums ([#8341](https://github.com/langchain-ai/deepagents/issues/8341)) ([15d87d9](https://github.com/langchain-ai/deepagents/commit/15d87d92777e8e1bbe15ede25fbbba50b3b445ca))
+* **talon:** clarify least-privilege tool scoping over main-vs-subagent restrictions ([#8325](https://github.com/langchain-ai/deepagents/issues/8325)) ([019342e](https://github.com/langchain-ai/deepagents/commit/019342e835148849da331ac261dd33f9b2424152))
+* **talon:** close pending model spans when turns are cancelled ([#8237](https://github.com/langchain-ai/deepagents/issues/8237)) ([7aada8d](https://github.com/langchain-ai/deepagents/commit/7aada8d62699d9954e0f76e564d15246cf67521c))
+* **talon:** download Discord attachments like other channels ([#8017](https://github.com/langchain-ai/deepagents/issues/8017)) ([94c0cb0](https://github.com/langchain-ai/deepagents/commit/94c0cb00f7630cb00ddc970532be738c76fbaf40))
+* **talon:** drop stale summarization middleware from planner stack ([#8252](https://github.com/langchain-ai/deepagents/issues/8252)) ([5edfba7](https://github.com/langchain-ai/deepagents/commit/5edfba75142c2747ad047a400b9bbaf451e5b533))
+* **talon:** drop the v3-only internal-call metadata from summary calls ([#8355](https://github.com/langchain-ai/deepagents/issues/8355)) ([f4aba35](https://github.com/langchain-ai/deepagents/commit/f4aba35682ec6e84ab372eca77c79f233547bf90))
+* **talon:** exclude deferred MCP tools from context budgeting ([#8296](https://github.com/langchain-ai/deepagents/issues/8296)) ([443dc2d](https://github.com/langchain-ai/deepagents/commit/443dc2d2984814081e428e660ad1a279ae6f81fa))
+* **talon:** expire idle deferred MCP selections ([#8269](https://github.com/langchain-ai/deepagents/issues/8269)) ([c5c0a01](https://github.com/langchain-ai/deepagents/commit/c5c0a0155e02859fb083218526da486313ff8811))
+* **talon:** keep MCP status tool schema stable across reloads ([#8022](https://github.com/langchain-ai/deepagents/issues/8022)) ([87f6080](https://github.com/langchain-ai/deepagents/commit/87f6080d9f3375e0b41aa07a71ce0a8f1027dd9a))
+* **talon:** leave conversation compaction to the runtime ([#8246](https://github.com/langchain-ai/deepagents/issues/8246)) ([e14301c](https://github.com/langchain-ai/deepagents/commit/e14301c8306262fbaeaab7e25a052e882280e38b))
+* **talon:** let conversation summaries reuse the agent's cached prompt ([#8275](https://github.com/langchain-ai/deepagents/issues/8275)) ([fae7341](https://github.com/langchain-ai/deepagents/commit/fae7341381dae95edc893aed6c544745e39cae6d))
+* **talon:** make empty wake and job listings visible ([#8304](https://github.com/langchain-ai/deepagents/issues/8304)) ([178f61c](https://github.com/langchain-ai/deepagents/commit/178f61cc4d7ce66dff5c5161af5df339ba86f9d3))
+* **talon:** match the memory cache breakpoint to the one-hour prompt cache ([#8087](https://github.com/langchain-ai/deepagents/issues/8087)) ([8da2564](https://github.com/langchain-ai/deepagents/commit/8da2564b57f89795eb82f72ca38d54e9a5411e78))
+* **talon:** narrow Planner tool discovery to a worker query ([#8319](https://github.com/langchain-ai/deepagents/issues/8319)) ([3aee7d0](https://github.com/langchain-ai/deepagents/commit/3aee7d0586626cb3bd80d79663e8ee69f4d9ce0d))
+* **talon:** omit middleware trace inputs and reuse the hooks parser ([#8123](https://github.com/langchain-ai/deepagents/issues/8123)) ([3fc3d7c](https://github.com/langchain-ai/deepagents/commit/3fc3d7c2dec5b1427f5ca421905edd4c5ee1bb0c))
+* **talon:** only attach `breakout` for supported channels ([#8247](https://github.com/langchain-ai/deepagents/issues/8247)) ([ad51e7c](https://github.com/langchain-ai/deepagents/commit/ad51e7c5106a342dfdddd58e320236fd1cd77a40))
+* **talon:** parse chat commands from their first line only ([#8020](https://github.com/langchain-ai/deepagents/issues/8020)) ([374597a](https://github.com/langchain-ai/deepagents/commit/374597adebcc87b7c73b5a0ac85fb710dd650f81))
+* **talon:** pass `ignore_case` through the planner `grep` override ([#8315](https://github.com/langchain-ai/deepagents/issues/8315)) ([f177d17](https://github.com/langchain-ai/deepagents/commit/f177d1770b743520c5a36c7c8cea24258d38cb19))
+* **talon:** place Planner goals before the current turn ([#8305](https://github.com/langchain-ai/deepagents/issues/8305)) ([6201466](https://github.com/langchain-ai/deepagents/commit/6201466cdf8cb33588d285b854201d6c1c038420))
+* **talon:** preserve deferred MCP tool selections across turns ([#8241](https://github.com/langchain-ai/deepagents/issues/8241)) ([eedfba0](https://github.com/langchain-ai/deepagents/commit/eedfba00b8f3ec7081285c9ea1059acd4aa1b3b1))
+* **talon:** preserve prompt caching across Planner goals edits ([#8272](https://github.com/langchain-ai/deepagents/issues/8272)) ([24a6cbc](https://github.com/langchain-ai/deepagents/commit/24a6cbc11edbb7484d1704048a98333a2cec0e28))
+* **talon:** preserve readable MCP attachments and filter fresh subagent content ([#8233](https://github.com/langchain-ai/deepagents/issues/8233)) ([276f4d6](https://github.com/langchain-ai/deepagents/commit/276f4d68bf600385a3f770756e7011d2968f4f1d))
+* **talon:** recover safe one-shot cron failures ([#8326](https://github.com/langchain-ai/deepagents/issues/8326)) ([985f0e0](https://github.com/langchain-ai/deepagents/commit/985f0e0c9a267a5d7de584c08c2ec498aafedde4))
+* **talon:** reject ambiguous Slack file URLs ([#8064](https://github.com/langchain-ai/deepagents/issues/8064)) ([54a7d0c](https://github.com/langchain-ai/deepagents/commit/54a7d0cf57c9101fa8184040977b1278d712580d))
+* **talon:** rename the context audit command to `/context` ([#8308](https://github.com/langchain-ai/deepagents/issues/8308)) ([4fef5fd](https://github.com/langchain-ai/deepagents/commit/4fef5fdfa51005b030a3971148354db0805c57c9))
+* **talon:** report full local storage in subagent results ([#8238](https://github.com/langchain-ai/deepagents/issues/8238)) ([896a21c](https://github.com/langchain-ai/deepagents/commit/896a21cb199e654f49aafef6bb57d382e4e25482))
+* **talon:** report runtime MCP login failures ([#8310](https://github.com/langchain-ai/deepagents/issues/8310)) ([9aae77e](https://github.com/langchain-ai/deepagents/commit/9aae77efb0231c4ef78b052f75ef8a356cec3fa1))
+* **talon:** report wrapped MCP login timeouts ([#8309](https://github.com/langchain-ai/deepagents/issues/8309)) ([7fee46e](https://github.com/langchain-ai/deepagents/commit/7fee46e4c485265642ab7445f25157d60673f6e4))
+* **talon:** require evidence for Planner handoffs ([#8321](https://github.com/langchain-ai/deepagents/issues/8321)) ([bb539f7](https://github.com/langchain-ai/deepagents/commit/bb539f781d1c8480b4e936643d691b894ad99926))
+* **talon:** require the orjson-free coding agent ([#8364](https://github.com/langchain-ai/deepagents/issues/8364)) ([02aaf2b](https://github.com/langchain-ai/deepagents/commit/02aaf2b1fc27fdf54395b275d1b234db6570aed0))
+* **talon:** retry Planner wakes until the turn completes ([#8276](https://github.com/langchain-ai/deepagents/issues/8276)) ([1a1ee5d](https://github.com/langchain-ai/deepagents/commit/1a1ee5d2c381e0652066ef5625408093c6b7b889))
+* **talon:** stop treating markdown image references as attachments ([#8018](https://github.com/langchain-ai/deepagents/issues/8018)) ([5254e27](https://github.com/langchain-ai/deepagents/commit/5254e271a82c146d43f156c9ab9e85ab029adb25))
+* **talon:** suppress unchanged subagent inspections ([#8239](https://github.com/langchain-ai/deepagents/issues/8239)) ([385911d](https://github.com/langchain-ai/deepagents/commit/385911d67c188027281f2f2b4f3f84b2439dd411))
+* **talon:** swap retiring Baseten DeepSeek models for V4.1 Flash 1017 in `/effort` ([#8010](https://github.com/langchain-ai/deepagents/issues/8010)) ([42caf16](https://github.com/langchain-ai/deepagents/commit/42caf164f805e2aea5264987f62fffd7f11738ba))
+* **talon:** tell the agent MCP logins run one at a time ([#8088](https://github.com/langchain-ai/deepagents/issues/8088)) ([5865157](https://github.com/langchain-ai/deepagents/commit/5865157e631b64db17543491ab6ba8a853233d68))
+* **talon:** validate local task tool selections before dispatch ([#8273](https://github.com/langchain-ai/deepagents/issues/8273)) ([cd7e361](https://github.com/langchain-ai/deepagents/commit/cd7e36194bd899cd044394f6e9a5e4dba9e190a7))
+* **talon:** verify planner status before reporting it ([#8271](https://github.com/langchain-ai/deepagents/issues/8271)) ([5812da1](https://github.com/langchain-ai/deepagents/commit/5812da1be1c0dd8c5211022d3ccc48d7daa207f6))
+* **talon:** withhold scheduled results after their sender is revoked ([#8053](https://github.com/langchain-ai/deepagents/issues/8053)) ([2ae8232](https://github.com/langchain-ai/deepagents/commit/2ae8232767aac617af3742111fedf45736617473))
+* **talon:** write inbound attachments atomically ([#8290](https://github.com/langchain-ai/deepagents/issues/8290)) ([6a7ef37](https://github.com/langchain-ai/deepagents/commit/6a7ef37f5afcf54d3e22129096934fa0d5d5edcc))
+
+
+### Performance Improvements
+
+* **talon:** cache checkpoint appends ([#8255](https://github.com/langchain-ai/deepagents/issues/8255)) ([6875ac8](https://github.com/langchain-ai/deepagents/commit/6875ac8e182240041f23025717fbdee587c3ed1d))
+
 ## [0.1.2](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.1...deepagents-talon==0.1.2) (2026-11-24)
 
 ### Features

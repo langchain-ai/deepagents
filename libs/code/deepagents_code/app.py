@@ -44,6 +44,7 @@ from textual.containers import Container, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
+from textual.errors import NoWidget
 from textual.events import Click, Key
 from textual.message import Message
 from textual.notifications import Notification as _Notification, Notify as _Notify
@@ -417,29 +418,60 @@ def _message_timestamp_footer_id(message_id: str) -> str:
     return f"{message_id}-timestamp-footer"
 
 
+def _laid_out_top(child: Widget) -> int | None:
+    """Return the top row of `child` in its container, if it is laid out.
+
+    `Widget.virtual_region` reports an empty region at row 0 for a widget that
+    the compositor has not placed. A real row 0 looks the same, so ask the
+    screen for the placement instead.
+
+    Returns:
+        The top row, or `None` when `child` has no place in the layout yet.
+    """
+    try:
+        return child.screen.find_widget(child).virtual_region.y
+    except NoScreen, NoWidget:
+        return None
+
+
 def _displayed_row_slots(children: Sequence[Widget]) -> dict[Widget, int]:
-    """Map each displayed child to the rows it takes in the vertical layout.
+    """Map each laid-out displayed child to its rows in the vertical layout.
 
     A slot runs from a child's top edge to the next displayed child's top edge.
     It therefore includes the margin that Textual collapses between the two
     neighbors, which `region` and `outer_size` both leave out. The last child,
     or one whose neighbor is not laid out yet, adds its own bottom margin.
 
+    A displayed child that is not laid out yet has no slot. Its top edge is
+    unknown, and a slot measured from row 0 would take every row above the
+    next child, the top spacer included.
+
     Returns:
-        Slot height in rows for every displayed child.
+        Slot height in rows for every displayed child that is laid out.
     """
     shown = [child for child in children if child.display]
     if not shown:
         return {}
+    tops = [_laid_out_top(child) for child in shown]
     slots: dict[Widget, int] = {}
-    for child, below in zip(shown, [*shown[1:], None], strict=True):
-        own = child.outer_size.height + child.styles.margin.bottom
-        if below is None:
-            slots[child] = own
+    for child, top, below_top in zip(shown, tops, [*tops[1:], None], strict=True):
+        if top is None:
             continue
-        gap = below.virtual_region.y - child.virtual_region.y
+        own = child.outer_size.height + child.styles.margin.bottom
+        gap = own if below_top is None else below_top - top
         slots[child] = gap if gap >= 0 else own
     return slots
+
+
+def _add_rows(total: int | None, rows: int | None) -> int | None:
+    """Add two row counts, where `None` is a count that is not known yet.
+
+    Returns:
+        The sum, or `None` when either count is unknown.
+    """
+    if total is None or rows is None:
+        return None
+    return total + rows
 
 
 def _orphaned_tool_group_summaries(
@@ -11553,7 +11585,13 @@ class DeepAgentsApp(App):
             self.call_after_refresh(self._measure_message_heights, tuple(message_ids))
 
     def _measure_message_heights(self, message_ids: tuple[str, ...]) -> None:
-        """Cache mounted row heights and update virtual spacers once."""
+        """Cache mounted row heights and update virtual spacers once.
+
+        This can run before a new row has a place in the layout. For example,
+        Textual runs `call_after_refresh` callbacks without a layout pass while
+        a `batch_update` is open. Such a row keeps its current hint, and
+        `_measure_mounted_rows` measures it before the next prune.
+        """
         try:
             messages = self.query_one("#messages", Container)
         except NoMatches:
@@ -11571,6 +11609,18 @@ class DeepAgentsApp(App):
         if changed:
             self._sync_transcript_spacers(messages)
 
+    def _measure_mounted_rows(self, container: Container) -> None:
+        """Cache the current height of every mounted row that is laid out.
+
+        The measurement after a mount can miss a row, and a row can change
+        height later (streamed text, a fold). A prune calls this first. The
+        spacer then takes exactly the rows that the prune removes, and the
+        hydration checks get a correct estimate of the rows that stay.
+        """
+        heights = self._transcript_row_heights(list(container.children))
+        for message_id, (rows, hidden) in heights.items():
+            self._message_store.set_height_hint(message_id, rows, hidden=hidden)
+
     def _transcript_row_heights(
         self, children: Sequence[Widget]
     ) -> dict[str, tuple[int, bool]]:
@@ -11583,27 +11633,37 @@ class DeepAgentsApp(App):
         rows. Other non-store children (spacers, transient notices) are not
         attributed.
 
+        A message is left out while its own widget, its summary line, or its
+        footer is displayed but not laid out yet. Its height is then unknown,
+        and the caller keeps the current hint.
+
         Returns:
             Map of message ID to `(rows, hidden)`, where `hidden` is whether the
                 message widget itself is not displayed.
         """
         slots = _displayed_row_slots(children)
-        heights: dict[str, tuple[int, bool]] = {}
+        heights: dict[str, tuple[int | None, bool]] = {}
         owner: str | None = None
-        carry = 0
+        carry: int | None = 0
         for child in children:
-            rows = slots.get(child, 0)
+            # A hidden child takes no rows. A displayed child without a slot is
+            # not laid out, so its rows are unknown (`None`).
+            rows = slots.get(child) if child.display else 0
             if isinstance(child, ToolGroupSummary):
-                carry += rows
+                carry = _add_rows(carry, rows)
             elif owner is not None and child.id == _message_timestamp_footer_id(owner):
                 owned, hidden = heights[owner]
-                heights[owner] = (owned + rows, hidden)
+                heights[owner] = (_add_rows(owned, rows), hidden)
             elif child.id and self._message_store.get_message(child.id) is not None:
-                heights[child.id] = (rows + carry, not child.display)
+                heights[child.id] = (_add_rows(rows, carry), not child.display)
                 owner, carry = child.id, 0
             else:
                 owner = None
-        return heights
+        return {
+            message_id: (rows, hidden)
+            for message_id, (rows, hidden) in heights.items()
+            if rows is not None
+        }
 
     async def _mount_transient_app_message(self, content: str) -> AppMessage | None:
         """Mount an `AppMessage` that is not tracked by the message store.
@@ -22733,6 +22793,8 @@ class DeepAgentsApp(App):
             except NoMatches:
                 return 0
 
+        # Measure while the rows that leave are still in the layout.
+        self._measure_mounted_rows(messages_container)
         pruned_ids, doomed = self._collect_pruned_rows(
             messages_container, to_prune, direction
         )

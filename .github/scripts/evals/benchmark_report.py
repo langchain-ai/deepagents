@@ -23,6 +23,8 @@ from typing import Any
 
 KEY = ("benchmark", "model", "harness")
 MARKER = "<!-- harness-benchmark-run -->"
+# A change smaller than this many points is marked as noise rather than up/down.
+NOISE_PTS = 1.0
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -55,9 +57,20 @@ def _dollars(value: float | None) -> str:
 
 
 def _change(current: float | None, baseline: float | None) -> str:
-    if current is None or baseline is None:
+    """Return the score change, marked up (🟢), down (🔴) or within noise (⚪)."""
+    if current is None:
         return "—"
-    return f"{(current - baseline) * 100:+.1f} pts"
+    if baseline is None:
+        return "🆕 new"
+    points = (current - baseline) * 100
+    mark = "🟢" if points >= NOISE_PTS else "🔴" if points <= -NOISE_PTS else "⚪"
+    return f"{mark} {points:+.1f} pts"
+
+
+def _trials(run: dict[str, Any]) -> str:
+    errors = run.get("n_errors")
+    flag = " ⚠️" if errors and int(errors) > 0 else ""
+    return f"{run.get('n_trials')} ({errors}){flag}"
 
 
 def langsmith_cell(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
@@ -87,7 +100,7 @@ def table_row(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
         _change(score, base_score),
         _dollars(_number(run.get("cost_usd"))),
         _dollars(_number(base.get("cost_usd"))),
-        f"{run.get('n_trials')} ({run.get('n_errors')})",
+        _trials(run),
         langsmith_cell(run, baseline),
     ]
     return "| " + " | ".join(cells) + " |"
@@ -107,7 +120,7 @@ def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> 
     sha = (first.get("commit_sha") or "")[:7]
     lines = [
         MARKER,
-        f"### Harness benchmark run [{run_id}]({url})",
+        f"### 📊 Harness benchmark run [{run_id}]({url})",
         "",
         HEADER,
         *(table_row(run, base) for run, base in runs),
@@ -115,11 +128,13 @@ def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> 
         (
             f"Commit `{sha}` on `{first.get('branch')}`. **Published** is what the "
             "Hex dashboard shows now, from main. Score is the mean reward, with "
-            "errored trials counted as 0. **compare** opens "
+            "errored trials counted as 0. 🟢 / 🔴: up or down "
+            f"{NOISE_PTS:g} pt or more; ⚪: within that; ⚠️: some trials errored. "
+            "**compare** opens "
             "this run and the published one side by side in LangSmith, task by task."
         ),
         "",
-        "**To publish this run to the Hex dashboard when this PR merges**, comment:",
+        "🚀 **To publish this run to the Hex dashboard when this PR merges**, comment:",
         "",
         f"```\n/publish-evals {run_id}\n```",
         "",

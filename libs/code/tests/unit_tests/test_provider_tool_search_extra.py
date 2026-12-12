@@ -213,6 +213,7 @@ def test_openai_search_stream_roundtrip(base_url: str | None) -> None:
         "gpt-6.1-sol",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
+        "gpt-6.3-astra",
     ],
 )
 async def test_async_provider_request(model_name: str) -> None:

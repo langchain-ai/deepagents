@@ -315,6 +315,14 @@ jobs:
       matrix: ${{ fromJson(needs.prep.outputs.eval_matrix) }}
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
+    # A caller caps the called workflow's token, and _harbor_run.yml's aggregate
+    # job requests id-token to read the published baseline, so the run fails to start
+    # without it. It only signs in for harness benchmark runs, which this
+    # workflow doesn't start.
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
     with:
       model: ${{ matrix.model }}
       branch: ${{ matrix.branch }}

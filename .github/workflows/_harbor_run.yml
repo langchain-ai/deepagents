@@ -109,6 +109,13 @@ on:
         description: "Optional Harbor package spec(s) to install over the locked versions. Provide one spec per line; all specs are resolved together. Leave empty to keep the locked Harbor packages."
         type: string
         default: ""
+      benchmark:
+        # Harness benchmark key from libs/evals/benchmarks/suite.toml (tb4, tbs,
+        # apex, harvey) when the run uses a benchmark preset. Non-empty runs
+        # build run and trial rows (see benchmark_rows.py) and upload them as
+        # an artifact, which the PR comment and benchmark_publish.yml read.
+        type: string
+        default: ""
       judge_models:
         # One grader for every LLM-judge verifier, including tau3 and DRBench. The DRBench
         # adapter registers this default with upstream's OpenAI routing allowlists. Other
@@ -139,6 +146,21 @@ jobs:
       # over this.
       aggregate_matrix: ${{ steps.agg-matrix.outputs.aggregate_matrix }}
     steps:
+      - name: "🔒 Require write access"
+        # Only org members with write access may run evals (they spend model
+        # credits and write benchmark rows to BigQuery). GitHub already limits
+        # workflow_dispatch to them; this also covers re-runs by someone else.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          permission="$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo none)"
+          case "$permission" in
+            admin|write) echo "$ACTOR has $permission access." ;;
+            *) echo "::error::$ACTOR needs write access to $REPO to run evals (has: $permission)."; exit 1 ;;
+          esac
+
       - name: "📋 Checkout Code"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1366,6 +1388,7 @@ jobs:
     permissions:
       contents: read
       actions: write        # download shard artifacts, then delete them after merging
+      id-token: write       # read the published baseline through workload identity (benchmark runs)
     # One leg per category to aggregate: a single leg for the plain
     # single-dataset call, or (on a flat multi-category run) one leg per
     # distinct category present in flat_matrix, each carrying its own dataset +
@@ -1540,6 +1563,101 @@ jobs:
             "${harbor_result_args[@]}" \
             --out-dir _shards
 
+      - name: "🧮 Build benchmark rows"
+        id: benchmark-rows
+        if: ${{ always() && inputs.benchmark != '' }}
+        continue-on-error: true
+        # One run row and one row per trial, priced from suite.toml (see
+        # benchmark_rows.py). The experiment name is
+        # recomputed with the helper the harbor job used, and its LangSmith ids
+        # are looked up, so the PR comment can link the comparison view. A
+        # dispatch from a branch has branch "current": record the branch and
+        # commit it actually ran.
+        env:
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+          BENCHMARK: ${{ inputs.benchmark }}
+          DATASET: ${{ matrix.dataset }}
+          HARBOR_MODEL: ${{ inputs.model }}
+          HARBOR_AGENT_IMPL: ${{ matrix.agent_impl }}
+          HARBOR_CATEGORY: ${{ matrix.category }}
+          HARBOR_BRANCH: ${{ inputs.branch }}
+          HARBOR_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+          ROW_BRANCH: ${{ (inputs.branch == '' || inputs.branch == 'current') && github.ref_name || inputs.branch }}
+          ROW_SHA: ${{ inputs.branch_sha || github.sha }}
+          WORKFLOW: ${{ github.workflow }}
+          ACTOR: ${{ github.triggering_actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          experiment="$(python3 .github/scripts/evals/experiment_name.py)"
+          python3 .github/scripts/evals/benchmark_rows.py \
+            --results-dir _shards \
+            --out-dir _rows \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --run-url "$RUN_URL" \
+            --workflow "$WORKFLOW" \
+            --actor "$ACTOR" \
+            --commit-sha "$ROW_SHA" \
+            --branch "$ROW_BRANCH" \
+            --langsmith-experiment "$experiment" \
+            --benchmark "$BENCHMARK" \
+            --dataset "$DATASET" \
+            --model "$HARBOR_MODEL" \
+            --harness "$HARBOR_AGENT_IMPL" \
+            --reasoning-effort "$HARBOR_REASONING_EFFORT"
+
+      # Baseline for the PR comparison: what the Hex dashboard shows now. Branch
+      # runs write nothing to BigQuery; their results stay in LangSmith and in
+      # the benchmark-rows artifact. Only benchmark_publish.yml on main appends
+      # to src_deepagents_benchmarks, for runs approved with `/publish-evals`
+      # on a merged PR. The reader identity (langchainplus analytics Terraform)
+      # can only read tables, not write or run queries. Inert until the repo
+      # variables point at the identity provider and reader.
+      - name: "ℹ️ Note missing baseline"
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER == '' }}
+        run: |
+          echo "No published baseline to compare with: DEEPAGENTS_BENCHMARKS_WIF_PROVIDER is unset." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "🔐 Authenticate to Google Cloud"
+        id: gcp-auth
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' && vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER }}
+          service_account: ${{ vars.DEEPAGENTS_BENCHMARKS_READER_SERVICE_ACCOUNT }}
+
+      - name: "☁️ Set up gcloud"
+        if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
+        continue-on-error: true
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: "📊 Read the published baseline"
+        id: baseline
+        if: ${{ always() && steps.gcp-auth.outcome == 'success' }}
+        continue-on-error: true
+        # A table read (tabledata.list), not a query: the reader can't run
+        # queries. A missing table means nothing is published yet.
+        env:
+          RESULTS_TABLE: ${{ vars.DEEPAGENTS_BENCHMARKS_RESULTS_TABLE || 'langchain-prod:src_deepagents_benchmarks.results' }}
+        run: |
+          bq=(bq --project_id="${RESULTS_TABLE%%:*}")
+          if ! "${bq[@]}" head --format=json -n 100000 "$RESULTS_TABLE" > _rows/published.json 2>/dev/null; then
+            echo "[]" > _rows/published.json
+          fi
+          python3 .github/scripts/evals/benchmark_report.py baseline \
+            --run _rows/run.jsonl --published _rows/published.json --out _rows/baseline.json
+          rm _rows/published.json
+
+      - name: "📤 Upload benchmark rows"
+        if: ${{ always() && steps.benchmark-rows.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-rows-${{ steps.agent-slug.outputs.slug }}-${{ steps.slug.outputs.slug }}
+          path: _rows
+          if-no-files-found: warn
+
       - name: "📤 Upload combined results"
         id: upload-combined
         if: ${{ always() && hashFiles('_shards/summary.json') != '' }}
@@ -1547,7 +1665,7 @@ jobs:
         # One zip per category: the merged shard harbor data plus summary.json
         # and per_task.jsonl. The single-dataset path (flat_matrix unset) adds
         # only the sanitized agent slug, so one workflow run can call this leaf
-        # for several harnesses of the same model (benchmarks.yml) without the
+        # for several harnesses of the same model without the
         # uploads colliding; a flat multi-category run qualifies it by
         # the branch slug (inputs.branch can contain '/', which artifact names
         # reject) plus raw matrix.agent_impl / matrix.category, which are safe
@@ -1566,11 +1684,15 @@ jobs:
           DOWNLOAD_OUTCOME: ${{ steps.download-shards.outcome }}
           AGGREGATE_OUTCOME: ${{ steps.aggregate-shards.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload-combined.outcome }}
+          ROWS_OUTCOME: ${{ steps.benchmark-rows.outcome }}
+          BASELINE_OUTCOME: ${{ steps.baseline.outcome }}
         run: |
           warnings=()
           [ "$DOWNLOAD_OUTCOME" = "failure" ] && warnings+=("shard artifact download step failed unexpectedly")
           [ "$AGGREGATE_OUTCOME" = "failure" ] && warnings+=("leaf aggregation step failed unexpectedly")
           [ "$UPLOAD_OUTCOME" = "failure" ] && warnings+=("combined leaf upload step failed unexpectedly")
+          [ "$ROWS_OUTCOME" = "failure" ] && warnings+=("benchmark rows step failed unexpectedly")
+          [ "$BASELINE_OUTCOME" = "failure" ] && warnings+=("published baseline step failed unexpectedly")
           if [ "${#warnings[@]}" -gt 0 ]; then
             {
               echo ""

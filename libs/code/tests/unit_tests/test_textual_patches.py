@@ -249,8 +249,7 @@ class TestDetachedHitGuard:
     async def test_mouse_down_on_detached_widget_does_not_crash(self) -> None:
         """A press on a widget pruned since the last repaint must be ignored.
 
-        `Markdown.update` — which `MarkdownStream` runs on every streaming
-        assistant message — detaches its old blocks while the compositor still
+        `Markdown.update` detaches its old blocks while the compositor still
         reports them as visible. `_detach` is exactly what Textual calls during
         that prune, so calling it directly pins the race window deterministically
         instead of spinning the event loop until it happens to be observed.

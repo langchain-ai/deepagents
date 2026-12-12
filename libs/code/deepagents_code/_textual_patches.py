@@ -61,8 +61,7 @@ upstream.
 
 5. Detached-widget hit filtering. The compositor keeps reporting a widget as
     visible for a few event-loop iterations after it leaves the DOM, which
-    `Markdown.update` (and therefore the `MarkdownStream` that drives every
-    streaming assistant message) does constantly. `Screen._forward_event`
+    `Markdown.update` does to the blocks it replaces. `Screen._forward_event`
     starts a text selection from `content_widget.parent`, which is `None` for
     such a widget, so a mouse press landing on freshly replaced markdown
     crashes the app with `AttributeError: 'NoneType' object has no attribute

@@ -9685,9 +9685,15 @@ class DeepAgentsApp(App):
         Returns:
             `True` when the checkpoint shows model usage but no priced total.
         """
+        breakdown = self._session_cost_breakdown
         return (
             self._thread_has_restored_model_usage
             and self._thread_restored_cost_usd <= 0
+            and not (
+                breakdown is not None
+                and breakdown.get("historical_complete") is True
+                and breakdown.get("by_model_usd")
+            )
         )
 
     def _thread_cost_is_partial(self) -> bool:
@@ -9931,11 +9937,18 @@ class DeepAgentsApp(App):
         Returns:
             User-facing estimated cost summary for the active thread.
         """
+        from deepagents_code.cost_tracking import _model_costs
+
+        stored_model_costs = _model_costs(self._session_cost_breakdown)
         displayed_cost_usd = self._displayed_cost_usd
         request_count = self._thread_stats.request_count
         priced_request_count = self._thread_stats.priced_request_count
         has_unknown_restored_usage = self._has_unknown_restored_usage()
-        if displayed_cost_usd <= 0 and not priced_request_count:
+        if (
+            displayed_cost_usd <= 0
+            and not priced_request_count
+            and not stored_model_costs
+        ):
             if not request_count:
                 if has_unknown_restored_usage:
                     return (
@@ -10037,7 +10050,9 @@ class DeepAgentsApp(App):
             for model in self._thread_stats.per_model.values()
             if model.priced_request_count
         ]
-        if priced_models:
+        if stored_model_costs:
+            lines.extend(self._format_stored_model_costs(stored_model_costs))
+        elif priced_models:
             lines.extend(["", "By model since this thread was loaded:"])
             for model in priced_models:
                 label = (
@@ -10055,7 +10070,11 @@ class DeepAgentsApp(App):
                 "Per-type and per-model details are unavailable for restored usage."
             )
 
-        if (priced_kinds or priced_models) and self._thread_restored_cost_usd > 0:
+        if (
+            not stored_model_costs
+            and (priced_kinds or priced_models)
+            and self._thread_restored_cost_usd > 0
+        ):
             lines.append("Restored usage is included only in the total above.")
         authoritative_current_cost_usd = max(
             self._session_cost_usd - self._thread_restored_cost_usd,
@@ -10068,29 +10087,56 @@ class DeepAgentsApp(App):
         )
         comparison_tolerance = max(authoritative_current_cost_usd * 1e-6, 1e-9)
         if detail_gap_usd > comparison_tolerance:
-            lines.append(
-                "Some current-session usage is included only in the total because "
-                "detailed usage metadata was unavailable."
-            )
-        if (
-            displayed_cost_usd <= 0
-            and not has_unpriced_requests
-            and not has_unknown_restored_usage
-        ):
-            priced_summary = (
-                "The recorded request was priced at $0.00."
-                if priced_request_count == 1
-                else (
+            if not stored_model_costs:
+                lines.append(
+                    "Some current-session usage is included only in the total because "
+                    "detailed usage metadata was unavailable."
+                )
+            elif priced_kinds or side_cost_usd > 0:
+                lines.append(
+                    "Some current-session usage is missing from the per-type breakdown "
+                    "because detailed usage metadata was unavailable."
+                )
+        if displayed_cost_usd <= 0 and not is_partial:
+            if stored_model_costs:
+                priced_summary = "The estimated cost of recorded usage was $0.00."
+            elif priced_request_count == 1:
+                priced_summary = "The recorded request was priced at $0.00."
+            else:
+                priced_summary = (
                     f"All {priced_request_count} recorded requests were priced at "
                     "$0.00."
                 )
-            )
             lines.append(
                 f"{priced_summary} "
                 "Your provider's bill may still differ due to subscriptions, "
                 "credits, or fees not represented here."
             )
         return "\n".join(lines)
+
+    def _format_stored_model_costs(self, costs: Mapping[str, float]) -> list[str]:
+        """Render settled model totals without adding overlapping stream estimates.
+
+        Returns:
+            Model rows and any coverage notes.
+        """
+        lines = ["", "By model (thread total):"]
+        lines.extend(
+            f"- {label}: {format_cost(cost)}" for label, cost in sorted(costs.items())
+        )
+        lines.append("")
+        total = self._session_cost_usd
+        if total - sum(costs.values()) > max(total * 1e-6, 1e-9):
+            lines.append(
+                "Some spend is included in the total but not attributed to a model."
+            )
+        if self._provisional_cost_usd > 0:
+            lines.append(
+                "The model breakdown excludes requests whose costs are still settling."
+            )
+        if self._thread_restored_cost_usd > 0:
+            lines.append("Per-type details are unavailable for restored usage.")
+        return lines
 
     def _priced_agent_request_line(self) -> str:
         """Say how many agent requests were priced, and what that count omits.

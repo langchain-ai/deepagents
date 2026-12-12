@@ -2260,6 +2260,7 @@ async def list_threads_command(
 
     from rich.markup import escape as escape_markup
     from rich.table import Table
+    from rich.text import Text
 
     from deepagents_code import theme
     from deepagents_code.config import console
@@ -2331,7 +2332,7 @@ async def list_threads_command(
     for t in threads:
         row: list[str] = [
             t["thread_id"],
-            escape_markup(t.get("thread_name") or ""),
+            t.get("thread_name") or "",
             t["agent_name"] or "unknown",
             str(t.get("message_count", 0)),
         ]
@@ -2349,7 +2350,9 @@ async def list_threads_command(
                     prompt,
                 ]
             )
-        table.add_row(*row)
+        # Cells hold stored user data (prompts, paths, branch names); `Text`
+        # renders them literally so brackets can't be parsed as markup.
+        table.add_row(*(Text(cell) for cell in row))
 
     console.print()
     console.print(table)

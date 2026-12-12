@@ -40,7 +40,6 @@ from deepagents_code.main import (
     _auto_install_ripgrep_cli,
     _install_termination_signal_handlers,
     _make_stdio_encoding_safe,
-    _prespawn_server,
     _print_session_stats,
     _render_teardown_thread_hints,
     _restart_current_process,
@@ -654,8 +653,8 @@ class TestStartupAutoUpdate:
         assert "Updating dcode" not in printed
         assert "did not complete" not in printed
 
-    def test_windows_deferral_is_repeated_by_perform_upgrade(self) -> None:
-        """Windows defers updates without a migration too, so none is assumed."""
+    def test_windows_deferral_does_not_create_update_log(self, tmp_path: Path) -> None:
+        """A Windows uv update shows manual guidance without creating a log."""
         console = MagicMock()
         guidance = "On Windows, dcode cannot rebuild the environment it runs from."
 
@@ -670,16 +669,29 @@ class TestStartupAutoUpdate:
             return False, guidance, None
 
         upgrade = AsyncMock(side_effect=defer)
-        with self._pending_migration(
-            deferred_before=True, sole=False, upgrade=upgrade, windows=True
-        ) as mark_failed:
+        log_path = tmp_path / "update.log"
+        with (
+            self._pending_migration(
+                deferred_before=True, sole=False, upgrade=upgrade, windows=True
+            ) as mark_failed,
+            patch(
+                "deepagents_code.update_check.detect_install_method", return_value="uv"
+            ),
+            patch(
+                "deepagents_code.update_check.create_update_log_file",
+                side_effect=log_path.touch,
+            ),
+        ):
             _run_startup_auto_update(console)
 
+        assert not log_path.exists()
         upgrade.assert_awaited_once()
         mark_failed.assert_called_once_with("9.9.9", deferred=True)
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
         assert guidance in printed
         assert "needs a Python update" not in printed
+        assert "Update log:" not in printed
+        assert "Updating dcode" not in printed
         assert "Continuing with v" in printed
 
     def test_unverified_install_exits_instead_of_launching(self) -> None:
@@ -2310,80 +2322,36 @@ class TestAppResult:
     """Tests for the AppResult dataclass."""
 
 
-class TestRunTextualCliAsyncPrespawn:
-    """The server spawns before the app loads only when the app can adopt it."""
-
-    async def test_prespawned_server_reaches_app_and_is_closed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The app gets the early server, which is closed even if the app fails."""
-        prespawned = MagicMock(aclose=AsyncMock())
-        monkeypatch.setattr(
-            "deepagents_code.main._prespawn_server", AsyncMock(return_value=prespawned)
-        )
-        captured: dict[str, Any] = {}
-
-        async def _crash(**kwargs: Any) -> AppResult:
-            captured.update(kwargs)
-            await asyncio.sleep(0)
-            msg = "boom"
-            raise RuntimeError(msg)
-
-        with patch("deepagents_code.app.run_textual_app", new=_crash):
-            result = await run_textual_cli_async(
-                "agent", thread_id="t-1", model_name="openai:gpt-5.5", no_mcp=True
-            )
-
-        assert result.return_code == 1
-        assert captured["prespawned_server"] is prespawned
-        prespawned.aclose.assert_awaited_once()
-
-    async def test_resume_keeps_late_spawn(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """`-r` can change the agent, so the server must wait for resolution."""
-        prespawn = AsyncMock()
-        monkeypatch.setattr("deepagents_code.main._prespawn_server", prespawn)
-        captured: dict[str, Any] = {}
-
-        async def _stub(**kwargs: Any) -> AppResult:
-            captured.update(kwargs)
-            await asyncio.sleep(0)
-            return AppResult(return_code=0, thread_id="t-1")
-
-        with patch("deepagents_code.app.run_textual_app", new=_stub):
-            await run_textual_cli_async(
-                "agent",
-                resume_thread="__MOST_RECENT__",
-                model_name="openai:gpt-5.5",
-                no_mcp=True,
-            )
-
-        prespawn.assert_not_awaited()
-        assert captured["prespawned_server"] is None
-
-    async def test_ripgrep_install_keeps_late_spawn(self) -> None:
-        """The server must inherit a managed `rg` that is not installed yet."""
-        with (
-            patch(
-                "deepagents_code.main._should_ensure_managed_ripgrep",
-                return_value=True,
-            ),
-            patch(
-                "deepagents_code.client.launch.server_manager.PrespawnedServer"
-            ) as server_cls,
-        ):
-            assert await _prespawn_server({}, cwd=Path(), thread_id=None) is None
-
-        server_cls.assert_not_called()
-
-
 class TestRunTextualCliAsyncMcp:
     """Tests for MCP/server kwargs forwarding in interactive server mode.
 
     Server startup and MCP preload now happen inside the TUI via deferred
     kwargs rather than being invoked directly in `run_textual_cli_async`.
     """
+
+    @pytest.mark.parametrize("resume_thread", [None, "__MOST_RECENT__"])
+    async def test_exit_before_first_paint_never_starts_server(
+        self, resume_thread: str | None
+    ) -> None:
+        result = AppResult(return_code=0, thread_id=None)
+        with (
+            patch(
+                "deepagents_code.client.launch.server_manager.start_server_and_get_agent"
+            ) as start,
+            patch(
+                "deepagents_code.app.run_textual_app", return_value=result
+            ) as run_app,
+        ):
+            assert (
+                await run_textual_cli_async(
+                    "agent", resume_thread=resume_thread, model_name="openai:gpt-5.5"
+                )
+                is result
+            )
+
+        assert run_app.await_args is not None
+        assert run_app.await_args.kwargs["resume_thread"] == resume_thread
+        start.assert_not_called()
 
     async def test_passes_server_and_mcp_kwargs_to_textual_app(self) -> None:
         """TUI should receive server, mcp_preload, and model kwargs."""

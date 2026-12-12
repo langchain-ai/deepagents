@@ -6,21 +6,20 @@ Talon is an experimental runtime and is subject to change or removal at any time
 from __future__ import annotations
 
 import asyncio
-import http.client
 import json
 import logging
+import math
 import os
 import secrets
 import shlex
 import shutil
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+
+import httpx
 
 from deepagents_talon.channels.base import (
     MAX_TEXT_CHARS,
@@ -31,6 +30,7 @@ from deepagents_talon.channels.base import (
     chunk_text,
     dispatch_message,
     format_markdown_for_channel,
+    inbound_media_dir_from_config,
     max_media_bytes_from_env,
     message_with_media_paths,
     optional_str,
@@ -67,6 +67,8 @@ DEFAULT_BOT_HEADER = "deepagents bot"
 DEFAULT_BRIDGE_TOKEN_BYTES = 32
 DEFAULT_WHATSAPP_MAX_MEDIA_BYTES = 64 * 1024 * 1024
 _FAILED_HEALTH_RESTART_THRESHOLD = 3
+_MAX_TCP_PORT = 65_535
+_BRIDGE_ENDPOINTS = frozenset({"/health", "/messages", "/send", "/send-media", "/typing", "/edit"})
 _REPLY_CONTEXT_STATUSES = frozenset({"not_reply", "resolved", "lookup_failed"})
 OPEN_EXPOSURE_ACK_ENV = "DEEPAGENTS_TALON_WHATSAPP_OPEN_ACK"
 
@@ -144,12 +146,7 @@ class WhatsAppChannelConfig:
         session = Path(
             env.get("DEEPAGENTS_TALON_WHATSAPP_SESSION_DIR", str(config.channel_dir / "whatsapp")),
         )
-        inbound_media_dir = Path(
-            env.get(
-                "DEEPAGENTS_TALON_WHATSAPP_MEDIA_DIR",
-                str(config.inbound_media_dir / "whatsapp"),
-            ),
-        )
+        inbound_media_dir = inbound_media_dir_from_config(config, provider="whatsapp")
         outbound_media_dir = config.outbound_media_dir
         command = _bridge_command(env)
         return cls(
@@ -190,78 +187,74 @@ class WhatsAppChannelConfig:
     @property
     def base_url(self) -> str:
         """Loopback bridge base URL."""
-        return f"http://{self.host}:{self.port}"
+        host = "[::1]" if self.host == "::1" else self.host
+        return f"http://{host}:{self.port}"
 
 
 class _BridgeTransport:
     """Small JSON HTTP client for the loopback bridge."""
 
-    def __init__(self, *, base_url: str, timeout: float, token: str | None = None) -> None:
-        """Initialize the transport.
-
-        Args:
-            base_url: Bridge base URL.
-            timeout: Request timeout in seconds.
-            token: Optional bearer token for bridge authentication.
-        """
-        self.base_url = _validate_loopback_url(base_url.rstrip("/"))
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        timeout: float,
+        token: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.base_url = _validate_loopback_url(base_url)
+        if not math.isfinite(timeout) or timeout <= 0:
+            msg = "WhatsApp bridge timeout must be positive and finite"
+            raise _WhatsAppBridgeError(msg)
         self.timeout = timeout
         self.token = token
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            headers = {"content-type": "application/json"}
+            if self.token:
+                headers["Authorization"] = f"Bearer {self.token}"
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout),
+                headers=headers,
+                follow_redirects=False,
+                trust_env=False,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        """Close the pool so the next request starts with a fresh client."""
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
 
     async def get(self, path: str) -> object:
-        """Send a GET request and decode JSON.
-
-        Args:
-            path: Absolute bridge endpoint path.
-
-        Returns:
-            JSON-decoded response body.
-        """
-        return await asyncio.to_thread(self._request, "GET", path, None)
+        """Send a GET request and decode JSON."""
+        return await self._request("GET", path, None)
 
     async def post(self, path: str, payload: Mapping[str, object]) -> object:
-        """Send a POST request with a JSON body and decode JSON.
+        """Send a POST request with a JSON body and decode JSON."""
+        return await self._request("POST", path, payload)
 
-        Args:
-            path: Absolute bridge endpoint path.
-            payload: JSON-serializable request body.
-
-        Returns:
-            JSON-decoded response body.
-        """
-        return await asyncio.to_thread(self._request, "POST", path, payload)
-
-    def _request(self, method: str, path: str, payload: Mapping[str, object] | None) -> object:
-        body = None if payload is None else json.dumps(payload).encode()
-        headers = {"content-type": "application/json"}
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
-        request = urllib.request.Request(  # noqa: S310  # base URL is validated as HTTP loopback.
-            f"{self.base_url}{path}",
-            data=body,
-            method=method,
-            headers=headers,
-        )
+    async def _request(
+        self, method: str, path: str, payload: Mapping[str, object] | None
+    ) -> object:
+        if path not in _BRIDGE_ENDPOINTS:
+            msg = "Invalid WhatsApp bridge endpoint"
+            raise _WhatsAppBridgeError(msg)
+        msg = f"WhatsApp bridge request failed: {method} {path}"
+        url = self.base_url.copy_with(path=path)
         try:
-            with urllib.request.urlopen(  # noqa: S310  # bridge transport is loopback-only.
-                request,
-                timeout=self.timeout,
-            ) as response:
-                return json.loads(response.read().decode())
-        except (
-            OSError,
-            http.client.HTTPException,
-            json.JSONDecodeError,
-            UnicodeDecodeError,
-        ) as error:
-            msg = f"WhatsApp bridge request failed: {method} {path}"
-            retryable = (
-                isinstance(error, urllib.error.HTTPError)
-                and error.code == HTTPStatus.SERVICE_UNAVAILABLE
-            )
-            if isinstance(error, urllib.error.HTTPError):
-                error.close()
-            raise _WhatsAppBridgeError(msg, retryable=retryable) from error
+            async with self._get_client().stream(method, url, json=payload) as response:
+                if response.is_success:
+                    return json.loads((await response.aread()).decode())
+                retryable = response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        except httpx.RequestError, TimeoutError, json.JSONDecodeError, UnicodeError:
+            retryable = False
+        raise _WhatsAppBridgeError(msg, retryable=retryable)
 
 
 class WhatsAppChannel:
@@ -382,7 +375,11 @@ class WhatsAppChannel:
         media_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         media_dir.chmod(0o700)
         self._stopped.clear()
-        await self._start_bridge()
+        try:
+            await self._start_bridge()
+        except Exception, asyncio.CancelledError:
+            await self.stop()
+            raise
         self._poll = asyncio.create_task(self._poll_messages(), name="talon:whatsapp:poll")
         self._health = asyncio.create_task(self._watch_health(), name="talon:whatsapp:health")
         log_debug_event(
@@ -408,8 +405,13 @@ class WhatsAppChannel:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._poll = None
         self._health = None
-        await self._stop_bridge()
-        self._status = ChannelStatus(provider="whatsapp", connected=False, detail="disconnected")
+        try:
+            await self._stop_bridge()
+        finally:
+            self._status = ChannelStatus(
+                provider="whatsapp", connected=False, detail="disconnected"
+            )
+            await self._transport.aclose()
         log_debug_event(logger, "whatsapp.channel.stopped")
 
     async def send_message(self, conversation_id: str, text: str) -> SendResult:
@@ -666,7 +668,6 @@ class WhatsAppChannel:
                         logger,
                         "whatsapp.health.changed",
                         connected=self._status.connected,
-                        status=self._status.detail,
                     )
             except _WhatsAppBridgeError:
                 self._failed_health_checks += 1
@@ -717,7 +718,6 @@ class WhatsAppChannel:
                     logger,
                     "whatsapp.bridge.ready",
                     connected=status.connected,
-                    status=status.detail,
                 )
                 return
 
@@ -753,7 +753,7 @@ class WhatsAppChannel:
                 log_debug_event(logger, "whatsapp.bridge.operation.completed", path=path)
                 return response
             log_debug_event(logger, "whatsapp.bridge.operation.failed", path=path)
-            msg = str(result.get("error") or "WhatsApp bridge returned an error")
+            msg = "WhatsApp bridge returned an error"
             raise _WhatsAppBridgeError(msg)
         log_debug_event(logger, "whatsapp.bridge.operation.completed", path=path)
         return response
@@ -814,12 +814,22 @@ def _remove_staged_media(path: Path) -> None:
         logger.warning("Failed to remove staged WhatsApp outbound media")
 
 
-def _validate_loopback_url(value: str) -> str:
-    parsed = urllib.parse.urlparse(value)
-    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        msg = "WhatsApp bridge URL must use HTTP loopback"
+def _validate_loopback_url(value: str) -> httpx.URL:
+    msg = "WhatsApp bridge URL must use an HTTP loopback origin"
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        raise _WhatsAppBridgeError(msg) from None
+    if (
+        url.scheme != "http"
+        or url.raw_host not in {b"127.0.0.1", b"localhost", b"::1"}
+        or (url.port is not None and not 1 <= url.port <= _MAX_TCP_PORT)
+        or url.userinfo
+        or url.raw_path != b"/"
+        or url.fragment
+    ):
         raise _WhatsAppBridgeError(msg)
-    return value
+    return url
 
 
 def _parse_messages(payload: object) -> list[ChannelMessage]:

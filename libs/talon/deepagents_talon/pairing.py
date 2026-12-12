@@ -576,7 +576,11 @@ def pause_jobs(store: CronJobStore, jobs: list[CronJob]) -> int:
     Returns:
         How many jobs this call paused.
     """
-    enabled = [job for job in jobs if job.enabled]
+    enabled = [
+        job
+        for job in jobs
+        if job.enabled or (job.occurrence_id is not None and job.claimed_at is not None)
+    ]
     for job in enabled:
         store.edit_job(job.id, origin=job.origin, enabled=False)
     return len(enabled)

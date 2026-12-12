@@ -2,6 +2,74 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.23](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.22...deepagents-code==0.2.23) (2026-12-12)
+
+### Features
+
+- Preserve per-model costs when resuming a session ([#8387](https://github.com/langchain-ai/deepagents/pull/8387)).
+
+### Bug Fixes
+
+- Clear stale partial-cost warnings once the request is priced ([#8383](https://github.com/langchain-ai/deepagents/pull/8383)).
+- Stop legacy hook loader warnings for Hooks v2 files ([#8386](https://github.com/langchain-ai/deepagents/pull/8386)).
+- Keep skipped marketplace entries out of warning logs ([#8388](https://github.com/langchain-ai/deepagents/pull/8388)).
+
+### Performance Improvements
+
+- Reduce time to first paint ([#8384](https://github.com/langchain-ai/deepagents/pull/8384)).
+
+## [0.2.22](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.21...deepagents-code==0.2.22) (2026-12-12)
+
+### Features
+
+- Added GPT-6.3 Astra to the model picker ([#8376](https://github.com/langchain-ai/deepagents/pull/8376)).
+
+### Bug Fixes
+
+- Fixed context-manager support in the lazy console proxy ([#8377](https://github.com/langchain-ai/deepagents/pull/8377)).
+
+## [0.2.21](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.20...deepagents-code==0.2.21) (2026-12-11)
+
+### Features
+
+- Preserve the prompt cache when extensions add tools mid-session ([#7900](https://github.com/langchain-ai/deepagents/pull/7900)).
+
+### Bug Fixes
+
+- Reset the loopback OAuth callback server between authentication attempts ([#8360](https://github.com/langchain-ai/deepagents/pull/8360)).
+- Preserve skill-source guidance across SDK updates ([#7828](https://github.com/langchain-ai/deepagents/pull/7828)).
+- Use the built-in agent server runtime instead of langgraph-runtime-inmem ([#8356](https://github.com/langchain-ai/deepagents/pull/8356)).
+
+### Dependencies
+
+- `langchain-aws`: `>=1.10.2,<2.0.0` → `>=1.10.3,<2.0.0` (`bedrock` extra)
+- `langchain-mistralai`: `>=1.2.0,<2.0.0` → `>=1.2.1,<2.0.0` (`mistralai` extra)
+- `langgraph-cli`: `>=0.5.0,<1.0.0` → `>=0.5.1,<1.0.0`
+- Removed `langgraph-runtime-inmem`
+
+## [0.2.20](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.19...deepagents-code==0.2.20) (2026-12-10)
+
+### Features
+
+- Added opt-in MCP search and dispatch ([#8300](https://github.com/langchain-ai/deepagents/pull/8300)).
+
+### Bug Fixes
+
+- Increased the default `interpreter.max_result_chars` to 40,000 ([#8286](https://github.com/langchain-ai/deepagents/pull/8286)).
+- Pinned the approval diff header ([#8299](https://github.com/langchain-ai/deepagents/pull/8299)).
+- Raised minimum versions for SQLite checkpoint, LangGraph SDK, and LangSmith dependencies ([#8343](https://github.com/langchain-ai/deepagents/pull/8343)).
+- Removed an unused PTC prompt override from `CostAwareCodeInterpreterMiddleware` ([#8334](https://github.com/langchain-ai/deepagents/pull/8334)).
+
+### Dependencies
+
+- `deepagents`: `==0.7.46` → `==0.7.49`
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-core`: `>=1.9.2,<2.0.0` → `>=1.9.4,<2.0.0`
+- `langchain-quickjs`: `>=0.4.0,<0.5.0` → `>=0.4.1,<0.5.0`
+- `langgraph-checkpoint-sqlite`: `>=3.1.3,<4.0.0` → `>=3.2.0,<4.0.0`
+- `langgraph-sdk`: `>=0.4.14,<1.0.0` → `>=0.4.16,<1.0.0`
+- `langsmith`: `>=0.16.9` → `>=0.16.12`
+
 ## [0.2.19](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.18...deepagents-code==0.2.19) (2026-12-09)
 
 ### Features

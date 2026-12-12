@@ -633,8 +633,6 @@ else:
 try:
     from textual.screen import Screen as _ClampScreen
 
-    from deepagents_code.tui.widgets.diff import clamp_selection
-
     _original_watch_selections_for_clamp = _ClampScreen._watch_selections
 except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
     logger.warning(
@@ -654,6 +652,8 @@ else:
         # assigning `self.selections` here would schedule this watcher again.
         block_select = getattr(self, _DEEPAGENTS_BLOCK_SELECT_ACTIVE, False)
         for widget, selection in list(selections.items()):
+            from deepagents_code.tui.widgets.diff import clamp_selection
+
             # Expand before clamping: a partial endpoint at the first source
             # column would otherwise be dropped as a gutter-only selection.
             clamped = clamp_selection(

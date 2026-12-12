@@ -188,6 +188,12 @@ jobs:
                 '' }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
+          # The draft runs synchronously (execFileSync) for up to several minutes,
+          # so the GitHub calls after it can hit a pooled connection the server
+          # already closed ("other side closed", surfaced as a 500). Without
+          # retries that throws away a finished draft. postDraft upserts its
+          # marked comment, so retrying is safe.
+          retries: 3
           script: |
             const { execFileSync } = require('node:child_process');
             const { draftWithRetries, parseOverrideComment } = require('./trusted-source/.github/scripts/release/release-notes.js');
@@ -269,6 +275,7 @@ jobs:
           CHECKOUT_TRUSTED_OUTCOME: ${{ steps.checkout-trusted.outcome }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
+          retries: 3
           script: |
             const number = Number(process.env.PR_NUMBER);
             const details = process.env.POST_ERROR

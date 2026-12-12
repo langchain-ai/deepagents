@@ -27,11 +27,11 @@ from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.profiles.provider.provider_profiles import apply_provider_profile
 from langchain.agents import create_agent
-from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
 from langchain.chat_models import init_chat_model
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.callbacks import AsyncCallbackManager
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, ToolException, tool
 from langchain_core.tracers.langchain import LangChainTracer
 from langgraph.checkpoint.memory import InMemorySaver
@@ -67,6 +67,7 @@ from deepagents_talon.codex_sessions import (
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
+from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
 from deepagents_talon.dcode_sessions import (
     SEND_TOOL as DCODE_SEND_TOOL,
     DcodeSessions,
@@ -77,7 +78,6 @@ from deepagents_talon.file_sending import build_send_file_tool, file_scope
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
-    planner_history_tools,
 )
 from deepagents_talon.history.checkpoints import ConversationSaver
 from deepagents_talon.history.records import ArchiveScope
@@ -91,7 +91,13 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
     ToolApprovalTimeoutError,
 )
-from deepagents_talon.mcp import _cancel_mcp_elicitation
+from deepagents_talon.mcp import (
+    _cancel_mcp_elicitation,
+    _catalog_description,
+    mcp_authorization_required,
+    track_mcp_changes,
+)
+from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import (
     DEFERRED_MCP_TURN,
     MCP_SKILL_ONLY_METADATA_KEY,
@@ -163,10 +169,10 @@ if TYPE_CHECKING:
     from deepagents.middleware.async_subagents import AsyncSubAgent
     from deepagents.middleware.subagents import CompiledSubAgent, SubAgent
     from langchain.agents.middleware import AgentState, InterruptOnConfig
-    from langchain.agents.middleware.types import AgentMiddleware, ToolCallRequest
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
-    from langgraph.types import Checkpointer
+    from langgraph.types import Checkpointer, Command
     from langsmith.run_trees import RunTree
 
     from deepagents_talon.questions import QuestionHandler
@@ -346,6 +352,55 @@ class EchoAgentRuntime:
         return AgentResult(text=request.text)
 
 
+@dataclass
+class _CronEvidence:
+    first_model_only: bool
+    safe_error: Exception | None = None
+
+
+_CRON_EVIDENCE: contextvars.ContextVar[_CronEvidence | None] = contextvars.ContextVar(
+    "talon_cron_evidence", default=None
+)
+
+
+class _CronModelBoundary(AgentMiddleware):
+    """Record failures at the innermost model handler, never at graph scope."""
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any]:
+        """Observe the first model call before allowing any graph replay."""
+        evidence = _CRON_EVIDENCE.get()
+        eligible = evidence is not None and evidence.first_model_only
+        if evidence is not None:
+            evidence.first_model_only = False
+        try:
+            return await handler(request)
+        except Exception as exc:
+            if eligible and evidence is not None and _is_model_transport_error(exc):
+                evidence.safe_error = exc
+            raise
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        """Invalidate replay evidence before tool execution, not after a tool result."""
+        if (evidence := _CRON_EVIDENCE.get()) is not None:
+            evidence.first_model_only = False
+            evidence.safe_error = None
+        return await handler(request)
+
+
+def _is_model_transport_error(exc: Exception) -> bool:
+    return isinstance(exc, (ConnectionError, TimeoutError)) or any(
+        cls.__name__ in _TRANSPORT_ERROR_NAMES for cls in type(exc).__mro__
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _ApprovalAuditContext:
     interrupt_id: str
@@ -471,6 +526,7 @@ class DeepAgentRuntime:
         self._graph: object | None = None
         self._init_planner_state()
         self._context_diagnostics: ContextDoctor | None = None
+        self._summarization: SelectedModelSummarization | None = None
         self._attachments: list[Attachment] = []
         self._mcp_reload_failed = False
         self._invocation_graph: contextvars.ContextVar[object | None] = contextvars.ContextVar(
@@ -589,6 +645,8 @@ class DeepAgentRuntime:
         default_model = (
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
+        summarization = SelectedModelSummarization(default_model, self.backend, deferred=deferred)
+        self._summarization = summarization
         middleware: list[AgentMiddleware[Any, Any, Any]] = [
             # Replaces the default by name. Talon passes no `permissions` and registers
             # no harness profile, so only the blob offload differs from the default.
@@ -597,12 +655,12 @@ class DeepAgentRuntime:
                 backend=self.backend,
                 offload_binary_content=not isinstance(self.backend, StateBackend),
             ),
-            SelectedModelSummarization(default_model, self.backend, deferred=deferred),
+            summarization,
             ModelSelectionMiddleware(),
             ProgressMessages(),
         ]
-        main_interrupt_on = (
-            self._interrupt_on(snapshot, deferred=deferred) if deferred else interrupt_on
+        main_interrupt_on = self._interrupt_on(
+            snapshot, deferred=deferred, approve_mcp_batch=MCP_CONFIG_BATCH_TOOL in catalog
         )
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
         # after_model runs in reverse order: hooks must resolve before approval.
@@ -645,7 +703,17 @@ class DeepAgentRuntime:
                     if diagnostics.memory
                     else []
                 ),
-                PlannerHomeMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
+                PlannerHomeMiddleware(
+                    backend=self.backend,
+                    goals_path=self._planner_goals_path(),
+                    history_tools=conversation_tools(
+                        self.checkpointer.archive,
+                        _current_history_scope,
+                        planner_scope=current_planner_history_scope,
+                    )
+                    if isinstance(self.checkpointer, ConversationSaver)
+                    else (),
+                ),
                 *_skill_middleware(self.backend, diagnostics.skills, skill_tools),
             ]
         )
@@ -664,6 +732,7 @@ class DeepAgentRuntime:
                 key=lambda layer: isinstance(layer, TalonMCPMiddleware),
             )
         )
+        middleware.append(_CronModelBoundary())
         graph = create_deep_agent(
             model=model,
             tools=tools,
@@ -807,15 +876,46 @@ class DeepAgentRuntime:
             local_subagents.append(local)
         return resolved, local_subagents
 
-    def _planner_attachment_tool(self, attachments: list[Attachment]) -> BaseTool:
+    def _planner_attachment_tool(
+        self, attachments: list[Attachment], task_tools: TaskTools
+    ) -> BaseTool:
         @tool
-        async def get_agent_tools() -> dict[str, object]:
-            """Inspect Planner Worker roles and selectable tools from the assistant catalog."""
-            return {
-                "agents": attachments,
-                "latest_agents": self._planner_attachments,
-                "current_turn_uses_previous_graph": attachments is not self._planner_attachments,
-            }
+        async def get_agent_tools(
+            worker: str | None = None, query: str | None = None
+        ) -> dict[str, object]:
+            """List Planner Workers, or inspect a named Worker and search its launchable tools.
+
+            Omit both inputs to list roles. Pass worker to see configured attachments
+            and add keyword query (+term is required) for up to 10 selectable matches.
+            Use exact matching names in task(tools=[...]); attached tools need not be added.
+            Empty matches mean no hits; null means launch-time selection is unavailable.
+            """
+            if worker is None:
+                if query is not None:
+                    return {"error": "Specify a worker name to search for tools."}
+                return {
+                    "agents": [
+                        {"name": item["name"], "mode": item["mode"]} for item in attachments
+                    ],
+                    "current_turn_uses_previous_graph": attachments
+                    is not self._planner_attachments,
+                }
+            attachment = next((item for item in attachments if item["name"] == worker), None)
+            if attachment is None:
+                return {"error": "Unknown worker. Omit inputs to list available workers."}
+            result: dict[str, object] = {"worker": worker, "attached_tools": attachment["tools"]}
+            if query is not None:
+                if not query.strip():
+                    return {"error": "Provide a non-empty keyword query."}
+                result["selectable_matches"] = (
+                    [
+                        {**match, "summary": _catalog_description(match["summary"])}
+                        for match in task_tools.search_selectable_tools(query, 10)
+                    ]
+                    if "selectable_tools" in attachment
+                    else None
+                )
+            return result
 
         return get_agent_tools
 
@@ -905,7 +1005,10 @@ class DeepAgentRuntime:
             inherit_model_selection=True,
             support_goal=True,
         )
-        tools = [*self._build_planner_tools(), self._planner_attachment_tool(attachments)]
+        tools = [
+            *self._build_planner_tools(),
+            self._planner_attachment_tool(attachments, planner_task_tools),
+        ]
         middleware = self._planner_middleware(
             default_model=default_model,
             interrupt_on=interrupt_on,
@@ -1079,6 +1182,45 @@ class DeepAgentRuntime:
                 return True
         return False
 
+    async def compact_idle_conversation(
+        self, conversation_id: str, *, model: str | None = None
+    ) -> bool:
+        """Summarize an idle main-agent thread's history outside its retention window.
+
+        Args:
+            conversation_id: Host-resolved agent thread to compact.
+            model: Selected model spec whose summarizer and context budget apply.
+
+        Returns:
+            Whether a summary was recorded.
+
+        Raises:
+            RuntimeError: If the runtime has not been started.
+        """
+        summarization = self._summarization
+        get_state = getattr(self._graph, "aget_state", None)
+        update_state = getattr(self._graph, "aupdate_state", None)
+        if summarization is None or not callable(get_state) or not callable(update_state):
+            msg = "DeepAgentRuntime must be started before compaction"
+            raise RuntimeError(msg)
+        snapshot = await get_state({"configurable": {"thread_id": conversation_id}})
+        values = cast("Mapping[str, object]", getattr(snapshot, "values", {}))
+        if getattr(snapshot, "next", ()) or getattr(snapshot, "interrupts", ()) or not values:
+            return False
+        token = ACTIVE_MODEL.set(await self._turn_model(model))
+        assistant_id = TalonConfig.from_env(self.env).assistant_id
+        try:
+            with langsmith_trace_context(
+                self.env, assistant_id=assistant_id, conversation_id=conversation_id, metadata={}
+            ):
+                update = await summarization.acompact(values)
+                if update is None:
+                    return False
+                await update_state(getattr(snapshot, "config", None), update)
+        finally:
+            ACTIVE_MODEL.reset(token)
+        return True
+
     async def recover_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the latest committed checkpoint."""
         if self._graph is None:
@@ -1166,16 +1308,16 @@ class DeepAgentRuntime:
         Raises:
             RuntimeError: If the runtime has not been started.
         """
-        graph, snapshot = await self._graph_snapshot()
         pending = self.background.results(request.conversation_id)
         activity = self._activity_callback(request)
         if activity is not None:
             activity.run_started(request.metadata.get("trigger"))
         try:
-            selection = DeferredMCPTurn() if self._defer_mcp else None
-            with DEFERRED_MCP_TURN.set(selection):
-                async with self._turn_scope(request, graph, snapshot, pending=pending):
-                    text = await self._invoke_until_text(request, activity)
+            with (
+                _track_consumed_results(request.conversation_id, pending),
+                _CRON_EVIDENCE.set(self._cron_evidence(request)),
+            ):
+                text = await self._run_main_turns(request, activity, pending)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1189,6 +1331,53 @@ class DeepAgentRuntime:
         # model consumed them, not that the user heard about them. Only the host
         # knows whether the reply it is holding actually gets delivered.
         return AgentResult(text=text, background_results=tuple(pending))
+
+    def _cron_evidence(self, request: AgentRequest) -> _CronEvidence | None:
+        if request.metadata.get("trigger") != "cron" or not request.metadata.get(
+            "cron_occurrence_id"
+        ):
+            return None
+        return _CronEvidence(
+            first_model_only=all(type(layer) is TalonMCPMiddleware for layer in self.middleware)
+        )
+
+    async def _run_main_turns(
+        self, request: AgentRequest, activity: AgentActivityCallback | None, pending: dict[str, str]
+    ) -> str:
+        replies: list[str] = []
+        refresh_reason = None
+        while True:
+            graph, snapshot = await self._graph_snapshot()
+            if refresh_reason and (self._mcp_reload_failed or self.refresh_tools is None):
+                replies.append(
+                    f"{refresh_reason}, but the reload failed. The previous tools are still active."
+                )
+                break
+            async with self._turn_scope(
+                request, graph, snapshot, pending=None if replies else pending
+            ):
+                with track_mcp_changes(interactive=request.can_continue is not None) as changes:
+                    if refresh_reason is None:
+                        reply = await self._invoke_until_text(request, activity)
+                    elif request.can_continue and request.can_continue():
+                        reply = await self._invoke_until_text(
+                            request,
+                            activity,
+                            prompt="MCP tools were refreshed. Continue authorized "
+                            "work without repeating completed actions or earlier replies.",
+                        )
+                    else:
+                        return ""
+            replies.append(reply)
+            # A login in the post-edit turn can unlock another set of tools.
+            if not changes.logged_in and (refresh_reason or not changes.edited):
+                break
+            if request.can_continue is None or not request.can_continue():
+                return ""
+            refresh_reason = (
+                "MCP configuration was saved" if changes.edited else "MCP login succeeded"
+            )
+        return "\n\n".join(reply for reply in replies if reply)
 
     async def _graph_snapshot(self, *, planner: bool = False) -> tuple[object, ApprovalSnapshot]:
         if not planner:
@@ -1229,6 +1418,7 @@ class DeepAgentRuntime:
             and request.metadata.get("planner_delivery") is not True
         )
         with (
+            DEFERRED_MCP_TURN.set(DeferredMCPTurn() if self._defer_mcp and not planner else None),
             self._invocation_graph.set(graph),
             PLANNER_TURN_ACTIVE.set(planner),
             ACTIVE_APPROVALS.set(snapshot),
@@ -1246,9 +1436,6 @@ class DeepAgentRuntime:
             if not planner:
                 self._hooks.set(await self._load_turn_hooks(request))
             with (
-                _track_consumed_results(request.conversation_id, pending)
-                if pending is not None
-                else contextlib.nullcontext(),
                 progress_messages(None if planner else request.message_handler, self.verbosity),
                 question_scope(None if planner else _question_handler_from_request(request)),
                 file_scope(None if planner else request.file_handler),
@@ -1367,8 +1554,12 @@ class DeepAgentRuntime:
             try:
                 refreshed = await self.refresh_tools()
                 if refreshed is not None:
+                    if (evidence := _CRON_EVIDENCE.get()) is not None:
+                        evidence.first_model_only = False
                     self._replace_runtime_tools(refreshed)
             except Exception:  # noqa: BLE001  # keep the previous graph usable after an invalid edit
+                if (evidence := _CRON_EVIDENCE.get()) is not None:
+                    evidence.first_model_only = False
                 self._mcp_reload_failed = True
                 logger.warning("MCP reload failed; saved changes are inactive")
 
@@ -1466,7 +1657,11 @@ class DeepAgentRuntime:
         return AgentActivityCallback(logger, request.conversation_id)
 
     def _interrupt_on(
-        self, snapshot: ApprovalSnapshot, *, deferred: DeferredMCPMiddleware | None = None
+        self,
+        snapshot: ApprovalSnapshot,
+        *,
+        deferred: DeferredMCPMiddleware | None = None,
+        approve_mcp_batch: bool = False,
     ) -> dict[str, bool | InterruptOnConfig]:
         def approval_required(request: ToolCallRequest) -> bool:
             name = request.tool_call["name"]
@@ -1478,6 +1673,8 @@ class DeepAgentRuntime:
         if deferred is not None:
             for item in deferred.tools:
                 policy.pop(item.name, None)
+        if approve_mcp_batch:
+            policy[MCP_CONFIG_BATCH_TOOL] = {"allowed_decisions": ["approve", "reject"]}
         for name, bridge in (
             (SEND_TOOL, self.claude_sessions),
             (CODEX_SEND_TOOL, self.codex_sessions),
@@ -1522,9 +1719,6 @@ class DeepAgentRuntime:
             )
         if isinstance(self.checkpointer, ConversationSaver):
             tools.extend(conversation_tools(self.checkpointer.archive, _current_history_scope))
-            tools.extend(
-                planner_history_tools(self.checkpointer.archive, current_planner_history_scope)
-            )
             tools.append(_delete_conversations_tool(self.checkpointer))
         if self.assistant_dir is not None or self.load_subagents is not None:
             tools.append(self._subagent_reload_tool())
@@ -1544,13 +1738,16 @@ class DeepAgentRuntime:
         self,
         request: AgentRequest,
         activity: AgentActivityCallback | None,
+        *,
+        prompt: str | None = None,
     ) -> str:
         state = await self._invoke_until_unblocked(
-            _request_model_content(request),
+            prompt or _request_model_content(request),
             request,
             activity,
             source="internal"
-            if request.metadata.get("trigger") == "cron"
+            if prompt is not None
+            or request.metadata.get("trigger") == "cron"
             or request.metadata.get("background_delivery")
             or request.metadata.get("planner_delivery")
             else "user",
@@ -1708,8 +1905,8 @@ class DeepAgentRuntime:
         config: dict[str, object],
         turn: RunTree | None,
     ) -> object:
+        evidence = _CRON_EVIDENCE.get()
         invoke = self._graph_invoke()
-        last_exc: Exception | None = None
         for attempt in range(self.max_retries):
             if turn is not None:
                 turn.add_metadata({"retry_attempts": attempt})
@@ -1720,13 +1917,15 @@ class DeepAgentRuntime:
             try:
                 hooks = self._hooks.get()
                 kwargs = {"context": hooks.context} if hooks is not None else {}
+                if evidence is not None and hooks is not None:
+                    evidence.first_model_only = False
                 state = await invoke(payload, config=config, **kwargs)
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
+                if evidence is not None:
+                    _raise_cron_failure(evidence, exc)
+                    raise
                 if not _is_retryable(exc) or attempt + 1 >= self.max_retries:
                     raise
-                last_exc = exc
                 backoff = min(2**attempt, 10)
                 logger.warning(
                     "Retryable agent error in conversation %s; retrying in %ds: %s",
@@ -1736,11 +1935,12 @@ class DeepAgentRuntime:
                 )
                 await asyncio.sleep(backoff)
             else:
+                if evidence is not None:
+                    evidence.first_model_only = False
+                    evidence.safe_error = None
                 if hooks is not None:
                     hooks.record(state)
                 return state
-        if last_exc is not None:
-            raise last_exc
         msg = "agent invocation retry loop exited unexpectedly"
         raise RuntimeError(msg)
 
@@ -1769,6 +1969,9 @@ class DeepAgentRuntime:
     ) -> dict[str, object]:
         batch = extract_approval_batch(interrupts, other_response=_cancel_mcp_elicitation)
         if not batch.actions:
+            if batch.other_responses and _CRON_EVIDENCE.get() is not None:
+                msg = "Owner action required: handle the MCP request from an interactive chat."
+                raise CronOwnerActionRequiredError(msg)
             return batch.other_responses
         audits = [
             _approval_audit_context(request, interrupt_id, actions)
@@ -1776,6 +1979,9 @@ class DeepAgentRuntime:
         ]
         for audit in audits:
             _log_approval_interrupt(audit)
+        if _CRON_EVIDENCE.get() is not None:
+            msg = "Owner action required: approve the gated work from an interactive chat."
+            raise CronOwnerActionRequiredError(msg)
         decision, reject_message, resolution = await _approval_decision(
             request, *batch.request_args()
         )
@@ -2343,10 +2549,19 @@ def _skill_entry(child: os.DirEntry[str]) -> tuple[str, int, int] | None:
     return (path, stat.st_mtime_ns, stat.st_size)
 
 
+def _raise_cron_failure(evidence: _CronEvidence, exc: Exception) -> None:
+    if mcp_authorization_required(exc):
+        msg = "Owner action required: authorize the MCP connection in an interactive chat."
+        raise CronOwnerActionRequiredError(msg) from exc
+    if _status_code(exc) in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
+        msg = "Owner action required: check the credentials and permissions for this job."
+        raise CronOwnerActionRequiredError(msg) from exc
+    if evidence.safe_error is exc:
+        raise SafeCronModelError from exc
+
+
 def _is_retryable(exc: Exception) -> bool:
-    if isinstance(exc, (ConnectionError, TimeoutError)):
-        return True
-    if any(cls.__name__ in _TRANSPORT_ERROR_NAMES for cls in type(exc).__mro__):
+    if _is_model_transport_error(exc):
         return True
 
     text = str(exc).lower()

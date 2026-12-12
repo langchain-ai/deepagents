@@ -1,0 +1,62 @@
+# Harness benchmark suite for the "📊 Evals - Harbor" workflow.
+#
+# Dispatching that workflow with one of the datasets below runs it with these
+# settings in place of the matching dispatch inputs; the model and harness
+# still come from the dispatch. The values reproduce the runs behind the
+# published harness benchmarks page.
+# `.github/scripts/evals/benchmark_prep.py` reads this file.
+
+[defaults]
+sandbox_env = "langsmith"
+rollouts = 3
+concurrency = 3
+n_retries = 2
+reasoning_effort = "medium"
+env_build_timeout_multiplier = 2.0
+# One Harbor pin for every run; update it here to move the whole suite.
+harbor_package_override = "harbor[langsmith] @ git+https://github.com/ccurme/harbor@6a83799039f14cc8c2ffeede4508b04a10129005"
+
+# The models on the page. Each model's `prices` are list prices in USD per
+# 1M tokens, used to cost every trial the same way across harnesses from
+# Harbor's token counts:
+#   cost = ((input - cached) * uncached_input + cached * cached_input
+#           + output * output) / 1e6
+# Uncached input is priced at the cache-write rate, since in an agent loop it
+# is mostly written to the cache (for Sol it is plain input).
+
+[models.opus]
+ref = "anthropic:claude-opus-5-5"
+prices = { uncached_input = 5.0, cached_input = 0.20, output = 20.0 }
+
+[models.sol]
+ref = "openai:gpt-6.1-sol"
+prices = { uncached_input = 2.0, cached_input = 0.10, output = 10.0 }
+
+[models.kimi]
+ref = "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
+prices = { uncached_input = 2.0, cached_input = 0.20, output = 10.0 }
+
+# `tasks` names a file under `tasks/` with one Harbor task name per line: the
+# subset of the dataset behind the page's plots. Leave it out to run the whole
+# dataset (`n_tasks` then sets the shard count). Runs use one shard per task.
+
+[benchmarks.tb4]
+dataset = "terminal-bench/terminal-bench-cpu-only"
+n_tasks = 63
+agent_timeout_multiplier = 0.5625
+
+[benchmarks.tbs]
+dataset = "terminal-bench-science/terminal-bench-science"
+tasks = "tbs.txt"
+agent_timeout_multiplier = 0.5625
+
+[benchmarks.apex]
+dataset = "mercor/apex-agents-1-1"
+tasks = "apex.txt"
+agent_timeout_multiplier = 1.0
+judge_models = "fireworks_ai/accounts/fireworks/models/glm-5p3"
+
+[benchmarks.harvey]
+dataset = "harveyai/lab"
+tasks = "harvey.txt"
+agent_timeout_multiplier = 1.0

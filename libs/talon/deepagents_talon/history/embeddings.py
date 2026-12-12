@@ -39,6 +39,11 @@ EMBEDDING_CACHE: ContextVar[dict[tuple[bool, str], list[float]] | None] = Contex
     "talon_history_embeddings", default=None
 )
 _REQUEST_TIMEOUT = 30
+# The API key variable an OpenAI-compatible host reads; any other host reads `OPENAI_API_KEY`.
+_HOST_API_KEYS = {
+    "openrouter.ai": "OPENROUTER_API_KEY",
+    "ai-gateway.vercel.sh": "AI_GATEWAY_API_KEY",
+}
 # A Store worker thread must never wait on the event loop indefinitely, so the
 # bridge polls for a loop that has stopped and enforces an overall deadline.
 _BRIDGE_TIMEOUT_SECONDS = 300
@@ -141,7 +146,7 @@ async def _openai(
     import httpx  # noqa: PLC0415  # Optional provider transport.
 
     host = urlsplit(profile.base_url).hostname or ""
-    key = "OPENROUTER_API_KEY" if host.lower() == "openrouter.ai" else "OPENAI_API_KEY"
+    key = _HOST_API_KEYS.get(host.lower(), "OPENAI_API_KEY")
     sync = stack.enter_context(httpx.Client(timeout=_REQUEST_TIMEOUT, follow_redirects=False))
     asynchronous = await stack.enter_async_context(
         httpx.AsyncClient(timeout=_REQUEST_TIMEOUT, follow_redirects=False)

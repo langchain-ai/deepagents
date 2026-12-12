@@ -87,6 +87,7 @@ def _supported_provider(request: ModelRequest) -> str | None:
             "gpt-6.1-sol",
             "gpt-6.2-astra",
             "gpt-6.2-sol",
+            "gpt-6.3-astra",
         }:
             return "openai"
     if model_type is _loaded_class("langchain_anthropic", "ChatAnthropic"):
@@ -220,17 +221,21 @@ def mcp_dispatch_middleware(tools: Sequence[BaseTool]) -> list[AgentMiddleware]:
         ValueError: The installed LangChain has no client-side search middleware.
     """
     from langchain.agents import middleware
+    from langchain_core._api import (  # noqa: PLC2701  # re-exported in _api.__all__
+        suppress_langchain_beta_warning,
+    )
 
     tool_search = getattr(middleware, "ToolSearchMiddleware", None)
     retriever = getattr(middleware, "BM25ToolRetriever", None)
     if tool_search is None or retriever is None:
         msg = "MCP dispatch requires a LangChain build with client-side tool search."
         raise ValueError(msg)
-    dispatch = tool_search(
-        retriever=retriever(),
-        loading="dispatch",
-        searchable_tools=[tool.name for tool in tools],
-        search_tool_name="search_tools",
-    )
+    with suppress_langchain_beta_warning():
+        dispatch = tool_search(
+            retriever=retriever(),
+            loading="dispatch",
+            searchable_tools=[tool.name for tool in tools],
+            search_tool_name="search_tools",
+        )
     dispatch.trace_policy = TracePolicy(process_inputs=omit_payload)
     return [MCPProviderToolSearchMiddleware((), native=False), dispatch]

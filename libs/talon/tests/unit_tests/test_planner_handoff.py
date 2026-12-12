@@ -11,11 +11,11 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.archive import planner_history_tools
+from deepagents_talon.archive import ScanLimitError, conversation_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
@@ -290,7 +290,7 @@ async def test_planner_home_middleware_offers_handoff_in_owner_threads(tmp_path:
     goals_file = tmp_path / "planner" / "GOALS.md"
     backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
     middleware = PlannerHomeMiddleware(backend=backend, goals_path=str(goals_file))
-    history_tool = SimpleNamespace(name="read_planner_history")
+    history_tool = SimpleNamespace(name="read_conversation")
     request = _FakeModelRequest(
         tools=[SimpleNamespace(name="read_file"), history_tool, message_planner],
         system_message=SystemMessage(content="base"),
@@ -311,10 +311,10 @@ async def test_planner_home_middleware_offers_handoff_in_owner_threads(tmp_path:
     finally:
         PLANNER_MESSAGE_HANDLER.reset(handler_token)
 
-    assert [getattr(t, "name", "") for t in seen[-1].tools] == ["read_file", "message_planner"]
+    assert seen[-1].tools == [request.tools[0], history_tool, message_planner]
+    assert seen[-1].messages == request.messages
     assert seen[-1].system_message is not None
     assert "message_planner" in seen[-1].system_message.text
-    assert seen[-1].messages == request.messages
 
 
 async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file(
@@ -742,7 +742,10 @@ async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path
         await host.stop()
 
 
-async def test_thread_handoff_links_thread_for_planner_updates(tmp_path: Path) -> None:
+@pytest.mark.parametrize("blocked", [False, True], ids=["linked-thread", "blocked-thread"])
+async def test_planner_defaults_to_configured_slack_channel(
+    tmp_path: Path, *, blocked: bool
+) -> None:
     config = TalonConfig.from_env({}, base_home=tmp_path)
     channel = _operator_channel("owner-1")
     agent = _PlannerCapableAgent()
@@ -759,7 +762,9 @@ async def test_thread_handoff_links_thread_for_planner_updates(tmp_path: Path) -
     async def handle_planner(request: AgentRequest) -> AgentResult:
         handler = request.planner_main_agent_handler
         assert handler is not None
-        replies.append(await handler("Rollout scheduled", thread="slack:C123:1.0"))
+        if blocked:
+            host._blocked.add("slack:C456:1.0")
+        replies.append(await handler("Rollout scheduled", thread="slack:C456:1.0"))
         replies.append(await handler("Nope", thread="slack:C999:2.0"))
         await handler("Weekly Planner update")
         await handler("Another Planner update")
@@ -773,23 +778,28 @@ async def test_thread_handoff_links_thread_for_planner_updates(tmp_path: Path) -
         await host.receive_message(channel, _dm("owner-1", "/planner on", "C123:0.0", is_dm=False))
         assert "new posts in this Slack channel" in channel.sent[-1][1]
         await host.receive_message(
-            channel, _dm("owner-1", "add this as a goal", "C123:1.0", is_dm=False)
+            channel, _dm("owner-1", "add this as a goal", "C456:1.0", is_dm=False)
         )
         await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
         assert host._planner_delivery_task is not None
         await asyncio.wait_for(host._planner_delivery_task, timeout=2)
 
-        assert "[main_agent | thread: slack:C123:1.0]" in agent.planner_requests[0].text
+        assert "[main_agent | thread: slack:C456:1.0]" in agent.planner_requests[0].text
         assert replies[0].startswith("Queued message for Planner")
         assert replies[2].startswith("Unknown thread")
         (linked,) = host.planner_state.threads
-        assert (linked.conversation_id, linked.is_dm) == ("C123:1.0", False)
+        assert (linked.conversation_id, linked.is_dm) == ("C456:1.0", False)
         assert load_planner_state(config.planner_state_path).threads == (linked,)
         deliveries = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
         assert all(r.planner_message_handler is None for r in deliveries)
         assert all(r.planner_home_check is None for r in deliveries)
+        thread_update = (
+            ("C123", "Could not post a Planner update in linked thread slack:C456:1.0.")
+            if blocked
+            else ("C456:1.0", "Rollout scheduled")
+        )
         assert channel.sent[-3:] == [
-            ("C123:1.0", "Rollout scheduled"),
+            thread_update,
             ("C123", "Weekly Planner update"),
             ("C123", "Another Planner update"),
         ]
@@ -1170,8 +1180,9 @@ async def test_planner_off_retry_recovers_timed_out_delivery(
         await host.stop()
 
 
+@pytest.mark.parametrize("scoped_error", [False, True], ids=["results", "scoped-error"])
 async def test_old_home_loses_planner_history_access_during_rebind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scoped_error: bool
 ) -> None:
     channel = _operator_channel("owner-1")
     agent = _PlannerCapableAgent()
@@ -1179,19 +1190,19 @@ async def test_old_home_loses_planner_history_access_during_rebind(
     release_search = asyncio.Event()
     denied: list[str] = []
     calls = {
-        "search_planner_history": {"query": "private update"},
-        "read_planner_history": {"session_id": "planner:0"},
-        "list_planner_history": {},
+        "search_conversations": {"source": "planner", "query": "private update"},
+        "read_conversation": {"source": "planner", "session_id": "planner:0"},
+        "list_conversations": {"source": "planner"},
     }
     config = TalonConfig.from_env({}, base_home=tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     async with open_archive(tmp_path / "history.sqlite") as archive:
         tools = {
             item.name: item
-            for item in planner_history_tools(archive, current_planner_history_scope)
+            for item in conversation_tools(
+                archive, current_planner_history_scope, planner_scope=current_planner_history_scope
+            )
         }
-        for item in tools.values():
-            item.handle_tool_error = False
         search_page = archive.search_page
 
         async def paused_search(
@@ -1199,6 +1210,9 @@ async def test_old_home_loses_planner_history_access_during_rebind(
         ) -> SearchPage:
             captured_search.set()
             await release_search.wait()
+            if scoped_error:
+                msg = "private scan position"
+                raise ScanLimitError(msg, resume=42)
             return await search_page(scope, query=query, after=after, limit=limit)
 
         monkeypatch.setattr(archive, "search_page", paused_search)
@@ -1209,13 +1223,11 @@ async def test_old_home_loses_planner_history_access_during_rebind(
                 await request.planner_message_handler("Record a private update")
             else:
                 with _planner_home_scope(request):
-                    search = tools["search_planner_history"]
-                    with pytest.raises(ToolException, match="Home Conversation"):
-                        await search.ainvoke(calls[search.name])
+                    search = tools["search_conversations"]
+                    assert "Home Conversation" in await search.ainvoke(calls[search.name])
                     denied.append("in-flight search")
                     for name, arguments in calls.items():
-                        with pytest.raises(ToolException, match="Home Conversation"):
-                            await tools[name].ainvoke(arguments)
+                        assert "Home Conversation" in await tools[name].ainvoke(arguments)
                         denied.append(name)
             return AgentResult(text="done")
 

@@ -1153,7 +1153,7 @@ class TestStartupSequence:
         self._clear_goal_auto_accept_prompt_marker()
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1207,7 +1207,7 @@ class TestStartupSequence:
         """The first launch modal should be active and typeable immediately."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1229,7 +1229,7 @@ class TestStartupSequence:
         """Server-ready handling should not steal focus from the launch name field."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1269,7 +1269,7 @@ class TestStartupSequence:
         """The real post-connect startup task should not block name input."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
         app._maybe_drain_deferred = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
@@ -1309,7 +1309,6 @@ class TestStartupSequence:
             server_kwargs={"assistant_id": "agent", "model_name": None},
             model_kwargs={"model_spec": None},
         )
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
         started_groups: list[str | None] = []
 
         def fake_run_worker(work: object, *args: object, **kwargs: object) -> MagicMock:
@@ -1328,7 +1327,6 @@ class TestStartupSequence:
         ):
             async with app.run_test() as pilot:
                 await pilot.pause()
-                await app._post_paint_init()
 
                 assert "server-startup" in started_groups
 
@@ -1349,8 +1347,7 @@ class TestStartupSequence:
         async def stalled_branch_resolution() -> None:
             await branch_gate.wait()
 
-        app._resolve_git_branch_and_continue = stalled_branch_resolution  # ty: ignore
-        app._post_paint_init = AsyncMock()  # ty: ignore
+        app._refresh_git_branch = stalled_branch_resolution  # ty: ignore
         started_groups: list[str | None] = []
 
         def fake_run_worker(work: object, *args: object, **kwargs: object) -> MagicMock:
@@ -1366,8 +1363,10 @@ class TestStartupSequence:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            assert "server-startup" in started_groups
-            app._post_paint_init.assert_not_awaited()
+            assert started_groups.index("server-startup") < started_groups.index(
+                "startup-ui-adapter"
+            )
+            assert "session-init" in started_groups
             branch_gate.set()
 
     async def test_session_start_builds_ui_adapter_before_submission(self) -> None:
@@ -1583,6 +1582,59 @@ class TestFooterCostBreakdown:
             rendered = str(app.query_one("#tokens-display", MetricsLine).render())
             assert "<$0.01" in rendered
             assert (get_glyphs().warning in rendered) is not priced
+
+    @pytest.mark.parametrize(
+        ("restored", "graph_requests", "graph_unpriced", "flagged"),
+        [
+            (0, 1, 0, True),
+            (0, 2, 0, False),
+            (0, 2, 1, True),
+            (5, 6, 0, True),
+            (5, 7, 0, False),
+            (5, 7, 1, True),
+        ],
+    )
+    async def test_graph_pricing_clears_stale_local_unpriced_request(
+        self, restored: int, graph_requests: int, graph_unpriced: int, flagged: bool
+    ) -> None:
+        """The graph's breakdown wins once it covers this session's requests.
+
+        The UI prices with its own catalog, which can lack a model until its
+        background refresh lands; the graph may have priced the same request.
+        When the graph could not price it either, `/cost` still names the model.
+        """
+        from deepagents_code.config import get_glyphs
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+        from deepagents_code.tui.widgets.status import MetricsLine
+
+        app = DeepAgentsApp(agent=MagicMock())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            if restored:
+                baseline = dict(_empty_cost_breakdown())
+                baseline.update(request_count=restored, priced_request_count=restored)
+                app._reset_thread_usage(
+                    1.0, has_restored_model_usage=True, breakdown=baseline
+                )
+            app._thread_stats.record_request(
+                "late-priced", 100, 10, provider="custom", cost_usd=None
+            )
+            app._thread_stats.record_request(
+                "priced-model", 100, 10, provider="custom", cost_usd=0.5
+            )
+            breakdown = dict(_empty_cost_breakdown())
+            breakdown.update(
+                request_count=graph_requests,
+                priced_request_count=graph_requests - graph_unpriced,
+            )
+            app._set_session_cost(1.75, breakdown=breakdown)
+            await pilot.pause()
+
+            rendered = str(app.query_one("#tokens-display", MetricsLine).render())
+            assert (get_glyphs().warning in rendered) is flagged
+            summary = app._format_cost_summary()
+            assert ("Pricing was unavailable for:" in summary) is flagged
+            assert summary.startswith("Estimated thread cost") is not flagged
 
     @pytest.mark.parametrize("priced", [False, True])
     async def test_footer_flags_partial_cost_after_resume(self, priced: bool) -> None:
@@ -6535,7 +6587,9 @@ class TestCacheTiming:
     async def test_cache_hit_renews_countdown(self, observed_write: bool) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test(size=(180, 24)) as pilot:
-            await pilot.pause()
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
             bar = app._status_bar
             assert bar is not None
             written_at = datetime.now(UTC) - timedelta(minutes=6)
@@ -8585,7 +8639,9 @@ class TestGoalCommand:
 
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
-            await pilot.pause()
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
             remote = MagicMock(spec=RemoteAgent)
             remote.aensure_thread = AsyncMock()
             remote.aupdate_state = AsyncMock()
@@ -20392,7 +20448,9 @@ def _app_without_stale_banner(**kwargs: Any) -> DeepAgentsApp:
 
 
 @contextlib.contextmanager
-def _patched_update_env(*, auto_update: bool) -> Iterator[MagicMock]:
+def _patched_update_env(
+    *, auto_update: bool, windows: bool = False
+) -> Iterator[MagicMock]:
     """Patch the whole `update_check` surface one update run touches.
 
     Pins a v9.9.9 update, a 7-day-old install, and empty age fragments so
@@ -20401,12 +20459,15 @@ def _patched_update_env(*, auto_update: bool) -> Iterator[MagicMock]:
     Args:
         auto_update: What `is_auto_update_enabled` reports, which selects the
             restart-prompt branch (`True`) or the notice branch (`False`).
+        windows: Whether dcode is running as a uv tool on Windows.
 
     Yields:
         The `mark_update_notified` mock, so tests can assert whether the
         version was recorded as notified.
     """
     with (
+        patch("deepagents_code.update_check._is_windows", return_value=windows),
+        patch("deepagents_code.update_check.detect_install_method", return_value="uv"),
         patch("deepagents_code.config._is_editable_install", return_value=False),
         patch(
             "deepagents_code.update_check.is_update_available",
@@ -21496,14 +21557,28 @@ class TestNotificationCenterIntegration:
         assert app._notice_registry.get("update:available") is not None
         assert any("Update available: v9.9.9" in message for message in messages)
 
-    async def test_auto_update_mounts_durable_restart_prompt(self) -> None:
-        """With auto-update on, the restart prompt is a message, not a toast."""
+    @pytest.mark.parametrize("windows", [False, True])
+    async def test_auto_update_mounts_durable_update_hint(
+        self, *, windows: bool
+    ) -> None:
+        """Auto-update guidance stays in the transcript on both platforms."""
         from deepagents_code.tui.widgets.messages import AppMessage
 
         app = _app_without_stale_banner(agent=MagicMock(), thread_id="t")
         app.notify = MagicMock()  # ty: ignore
 
-        with _patched_update_env(auto_update=True) as mark_notified:
+        command = 'uv tool install -U "deepagents-code==9.9.9" --python 3.14'
+        with (
+            _patched_update_env(auto_update=True, windows=windows) as mark_notified,
+            patch(
+                "deepagents_code.update_check._target_python",
+                return_value=("3.14", False),
+            ),
+            patch(
+                "deepagents_code.update_check.upgrade_install_command",
+                return_value=command,
+            ),
+        ):
             async with app.run_test() as pilot:
                 await pilot.pause()
                 await app._check_for_updates(periodic=True)
@@ -21511,12 +21586,17 @@ class TestNotificationCenterIntegration:
                 await pilot.pause()
                 messages = [message.render().plain for message in app.query(AppMessage)]
 
-        assert messages == [
-            (
-                f"Update available: v9.9.9. Currently installed: {__version__}. "
-                "Quit and relaunch dcode to install the update automatically."
+        summary = f"Update available: v9.9.9. Currently installed: {__version__}. "
+        assert len(messages) == 1
+        assert messages[0].startswith(summary)
+        if windows:
+            assert "Quit every dcode session" in messages[0]
+            assert command in messages[0]
+            assert "automatically" not in messages[0]
+        else:
+            assert messages[0] == (
+                summary + "Quit and relaunch dcode to install the update automatically."
             )
-        ]
         app.notify.assert_not_called()  # ty: ignore
         mark_notified.assert_called_once_with("9.9.9")
 
@@ -30034,7 +30114,8 @@ class TestEnsureManagedRipgrep:
             await asyncio.sleep(0)
             return True
 
-        def record_start(**_: object) -> object:
+        def record_start(**kwargs: object) -> object:
+            assert kwargs["after_spawn"] == app._await_prewarm_imports
             call_order.append("start_server")
             msg = "stop here"
             raise RuntimeError(msg)
@@ -30050,33 +30131,6 @@ class TestEnsureManagedRipgrep:
             await app._start_server_background()
 
         assert call_order[:2] == ["ensure", "start_server"], call_order
-
-    async def test_start_server_background_adopts_prespawned_server(self) -> None:
-        """A server spawned before the app loaded is adopted, not duplicated."""
-        msg = "stop here"
-        prespawned = MagicMock()
-        prespawned.adopt = AsyncMock(side_effect=RuntimeError(msg))
-        app = DeepAgentsApp(
-            agent=MagicMock(), thread_id="t", prespawned_server=prespawned
-        )
-        app._server_kwargs = {}
-        app._mcp_preload_kwargs = None
-        app._default_assistant_id = None
-        start = MagicMock()
-
-        with (
-            patch.object(app, "_ensure_managed_ripgrep", AsyncMock(return_value=True)),
-            patch(
-                "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
-                start,
-            ),
-            patch.object(app, "post_message"),
-        ):
-            await app._start_server_background()
-            await app._start_server_background()
-
-        prespawned.adopt.assert_awaited_once()
-        start.assert_called_once()
 
 
 class TestNotifyInterpreterToolsWithoutInterpreter:

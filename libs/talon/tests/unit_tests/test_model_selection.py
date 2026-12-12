@@ -14,7 +14,9 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.runnables.config import ensure_config
 from langchain_openai import ChatOpenAI
+from langgraph.constants import TAG_NOSTREAM
 from pydantic import Field
 
 from deepagents_talon.background import _IN_SUBAGENT
@@ -38,6 +40,8 @@ from tests.test_host import BlockingAgent, _config, _wait_for_request
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from langchain_core.runnables import RunnableConfig
 
 
 class ReplyModel(FakeMessagesListChatModel):
@@ -658,6 +662,26 @@ async def test_summary_reuses_the_agent_prompt_prefix(tmp_path: Path) -> None:
     assert "the summary" in main.messages[0].text
 
 
+async def test_summary_call_is_tagged_nostream_without_internal_call_metadata(
+    tmp_path: Path,
+) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    configs: list[RunnableConfig] = []
+
+    async def handler(_seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        configs.append(ensure_config())
+        reply = "the summary" if len(configs) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    await middleware.awrap_model_call(request, handler)
+
+    summary, main = configs
+    assert TAG_NOSTREAM in summary["tags"]
+    assert summary["metadata"]["lc_source"] == "summarization"
+    assert "lc_internal_call" not in summary["metadata"]
+    assert TAG_NOSTREAM not in main["tags"]
+
+
 async def test_summary_falls_back_when_the_agent_calls_a_tool(tmp_path: Path) -> None:
     middleware, request = _compaction(tmp_path, ["standalone summary"])
     sent: list[ModelRequest[Any]] = []
@@ -811,3 +835,31 @@ async def test_selected_model_request_cache_lifetime(
             assert memory_text in json.dumps(payload["system"])
     else:
         assert "cache_control" not in json.dumps(payload)
+
+
+async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    class Model(FakeMessagesListChatModel):
+        async def ainvoke(self, prompt: object, *_args: object, **_kwargs: object) -> AIMessage:
+            prompts.append(str(prompt))
+            return AIMessage("summary")
+
+    model = Model(responses=[], profile={"max_input_tokens": 1_000})
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    photo = {"type": "image", "base64": "aGVsbG8=", "mime_type": "image/png"}
+    words = "word " * 300
+    state = {
+        "messages": [
+            HumanMessage(content=[{"type": "text", "text": words}, photo]),
+            AIMessage("ok"),
+            HumanMessage(words),
+            AIMessage("ok"),
+        ]
+    }
+
+    update = await SelectedModelSummarization(lambda: model, backend).acompact(state)
+
+    assert update is not None
+    rendered = prompts[0].rsplit("<messages>", 1)[-1]
+    assert '<image url="' in rendered

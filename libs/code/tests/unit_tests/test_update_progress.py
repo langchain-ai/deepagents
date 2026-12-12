@@ -127,3 +127,19 @@ class TestUpgradeProgressLine:
         assert notice_at < output.index("Installing")
         # Transient: the final frame is erased (cursor up + clear line).
         assert output.endswith("\x1b[1A\x1b[2K")
+
+    def test_stderr_writes_through_lazy_console_proxy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Startup passes the lazy `config.console`; `Live` wraps stderr in it."""
+        import sys
+
+        from deepagents_code import config
+
+        buffer = io.StringIO()
+        real = Console(file=buffer, force_terminal=True, width=80)
+        monkeypatch.setattr(config, "_console_instance", real)
+        with upgrade_progress_line(config.console) as on_progress:
+            assert on_progress is not None
+            print("stderr notice", file=sys.stderr)  # noqa: T201
+        assert "stderr notice" in buffer.getvalue()

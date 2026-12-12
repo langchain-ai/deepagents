@@ -28,13 +28,6 @@ from textual.style import Style as TStyle
 from textual.widgets import Static
 
 from deepagents_code import theme
-from deepagents_code._ask_user_types import (
-    ASK_USER_ANSWERED_SUMMARY,
-    ASK_USER_FAILED_SUMMARY,
-    AskUserRowSummary,
-    Question,
-    render_ask_user_transcript_for_display,
-)
 from deepagents_code.config import (
     MODE_DISPLAY_GLYPHS,
     detect_mode_prefix,
@@ -73,11 +66,6 @@ from deepagents_code.tui.widgets._links import (
     open_style_link,
 )
 from deepagents_code.tui.widgets._static_update import update_in_place
-from deepagents_code.tui.widgets.diff import (
-    compose_diff_lines,
-    format_diff_stats,
-    highlight_source_prefixes,
-)
 from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
 from deepagents_code.unicode_security import render_with_unicode_markers
 
@@ -100,6 +88,7 @@ if TYPE_CHECKING:
     from textual.widgets import Markdown
     from textual.widgets._markdown import MarkdownStream
 
+    from deepagents_code._ask_user_types import AskUserRowSummary, Question
     from deepagents_code.input import MediaTracker
     from deepagents_code.theme import ThemeColors
     from deepagents_code.tui.widgets.message_store import MessageData
@@ -271,18 +260,6 @@ must not drift.
 # renders a per-item summary; `ask_user` renders a one-line summary so a
 # two-line transcript still keeps its answers behind an expand click.
 _ALWAYS_PREVIEW_TOOLS: frozenset[str] = frozenset({"write_todos", "ask_user"})
-
-
-# An `ask_user` row whose recorded output is exactly one of these holds only a
-# fallback summary — no `ToolMessage` transcript ever arrived — so there is
-# nothing for an expand click to reveal. Recognized by value rather than by the
-# `_deferred_success_settled` flag so the suppression also holds for a row rebuilt
-# from the message store, where that flag is not persisted (a rehydrated row is
-# always already terminal). A real transcript always begins `Q: `, so it can never
-# collide with these.
-_ASK_USER_ROW_SUMMARIES: frozenset[str] = frozenset(
-    {ASK_USER_ANSWERED_SUMMARY, ASK_USER_FAILED_SUMMARY}
-)
 
 
 # Long-running tools whose completed status row reports how long they ran
@@ -4080,7 +4057,13 @@ class ToolCallMessage(Vertical):
                 )
             return self._format_generic_output(output, is_preview=is_preview)
 
-        if output in _ASK_USER_ROW_SUMMARIES:
+        from deepagents_code._ask_user_types import (
+            ASK_USER_ANSWERED_SUMMARY,
+            ASK_USER_FAILED_SUMMARY,
+            render_ask_user_transcript_for_display,
+        )
+
+        if output in {ASK_USER_ANSWERED_SUMMARY, ASK_USER_FAILED_SUMMARY}:
             # No authoritative ToolMessage arrived, so this row holds only the
             # fallback summary. There is no transcript for expansion to reveal;
             # advertising the question count would create a dead affordance.
@@ -5739,6 +5722,8 @@ class DiffMessage(Static):
             self._before = ""
             self._after = ""
         else:
+            from deepagents_code.tui.widgets.diff import highlight_source_prefixes
+
             self._before, self._after = highlight_source_prefixes(
                 diff_content, before, after
             )
@@ -5814,6 +5799,11 @@ class DiffMessage(Static):
                     )
                 )
         else:
+            from deepagents_code.tui.widgets.diff import (
+                compose_diff_lines,
+                format_diff_stats,
+            )
+
             stats = self._stats if self._stats is not None else self._recount()
             if stats is None:
                 parts.append(("  change counts unavailable", "dim"))

@@ -42,6 +42,7 @@ from deepagents_talon.mcp import (
     load_mcp_tools,
     login_mcp_server,
     mcp_config_path,
+    track_mcp_changes,
 )
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
@@ -316,6 +317,7 @@ async def test_mcp_tool_provider_exposes_only_configured_server_authentication(
             "can_authenticate": True,
         },
     )
+    assert status_tool.invoke({"server_name": "notion"}) == status_tool.invoke({})[0]
     assert loaded.servers[0].status == "unauthenticated"
     assert loaded.servers[0].uses_oauth is True
     schema = tools["authenticate_mcp_server"].tool_call_schema.model_json_schema()
@@ -393,6 +395,7 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     with pytest.raises(RuntimeError, match="wrapped tool error containing private details"):
         await tools["remote_read"].ainvoke({})
     assert status.invoke({}) == (login_required,)
+    assert status.invoke({"server_name": "remote"}) == login_required
 
     available = False
     assert await provider.refresh_if_needed() is not None
@@ -403,32 +406,28 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     assert status.invoke({}) == (ok,)
 
 
-async def test_mcp_reload_tool_schedules_refresh_without_configuration(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_mcp_edits_refresh_once_at_turn_end(tmp_path: Path) -> None:
     provider = MCPToolProvider(
-        _config(
-            tmp_path,
-            {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")},
-        )
+        _config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")})
     )
-    reload_tool = (await provider.load()).tools[0]
-
-    result = reload_tool.invoke({})
-
-    assert reload_tool.name == "reload_mcp_configuration"
-    assert result == {"status": "scheduled", "available": "after_successful_reload"}
-
-    async def load() -> SimpleNamespace:
-        return SimpleNamespace(
-            tools=(StructuredTool(name="refreshed", description="", args_schema={}),)
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    assert set(tools) == {"get_mcp_configuration", "update_mcp_server", "update_mcp_servers"}
+    with track_mcp_changes(interactive=True) as turn:
+        view = tools["get_mcp_configuration"].invoke({})
+        result = await tools["update_mcp_servers"].ainvoke(
+            {
+                "updates": {
+                    name: {"replace": {"command": name, "enabled": False}}
+                    for name in ("one", "two")
+                },
+                "expected_revision": view["revision"],
+            }
         )
-
-    monkeypatch.setattr(provider, "load", load)
-    refreshed = await provider.refresh_if_needed()
-    assert refreshed is not None
-    assert [tool.name for tool in refreshed] == ["refreshed"]
+        assert result["status"] == "updated"
+        assert turn.edited
+        assert await provider.refresh_if_needed() is None
+    assert await provider.refresh_if_needed() is not None
+    assert await provider.refresh_if_needed() is None
 
 
 async def test_mcp_tool_provider_serializes_concurrent_refreshes(
@@ -684,7 +683,7 @@ async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     await _assert_refresh_scheduled(provider, monkeypatch)
     assert [type(event) for event in events] == [AuthorizationCompleted]
     assert isinstance(events[0], AuthorizationCompleted)
-    assert events[0].terminal is True
+    assert not events[0].terminal
 
 
 async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persist(
@@ -943,16 +942,20 @@ async def test_catalog_lists_filtered_tools_without_exposing_them(
     provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
 
     tools = {tool.name: tool for tool in (await provider.load()).tools}
-    catalog = tools["list_mcp_server_tools"].invoke({"server_name": "remote"})
+    assert "list_mcp_server_tools" not in tools
+    status = tools["get_mcp_server_status"]
+    summary = status.invoke({})
+    assert summary == ({"server_name": "remote", "status": "ok", "can_authenticate": False},)
+    catalog = status.invoke({"server_name": "remote"})
 
     assert "remote_destroy" not in tools
-    assert catalog["status"] == "ok"
+    assert {key: catalog[key] for key in summary[0]} == summary[0]
     assert [(entry["name"], entry["enabled"]) for entry in catalog["tools"]] == [
         ("remote_destroy", False),
         ("remote_read", True),
     ]
     assert len(catalog["tools"][0]["description"]) == 200
-    assert tools["list_mcp_server_tools"].invoke({"server_name": "other"}) == {
+    assert status.invoke({"server_name": "other"}) == {
         "server_name": "other",
         "status": "unknown",
     }

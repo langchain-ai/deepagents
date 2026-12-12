@@ -1176,7 +1176,6 @@ if TYPE_CHECKING:
     from deepagents_code._terminal_stderr import TerminalStderrGuard
     from deepagents_code.approval_mode import ApprovalMode
     from deepagents_code.client.launch.server import ServerProcess
-    from deepagents_code.client.launch.server_manager import PrespawnedServer
     from deepagents_code.client.remote_client import RemoteAgent
     from deepagents_code.client.session_cost import SessionCost
     from deepagents_code.cold_cache import (
@@ -3644,7 +3643,6 @@ class DeepAgentsApp(App):
         hook_trust: WorkspaceTrust | None = None,
         title: str | None = None,
         sub_title: str | None = None,
-        prespawned_server: PrespawnedServer | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the Deep Agents application.
@@ -3728,9 +3726,6 @@ class DeepAgentsApp(App):
                 substituted; otherwise the parent default is used.
 
                 Reassigning `app.sub_title` at runtime updates the header live.
-            prespawned_server: A server start already spawned for
-                `server_kwargs`. The startup worker adopts it instead of
-                spawning another; the caller reaps it if the app never does.
             **kwargs: Additional arguments passed to parent
         """
         super().__init__(**kwargs)
@@ -4097,8 +4092,6 @@ class DeepAgentsApp(App):
         if server_kwargs is not None:
             server_kwargs["cwd"] = self._cwd
         self._server_kwargs = server_kwargs
-        self._prespawned_server = prespawned_server
-        """Server start spawned before the app loaded; consumed on adoption."""
         self._thread_leases: dict[str, ThreadLease] = {}
         if (
             self._server_kwargs is None
@@ -4931,6 +4924,9 @@ class DeepAgentsApp(App):
         self._thread_restored_side_cost_usd: float = 0.0
         """Side-request spend already included in `_thread_restored_cost_usd`."""
 
+        self._thread_restored_request_count: int = 0
+        """Requests the checkpointed breakdown held when this thread was loaded."""
+
         self._thread_has_restored_model_usage: bool = False
         """Whether checkpoint history proves model usage predating local stats."""
 
@@ -4953,7 +4949,7 @@ class DeepAgentsApp(App):
         """
 
         self._startup_task: asyncio.Task[None] | None = None
-        """Startup task reference (set in on_mount)."""
+        """Startup task reference (set after the first refresh)."""
 
         self._external_event_source: EventSource | None = None
         """External event source created when its env var is enabled.
@@ -5329,41 +5325,8 @@ class DeepAgentsApp(App):
                 dependency_result=dependency_result,
             )
 
-        # Pre-import `html.entities` on the main thread before the worker
-        # starts. Python 3.14 replaced the global import lock with per-module
-        # locks; a worker importing `markdown_it` (which transitively pulls
-        # `html.entities`) can race main-thread code looking up `html` *while
-        # `html` itself is still being initialized*, raising `KeyError: 'html'`
-        # from `_find_and_load_unlocked`.
-        import html.entities  # noqa: F401
-
-        # Prewarm heavy imports in a thread while the first frame renders.
-        # The user can't type yet, so GIL contention is harmless.  By the
-        # time _post_paint_init fires its inline imports are dict lookups.
-        # Handle is captured so `_await_prewarm_imports` can block on it.
-        self._prewarm_worker = self.run_worker(
-            asyncio.to_thread(self._prewarm_deferred_imports),
-            exclusive=True,
-            group="startup-import-prewarm",
-        )
-        self.run_worker(
-            self._install_deferred_langsmith_redaction(),
-            group="startup-langsmith-redaction",
-        )
-
-        # Start branch resolution immediately — the thread launches now
-        # (during on_mount) so by the time the first frame finishes painting
-        # the filesystem probe is already done. _post_paint_init fires the
-        # remaining startup workers afterward.
-        self._startup_task = asyncio.create_task(
-            self._resolve_git_branch_and_continue(),
-        )
-
-        # Start the server right after first paint, without waiting on the
-        # git probe and `_post_paint_init`. The subprocess is the slowest
-        # startup step, so any work queued ahead of it delays the prompt.
-        if self._server_kwargs is not None and not self._server_startup_deferred:
-            self.call_after_refresh(self._start_server_worker)
+        self.call_after_refresh(self._start_background_workers)
+        self.call_after_refresh(self._post_paint_init)
 
         self._maybe_start_external_event_source()
 
@@ -5639,6 +5602,29 @@ class DeepAgentsApp(App):
 
         refresh_task.add_done_callback(_finalize_git_branch_refresh)
 
+    def _start_background_workers(self) -> None:
+        """Register the prewarm worker before starting its consumers after paint."""
+        # Pre-import `html.entities` on the main thread before the worker
+        # starts. Python 3.14 replaced the global import lock with per-module
+        # locks; a worker importing `markdown_it` (which transitively pulls
+        # `html.entities`) can race main-thread code looking up `html` *while
+        # `html` itself is still being initialized*, raising `KeyError: 'html'`
+        # from `_find_and_load_unlocked`.
+        import html.entities  # noqa: F401
+
+        self._prewarm_worker = self.run_worker(
+            asyncio.to_thread(self._prewarm_deferred_imports),
+            exclusive=True,
+            group="startup-import-prewarm",
+        )
+        if self._server_kwargs is not None and not self._server_startup_deferred:
+            self._start_server_worker()
+        self.run_worker(
+            self._install_deferred_langsmith_redaction(),
+            group="startup-langsmith-redaction",
+        )
+        self._startup_task = asyncio.create_task(self._refresh_git_branch())
+
     def _start_server_worker(self) -> None:
         """Run `_start_server_background` in the startup server worker."""
         if self._lc_thread_id:
@@ -5652,21 +5638,6 @@ class DeepAgentsApp(App):
             exclusive=True,
             group="server-startup",
         )
-
-    async def _resolve_git_branch_and_continue(self) -> None:
-        """Resolve git branch, then schedule remaining init workers.
-
-        Launched via `asyncio.create_task()` during `on_mount` so branch
-        detection runs concurrently with first-paint rendering.
-        `_post_paint_init` is scheduled via `call_after_refresh` regardless
-        of whether branch resolution succeeds.
-        """
-        try:
-            await self._refresh_git_branch()
-        finally:
-            # Always schedule post-paint init — even if branch resolution
-            # fails, the app must still start the session, skills, etc.
-            self.call_after_refresh(self._post_paint_init)
 
     async def _build_ui_adapter_after_prewarm(self) -> None:
         """Build the UI adapter without blocking on the prewarm's import locks."""
@@ -6701,22 +6672,13 @@ class DeepAgentsApp(App):
         if self._server_kwargs is None:
             return
         self._server_kwargs["cwd"] = self._cwd
-        # Spawn the server without waiting for the import prewarm: the
-        # subprocess boots in parallel, and only the health check that follows
-        # imports into the prewarm's module graph on this thread. A server
-        # spawned before the app loaded is adopted instead, exactly once.
-        prespawned, self._prespawned_server = self._prespawned_server, None
-        if prespawned is not None:
-            server_start = prespawned.adopt(after_spawn=self._await_prewarm_imports)
-        else:
-            server_start = start_server_and_get_agent(
-                **self._server_kwargs,  # ty: ignore[invalid-argument-type]
-                after_spawn=self._await_prewarm_imports,
-            )
         # MCP discovery runs once, in the server; `_watch_launch_status` reads
         # its progress after `ServerReady` instead of discovering again here.
         try:
-            server_result: Any = await server_start
+            server_result: Any = await start_server_and_get_agent(
+                **self._server_kwargs,  # ty: ignore[invalid-argument-type]
+                after_spawn=self._await_prewarm_imports,
+            )
         except Exception as exc:  # noqa: BLE001  # reported as a startup failure
             server_result = exc
         if isinstance(server_result, BaseException):
@@ -7587,10 +7549,9 @@ class DeepAgentsApp(App):
         Phase 1 contacts PyPI, records the latest version on the app, and
         refreshes the stale-install header so a long-running session can reveal
         or hide the banner in place.
-        Phase 2 surfaces a detected update without installing it in-session
-        (the actual install runs at startup via `_run_startup_auto_update`):
-        when auto-update is enabled it mounts a durable prompt to restart so the
-        startup path can upgrade. Otherwise it registers an actionable notice,
+        Phase 2 surfaces a detected update without installing it in-session.
+        When auto-update is enabled it mounts a durable message with update
+        instructions for the current platform. Otherwise it registers a notice,
         reachable via ctrl+n on either path. A periodic recheck also mounts a
         durable message pointing at it; the initial check schedules the update
         modal instead.
@@ -7656,16 +7617,28 @@ class DeepAgentsApp(App):
         try:
             from deepagents_code._version import __version__ as cli_version
             from deepagents_code.update_check import (
+                _is_windows,
+                detect_install_method,
                 format_installed_age_suffix,
                 format_release_age_parenthetical,
                 mark_update_notified,
                 release_requires_prereleases,
                 should_notify_update,
+                windows_uv_update_guidance,
             )
 
             if is_auto_update_enabled():
                 if not await asyncio.to_thread(should_notify_update, latest):
                     return
+                if (
+                    _is_windows()
+                    and await asyncio.to_thread(detect_install_method) == "uv"
+                ):
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                else:
+                    hint = (
+                        "Quit and relaunch dcode to install the update automatically."
+                    )
                 release_age = await asyncio.to_thread(
                     format_release_age_parenthetical,
                     latest,
@@ -7681,7 +7654,7 @@ class DeepAgentsApp(App):
                         release_age=release_age,
                         installed_age=installed_age,
                     )
-                    + "Quit and relaunch dcode to install the update automatically."
+                    + hint
                 )
                 await self._surface_update_message(
                     latest,
@@ -9302,13 +9275,17 @@ class DeepAgentsApp(App):
                 # are resolved here at call time. Hoisting this to module scope
                 # would silently defeat those patches.
                 from deepagents_code.update_check import (
+                    _is_windows,
                     detect_install_method,
                     is_auto_update_enabled,
+                    windows_uv_update_guidance,
                 )
 
                 method = await asyncio.to_thread(detect_install_method)
                 upgrade_supported = method in {"uv", "brew"}
-                if upgrade_supported:
+                if method == "uv" and _is_windows():
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                elif upgrade_supported:
                     if await asyncio.to_thread(is_auto_update_enabled):
                         hint = "Quit and relaunch dcode to install it automatically."
                     else:
@@ -9723,9 +9700,15 @@ class DeepAgentsApp(App):
         Returns:
             `True` when the checkpoint shows model usage but no priced total.
         """
+        breakdown = self._session_cost_breakdown
         return (
             self._thread_has_restored_model_usage
             and self._thread_restored_cost_usd <= 0
+            and not (
+                breakdown is not None
+                and breakdown.get("historical_complete") is True
+                and breakdown.get("by_model_usd")
+            )
         )
 
     def _thread_cost_is_partial(self) -> bool:
@@ -9738,12 +9721,37 @@ class DeepAgentsApp(App):
             `True` when a recorded request was unpriced or restored usage has
                 no pricing details.
         """
-        stats = self._thread_stats
         return (
-            stats.priced_request_count < stats.request_count
+            self._has_unsettled_unpriced_requests()
             or self._has_unknown_restored_usage()
             or self._breakdown_has_unpriced_requests()
         )
+
+    def _has_unsettled_unpriced_requests(self) -> bool:
+        """Report local unpriced requests the graph has not priced since.
+
+        The UI and the graph each load their own pricing catalog, and models
+        missing from the bundled one only gain prices once a background refresh
+        lands. A request the UI saw before its refresh finished stays unpriced
+        locally even when the graph priced it. Once the checkpointed breakdown
+        covers every request made since this thread was loaded, that breakdown
+        decides, through `_breakdown_has_unpriced_requests`.
+
+        Returns:
+            `True` when a local request is unpriced and the graph has not yet
+                settled all requests made since this thread was loaded.
+        """
+        stats = self._thread_stats
+        if stats.priced_request_count >= stats.request_count:
+            return False
+        breakdown = self._session_cost_breakdown
+        if not isinstance(breakdown, Mapping):
+            return True
+        requests = breakdown.get("request_count")
+        if not isinstance(requests, int):
+            return True
+        settled = requests - self._thread_restored_request_count
+        return settled < stats.request_count
 
     def _breakdown_has_unpriced_requests(self) -> bool:
         """Report unpriced requests recorded in the thread-wide breakdown.
@@ -9784,6 +9792,12 @@ class DeepAgentsApp(App):
         self._session_cost_breakdown = breakdown
         self._thread_restored_cost_usd = _coerce_session_cost_usd(cost_usd)
         self._thread_restored_side_cost_usd = _coerce_session_cost_usd(side_cost_usd)
+        restored_requests = (
+            breakdown.get("request_count") if isinstance(breakdown, Mapping) else None
+        )
+        self._thread_restored_request_count = (
+            restored_requests if isinstance(restored_requests, int) else 0
+        )
         self._thread_has_restored_model_usage = (
             has_restored_model_usage or self._thread_restored_cost_usd > 0
         )
@@ -9938,11 +9952,18 @@ class DeepAgentsApp(App):
         Returns:
             User-facing estimated cost summary for the active thread.
         """
+        from deepagents_code.cost_tracking import _model_costs
+
+        stored_model_costs = _model_costs(self._session_cost_breakdown)
         displayed_cost_usd = self._displayed_cost_usd
         request_count = self._thread_stats.request_count
         priced_request_count = self._thread_stats.priced_request_count
         has_unknown_restored_usage = self._has_unknown_restored_usage()
-        if displayed_cost_usd <= 0 and not priced_request_count:
+        if (
+            displayed_cost_usd <= 0
+            and not priced_request_count
+            and not stored_model_costs
+        ):
             if not request_count:
                 if has_unknown_restored_usage:
                     return (
@@ -9983,7 +10004,12 @@ class DeepAgentsApp(App):
                 )
             return "\n".join(lines)
 
-        has_unpriced_requests = priced_request_count < request_count
+        # A breakdown that settled these requests but priced fewer of them
+        # confirms the local gap, so keep naming the unpriced models.
+        has_unpriced_requests = self._has_unsettled_unpriced_requests() or (
+            priced_request_count < request_count
+            and self._breakdown_has_unpriced_requests()
+        )
         is_partial = self._thread_cost_is_partial()
         heading = (
             "Estimated cost for priced requests"
@@ -10039,7 +10065,9 @@ class DeepAgentsApp(App):
             for model in self._thread_stats.per_model.values()
             if model.priced_request_count
         ]
-        if priced_models:
+        if stored_model_costs:
+            lines.extend(self._format_stored_model_costs(stored_model_costs))
+        elif priced_models:
             lines.extend(["", "By model since this thread was loaded:"])
             for model in priced_models:
                 label = (
@@ -10057,7 +10085,11 @@ class DeepAgentsApp(App):
                 "Per-type and per-model details are unavailable for restored usage."
             )
 
-        if (priced_kinds or priced_models) and self._thread_restored_cost_usd > 0:
+        if (
+            not stored_model_costs
+            and (priced_kinds or priced_models)
+            and self._thread_restored_cost_usd > 0
+        ):
             lines.append("Restored usage is included only in the total above.")
         authoritative_current_cost_usd = max(
             self._session_cost_usd - self._thread_restored_cost_usd,
@@ -10070,29 +10102,56 @@ class DeepAgentsApp(App):
         )
         comparison_tolerance = max(authoritative_current_cost_usd * 1e-6, 1e-9)
         if detail_gap_usd > comparison_tolerance:
-            lines.append(
-                "Some current-session usage is included only in the total because "
-                "detailed usage metadata was unavailable."
-            )
-        if (
-            displayed_cost_usd <= 0
-            and not has_unpriced_requests
-            and not has_unknown_restored_usage
-        ):
-            priced_summary = (
-                "The recorded request was priced at $0.00."
-                if priced_request_count == 1
-                else (
+            if not stored_model_costs:
+                lines.append(
+                    "Some current-session usage is included only in the total because "
+                    "detailed usage metadata was unavailable."
+                )
+            elif priced_kinds or side_cost_usd > 0:
+                lines.append(
+                    "Some current-session usage is missing from the per-type breakdown "
+                    "because detailed usage metadata was unavailable."
+                )
+        if displayed_cost_usd <= 0 and not is_partial:
+            if stored_model_costs:
+                priced_summary = "The estimated cost of recorded usage was $0.00."
+            elif priced_request_count == 1:
+                priced_summary = "The recorded request was priced at $0.00."
+            else:
+                priced_summary = (
                     f"All {priced_request_count} recorded requests were priced at "
                     "$0.00."
                 )
-            )
             lines.append(
                 f"{priced_summary} "
                 "Your provider's bill may still differ due to subscriptions, "
                 "credits, or fees not represented here."
             )
         return "\n".join(lines)
+
+    def _format_stored_model_costs(self, costs: Mapping[str, float]) -> list[str]:
+        """Render settled model totals without adding overlapping stream estimates.
+
+        Returns:
+            Model rows and any coverage notes.
+        """
+        lines = ["", "By model (thread total):"]
+        lines.extend(
+            f"- {label}: {format_cost(cost)}" for label, cost in sorted(costs.items())
+        )
+        lines.append("")
+        total = self._session_cost_usd
+        if total - sum(costs.values()) > max(total * 1e-6, 1e-9):
+            lines.append(
+                "Some spend is included in the total but not attributed to a model."
+            )
+        if self._provisional_cost_usd > 0:
+            lines.append(
+                "The model breakdown excludes requests whose costs are still settling."
+            )
+        if self._thread_restored_cost_usd > 0:
+            lines.append("Per-type details are unavailable for restored usage.")
+        return lines
 
     def _priced_agent_request_line(self) -> str:
         """Say how many agent requests were priced, and what that count omits.
@@ -33681,7 +33740,6 @@ async def run_textual_app(
     hook_trust: WorkspaceTrust | None = None,
     title: str | None = None,
     sub_title: str | None = None,
-    prespawned_server: PrespawnedServer | None = None,
 ) -> AppResult:
     """Run the Textual application.
 
@@ -33747,10 +33805,6 @@ async def run_textual_app(
             `"Deep Agents"` is used.
         sub_title: Override the Textual `App.sub_title` shown in the optional
             header bar.
-        prespawned_server: A server start already spawned for `server_kwargs`,
-            adopted by the app's startup worker.
-
-            The caller must close it after the app exits.
 
     Returns:
         An `AppResult` with the return code and final thread ID.
@@ -33792,7 +33846,6 @@ async def run_textual_app(
         hook_trust=hook_trust,
         title=title,
         sub_title=sub_title,
-        prespawned_server=prespawned_server,
     )
     stderr_guard: TerminalStderrGuard | None = None
     try:

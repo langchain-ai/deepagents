@@ -76,6 +76,19 @@
 
 * **talon:** cache checkpoint appends ([#8255](https://github.com/langchain-ai/deepagents/issues/8255)) ([6875ac8](https://github.com/langchain-ai/deepagents/commit/6875ac8e182240041f23025717fbdee587c3ed1d))
 
+### Dependencies
+
+- `deepagents`: `>=0.7.41` → `>=0.7.49`
+- `deepagents-code`: `>=0.2.14,<1.0.0` → `>=0.2.21,<1.0.0`
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-core`: `>=1.8.4,<2.0.0` → `>=1.9.4,<2.0.0`
+- `langchain-openai`: `>=1.8.5,<2.0.0` → `>=1.8.8,<2.0.0` (`history-openai` extra)
+- `langgraph`: `>=1.2.24,<2.0.0` → `>=1.3.2,<2.0.0`
+- `langgraph-checkpoint-postgres`: `>=3.1.3,<3.2.0` → `>=3.3.0,<3.4.0` (`postgres` extra)
+- `langgraph-checkpoint-sqlite`: `>=3.1.3,<4.0.0` → `>=3.2.0,<4.0.0`
+- `langgraph-sdk`: `>=0.4.14,<1.0.0` → `>=0.4.16,<1.0.0`
+- `langsmith`: `>=0.16.1` → `>=0.16.12`
+
 ## [0.1.2](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.1...deepagents-talon==0.1.2) (2026-11-24)
 
 ### Features

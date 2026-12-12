@@ -7,12 +7,14 @@ for slash commands (/) and file mentions (@).
 from __future__ import annotations
 
 import asyncio
+import heapq
 import logging
 import os
 import shutil
 
 # S404: subprocess is required for git ls-files to get project file list
 import subprocess  # noqa: S404
+from collections import Counter
 from difflib import SequenceMatcher
 from enum import StrEnum
 from pathlib import Path
@@ -768,7 +770,9 @@ def _index_files(paths: list[str]) -> list[_FileEntry]:
 def _substring_score(query_lower: str, entry: _FileEntry) -> float | None:
     """Score a case-insensitive substring match of the query.
 
-    A filename match ranks above a match elsewhere in the path.
+    A filename match ranks above a match elsewhere in the path. Every score is
+    above `_FUZZY_FILENAME_WEIGHT`, the upper limit of a fuzzy score:
+    `_search_entries` relies on that to skip the fuzzy pass.
 
     Returns:
         The score, or `None` when `query_lower` is not in the path.
@@ -793,6 +797,105 @@ def _substring_score(query_lower: str, entry: _FileEntry) -> float | None:
     return 40 + (1 / len(path))
 
 
+def _substring_pass(
+    query_lower: str, entries: list[_FileEntry]
+) -> tuple[list[tuple[float, str]], list[_FileEntry]]:
+    """Score the entries whose path contains the query.
+
+    Returns:
+        The `(score, path)` pairs of the matches and the entries without a
+            match, both in input order.
+    """
+    scored: list[tuple[float, str]] = []
+    unmatched: list[_FileEntry] = []
+    for entry in entries:
+        score = _substring_score(query_lower, entry)
+        if score is None:
+            unmatched.append(entry)
+        else:
+            scored.append((score, entry.path))
+    return scored, unmatched
+
+
+def _fuzzy_filename_score(
+    query_lower: str,
+    char_counts: tuple[tuple[str, int], ...],
+    filename: str,
+    floor: float = 0.0,
+) -> float:
+    """Score a fuzzy match of the query against a filename.
+
+    A fuzzy match on the full path is not tried: at weight 15 it reaches
+    `_MIN_FUZZY_SCORE` only at ratio 1.0, which means an exact match, and the
+    substring check already caught that.
+
+    `ratio()` is slow, and so is building a `SequenceMatcher` for every file.
+    Two cheap upper bounds reject most files first: `2 * min(len) / total` (the
+    `real_quick_ratio()` formula), then the number of shared characters (the
+    `quick_ratio()` formula, computed here with `str.count`). The score is
+    never above a bound, so a rejected file cannot qualify.
+
+    Args:
+        query_lower: Lowercased query.
+        char_counts: Each distinct character of `query_lower` with its count.
+        filename: Lowercased filename.
+        floor: The caller needs the score only when it is above this value.
+
+    Returns:
+        The score, or `0.0` when it is below `_MIN_FUZZY_SCORE` or not above
+            `floor`.
+    """
+    total = len(query_lower) + len(filename)
+    bound = 2.0 * min(len(query_lower), len(filename)) / total
+    if bound * _FUZZY_FILENAME_WEIGHT < _MIN_FUZZY_SCORE:
+        return 0.0
+    shared = 0
+    for char, count in char_counts:
+        shared += min(count, filename.count(char))
+    bound = 2.0 * shared / total * _FUZZY_FILENAME_WEIGHT
+    if bound < _MIN_FUZZY_SCORE or bound <= floor:
+        return 0.0
+    matcher = SequenceMatcher(None, query_lower, filename)
+    score = matcher.ratio() * _FUZZY_FILENAME_WEIGHT
+    return score if score >= _MIN_FUZZY_SCORE and score > floor else 0.0
+
+
+def _fuzzy_pass(
+    query_lower: str, entries: list[_FileEntry], needed: int
+) -> list[tuple[float, str]]:
+    """Score the fuzzy matches that can be among the `needed` best.
+
+    Once `needed` matches are found, a later file changes the result only when
+    it scores above the weakest of them. A tie is not enough: the caller's sort
+    is stable, so the earlier file stays ahead. That weakest score is the floor
+    that lets `_fuzzy_filename_score` reject most files before `ratio()`.
+
+    Args:
+        query_lower: Lowercased query.
+        entries: Entries without a substring match.
+        needed: Number of result slots to fill. Must be positive.
+
+    Returns:
+        `(score, path)` pairs in input order. They include the `needed` best
+            matches. They can also include weaker matches from before the
+            floor rose; the caller's sort and limit remove those.
+    """
+    char_counts = tuple(Counter(query_lower).items())
+    matches: list[tuple[float, str]] = []
+    best: list[float] = []  # Min-heap of the `needed` best scores so far.
+    for entry in entries:
+        floor = best[0] if len(best) == needed else 0.0
+        score = _fuzzy_filename_score(query_lower, char_counts, entry.filename, floor)
+        if score < _MIN_FUZZY_SCORE:
+            continue
+        if len(best) == needed:
+            heapq.heapreplace(best, score)
+        else:
+            heapq.heappush(best, score)
+        matches.append((score, entry.path))
+    return matches
+
+
 def _score_entry(query_lower: str, entry: _FileEntry) -> float:
     """Score a file entry against a lowercased query. Higher = better match.
 
@@ -802,23 +905,8 @@ def _score_entry(query_lower: str, entry: _FileEntry) -> float:
     score = _substring_score(query_lower, entry)
     if score is not None:
         return score
-
-    # Fuzzy match on the filename only. A fuzzy match on the full path is not
-    # tried: at weight 15 it reaches `_MIN_FUZZY_SCORE` only at ratio 1.0,
-    # which means an exact match, and the substring check already caught that.
-    #
-    # `ratio()` is slow. Its cheap upper bounds reject most files first:
-    # `2 * min(len) / total` (the `real_quick_ratio()` formula), then
-    # `quick_ratio()`. A file rejected by a bound cannot reach the threshold.
-    total = len(query_lower) + len(entry.filename)
-    bound = 2.0 * min(len(query_lower), len(entry.filename)) / total
-    if bound * _FUZZY_FILENAME_WEIGHT < _MIN_FUZZY_SCORE:
-        return 0.0
-    matcher = SequenceMatcher(None, query_lower, entry.filename)
-    if matcher.quick_ratio() * _FUZZY_FILENAME_WEIGHT < _MIN_FUZZY_SCORE:
-        return 0.0
-    score = matcher.ratio() * _FUZZY_FILENAME_WEIGHT
-    return score if score >= _MIN_FUZZY_SCORE else 0.0
+    char_counts = tuple(Counter(query_lower).items())
+    return _fuzzy_filename_score(query_lower, char_counts, entry.filename)
 
 
 def _fuzzy_score(query: str, candidate: str) -> float:
@@ -903,11 +991,12 @@ def _search_entries(
         return paths[:limit]
 
     query_lower = query.lower()
-    scored = [
-        (score, entry.path)
-        for entry in entries
-        if (score := _score_entry(query_lower, entry)) >= _MIN_FUZZY_SCORE
-    ]
+    scored, unmatched = _substring_pass(query_lower, entries)
+    # A fuzzy score is at most `_FUZZY_FILENAME_WEIGHT`, which is below every
+    # substring score. Fuzzy matches can therefore reach the result only when
+    # substring matches do not fill it, so the slow pass is skipped otherwise.
+    if len(scored) < limit:
+        scored.extend(_fuzzy_pass(query_lower, unmatched, limit - len(scored)))
     scored.sort(key=lambda x: -x[0])
     return [path for _, path in scored[:limit]]
 

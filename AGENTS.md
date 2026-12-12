@@ -40,6 +40,7 @@ Follow Conventional Commits and include a scope. Allowed types and scopes are de
 - For version-branch syncs, use `chore(repo): sync main into vX.Y`; `release` is a type, not a scope.
 - PRs should generally leave `README.md` files unchanged, including root and package READMEs. Only modify them when explicitly requested or necessary to correct information made inaccurate by the PR; avoid incidental README edits.
 - Keep each bump-worthy PR to published-file changes (source, `pyproject.toml`) in one releasable package. Relocking other packages' `uv.lock` in the same PR is fine; release-please ignores lockfiles and `tests/`. Land another package's `pyproject.toml` or source change in its own PR first. See [multi-component fan-out](.github/RELEASING.md#multi-component-fan-out) and [dependency bump in a package with path dependents](.github/RELEASING.md#dependency-bump-in-a-package-with-path-dependents).
+- Do not change a merged multi-package `chore` to `feat` or `fix` with a commit override to get a release out. The override releases every package the commit touched, all with the same changelog entry, and the PR-time scope check does not run on it. To release only some of those packages, open a small `fix(<pkg>)` PR for each one. See [Overriding a merged commit's changelog entry](.github/RELEASING.md#overriding-a-merged-commits-changelog-entry).
 
 ### Branch naming
 

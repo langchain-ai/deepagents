@@ -2,6 +2,13 @@
 
 # Deep Agents Changelog
 
+## [0.7.50](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.49...deepagents==0.7.50) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** raise dependency minimums to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/issues/8346)) ([dbc4481](https://github.com/langchain-ai/deepagents/commit/dbc4481ab5849af885c4dceae20e582cc53a50fc))
+
 ## [0.7.49](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.48...deepagents==0.7.49) (2026-12-10)
 
 ### Bug Fixes

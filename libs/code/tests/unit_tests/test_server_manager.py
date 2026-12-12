@@ -609,6 +609,29 @@ class TestServerSession:
         assert await_args is not None
         assert await_args.kwargs["summarization_model"] == "openai:summary-model"
 
+    async def test_forwards_after_spawn(self) -> None:
+        """The context manager forwards the post-spawn hook.
+
+        Headless mode loads the agent stack in this hook while the server
+        boots. A wrapper that drops it moves that load into the first reply.
+        """
+        mock_server = MagicMock()
+        mock_server.stop = MagicMock()
+        after_spawn = AsyncMock()
+
+        with patch(
+            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+            new_callable=AsyncMock,
+            return_value=(MagicMock(), mock_server, None),
+        ) as start:
+            async with server_session(assistant_id="agent", after_spawn=after_spawn):
+                pass
+
+        start.assert_awaited_once()
+        await_args = start.await_args
+        assert await_args is not None
+        assert await_args.kwargs["after_spawn"] is after_spawn
+
 
 class TestPreflightValidateMCPConfig:
     """Pre-flight validation of `--mcp-config` raises an actionable error."""

@@ -608,6 +608,7 @@ async def server_session(
     host: str = "127.0.0.1",
     port: int = _EPHEMERAL_PORT,
     cwd: str | None = None,
+    after_spawn: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[tuple[RemoteAgent, ServerProcess]]:
     """Async context manager that starts a server and guarantees cleanup.
 
@@ -656,6 +657,8 @@ async def server_session(
             pick a free ephemeral port instead of the well-known `langgraph dev`
             port 2024.
         cwd: Explicit project workspace to bind to new threads.
+        after_spawn: Awaited once the server subprocess is spawned, before
+            the health check. See `ServerProcess.start`.
 
     Yields:
         Tuple of `(remote_agent, server_process)`.
@@ -696,6 +699,7 @@ async def server_session(
             host=host,
             port=port,
             cwd=cwd,
+            after_spawn=after_spawn,
         )
         yield agent, server_proc
     finally:

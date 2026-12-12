@@ -6057,7 +6057,10 @@ class DeepAgentsApp(App):
                 return False
 
             try:
-                should_ensure = await asyncio.to_thread(_should_ensure_managed_ripgrep)
+                # Keep this `PATH` lookup on the event loop. It is cheap, and a
+                # thread hop would yield to post-paint startup work, which
+                # holds the loop and delays the server spawn behind this check.
+                should_ensure = _should_ensure_managed_ripgrep()
             except OSError:
                 logger.debug("Failed to check for optional tools", exc_info=True)
                 self._ripgrep_install_failed = True
@@ -6635,29 +6638,63 @@ class DeepAgentsApp(App):
                 self.exit(return_code=1)
                 return
 
-        if self._default_assistant_id:
-            from deepagents_code.model_config import save_recent_agent
+        # Write the recent agent beside the server start, not before it. An
+        # `await` that suspends here hands the event loop to post-paint startup
+        # work, which holds it while session init loads the hook runtime. The
+        # server subprocess is the slowest startup step, and it would spawn
+        # only after that work.
+        save_task = asyncio.create_task(self._save_recent_agent_at_startup())
+        try:
+            await self._start_server_and_connect()
+        finally:
+            # Join the write so it completes, and any warning shows, before
+            # this worker ends.
+            await save_task
 
+    async def _save_recent_agent_at_startup(self) -> None:
+        """Persist the launch agent as the recent agent and warn on failure.
+
+        The write runs beside the server start, so no write error may escape.
+        An escaped error would end the startup worker in the error state after
+        the server is ready, and the app would report a failed startup for a
+        server that is up.
+        """
+        if not self._default_assistant_id:
+            return
+        from deepagents_code.model_config import save_recent_agent
+
+        try:
             saved = await asyncio.to_thread(
-                save_recent_agent,
+                save_recent_agent, self._default_assistant_id
+            )
+        except Exception:
+            logger.warning(
+                "Recent agent write raised unexpectedly at startup", exc_info=True
+            )
+            saved = False
+        if not saved:
+            logger.warning(
+                "Could not persist recent agent %r to config at startup",
                 self._default_assistant_id,
             )
-            if not saved:
-                logger.warning(
-                    "Could not persist recent agent %r to config at startup",
-                    self._default_assistant_id,
-                )
-                # Mirror the visibility of the picker-swap path: if the
-                # write fails here, the user has no way to know unless
-                # we surface it. Toast severity matches the swap path.
-                self.notify(
-                    "Could not save recent agent to config at startup; "
-                    "next bare launch will not return to it.",
-                    severity="warning",
-                    timeout=6,
-                    markup=False,
-                )
+            # Mirror the visibility of the picker-swap path: if the write fails
+            # here, the user has no way to know unless we surface it. Toast
+            # severity matches the swap path.
+            self.notify(
+                "Could not save recent agent to config at startup; "
+                "next bare launch will not return to it.",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
 
+    async def _start_server_and_connect(self) -> None:
+        """Spawn the server, then post `ServerReady` or `ServerStartFailed`.
+
+        Keep the path to the spawn free of awaits that suspend. See
+        `_start_server_background` for the reason. A download of the managed
+        `rg` is the one exception.
+        """
         # Install the managed `rg` and prepend it to `PATH` BEFORE spawning
         # the langgraph subprocess: `ServerProcess.start()` snapshots
         # `os.environ` into the child, so an install that lands after the

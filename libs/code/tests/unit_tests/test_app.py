@@ -1369,6 +1369,86 @@ class TestStartupSequence:
             assert "session-init" in started_groups
             branch_gate.set()
 
+    async def test_server_spawn_does_not_wait_for_session_init(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The server must spawn before session init takes the event loop.
+
+        Session init loads the hook runtime on the event loop. The server is
+        the slowest startup step, so a spawn that waits behind that work makes
+        the first reply late by the same time.
+        """
+        app = DeepAgentsApp(
+            assistant_id="agent",
+            thread_id="thread-123",
+            server_kwargs={"assistant_id": "agent", "model_name": None},
+            model_kwargs={"model_spec": None},
+        )
+        monkeypatch.setattr(app, "_prewarm_deferred_imports", MagicMock())
+        order: list[str] = []
+        init_session_state = app._init_session_state
+
+        async def record_session_init() -> None:
+            order.append("session-init")
+            await init_session_state()
+
+        async def record_spawn(**_: object) -> None:
+            order.append("spawn")
+            # Hold the launch open so no connection result arrives mid-test.
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(app, "_init_session_state", record_session_init)
+        monkeypatch.setattr(
+            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+            record_spawn,
+        )
+        monkeypatch.setattr(
+            "deepagents_code.model_config.save_recent_agent",
+            MagicMock(return_value=True),
+        )
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+
+        assert order[:1] == ["spawn"], order
+        assert "session-init" in order
+
+    @pytest.mark.parametrize(
+        "write_error",
+        [None, RuntimeError("config store broke")],
+        ids=["write-fails", "write-raises"],
+    )
+    async def test_startup_warns_when_recent_agent_save_fails(
+        self, monkeypatch: pytest.MonkeyPatch, write_error: Exception | None
+    ) -> None:
+        """A recent-agent write that fails or raises must only warn.
+
+        The write runs beside the server start. An error that escapes the
+        startup worker would report a failed startup on top of the result that
+        the server start posts.
+        """
+        app = DeepAgentsApp(assistant_id="coder")
+        app._server_kwargs = {}
+        notify = MagicMock()
+        save_agent = MagicMock(return_value=False, side_effect=write_error)
+        monkeypatch.setattr(app, "notify", notify)
+        monkeypatch.setattr(app, "post_message", MagicMock())
+        monkeypatch.setattr(app, "_ensure_managed_ripgrep", AsyncMock())
+
+        with (
+            patch(
+                "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+                side_effect=RuntimeError("stop here"),
+            ),
+            patch("deepagents_code.model_config.save_recent_agent", save_agent),
+        ):
+            await app._start_server_background()
+
+        save_agent.assert_called_once_with("coder")
+        notify.assert_called_once()
+        assert "Could not save recent agent" in notify.call_args.args[0]
+        assert notify.call_args.kwargs["severity"] == "warning"
+
     async def test_session_start_builds_ui_adapter_before_submission(self) -> None:
         """Startup work must not see a missing UI adapter if post-paint init lags."""
         app = DeepAgentsApp(agent=MagicMock())

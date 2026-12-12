@@ -8,15 +8,16 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
 from textual import events
+from textual._compositor import Compositor, ReflowResult
 from textual._xterm_parser import XTermParser
 from textual.app import App, ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
-from textual.geometry import Offset
+from textual.geometry import Offset, Size
 from textual.widgets import Markdown, Static
 
 from deepagents_code import _textual_patches  # triggers patch
@@ -24,6 +25,7 @@ from deepagents_code.tui.widgets.diff import _DiffRowStatic
 
 if TYPE_CHECKING:
     from textual.pilot import Pilot
+    from textual.widget import Widget
 
 
 def _keys_for(sequence: str, *, alt: bool) -> list[tuple[str, str | None]]:
@@ -88,6 +90,33 @@ class SelectableScrollApp(App[None]):
         with VerticalScroll(id="history"):
             for index in range(1, 31):
                 yield Static(f"line{index:02d} content", id=f"row{index}")
+
+
+class LayoutEventLog(Static):
+    """Static that records the `Show` and `Resize` events it receives."""
+
+    def __init__(self, content: str, widget_id: str) -> None:
+        super().__init__(content, id=widget_id)
+        self.layout_events: list[str] = []
+
+    def on_show(self) -> None:
+        self.layout_events.append("show")
+
+    def on_resize(self) -> None:
+        self.layout_events.append("resize")
+
+
+class LateWidgetApp(App[None]):
+    CSS = """
+    VerticalScroll { height: 8; }
+    #late { display: none; height: 2; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="history"):
+            for index in range(1, 31):
+                yield Static(f"line{index:02d} content", id=f"row{index}")
+        yield LayoutEventLog("late", "late")
 
 
 async def _send_mouse(
@@ -446,3 +475,203 @@ class TestPatchedSequenceToKeyEvents:
 
 class TestGutterClampWatcher:
     """Diff gutters stay outside selections from every selection-map update."""
+
+
+class ReflowRecord(NamedTuple):
+    """Full-map state around one `Compositor.reflow` call."""
+
+    stale_before: bool
+    stale_after: bool
+    current: bool
+
+
+def _record_reflows(monkeypatch: pytest.MonkeyPatch) -> list[ReflowRecord]:
+    """Record the full-map state around every reflow.
+
+    `current` compares the map that lookups are served with a full arrangement
+    made at the same point, which is the map a set stale flag would produce.
+
+    Returns:
+        The list that receives one record per reflow.
+    """
+    records: list[ReflowRecord] = []
+    reflow = Compositor.reflow
+
+    def recording_reflow(self: Compositor, parent: Widget, size: Size) -> ReflowResult:
+        stale_before = self._full_map_invalidated
+        result = reflow(self, parent, size)
+        stale_after = self._full_map_invalidated
+        fresh, _ = self._arrange_root(parent, size, visible_only=False)
+        records.append(ReflowRecord(stale_before, stale_after, self.full_map == fresh))
+        return result
+
+    monkeypatch.setattr(Compositor, "reflow", recording_reflow)
+    return records
+
+
+async def _settle(pilot: Pilot[None]) -> None:
+    """Let a layout pass run, then let widgets handle what it posted."""
+    await pilot.pause()
+    await pilot.pause()
+
+
+class TestReflowFullMap:
+    """`Compositor.reflow` leaves a full map that needs no second arrangement."""
+
+    async def test_offscreen_size_change_leaves_current_full_map(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A size change below the fold marks the map stale before the reflow.
+
+        The reflow arranges every widget, so it must leave the flag clear, and
+        the map it stored must match a full arrangement made right after it.
+        """
+        records = _record_reflows(monkeypatch)
+        async with SelectableScrollApp().run_test(size=(40, 8)) as pilot:
+            await _settle(pilot)
+            row = pilot.app.query_one("#row25", Static)
+            assert row.region.height == 1
+            settled = len(records)
+
+            row.styles.height = 3
+            await _settle(pilot)
+
+            assert any(record.stale_before for record in records[settled:])
+            assert not any(record.stale_after for record in records)
+            assert all(record.current for record in records)
+            assert row.region.height == 3
+
+    async def test_widget_shown_after_offscreen_layout_gets_show_and_resize(
+        self,
+    ) -> None:
+        """A widget shown after a layout with off-screen changes is told so.
+
+        If the flag stays set, the lookup that `display = True` makes rebuilds
+        the map with the widget already in it. The next reflow then sees no
+        change, and Textual posts neither `Show` nor `Resize`.
+        """
+        app = LateWidgetApp()
+        async with app.run_test(size=(40, 12)) as pilot:
+            await _settle(pilot)
+            app.query_one("#row25", Static).refresh(layout=True)
+            await _settle(pilot)
+            late = app.query_one("#late", LayoutEventLog)
+            assert late.layout_events == []
+
+            late.display = True
+            await _settle(pilot)
+
+            assert late.layout_events == ["resize", "show"]
+
+    def test_reflow_that_keeps_old_map_keeps_stale_flag(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only a reflow that stored a new map may clear the stale flag.
+
+        A Textual `reflow` that returns before it rebuilds the map would
+        otherwise leave lookups reading stale geometry.
+        """
+        monkeypatch.setattr(
+            _textual_patches,
+            "_original_reflow",
+            lambda *_: ReflowResult(set(), set(), set()),
+        )
+        compositor = Compositor()
+        assert compositor._full_map_invalidated
+
+        compositor.reflow(Static(), Size(40, 8))
+
+        assert compositor._full_map_invalidated
+
+
+def _reflow_like_textual(self, parent, size) -> None:
+    self._full_map = self._arrange_root(parent, size)
+
+
+def _reflow_clearing_flag(self, parent, size) -> None:
+    self._full_map = self._arrange_root(parent, size)
+    self._full_map_invalidated = False
+
+
+def _reflow_without_rebuild(self, parent, size) -> None:
+    self.root, self.size = parent, size
+
+
+def _reflow_with_extra_parameter(self, parent, size, scroll=False) -> None:
+    self._full_map = self._arrange_root(parent, size, scroll)
+
+
+def _reflow_with_keyword_only(self, parent, size, *, scroll=False) -> None:
+    self._full_map = self._arrange_root(parent, size, scroll)
+
+
+def _reflow_with_var_positional(self, parent, size, *extra: object) -> None:
+    self._full_map = self._arrange_root(parent, size, *extra)
+
+
+def _reflow_with_var_keyword(self, parent, size, **extra: object) -> None:
+    self._full_map = self._arrange_root(parent, size, **extra)
+
+
+def _getter_like_textual(self) -> object:
+    if self._full_map_invalidated:
+        self._full_map = self._arrange_root(self.root, self.size)
+    return self._full_map
+
+
+def _getter_without_flag(self) -> object:
+    return self._full_map
+
+
+class TestFullMapShapeGuard:
+    """The reflow patch applies only to the Textual code it was written for."""
+
+    def test_accepts_expected_shape(self) -> None:
+        _textual_patches._require_full_map_shape(
+            _reflow_like_textual, _getter_like_textual
+        )
+
+    @pytest.mark.parametrize(
+        "reflow",
+        [
+            _reflow_clearing_flag,
+            _reflow_without_rebuild,
+            _reflow_with_extra_parameter,
+            _reflow_with_keyword_only,
+            _reflow_with_var_positional,
+            _reflow_with_var_keyword,
+            None,
+        ],
+    )
+    def test_rejects_changed_reflow(self, reflow: object) -> None:
+        """Each case differs from the accepted `reflow` in one way only."""
+        with pytest.raises(AttributeError, match="unexpected Compositor shape"):
+            _textual_patches._require_full_map_shape(reflow, _getter_like_textual)
+
+    @pytest.mark.parametrize("getter", [_getter_without_flag, None])
+    def test_rejects_changed_full_map_getter(self, getter: object) -> None:
+        with pytest.raises(AttributeError, match="unexpected Compositor shape"):
+            _textual_patches._require_full_map_shape(_reflow_like_textual, getter)
+
+
+def test_changed_reflow_shape_does_not_break_import() -> None:
+    """A Textual whose `reflow` manages the stale flag must stay unpatched."""
+    code = (
+        "from textual._compositor import Compositor\n"
+        "stock = Compositor.reflow\n"
+        "def reflow(self, parent, size):\n"
+        "    self._full_map_invalidated = False\n"
+        "    return stock(self, parent, size)\n"
+        "Compositor.reflow = reflow\n"
+        "import deepagents_code._textual_patches\n"
+        "assert Compositor.reflow is reflow\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr

@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts six independent best-effort patches over private Textual
+This module hosts eight independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -84,6 +84,21 @@ upstream.
     or their resolved colors. It stays until Textual supports an application-wide
     border character policy.
 
+8. Full-map reuse after a reflow. `Compositor.update_widgets` sets
+    `_full_map_invalidated` when a dirty widget is outside the visible set.
+    `Compositor.reflow` then arranges every widget and stores the result as
+    the full map, but Textual 8.2.8 leaves the flag set, so the next
+    `Widget.region` lookup arranges every widget a second time. The patch
+    clears the flag after a `reflow` that stored a new map, which is the state
+    stock Textual is in after a reflow that starts with the flag clear. One
+    visible effect: a lookup made before the next layout reads the laid-out
+    map instead of a map rebuilt with the pending changes, so that layout
+    still posts `Show` and `Resize` for them. The patch applies only while
+    `reflow` takes `(parent, size)` and rebuilds the map without touching the
+    flag, and the lazy `full_map` getter rebuilds a stale map from the same
+    arrangement. No upstream issue tracks this yet; remove when `reflow`
+    clears the flag itself.
+
 Imported for side effect from `app.py` before any `App()` is created.
 
 Not every Textual-internals workaround lives here: subclasses that shadow a
@@ -98,7 +113,8 @@ from __future__ import annotations
 
 import logging
 import re
-from inspect import isawaitable
+from inspect import CO_VARARGS, CO_VARKEYWORDS, isawaitable
+from types import FunctionType
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -110,7 +126,9 @@ from textual.selection import Selection
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
 
+    from textual._compositor import ReflowResult
     from textual.events import Click, Event
+    from textual.geometry import Size
     from textual.screen import Screen
     from textual.selection import SelectState
     from textual.widget import Widget
@@ -674,6 +692,96 @@ else:
     except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
         logger.warning(
             "Textual gutter-selection patch assignment rejected (textual %s): %s",
+            _textual_version,
+            exc,
+        )
+
+
+_FULL_MAP_FLAG = "_full_map_invalidated"
+_FULL_MAP_REBUILD = frozenset({"_arrange_root", "_full_map"})
+_FULL_MAP_LAZY_REBUILD = _FULL_MAP_REBUILD | {_FULL_MAP_FLAG}
+
+
+def _function_shape(function: object) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Return the parameter names and the names a Python function references.
+
+    Both come from the code object, so no annotation is evaluated. Anything
+    else, such as a missing getter or a compiled function, has no readable
+    shape and yields empty values.
+    """
+    if not isinstance(function, FunctionType):
+        return (), frozenset()
+    code = function.__code__
+    variadic = bool(code.co_flags & CO_VARARGS) + bool(code.co_flags & CO_VARKEYWORDS)
+    count = code.co_argcount + code.co_kwonlyargcount + variadic
+    return code.co_varnames[:count], frozenset(code.co_names)
+
+
+def _require_full_map_shape(reflow: object, full_map_getter: object) -> None:
+    """Check that Textual has the code the reflow full-map patch relies on.
+
+    Clearing the stale flag after `reflow` is only correct while `reflow`
+    stores a new full map and leaves the flag alone, and while the lazy
+    `full_map` getter answers a set flag by building that same map.
+
+    Args:
+        reflow: The installed `Compositor.reflow`.
+        full_map_getter: The getter of the installed `Compositor.full_map`.
+
+    Raises:
+        AttributeError: If either function has a different shape.
+    """
+    reflow_parameters, reflow_names = _function_shape(reflow)
+    _, getter_names = _function_shape(full_map_getter)
+    expected = {
+        "reflow takes (parent, size)": reflow_parameters == ("self", "parent", "size"),
+        "reflow rebuilds the full map": reflow_names >= _FULL_MAP_REBUILD,
+        "reflow leaves the stale flag alone": _FULL_MAP_FLAG not in reflow_names,
+        "full_map rebuilds a stale map": getter_names >= _FULL_MAP_LAZY_REBUILD,
+    }
+    if broken := [name for name, holds in expected.items() if not holds]:
+        msg = f"unexpected Compositor shape, not true: {'; '.join(broken)}"
+        raise AttributeError(msg)
+
+
+try:
+    # `reflow` has no public hook, so the patch needs the private class.
+    from textual._compositor import Compositor as _ReflowCompositor  # noqa: PLC2701
+
+    _original_reflow = _ReflowCompositor.reflow
+    _require_full_map_shape(_original_reflow, _ReflowCompositor.full_map.fget)
+except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+    logger.warning(
+        "Textual reflow full-map patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+
+    def _reflow_keeping_full_map(
+        self: _ReflowCompositor, parent: Widget, size: Size
+    ) -> ReflowResult:
+        """Mark the full map current once `reflow` has rebuilt it.
+
+        Returns:
+            The stock reflow result.
+        """
+        previous_map = self._full_map
+        result = _original_reflow(self, parent, size)
+        # `update_widgets` marks the full map stale just before a reflow whose
+        # full arrangement then replaces that map. Leaving the flag set makes
+        # the next `Widget.region` lookup arrange every widget again for the
+        # same result. Clear it only when this call stored a new map, so a
+        # reflow that returns early keeps Textual's own invalidation.
+        if self._full_map is not previous_map:
+            self._full_map_invalidated = False
+        return result
+
+    try:
+        _ReflowCompositor.reflow = _reflow_keeping_full_map  # ty: ignore[invalid-assignment]
+    except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "Textual reflow full-map patch assignment rejected (textual %s): %s",
             _textual_version,
             exc,
         )

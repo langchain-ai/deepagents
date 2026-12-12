@@ -16,7 +16,7 @@
 
 ### Performance Improvements
 
-- Reduce time to first paint in dcode ([#8384](https://github.com/langchain-ai/deepagents/pull/8384)).
+- Reduce time to first paint ([#8384](https://github.com/langchain-ai/deepagents/pull/8384)).
 
 ## [0.2.22](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.21...deepagents-code==0.2.22) (2026-12-12)
 

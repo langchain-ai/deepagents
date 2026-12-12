@@ -5231,6 +5231,7 @@ class DeepAgentsApp(App):
             yield ChatInput(
                 cwd=self._cwd,
                 image_tracker=self._image_tracker,
+                defer_cache_warmers=True,
                 id="input-area",
             )
 
@@ -5624,6 +5625,10 @@ class DeepAgentsApp(App):
             group="startup-langsmith-redaction",
         )
         self._startup_task = asyncio.create_task(self._refresh_git_branch())
+        # The chat input leaves its completion warmers to the app, so that they
+        # start here, after the first frame, and not on mount.
+        if self._chat_input is not None:
+            self._chat_input.start_cache_warmers()
 
     def _start_server_worker(self) -> None:
         """Run `_start_server_background` in the startup server worker."""

@@ -21,7 +21,6 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.geometry import Offset, Size
-from textual.highlight import highlight
 from textual.message import Message
 from textual.reactive import reactive
 from textual.strip import Strip
@@ -197,7 +196,7 @@ deliberate click-pause-click interaction.
 _FILE_CACHE_REFRESH_INTERVAL_SECONDS = 30.0
 """How often to refresh the `@` file-completion cache in the background.
 
-The cache is pre-warmed on mount and re-warmed on cwd switches, but files
+The cache is pre-warmed at startup and re-warmed on cwd switches, but files
 created or deleted mid-session would otherwise stay stale until the next switch.
 A periodic refresh keeps `@` suggestions current; the walk runs off the event
 loop and swaps in atomically, so it never blocks typing."""
@@ -718,6 +717,10 @@ class ChatTextArea(PasteBurstTextArea):
         if lines is None or source != self._highlighted_source:
             language = "batch" if sys.platform == "win32" else "sh"
             try:
+                # Deferred: `textual.highlight` imports pygments, and only a
+                # shell draft needs it.
+                from textual.highlight import highlight
+
                 # `tab_size=1` keeps span offsets aligned with the document's
                 # raw character offsets: Pygments expands tabs (default 8),
                 # while `_render_line` does its own tab expansion downstream.
@@ -2312,6 +2315,8 @@ class ChatInput(Vertical):
         cwd: str | Path | None = None,
         history_file: Path | None = None,
         image_tracker: MediaTracker | None = None,
+        *,
+        defer_cache_warmers: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the chat input widget.
@@ -2321,9 +2326,14 @@ class ChatInput(Vertical):
             history_file: Override path for persisted input history.
                 Resolved by `_default_history_path()` when `None`.
             image_tracker: Optional tracker for attached images
+            defer_cache_warmers: Do not start the `@` file and `@@` thread
+                completion cache warmers on mount. The owner starts them with
+                `start_cache_warmers`, so that they can run after the first
+                frame.
             **kwargs: Additional arguments for parent
         """
         super().__init__(**kwargs)
+        self._defer_cache_warmers = defer_cache_warmers
         self._cwd = Path(cwd) if cwd else Path.cwd()
         self._image_tracker = image_tracker
         self._input_box: ChatInputBox | None = None
@@ -2492,8 +2502,8 @@ class ChatInput(Vertical):
 
         self._rebuild_argument_hints(get_slash_commands())
 
-        self._warm_file_cache()
-        self._initialize_thread_cache()
+        if not self._defer_cache_warmers:
+            self.start_cache_warmers()
         self.set_interval(
             _FILE_CACHE_REFRESH_INTERVAL_SECONDS,
             self._refresh_file_cache,
@@ -2506,6 +2516,21 @@ class ChatInput(Vertical):
         self.watch(self.app, "theme", self._on_theme_change, init=False)
         self._sync_resize_handle_color()
         self._text_area.focus()
+
+    def start_cache_warmers(self) -> None:
+        """Start the `@` file and `@@` thread completion cache warmers.
+
+        `on_mount` calls this unless `defer_cache_warmers` is set. The warmers
+        list the project files and load recent threads in the background. An
+        owner that defers them calls this after the first frame, so that the
+        work does not compete with it.
+
+        Completion stays correct before the warmers finish: a cold `@` query
+        lists the files synchronously, and an open `@@` query refreshes when
+        the threads load.
+        """
+        self._warm_file_cache()
+        self._initialize_thread_cache()
 
     def _on_theme_change(self) -> None:
         """Recolor the resize handle when the app theme changes."""
@@ -2615,7 +2640,7 @@ class ChatInput(Vertical):
             exclusive: Cancel any other in-flight warmer in the shared worker
                 group before starting, so a slow walk is superseded by the next
                 tick rather than stacking overlapping walks. Used by the
-                periodic refresh; the on-mount/cwd-switch warmers run
+                periodic refresh; the startup/cwd-switch warmers run
                 non-exclusively so a quick invalidation can warm concurrently.
         """
         file_controller = getattr(self, "_file_controller", None)

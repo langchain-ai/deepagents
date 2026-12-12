@@ -95,6 +95,7 @@ class AuthorizationAttempt:
     binding: AuthorizationBinding | None = None
     completed: bool = False
     terminal: bool = field(default=False, kw_only=True)
+    release: Callable[[], None] | None = field(default=None, init=False, repr=False)
 
 
 _AUTHORIZATION_HANDLER: contextvars.ContextVar[AuthorizationHandler | None] = (

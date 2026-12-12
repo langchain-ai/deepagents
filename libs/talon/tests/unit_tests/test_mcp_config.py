@@ -17,10 +17,13 @@ from langchain_core.tools import tool
 
 from deepagents_talon.authorization import (
     AuthorizationBinding,
+    AuthorizationCompleted,
+    AuthorizationEvent,
     AuthorizationURL,
     CallbackURLRequested,
     current_authorization_attempt,
     current_authorization_handler,
+    current_authorization_invocation,
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost, _format_tool_approval_prompt
@@ -37,7 +40,15 @@ from deepagents_talon.tool_approvals import ToolApprovalStore
 from tests.conftest import RecordingChannel
 
 if TYPE_CHECKING:
-    from deepagents_talon.interfaces import ToolApprovalDecision, ToolApprovalRequest
+    from collections.abc import Sequence
+
+    from langchain_core.tools import BaseTool
+
+    from deepagents_talon.interfaces import (
+        ChannelAdapter,
+        ToolApprovalDecision,
+        ToolApprovalRequest,
+    )
 
 
 @pytest.fixture
@@ -391,15 +402,80 @@ async def test_mcp_edit_continues_authorized_work(tmp_path, monkeypatch, outcome
         await runtime.stop()
 
 
+def _held_login_model(
+    tools: Sequence[BaseTool], server: dict[str, str], *, add_server: bool
+) -> ToolCallingModel:
+    prefix = []
+    if add_server:
+        view = next(t for t in tools if t.name == "get_mcp_configuration")
+        args = {
+            "server_name": "one",
+            "server": server,
+            "expected_revision": view.invoke({})["revision"],
+        }
+        prefix = [
+            AIMessage(
+                content="", tool_calls=[{"name": "update_mcp_server", "args": args, "id": "edit"}]
+            ),
+            AIMessage(content="Server added."),
+        ]
+    return ToolCallingModel(
+        responses=[
+            *prefix,
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "authenticate_mcp_server",
+                        "args": {"server_name": "one"},
+                        "id": "auth",
+                    }
+                ],
+            ),
+            AIMessage(content="Signed in."),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "authenticate_mcp_server",
+                        "args": {"server_name": "one"},
+                        "id": "retry",
+                    },
+                    {"name": "lookup", "args": {}, "id": "lookup"},
+                ],
+            ),
+            AIMessage(content="Here is the record."),
+        ]
+    )
+
+
+def _drop_authorization_completion(host: TalonHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    handle = host._handle_authorization_event
+
+    async def drop_completion_event(
+        channel: ChannelAdapter, event: AuthorizationEvent, **kwargs: str
+    ) -> str | None:
+        if isinstance(event, AuthorizationCompleted):
+            msg = "Completion handler unavailable"
+            raise OSError(msg)
+        return await handle(channel, event, **kwargs)
+
+    monkeypatch.setattr(host, "_handle_authorization_event", drop_completion_event)
+
+
+@pytest.mark.parametrize("drop_completion", [False, True])
 @pytest.mark.parametrize("add_server", [False, True])
-async def test_held_login_resumes_with_new_tools(tmp_path, monkeypatch, *, add_server: bool):
+async def test_held_login_resumes_with_new_tools(
+    tmp_path, monkeypatch, *, add_server: bool, drop_completion: bool
+):
     path = tmp_path / "mcp.json"
     server = {"url": "https://example.test", "auth": "oauth"}
     if not add_server:
         path.write_text(json.dumps({"mcpServers": {"one": server}}))
     config = TalonConfig.from_env({"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}, base_home=tmp_path)
     provider = MCPToolProvider(config)
-    prompt_sent, approved = asyncio.Event(), asyncio.Event()
+    prompts = asyncio.Queue()
+    approved = asyncio.Event()
     calls = []
 
     @tool
@@ -420,12 +496,14 @@ async def test_held_login_resumes_with_new_tools(tmp_path, monkeypatch, *, add_s
     async def login(*_args: object, **_kwargs: object):
         attempt = current_authorization_attempt()
         attempt.binding = AuthorizationBinding(
-            "one", "auth", asyncio.get_running_loop().time() + 30
+            "one", current_authorization_invocation(), asyncio.get_running_loop().time() + 30
         )
         handler = current_authorization_handler()
         await handler(AuthorizationURL(attempt.binding, "https://example.test/authorize"))
-        prompt_sent.set()
+        prompts.put_nowait(None)
         assert await handler(CallbackURLRequested(attempt.binding)) == callback
+        if approved.is_set():
+            return False
         attempt.completed = True
         approved.set()
         return True
@@ -433,40 +511,8 @@ async def test_held_login_resumes_with_new_tools(tmp_path, monkeypatch, *, add_s
     monkeypatch.setattr("deepagents_talon.mcp.load_mcp_tools", discover)
     monkeypatch.setattr("deepagents_talon.mcp._open_authenticated_session", login)
     tools = (await provider.load()).tools
-    prefix = []
-    if add_server:
-        view = next(t for t in tools if t.name == "get_mcp_configuration")
-        args = {
-            "server_name": "one",
-            "server": server,
-            "expected_revision": view.invoke({})["revision"],
-        }
-        prefix = [
-            AIMessage(
-                content="", tool_calls=[{"name": "update_mcp_server", "args": args, "id": "edit"}]
-            ),
-            AIMessage(content="Server added."),
-        ]
-    model = ToolCallingModel(
-        responses=[
-            *prefix,
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "authenticate_mcp_server",
-                        "args": {"server_name": "one"},
-                        "id": "auth",
-                    }
-                ],
-            ),
-            AIMessage(content="Signed in."),
-            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "lookup"}]),
-            AIMessage(content="Here is the record."),
-        ]
-    )
     runtime = DeepAgentRuntime(
-        model=model,
+        model=_held_login_model(tools, server, add_server=add_server),
         assistant_dir=tmp_path,
         tools=tools,
         refresh_tools=provider.refresh_if_needed,
@@ -481,21 +527,27 @@ async def test_held_login_resumes_with_new_tools(tmp_path, monkeypatch, *, add_s
     )
     channel = RecordingChannel(provider="telegram")
     host = TalonHost(config=config, agent=runtime, channels=[channel])
+    if drop_completion:
+        _drop_authorization_completion(host, monkeypatch)
     await host.start()
     try:
         await host.receive_message(
             channel, ChannelMessage("chat", "Sign in and look up the record.", sender_id="owner")
         )
-        await asyncio.wait_for(prompt_sent.wait(), 5)
+        await asyncio.wait_for(prompts.get(), 5)
         turn = host._tasks["telegram:chat"]
-        assert not turn.done()
+        await host.receive_message(channel, ChannelMessage("chat", callback, sender_id="owner"))
+        await asyncio.wait_for(prompts.get(), 5)
         await host.receive_message(channel, ChannelMessage("chat", callback, sender_id="owner"))
         await asyncio.wait_for(turn, 5)
         assert calls == ["lookup"]
-        reply = "Signed in.\n\nHere is the record."
+        assert (("chat", "MCP server `one` is authorized.") in channel.sent) is not drop_completion
         assert channel.sent[-2:] == [
-            ("chat", "MCP server `one` is authorized."),
-            ("chat", "Server added.\n\n" + reply if add_server else reply),
+            ("chat", "Authorization for MCP server `one` failed."),
+            (
+                "chat",
+                ("Server added.\n\n" if add_server else "") + "Signed in.\n\nHere is the record.",
+            ),
         ]
     finally:
         await host.stop()

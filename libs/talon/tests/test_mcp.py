@@ -25,6 +25,7 @@ from deepagents_talon.authorization import (
     AuthorizationBinding,
     AuthorizationCompleted,
     AuthorizationEvent,
+    AuthorizationFailed,
     DeviceCode,
     current_authorization_attempt,
     reset_authorization_handler,
@@ -583,9 +584,12 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
     assert await provider.refresh_if_needed() is None
 
 
+@pytest.mark.parametrize("device", [False, True])
 async def test_mcp_tool_provider_forces_explicit_reauthentication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    device: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -600,10 +604,10 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
         _server_name: str,
         _server: object,
         *,
-        channel_authorization: bool,
-        force_authorization: bool,
+        channel_authorization: bool = False,
+        force_authorization: bool = False,
     ) -> tuple[dict[str, object], str]:
-        assert channel_authorization is True
+        assert channel_authorization is force_authorization
         assert current_authorization_attempt() is not None
         forced.append(force_authorization)
         return {}, "streamable_http"
@@ -611,19 +615,23 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
     async def complete_authorization(_client: object) -> None:
         attempt = current_authorization_attempt()
         assert attempt is not None
+        if attempt.completed:
+            return
         attempt.binding = AuthorizationBinding(
             server_name="notion",
             invocation_id="tool-call",
             expires_at=asyncio.get_running_loop().time() + 30,
         )
         attempt.completed = True
+        if device:
+            raise DeviceAuthorizationCompletedError
 
     monkeypatch.setattr("deepagents_talon.mcp._connection", connection)
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_authorization)
 
     result = await provider._authenticate("notion", "tool-call", reauthenticate=True)
 
-    assert forced == [True]
+    assert forced == ([True, False] if device else [True])
     assert result == {"status": "completed", "server_name": "notion"}
     await _assert_refresh_scheduled(provider, monkeypatch)
 
@@ -661,9 +669,10 @@ def _provider_with_post_persistence_error(
 
 
 @pytest.mark.parametrize("exception_type", [RuntimeError, KeyError])
-async def test_mcp_tool_provider_refreshes_after_credentials_persist(
+async def test_mcp_tool_provider_reports_session_failure_after_credentials_persist(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     exception_type: type[BaseException],
 ) -> None:
     provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, exception_type)
@@ -675,15 +684,24 @@ async def test_mcp_tool_provider_refreshes_after_credentials_persist(
 
     token = set_authorization_handler(authorize)
     try:
-        result = await provider._authenticate("notion", "tool-call")
+        with track_mcp_changes(interactive=True) as turn:
+            result = await provider._authenticate("notion", "tool-call")
     finally:
         reset_authorization_handler(token)
 
-    assert result == {"status": "completed", "server_name": "notion"}
+    assert result["status"] == "failed"
+    assert result["server_name"] == "notion"
+    assert "credentials were saved, but the session failed to open" in result["message"]
+    assert any(
+        record.levelno == logging.WARNING
+        and "session failed after credentials were saved" in record.message
+        for record in caplog.records
+    )
+    assert not turn.logged_in
+    assert not turn.edited
+    await asyncio.sleep(0)
     await _assert_refresh_scheduled(provider, monkeypatch)
-    assert [type(event) for event in events] == [AuthorizationCompleted]
-    assert isinstance(events[0], AuthorizationCompleted)
-    assert not events[0].terminal
+    assert [type(event) for event in events] == [AuthorizationFailed]
 
 
 async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persist(

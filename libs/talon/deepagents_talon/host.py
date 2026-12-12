@@ -33,6 +33,7 @@ from deepagents_talon.authorization import (
     AuthorizationURL,
     CallbackURLRequested,
     DeviceCode,
+    current_authorization_attempt,
 )
 from deepagents_talon.channels.base import (
     ChannelExposure,
@@ -2664,6 +2665,10 @@ class TalonHost:
             channel_conversation_id=reply_conversation_id,
             sender_id=sender_id,
         )
+        release = partial(self._release_callback_authorization, pending)
+        attempt = current_authorization_attempt()
+        if attempt is not None and attempt.binding == event.binding:
+            attempt.release = release
         result = await send_with_retry(
             lambda: channel.send_message(
                 reply_conversation_id,
@@ -2678,11 +2683,19 @@ class TalonHost:
             )
         )
         if not result.success:
-            if self._pending_authorizations.get(agent_conversation_id) is pending:
-                del self._pending_authorizations[agent_conversation_id]
-            self._authorization_flows.pop(agent_conversation_id, None)
+            release()
             msg = "Could not deliver MCP authorization request"
             raise RuntimeError(msg)
+
+    def _release_callback_authorization(self, pending: _PendingAuthorization) -> None:
+        conversation_id = pending.agent_conversation_id
+        if self._pending_authorizations.get(conversation_id) is pending:
+            del self._pending_authorizations[conversation_id]
+        if not pending.future.done():
+            pending.future.cancel()
+        flow = self._authorization_flows.get(conversation_id)
+        if flow is not None and flow.binding is pending.binding:
+            del self._authorization_flows[conversation_id]
 
     async def _await_authorization_callback(
         self,

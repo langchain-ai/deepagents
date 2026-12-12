@@ -307,17 +307,18 @@ class MCPToolProvider:
         """Schedule an MCP configuration reload before the next agent turn."""
         self._refresh_revision += 1
 
-    def _catalog_changed(self, *, login: bool = False) -> None:
+    def _catalog_changed(self, *, login: bool = False, resume: bool = True) -> None:
         turn = _CHANGE_TURN.get()
         if turn is None or _IN_SUBAGENT.get():
             self.request_refresh()
         else:
             # A write finishing after cancellation registers on an already completed future.
             turn.finished.add_done_callback(lambda _: self.request_refresh())
-            if login:
-                turn.logged_in = True
-            else:
-                turn.edited = True
+            if resume:
+                if login:
+                    turn.logged_in = True
+                else:
+                    turn.edited = True
 
     async def _reload(self, *, force: bool) -> Sequence[BaseTool] | None:
         async with self._lock:
@@ -428,6 +429,7 @@ class MCPToolProvider:
                 "message": "Configure this remote MCP server with auth set to oauth, then reload.",
             }
         attempt = AuthorizationAttempt()
+        opened = False
         try:
             path = mcp_config_path(self._config)
             servers = _load_config(path, self._config.env)
@@ -443,44 +445,46 @@ class MCPToolProvider:
                     force_authorization=reauthenticate,
                 ),
                 attempt=attempt,
+                require_session=True,
             )
             if not opened:
                 return {"status": "failed", "server_name": server_name}
-        except (
-            ExceptionGroup,
-            HTTPError,
-            MCPHTTPError,
-            MCPError,
-            OAuthFlowError,
-            OSError,
-            RuntimeError,
-            TimeoutError,
-            TypeError,
-            ValueError,
-        ) as exc:
-            if not attempt.completed:
+        except Exception as exc:
+            if attempt.completed:
+                message = (
+                    "MCP credentials were saved, but the session failed to open. "
+                    f"{format_login_error(exc)}"
+                )
+                logger.warning(
+                    "MCP session failed after credentials were saved for %s (%s)",
+                    server_name,
+                    type(exc).__name__,
+                )
+            elif isinstance(
+                exc,
+                (
+                    ExceptionGroup,
+                    HTTPError,
+                    MCPHTTPError,
+                    MCPError,
+                    OAuthFlowError,
+                    OSError,
+                    RuntimeError,
+                    TimeoutError,
+                    TypeError,
+                    ValueError,
+                ),
+            ):
+                message = format_login_error(exc)
                 logger.warning(
                     "MCP login failed before authorization completed (%s)", type(exc).__name__
                 )
-                return {
-                    "status": "failed",
-                    "server_name": server_name,
-                    "message": format_login_error(exc),
-                }
-            logger.debug(
-                "MCP authorization session failed after credentials persisted",
-                exc_info=True,
-            )
-        except Exception:
-            if not attempt.completed:
+            else:
                 raise
-            logger.debug(
-                "MCP authorization session failed after credentials persisted",
-                exc_info=True,
-            )
+            return {"status": "failed", "server_name": server_name, "message": message}
         finally:
             if attempt.completed:
-                self._catalog_changed(login=True)
+                self._catalog_changed(login=True, resume=opened)
         status = (
             "completed"
             if attempt.completed
@@ -723,7 +727,15 @@ async def _open_authenticated_session(
     )
     if transport not in {"sse", "streamable_http"}:
         return False
-    await _open_mcp_session(FastMCPClient(connection))
+    try:
+        await _open_mcp_session(FastMCPClient(connection))
+    except (DeviceAuthorizationCompletedError, ExceptionGroup) as exc:
+        if not all(
+            isinstance(leaf, DeviceAuthorizationCompletedError) for leaf in _exception_leaves(exc)
+        ):
+            raise
+        connection, _ = await _connection(server_name, server)
+        await _open_mcp_session(FastMCPClient(connection))
     return True
 
 
@@ -762,6 +774,7 @@ async def _run_authorized[AuthorizedResult](
     operation: Callable[[], Awaitable[AuthorizedResult]],
     *,
     attempt: AuthorizationAttempt | None = None,
+    require_session: bool = False,
 ) -> AuthorizedResult:
     attempt = attempt or AuthorizationAttempt()
     invocation_token = set_authorization_invocation(invocation_id)
@@ -776,7 +789,7 @@ async def _run_authorized[AuthorizedResult](
         raise
     except Exception as exc:
         if attempt.completed:
-            await _finish_authorization(attempt)
+            await _finish_authorization(attempt, reason="error" if require_session else None)
             raise
         if attempt.binding is not None:
             await _finish_authorization(attempt, reason=_authorization_failure_reason(exc))
@@ -787,6 +800,8 @@ async def _run_authorized[AuthorizedResult](
         await _finish_authorization(attempt)
         return result
     finally:
+        if attempt.release is not None:
+            attempt.release()
         reset_authorization_attempt(attempt_token)
         reset_authorization_invocation(invocation_token)
 

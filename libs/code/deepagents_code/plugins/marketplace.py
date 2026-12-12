@@ -12,7 +12,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from deepagents_code.plugins._json import json_object
@@ -44,6 +44,11 @@ if TYPE_CHECKING:
     from typing import IO
 
 logger = logging.getLogger(__name__)
+
+_SUPPORTED_PLUGIN_SOURCES = ", ".join(
+    ("local", *get_args(ExternalPluginRepositorySourceType))
+)
+"""Plugin source types a marketplace entry can use, for skip messages."""
 
 _MARKETPLACE_RELATIVE_PATHS = (
     Path(".claude-plugin") / "marketplace.json",
@@ -715,14 +720,9 @@ def _parse_plugin_source(
         return LocalPluginSource(source_type="local", path=path)
     source_type = _external_plugin_repository_source_type(kind)
     if source_type is None:
-        reason = (
-            " (dcode does not run marketplace commands to locate plugins)"
-            if kind == "command"
-            else ""
-        )
         warnings.append(
             f"Skipping marketplace plugin {plugin_name!r}: "
-            f"unsupported source {kind!r}{reason}"
+            f"unsupported source {kind!r} (supported: {_SUPPORTED_PLUGIN_SOURCES})"
         )
         return None
     repo, repo_valid = _optional_source_string(

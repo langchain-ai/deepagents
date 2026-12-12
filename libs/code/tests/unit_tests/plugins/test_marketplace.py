@@ -394,7 +394,7 @@ def test_materialize_plugin_source_logs_rejected_paths(
     )
 
 
-def test_load_marketplace_skips_command_source_without_warning_log(
+def test_load_marketplace_skips_unsupported_source_without_warning_log(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     manifest = tmp_path / ".claude-plugin" / "marketplace.json"
@@ -406,8 +406,8 @@ def test_load_marketplace_skips_command_source_without_warning_log(
                 "plugins": [
                     {"name": "kept", "source": "./kept"},
                     {
-                        "name": "xcode",
-                        "source": {"source": "command", "command": "xcrun agent"},
+                        "name": "unsupported",
+                        "source": {"source": "command", "command": "locate-plugin"},
                     },
                 ],
             }
@@ -420,8 +420,8 @@ def test_load_marketplace_skips_command_source_without_warning_log(
     assert [plugin.name for plugin in marketplace.plugins] == ["kept"]
     assert marketplace.warnings == (
         (
-            "Skipping marketplace plugin 'xcode': unsupported source 'command' "
-            "(dcode does not run marketplace commands to locate plugins)"
+            "Skipping marketplace plugin 'unsupported': unsupported source 'command' "
+            "(supported: local, github, git-subdir, url)"
         ),
     )
     assert not caplog.records

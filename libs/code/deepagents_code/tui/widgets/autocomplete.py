@@ -993,6 +993,16 @@ class FuzzyFileController:
             self._file_cache = _scope_files_to_cwd(files, self._project_root, self._cwd)
         return self._file_cache
 
+    @property
+    def indexed_file_count(self) -> int | None:
+        """Number of files that one search scores.
+
+        `None` while the file cache is cold. The next search then lists the
+        project files first, which can take much longer than scoring them.
+        """
+        files = self._file_cache
+        return None if files is None else len(files)
+
     def refresh_cache(self) -> None:
         """Force refresh of file cache."""
         self._cache_generation += 1

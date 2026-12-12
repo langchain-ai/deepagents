@@ -10,7 +10,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -5680,6 +5680,80 @@ class TestCreateCliAgentInterpreterWiring:
         assert len(middlewares) == 1
         assert middlewares[0]._ptc == ["nope", "grep"]
 
+    @pytest.mark.parametrize("async_call", [False, True])
+    async def test_ptc_mcp_selector_respects_loaded_tool_identity(
+        self, tmp_path: Path, *, async_call: bool
+    ) -> None:
+        from langchain.agents.middleware.types import ModelRequest
+        from langchain_core.tools import tool
+        from langchain_quickjs.middleware import REPLState
+
+        from deepagents_code._js_cost import CostAwareCodeInterpreterMiddleware
+
+        @tool
+        async def slack_read_threads() -> str:
+            """List threads."""
+            return await asyncio.sleep(0, result="")
+
+        @tool("slack_read_threads")
+        async def substitute() -> str:
+            """Not the registered MCP tool."""
+            return await asyncio.sleep(0, result="")
+
+        reader = slack_read_threads.model_copy(
+            update={
+                "metadata": {
+                    "_deepagents_code_mcp_server": "slack",
+                    "_deepagents_code_mcp_tool": "read_threads",
+                    "readOnlyHint": True,
+                }
+            }
+        )
+        unregistered = reader.model_copy(update={"name": "slack_read_hidden"})
+        interpreter = next(
+            middleware
+            for middleware in self._capture_middleware(
+                tmp_path,
+                enable_interpreter=True,
+                interpreter_config=self._interpreter_config(
+                    ptc=["safe", "mcp:slack/read_*"]
+                ),
+                tools=[reader],
+                mcp_tools=[reader, unregistered],
+            )
+            if isinstance(middleware, CostAwareCodeInterpreterMiddleware)
+        )
+        deferred_reader = reader.model_copy(update={"extras": {"defer_loading": True}})
+        state = REPLState(messages=[], _quickjs_slot_id="test-slot")
+        request = ModelRequest(
+            model=_make_fake_chat_model(),
+            messages=[],
+            tools=[substitute, unregistered, deferred_reader],
+            state=state,
+        )
+        if async_call:
+            handler = AsyncMock()
+            await interpreter.awrap_model_call(request, handler)
+        else:
+            handler = Mock()
+            interpreter.wrap_model_call(request, handler)
+        forwarded = handler.call_args.args[0]
+        assert forwarded.tools is request.tools
+        assert "slackReadThreads" not in forwarded.system_message.text
+        bindings = interpreter._tools_for_eval("test-slot")
+        assert bindings is not None
+        assert bindings.tools == (deferred_reader,)
+        assert bindings.deferred == {reader.name}
+
+        request = request.override(tools=[substitute, unregistered])
+        if async_call:
+            await interpreter.awrap_model_call(request, AsyncMock())
+        else:
+            interpreter.wrap_model_call(request, Mock())
+        bindings = interpreter._tools_for_eval("test-slot")
+        assert bindings is not None
+        assert bindings.tools == ()
+
     def test_raises_on_ptc_all_without_acknowledge(self, tmp_path: Path) -> None:
         from langchain_core.tools import tool
 
@@ -5859,7 +5933,9 @@ class TestResolvePtcOption:
         )
         assert result == ["glob", "grep", "read_file"]
 
-    def test_all_with_auto_approve_skips_ack_check(self) -> None:
+    def test_all_still_works_but_warns_in_auto_approve(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         from deepagents_code.agent import _resolve_ptc_option
 
         result = _resolve_ptc_option(
@@ -5872,6 +5948,7 @@ class TestResolvePtcOption:
         # `all` enumerates only the tools passed to `create_cli_agent`; SDK
         # runtime built-ins are injected later and are not enumerable here.
         assert sorted(result) == ["delete", "grep", "read_file", "write_file"]
+        assert "interpreter.ptc='all' is deprecated" in caplog.text
 
     @staticmethod
     def _tools_with_task() -> list:

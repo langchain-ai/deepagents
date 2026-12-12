@@ -2955,7 +2955,7 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
     ConfigOption(
         key="interpreter.ptc",
         group="Interpreter",
-        summary="Programmatic tool-calling allowlist ('safe', 'all', or names).",
+        summary="PTC allowlist: tool names, 'safe', or read-only MCP selectors.",
         kind=OptionKind.PTC_DELEGATE,
         default=INTERPRETER_PTC_DEFAULT,
         toml_keys=("interpreter", "ptc"),
@@ -2965,7 +2965,7 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
     ConfigOption(
         key="interpreter.ptc_acknowledge_unsafe",
         group="Interpreter",
-        summary="Acknowledge exposing every tool when interpreter.ptc='all'.",
+        summary="Acknowledge the unsafe legacy interpreter.ptc='all' preset.",
         kind=OptionKind.BOOL,
         default=INTERPRETER_PTC_ACKNOWLEDGE_UNSAFE_DEFAULT,
         toml_keys=("interpreter", "ptc_acknowledge_unsafe"),

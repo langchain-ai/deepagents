@@ -318,6 +318,19 @@ Non-interactive mode (`-n` or piped stdin) does not ask for human tool approvals
     These counts do not account for expansion during HTML escaping, provider tokenization, or a provider-specific request budget. Labels such as "context data, not instructions" and escaping preserve message structure. They do not prevent the model from interpreting natural-language content as instructions. This flow has no provider-transmission confirmation.
 - **Crossing mechanism**: `DeepAgentsApp._persist_goal_rubric_state` writes state and notices to the checkpoint; `GoalToolsMiddleware._notice_update` and `_request_with_goal_notice` append them to the persisted or transient model-message list.
 
+#### Programmatic tool calling (`js_eval`)
+
+Calls made inside `js_eval` do not run the regular per-tool approval checks. An exact tool name in `[interpreter].ptc` is an explicit grant. Use `safe` to include the built-in read-only file tools.
+
+```toml
+[interpreter]
+ptc = ["safe", "mcp:linear", "mcp:slack/slack_read_*"]
+```
+
+`mcp:linear` selects eligible tools from the MCP server configured as `linear`; `mcp:slack/slack_read_*` matches original MCP tool names on the `slack` server. The server name must be literal. Global globs and wildcard server names are rejected. Selectors only apply to loaded tools that pass dcode's existing read-only annotation check. They don't enable servers or override server trust, `allowedTools`, `disabledTools`, or skill-only visibility. Annotations are server claims, not guarantees; use selectors only with trusted servers. A server can add new matching read-only tools, so use exact registered names to pin the set. Tools requiring approval must be listed by exact registered name to grant PTC access.
+
+The standalone `all` preset is deprecated. It still uses the existing unsafe acknowledgement and only covers tools registered at agent build time, not SDK tools added later. Migrate to `safe` and an explicit list of tools or server selectors.
+
 #### TB13: Managed Config → Runtime
 
 - **Inside**: The resolver reads one fixed OS path. The writer rejects that path, so the managed source is read-only by guard and not only by convention. Valid managed values take the highest precedence. The rules are:

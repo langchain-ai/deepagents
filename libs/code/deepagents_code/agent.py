@@ -1069,14 +1069,13 @@ def _resolve_ptc_option(
                     "interpreter_ptc='all' exposes every host tool to PTC "
                     "calls that bypass HITL approval. Set "
                     "interpreter_ptc_acknowledge_unsafe=True (or use "
-                    "auto_approve=True) to opt in."
+                    "auto_approve=True) to opt in, or migrate to an explicit list."
                 )
                 raise ValueError(msg)
-            # `all` can only enumerate the tools passed to `create_cli_agent`;
-            # SDK runtime built-ins (filesystem, `task`, …) are injected later
-            # and are not enumerable here. Exposing them under `all` needs an
-            # "expose everything" sentinel in `CodeInterpreterMiddleware`
-            # (tracked in langchain-ai/deepagents#3847).
+            logger.warning(
+                "interpreter.ptc='all' is deprecated; use an explicit tool list "
+                "with the optional 'safe' preset and mcp:<server> selectors."
+            )
             included = sorted(live_set)
             write_included = sorted(_INTERPRETER_WRITE_TOOLS & live_set)
             if write_included:
@@ -3269,10 +3268,24 @@ def create_cli_agent(
         )
 
         from deepagents_code._js_cost import CostAwareCodeInterpreterMiddleware
+        from deepagents_code._ptc_selectors import expand_mcp_selectors
 
         interpreter = interpreter_config or InterpreterConfig.from_resolver()
+        ptc = interpreter.ptc
+        mcp_ptc_bindings: dict[str, BaseTool] = {}
+        if isinstance(ptc, list):
+            registered = {id(tool) for tool in tools}
+            ptc, mcp_ptc_bindings = expand_mcp_selectors(
+                ptc,
+                [
+                    tool
+                    for tool in mcp_tools
+                    if id(tool) in registered
+                    and tool.name not in (resolved_interrupt_on or ())
+                ],
+            )
         ptc_names = _resolve_ptc_option(
-            interpreter.ptc,
+            ptc,
             tools=tools,
             acknowledge_unsafe=interpreter.ptc_acknowledge_unsafe,
             auto_approve=auto_approve,
@@ -3284,16 +3297,16 @@ def create_cli_agent(
         # `LangChainBetaWarning` on every instantiation. We intentionally use it
         # and the warning is not actionable for users, so suppress it.
         with suppress_langchain_beta_warning():
-            agent_middleware.append(
-                CostAwareCodeInterpreterMiddleware(
-                    tool_name="js_eval",
-                    timeout=interpreter.timeout_seconds,
-                    memory_limit=interpreter.memory_limit_mb * 1024 * 1024,
-                    max_ptc_calls=interpreter.max_ptc_calls,
-                    max_result_chars=interpreter.max_result_chars,
-                    ptc=ptc_option,
-                )
+            code_interpreter = CostAwareCodeInterpreterMiddleware(
+                tool_name="js_eval",
+                timeout=interpreter.timeout_seconds,
+                memory_limit=interpreter.memory_limit_mb * 1024 * 1024,
+                max_ptc_calls=interpreter.max_ptc_calls,
+                max_result_chars=interpreter.max_result_chars,
+                ptc=ptc_option,
             )
+        code_interpreter.bind_mcp_ptc(mcp_ptc_bindings)
+        agent_middleware.append(code_interpreter)
 
     # Local context middleware (git info, directory tree, etc.).
     if isinstance(backend, (_ExecutableBackend, _AsyncExecutableBackend)):

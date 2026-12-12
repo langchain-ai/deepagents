@@ -7706,6 +7706,25 @@ class _LazyProxy:
         """Forward patch cleanup to the initialized singleton."""
         delattr(self._factory(), name)
 
+    # Implicit dunder lookup bypasses `__getattr__`, so `with proxy:` needs
+    # explicit forwarding. Rich's `FileProxy` (installed on stdout/stderr by
+    # `Live`) does `with console:` on every write.
+    def __enter__(self) -> object:
+        """Forward context-manager entry to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__enter__` returns.
+        """
+        return self._factory().__enter__()  # ty: ignore[unresolved-attribute]
+
+    def __exit__(self, *exc_info: object) -> object:
+        """Forward context-manager exit to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__exit__` returns.
+        """
+        return self._factory().__exit__(*exc_info)  # ty: ignore[unresolved-attribute]
+
 
 credentials = cast("Credentials", _LazyProxy(_get_credentials))
 runtime_state = cast("RuntimeState", _LazyProxy(_get_runtime_state))

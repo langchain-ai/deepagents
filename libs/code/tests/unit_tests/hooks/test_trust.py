@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+import textwrap
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -229,6 +232,32 @@ async def test_runtime_refuses_loaded_project_hooks_without_trust(
 
     with pytest.raises(PermissionError, match="workspace trust"):
         await runtime.invoke(invocation)
+
+
+def test_no_project_hooks_defers_validation(tmp_path: Path) -> None:
+    """Checking an empty workspace must not import hooks validation."""
+    (tmp_path / ".git").mkdir()
+    code = """
+        import sys
+        from deepagents_code.main import _check_project_hooks_trust
+
+        policy = _check_project_hooks_trust()
+        assert not policy.session_grants
+        assert policy.consult_store
+        for name in (
+            "deepagents_code.hooks.loading",
+            "deepagents_code.hooks.models.domain",
+            "deepagents_code.hooks.models.trust",
+            "pydantic",
+        ):
+            assert name not in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        cwd=tmp_path,
+        check=True,
+        timeout=30,
+    )
 
 
 def test_non_git_workspace_without_hooks_skips_prompt(

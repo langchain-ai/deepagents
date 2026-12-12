@@ -30,7 +30,6 @@ if TYPE_CHECKING:
     from deepagents_code.app import AppResult
     from deepagents_code.approval_mode import ApprovalMode
     from deepagents_code.client.headless_resume import ResumeRequest
-    from deepagents_code.client.launch.server_manager import PrespawnedServer
     from deepagents_code.config import Glyphs
     from deepagents_code.configuration.resolver import ConfigResolver
     from deepagents_code.configuration.types import ProviderStatus
@@ -2399,7 +2398,7 @@ def build_parser() -> argparse.ArgumentParser:
         make_help_action=_make_help_action,
     )
 
-    from deepagents_code.plugins.commands_cli import setup_plugin_parser
+    from deepagents_code.client.commands.plugin import setup_plugin_parser
 
     setup_plugin_parser(
         subparsers,
@@ -3281,41 +3280,6 @@ def _resolve_summarization_model(spec: str | None) -> str | None:
     return ModelConfig.load().summarization_default_model
 
 
-async def _prespawn_server(
-    server_kwargs: dict[str, Any], *, cwd: Path, thread_id: str | None
-) -> PrespawnedServer | None:
-    """Spawn the app's server before the app module loads.
-
-    The app module takes about a second to import, and the server subprocess
-    is the slowest startup step. Spawning first lets the two overlap.
-
-    Args:
-        server_kwargs: Keyword arguments for `start_server_and_get_agent`.
-        cwd: Launch directory the app binds to the server.
-        thread_id: Session thread, so the launch logs reach its debug log.
-
-    Returns:
-        The paused server start, or `None` when the managed `rg` needs an
-            install or check. The app must then spawn after that install so
-            the server inherits the managed `rg` on `PATH`.
-    """
-    try:
-        if _should_ensure_managed_ripgrep():
-            return None
-    except OSError:
-        return None
-
-    from deepagents_code.client.launch.server_manager import PrespawnedServer
-
-    if thread_id:
-        from deepagents_code._debug import bind_debug_logging_to_thread
-
-        bind_debug_logging_to_thread(thread_id)
-    prespawned = PrespawnedServer(**server_kwargs, cwd=str(cwd))
-    await prespawned.wait_spawned()
-    return prespawned
-
-
 async def run_textual_cli_async(
     assistant_id: str,
     *,
@@ -3585,14 +3549,7 @@ async def run_textual_cli_async(
             "trust_project_mcp": trust_project_mcp,
         }
 
-    # The interactive CLI captures its launch directory once, for both the
-    # early server spawn and the app.
     launch_cwd = Path.cwd()
-    prespawned = None
-    if not defer_server_start and resume_thread is None:
-        prespawned = await _prespawn_server(
-            server_kwargs, cwd=launch_cwd, thread_id=thread_id
-        )
     try:
         from deepagents_code.app import run_textual_app
 
@@ -3617,7 +3574,6 @@ async def run_textual_cli_async(
             interpreter_arg=interpreter_arg,
             defer_server_start=defer_server_start,
             hook_trust=hook_trust,
-            prespawned_server=prespawned,
         )
     except Exception as e:
         logger.debug("App error", exc_info=True)
@@ -3636,11 +3592,6 @@ async def run_textual_cli_async(
         if isinstance(e, TextualAppError):
             return e.result
         return AppResult(return_code=1, thread_id=thread_id)
-    finally:
-        # Reaps a server the app never adopted, e.g. on an exit before the
-        # startup worker ran. A no-op once the app owns the server.
-        if prespawned is not None:
-            await prespawned.aclose()
 
     return result
 
@@ -5151,10 +5102,10 @@ def _check_project_hooks_trust(
     """
     from rich.console import Console
 
-    from deepagents_code.hooks.loading import project_hooks_path, user_hooks_path
     from deepagents_code.hooks.trust import (
         WorkspaceTrust,
         is_project_hooks_trusted,
+        project_hooks_path,
         trust_project_hooks,
     )
     from deepagents_code.project_utils import ProjectContext
@@ -5163,12 +5114,15 @@ def _check_project_hooks_trust(
         context = ProjectContext.from_user_cwd(Path.cwd())
         project_root = context.project_root or context.user_cwd
         config_path = project_hooks_path(project_root)
+        if not config_path.is_file():
+            return WorkspaceTrust.none()
+
+        from deepagents_code.hooks.loading import user_hooks_path
+
         if config_path.resolve(strict=False) == user_hooks_path().resolve(strict=False):
             # Running from the user config's parent makes the user hooks path
             # look project-scoped. It needs no trust decision and must not be
             # granted project trust under the wrong provenance.
-            return WorkspaceTrust.none()
-        if not config_path.is_file():
             return WorkspaceTrust.none()
     except OSError:
         logger.warning("Could not inspect project hooks configuration", exc_info=True)

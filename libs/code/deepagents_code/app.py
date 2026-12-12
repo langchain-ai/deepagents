@@ -1176,7 +1176,6 @@ if TYPE_CHECKING:
     from deepagents_code._terminal_stderr import TerminalStderrGuard
     from deepagents_code.approval_mode import ApprovalMode
     from deepagents_code.client.launch.server import ServerProcess
-    from deepagents_code.client.launch.server_manager import PrespawnedServer
     from deepagents_code.client.remote_client import RemoteAgent
     from deepagents_code.client.session_cost import SessionCost
     from deepagents_code.cold_cache import (
@@ -3644,7 +3643,6 @@ class DeepAgentsApp(App):
         hook_trust: WorkspaceTrust | None = None,
         title: str | None = None,
         sub_title: str | None = None,
-        prespawned_server: PrespawnedServer | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the Deep Agents application.
@@ -3728,9 +3726,6 @@ class DeepAgentsApp(App):
                 substituted; otherwise the parent default is used.
 
                 Reassigning `app.sub_title` at runtime updates the header live.
-            prespawned_server: A server start already spawned for
-                `server_kwargs`. The startup worker adopts it instead of
-                spawning another; the caller reaps it if the app never does.
             **kwargs: Additional arguments passed to parent
         """
         super().__init__(**kwargs)
@@ -4097,8 +4092,6 @@ class DeepAgentsApp(App):
         if server_kwargs is not None:
             server_kwargs["cwd"] = self._cwd
         self._server_kwargs = server_kwargs
-        self._prespawned_server = prespawned_server
-        """Server start spawned before the app loaded; consumed on adoption."""
         self._thread_leases: dict[str, ThreadLease] = {}
         if (
             self._server_kwargs is None
@@ -4956,7 +4949,7 @@ class DeepAgentsApp(App):
         """
 
         self._startup_task: asyncio.Task[None] | None = None
-        """Startup task reference (set in on_mount)."""
+        """Startup task reference (set after the first refresh)."""
 
         self._external_event_source: EventSource | None = None
         """External event source created when its env var is enabled.
@@ -5332,41 +5325,8 @@ class DeepAgentsApp(App):
                 dependency_result=dependency_result,
             )
 
-        # Pre-import `html.entities` on the main thread before the worker
-        # starts. Python 3.14 replaced the global import lock with per-module
-        # locks; a worker importing `markdown_it` (which transitively pulls
-        # `html.entities`) can race main-thread code looking up `html` *while
-        # `html` itself is still being initialized*, raising `KeyError: 'html'`
-        # from `_find_and_load_unlocked`.
-        import html.entities  # noqa: F401
-
-        # Prewarm heavy imports in a thread while the first frame renders.
-        # The user can't type yet, so GIL contention is harmless.  By the
-        # time _post_paint_init fires its inline imports are dict lookups.
-        # Handle is captured so `_await_prewarm_imports` can block on it.
-        self._prewarm_worker = self.run_worker(
-            asyncio.to_thread(self._prewarm_deferred_imports),
-            exclusive=True,
-            group="startup-import-prewarm",
-        )
-        self.run_worker(
-            self._install_deferred_langsmith_redaction(),
-            group="startup-langsmith-redaction",
-        )
-
-        # Start branch resolution immediately — the thread launches now
-        # (during on_mount) so by the time the first frame finishes painting
-        # the filesystem probe is already done. _post_paint_init fires the
-        # remaining startup workers afterward.
-        self._startup_task = asyncio.create_task(
-            self._resolve_git_branch_and_continue(),
-        )
-
-        # Start the server right after first paint, without waiting on the
-        # git probe and `_post_paint_init`. The subprocess is the slowest
-        # startup step, so any work queued ahead of it delays the prompt.
-        if self._server_kwargs is not None and not self._server_startup_deferred:
-            self.call_after_refresh(self._start_server_worker)
+        self.call_after_refresh(self._start_background_workers)
+        self.call_after_refresh(self._post_paint_init)
 
         self._maybe_start_external_event_source()
 
@@ -5642,6 +5602,29 @@ class DeepAgentsApp(App):
 
         refresh_task.add_done_callback(_finalize_git_branch_refresh)
 
+    def _start_background_workers(self) -> None:
+        """Register the prewarm worker before starting its consumers after paint."""
+        # Pre-import `html.entities` on the main thread before the worker
+        # starts. Python 3.14 replaced the global import lock with per-module
+        # locks; a worker importing `markdown_it` (which transitively pulls
+        # `html.entities`) can race main-thread code looking up `html` *while
+        # `html` itself is still being initialized*, raising `KeyError: 'html'`
+        # from `_find_and_load_unlocked`.
+        import html.entities  # noqa: F401
+
+        self._prewarm_worker = self.run_worker(
+            asyncio.to_thread(self._prewarm_deferred_imports),
+            exclusive=True,
+            group="startup-import-prewarm",
+        )
+        if self._server_kwargs is not None and not self._server_startup_deferred:
+            self._start_server_worker()
+        self.run_worker(
+            self._install_deferred_langsmith_redaction(),
+            group="startup-langsmith-redaction",
+        )
+        self._startup_task = asyncio.create_task(self._refresh_git_branch())
+
     def _start_server_worker(self) -> None:
         """Run `_start_server_background` in the startup server worker."""
         if self._lc_thread_id:
@@ -5655,21 +5638,6 @@ class DeepAgentsApp(App):
             exclusive=True,
             group="server-startup",
         )
-
-    async def _resolve_git_branch_and_continue(self) -> None:
-        """Resolve git branch, then schedule remaining init workers.
-
-        Launched via `asyncio.create_task()` during `on_mount` so branch
-        detection runs concurrently with first-paint rendering.
-        `_post_paint_init` is scheduled via `call_after_refresh` regardless
-        of whether branch resolution succeeds.
-        """
-        try:
-            await self._refresh_git_branch()
-        finally:
-            # Always schedule post-paint init — even if branch resolution
-            # fails, the app must still start the session, skills, etc.
-            self.call_after_refresh(self._post_paint_init)
 
     async def _build_ui_adapter_after_prewarm(self) -> None:
         """Build the UI adapter without blocking on the prewarm's import locks."""
@@ -6704,22 +6672,13 @@ class DeepAgentsApp(App):
         if self._server_kwargs is None:
             return
         self._server_kwargs["cwd"] = self._cwd
-        # Spawn the server without waiting for the import prewarm: the
-        # subprocess boots in parallel, and only the health check that follows
-        # imports into the prewarm's module graph on this thread. A server
-        # spawned before the app loaded is adopted instead, exactly once.
-        prespawned, self._prespawned_server = self._prespawned_server, None
-        if prespawned is not None:
-            server_start = prespawned.adopt(after_spawn=self._await_prewarm_imports)
-        else:
-            server_start = start_server_and_get_agent(
-                **self._server_kwargs,  # ty: ignore[invalid-argument-type]
-                after_spawn=self._await_prewarm_imports,
-            )
         # MCP discovery runs once, in the server; `_watch_launch_status` reads
         # its progress after `ServerReady` instead of discovering again here.
         try:
-            server_result: Any = await server_start
+            server_result: Any = await start_server_and_get_agent(
+                **self._server_kwargs,  # ty: ignore[invalid-argument-type]
+                after_spawn=self._await_prewarm_imports,
+            )
         except Exception as exc:  # noqa: BLE001  # reported as a startup failure
             server_result = exc
         if isinstance(server_result, BaseException):
@@ -33720,7 +33679,6 @@ async def run_textual_app(
     hook_trust: WorkspaceTrust | None = None,
     title: str | None = None,
     sub_title: str | None = None,
-    prespawned_server: PrespawnedServer | None = None,
 ) -> AppResult:
     """Run the Textual application.
 
@@ -33786,10 +33744,6 @@ async def run_textual_app(
             `"Deep Agents"` is used.
         sub_title: Override the Textual `App.sub_title` shown in the optional
             header bar.
-        prespawned_server: A server start already spawned for `server_kwargs`,
-            adopted by the app's startup worker.
-
-            The caller must close it after the app exits.
 
     Returns:
         An `AppResult` with the return code and final thread ID.
@@ -33831,7 +33785,6 @@ async def run_textual_app(
         hook_trust=hook_trust,
         title=title,
         sub_title=sub_title,
-        prespawned_server=prespawned_server,
     )
     stderr_guard: TerminalStderrGuard | None = None
     try:

@@ -1153,7 +1153,7 @@ class TestStartupSequence:
         self._clear_goal_auto_accept_prompt_marker()
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1207,7 +1207,7 @@ class TestStartupSequence:
         """The first launch modal should be active and typeable immediately."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1229,7 +1229,7 @@ class TestStartupSequence:
         """Server-ready handling should not steal focus from the launch name field."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1269,7 +1269,7 @@ class TestStartupSequence:
         """The real post-connect startup task should not block name input."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
         app._maybe_drain_deferred = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
@@ -1309,7 +1309,6 @@ class TestStartupSequence:
             server_kwargs={"assistant_id": "agent", "model_name": None},
             model_kwargs={"model_spec": None},
         )
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
         started_groups: list[str | None] = []
 
         def fake_run_worker(work: object, *args: object, **kwargs: object) -> MagicMock:
@@ -1328,7 +1327,6 @@ class TestStartupSequence:
         ):
             async with app.run_test() as pilot:
                 await pilot.pause()
-                await app._post_paint_init()
 
                 assert "server-startup" in started_groups
 
@@ -1349,8 +1347,7 @@ class TestStartupSequence:
         async def stalled_branch_resolution() -> None:
             await branch_gate.wait()
 
-        app._resolve_git_branch_and_continue = stalled_branch_resolution  # ty: ignore
-        app._post_paint_init = AsyncMock()  # ty: ignore
+        app._refresh_git_branch = stalled_branch_resolution  # ty: ignore
         started_groups: list[str | None] = []
 
         def fake_run_worker(work: object, *args: object, **kwargs: object) -> MagicMock:
@@ -1366,8 +1363,10 @@ class TestStartupSequence:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            assert "server-startup" in started_groups
-            app._post_paint_init.assert_not_awaited()
+            assert started_groups.index("server-startup") < started_groups.index(
+                "startup-ui-adapter"
+            )
+            assert "session-init" in started_groups
             branch_gate.set()
 
     async def test_session_start_builds_ui_adapter_before_submission(self) -> None:
@@ -6588,7 +6587,9 @@ class TestCacheTiming:
     async def test_cache_hit_renews_countdown(self, observed_write: bool) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test(size=(180, 24)) as pilot:
-            await pilot.pause()
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
             bar = app._status_bar
             assert bar is not None
             written_at = datetime.now(UTC) - timedelta(minutes=6)
@@ -8638,7 +8639,9 @@ class TestGoalCommand:
 
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
-            await pilot.pause()
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
             remote = MagicMock(spec=RemoteAgent)
             remote.aensure_thread = AsyncMock()
             remote.aupdate_state = AsyncMock()
@@ -30087,7 +30090,8 @@ class TestEnsureManagedRipgrep:
             await asyncio.sleep(0)
             return True
 
-        def record_start(**_: object) -> object:
+        def record_start(**kwargs: object) -> object:
+            assert kwargs["after_spawn"] == app._await_prewarm_imports
             call_order.append("start_server")
             msg = "stop here"
             raise RuntimeError(msg)
@@ -30103,33 +30107,6 @@ class TestEnsureManagedRipgrep:
             await app._start_server_background()
 
         assert call_order[:2] == ["ensure", "start_server"], call_order
-
-    async def test_start_server_background_adopts_prespawned_server(self) -> None:
-        """A server spawned before the app loaded is adopted, not duplicated."""
-        msg = "stop here"
-        prespawned = MagicMock()
-        prespawned.adopt = AsyncMock(side_effect=RuntimeError(msg))
-        app = DeepAgentsApp(
-            agent=MagicMock(), thread_id="t", prespawned_server=prespawned
-        )
-        app._server_kwargs = {}
-        app._mcp_preload_kwargs = None
-        app._default_assistant_id = None
-        start = MagicMock()
-
-        with (
-            patch.object(app, "_ensure_managed_ripgrep", AsyncMock(return_value=True)),
-            patch(
-                "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
-                start,
-            ),
-            patch.object(app, "post_message"),
-        ):
-            await app._start_server_background()
-            await app._start_server_background()
-
-        prespawned.adopt.assert_awaited_once()
-        start.assert_called_once()
 
 
 class TestNotifyInterpreterToolsWithoutInterpreter:

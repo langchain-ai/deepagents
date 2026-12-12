@@ -3890,6 +3890,23 @@ def _is_session_launch(args: argparse.Namespace) -> bool:
     )
 
 
+def _may_open_tui(args: argparse.Namespace) -> bool:
+    """Return whether these arguments can still lead to the interactive TUI.
+
+    `True` is not final: `apply_stdin_pipe` turns a session launch headless
+    when stdin is a pipe. A new launch mode that never opens the TUI belongs
+    here too, or it runs with the collector paused until `cli_main` exits.
+
+    Returns:
+        `False` for ACP mode, `-n`, and launches that start no session.
+    """
+    return (
+        not getattr(args, "acp", False)
+        and _is_session_launch(args)
+        and not args.non_interactive_message
+    )
+
+
 def apply_stdin_pipe(args: argparse.Namespace) -> None:
     r"""Read piped stdin and merge it into the parsed CLI arguments.
 
@@ -5585,8 +5602,18 @@ def cli_main() -> None:
     # blocks run when dcode's process group is stopped.
     _install_termination_signal_handlers()
 
+    from deepagents_code._startup_gc import pause_startup_gc, resume_startup_gc
+
     try:
+        # Startup allocates long-lived objects and almost no cyclic garbage, so
+        # a collection before the first frame scans them and frees almost
+        # nothing. The TUI resumes collection after that frame, and the
+        # `finally` below resumes it on every other way out.
+        pause_startup_gc()
         args = parse_args()
+        if not _may_open_tui(args):
+            # No first frame will end the pause, so end it here.
+            resume_startup_gc()
         if getattr(args, "no_tracing", False):
             os.environ["DEEPAGENTS_CODE_LANGSMITH_TRACING"] = "false"
         _install_cli_provider(args)
@@ -5898,6 +5925,8 @@ def cli_main() -> None:
             from deepagents_code.config import ensure_langsmith_secret_redaction
 
             ensure_langsmith_secret_redaction()
+            # It also gets no first frame to end the collector pause.
+            resume_startup_gc()
 
         # Gate on stale editable-install dependencies. Choose the channel from
         # the launch mode, not from `sys.stdout.isatty()`: a TTY does not imply
@@ -7047,6 +7076,9 @@ def cli_main() -> None:
         except NameError:
             sys.stderr.write("\n\nInterrupted\n")
         sys.exit(130)
+    finally:
+        # An exit before the first frame gets here with the collector paused.
+        resume_startup_gc()
 
 
 if __name__ == "__main__":

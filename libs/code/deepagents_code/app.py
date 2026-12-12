@@ -10127,25 +10127,27 @@ class DeepAgentsApp(App):
             - self._thread_stats.total_cost_usd
         )
         comparison_tolerance = max(authoritative_current_cost_usd * 1e-6, 1e-9)
-        if not stored_model_costs and detail_gap_usd > comparison_tolerance:
-            lines.append(
-                "Some current-session usage is included only in the total because "
-                "detailed usage metadata was unavailable."
-            )
-        if (
-            displayed_cost_usd <= 0
-            and not stored_model_costs
-            and not has_unpriced_requests
-            and not has_unknown_restored_usage
-        ):
-            priced_summary = (
-                "The recorded request was priced at $0.00."
-                if priced_request_count == 1
-                else (
+        if detail_gap_usd > comparison_tolerance:
+            if not stored_model_costs:
+                lines.append(
+                    "Some current-session usage is included only in the total because "
+                    "detailed usage metadata was unavailable."
+                )
+            elif priced_kinds or side_cost_usd > 0:
+                lines.append(
+                    "Some current-session usage is missing from the per-type breakdown "
+                    "because detailed usage metadata was unavailable."
+                )
+        if displayed_cost_usd <= 0 and not is_partial:
+            if stored_model_costs:
+                priced_summary = "The estimated cost of recorded usage was $0.00."
+            elif priced_request_count == 1:
+                priced_summary = "The recorded request was priced at $0.00."
+            else:
+                priced_summary = (
                     f"All {priced_request_count} recorded requests were priced at "
                     "$0.00."
                 )
-            )
             lines.append(
                 f"{priced_summary} "
                 "Your provider's bill may still differ due to subscriptions, "

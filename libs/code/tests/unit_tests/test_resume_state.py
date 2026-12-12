@@ -322,8 +322,13 @@ class TestCostDisplayCallbacks:
         assert "By type since this thread was loaded:" in summary
         assert ("not attributed to a model" in summary) == (legacy_cost > 0)
 
-    def test_cost_summary_warns_when_current_details_are_incomplete(self) -> None:
+    @pytest.mark.parametrize("stored_models", [False, True])
+    def test_cost_summary_warns_when_current_details_are_incomplete(
+        self, *, stored_models: bool
+    ) -> None:
         """Checkpoint spend missing from streamed stats is called out."""
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+
         stats = SessionStats()
         stats.record_request(
             "gpt-5.5",
@@ -337,16 +342,41 @@ class TestCostDisplayCallbacks:
         app._thread_stats = stats
         # The graph charged another $0.10 that the client message stream did
         # not expose, in addition to the represented $0.32.
-        app._set_session_cost(1.42)
+        breakdown = _empty_cost_breakdown() if stored_models else None
+        if breakdown is not None:
+            breakdown["by_model_usd"] = {"openai:gpt-5.5": 1.42}
+        app._set_session_cost(1.42, breakdown=breakdown)
 
         summary = app._format_cost_summary()
 
         assert "Estimated thread cost: $1.42" in summary
-        assert "openai:gpt-5.5: $0.32" in summary
-        assert (
-            "Some current-session usage is included only in the total because "
-            "detailed usage metadata was unavailable."
-        ) in summary
+        assert "By type since this thread was loaded:" in summary
+        if stored_models:
+            assert "openai:gpt-5.5: $1.42" in summary
+            assert "missing from the per-type breakdown" in summary
+        else:
+            assert "openai:gpt-5.5: $0.32" in summary
+            assert "included only in the total" in summary
+
+    @pytest.mark.parametrize("resumed", [False, True])
+    def test_free_model_cost_summary_explains_estimate(self, *, resumed: bool) -> None:
+        from deepagents_code.cost_tracking import _empty_cost_breakdown
+
+        breakdown = _empty_cost_breakdown()
+        breakdown.update(request_count=1, priced_request_count=1)
+        breakdown["by_model_usd"] = {"openai:gpt-5.5": 0.0}
+        app = DeepAgentsApp()
+        if resumed:
+            app._reset_thread_usage(has_restored_model_usage=True, breakdown=breakdown)
+        else:
+            app._thread_stats.record_request(
+                "gpt-5.5", 100, 10, provider="openai", cost_usd=0.0
+            )
+            app._set_session_cost(0.0, breakdown=breakdown)
+
+        summary = app._format_cost_summary()
+        assert "openai:gpt-5.5: $0.00" in summary
+        assert "Your provider's bill may still differ" in summary
 
     def test_cost_summary_attributes_side_request_spend(
         self, monkeypatch: pytest.MonkeyPatch

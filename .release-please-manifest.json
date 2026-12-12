@@ -7,5 +7,5 @@
   "libs/partners/modal": "0.0.9",
   "libs/partners/runloop": "0.0.8",
   "libs/partners/vercel": "0.0.3",
-  "libs/partners/quickjs": "0.4.1"
+  "libs/partners/quickjs": "0.4.2"
 }

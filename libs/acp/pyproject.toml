@@ -30,7 +30,7 @@ dependencies = [
 
 [dependency-groups]
 examples = [
-    "langchain-openai>=1.8.8",
+    "langchain-openai>=1.8.9",
     "langchain-baseten>=0.2.7",
 ]
 test = [

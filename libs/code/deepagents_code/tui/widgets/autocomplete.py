@@ -941,14 +941,29 @@ def _scope_files_to_cwd(files: list[str], project_root: Path, cwd: Path) -> list
 
 
 def _load_file_index(
-    project_root: Path, cwd: Path
+    project_root: Path,
+    cwd: Path,
+    index_source: list[str] | None,
+    index: list[_FileEntry],
 ) -> tuple[list[str], list[_FileEntry]]:
     """List, scope, and index project files. Blocking; run in a worker thread.
 
+    Args:
+        project_root: Directory to list files from.
+        cwd: Directory to scope the file paths to.
+        index_source: File paths that `index` was built from, or `None` when
+            there is no index yet.
+        index: Scoring entries for `index_source`.
+
     Returns:
-        The file paths relative to `cwd`, and their scoring entries.
+        The file paths relative to `cwd`, and their scoring entries. These are
+            `index_source` and `index` themselves when the file paths did not
+            change, so a refresh that finds the same files builds no entries.
     """
     files = _scope_files_to_cwd(_get_project_files(project_root), project_root, cwd)
+    if index_source is not None and files == index_source:
+        # An entry depends only on its path, so equal paths give equal entries.
+        return index_source, index
     return files, _index_files(files)
 
 
@@ -1020,6 +1035,10 @@ class FuzzyFileController:
         Also resolves a project root deferred by `set_cwd`, so the blocking
         filesystem walk runs in a worker thread instead of on the event loop.
 
+        A walk that finds the same file paths as the indexed list keeps that
+        list and its scoring entries. The periodic refresh therefore builds no
+        new index while no file is added, removed, or renamed.
+
         Warmers are scheduled non-exclusively, so quick cwd/cache invalidations
         can run concurrently. The generation is snapshotted once before the first
         await and re-checked after each await, so a warmer whose generation has
@@ -1057,7 +1076,13 @@ class FuzzyFileController:
         # list visible. Log at debug so a recurring background refresh failure
         # (the 30s timer) is diagnosable rather than silently stale.
         try:
-            files, index = await asyncio.to_thread(_load_file_index, project_root, cwd)
+            files, index = await asyncio.to_thread(
+                _load_file_index,
+                project_root,
+                cwd,
+                self._file_index_source,
+                self._file_index,
+            )
             if generation == self._cache_generation:
                 self._file_cache = files
                 self._file_index = index

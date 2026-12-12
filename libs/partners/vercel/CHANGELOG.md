@@ -7,6 +7,11 @@
 
 * **deps:** raise dependency minimums to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/issues/8346)) ([dbc4481](https://github.com/langchain-ai/deepagents/commit/dbc4481ab5849af885c4dceae20e582cc53a50fc))
 
+### Dependencies
+
+- `deepagents`: `>=0.7.0,<0.8.0` → `>=0.7.49,<0.8.0`
+- `vercel`: `>=0.5.9,<0.6` → `>=0.5.9`
+
 ## [0.0.2](https://github.com/langchain-ai/deepagents/compare/langchain-vercel-sandbox==0.0.1...langchain-vercel-sandbox==0.0.2) (2026-07-29)
 
 ### Bug Fixes

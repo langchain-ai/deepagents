@@ -5,24 +5,34 @@ See `_textual_patches.py` and Textualize/textual#6378.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import inspect
 import os
+import random
 import subprocess
 import sys
 from typing import TYPE_CHECKING
 
 import pytest
 from textual import events
+from textual._context import active_app
 from textual._xterm_parser import XTermParser
 from textual.app import App, ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
 from textual.geometry import Offset
+from textual.timer import Timer
 from textual.widgets import Markdown, Static
 
 from deepagents_code import _textual_patches  # triggers patch
 from deepagents_code.tui.widgets.diff import _DiffRowStatic
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
+    from pathlib import Path
+
+    from textual.message import Message
     from textual.pilot import Pilot
 
 
@@ -446,3 +456,352 @@ class TestPatchedSequenceToKeyEvents:
 
 class TestGutterClampWatcher:
     """Diff gutters stay outside selections from every selection-map update."""
+
+
+async def _settle() -> None:
+    """Let each timer task run on to its next sleep or pause.
+
+    A timer needs one pass of the event loop for that. The extra passes are
+    margin, not a wait: no real time is involved.
+    """
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+class _VirtualClock:
+    """Clock that a test moves by hand, so each timer tick lands at an exact time.
+
+    `sleep` parks its caller until the test moves time to the deadline. The
+    test chooses how the deadline passes: `advance` wakes the sleeper on time,
+    and `stall` wakes it late, as a busy event loop does.
+    """
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self._deadlines: dict[asyncio.Future[None], float] = {}
+
+    def time(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        wake: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._deadlines[wake] = self.now + seconds
+        await wake
+
+    async def advance(self, to: float) -> None:
+        """Move time to `to`, and wake each sleeper at its deadline on the way."""
+        await _settle()
+        while self._deadlines and min(self._deadlines.values()) <= to:
+            wake = min(self._deadlines, key=self._deadlines.__getitem__)
+            self.now = max(self.now, self._deadlines.pop(wake))
+            wake.set_result(None)
+            await _settle()
+        self.now = max(self.now, to)
+
+    async def stall(self, to: float) -> None:
+        """Move time to `to` with the event loop busy, so sleepers wake late."""
+        await _settle()
+        self.now = max(self.now, to)
+        await self.advance(to)
+
+    def busy(self, seconds: float) -> None:
+        """Spend `seconds` in a callback that blocks the event loop."""
+        self.now += seconds
+
+
+class _TickLog:
+    """Timer target that records the ticks it receives."""
+
+    def __init__(self, clock: _VirtualClock) -> None:
+        self._clock = clock
+        self.ticks: list[tuple[float, int]] = []
+        """`(arrival time, tick number)` for each tick."""
+        self.due: list[float] = []
+        """The time that each tick was scheduled for."""
+        self.on_tick: Callable[[], None] | None = None
+        """Runs inside each tick, as a timer callback does."""
+
+    def post_message(self, message: Message) -> bool:
+        assert isinstance(message, events.Timer)
+        self.ticks.append((self._clock.now, message.count))
+        self.due.append(message.time)
+        if self.on_tick is not None:
+            self.on_tick()
+        return True
+
+    async def _post_message(self, message: Message) -> bool:
+        return self.post_message(message)
+
+
+class _TimerBench:
+    """Runs Textual timers on a `_VirtualClock`, without a running app."""
+
+    def __init__(self) -> None:
+        self.clock = _VirtualClock()
+        self._app = App[None]()
+        self._tasks: list[asyncio.Task[None]] = []
+
+    def start(
+        self,
+        interval: float,
+        *,
+        stock: bool = False,
+        skip: bool = True,
+        pause: bool = False,
+    ) -> tuple[Timer, _TickLog]:
+        """Start a timer at the current time.
+
+        Args:
+            interval: Seconds between ticks.
+            stock: Run Textual's own loop instead of the patched one, as the
+                reference for behavior that the patch must not change.
+            skip: Passed to `Timer`.
+            pause: Passed to `Timer`.
+
+        Returns:
+            The timer and the log of its ticks.
+        """
+        log = _TickLog(self.clock)
+        timer = Timer(log, interval, skip=skip, pause=pause)
+        run = _textual_patches._original_timer_run if stock else Timer._run
+        # `Timer._tick` reads the active app, which only a running app sets.
+        context = contextvars.copy_context()
+        context.run(active_app.set, self._app)
+        task = asyncio.get_running_loop().create_task(run(timer), context=context)
+        self._tasks.append(task)
+        return timer, log
+
+    async def close(self) -> None:
+        """Stop the timers, and raise the error of a timer loop that failed."""
+        for task in self._tasks:
+            task.cancel()
+        for outcome in await asyncio.gather(*self._tasks, return_exceptions=True):
+            if isinstance(outcome, Exception):
+                raise outcome
+
+
+@pytest.fixture
+async def timers(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_TimerBench]:
+    """Timers on a virtual clock that the stock and the patched loop both read."""
+    bench = _TimerBench()
+    monkeypatch.setattr("textual._time.get_time", bench.clock.time)
+    monkeypatch.setattr("textual.timer.sleep", bench.clock.sleep)
+    yield bench
+    await bench.close()
+
+
+class TestTimerSkipCorrection:
+    """A late Textual timer tick must not cost the timer its next tick.
+
+    Unless a test says otherwise, a timer ticks every second from time 0, so
+    tick `n` is due at time `n`. A tick log holds `(arrival time, tick number)`.
+
+    The patch applies only to the `Timer._run` source that it copies. If these
+    tests fail after a Textual upgrade, first compare the new loop with the
+    copy in `_textual_patches`.
+    """
+
+    async def test_late_tick_keeps_the_next_tick(self, timers: _TimerBench) -> None:
+        _, log = timers.start(1.0)
+
+        await timers.clock.stall(2.5)
+        await timers.clock.advance(5.0)
+
+        # Tick 1 arrives 1.5 s late. Tick 3 is then still in the future; stock
+        # Textual drops it and resumes at tick 4.
+        assert log.ticks == [(2.5, 1), (3.0, 3), (4.0, 4), (5.0, 5)]
+
+    async def test_overdue_ticks_arrive_as_one_tick(self, timers: _TimerBench) -> None:
+        _, log = timers.start(1.0)
+
+        await timers.clock.stall(3.0)
+        await timers.clock.advance(5.0)
+
+        # Ticks 1, 2, and 3 are all due at 3.0. They must not arrive as a burst.
+        assert log.ticks == [(3.0, 1), (4.0, 4), (5.0, 5)]
+
+    async def test_slow_callback_gets_the_next_tick(self, timers: _TimerBench) -> None:
+        _, log = timers.start(1.0)
+        log.on_tick = lambda: timers.clock.busy(1.25)
+
+        await timers.clock.advance(6.0)
+
+        # Each callback ends between two ticks, and the timer wakes on the
+        # second of them. Stock Textual ticks at 1, 4, and 7.
+        assert log.ticks == [(1.0, 1), (3.0, 3), (5.0, 5)]
+
+    async def test_repaint_after_idle_lands_on_the_next_tick(
+        self, timers: _TimerBench
+    ) -> None:
+        """Follow the screen repaint timer, which pauses itself in each tick.
+
+        The screen resumes the timer when a widget changes. The first change
+        after an idle period paints at once. The second change is the case
+        that the patch exists for: it must paint on the next tick.
+        """
+        timer, log = timers.start(1.0)
+        log.on_tick = timer.pause
+
+        await timers.clock.advance(10.25)
+        assert log.ticks == [(1.0, 1)]
+
+        timer.resume()
+        await timers.clock.advance(10.5)
+        timer.resume()
+        await timers.clock.advance(12.0)
+
+        # Stock Textual paints the second change at 12.0.
+        assert log.ticks == [(1.0, 1), (10.25, 2), (11.0, 11)]
+
+    async def test_timer_without_skip_matches_stock(self, timers: _TimerBench) -> None:
+        _, log = timers.start(1.0, skip=False)
+        _, stock = timers.start(1.0, skip=False, stock=True)
+
+        await timers.clock.stall(3.5)
+        await timers.clock.advance(5.0)
+
+        # Every tick arrives, the overdue ones in one burst.
+        assert log.ticks == [(3.5, 1), (3.5, 2), (3.5, 3), (4.0, 4), (5.0, 5)]
+        assert log.ticks == stock.ticks
+
+    async def test_timer_created_paused_matches_stock(
+        self, timers: _TimerBench
+    ) -> None:
+        patched, log = timers.start(1.0, pause=True)
+        original, stock = timers.start(1.0, pause=True, stock=True)
+
+        await timers.clock.advance(5.5)
+        assert log.ticks == []
+
+        patched.resume()
+        original.resume()
+        await timers.clock.advance(8.0)
+
+        # The schedule starts at the first resume.
+        assert log.ticks == [(6.5, 1), (7.5, 2)]
+        assert log.ticks == stock.ticks
+
+    async def test_reset_after_pause_matches_stock(self, timers: _TimerBench) -> None:
+        """Follow the cursor blink timer: pause on blur, reset on focus."""
+        patched, log = timers.start(1.0)
+        original, stock = timers.start(1.0, stock=True)
+
+        await timers.clock.advance(1.0)
+        patched.pause()
+        original.pause()
+        await timers.clock.advance(7.25)
+        patched.reset()
+        original.reset()
+        await timers.clock.advance(9.5)
+
+        # The reset drops the held tick and restarts the schedule.
+        assert log.ticks == [(1.0, 1), (8.25, 1), (9.25, 2)]
+        assert log.ticks == stock.ticks
+
+    async def test_tick_late_by_one_float_step_does_not_stall_the_timer(
+        self, timers: _TimerBench
+    ) -> None:
+        """Read the clock one float step after a tick comes due.
+
+        The timer starts at 0.4 and ticks every 0.35 s, so tick 3 is due at
+        1.4499999999999997. At 1.45 that tick is late, but the elapsed time
+        divided by the interval is 2.9999999999999996, which counts only two
+        due ticks. The timer must skip tick 3 and go on, as stock Textual does.
+        """
+        clock = timers.clock
+        clock.now = 0.4
+        _, log = timers.start(0.35)
+
+        def end_tick_2_one_step_after_tick_3_is_due() -> None:
+            if len(log.ticks) == 2:
+                clock.now = 1.45
+
+        log.on_tick = end_tick_2_one_step_after_tick_3_is_due
+        await clock.advance(2.0)
+
+        assert [number for _, number in log.ticks] == [1, 2, 4]
+
+    @pytest.mark.parametrize("seed", range(4))
+    async def test_no_tick_is_early_or_repeated(
+        self, timers: _TimerBench, seed: int
+    ) -> None:
+        """Mix on-time wake-ups, stalls, and slow callbacks at random.
+
+        Every value is a multiple of 1/8, so the float math is exact.
+        """
+        rng = random.Random(seed)
+        clock = timers.clock
+        _, log = timers.start(0.25)
+        log.on_tick = lambda: clock.busy(rng.choice((0.0, 0.0, 0.125, 0.5, 1.0)))
+
+        for _ in range(60):
+            move = rng.choice((clock.advance, clock.stall))
+            await move(clock.now + rng.choice((0.125, 0.25, 0.375, 1.0, 2.75)))
+
+        numbers = [number for _, number in log.ticks]
+        assert len(numbers) > 20
+        assert numbers == sorted(set(numbers))
+        assert log.due == [0.25 * number for number in numbers]
+        arrivals = [arrival for arrival, _ in log.ticks]
+        assert all(
+            arrival >= due for arrival, due in zip(arrivals, log.due, strict=True)
+        )
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        pytest.param("replacement = other_loops.Edited._run", id="edited-loop"),
+        pytest.param("replacement = other_loops.wrapped", id="wrapped-loop"),
+        pytest.param(
+            "os.remove(other_loops.__file__)\nreplacement = other_loops.Same._run",
+            id="unreadable-loop",
+        ),
+    ],
+)
+def test_timer_patch_leaves_an_unverified_loop_in_place(
+    replacement: str, tmp_path: Path
+) -> None:
+    """The timer patch must replace only a loop that it can match to its copy.
+
+    The edited loop stands for a Textual release that changes `Timer._run`:
+    it is the stock source plus one line. The wrapped loop stands for a tool
+    that puts its own function around the stock loop. The unreadable loop is
+    the stock source in a module whose file is gone, which stands for an
+    install that ships no `.py` files.
+    """
+    loop_source = inspect.getsource(_textual_patches._original_timer_run)
+    module = tmp_path / "other_loops.py"
+    module.write_text(
+        "import functools\n"
+        "from textual.timer import Timer\n"
+        "stock = Timer._run\n"
+        f"class Same:\n{loop_source}"
+        f"class Edited:\n{loop_source}        return\n"
+        "@functools.wraps(stock)\n"
+        "async def wrapped(self):\n"
+        "    await stock(self)\n",
+        encoding="utf-8",
+    )
+    code = (
+        "import os\n"
+        "import sys\n"
+        "from textual.timer import Timer\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import other_loops\n"
+        f"{replacement}\n"
+        "Timer._run = replacement\n"
+        "import deepagents_code._textual_patches\n"
+        "assert Timer._run is replacement\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr

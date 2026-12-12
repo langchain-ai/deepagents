@@ -639,7 +639,36 @@ async def test_compact_idle_conversation_summarizes_history_outside_retention(
             AgentRequest(conversation_id="chat", text=f"question {index} " + "word " * 1500)
         )
 
-    assert await runtime.compact_idle_conversation("chat") is True
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    with monkeypatch.context() as tracing:
+        tracing.setitem(runtime.env, "LANGSMITH_TRACING", "true")
+        tracing.setitem(runtime.env, "LANGSMITH_API_KEY", "key")
+        tracing.setitem(runtime.env, "AGENT_ASSISTANT_ID", "assistant")
+        with tracing_context(client=client):
+            assert await runtime.compact_idle_conversation("chat") is True
+
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = [call.kwargs for call in client.create_run.call_args_list]
+    roots = [run for run in runs if not run.get("parent_run_id")]
+    assert len(roots) == 1
+    root = roots[0]
+    assert root["name"] == "talon_idle_compaction"
+    assert root["run_type"] == "chain"
+    assert (
+        root["extra"]["metadata"].items()
+        >= {
+            "assistant_id": "assistant",
+            "conversation_id": "chat",
+            "trigger": "idle_compaction",
+        }.items()
+    )
+    children = {run["id"] for run in runs if run.get("parent_run_id") == root["id"]}
+    assert any(
+        run["run_type"] == "llm" and run.get("parent_run_id") in children | {root["id"]}
+        for run in runs
+    )
+
     await runtime.invoke(AgentRequest(conversation_id="chat", text="after"))
     # Everything older now sits inside the retention window, so a second pass is a no-op.
     assert await runtime.compact_idle_conversation("chat") is False

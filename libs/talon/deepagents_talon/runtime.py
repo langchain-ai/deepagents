@@ -1185,18 +1185,7 @@ class DeepAgentRuntime:
     async def compact_idle_conversation(
         self, conversation_id: str, *, model: str | None = None
     ) -> bool:
-        """Summarize an idle main-agent thread's history outside its retention window.
-
-        Args:
-            conversation_id: Host-resolved agent thread to compact.
-            model: Selected model spec whose summarizer and context budget apply.
-
-        Returns:
-            Whether a summary was recorded.
-
-        Raises:
-            RuntimeError: If the runtime has not been started.
-        """
+        """Summarize idle thread history outside its retention window and report success."""
         summarization = self._summarization
         get_state = getattr(self._graph, "aget_state", None)
         update_state = getattr(self._graph, "aupdate_state", None)
@@ -1210,8 +1199,18 @@ class DeepAgentRuntime:
         token = ACTIVE_MODEL.set(await self._turn_model(model))
         assistant_id = TalonConfig.from_env(self.env).assistant_id
         try:
-            with langsmith_trace_context(
-                self.env, assistant_id=assistant_id, conversation_id=conversation_id, metadata={}
+            with (
+                langsmith_trace_context(
+                    self.env,
+                    assistant_id=assistant_id,
+                    conversation_id=conversation_id,
+                    metadata={"trigger": "idle_compaction"},
+                ),
+                (
+                    trace("talon_idle_compaction", run_type="chain")
+                    if langsmith_tracing_enabled(self.env)
+                    else contextlib.nullcontext()
+                ),
             ):
                 update = await summarization.acompact(values)
                 if update is None:

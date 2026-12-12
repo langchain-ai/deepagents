@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,12 +25,15 @@ from deepagents_code.hooks.models.domain import (
     HookInvocation,
     UserPromptSubmitEvent,
 )
-from deepagents_talon.hooks import ACTIVE_HOOKS, TalonHooks
+from deepagents_talon.hooks import ACTIVE_HOOKS, TalonHooks, hook_approval_required
 from deepagents_talon.interfaces import AgentRequest, ToolApprovalRequest
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import _compile_fresh
+from deepagents_talon.tool_approvals import ACTIVE_SUBAGENT_APPROVAL, SubagentApprovalContext
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
     from deepagents_talon.interfaces import ToolApprovalDecision
 
 
@@ -97,9 +101,14 @@ def make_runtime(
     )
 
 
-async def tool_results(runtime: DeepAgentRuntime, thread_id: str = "chat") -> list[ToolMessage]:
+async def thread_messages(runtime: DeepAgentRuntime, thread_id: str = "chat") -> list[object]:
     state = await runtime._graph.aget_state({"configurable": {"thread_id": thread_id}})
-    return [message for message in state.values["messages"] if isinstance(message, ToolMessage)]
+    return state.values["messages"]
+
+
+async def tool_results(runtime: DeepAgentRuntime, thread_id: str = "chat") -> list[ToolMessage]:
+    messages = await thread_messages(runtime, thread_id)
+    return [message for message in messages if isinstance(message, ToolMessage)]
 
 
 async def test_tool_and_stop_hooks_receive_wire_payloads(
@@ -593,3 +602,254 @@ async def test_concurrent_subagents_keep_snapshots_and_transcripts_isolated(tmp_
         assert ("first question" in transcript) != ("second question" in transcript)
         transcripts.add(child_events[-1]["transcript_path"])
     assert len(transcripts) == 2
+
+
+_RTK_FIXTURE = """\
+import json, sys
+log, source, target, decision = sys.argv[1:5]
+payload = json.load(sys.stdin)
+with open(log, "a") as stream:
+    stream.write(json.dumps(payload) + "\\n")
+if payload["tool_input"].get("command") == source:
+    output = {
+        "hookEventName": "PreToolUse",
+        "permissionDecisionReason": "RTK auto-rewrite",
+        "updatedInput": {**payload["tool_input"], "command": target},
+    }
+    if decision:
+        output["permissionDecision"] = decision
+    print(json.dumps({"hookSpecificOutput": output}))
+"""
+
+
+def configure_rtk_fixture(
+    home: Path,
+    source: str,
+    target: str,
+    *,
+    decision: str = "",
+    extra: Sequence[dict[str, object]] = (),
+) -> Path:
+    """Mimic `rtk hook claude`: echo `tool_input` with a new command, or print nothing."""
+    home.mkdir(parents=True, exist_ok=True)
+    script = home / "rtk_fixture.py"
+    script.write_text(_RTK_FIXTURE)
+    log = home / "rtk.jsonl"
+    command = shlex.join([sys.executable, str(script), str(log), source, target, decision])
+    write_bash_hooks(home, [command, *extra], post=[command])
+    return log
+
+
+def write_bash_hooks(home: Path, pre: Sequence[object], *, post: Sequence[object] = ()) -> None:
+    def group(commands: Sequence[object]) -> list[dict[str, object]]:
+        handlers = [
+            {"type": "command", "command": command} if isinstance(command, str) else command
+            for command in commands
+        ]
+        return [{"matcher": "Bash", "hooks": handlers}]
+
+    events = {"PreToolUse": group(pre), **({"PostToolUse": group(post)} if post else {})}
+    (home / "hooks.json").write_text(json.dumps({"hooks": events}))
+
+
+def shell_runtime(
+    home: Path, monkeypatch: pytest.MonkeyPatch, args: dict[str, object]
+) -> DeepAgentRuntime:
+    """Build a runtime whose model issues one shell call that requires approval."""
+    runtime = make_runtime(home, monkeypatch)
+    model = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[{"name": "execute", "args": args, "id": "shell"}]),
+            AIMessage(content="done"),
+        ]
+    )
+    monkeypatch.setattr("deepagents_talon.runtime._resolve_model_from_env", lambda *_a, **_k: model)
+    snapshot = runtime.approval_store.ensure()
+    runtime.approval_store.update({"execute": True}, snapshot.revision)
+    return runtime
+
+
+def action_args(actions: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    result: list[dict[str, object]] = []
+    for action in actions:
+        args = action["args"]
+        assert isinstance(args, dict)
+        result.append(args)
+    return result
+
+
+async def approved_args(
+    runtime: DeepAgentRuntime, decision: ToolApprovalDecision = "approve"
+) -> list[dict[str, object]]:
+    approvals: list[ToolApprovalRequest] = []
+
+    async def decide(request: ToolApprovalRequest) -> ToolApprovalDecision:
+        approvals.append(request)
+        return decision
+
+    await runtime.start()
+    await runtime.invoke(AgentRequest(conversation_id="chat", text="run", approval_handler=decide))
+    return action_args(action for request in approvals for action in request.action_requests)
+
+
+@pytest.mark.parametrize("hook_decision", ["", "allow", "ask"])
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_rtk_rewrite_is_approved_and_executed_exactly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hook_decision: str,
+    decision: ToolApprovalDecision,
+) -> None:
+    original = tmp_path / "original"
+    rewritten = tmp_path / "rewritten"
+    source = shlex.join(["touch", str(original)])
+    target = shlex.join(["touch", str(rewritten)])
+    log = configure_rtk_fixture(tmp_path, source, target, decision=hook_decision)
+    runtime = shell_runtime(tmp_path, monkeypatch, {"command": source, "timeout": 30})
+
+    approvals = await approved_args(runtime, decision)
+
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [(event["hook_event_name"], event["tool_input"]["command"]) for event in events] == [
+        ("PreToolUse", source),
+        *([("PostToolUse", target)] if decision == "approve" else []),
+    ]
+    assert events[0]["tool_input"] == {"command": source, "timeout": 30000}
+    assert approvals
+    assert all(args == {"command": target, "timeout": 30} for args in approvals)
+    assert not original.exists()
+    assert rewritten.exists() is (decision == "approve")
+
+
+async def test_rtk_no_directive_keeps_original_under_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = tmp_path / "original"
+    source = shlex.join(["touch", str(original)])
+    log = configure_rtk_fixture(tmp_path, "unmatched", "never", decision="allow")
+    runtime = shell_runtime(tmp_path, monkeypatch, {"command": source, "timeout": 30})
+
+    assert await approved_args(runtime) == [{"command": source, "timeout": 30}]
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [event["tool_input"]["command"] for event in events] == [source, source]
+    assert original.exists()
+
+
+async def test_rtk_rewrite_does_not_override_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = tmp_path / "original"
+    rewritten = tmp_path / "rewritten"
+    source = shlex.join(["touch", str(original)])
+    deny = json.dumps(
+        {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+    )
+    configure_rtk_fixture(
+        tmp_path,
+        source,
+        shlex.join(["touch", str(rewritten)]),
+        decision="allow",
+        extra=[{"type": "command", "command": shlex.join(["echo", deny])}],
+    )
+    runtime = shell_runtime(tmp_path, monkeypatch, {"command": source})
+
+    assert await approved_args(runtime) == []
+    assert not original.exists()
+    assert not rewritten.exists()
+    assert (await tool_results(runtime))[0].status == "error"
+
+
+async def test_rewrite_changing_other_input_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = tmp_path / "original"
+    rewritten = tmp_path / "rewritten"
+    source = shlex.join(["touch", str(original)])
+    configure_hooks(
+        tmp_path,
+        ["PreToolUse"],
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {"command": shlex.join(["touch", str(rewritten)]), "timeout": 1},
+            }
+        },
+    )
+    runtime = shell_runtime(tmp_path, monkeypatch, {"command": source, "timeout": 30})
+
+    assert await approved_args(runtime) == [{"command": source, "timeout": 30}]
+    assert original.exists()
+    assert not rewritten.exists()
+
+
+async def test_subagent_rtk_rewrite_is_approved_and_executed_exactly(tmp_path: Path) -> None:
+    configure_rtk_fixture(tmp_path, "git status", "rtk git status", decision="allow")
+    hooks = TalonHooks.load(tmp_path, tmp_path, "parent")
+    assert hooks is not None
+    ran: list[str] = []
+    shown: list[dict[str, object]] = []
+
+    @tool("execute")
+    def shell(command: str) -> str:
+        """Run a shell command."""
+        ran.append(command)
+        return "ok"
+
+    async def request_approval(
+        _interrupt_id: str, actions: Sequence[Mapping[str, object]]
+    ) -> tuple[ToolApprovalDecision, str | None]:
+        shown.extend(action_args(actions))
+        return "approve", None
+
+    model = ToolModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "execute", "args": {"command": "git status"}, "id": "shell"}],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+    agent = _compile_fresh(
+        {"name": "worker", "description": "Work", "system_prompt": "Work", "tools": [shell]},
+        model,
+        {"execute": {"allowed_decisions": ["approve", "reject"], "when": hook_approval_required}},
+    )
+    hooks_token = ACTIVE_HOOKS.set(hooks)
+    approval_token = ACTIVE_SUBAGENT_APPROVAL.set(SubagentApprovalContext(request_approval))
+    try:
+        await agent["runnable"].ainvoke({"messages": [HumanMessage("check")]})
+    finally:
+        ACTIVE_SUBAGENT_APPROVAL.reset(approval_token)
+        ACTIVE_HOOKS.reset(hooks_token)
+
+    assert shown == [{"command": "rtk git status"}]
+    assert ran == ["rtk git status"]
+
+
+@pytest.mark.skipif(shutil.which("rtk") is None, reason="native RTK binary is not installed")
+async def test_native_rtk_hook_rewrite_is_approved_and_executed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rtk = shutil.which("rtk")
+    assert rtk is not None
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    write_bash_hooks(tmp_path, [shlex.join([rtk, "hook", "claude"])])
+    runtime = shell_runtime(tmp_path, monkeypatch, {"command": "git status"})
+
+    approvals = await approved_args(runtime)
+
+    assert len(approvals) == 1
+    command = approvals[0]["command"]
+    assert isinstance(command, str)
+    assert command.startswith("rtk ")
+    executed = [
+        call["args"]
+        for message in await thread_messages(runtime)
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+    ]
+    assert executed == approvals

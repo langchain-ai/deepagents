@@ -34,6 +34,7 @@ _RUNTIME_ENV_KEYS = frozenset(
         "TELEGRAM_BOT_TOKEN",
         "VOYAGE_API_KEY",
         "OPENROUTER_API_KEY",
+        "AI_GATEWAY_API_KEY",
     }
 )
 

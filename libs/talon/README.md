@@ -147,7 +147,7 @@ search. Select an embedding adapter independently of the history database:
 | --- | --- | --- | --- |
 | `local` (default) | `history-local` | None | Local CPU, lazy Qwen loading |
 | `voyage` | `history-voyage` | `VOYAGE_API_KEY` | Voyage API |
-| `openai-compatible` | `history-openai` | `OPENAI_API_KEY` or `OPENROUTER_API_KEY` | HTTPS embedding API |
+| `openai-compatible` | `history-openai` | `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `AI_GATEWAY_API_KEY` | HTTPS embedding API |
 | `atlas` | `mongodb` | Configure the model in Atlas | Atlas Automated Embedding |
 
 Remote adapters do not require torch or sentence-transformers. The former `history`
@@ -170,6 +170,8 @@ Supply `VOYAGE_API_KEY` through the environment. For OpenRouter, install
 `qwen/qwen3-embedding-8b` supports 4096 dimensions and a 32768-token context.
 Verify the selected model's limits in the [Voyage documentation](https://docs.voyageai.com/docs/embeddings)
 or [OpenRouter catalog](https://openrouter.ai/models?output_modalities=embeddings).
+For [Vercel AI Gateway](https://vercel.com/docs/ai-gateway), use the same adapter with
+`BASE_URL` set to `https://ai-gateway.vercel.sh/v1`, and supply `AI_GATEWAY_API_KEY`.
 
 Embedding settings use the `DEEPAGENTS_TALON_HISTORY_EMBED_` prefix:
 

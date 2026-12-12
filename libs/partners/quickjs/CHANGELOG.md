@@ -9,6 +9,12 @@
 
 * **deps:** raise dependency minimums to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/issues/8346)) ([dbc4481](https://github.com/langchain-ai/deepagents/commit/dbc4481ab5849af885c4dceae20e582cc53a50fc))
 
+### Dependencies
+
+- `deepagents`: `>=0.7.46,<0.8.0` → `>=0.7.49,<0.8.0`
+- `langchain`: `>=1.5.3,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-core`: `>=1.9.2,<2.0.0` → `>=1.9.4,<2.0.0`
+
 ## [0.4.1](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.4.0...langchain-quickjs==0.4.1) (2026-12-10)
 
 ### Features

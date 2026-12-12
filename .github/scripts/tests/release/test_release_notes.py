@@ -376,6 +376,15 @@ def test_mutation_workflow_commands_are_target_only() -> None:
     draft_step = next(
         step for step in workflow["jobs"]["draft"]["steps"] if step.get("id") == "post"
     )
+    # A transient GitHub API failure after the model call must not discard
+    # the finished draft, and the failure notice must still reach the PR.
+    assert draft_step["with"]["retries"] == 3
+    draft_failure_step = next(
+        step
+        for step in workflow["jobs"]["draft"]["steps"]
+        if step.get("name") == "Comment on drafting failure"
+    )
+    assert draft_failure_step["with"]["retries"] == 3
     script = draft_step["with"]["script"]
     assert "draftWithRetries" in script
     assert "execFileSync(process.execPath," in script

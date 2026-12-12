@@ -631,7 +631,7 @@ test = [
 
 [[package]]
 name = "deepagents-code"
-version = "0.2.22"
+version = "0.2.23"
 source = { directory = "../code" }
 dependencies = [
     { name = "aiosqlite" },

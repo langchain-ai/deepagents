@@ -1585,21 +1585,24 @@ class TestFooterCostBreakdown:
             assert (get_glyphs().warning in rendered) is not priced
 
     @pytest.mark.parametrize(
-        ("restored", "graph_requests", "flagged"),
+        ("restored", "graph_requests", "graph_unpriced", "flagged"),
         [
-            (0, 1, True),
-            (0, 2, False),
-            (5, 6, True),
-            (5, 7, False),
+            (0, 1, 0, True),
+            (0, 2, 0, False),
+            (0, 2, 1, True),
+            (5, 6, 0, True),
+            (5, 7, 0, False),
+            (5, 7, 1, True),
         ],
     )
     async def test_graph_pricing_clears_stale_local_unpriced_request(
-        self, restored: int, graph_requests: int, flagged: bool
+        self, restored: int, graph_requests: int, graph_unpriced: int, flagged: bool
     ) -> None:
         """The graph's breakdown wins once it covers this session's requests.
 
         The UI prices with its own catalog, which can lack a model until its
         background refresh lands; the graph may have priced the same request.
+        When the graph could not price it either, `/cost` still names the model.
         """
         from deepagents_code.config import get_glyphs
         from deepagents_code.cost_tracking import _empty_cost_breakdown
@@ -1622,7 +1625,8 @@ class TestFooterCostBreakdown:
             )
             breakdown = dict(_empty_cost_breakdown())
             breakdown.update(
-                request_count=graph_requests, priced_request_count=graph_requests
+                request_count=graph_requests,
+                priced_request_count=graph_requests - graph_unpriced,
             )
             app._set_session_cost(1.75, breakdown=breakdown)
             await pilot.pause()

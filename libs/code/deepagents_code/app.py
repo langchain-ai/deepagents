@@ -10017,7 +10017,12 @@ class DeepAgentsApp(App):
                 )
             return "\n".join(lines)
 
-        has_unpriced_requests = self._has_unsettled_unpriced_requests()
+        # A breakdown that settled these requests but priced fewer of them
+        # confirms the local gap, so keep naming the unpriced models.
+        has_unpriced_requests = self._has_unsettled_unpriced_requests() or (
+            priced_request_count < request_count
+            and self._breakdown_has_unpriced_requests()
+        )
         is_partial = self._thread_cost_is_partial()
         heading = (
             "Estimated cost for priced requests"

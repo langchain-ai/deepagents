@@ -1153,7 +1153,7 @@ class TestStartupSequence:
         self._clear_goal_auto_accept_prompt_marker()
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1207,7 +1207,7 @@ class TestStartupSequence:
         """The first launch modal should be active and typeable immediately."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1229,7 +1229,7 @@ class TestStartupSequence:
         """Server-ready handling should not steal focus from the launch name field."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
             await pilot.pause()
@@ -1269,7 +1269,7 @@ class TestStartupSequence:
         """The real post-connect startup task should not block name input."""
         app = DeepAgentsApp(launch_init=True)
         app._prewarm_deferred_imports = MagicMock()  # ty: ignore
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
+        app._post_paint_init = AsyncMock()  # ty: ignore
         app._maybe_drain_deferred = AsyncMock()  # ty: ignore
 
         async with app.run_test() as pilot:
@@ -1309,7 +1309,6 @@ class TestStartupSequence:
             server_kwargs={"assistant_id": "agent", "model_name": None},
             model_kwargs={"model_spec": None},
         )
-        app._resolve_git_branch_and_continue = AsyncMock()  # ty: ignore
         started_groups: list[str | None] = []
 
         def fake_run_worker(work: object, *args: object, **kwargs: object) -> MagicMock:
@@ -1328,7 +1327,6 @@ class TestStartupSequence:
         ):
             async with app.run_test() as pilot:
                 await pilot.pause()
-                await app._post_paint_init()
 
                 assert "server-startup" in started_groups
 
@@ -1349,8 +1347,7 @@ class TestStartupSequence:
         async def stalled_branch_resolution() -> None:
             await branch_gate.wait()
 
-        app._resolve_git_branch_and_continue = stalled_branch_resolution  # ty: ignore
-        app._post_paint_init = AsyncMock()  # ty: ignore
+        app._refresh_git_branch = stalled_branch_resolution  # ty: ignore
         started_groups: list[str | None] = []
 
         def fake_run_worker(work: object, *args: object, **kwargs: object) -> MagicMock:
@@ -1366,8 +1363,10 @@ class TestStartupSequence:
         async with app.run_test() as pilot:
             await pilot.pause()
 
-            assert "server-startup" in started_groups
-            app._post_paint_init.assert_not_awaited()
+            assert started_groups.index("server-startup") < started_groups.index(
+                "startup-ui-adapter"
+            )
+            assert "session-init" in started_groups
             branch_gate.set()
 
     async def test_session_start_builds_ui_adapter_before_submission(self) -> None:

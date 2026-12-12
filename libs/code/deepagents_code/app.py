@@ -5323,6 +5323,7 @@ class DeepAgentsApp(App):
             )
 
         self.call_after_refresh(self._start_background_workers)
+        self.call_after_refresh(self._post_paint_init)
 
         self._maybe_start_external_event_source()
 
@@ -5619,9 +5620,7 @@ class DeepAgentsApp(App):
             self._install_deferred_langsmith_redaction(),
             group="startup-langsmith-redaction",
         )
-        self._startup_task = asyncio.create_task(
-            self._resolve_git_branch_and_continue(),
-        )
+        self._startup_task = asyncio.create_task(self._refresh_git_branch())
 
     def _start_server_worker(self) -> None:
         """Run `_start_server_background` in the startup server worker."""
@@ -5636,15 +5635,6 @@ class DeepAgentsApp(App):
             exclusive=True,
             group="server-startup",
         )
-
-    async def _resolve_git_branch_and_continue(self) -> None:
-        """Resolve the git branch after first paint, then schedule remaining workers."""
-        try:
-            await self._refresh_git_branch()
-        finally:
-            # Always schedule post-paint init — even if branch resolution
-            # fails, the app must still start the session, skills, etc.
-            self.call_after_refresh(self._post_paint_init)
 
     async def _build_ui_adapter_after_prewarm(self) -> None:
         """Build the UI adapter without blocking on the prewarm's import locks."""

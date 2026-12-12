@@ -25,7 +25,8 @@ async def test_startup_workers_wait_for_first_refresh(
     server = MagicMock(side_effect=check_prewarm_registered)
     monkeypatch.setattr(app, "_prewarm_deferred_imports", prewarm)
     monkeypatch.setattr(app, "_install_deferred_langsmith_redaction", redaction)
-    monkeypatch.setattr(app, "_resolve_git_branch_and_continue", branch)
+    monkeypatch.setattr(app, "_refresh_git_branch", branch)
+    monkeypatch.setattr(app, "_post_paint_init", AsyncMock())
     monkeypatch.setattr(app, "_start_server_worker", server)
     mount = DeepAgentsApp.on_mount
 

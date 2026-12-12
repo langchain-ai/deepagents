@@ -1084,6 +1084,12 @@ async def test_acp_agent_end_to_end_clears_plan() -> None:
     permission_requests = [e for e in client.events if e["type"] == "request_permission"]
     assert permission_requests
     assert permission_requests[0]["tool_call"].title == "Review Plan"
+    assert "reject_always" not in {option.option_id for option in permission_requests[0]["options"]}
+    state = await graph.aget_state({"configurable": {"thread_id": session.session_id}})
+    assert any(
+        isinstance(message, ToolMessage) and "rejected the plan" in message.text
+        for message in state.values["messages"]
+    )
 
     plan_updates = [
         e["update"]
@@ -1096,29 +1102,29 @@ async def test_acp_agent_end_to_end_clears_plan() -> None:
     assert plan_clear_updates
 
 
-async def test_acp_agent_hitl_approve_always_execute_auto_approves_next_time() -> None:
+@pytest.mark.parametrize(
+    ("tool_name", "args"),
+    [
+        ("execute", {"command": "python -m pytest -q"}),
+        ("write_file", {"file_path": "/tmp/x.txt", "content": "hi"}),
+    ],
+)
+async def test_acp_agent_hitl_approve_always_approves_the_next_call_without_asking(
+    tool_name: str, args: dict[str, str]
+) -> None:
+    calls = [
+        AIMessage(
+            content="",
+            tool_calls=[{"name": tool_name, "args": args, "id": call_id, "type": "tool_call"}],
+        )
+        for call_id in ("call_1", "call_2")
+    ]
     model = GenericFakeChatModel(
-        messages=iter(
-            [
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "name": "execute",
-                            "args": {"command": "python -m pytest -q"},
-                            "id": "call_1",
-                            "type": "tool_call",
-                        }
-                    ],
-                ),
-                AIMessage(content="done"),
-            ]
-        ),
-        stream_delimiter=None,
+        messages=iter([*calls, AIMessage(content="done")]), stream_delimiter=None
     )
     graph = create_deep_agent(
         model=model,
-        middleware=[HumanInTheLoopMiddleware(interrupt_on={"execute": True})],
+        middleware=[HumanInTheLoopMiddleware(interrupt_on={tool_name: True})],
         checkpointer=MemorySaver(),
     )
 
@@ -1132,85 +1138,7 @@ async def test_acp_agent_hitl_approve_always_execute_auto_approves_next_time() -
         [TextContentBlock(type="text", text="hi")], session_id=session.session_id
     )
     assert resp.stop_reason == "end_turn"
-
-    permission_requests = [e for e in client.events if e["type"] == "request_permission"]
-    assert len(permission_requests) == 1
-    assert permission_requests[0]["tool_call"].title.startswith("Execute:")
-
-    assert session.session_id in agent._allowed_execute_commands
-    assert permission_requests[0]["options"][-1].name == (
-        "Always allow this exact command in this session"
-    )
-
-    client.events = []
-    state = type("S", (), {"next": ("x",), "interrupts": []})()
-    interrupt = type(
-        "I",
-        (),
-        {
-            "id": "int_2",
-            "value": {
-                "action_requests": [{"name": "execute", "args": {"command": "python -m pytest -q"}}]
-            },
-        },
-    )()
-    state.interrupts = [interrupt]
-    decisions = await agent._handle_interrupts(current_state=state, session_id=session.session_id)
-    assert decisions == [{"type": "approve"}]
-    assert [e for e in client.events if e["type"] == "request_permission"] == []
-
-
-async def test_acp_agent_hitl_approve_always_tool_auto_approves_next_time() -> None:
-    model = GenericFakeChatModel(
-        messages=iter(
-            [
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "name": "write_file",
-                            "args": {"file_path": "/tmp/x.txt", "content": "hi"},
-                            "id": "call_1",
-                            "type": "tool_call",
-                        }
-                    ],
-                ),
-                AIMessage(content="done"),
-            ]
-        ),
-        stream_delimiter=None,
-    )
-    graph = create_deep_agent(
-        model=model,
-        middleware=[HumanInTheLoopMiddleware(interrupt_on={"write_file": True})],
-        checkpointer=MemorySaver(),
-    )
-
-    agent = AgentServerACP(agent=graph)
-    client = FakeACPClient(permission_outcomes=["approve_always"])
-    agent.on_connect(client)  # type: ignore[arg-type]
-
-    session = await agent.new_session(cwd="/tmp", mcp_servers=[])
-
-    resp = await agent.prompt(
-        [TextContentBlock(type="text", text="hi")], session_id=session.session_id
-    )
-    assert resp.stop_reason == "end_turn"
-
-    assert session.session_id in agent._allowed_command_types
-    assert ("write_file", None) in agent._allowed_command_types[session.session_id]
-
-    client.events = []
-    state = type("S", (), {"next": ("x",), "interrupts": []})()
-    interrupt = type(
-        "I",
-        (),
-        {"id": "int_2", "value": {"action_requests": [{"name": "write_file", "args": {}}]}},
-    )()
-    state.interrupts = [interrupt]
-    decisions = await agent._handle_interrupts(current_state=state, session_id=session.session_id)
-    assert decisions == [{"type": "approve"}]
-    assert [e for e in client.events if e["type"] == "request_permission"] == []
+    assert len([e for e in client.events if e["type"] == "request_permission"]) == 1
 
 
 async def test_acp_agent_hitl_client_cancel_raises_request_error() -> None:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 from uuid import uuid4
@@ -32,7 +31,6 @@ from acp.schema import (
     ImageContentBlock,
     Implementation,
     McpServerStdio,
-    PermissionOption,
     PromptCapabilities,
     ResourceContentBlock,
     SessionConfigOptionBoolean,
@@ -41,17 +39,24 @@ from acp.schema import (
     SessionModeState,
     SseMcpServer,
     TextContentBlock,
-    ToolCallUpdate,
 )
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from langchain_core.exceptions import ModelRefusalError
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Command, StateSnapshot
+from langgraph.types import Command
 
 from deepagents_acp._errors import turn_error
 from deepagents_acp._messages import _content_updates, _prompt_content, _stop_reason
+from deepagents_acp._permissions import (
+    _PLAN_REJECTED,
+    _execute_arguments,
+    _permission_options,
+    _permission_request,
+    _permission_tool_call_id,
+    _plan_text,
+)
 from deepagents_acp._replay import _history_messages, _replay_updates
 from deepagents_acp._session import AgentSessionContext, McpServer, _Session, _Turn
 from deepagents_acp._tool_calls import (
@@ -69,6 +74,8 @@ if TYPE_CHECKING:
     from deepagents.graph import Checkpointer
     from langchain_core.runnables import RunnableConfig
     from langgraph.types import Interrupt
+
+    from deepagents_acp._permissions import _ExecuteKey
 
 # agent-client-protocol v0.9.0+ removed the SessionConfigOption wrapper; config
 # options are now bare SessionConfigOptionSelect instances. Resolve dynamically
@@ -187,12 +194,6 @@ class AgentServerACP(ACPAgent):
         else:
             self._modes = modes
             self._models = models
-
-        self._session_plans: dict[str, list[dict[str, Any]]] = {}
-        self._allowed_command_types: dict[
-            str, set[tuple[str, str | None]]
-        ] = {}  # Track allowed command types per session
-        self._allowed_execute_commands: dict[str, set[tuple[AgentSessionContext, str]]] = {}
 
     def on_connect(self, conn: Client) -> None:
         """Store the client connection for sending session updates."""
@@ -435,20 +436,6 @@ class AgentServerACP(ACPAgent):
         )
         await self._send(session_id, update)
 
-    def _all_tasks_completed(self, plan: list[dict[str, Any]]) -> bool:
-        """Check if all tasks in a plan are completed.
-
-        Args:
-            plan: List of todo dictionaries
-
-        Returns:
-            True if all tasks have status 'completed', False otherwise
-        """
-        if not plan:
-            return True
-
-        return all(todo.get("status") == "completed" for todo in plan)
-
     async def _clear_plan(self, session_id: str) -> None:
         """Clear the plan by sending an empty plan update.
 
@@ -457,7 +444,7 @@ class AgentServerACP(ACPAgent):
         """
         await self._send(session_id, _plan_update([]))
         # Clear the stored plan for this session
-        self._session_plans[session_id] = []
+        self._peek(session_id).plan = []
 
     async def _send(self, session_id: str, update: Any) -> None:  # any ACP session update
         """Send one session update to the client."""
@@ -585,7 +572,6 @@ class AgentServerACP(ACPAgent):
     def _forget_session(self, session_id: str) -> None:
         """Discard everything the server holds for a session."""
         self._sessions.pop(session_id, None)
-        self._allowed_execute_commands.pop(session_id, None)
 
     def _session_context(self, session_id: str) -> AgentSessionContext:
         """Return the context a session's agent is built from."""
@@ -665,21 +651,21 @@ class AgentServerACP(ACPAgent):
         agent = self._agent_for(session_id)
         if getattr(agent, "checkpointer", None) is None:
             agent.checkpointer = MemorySaver()  # Guarded by getattr check above
-        cwd = self._sessions[session_id].cwd
-        turn = _Turn()
+        turn = _Turn(context=self._session_context(session_id))
         config = self._session_config(session_id)
-        graph_input: Any = {"messages": [{"role": "user", "content": _prompt_content(prompt, cwd)}]}
+        graph_input: Any = {
+            "messages": [{"role": "user", "content": _prompt_content(prompt, turn.context.cwd)}]
+        }
         try:
             while True:
                 interrupts = await self._stream(session_id, agent, graph_input, config, turn)
                 if not interrupts:
                     return PromptResponse(stop_reason=turn.stop_reason)
-                decisions = await self._handle_interrupts(
-                    current_state=await agent.aget_state(config),
-                    session_id=session_id,
-                    pending_interrupts=interrupts,
-                )
-                graph_input = Command(resume={"decisions": decisions})
+                resume = {
+                    interrupt.id: await self._resolve_interrupt(session_id, interrupt, turn)
+                    for interrupt in interrupts
+                }
+                graph_input = Command(resume=resume)
         except ModelRefusalError:
             # Deep Agents raises on a refusal block; its text has already streamed.
             return PromptResponse(stop_reason="refusal")
@@ -700,7 +686,7 @@ class AgentServerACP(ACPAgent):
         turn: _Turn,
     ) -> list[Interrupt]:
         """Stream one graph run to the client and return the interrupts it raised."""
-        interrupts: list[Interrupt] = []
+        interrupts: dict[str, Interrupt] = {}
         stream = cast(
             "AsyncGenerator[Any, None]",
             agent.astream(
@@ -717,7 +703,7 @@ class AgentServerACP(ACPAgent):
                     await self._handle_updates(session_id, turn, tuple(namespace), data, interrupts)
                 else:
                     await self._handle_message(session_id, turn, tuple(namespace), data)
-        return interrupts
+        return list(interrupts.values())
 
     async def _handle_updates(
         self,
@@ -725,23 +711,21 @@ class AgentServerACP(ACPAgent):
         turn: _Turn,
         namespace: tuple[str, ...],
         updates: Any,  # LangGraph node updates
-        interrupts: list[Interrupt],
+        interrupts: dict[str, Interrupt],
     ) -> None:
         """Collect interrupts and the tool calls of finished model messages."""
         if not isinstance(updates, dict):
             return
         for interrupt in updates.get("__interrupt__") or ():
-            if not isinstance(interrupt.value, dict):
-                raise RequestError(
-                    -32600, _UNSUPPORTED_INTERRUPT, {"interrupt_value": interrupt.value}
-                )
-            interrupts.append(interrupt)
+            interrupts.setdefault(interrupt.id, interrupt)
+            turn.interrupt_scopes.setdefault(interrupt.id, namespace[:1])
         model = updates.get("model")
         messages = model.get("messages") if isinstance(model, dict) else None
         for message in messages if isinstance(messages, list) else ():
             if getattr(message, "type", None) != "ai":
                 continue
-            await self._send_all(session_id, _start_message_tool_calls(turn.calls, message))
+            started = _start_message_tool_calls(turn.calls, message, namespace[:1])
+            await self._send_all(session_id, started)
             if not namespace:
                 turn.stop_reason = _stop_reason(message) or "end_turn"
 
@@ -770,186 +754,108 @@ class AgentServerACP(ACPAgent):
         started = _start_streamed_tool_calls(turn.chunks, turn.calls, message_chunk, namespace)
         await self._send_all(session_id, started)
 
-    def _execute_permission_key(
-        self, session_id: str, tool_args: object
-    ) -> tuple[AgentSessionContext, str] | None:
-        """Identify an exact execute request in its current ACP session context."""
-        session = self._sessions.get(session_id)
-        if not isinstance(tool_args, dict) or session is None:
-            return None
-        command = tool_args.get("command")
-        if not isinstance(command, str) or not command.strip():
-            return None
-        context = AgentSessionContext(
-            cwd=session.cwd,
-            mode=session.mode or "auto",
-            model=session.model,
-        )
-        try:
-            arguments = json.dumps(tool_args, sort_keys=True, allow_nan=False)
-            if json.loads(arguments) != tool_args:
-                return None
-        except (TypeError, ValueError):
-            return None
-        return context, arguments
+    async def _resolve_interrupt(
+        self, session_id: str, interrupt: Interrupt, turn: _Turn
+    ) -> Any:  # resume value for this interrupt
+        """Return the resume value for one human-in-the-loop interrupt.
 
-    async def _handle_interrupts(  # noqa: C901, PLR0912, PLR0915  # Complex HITL permission handling with many branches
+        Raises:
+            RequestError: For any other interrupt, since ACP has no generic way to show it.
+        """
+        value = interrupt.value
+        if not (isinstance(value, dict) and isinstance(value.get("action_requests"), list)):
+            # The value is not echoed: it can carry private data a tool put in it.
+            raise RequestError(-32600, _UNSUPPORTED_INTERRUPT)
+        scope = turn.interrupt_scopes[interrupt.id]
+        decisions = [
+            await self._hitl_decision(session_id, action, turn, scope)
+            for action in value["action_requests"]
+        ]
+        return {"decisions": decisions}
+
+    async def _hitl_decision(
         self,
-        *,
-        current_state: StateSnapshot,
         session_id: str,
-        pending_interrupts: Sequence[Interrupt] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Handle agent interrupts by requesting permission from the client."""
-        user_decisions: list[dict[str, Any]] = []
-        interrupts = pending_interrupts or current_state.interrupts
-        if (pending_interrupts or current_state.next) and interrupts:
-            # Agent is interrupted, request permission from user
-            for interrupt in interrupts:
-                # Get the tool call info from the interrupt
-                tool_call_id = interrupt.id
-                interrupt_value = interrupt.value
+        action: Mapping[str, Any],
+        turn: _Turn,
+        scope: tuple[str, ...],
+    ) -> dict[str, Any]:
+        """Decide one action from an earlier answer, or by asking the client."""
+        tool_name = action.get("name", "tool")
+        tool_args = action.get("args", {})
+        if tool_name == "write_todos" and self._continue_plan(session_id, tool_args):
+            return {"type": "approve"}
+        # Keyed to the turn's options, the ones that actually run the command.
+        arguments = _execute_arguments(tool_args) if tool_name == "execute" else None
+        execute_key = (turn.context, arguments) if arguments is not None else None
+        permissions = self._peek(session_id).permissions
+        remembered = permissions.remembered(tool_name, execute_key)
+        if remembered is not None:
+            return remembered
+        choice = await self._ask_permission(session_id, action, execute_key, turn, scope)
+        if choice in {"approve_always", "reject_always"}:
+            allow = choice == "approve_always"
+            permissions.remember(tool_name, execute_key, allow=allow)
+            choice = "approve" if allow else "reject"
+        if tool_name == "write_todos":
+            return await self._plan_decision(session_id, tool_args, approved=choice == "approve")
+        return {"type": choice}
 
-                # Extract action requests from interrupt_value
-                action_requests = []
-                if isinstance(interrupt_value, dict):
-                    # Deep Agents wraps tool calls in action_requests
-                    action_requests = interrupt_value.get("action_requests", [])
+    def _continue_plan(
+        self,
+        session_id: str,
+        tool_args: Any,  # whatever the middleware put in the action
+    ) -> bool:
+        """Accept an update to a plan the user already approved and that is in progress."""
+        session = self._peek(session_id)
+        if (
+            not isinstance(tool_args, dict)
+            or session.plan is None
+            or all(todo.get("status") == "completed" for todo in session.plan)
+        ):
+            return False
+        session.plan = tool_args.get("todos", [])
+        return True
 
-                # Process each action request
-                for action in action_requests:
-                    tool_name = action.get("name", "tool")
-                    tool_args = action.get("args", {})
+    async def _ask_permission(
+        self,
+        session_id: str,
+        action: Mapping[str, Any],
+        execute_key: _ExecuteKey | None,
+        turn: _Turn,
+        scope: tuple[str, ...],
+    ) -> str:
+        """Show the client one action and return the option it picked, `reject` if none."""
+        tool_name = action.get("name", "tool")
+        tool_args = action.get("args", {})
+        if tool_name == "write_todos":
+            await self._log_text(session_id=session_id, text=_plan_text(tool_args.get("todos", [])))
+        options = _permission_options(tool_name, execute_key)
+        tool_call_id = _permission_tool_call_id(turn.calls, action, scope)
+        response = await self._conn.request_permission(
+            session_id=session_id,
+            tool_call=_permission_request(tool_call_id, tool_name, tool_args),
+            options=options,
+        )
+        outcome = response.outcome
+        offered = {option.option_id for option in options}
+        if outcome.outcome == "selected" and outcome.option_id in offered:
+            return outcome.option_id
+        return "reject"
 
-                    # Check if this is write_todos - auto-approve updates to existing plan
-                    if tool_name == "write_todos" and isinstance(tool_args, dict):
-                        new_todos = tool_args.get("todos", [])
-
-                        # Auto-approve if there's an existing plan that's not fully completed
-                        if session_id in self._session_plans:
-                            existing_plan = self._session_plans[session_id]
-                            all_completed = self._all_tasks_completed(existing_plan)
-
-                            if not all_completed:
-                                # Plan is in progress, auto-approve updates
-                                # Store the updated plan (status and content may have changed)
-                                self._session_plans[session_id] = new_todos
-                                user_decisions.append({"type": "approve"})
-                                continue
-
-                    execute_key = (
-                        self._execute_permission_key(session_id, tool_args)
-                        if tool_name == "execute"
-                        else None
-                    )
-                    allowed = (
-                        execute_key in self._allowed_execute_commands.get(session_id, set())
-                        if tool_name == "execute"
-                        else (tool_name, None) in self._allowed_command_types.get(session_id, set())
-                    )
-                    if allowed:
-                        user_decisions.append({"type": "approve"})
-                        continue
-
-                    # Create a title for the permission request
-                    if tool_name == "write_todos":
-                        title = "Review Plan"
-                        # Log the plan text when requesting approval
-                        todos = tool_args.get("todos", [])
-                        plan_text = "## Plan\n\n"
-                        for i, todo in enumerate(todos, 1):
-                            content = todo.get("content", "")
-                            plan_text += f"{i}. {content}\n"
-                        await self._log_text(session_id=session_id, text=plan_text)
-                    elif tool_name == "edit_file" and isinstance(tool_args, dict):
-                        file_path = tool_args.get("file_path", "file")
-                        title = f"Edit `{file_path}`"
-                    elif tool_name == "write_file" and isinstance(tool_args, dict):
-                        file_path = tool_args.get("file_path", "file")
-                        title = f"Write `{file_path}`"
-                    elif tool_name == "execute" and isinstance(tool_args, dict):
-                        command = tool_args.get("command", "")
-                        title = f"Execute: `{command}`" if command else "Execute command"
-                    else:
-                        title = tool_name
-
-                    # Create permission options
-                    options = [
-                        PermissionOption(
-                            option_id="approve",
-                            name="Approve",
-                            kind="allow_once",
-                        ),
-                        PermissionOption(
-                            option_id="reject",
-                            name="Reject",
-                            kind="reject_once",
-                        ),
-                    ]
-                    if tool_name != "execute" or execute_key is not None:
-                        options.append(
-                            PermissionOption(
-                                option_id="approve_always",
-                                name=(
-                                    "Always allow this exact command in this session"
-                                    if tool_name == "execute"
-                                    else f"Always allow {tool_name} commands"
-                                ),
-                                kind="allow_always",
-                            )
-                        )
-
-                    # Request permission from the client
-                    tool_call_update = ToolCallUpdate(
-                        tool_call_id=tool_call_id, title=title, raw_input=tool_args
-                    )
-                    response = await self._conn.request_permission(
-                        session_id=session_id,
-                        tool_call=tool_call_update,
-                        options=options,
-                    )
-                    # Handle the user's decision
-                    if response.outcome.outcome == "selected":
-                        decision_type = response.outcome.option_id
-
-                        if decision_type not in {option.option_id for option in options}:
-                            decision_type = "reject"
-                        if decision_type == "approve_always":
-                            if tool_name == "execute" and execute_key is not None:
-                                self._allowed_execute_commands.setdefault(session_id, set()).add(
-                                    execute_key
-                                )
-                            elif tool_name != "execute":
-                                self._allowed_command_types.setdefault(session_id, set()).add(
-                                    (tool_name, None)
-                                )
-                            user_decisions.append({"type": "approve"})
-                        elif tool_name == "write_todos" and decision_type == "reject":
-                            await self._clear_plan(session_id)
-                            user_decisions.append(
-                                {
-                                    "type": decision_type,
-                                    "feedback": (
-                                        "The user rejected the plan. Please ask them for feedback "
-                                        "on how the plan can be improved, then create a new "
-                                        "and improved plan using this same write_todos tool."
-                                    ),
-                                }
-                            )
-                        elif tool_name == "write_todos" and decision_type == "approve":
-                            # Store the approved plan for future comparisons
-                            self._session_plans[session_id] = tool_args.get("todos", [])
-                            user_decisions.append({"type": decision_type})
-                        else:
-                            user_decisions.append({"type": decision_type})
-                    else:
-                        # User cancelled, treat as rejection
-                        user_decisions.append({"type": "reject"})
-
-                        # If cancelling a plan, clear it
-                        if tool_name == "write_todos":
-                            await self._clear_plan(session_id)
-        return user_decisions
+    async def _plan_decision(
+        self,
+        session_id: str,
+        tool_args: Any,  # `write_todos` arguments
+        *,
+        approved: bool,
+    ) -> dict[str, Any]:
+        """Keep an approved plan, or clear a rejected one and ask the agent for another."""
+        if approved:
+            self._peek(session_id).plan = tool_args.get("todos", [])
+            return {"type": "approve"}
+        await self._clear_plan(session_id)
+        return {"type": "reject", "message": _PLAN_REJECTED}
 
 
 async def _serve_test_agent() -> None:

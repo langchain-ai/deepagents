@@ -65,6 +65,8 @@ class _ToolCall:
     name: str
     args: dict[str, Any]
     finished: bool = False
+    scope: tuple[str, ...] = ()
+    """The agent that made the call: `()` for the main agent, else the subagent's namespace root."""
 
 
 def _tool_title(name: str, args: Mapping[str, Any]) -> str:
@@ -170,13 +172,17 @@ def _start_tool_call(calls: dict[str, _ToolCall], tool_id: str, call: _ToolCall)
         yield _plan_update(todos)
 
 
-def _start_message_tool_calls(calls: dict[str, _ToolCall], message: AIMessage) -> _Updates:
+def _start_message_tool_calls(
+    calls: dict[str, _ToolCall], message: AIMessage, scope: tuple[str, ...] = ()
+) -> _Updates:
     """Start the tool calls of a finished model message that are not started yet."""
     for tool_call in message.tool_calls:
         tool_id = tool_call.get("id")
         if tool_id and tool_id not in calls:
             args = tool_call.get("args")
-            call = _ToolCall(name=tool_call["name"], args=args if isinstance(args, dict) else {})
+            call = _ToolCall(
+                name=tool_call["name"], args=args if isinstance(args, dict) else {}, scope=scope
+            )
             yield from _start_tool_call(calls, tool_id, call)
 
 
@@ -226,7 +232,7 @@ def _start_streamed_tool_calls(
             continue
         if isinstance(args, dict):
             del chunks[key]
-            call = _ToolCall(name=acc["name"], args=args)
+            call = _ToolCall(name=acc["name"], args=args, scope=namespace[:1])
             yield from _start_tool_call(calls, acc["id"], call)
 
 

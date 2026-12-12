@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from acp.schema import AcpMcpServer, HttpMcpServer, McpServerStdio, SseMcpServer
+
+from deepagents_acp._permissions import _Permissions
 
 if TYPE_CHECKING:
     import asyncio
@@ -45,13 +47,19 @@ class _Session:
     agent: CompiledStateGraph | None = None
     """Built on first use and dropped when an option changes."""
     turn: asyncio.Task[PromptResponse] | None = None
+    plan: list[dict[str, Any]] | None = None
+    permissions: _Permissions = field(default_factory=_Permissions)
 
 
 @dataclass
 class _Turn:
-    """Bookkeeping for one prompt turn: the tool calls it showed and how it stopped."""
+    """Bookkeeping for one prompt turn: its options, tool calls, and interrupt scopes."""
 
+    context: AgentSessionContext
+    """The session's options when the turn started; a change mid-turn applies next turn."""
     calls: dict[str, _ToolCall] = field(default_factory=dict)
     chunks: _Chunks = field(default_factory=dict)
     """Streamed tool-call chunks by `(namespace, index)`, so parallel subagents don't merge."""
+    interrupt_scopes: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """The agent each streamed interrupt came from, keyed by interrupt id."""
     stop_reason: StopReason = "end_turn"

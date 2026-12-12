@@ -71,6 +71,7 @@ from deepagents_code._constants import (
     MCP_REENABLED_PENDING_ERROR,
     SDK_DEFAULT_RUBRIC_MAX_ITERATIONS,
     SESSION_END_DRAIN_TIMEOUT_SECONDS,
+    SYSTEM_MESSAGE_PREFIX,
 )
 from deepagents_code._content_blocks import reasoning_text
 from deepagents_code._git import (
@@ -833,6 +834,17 @@ def _goal_state_change_notice(
     if goal_state_fingerprint(previous) == goal_state_fingerprint(current):
         return None
     return build_goal_state_notice(current, prior_blocker=prior_blocker)
+
+
+def _is_goal_free_state(state_values: dict[str, Any]) -> bool:
+    """Return whether thread state holds no goal-state message, goal, or rubric.
+
+    `DeepAgentsApp._ensure_goal_state_notice` changes nothing on such a state.
+    """
+    messages = state_values.get("messages", [])
+    return latest_goal_state_message_index(
+        messages if isinstance(messages, list) else []
+    ) is None and not has_goal_or_rubric_state(state_values)
 
 
 def _extra_is_ready(extra: str) -> bool | None:
@@ -4282,6 +4294,14 @@ class DeepAgentsApp(App):
 
         self._last_consumed_next_previous_rubric: str | None = None
         """Sticky rubric value that was active before the latest one-shot turn."""
+
+        self._goal_free_thread_id: str | None = None
+        """Thread known to hold no goal-state message and no goal or rubric state.
+
+        `_ensure_goal_state_notice` changes nothing on such a thread, so it
+        skips its read of the whole thread state. Only a state read sets this.
+        Every client action that can end the condition clears it.
+        """
 
         self._goal_rubric_sync_warned: bool = False
         """Whether the user was already warned that a goal/rubric refresh failed.
@@ -15663,6 +15683,9 @@ class DeepAgentsApp(App):
         """Write one state update through the local or remote graph."""
         if not self._agent or not self._lc_thread_id:
             return
+        # Every client write of goal fields or a goal-state notice goes through
+        # here, and a failed write can still land.
+        self._goal_free_thread_id = None
         config: RunnableConfig = {"configurable": {"thread_id": self._lc_thread_id}}
         if remote := self._remote_agent():
             remote_config: dict[str, Any] = {
@@ -15712,6 +15735,25 @@ class DeepAgentsApp(App):
             self._rubric_model = self._rubric_startup_model
             self._rubric_model_recorded = False
 
+    def _thread_known_goal_free(self) -> bool:
+        """Return whether the goal-state notice check has nothing to do.
+
+        The check reads the whole thread state, which grows with the history.
+        It changes nothing while the thread holds no goal-state message and no
+        goal or rubric state. The client state counts too, because a goal or
+        rubric that failed to persist can still reach the thread later.
+
+        Returns:
+            `True` when a state read found the current thread goal-free, no
+                client action ended that since, and the client holds no goal
+                or rubric state.
+        """
+        if not self._lc_thread_id or self._goal_free_thread_id != self._lc_thread_id:
+            return False
+        return self._next_rubric is None and not has_goal_or_rubric_state(
+            self._goal_state_update()
+        )
+
     async def _ensure_goal_state_notice(
         self,
         *,
@@ -15720,6 +15762,9 @@ class DeepAgentsApp(App):
     ) -> bool:
         """Backfill or re-pin the authoritative notice before a model call.
 
+        Reads the whole thread state unless `_thread_known_goal_free` shows
+        that there is nothing to backfill or re-pin.
+
         Returns:
             Whether it is safe to proceed with the model call. A notice may be
                 deferred when graph middleware must first repair dangling tool
@@ -15727,9 +15772,17 @@ class DeepAgentsApp(App):
         """
         if not self._agent or not self._lc_thread_id:
             return True
+        thread_id = self._lc_thread_id
+        # Skip and mark only when this call reads the thread itself. A caller
+        # snapshot can predate a write, and a pending `state_update` is not in
+        # the thread yet, so neither proves the thread goal-free.
+        fresh_read = state_values is None and state_update is None
+        if fresh_read and self._thread_known_goal_free():
+            return True
+        self._goal_free_thread_id = None
         try:
             if state_values is None:
-                state_values = await self._get_thread_state_values(self._lc_thread_id)
+                state_values = await self._get_thread_state_values(thread_id)
             desired_state = dict(state_values)
             if state_update is not None:
                 desired_state.update(state_update)
@@ -15760,6 +15813,8 @@ class DeepAgentsApp(App):
             ):
                 return True
             if latest_candidate is None and not has_goal_or_rubric_state(desired_state):
+                if fresh_read:
+                    self._goal_free_thread_id = thread_id
                 return True
             effective = _effective_conversation(
                 messages,
@@ -20910,6 +20965,17 @@ class DeepAgentsApp(App):
                         self._sync_status_rubric()
             if graph_input is None and goal_notice_ready and not goal_notice_written:
                 goal_notice_ready = await self._ensure_goal_state_notice()
+            if (
+                graph_input is not None
+                or rubric is not None
+                or message_kwargs
+                or SYSTEM_MESSAGE_PREFIX in message
+            ):
+                # Only a plain prompt is known to keep the thread goal-free. A
+                # rubric input adds rubric state. Message metadata or `[SYSTEM]`
+                # text can make the message count as a goal-state notice. This
+                # runs after the check above, which can mark the thread.
+                self._goal_free_thread_id = None
 
             if not goal_notice_ready:
                 # A goal/rubric state write failed (not a deferral — deferrals
@@ -21678,6 +21744,13 @@ class DeepAgentsApp(App):
             context-token count, and the persisted model spec (if any).
         """
         state_values = await self._get_thread_state_values(thread_id)
+        # `_ensure_goal_state_notice` gives the same result on this state, so the
+        # first turn does not read the thread again. Another process can add
+        # goal history while the client is on a different thread, so a state
+        # that is not goal-free drops an earlier mark.
+        self._goal_free_thread_id = (
+            thread_id if _is_goal_free_state(state_values) else None
+        )
         context_tokens = _persisted_context_tokens(state_values)
         raw_spec = state_values.get("_model_spec")
         model_spec = raw_spec if isinstance(raw_spec, str) else ""

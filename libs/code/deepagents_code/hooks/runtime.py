@@ -173,12 +173,21 @@ class HooksRuntime:
     ) -> None:
         """Buffer conversation messages into the client transcript store.
 
+        Only a hook command reads the transcript. With a configured hook, each
+        message is projected now. A hook then sees the message as it was
+        appended, and no hook pays for a backlog. With no configured hook, this
+        session has no reader, so the store defers the projection (see
+        `TranscriptStore.defer_messages`).
+
         Args:
             thread_id: Conversation thread identifier.
             messages: LangChain messages to project.
             agent_id: Optional subagent scope.
         """
-        self.transcripts.append_messages(thread_id, messages, agent_id=agent_id)
+        if self.configured_events():
+            self.transcripts.append_messages(thread_id, messages, agent_id=agent_id)
+        else:
+            self.transcripts.defer_messages(thread_id, messages, agent_id=agent_id)
 
     async def invoke(self, invocation: HookInvocation) -> HookDecision:
         """Materialize transcripts, execute matching handlers, and return a decision.

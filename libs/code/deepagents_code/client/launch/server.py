@@ -102,7 +102,16 @@ value is load-bearing: `subprocess.Popen.send_signal` dispatches on it
 exactly, and 0 would mean `CTRL_C_EVENT` instead.
 """
 
-_PROCESS_GROUP_POLL_INTERVAL = 0.05
+_PROCESS_GROUP_POLL_INTERVAL = 0.005
+"""Seconds between probes of a server process group that is shutting down.
+
+Each server stop blocks on this wait, which ends up to one interval after the
+group is gone. The wait has to poll, because a process group has no handle to
+block on. `Popen.wait(timeout=...)` is no substitute: it watches only the
+leader, and on POSIX in CPython 3.14 it sleeps up to 50 ms between its own
+checks. A probe is two system calls, so this interval costs a few milliseconds
+of CPU for each second of waiting.
+"""
 
 _LOG_TAIL_CHARS = 3000
 """Max chars of subprocess log appended to the early-exit `RuntimeError` message.

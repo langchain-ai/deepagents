@@ -22,12 +22,10 @@ from deepagents_talon.host import (
     TalonHost,
     _BackgroundRoute,
     _format_tool_approval_prompt,
-    _save_conversation_resets,
 )
 from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
-    ChannelMedia,
     ChannelMessage,
     ChannelReaction,
     SendResult,
@@ -48,6 +46,7 @@ from deepagents_talon.authorization import (
     CallbackURLRequested,
     DeviceCode,
 )
+from deepagents_talon.mcp_auth import MCPAuthorizationError, format_login_error
 
 
 class RecordingScheduler:
@@ -344,6 +343,35 @@ class DeviceAuthorizationAgent(BlockingAgent):
         )
         await self.released.wait()
         return AgentResult(text="authorization:completed")
+
+
+class ConcurrentAuthorizationAgent(BlockingAgent):
+    """Start a second MCP login while the first one awaits its callback."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
+        self.attempted = asyncio.Event()
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        self.requests.append(request)
+        assert request.authorization_handler is not None
+        expires_at = asyncio.get_running_loop().time() + 30
+        for server_name in ("notion", "linear"):
+            binding = AuthorizationBinding(
+                server_name=server_name,
+                invocation_id=f"tool-call-{server_name}",
+                expires_at=expires_at,
+            )
+            try:
+                await request.authorization_handler(
+                    AuthorizationURL(binding=binding, url="https://auth.example/authorize")
+                )
+            except MCPAuthorizationError as exc:
+                self.errors.append(format_login_error(ExceptionGroup("flow", [exc])))
+        self.attempted.set()
+        await self.released.wait()
+        return AgentResult(text="authorization:pending")
 
 
 def _config(tmp_path: Path, env: dict[str, str] | None = None) -> TalonConfig:
@@ -1279,12 +1307,11 @@ async def test_suppressed_turn_does_not_requeue_when_also_discarded(
         await host.stop()
 
 
-async def test_host_sends_markdown_media_refs_as_channel_media(tmp_path: Path) -> None:
+async def test_host_sends_markdown_image_refs_as_plain_text(tmp_path: Path) -> None:
     channel = RecordingChannel()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    image = workspace / "result.png"
-    image.write_bytes(b"image")
+    (workspace / "result.png").write_bytes(b"image")
     agent = MediaAgent("result.png")
     host = TalonHost(
         config=_config(tmp_path, {"DEEPAGENTS_TALON_WORKSPACE": str(workspace)}),
@@ -1297,34 +1324,43 @@ async def test_host_sends_markdown_media_refs_as_channel_media(tmp_path: Path) -
     await _wait_for_sent_count(channel, 1)
     await host.stop()
 
-    assert channel.media == [
-        (
-            "chat",
-            ChannelMedia(path=image.resolve(), media_type="image", caption="Here is the image."),
-        ),
-    ]
+    assert channel.media == []
+    assert channel.sent == [("chat", "Here is the image.\n\n![chart](result.png)")]
 
 
-async def test_host_rejects_markdown_media_outside_workspace(tmp_path: Path) -> None:
+class FileAgent(BlockingAgent):
+    def __init__(self) -> None:
+        super().__init__()
+        self.results: list[SendResult] = []
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        assert request.file_handler is not None
+        self.results.append(await request.file_handler(b"a,b\n", "export.csv", "Export"))
+        return AgentResult(text="Sent the export.")
+
+
+async def test_host_sends_agent_files_to_the_originating_chat(tmp_path: Path) -> None:
     channel = RecordingChannel()
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    outside = tmp_path / "secret.png"
-    outside.write_bytes(b"secret")
-    agent = MediaAgent(outside)
-    host = TalonHost(
-        config=_config(tmp_path, {"DEEPAGENTS_TALON_WORKSPACE": str(workspace)}),
-        agent=agent,
-        channels=[channel],
-    )
+    agent = FileAgent()
+    config = _config(tmp_path)
+    host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
 
-    await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="draw"))
-    await _wait_for_sent_count(channel, 1)
+    await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="export"))
+    await _wait_for_sent_count(channel, 2)
     await host.stop()
 
-    assert channel.media == []
-    assert channel.sent == [("chat", "Here is the image.\n\n_(Could not attach: chart.)_")]
+    assert agent.results == [SendResult(success=True)]
+    [(conversation_id, media)] = channel.media
+    assert conversation_id == "chat"
+    assert (media.path.name, media.media_type, media.caption) == (
+        "export.csv",
+        "document",
+        "Export",
+    )
+    assert media.path.is_relative_to(config.outbound_media_dir)
+    assert list(config.outbound_media_dir.iterdir()) == []
+    assert channel.sent[-1] == ("chat", "Sent the export.")
 
 
 async def test_host_passes_inbound_photo_as_model_content(tmp_path: Path) -> None:
@@ -2012,7 +2048,8 @@ async def _wait_for_request(agent: BlockingAgent, text: str) -> None:
 
 
 async def _wait_for_sent_count(channel: RecordingChannel, count: int) -> None:
-    for _ in range(100):
+    deadline = asyncio.get_running_loop().time() + 2
+    while asyncio.get_running_loop().time() < deadline:
         if len(channel.sent) >= count:
             return
         await asyncio.sleep(0)
@@ -2213,30 +2250,6 @@ async def test_finished_conversations_do_not_accumulate_state(tmp_path: Path) ->
         await host.stop()
 
 
-async def test_history_reset_keeps_the_archive_when_the_counter_cannot_persist(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    channel = RecordingChannel()
-    agent = ArchiveAgent()
-    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
-
-    def refuse(*_args: object, **_kwargs: object) -> None:
-        message = "disk full"
-        raise OSError(message)
-
-    monkeypatch.setattr("deepagents_talon.host._save_conversation_resets", refuse)
-    await host.start()
-    try:
-        await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        assert agent.cleared == []
-        assert "Could not finish clearing history" in channel.sent[-1][1]
-        assert host._agent_conversation_id("test:chat") == "test:chat"
-    finally:
-        await host.stop()
-
-
 async def test_conversation_root_is_channel_keyed_whatever_the_host_looks_like(
     tmp_path: Path,
 ) -> None:
@@ -2298,71 +2311,6 @@ async def test_start_releases_the_channel_that_failed_partway_through(tmp_path: 
     assert host.running is False
 
 
-async def test_failed_history_clear_leaves_the_conversation_where_it_was(tmp_path: Path) -> None:
-    channel = RecordingChannel()
-    agent = ArchiveAgent(failures=1)
-    config = _config(tmp_path)
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    await host.start()
-
-    try:
-        await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        # The clear failed, so nothing may imply it succeeded: the chat keeps its thread
-        # id in memory and on disk, and the reply does not claim history was cleared.
-        assert host._agent_conversation_id("test:chat") == "test:chat"
-        assert json.loads(config.conversation_state_path.read_text()) == {}
-        assert channel.sent[-1][1] == (
-            "Could not finish clearing history. Some of it may already be deleted. "
-            "Send /reset-all-history to finish clearing."
-        )
-
-        # The retry the user is told to send starts from that unchanged state.
-        await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        assert agent.cleared == [("test", "chat")]
-        assert host._agent_conversation_id("test:chat") == "test:chat:talon-reset:1"
-        assert json.loads(config.conversation_state_path.read_text()) == {"test:chat": 1}
-        assert "Cleared all conversation history" in channel.sent[-1][1]
-    finally:
-        await host.stop()
-
-
-async def test_reset_counter_rollback_failure_is_logged_and_still_reverted(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    channel = RecordingChannel()
-    agent = ArchiveAgent(failures=1)
-    config = _config(tmp_path)
-    host = TalonHost(config=config, agent=agent, channels=[channel])
-    original = _save_conversation_resets
-    writes = 0
-
-    def fail_the_rollback(path: Path, resets: object) -> None:
-        nonlocal writes
-        writes += 1
-        if writes > 1:
-            message = "disk full"
-            raise OSError(message)
-        original(path, cast("dict[str, int]", resets))
-
-    monkeypatch.setattr("deepagents_talon.host._save_conversation_resets", fail_the_rollback)
-    await host.start()
-
-    try:
-        with caplog.at_level(logging.ERROR, logger="deepagents_talon.host"):
-            await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-
-        # The file keeps the bumped counter, but this process does not act on it.
-        assert host._agent_conversation_id("test:chat") == "test:chat"
-        assert json.loads(config.conversation_state_path.read_text()) == {"test:chat": 1}
-        assert "Could not roll back the conversation reset counter" in caplog.text
-    finally:
-        await host.stop()
-
-
 @pytest.mark.parametrize("reply", ["approve", "deny"])
 async def test_host_batch_reprompts_partial_reply(tmp_path: Path, reply: str) -> None:
     channel = RecordingChannel()
@@ -2392,7 +2340,7 @@ async def test_host_batch_reprompts_partial_reply(tmp_path: Path, reply: str) ->
         decision = "approve" if reply == "approve" else "reject"
         assert channel.sent[3] == ("chat", f"decision:{decision}")
         assert len(agent.requests) == 1
-        assert not host._pending_tool_approvals
+        assert not host._approval_broker.pending
     finally:
         await host.stop()
 
@@ -2495,5 +2443,108 @@ async def test_failed_turn_reports_checkpointed_tool_activity(
         else:
             assert response == "Something went wrong while working on that. Check Talon logs."
         assert "sensitive upstream detail" not in response
+    finally:
+        await host.stop()
+
+
+async def test_second_mcp_authorization_tells_agent_to_wait(tmp_path: Path) -> None:
+    channel = RecordingChannel(provider="telegram")
+    agent = ConcurrentAuthorizationAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+
+    await host.receive_message(
+        channel,
+        ChannelMessage(conversation_id="chat", text="log in to both", sender_id="operator"),
+    )
+    async with asyncio.timeout(2):
+        await agent.attempted.wait()
+
+    (error,) = agent.errors
+    assert "`notion` is still pending" in error
+    assert "one MCP server can be authorized at a time" in error
+    assert "retry `linear`" in error
+    assert len(channel.sent) == 1
+    assert "`notion`" in channel.sent[0][1]
+    assert host._authorization_flows["telegram:chat"].binding.server_name == "notion"
+    await host.stop()
+
+
+class CompactingAgent(BlockingAgent):
+    def __init__(self) -> None:
+        super().__init__()
+        self.compactions: list[tuple[str, str | None]] = []
+        self.compacted = asyncio.Event()
+
+    async def compact_idle_conversation(
+        self, conversation_id: str, *, model: str | None = None
+    ) -> bool:
+        self.compactions.append((conversation_id, model))
+        self.compacted.set()
+        return True
+
+
+async def test_idle_main_thread_compacts_after_inactivity(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.05
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()
+
+    assert len(agent.compactions) == 1
+    assert agent.compactions[0][0].endswith("chat")
+
+
+async def test_activity_restarts_idle_compaction_clock(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.3
+    await host.start()
+    try:
+        for text in ("one", "two", "three"):
+            await host.receive_message(channel, ChannelMessage(conversation_id="chat", text=text))
+            await asyncio.sleep(0.15)
+        assert agent.compactions == []
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()
+
+    assert len(agent.compactions) == 1
+
+
+async def test_idle_compaction_skips_running_turn(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.05
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="block"))
+        await asyncio.sleep(0.2)
+        assert agent.compactions == []
+        agent.released.set()
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
+    finally:
+        await host.stop()
+
+
+async def test_command_rearms_idle_compaction(tmp_path: Path) -> None:
+    channel = RecordingChannel()
+    agent = CompactingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    host._idle_compact_seconds = 0.3
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
+        await _wait_for_sent_count(channel, 1)
+        await asyncio.sleep(0.05)
+        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="/stop"))
+        await asyncio.wait_for(agent.compacted.wait(), timeout=2)
     finally:
         await host.stop()

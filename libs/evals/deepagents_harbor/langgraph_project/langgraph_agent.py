@@ -18,6 +18,7 @@ from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
 from deepagents_code.config import detect_provider, runtime_state
 from deepagents_code.model_config import ModelSpec
+from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.chat_models import init_chat_model
 from langchain.mcp import MCPAdapter
 
@@ -45,6 +46,15 @@ _FIREWORKS_DEFAULTS: dict[str, Any] = {
     "timeout": (10, 300),
     "max_retries": 6,
 }
+
+_MODEL_PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
+    "accounts/fireworks/models/kimi-k3p1-pro": {"max_input_tokens": 1_048_576},
+}
+"""Profile fields for eval models LangChain ships no profile for, keyed by model name.
+
+Without `max_input_tokens`, summarization falls back to a fixed 170K-token
+trigger, far below these models' context windows.
+"""
 
 # Bounds on the gated `web_search` tool (see `_web_search_tool`).
 _WEB_SEARCH_MAX_RESULTS = 10
@@ -188,7 +198,15 @@ def _build_model(configurable: dict[str, object]) -> BaseChatModel:
         kwargs["use_responses_api"] = True
     _apply_glm_5_2_reasoning_default(name, kwargs)
     _apply_fireworks_defaults(name, kwargs)
-    return init_chat_model(name, **kwargs)
+    return _apply_profile_overrides(init_chat_model(name, **kwargs))
+
+
+def _apply_profile_overrides(model: BaseChatModel) -> BaseChatModel:
+    """Merge `_MODEL_PROFILE_OVERRIDES` into the model's profile, if it has an entry."""
+    override = _MODEL_PROFILE_OVERRIDES.get(getattr(model, "model", ""))
+    if override:
+        model.profile = {**(model.profile or {}), **override}
+    return model
 
 
 def _skills(configurable: dict[str, object]) -> list[str] | None:
@@ -493,6 +511,10 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
         backend=backend,
         tools=tools or None,
         skills=_skills(configurable),
+        # Retry a failed model call so a transient provider error does not end
+        # the trial; an error that outlasts the retries still errors the trial
+        # rather than scoring it as a failure.
+        middleware=[ModelRetryMiddleware(max_retries=3, on_failure="error")],
     )
 
 

@@ -1,3 +1,3 @@
 # Files
 
-- [Testing Guide](testing-guide.md) - Network-free, focused validation routes for dcode configuration and JavaScript cost accounting, Talon runtime and background-work boundaries, QuickJS persistence, and the Harbor LangGraph adapter.
+- [Testing Guide](testing-guide.md) - Validate the Harbor LangSmith plugin and ATIF-to-LangSmith replay with focused, socket-restricted evals unit tests. Covers per-call usage, nested subagent traces, retry-safe example links, and the Harbor dispatch boundary.

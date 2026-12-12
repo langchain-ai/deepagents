@@ -150,9 +150,6 @@ _ALLOWLIST: dict[CallSite, str] = {
         "main.py", "_normalize_cwd_filter", "Path.cwd", "af8d4df1"
     ): "The CLI normalizes a client-side session filter.",
     CallSite(
-        "main.py", "_preload_session_mcp_server_info", "Path.cwd", "53b35c21"
-    ): "The CLI preloads MCP data before server requests.",
-    CallSite(
         "main.py", "run_textual_cli_async", "Path.cwd", "fd9a100d"
     ): "The interactive CLI captures its launch directory.",
     CallSite(

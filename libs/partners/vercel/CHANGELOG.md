@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.0.3](https://github.com/langchain-ai/deepagents/compare/langchain-vercel-sandbox==0.0.2...langchain-vercel-sandbox==0.0.3) (2026-12-12)
+
+### Bug Fixes
+
+- Raised minimum dependency versions to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/pull/8346)).
+
+### Dependencies
+
+- `deepagents`: `>=0.7.0,<0.8.0` → `>=0.7.49,<0.8.0`
+- `vercel`: `>=0.5.9,<0.6` → `>=0.5.9`
+
 ## [0.0.2](https://github.com/langchain-ai/deepagents/compare/langchain-vercel-sandbox==0.0.1...langchain-vercel-sandbox==0.0.2) (2026-07-29)
 
 ### Bug Fixes

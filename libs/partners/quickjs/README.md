@@ -155,7 +155,7 @@ Every eval renders into one wire format consumed by the model:
 | Timeout / deadlock / OOM | `<error type="Timeout" \| "Deadlock" \| "OutOfMemory">...</error>` |
 | `console.*` output | separate `<stdout>...</stdout>` block |
 
-Results and stdout are independently truncated to `max_result_chars` (default 4000) before being sent back to the model.
+Results and stdout are independently truncated to `max_result_chars` (default 40000) before being sent back to the model.
 
 Numeric rendering follows Node's REPL convention — whole-valued floats (`42.0`) render as integers (`42`) so the model isn't confused by JS's single numeric type.
 
@@ -257,18 +257,17 @@ Enums, `anyOf` unions, nested objects, and arrays are all supported by the schem
 - Each PTC-exposed tool gets a QuickJS host-function bridge registered under a generated `__tools_*` global symbol. The bridge is async, so the guest sees `tools.x(...)` as returning a `Promise`.
 - `globalThis.tools` is rebuilt every turn from the currently-exposed name set. So if an upstream middleware filters tools on a per-turn basis, the `tools` namespace follows along.
 - When the bridge invokes a tool, it forwards the `ToolRuntime` and runnable config captured from the outer `eval` call — so the tool sees graph `state`, `store`, `context`, callbacks, and a synthesized child `tool_call_id`. (Subagent dispatch has its own top-level `task(...)` primitive — see [Dispatching subagents](#dispatching-subagents-task) — and is not routed through the `tools` namespace.)
-- PTC calls participate in the standard LangGraph tool lifecycle. With v3 event streaming, they appear on `run.tool_calls` just like ordinary tool calls, including output deltas emitted through `ToolRuntime.emit_output_delta`:
+- PTC calls participate in the standard LangGraph tool lifecycle. With `stream_mode="tools"`, they appear in the stream just like ordinary tool calls, including output deltas emitted through `ToolRuntime.emit_output_delta`:
 
 ```python
-run = agent.stream_events(
+for event in agent.stream(
     {"messages": [{"role": "user", "content": "Research and summarize this"}]},
-    version="v3",
-)
-
-for call in run.tool_calls:
-    print(call.tool_name, call.tool_call_id)
-    for delta in call.output_deltas:
-        print(delta)
+    stream_mode="tools",
+):
+    if event["event"] == "tool-started":
+        print(event["tool_name"], event["tool_call_id"])
+    elif event["event"] == "tool-output-delta":
+        print(event["delta"])
 ```
 
 This visibility does not route PTC calls through `ToolNode` or add per-call human-in-the-loop approval; the configured PTC allowlist remains the security boundary. The inner calls are not added as synthetic graph messages.
@@ -283,7 +282,7 @@ CodeInterpreterMiddleware(
     timeout=5.0,                     # per-call VM seconds; None disables the deadline
     max_ptc_calls=256,     # per-eval `tools.*` bridge calls, None disables (DoS risk)
     tool_name="eval",                # what the model calls it
-    max_result_chars=4000,           # result/stdout truncation, each
+    max_result_chars=40000,          # result/stdout truncation, each
     capture_console=True,            # install console.log/warn/error bridge
     subagents=True,                  # expose global `task(...)` when host has a Deep Agents task tool
     mode="thread",                   # "thread" | "turn" | "call"

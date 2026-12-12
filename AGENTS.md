@@ -7,14 +7,6 @@ This file contains repository-wide rules for agents and contributors. Use these 
 - [`.github/RELEASING.md`](.github/RELEASING.md) — releases, version lines, fan-out, CI labels, and troubleshooting.
 - [LangChain contributing guide](https://docs.langchain.com/oss/python/contributing/overview) — general contribution policy.
 
-<corridor>
-
-## Corridor security analysis
-
-When Corridor's `analyzePlan` tool is available, create a plan and use the tool to analyze it before generating or modifying code. Apply the resulting security guidance before writing code.
-
-</corridor>
-
 ## Development workflow
 
 Work inside the package you are changing; [`libs/DEVELOPMENT.md`](libs/DEVELOPMENT.md) covers environment setup (`uv`, `make`) and the edit-test-lint loop.
@@ -48,6 +40,7 @@ Follow Conventional Commits and include a scope. Allowed types and scopes are de
 - For version-branch syncs, use `chore(repo): sync main into vX.Y`; `release` is a type, not a scope.
 - PRs should generally leave `README.md` files unchanged, including root and package READMEs. Only modify them when explicitly requested or necessary to correct information made inaccurate by the PR; avoid incidental README edits.
 - Keep each bump-worthy PR to published-file changes (source, `pyproject.toml`) in one releasable package. Relocking other packages' `uv.lock` in the same PR is fine; release-please ignores lockfiles and `tests/`. Land another package's `pyproject.toml` or source change in its own PR first. See [multi-component fan-out](.github/RELEASING.md#multi-component-fan-out) and [dependency bump in a package with path dependents](.github/RELEASING.md#dependency-bump-in-a-package-with-path-dependents).
+- Do not change a merged multi-package `chore` to `feat` or `fix` with a commit override to get a release out. The override releases every package the commit touched, all with the same changelog entry, and the PR-time scope check does not run on it. To release only some of those packages, open a small `fix(<pkg>)` PR for each one. See [Overriding a merged commit's changelog entry](.github/RELEASING.md#overriding-a-merged-commits-changelog-entry).
 
 ### Branch naming
 
@@ -72,6 +65,8 @@ Preserve exported function signatures, argument positions, and names. Before cha
 - Add new parameters as keyword-only with defaults.
 - Mark experimental features with MkDocs Material docstring warnings.
 - Warn the developer about any signature change, even if it appears compatible.
+
+Do not import, call, access, or override private (leading-underscore) modules, symbols, methods, or attributes from another package — including sibling packages in this monorepo. Independently versioned packages may change private internals at any time; if a consumer needs a hook or capability, expose a public API in the owning package first.
 
 ### Code and documentation
 

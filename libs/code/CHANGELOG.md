@@ -2,6 +2,180 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.22](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.21...deepagents-code==0.2.22) (2026-12-12)
+
+### Features
+
+- Added GPT-6.3 Astra to the model picker ([#8376](https://github.com/langchain-ai/deepagents/pull/8376)).
+
+### Bug Fixes
+
+- Fixed context-manager support in the lazy console proxy ([#8377](https://github.com/langchain-ai/deepagents/pull/8377)).
+
+## [0.2.21](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.20...deepagents-code==0.2.21) (2026-12-11)
+
+### Features
+
+- Preserve the prompt cache when extensions add tools mid-session ([#7900](https://github.com/langchain-ai/deepagents/pull/7900)).
+
+### Bug Fixes
+
+- Reset the loopback OAuth callback server between authentication attempts ([#8360](https://github.com/langchain-ai/deepagents/pull/8360)).
+- Preserve skill-source guidance across SDK updates ([#7828](https://github.com/langchain-ai/deepagents/pull/7828)).
+- Use the built-in agent server runtime instead of langgraph-runtime-inmem ([#8356](https://github.com/langchain-ai/deepagents/pull/8356)).
+
+### Dependencies
+
+- `langchain-aws`: `>=1.10.2,<2.0.0` → `>=1.10.3,<2.0.0` (`bedrock` extra)
+- `langchain-mistralai`: `>=1.2.0,<2.0.0` → `>=1.2.1,<2.0.0` (`mistralai` extra)
+- `langgraph-cli`: `>=0.5.0,<1.0.0` → `>=0.5.1,<1.0.0`
+- Removed `langgraph-runtime-inmem`
+
+## [0.2.20](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.19...deepagents-code==0.2.20) (2026-12-10)
+
+### Features
+
+- Added opt-in MCP search and dispatch ([#8300](https://github.com/langchain-ai/deepagents/pull/8300)).
+
+### Bug Fixes
+
+- Increased the default `interpreter.max_result_chars` to 40,000 ([#8286](https://github.com/langchain-ai/deepagents/pull/8286)).
+- Pinned the approval diff header ([#8299](https://github.com/langchain-ai/deepagents/pull/8299)).
+- Raised minimum versions for SQLite checkpoint, LangGraph SDK, and LangSmith dependencies ([#8343](https://github.com/langchain-ai/deepagents/pull/8343)).
+- Removed an unused PTC prompt override from `CostAwareCodeInterpreterMiddleware` ([#8334](https://github.com/langchain-ai/deepagents/pull/8334)).
+
+### Dependencies
+
+- `deepagents`: `==0.7.46` → `==0.7.49`
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-core`: `>=1.9.2,<2.0.0` → `>=1.9.4,<2.0.0`
+- `langchain-quickjs`: `>=0.4.0,<0.5.0` → `>=0.4.1,<0.5.0`
+- `langgraph-checkpoint-sqlite`: `>=3.1.3,<4.0.0` → `>=3.2.0,<4.0.0`
+- `langgraph-sdk`: `>=0.4.14,<1.0.0` → `>=0.4.16,<1.0.0`
+- `langsmith`: `>=0.16.9` → `>=0.16.12`
+
+## [0.2.19](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.18...deepagents-code==0.2.19) (2026-12-09)
+
+### Features
+
+- Add `owner_ls_user_id` to traces to support self-only access ([#8283](https://github.com/langchain-ai/deepagents/pull/8283)).
+
+### Bug Fixes
+
+- Require approval for MCP tools in ACP sessions ([#8257](https://github.com/langchain-ai/deepagents/pull/8257)).
+- Prevent copying or cutting the value of the masked API key field ([#8280](https://github.com/langchain-ai/deepagents/pull/8280)).
+- Fix opening the MCP viewer from the tool count in the header ([#8288](https://github.com/langchain-ai/deepagents/pull/8288)).
+- Remove Argon from model recommendations ([#8287](https://github.com/langchain-ai/deepagents/pull/8287)).
+
+### Dependencies
+
+- `langchain-aws`: `>=1.10.0,<2.0.0` → `>=1.10.2,<2.0.0` (`bedrock` extra)
+- `langchain-openai`: `>=1.8.7,<2.0.0` → `>=1.8.8,<2.0.0`
+- `langgraph-cli`: `>=0.4.45,<1.0.0` → `>=0.5.0,<1.0.0`
+
+## [0.2.18](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.17...deepagents-code==0.2.18) (2026-12-07)
+
+### Features
+
+- Show live installation progress during startup auto-updates ([#8232](https://github.com/langchain-ai/deepagents/pull/8232)).
+
+### Bug Fixes
+
+- Display provider refusals instead of ending turns with an empty response ([#8072](https://github.com/langchain-ai/deepagents/pull/8072)).
+- Avoid importing provider SDKs during MCP tool search checks.
+- Upgrade `genai-prices` to 0.3 ([#8248](https://github.com/langchain-ai/deepagents/pull/8248)).
+
+### Dependencies
+
+- `filelock`: `>=3.29.7,<4.3` → `>=4.3.0,<4.4`
+- `genai-prices`: `>=0.2.5,<0.3.0` → `>=0.3.0,<0.4.0`
+- `langchain-core`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langsmith`: `>=0.16.8` → `>=0.16.9`
+
+## [0.2.17](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.16...deepagents-code==0.2.17) (2026-12-07)
+
+### Bug Fixes
+
+- Prevent project `.env` files from selecting the LangSmith profile file ([#8084](https://github.com/langchain-ai/deepagents/pull/8084)).
+- Fix update detection for unversioned plugins ([#8199](https://github.com/langchain-ai/deepagents/pull/8199)).
+
+### Performance Improvements
+
+- Speed up startup by no longer waiting for MCP discovery and discovering each server only once ([#8075](https://github.com/langchain-ai/deepagents/pull/8075)).
+
+### Dependencies
+
+- `deepagents`: `==0.7.43` → `==0.7.46`
+- `langchain-anthropic`: `>=1.7.13,<2.0.0` → `>=1.9.0,<2.0.0`
+- `langchain-core`: `>=1.8.5,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langchain-litellm`: `>=0.11.2,<2.0.0` → `>=0.12.0,<2.0.0` (`litellm` extra)
+- `langchain-openai`: `>=1.8.5,<2.0.0` → `>=1.8.7,<2.0.0`
+- `langgraph-cli`: `>=0.4.44,<1.0.0` → `>=0.4.45,<1.0.0`
+- `langsmith`: `>=0.16.2` → `>=0.16.8`
+
+## [0.2.16](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.15...deepagents-code==0.2.16) (2026-11-28)
+
+### Features
+
+- Show resolved `${VAR}` values in MCP approval prompts ([#8062](https://github.com/langchain-ai/deepagents/pull/8062)).
+
+### Bug Fixes
+
+- Harden `fetch_url` against SSRF bypasses by fixing URL parser inconsistencies, matching `requests` hostname encoding, and refusing connections to unpinned hosts ([#8056](https://github.com/langchain-ai/deepagents/pull/8056), [#8055](https://github.com/langchain-ai/deepagents/pull/8055), [#8063](https://github.com/langchain-ai/deepagents/pull/8063)).
+- Prevent project `.env` files from redirecting provider and LangSmith endpoints ([#8058](https://github.com/langchain-ai/deepagents/pull/8058)).
+- Bind MCP approvals to interpolated launch values ([#8057](https://github.com/langchain-ai/deepagents/pull/8057)).
+- Show keys and URL hosts in approval prompts for `.env` writes ([#8059](https://github.com/langchain-ai/deepagents/pull/8059)).
+
+### Dependencies
+
+- `deepagents`: `==0.7.42` → `==0.7.43`
+- `langgraph-runtime-inmem`: `>=0.38.6,<1.0.0` → `>=0.39.0,<1.0.0`
+
+## [0.2.15](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.14...deepagents-code==0.2.15) (2026-11-26)
+
+### Bug Fixes
+
+- Flag partial cost totals in the status bar and keep unpriced usage out of priced cost rows. ([#8023](https://github.com/langchain-ai/deepagents/pull/8023), [#8024](https://github.com/langchain-ai/deepagents/pull/8024))
+- Replace Baseten models retiring on December 18 in `/model` recommendations. ([#8009](https://github.com/langchain-ai/deepagents/pull/8009))
+- Start refreshing the price catalog when a turn begins. ([#8026](https://github.com/langchain-ai/deepagents/pull/8026))
+- Upgrade `genai-prices` to version 0.2. ([#8021](https://github.com/langchain-ai/deepagents/pull/8021))
+
+### Dependencies
+
+- `deepagents`: `==0.7.41` → `==0.7.42`
+- `genai-prices`: `>=0.1.13,<0.2.0` → `>=0.2.5,<0.3.0`
+- `langchain-anthropic`: `>=1.7.12,<2.0.0` → `>=1.7.13,<2.0.0`
+- `langchain-baseten`: `>=0.2.6,<1.0.0` → `>=0.2.7,<1.0.0` (`baseten` extra)
+- `langchain-core`: `>=1.8.4,<2.0.0` → `>=1.8.5,<2.0.0`
+- `langchain-fireworks`: `>=1.7.3,<2.0.0` → `>=1.8.0,<2.0.0` (`fireworks` extra)
+- `langchain-huggingface`: `>=1.2.3,<2.0.0` → `>=1.3.0,<2.0.0` (`huggingface` extra)
+- `langchain-ollama`: `>=1.1.0,<2.0.0` → `>=1.2.0,<2.0.0` (`ollama` extra)
+- `langchain-perplexity`: `>=1.4.2,<2.0.0` → `>=1.5.0,<2.0.0` (`perplexity` extra)
+- `langgraph-cli`: `>=0.4.43,<1.0.0` → `>=0.4.44,<1.0.0`
+- `langgraph-runtime-inmem`: `>=0.38.4,<1.0.0` → `>=0.38.6,<1.0.0`
+- `langsmith`: `>=0.16.0` → `>=0.16.2`
+
+## [0.2.14](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.13...deepagents-code==0.2.14) (2026-11-23)
+
+### Bug Fixes
+
+- Fixed attribution of side-request spending in the `/cost` breakdown ([#7912](https://github.com/langchain-ai/deepagents/pull/7912)).
+- Fixed local context detection on Windows ([#7938](https://github.com/langchain-ai/deepagents/pull/7938)).
+- Corrected flag hints for verbose settings ([#7946](https://github.com/langchain-ai/deepagents/pull/7946)).
+
+### Dependencies
+
+- `deepagents-acp`: `>=0.0.13,<1.0.0` → `>=0.1.0,<1.0.0`
+- `langgraph-runtime-inmem`: `>=0.38.3,<1.0.0` → `>=0.38.4,<1.0.0`
+- `langsmith[sandbox]`: `>=0.15.1` → `>=0.16.0`
+
+## [0.2.13](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.12...deepagents-code==0.2.13) (2026-11-20)
+
+### Bug Fixes
+
+- Correctly report unapproved MCP servers disabled via F2 as disabled, and report project MCP servers skipped due to missing approval ([#7908](https://github.com/langchain-ai/deepagents/pull/7908), [#7904](https://github.com/langchain-ai/deepagents/pull/7904)).
+- Show the source file in the project MCP trust prompt ([#7903](https://github.com/langchain-ai/deepagents/pull/7903)).
+
 ## [0.2.12](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.11...deepagents-code==0.2.12) (2026-11-20)
 
 ### Features

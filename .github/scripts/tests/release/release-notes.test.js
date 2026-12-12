@@ -650,6 +650,36 @@ test('prepares drafting input and state with sanitized maintainer instructions',
   assert.equal(JSON.parse(fs.readFileSync(raw.state, 'utf8')).instructions, 'keep it short');
 });
 
+test('drafting hides the generated Dependencies list from the model and appends it verbatim', async t => {
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'release-notes-runner-'));
+  t.after(() => fs.rmSync(runnerTemp, { recursive: true, force: true }));
+  const dependencies = '### Dependencies\n\n- `langchain-core`: `>=1.8.0,<2.0.0` → `>=1.8.3,<2.0.0`';
+  const generated = `${GENERATED_SECTION}\n${dependencies}\n`;
+  const { github, calls } = makeGithub({ files: new Map([[HEAD, changelog(generated)]]) });
+  const prepared = await releaseNotes.prepareDraft({
+    github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD, runnerTemp,
+  });
+
+  const input = fs.readFileSync(prepared.input, 'utf8');
+  assert.match(input, /\* \*\*code:\*\* add useful feature/);
+  assert.ok(!input.includes('Dependencies'), input);
+  assert.ok(!input.includes('langchain-core'), input);
+  const state = JSON.parse(fs.readFileSync(prepared.state, 'utf8'));
+  assert.equal(state.dependencies, dependencies);
+  // The fingerprint still covers the full generated section, so a later change
+  // to the list goes stale exactly like a new generated entry.
+  assert.equal(state.fingerprint, releaseNotes.changelogFingerprint(generated));
+
+  // A model that invents its own list is overridden by the generated one.
+  fs.writeFileSync(prepared.output, '### Features\n\n* Add a useful feature.\n\n### Dependencies\n\n- made up\n');
+  await releaseNotes.postDraft({
+    github, owner: 'langchain-ai', repo: 'deepagents', stateFile: prepared.state, outputFile: prepared.output, core: makeCore(), ...BOT_AUTH,
+  });
+  const body = calls.createComment[0].body;
+  assert.ok(body.includes(`${HEADING}\n\n### Features\n\n* Add a useful feature.\n\n${dependencies}\n`), body);
+  assert.ok(!body.includes('made up'), body);
+});
+
 test('posts a bot-authored draft and refuses stale agent output', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-notes-post-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -669,7 +699,7 @@ test('posts a bot-authored draft and refuses stale agent output', async t => {
   assert.match(calls.createComment[0].body, /```\n@release-bot draft\n```/);
   assert.match(calls.createComment[0].body, /only way to skip the curated-notes merge gate/);
   // The header advertises the steering form so maintainers learn it from the draft.
-  assert.match(calls.createComment[0].body, /Keep the version heading intact\. To regenerate with steering/);
+  assert.match(calls.createComment[0].body, /Keep the version heading intact\. The `### Dependencies` list is generated from `pyproject\.toml`; don't edit it, or apply will fail\. To regenerate with steering/);
   assert.match(calls.createComment[0].body, /@release-bot draft <instructions>/);
   // No instructions were recorded in state, so nothing is echoed.
   assert.ok(!calls.createComment[0].body.includes('<details>'));
@@ -741,6 +771,50 @@ test('prepare apply replaces only the changelog section and records immutable ha
   assert.equal(state.baseHead, MAIN_HEAD);
   assert.equal(state.originalBodyHash, releaseNotes.exactSha256(releasePr().body));
   assert.match(state.body, /\* Add a useful feature/);
+});
+
+const GENERATED_DEPS = '### Dependencies\n\n- `langsmith`: `>=0.15.1` → `>=0.16.0`';
+
+async function applyWithDependencies(t, { draftDeps, changelogDeps }) {
+  const workspace = tempWorkspace();
+  t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+  const generated = changelogDeps ? `${GENERATED_SECTION}\n${changelogDeps}\n` : GENERATED_SECTION;
+  const section = draftDeps ? `${CURATED_SECTION}\n${draftDeps}\n` : CURATED_SECTION;
+  const comments = [overrideComment({ section, fingerprint: releaseNotes.changelogFingerprint(generated) })];
+  const { github } = makeGithub({ comments, files: new Map([[HEAD, changelog(generated)]]) });
+  await releaseNotes.prepareApply({
+    github,
+    owner: 'langchain-ai',
+    repo: 'deepagents',
+    number: 123,
+    expectedHead: HEAD,
+    changelogFile: workspace.file,
+    stateFile: path.join(workspace.root, 'apply.json'),
+    ...BOT_AUTH,
+  });
+  return releaseNotes.extractVersionSection(fs.readFileSync(workspace.file, 'utf8'), VERSION);
+}
+
+test('apply writes an untouched generated Dependencies list', async t => {
+  const written = await applyWithDependencies(t, { draftDeps: GENERATED_DEPS, changelogDeps: GENERATED_DEPS });
+  assert.equal(written, releaseNotes.canonical(`${CURATED_SECTION}\n${GENERATED_DEPS}\n`));
+});
+
+test('apply refuses a draft whose Dependencies list was edited', async t => {
+  await assert.rejects(
+    applyWithDependencies(t, {
+      draftDeps: '### Dependencies\n\n- `langsmith`: `>=0.15.1` → `>=9.9.9`',
+      changelogDeps: GENERATED_DEPS,
+    }),
+    /`### Dependencies` list in the draft does not match the one generated from `pyproject\.toml`\. Restore the generated list in the draft comment, or run @release-bot draft/,
+  );
+});
+
+test('apply refuses a Dependencies list the changelog does not have', async t => {
+  await assert.rejects(
+    applyWithDependencies(t, { draftDeps: '### Dependencies\n\n- made up', changelogDeps: '' }),
+    /`### Dependencies` list in the draft does not match/,
+  );
 });
 
 test('apply rejects concurrent PR-body and override revisions', async t => {
@@ -1154,6 +1228,26 @@ test('required check rejects in-flight bypass and comment revisions', async () =
   const revisedCore = makeCore();
   await releaseNotes.checkCuratedState({ github: revised.github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core: revisedCore, number: 123, ...BOT_AUTH });
   assert.match(revisedCore.failed, /comments changed while/);
+});
+
+test('required check asks only for apply when the draft is revised after an apply', async () => {
+  const pr = releasePr({
+    head: { ...releasePr().head, sha: APPLIED_HEAD },
+    body: `Release notes preview\n\n${CURATED_SECTION}\n_End release notes preview._\n`,
+  });
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  const run = makeGithub({
+    pr,
+    comments: [overrideComment({ section: edited, updatedAt: '2026-07-09T12:01:00Z' }), appliedComment()],
+  });
+  const core = makeCore();
+  const result = await releaseNotes.checkCuratedState({ github: run.github, context: { repo: { owner: 'langchain-ai', repo: 'deepagents' } }, core, number: 123, ...BOT_AUTH });
+  assert.equal(result.status, 'failed');
+  assert.match(core.failed, /override changed after apply/);
+  assert.match(core.failed, /Run @release-bot apply\.$/);
+  assert.doesNotMatch(core.failed, /draft/);
+  // No "new generated entries" warning: nothing new was generated.
+  assert.equal(run.calls.createComment.length, 0);
 });
 
 test('required check fails after override edit and after release-please overwrite', async () => {
@@ -1930,6 +2024,52 @@ test('an already-applied changelog does not create another commit', async t => {
   assert.deepEqual(result, { appliedHead: HEAD, created: false });
   assert.equal(run.calls.createCommit.length, 0);
   assert.equal(run.calls.updateRef.length, 0);
+});
+
+test('a draft revised after an earlier apply re-applies without re-drafting', async t => {
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  for (const mainHead of [null, MAIN_HEAD]) {
+    const workspace = tempWorkspace();
+    t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+    const run = makeGithub({
+      // HEAD is the bot's prior apply commit, so the changelog holds the
+      // previously applied curated prose rather than the generated entries.
+      comments: [overrideComment({ section: edited, mainHead, updatedAt: '2026-07-09T12:01:00Z' }), appliedComment({ appliedHead: HEAD })],
+      files: new Map([[HEAD, changelog(CURATED_SECTION)]]),
+    });
+    const state = await releaseNotes.prepareApply({
+      github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD,
+      changelogFile: workspace.file, stateFile: path.join(workspace.root, 'apply.json'), ...BOT_AUTH,
+    });
+    assert.equal(state.alreadyApplied, false);
+    assert.equal(state.contentHash, releaseNotes.sha256(edited));
+    assert.match(fs.readFileSync(workspace.file, 'utf8'), /excellent feature/);
+  }
+});
+
+test('re-applying a revised draft still refuses changelogs the bot did not apply', async t => {
+  const edited = CURATED_SECTION.replace('useful', 'excellent');
+  const handEdited = CURATED_SECTION.replace('useful', 'hand-edited');
+  const cases = [
+    ['no prior apply', [overrideComment({ section: edited })], CURATED_SECTION, 'ahead'],
+    ['changelog differs from the prior apply', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD })], handEdited, 'ahead'],
+    ['prior apply used another baseline', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD, fingerprint: 'f'.repeat(64) })], CURATED_SECTION, 'ahead'],
+    ['prior apply was for another comment', [overrideComment({ section: edited }), appliedComment({ appliedHead: HEAD, overrideId: 11 })], CURATED_SECTION, 'ahead'],
+    ['prior apply commit left the branch', [overrideComment({ section: edited }), appliedComment()], CURATED_SECTION, 'diverged'],
+  ];
+  for (const [name, comments, current, comparison] of cases) {
+    const workspace = tempWorkspace();
+    t.after(() => fs.rmSync(workspace.root, { recursive: true, force: true }));
+    const run = makeGithub({ comments, comparison, files: new Map([[HEAD, changelog(current)]]) });
+    await assert.rejects(
+      releaseNotes.prepareApply({
+        github: run.github, owner: 'langchain-ai', repo: 'deepagents', number: 123, expectedHead: HEAD,
+        changelogFile: workspace.file, stateFile: path.join(workspace.root, 'apply.json'), ...BOT_AUTH,
+      }),
+      /New generated release entries appeared/,
+      name,
+    );
+  }
 });
 
 test('apply rejects a canonically-invisible PR-body edit via the exact hash', async t => {

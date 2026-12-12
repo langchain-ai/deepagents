@@ -1,5 +1,95 @@
 # Changelog
 
+## [0.1.3](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.2...deepagents-talon==0.1.3) (2026-12-12)
+
+### ⚠ BREAKING CHANGES
+
+- Remove the `import-fleet` command. Local subagents now load only from the assistant's own `agents/` directory, not from a shared parent `agents/` folder. ([#8052](https://github.com/langchain-ai/deepagents/pull/8052))
+- Remove the `/reset-all-history` chat command. Erase a chat's history with `deepagents-talon history reset <channel> <chat> --confirm <channel>:<chat>` while Talon is stopped. ([#8306](https://github.com/langchain-ai/deepagents/pull/8306))
+- Rename the context audit command from `/context-doctor` to `/status` (`/talon status` in Slack DMs). The old name is not an alias. ([#8308](https://github.com/langchain-ai/deepagents/pull/8308))
+
+### Features
+
+- Add a persistent Planner for long-running goals, with its own thread and workspace, DM-only `/planner on|off|reset|status` commands, self-scheduled one-shot and recurring wakes, checkpointed background workers, and tool approvals shared with the main agent across Slack, Discord, and Telegram. ([#8215](https://github.com/langchain-ai/deepagents/pull/8215), [#8216](https://github.com/langchain-ai/deepagents/pull/8216), [#8217](https://github.com/langchain-ai/deepagents/pull/8217))
+- Defer MCP tool schemas by default and load them on demand by exact name or keyword search. Set `DEEPAGENTS_TALON_DEFER_MCP_TOOLS=0` to restore eager binding. ([#8242](https://github.com/langchain-ai/deepagents/pull/8242), [#8234](https://github.com/langchain-ai/deepagents/pull/8234), [#8240](https://github.com/langchain-ai/deepagents/pull/8240))
+- Inspect MCP server status and a read-only tool catalog in one tool, batch MCP configuration changes under one approval, and continue the conversation after MCP edits and logins. ([#8293](https://github.com/langchain-ai/deepagents/pull/8293), [#8274](https://github.com/langchain-ai/deepagents/pull/8274), [#8297](https://github.com/langchain-ai/deepagents/pull/8297), [#8295](https://github.com/langchain-ai/deepagents/pull/8295))
+- Add a `send_file` tool for sending attachments to the channel. ([#8019](https://github.com/langchain-ai/deepagents/pull/8019))
+- Search, read, and list Planner history in the Home conversation with the same tools used for conversation history. ([#8294](https://github.com/langchain-ai/deepagents/pull/8294))
+- Raise the per-invocation step limit from 500 to 5,000 and drop the separate tool-approval round caps. ([#8292](https://github.com/langchain-ai/deepagents/pull/8292))
+- Compact idle conversations after 55 minutes. ([#8267](https://github.com/langchain-ai/deepagents/pull/8267))
+- Read `AI_GATEWAY_API_KEY` for history embeddings on Vercel AI Gateway. ([#8369](https://github.com/langchain-ai/deepagents/pull/8369))
+
+### Bug Fixes
+
+- Keep deferred MCP tools reliable: preserve selections across turns, expire idle selections, bind small tool sets on the first request, exclude deferred tools from context budgeting, and count active schemas in the context audit. ([#8241](https://github.com/langchain-ai/deepagents/pull/8241), [#8269](https://github.com/langchain-ai/deepagents/pull/8269), [#8270](https://github.com/langchain-ai/deepagents/pull/8270), [#8296](https://github.com/langchain-ai/deepagents/pull/8296), [#8244](https://github.com/langchain-ai/deepagents/pull/8244))
+- Bound remote MCP HTTP/SSE timeouts, report runtime MCP login failures and wrapped login timeouts, tell the agent MCP logins run one at a time, and keep the MCP status tool schema stable across reloads. ([#8120](https://github.com/langchain-ai/deepagents/pull/8120), [#8310](https://github.com/langchain-ai/deepagents/pull/8310), [#8309](https://github.com/langchain-ai/deepagents/pull/8309), [#8088](https://github.com/langchain-ai/deepagents/pull/8088), [#8022](https://github.com/langchain-ai/deepagents/pull/8022))
+- Make Planner wakes dependable: retry wakes until the turn completes, recover safe one-shot cron failures, and show empty wake and job listings. ([#8276](https://github.com/langchain-ai/deepagents/pull/8276), [#8326](https://github.com/langchain-ai/deepagents/pull/8326), [#8304](https://github.com/langchain-ai/deepagents/pull/8304))
+- Improve Planner behavior: place goals before the current turn, preserve prompt caching across goal edits, require evidence for handoffs, verify status before reporting it, narrow tool discovery to the worker's query, pass `ignore_case` through `grep`, and drop stale summarization middleware. ([#8305](https://github.com/langchain-ai/deepagents/pull/8305), [#8272](https://github.com/langchain-ai/deepagents/pull/8272), [#8321](https://github.com/langchain-ai/deepagents/pull/8321), [#8271](https://github.com/langchain-ai/deepagents/pull/8271), [#8319](https://github.com/langchain-ai/deepagents/pull/8319), [#8315](https://github.com/langchain-ai/deepagents/pull/8315), [#8252](https://github.com/langchain-ai/deepagents/pull/8252))
+- Download Discord attachments like other channels, stop treating markdown image references as attachments, write inbound attachments atomically, reject ambiguous Slack file URLs, and preserve readable MCP attachments. ([#8017](https://github.com/langchain-ai/deepagents/pull/8017), [#8018](https://github.com/langchain-ai/deepagents/pull/8018), [#8290](https://github.com/langchain-ai/deepagents/pull/8290), [#8064](https://github.com/langchain-ai/deepagents/pull/8064), [#8233](https://github.com/langchain-ai/deepagents/pull/8233))
+- Parse chat commands from their first line only, and attach `breakout` only on channels that support it. ([#8020](https://github.com/langchain-ai/deepagents/pull/8020), [#8247](https://github.com/langchain-ai/deepagents/pull/8247))
+- Withhold scheduled results after their sender's access is revoked. ([#8053](https://github.com/langchain-ai/deepagents/pull/8053))
+- Validate local task tool selections before dispatch, and prefer least-privilege tool scoping over main-versus-subagent restrictions. ([#8273](https://github.com/langchain-ai/deepagents/pull/8273), [#8325](https://github.com/langchain-ai/deepagents/pull/8325))
+- Report full local storage in subagent results and suppress unchanged subagent inspections. ([#8238](https://github.com/langchain-ai/deepagents/pull/8238), [#8239](https://github.com/langchain-ai/deepagents/pull/8239))
+- Let conversation summaries reuse the agent's cached prompt, leave compaction to the runtime, align the memory cache breakpoint with the one-hour prompt cache, and drop v3-only internal-call metadata from summary calls. ([#8275](https://github.com/langchain-ai/deepagents/pull/8275), [#8246](https://github.com/langchain-ai/deepagents/pull/8246), [#8087](https://github.com/langchain-ai/deepagents/pull/8087), [#8355](https://github.com/langchain-ai/deepagents/pull/8355))
+- Close pending model spans when turns are cancelled, and omit middleware inputs from traces. ([#8237](https://github.com/langchain-ai/deepagents/pull/8237), [#8123](https://github.com/langchain-ai/deepagents/pull/8123))
+- Bound local model resource use. ([#8254](https://github.com/langchain-ai/deepagents/pull/8254))
+- Replace retiring Baseten DeepSeek models with DeepSeek V4.1 Flash 1017 in `/effort`. ([#8010](https://github.com/langchain-ai/deepagents/pull/8010))
+- Exclude `orjson` by raising dependency minimums, including the coding agent, LangGraph, and LangSmith. ([#8346](https://github.com/langchain-ai/deepagents/pull/8346), [#8364](https://github.com/langchain-ai/deepagents/pull/8364), [#8341](https://github.com/langchain-ai/deepagents/pull/8341))
+
+### Performance Improvements
+
+- Cache checkpoint appends. ([#8255](https://github.com/langchain-ai/deepagents/pull/8255))
+
+### Dependencies
+
+- `deepagents`: `>=0.7.41` → `>=0.7.49`
+- `deepagents-code`: `>=0.2.14,<1.0.0` → `>=0.2.21,<1.0.0`
+- `langchain`: `>=1.5.2,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-core`: `>=1.8.4,<2.0.0` → `>=1.9.4,<2.0.0`
+- `langchain-openai`: `>=1.8.5,<2.0.0` → `>=1.8.8,<2.0.0` (`history-openai` extra)
+- `langgraph`: `>=1.2.24,<2.0.0` → `>=1.3.2,<2.0.0`
+- `langgraph-checkpoint-postgres`: `>=3.1.3,<3.2.0` → `>=3.3.0,<3.4.0` (`postgres` extra)
+- `langgraph-checkpoint-sqlite`: `>=3.1.3,<4.0.0` → `>=3.2.0,<4.0.0`
+- `langgraph-sdk`: `>=0.4.14,<1.0.0` → `>=0.4.16,<1.0.0`
+- `langsmith`: `>=0.16.1` → `>=0.16.12`
+
+## [0.1.2](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.1...deepagents-talon==0.1.2) (2026-11-24)
+
+### Features
+
+- Discover MCP tools on demand. ([#7977](https://github.com/langchain-ai/deepagents/pull/7977))
+- Send messages to local Claude Code sessions through inbox sockets, Codex sessions, and dcode sessions through event sockets. ([#7685](https://github.com/langchain-ai/deepagents/pull/7685), [#7686](https://github.com/langchain-ai/deepagents/pull/7686), [#7956](https://github.com/langchain-ai/deepagents/pull/7956))
+- Support confidential OAuth clients for MCP servers. ([#7958](https://github.com/langchain-ai/deepagents/pull/7958))
+
+### Bug Fixes
+
+- Honor approval settings when messaging local sessions and scoped authorization when retrieving local CLI data. ([#7975](https://github.com/langchain-ai/deepagents/pull/7975), [#7887](https://github.com/langchain-ai/deepagents/pull/7887))
+- Preserve user messages across turn retries. ([#7883](https://github.com/langchain-ai/deepagents/pull/7883))
+- Keep confirmed write batches on the main agent. ([#7882](https://github.com/langchain-ai/deepagents/pull/7882))
+- Evict oversized tool results from fresh subagents. ([#7969](https://github.com/langchain-ai/deepagents/pull/7969))
+- Refresh memory on every conversation turn. ([#7885](https://github.com/langchain-ai/deepagents/pull/7885))
+- Apply MCP tool search after tool filtering and account for deferred MCP tools in `/context-doctor`. ([#7980](https://github.com/langchain-ai/deepagents/pull/7980), [#7986](https://github.com/langchain-ai/deepagents/pull/7986))
+- Explain unavailable-model failures with recovery guidance. ([#7690](https://github.com/langchain-ai/deepagents/pull/7690))
+- Preserve safe provider status information in subagent failures. ([#7884](https://github.com/langchain-ai/deepagents/pull/7884))
+- Extend Anthropic prompt caching to one hour. ([#7881](https://github.com/langchain-ai/deepagents/pull/7881))
+- Group retry attempts under a single turn trace. ([#7880](https://github.com/langchain-ai/deepagents/pull/7880))
+
+### Performance Improvements
+
+- Shorten scheduled-job tool descriptions. ([#7979](https://github.com/langchain-ai/deepagents/pull/7979))
+
+### Dependencies
+
+- `deepagents`: `>=0.7.40` → `>=0.7.41`
+- `deepagents-code`: `>=0.2.11,<1.0.0` → `>=0.2.14,<1.0.0`
+- `langchain-core`: `>=1.8.3,<2.0.0` → `>=1.8.4,<2.0.0`
+- `langchain-openai`: `>=1.8.3,<2.0.0` → `>=1.8.5,<2.0.0` (`history-openai` extra)
+- `langgraph`: `>=1.2.22,<2.0.0` → `>=1.2.24,<2.0.0`
+- `langgraph-prebuilt`: `>=1.1.2,<2.0.0` → `>=1.1.3,<2.0.0`
+- `langsmith`: `>=0.15.0` → `>=0.16.1`
+- `voyageai`: `>=0.5.0` → `>=0.6.0` (`history-voyage` extra)
+- Plus 9 routine third-party floor raises.
+
 ## [0.1.1](https://github.com/langchain-ai/deepagents/compare/deepagents-talon==0.1.0...deepagents-talon==0.1.1) (2026-11-19)
 
 ### Features

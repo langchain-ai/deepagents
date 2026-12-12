@@ -156,6 +156,28 @@ class CostBreakdown(TypedDict):
     cache_read_cost_complete: bool
     reasoning_cost_complete: bool
     historical_complete: bool
+    priced_cost_complete: NotRequired[dict[str, bool]]
+    unpriced_input_tokens: NotRequired[int]
+    unpriced_output_tokens: NotRequired[int]
+    unpriced_cache_creation_tokens: NotRequired[int]
+    unpriced_cache_read_tokens: NotRequired[int]
+    unpriced_reasoning_tokens: NotRequired[int]
+    unpriced_tokens_known: NotRequired[bool]
+    """Whether the `unpriced_*` counts cover every unpriced request.
+
+    Breakdowns written before these keys existed lack them. Such a source
+    counts as known only when all of its requests were priced.
+    """
+
+
+_UNPRICED_TOKEN_KEYS = (
+    ("unpriced_input_tokens", "input_tokens"),
+    ("unpriced_output_tokens", "output_tokens"),
+    ("unpriced_cache_creation_tokens", "cache_creation_tokens"),
+    ("unpriced_cache_read_tokens", "cache_read_tokens"),
+    ("unpriced_reasoning_tokens", "reasoning_tokens"),
+)
+"""Each unpriced token key paired with the all-usage key it is a subset of."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +225,15 @@ def _empty_cost_breakdown(*, historical_complete: bool = True) -> CostBreakdown:
         "cache_read_cost_complete": True,
         "reasoning_cost_complete": True,
         "historical_complete": historical_complete,
+        "priced_cost_complete": {
+            key.removesuffix("_tokens"): True for _, key in _UNPRICED_TOKEN_KEYS
+        },
+        "unpriced_input_tokens": 0,
+        "unpriced_output_tokens": 0,
+        "unpriced_cache_creation_tokens": 0,
+        "unpriced_cache_read_tokens": 0,
+        "unpriced_reasoning_tokens": 0,
+        "unpriced_tokens_known": True,
     }
 
 
@@ -266,7 +297,44 @@ def _merge_cost_breakdowns(
             "historical_complete",
         ):
             result[key] = bool(result[key] and source.get(key) is True)  # type: ignore[literal-required]
+        _merge_unpriced_tokens(result, source)
+        _merge_priced_cost_completeness(result, source)
     return result
+
+
+def _merge_priced_cost_completeness(
+    result: CostBreakdown, source: Mapping[str, Any]
+) -> None:
+    """Preserve pricing gaps independently of unpriced usage."""
+    if source.get("priced_request_count") == 0:
+        return
+    flags = source.get("priced_cost_complete")
+    for category, complete in result["priced_cost_complete"].items():
+        value = (
+            flags.get(category)
+            if isinstance(flags, Mapping)
+            else source.get(f"{category}_cost_complete")
+        )
+        result["priced_cost_complete"][category] = complete and value is True
+
+
+def _merge_unpriced_tokens(result: CostBreakdown, source: Mapping[str, Any]) -> None:
+    """Add a source's unpriced token counts, tolerating pre-split breakdowns."""
+    counts: list[int] = []
+    for key, _ in _UNPRICED_TOKEN_KEYS:
+        value = source.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            counts.append(value)
+    if source.get("unpriced_tokens_known") is True and len(counts) == len(
+        _UNPRICED_TOKEN_KEYS
+    ):
+        for (key, _), count in zip(_UNPRICED_TOKEN_KEYS, counts, strict=True):
+            result[key] = result.get(key, 0) + count
+        return
+    # A source without valid counts can only be split when it had nothing
+    # unpriced to split out.
+    if source.get("request_count") != source.get("priced_request_count"):
+        result["unpriced_tokens_known"] = False
 
 
 def _breakdown_for_estimate(
@@ -285,6 +353,8 @@ def _breakdown_for_estimate(
     result["request_count"] = 1
     if estimate is None:
         _retain_unpriced_tokens(result, usage_metadata, provider)
+        for unpriced_key, key in _UNPRICED_TOKEN_KEYS:
+            result[unpriced_key] = result[key]
         result["input_cost_complete"] = False
         result["output_cost_complete"] = False
         result["cache_creation_cost_complete"] = False
@@ -319,6 +389,10 @@ def _breakdown_for_estimate(
         result["cache_read_cost_usd"] = estimate.cache_read_cost_usd
     if estimate.reasoning_cost_usd is not None:
         result["reasoning_cost_usd"] = estimate.reasoning_cost_usd
+    result["priced_cost_complete"] = {
+        category: result.get(f"{category}_cost_complete") is True
+        for category in result["priced_cost_complete"]
+    }
     return result
 
 
@@ -719,7 +793,9 @@ def _build_price_updater(update_prices_cls: type[UpdatePrices]) -> UpdatePrices:
             )
             raise ValueError(msg)
 
-    return _GuardedUpdatePrices()
+    return _GuardedUpdatePrices(
+        url="https://raw.githubusercontent.com/pydantic/genai-prices/refs/heads/main/prices/new_data/v2/data.json",
+    )
 
 
 def _prices_auto_update_enabled() -> bool:
@@ -808,6 +884,37 @@ def _start_price_updater() -> None:
             )
         else:
             _PRICE_UPDATER = updater
+
+
+_PRICING_WARMUP: threading.Thread | None = None
+"""The thread `_warm_pricing` started, or `None` before the first turn.
+
+Kept so tests can join it; the thread is a daemon and is never joined in
+production.
+"""
+
+
+def _warm_pricing() -> None:
+    """Load pricing and start the catalog updater without blocking the caller.
+
+    Without this, the updater starts on the first priced response. That request
+    is then priced against the bundled catalog before the first refresh lands,
+    so a model released after the pinned genai-prices shows as unpriced for the
+    rest of the thread. Calling this when a turn begins gives the fetch the
+    whole model call to finish.
+
+    Pricing is still loaded only once a model turn runs, never at CLI startup.
+    The import and the updater start run on a daemon thread because the caller
+    may be on the event loop.
+    """
+    global _PRICING_WARMUP  # noqa: PLW0603
+    with _PRICE_UPDATER_LOCK:
+        if _PRICING_WARMUP is not None or _PRICE_UPDATER_ATTEMPTED:
+            return
+        _PRICING_WARMUP = threading.Thread(
+            target=_load_pricing, name="dcode-pricing-warmup", daemon=True
+        )
+    _PRICING_WARMUP.start()
 
 
 def pricing_data_available() -> bool:
@@ -1177,9 +1284,8 @@ def _build_price_overrides(
     helper `UpdatePrices.fetch` uses for the hourly catalog. Depending on a
     private name is acceptable here because the pin is narrow, this fallback is
     non-essential, and the failure is loud. What it is *not* is safe by virtue
-    of the pin: `genai-prices>=0.1.1,<0.2.0` spans every `0.1.x` patch, so the
-    name can move on a lockfile refresh with `pyproject.toml` untouched, and no
-    project promises private names survive a patch. That is why
+    of the pin: the range admits patch releases, and private names can move on
+    a lockfile refresh with `pyproject.toml` untouched. That is why
     `_report_override_dependency` warns instead of assuming stability -- and why
     the place to look when it fires is upstream's changelog rather than our pin.
     Both sources use the raw provider-array schema of upstream's
@@ -2920,12 +3026,13 @@ class CostTrackingMiddleware(AgentMiddleware[CostState, ContextT]):
         state: CostState,  # noqa: ARG002
         runtime: Runtime[ContextT],  # noqa: ARG002
     ) -> dict[str, Any] | None:
-        """Zero the cost channel before a nested agent run.
+        """Warm pricing for the turn, and zero the cost channel when nested.
 
         Returns:
             An overwrite of `_session_cost_usd` to `0.0` for a nested instance,
             otherwise `None`.
         """
+        _warm_pricing()
         if not self._nested:
             return None
         return {

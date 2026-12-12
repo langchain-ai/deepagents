@@ -60,7 +60,7 @@ def _status_glyph(status: MCPServerStatus, glyphs: Glyphs) -> str:
 
     Args:
         status: One of `ok` / `unauthenticated` / `awaiting_reconnect` /
-            `error` / `disabled`.
+            `error` / `disabled` / `untrusted`.
         glyphs: Active `Glyphs` table (Unicode or ASCII).
 
     Returns:
@@ -74,6 +74,8 @@ def _status_glyph(status: MCPServerStatus, glyphs: Glyphs) -> str:
         return glyphs.circle_empty
     if status == "disabled":
         return glyphs.pause
+    if status == "untrusted":
+        return glyphs.warning
     if status == "error":
         return glyphs.error
     assert_never(status)
@@ -82,15 +84,15 @@ def _status_glyph(status: MCPServerStatus, glyphs: Glyphs) -> str:
 def _status_color(status: MCPServerStatus, colors: theme.ThemeColors) -> str:
     """Map a server `status` onto a semantic theme color.
 
-    `ok` -> success (green); `unauthenticated` -> warning (yellow);
-    `error` -> error (red); `disabled` -> muted. Returning the theme's
+    `ok` -> success (green); `unauthenticated` and `untrusted` -> warning
+    (yellow); `error` -> error (red); `disabled` -> muted. Returning the theme's
     hex string lets callers pass the value to `Content.styled()` or
     `Content.assemble()` so a theme switch recolors the indicator
     without code changes.
 
     Args:
         status: One of `ok` / `unauthenticated` / `awaiting_reconnect` /
-            `error` / `disabled`.
+            `error` / `disabled` / `untrusted`.
         colors: Active theme palette (typically from `theme.get_theme_colors`).
 
     Returns:
@@ -104,6 +106,8 @@ def _status_color(status: MCPServerStatus, colors: theme.ThemeColors) -> str:
         return colors.warning
     if status == "disabled":
         return colors.muted
+    if status == "untrusted":
+        return colors.warning
     if status == "error":
         return colors.error
     assert_never(status)
@@ -166,8 +170,8 @@ def _sort_servers_for_display(
     the next action visible without scrolling on configs with many `ok`
     servers.
     """
-    priority = {"unauthenticated": 0, "awaiting_reconnect": 1}
-    return sorted(server_info, key=lambda s: priority.get(s.status, 2))
+    priority = {"unauthenticated": 0, "awaiting_reconnect": 1, "untrusted": 2}
+    return sorted(server_info, key=lambda s: priority.get(s.status, 3))
 
 
 def _can_start_login(server: MCPServerInfo) -> bool:
@@ -417,6 +421,17 @@ class MCPToolItem(Static):
             self.toggle_expand()
 
 
+def _format_duration(duration_ms: int) -> str:
+    """Format a server's discovery time for its header.
+
+    Returns:
+        Milliseconds under one second, otherwise seconds with one decimal.
+    """
+    if duration_ms < 1000:  # noqa: PLR2004  # one second
+        return f"{duration_ms} ms"
+    return f"{duration_ms / 1000:.1f} s"
+
+
 def _render_server_header(
     server: MCPServerInfo,
     indicator_glyph: str,
@@ -460,6 +475,8 @@ def _render_server_header(
     t_label = "tool" if tool_count == 1 else "tools"
     if server.status == "ok":
         summary = f" {server.transport} {glyphs.bullet} {tool_count} {t_label}"
+        if server.duration_ms is not None:
+            summary += f" {glyphs.bullet} {_format_duration(server.duration_ms)}"
         return Content.assemble(
             (f"{indicator_glyph} ", indicator_color),
             name,
@@ -481,11 +498,17 @@ def _render_server_header(
             (f" — {MCP_RECONNECT_KEY_LABEL} to load tools", dim_style),
         )
     if server.status == "error":
+        elapsed = (
+            f" {glyphs.bullet} after {_format_duration(server.duration_ms)}"
+            if server.duration_ms is not None
+            else ""
+        )
         return Content.assemble(
             (f"{indicator_glyph} ", indicator_color),
             name,
             (f" {server.transport}", dim_style),
             (f" {glyphs.bullet} {server.status}", indicator_color),
+            (elapsed, dim_style),
         )
     if server.status == "disabled":
         error_text = sanitize_control_chars(
@@ -496,6 +519,17 @@ def _render_server_header(
             name,
             (f" {server.transport}", dim_style),
             (f" {glyphs.bullet} {server.status}", indicator_color),
+            (f" — {error_text}", dim_style) if error_text else "",
+        )
+    if server.status == "untrusted":
+        error_text = sanitize_control_chars(
+            server.error or "", max_length=_INLINE_TEXT_LIMIT
+        )
+        return Content.assemble(
+            (f"{indicator_glyph} ", indicator_color),
+            name,
+            (f" {server.transport}", dim_style),
+            (f" {glyphs.bullet} needs approval", indicator_color),
             (f" — {error_text}", dim_style) if error_text else "",
         )
     assert_never(server.status)
@@ -912,6 +946,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
         server_info: list[MCPServerInfo],
         *,
         connecting: bool = False,
+        unavailable: str | None = None,
         pending_reconnect: bool = False,
         on_toggle_disable: Callable[[str], Awaitable[None]] | None = None,
         on_close: Callable[[], bool] | None = None,
@@ -924,6 +959,8 @@ class MCPViewerScreen(ModalScreen[str | None]):
                 "connecting..." placeholder instead of the "no servers"
                 message; the screen refreshes when `refresh_server_info`
                 is called after the server startup completes.
+            unavailable: Message shown instead of "no servers" when
+                `server_info` is empty because the list is unknown.
             pending_reconnect: `True` when a deferred MCP login is queued
                 and a restart will pick it up. Surfaces the `Ctrl+R`
                 reconnect hint in the footer; the keybind itself is a
@@ -942,6 +979,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
         super().__init__()
         self._server_info = server_info
         self._connecting = connecting
+        self._unavailable = unavailable
         self._pending_reconnect = pending_reconnect
         self._on_toggle_disable = on_toggle_disable
         self._on_close = on_close
@@ -967,6 +1005,7 @@ class MCPViewerScreen(ModalScreen[str | None]):
         *,
         pending_reconnect: bool | None = None,
         select_server: str | None = None,
+        unavailable: str | None = None,
     ) -> None:
         """Replace the displayed server list; typically after server startup.
 
@@ -994,9 +1033,12 @@ class MCPViewerScreen(ModalScreen[str | None]):
                 cursor to the header row whose `server.name` matches.
                 Unmatched names are silently ignored (the rebuild keeps
                 the default index-0 selection).
+            unavailable: Message shown instead of "no servers" when
+                `server_info` is empty because the list is unknown.
         """
         self._server_info = server_info
         self._connecting = False
+        self._unavailable = unavailable
         self._query = ""
         if pending_reconnect is not None:
             self._pending_reconnect = pending_reconnect
@@ -1315,9 +1357,9 @@ class MCPViewerScreen(ModalScreen[str | None]):
             placeholder = (
                 "Loading MCP tools..."
                 if self._connecting
-                else "No MCP servers configured."
+                else self._unavailable or "No MCP servers configured."
             )
-            scroll.mount(Static(placeholder, classes="mcp-empty"))
+            scroll.mount(Static(placeholder, classes="mcp-empty", markup=False))
             return
 
         tokens = [tok for tok in query.lower().split() if tok]

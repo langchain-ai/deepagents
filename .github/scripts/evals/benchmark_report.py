@@ -56,10 +56,6 @@ def _dollars(value: float | None) -> str:
     return "—" if value is None else f"${value:,.2f}"
 
 
-def _was(value: str) -> str:
-    return f" <sub>was {value}</sub>"
-
-
 def score_cell(current: float | None, baseline: float | None) -> str:
     """Return the score with its change from the published one.
 
@@ -72,14 +68,7 @@ def score_cell(current: float | None, baseline: float | None) -> str:
         return f"**{_percent(current)}** 🆕"
     points = (current - baseline) * 100
     mark = "🟢" if points >= NOISE_PTS else "🔴" if points <= -NOISE_PTS else "⚪"
-    return f"**{_percent(current)}** {mark} {points:+.1f}{_was(_percent(baseline))}"
-
-
-def cost_cell(current: float | None, baseline: float | None) -> str:
-    """Return the cost, with the published one beside it when there is one."""
-    if current is None or baseline is None:
-        return _dollars(current)
-    return _dollars(current) + _was(_dollars(baseline))
+    return f"**{_percent(current)}** {mark} {points:+.1f}"
 
 
 def langsmith_cell(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
@@ -98,16 +87,22 @@ def langsmith_cell(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
     return f"[run]({url})"
 
 
+def configuration(run: dict[str, Any]) -> str:
+    """Return `benchmark;model;harness`, without the model's provider prefix."""
+    model = str(run.get("model")).split(":", 1)[-1]
+    return f"{run.get('benchmark')};{model};{run.get('harness')}"
+
+
 def table_row(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
     """Return one markdown table row comparing a run with its baseline."""
     base = baseline or {}
+    score, base_score = _number(run.get("score")), _number(base.get("score"))
     cells = [
-        str(run.get("benchmark")),
-        # The provider prefix ("anthropic:") only widens the table.
-        str(run.get("model")).split(":", 1)[-1],
-        str(run.get("harness")),
-        score_cell(_number(run.get("score")), _number(base.get("score"))),
-        cost_cell(_number(run.get("cost_usd")), _number(base.get("cost_usd"))),
+        configuration(run),
+        score_cell(score, base_score),
+        _percent(base_score),
+        _dollars(_number(run.get("cost_usd"))),
+        _dollars(_number(base.get("cost_usd"))),
         f"{run.get('n_trials')} ({run.get('n_errors')})",
         langsmith_cell(run, baseline),
     ]
@@ -115,7 +110,8 @@ def table_row(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
 
 
 HEADER = (
-    "| Benchmark | Model | Harness | Score | Cost | Tasks (errors) | LangSmith |\n"
+    "| Configuration | Score | Published score | Cost | Published cost "
+    "| Tasks (errors) | LangSmith |\n"
     "|---|---|---|---|---|---|---|"
 )
 
@@ -133,7 +129,7 @@ def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> 
         *(table_row(run, base) for run, base in runs),
         "",
         (
-            f"Commit `{sha}` on `{first.get('branch')}`. The **was** values are what the "
+            f"Commit `{sha}` on `{first.get('branch')}`. **Published** is what the "
             "Hex dashboard shows now, from main. Score is the mean reward, with "
             "errored trials counted as 0. 🟢 / 🔴: up or down "
             f"{NOISE_PTS:g} pt or more from the published score; ⚪: within that. "

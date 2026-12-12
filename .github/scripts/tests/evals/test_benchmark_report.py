@@ -128,10 +128,13 @@ def test_comment_compares_each_run_and_says_how_to_publish(
 
     comment = out.read_text()
     assert (
-        "| harvey | claude-opus-5-5 | bare | **61.2%** 🟢 +3.2 <sub>was 58.0%</sub> "
-        "| $12.35 <sub>was $11.00</sub> | 40 (1) |" in comment
+        "| harvey;claude-opus-5-5;bare | **61.2%** 🟢 +3.2 | 58.0% "
+        "| $12.35 | $11.00 | 40 (1) |" in comment
     )
-    assert "| claude-code | **61.2%** 🆕 | — | 40 (1) |" in comment
+    assert (
+        "| harvey;claude-opus-5-5;claude-code | **61.2%** 🆕 | — | — | — | 40 (1) |"
+        in comment
+    )
     assert "/publish-evals 42" in comment
     assert "`abcdef1` on `me/evals/x`" in comment
 
@@ -179,4 +182,4 @@ def test_change_is_marked_up_down_or_noise(
     mod: ModuleType, score: float, mark: str
 ) -> None:
     row = mod.table_row(_run(score=score), _published(score="0.58"))
-    assert f"{mark} <sub>was 58.0%</sub> |" in row
+    assert f" {mark} | 58.0% |" in row

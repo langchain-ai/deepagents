@@ -6535,7 +6535,9 @@ class TestCacheTiming:
     async def test_cache_hit_renews_countdown(self, observed_write: bool) -> None:
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test(size=(180, 24)) as pilot:
-            await pilot.pause()
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
             bar = app._status_bar
             assert bar is not None
             written_at = datetime.now(UTC) - timedelta(minutes=6)
@@ -8585,7 +8587,9 @@ class TestGoalCommand:
 
         app = DeepAgentsApp(agent=MagicMock())
         async with app.run_test() as pilot:
-            await pilot.pause()
+            async with asyncio.timeout(5):
+                while not app._initial_session_started:
+                    await pilot.pause()
             remote = MagicMock(spec=RemoteAgent)
             remote.aensure_thread = AsyncMock()
             remote.aupdate_state = AsyncMock()

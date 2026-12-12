@@ -2,6 +2,13 @@
 
 # Changelog
 
+## [0.0.8](https://github.com/langchain-ai/deepagents/compare/langchain-runloop==0.0.7...langchain-runloop==0.0.8) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** raise dependency minimums to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/issues/8346)) ([dbc4481](https://github.com/langchain-ai/deepagents/commit/dbc4481ab5849af885c4dceae20e582cc53a50fc))
+
 ## [0.0.7](https://github.com/langchain-ai/deepagents/compare/langchain-runloop==0.0.6...langchain-runloop==0.0.7) (2026-07-29)
 
 ### Bug Fixes

@@ -2,6 +2,25 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.23](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.22...deepagents-code==0.2.23) (2026-12-12)
+
+
+### Features
+
+* **code:** keep per-model costs on resume ([#8387](https://github.com/langchain-ai/deepagents/issues/8387)) ([5cd861e](https://github.com/langchain-ai/deepagents/commit/5cd861e0694559c42379780f1da185e62aac080b))
+
+
+### Bug Fixes
+
+* **code:** clear stale partial-cost warning once the graph prices the request ([#8383](https://github.com/langchain-ai/deepagents/issues/8383)) ([e5a19c2](https://github.com/langchain-ai/deepagents/commit/e5a19c2115c1026c41989a602a468d58aa6eb545))
+* **code:** keep skipped marketplace entries out of the warning log ([#8388](https://github.com/langchain-ai/deepagents/issues/8388)) ([c560d3e](https://github.com/langchain-ai/deepagents/commit/c560d3ee226b99aba8655de3fc6a696c00ec56cd))
+* **code:** stop legacy hook loader warning on Hooks v2 files ([#8386](https://github.com/langchain-ai/deepagents/issues/8386)) ([2782c5e](https://github.com/langchain-ai/deepagents/commit/2782c5ee55fc28e3bba4e4d7fbf6fc8d92a5c1ab))
+
+
+### Performance Improvements
+
+* **code:** reduce time to first paint in dcode ([#8384](https://github.com/langchain-ai/deepagents/issues/8384)) ([962d3f7](https://github.com/langchain-ai/deepagents/commit/962d3f7dfc710c30558e4b8c90f4f266804a6c97))
+
 ## [0.2.22](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.21...deepagents-code==0.2.22) (2026-12-12)
 
 ### Features

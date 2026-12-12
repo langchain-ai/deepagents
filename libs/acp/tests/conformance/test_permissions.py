@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from acp.exceptions import RequestError
 from deepagents import create_deep_agent
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.types import interrupt
+from langgraph.types import Interrupt, interrupt
 
+from deepagents_acp.server import AgentServerACP
 from tests.conformance.harness import (
     Harness,
     RecordingClient,
@@ -149,3 +152,50 @@ async def test_identical_calls_in_turn_each_link_their_own_request() -> None:
         "first",
         "second",
     ]
+
+
+async def test_custom_interrupts_resume_through_handle_interrupt() -> None:
+    @tool
+    def confirm(question: str) -> str:
+        """Ask the user a yes/no question."""
+        return str(interrupt({"type": "confirm", "question": question}))
+
+    class Server(AgentServerACP):
+        async def handle_interrupt(self, session_id: str, pending: Interrupt) -> Any:
+            assert pending.value == {"type": "confirm", "question": "Ship it?"}
+            return "yes"
+
+    model = scripted_model(reply("", call("confirm", {"question": "Ship it?"})), reply("Shipped"))
+    harness = Harness.start(deep_agent(model, tools=[confirm]), server_class=Server)
+    session_id = await harness.new_session()
+
+    await harness.prompt(session_id, "Ask")
+
+    _, final = check_tool_call(harness.client.tool_call(session_id, "call-confirm"), "completed")
+    assert final.content[0].content.text == "yes"
+
+
+async def test_consecutive_interrupts_in_one_tool_are_each_answered() -> None:
+    @tool
+    def survey() -> str:
+        """Ask two questions in a row."""
+        first = interrupt({"type": "confirm", "question": "First?"})
+        second = interrupt({"type": "confirm", "question": "Second?"})
+        return f"{first}/{second}"
+
+    asked: list[str] = []
+
+    class Server(AgentServerACP):
+        async def handle_interrupt(self, session_id: str, pending: Interrupt) -> Any:
+            asked.append(pending.value["question"])
+            return pending.value["question"].lower()
+
+    model = scripted_model(reply("", call("survey")), reply("Done"))
+    harness = Harness.start(deep_agent(model, tools=[survey]), server_class=Server)
+    session_id = await harness.new_session()
+
+    await harness.prompt(session_id, "Ask")
+
+    assert asked == ["First?", "Second?"]
+    _, final = check_tool_call(harness.client.tool_call(session_id, "call-survey"), "completed")
+    assert final.content[0].content.text == "first?/second?"

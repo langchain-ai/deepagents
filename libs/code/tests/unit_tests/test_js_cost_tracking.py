@@ -175,7 +175,8 @@ async def _assert_accounting(
     assert {
         key: value
         for key, value in breakdown.items()
-        if not key.startswith("unpriced_") and key != "priced_cost_complete"
+        if not key.startswith("unpriced_")
+        and key not in {"priced_cost_complete", "by_model_usd"}
     } == pytest.approx(
         {
             "version": 1,
@@ -977,9 +978,16 @@ async def test_parallel_usage_with_partial_or_zero_pricing(
     from deepagents_code.tui.modals.cost_breakdown import format_cost_breakdown_table
 
     snapshot = await agent.aget_state(_CONFIG)
+    breakdown = snapshot.values["_session_cost_breakdown"]
+    expected_model_costs = {
+        "free": {"unpriceable-child": 0.0, "free-child": 0.0},
+        "unpriceable": {},
+        "mixed": {"free-child": 1.0},
+        "mixed_free": {"free-child": 0.0},
+    }[pricing]
+    assert breakdown.get("by_model_usd", {}) == expected_model_costs
     table = format_cost_breakdown_table(
-        snapshot.values.get("_session_cost_usd", 0.0),
-        snapshot.values["_session_cost_breakdown"],
+        snapshot.values.get("_session_cost_usd", 0.0), breakdown
     )
     assert "Entire-thread estimated breakdown" in table
     assert (f"{priced} of 4 requests" in table) == (priced < 4)

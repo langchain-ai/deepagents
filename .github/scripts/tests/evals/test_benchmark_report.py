@@ -128,10 +128,10 @@ def test_comment_compares_each_run_and_says_how_to_publish(
 
     comment = out.read_text()
     assert (
-        "| `harvey` | `anthropic:claude-opus-5-5` | `bare` | 61.2% | 58.0% | 🟢 +3.2 pts | $12.35 | $11.00 | 40 (1) ⚠️ |"
-        in comment
+        "| harvey | claude-opus-5-5 | bare | **61.2%** 🟢 +3.2 <sub>was 58.0%</sub> "
+        "| $12.35 <sub>was $11.00</sub> | 40 (1) |" in comment
     )
-    assert "| `claude-code` | 61.2% | — | 🆕 new | — | — | 40 (1) ⚠️ |" in comment
+    assert "| claude-code | **61.2%** 🆕 | — | 40 (1) |" in comment
     assert "/publish-evals 42" in comment
     assert "`abcdef1` on `me/evals/x`" in comment
 
@@ -173,9 +173,10 @@ def test_langsmith_link_compares_only_experiments_of_one_dataset(
 
 @pytest.mark.parametrize(
     ("score", "mark"),
-    [(0.60, "🟢 +2.0 pts"), (0.575, "⚪ -0.5 pts"), (0.55, "🔴 -3.0 pts")],
+    [(0.60, "🟢 +2.0"), (0.575, "⚪ -0.5"), (0.55, "🔴 -3.0")],
 )
 def test_change_is_marked_up_down_or_noise(
     mod: ModuleType, score: float, mark: str
 ) -> None:
-    assert f"| {mark} |" in mod.table_row(_run(score=score), _published(score="0.58"))
+    row = mod.table_row(_run(score=score), _published(score="0.58"))
+    assert f"{mark} <sub>was 58.0%</sub> |" in row

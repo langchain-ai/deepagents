@@ -56,21 +56,30 @@ def _dollars(value: float | None) -> str:
     return "—" if value is None else f"${value:,.2f}"
 
 
-def _change(current: float | None, baseline: float | None) -> str:
-    """Return the score change, marked up (🟢), down (🔴) or within noise (⚪)."""
+def _was(value: str) -> str:
+    return f" <sub>was {value}</sub>"
+
+
+def score_cell(current: float | None, baseline: float | None) -> str:
+    """Return the score with its change from the published one.
+
+    The change is marked up (🟢), down (🔴) or within noise (⚪); 🆕 means
+    nothing is published for this setup yet.
+    """
     if current is None:
         return "—"
     if baseline is None:
-        return "🆕 new"
+        return f"**{_percent(current)}** 🆕"
     points = (current - baseline) * 100
     mark = "🟢" if points >= NOISE_PTS else "🔴" if points <= -NOISE_PTS else "⚪"
-    return f"{mark} {points:+.1f} pts"
+    return f"**{_percent(current)}** {mark} {points:+.1f}{_was(_percent(baseline))}"
 
 
-def _trials(run: dict[str, Any]) -> str:
-    errors = run.get("n_errors")
-    flag = " ⚠️" if errors and int(errors) > 0 else ""
-    return f"{run.get('n_trials')} ({errors}){flag}"
+def cost_cell(current: float | None, baseline: float | None) -> str:
+    """Return the cost, with the published one beside it when there is one."""
+    if current is None or baseline is None:
+        return _dollars(current)
+    return _dollars(current) + _was(_dollars(baseline))
 
 
 def langsmith_cell(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
@@ -92,24 +101,22 @@ def langsmith_cell(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
 def table_row(run: dict[str, Any], baseline: dict[str, Any] | None) -> str:
     """Return one markdown table row comparing a run with its baseline."""
     base = baseline or {}
-    score, base_score = _number(run.get("score")), _number(base.get("score"))
     cells = [
-        *(f"`{run.get(k)}`" for k in KEY),
-        _percent(score),
-        _percent(base_score),
-        _change(score, base_score),
-        _dollars(_number(run.get("cost_usd"))),
-        _dollars(_number(base.get("cost_usd"))),
-        _trials(run),
+        str(run.get("benchmark")),
+        # The provider prefix ("anthropic:") only widens the table.
+        str(run.get("model")).split(":", 1)[-1],
+        str(run.get("harness")),
+        score_cell(_number(run.get("score")), _number(base.get("score"))),
+        cost_cell(_number(run.get("cost_usd")), _number(base.get("cost_usd"))),
+        f"{run.get('n_trials')} ({run.get('n_errors')})",
         langsmith_cell(run, baseline),
     ]
     return "| " + " | ".join(cells) + " |"
 
 
 HEADER = (
-    "| Benchmark | Model | Harness | Score | Published | Change | Cost |"
-    " Published cost | Trials (errors) | LangSmith |\n"
-    "|---|---|---|---|---|---|---|---|---|---|"
+    "| Benchmark | Model | Harness | Score | Cost | Tasks (errors) | LangSmith |\n"
+    "|---|---|---|---|---|---|---|"
 )
 
 
@@ -129,7 +136,7 @@ def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> 
             f"Commit `{sha}` on `{first.get('branch')}`. **Published** is what the "
             "Hex dashboard shows now, from main. Score is the mean reward, with "
             "errored trials counted as 0. 🟢 / 🔴: up or down "
-            f"{NOISE_PTS:g} pt or more; ⚪: within that; ⚠️: some trials errored. "
+            f"{NOISE_PTS:g} pt or more from the published score; ⚪: within that. "
             "**compare** opens "
             "this run and the published one side by side in LangSmith, task by task."
         ),

@@ -16,6 +16,7 @@ from deepagents.backends.utils import (
 )
 from rich.style import Style
 from textual.app import App, ComposeResult
+from textual.containers import Container, VerticalScroll
 from textual.content import Content
 from textual.widgets import Markdown, Static
 
@@ -4809,6 +4810,140 @@ async def test_empty_reasoning_hides_its_hint_and_refuses_to_toggle() -> None:
 
         assert message.has_content is True
         assert message.query_one("#reasoning-hint", Static).display is True
+
+
+class _ReasoningTranscriptApp(App[None]):
+    """A tree like the transcript: a streamed reasoning row and a later row.
+
+    The row padding is not in the default CSS. It makes sure that the checks
+    of the row height allow for a gutter.
+    """
+
+    CSS = """
+    #messages { layout: stream; height: auto; }
+    ReasoningMessage { padding: 1 2; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(), Container(id="messages"):
+            yield ReasoningMessage(id="reasoning")
+            yield Static("a later row", id="later")
+
+
+_REASONING_STEPS: tuple[tuple[tuple[str, str], ...], ...] = (
+    # A later row grows in the same frame as the first text shows the hint.
+    (("later", "a later row\nthat grows"), ("append", "The parser keeps ")),
+    (("append", "the stable blocks "),),
+    (("append", "and lays out only the last one again. "),),
+    (("append", "日本語のテキスト 😀 tab\there\n\n"),),
+    # A later row shrinks in the same frame as the text wraps.
+    (("later", "a later row"), ("append", "word " * 12)),
+    (("append", "x"),),
+    # A later row grows in the same frame as the text collapses.
+    (("later", "a later row\nthat grows"), ("toggle", "")),
+    (("append", "y"),),
+    (("append", " word" * 12),),
+    (("toggle", ""),),
+    (("resize", "30"),),
+    (("append", " narrow"),),
+    (("resize", "44"),),
+    (("append", " wide"),),
+    (("stop", ""),),
+    (("toggle", ""),),
+    (("set", "replaced\n\ntext"),),
+)
+"""Actions on the reasoning row and on the later row, one frame for each step."""
+
+
+async def _apply_reasoning_action(
+    pilot: Pilot[None], message: ReasoningMessage, action: str, value: str
+) -> None:
+    if action == "append":
+        await message.append_content(value)
+        # The 10 Hz timer renders each append after the first one. Render now.
+        message._flush_pending_render()
+    elif action == "later":
+        pilot.app.query_one("#later", Static).update(value)
+    elif action == "toggle":
+        message.toggle_expanded()
+    elif action == "resize":
+        await pilot.resize_terminal(int(value), 24)
+    elif action == "stop":
+        await message.stop_stream()
+    else:
+        await message.set_content(value)
+
+
+async def _settle_layout(pilot: Pilot[None]) -> None:
+    """Run frames until the layout is stable.
+
+    A layout pass can ask for one more pass, and each frame runs one pass at
+    most. A zero delay waits for the widgets and not for an idle process.
+    """
+    for _ in range(5):
+        await pilot.pause(0)
+
+
+async def _reasoning_screens() -> tuple[type[Static], list[tuple[object, ...]]]:
+    """Run `_REASONING_STEPS`.
+
+    Returns:
+        The class of the reasoning body, and the screen after each step.
+    """
+    app = _ReasoningTranscriptApp()
+    screens: list[tuple[object, ...]] = []
+    async with app.run_test(size=(44, 24)) as pilot:
+        message = app.query_one("#reasoning", ReasoningMessage)
+        body = message.query_one("#reasoning-body", Static)
+        for step in _REASONING_STEPS:
+            for action, value in step:
+                await _apply_reasoning_action(pilot, message, action, value)
+            await _settle_layout(pilot)
+            places = (message.region, body.region, app.query_one("#later").region)
+            screens.append((places, body.display, app.export_screenshot()))
+    return type(body), screens
+
+
+async def test_reasoning_stream_shows_the_same_screen_as_a_plain_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each step gives the sizes and the screen that a `Static` body gives.
+
+    The reasoning body lays out only when the height of its text changes. The
+    result must be the same as with `Static.update`, which lays out each time.
+    """
+    _, streamed = await _reasoning_screens()
+    with monkeypatch.context() as plain:
+        plain.setattr("deepagents_code.tui.widgets.messages.MeasuredStatic", Static)
+        body_cls, reference = await _reasoning_screens()
+
+    assert body_cls is Static
+    for step, got, want in zip(_REASONING_STEPS, streamed, reference, strict=True):
+        assert got[:2] == want[:2], f"places differ after {step!r}"
+        assert got[2] == want[2], f"screen differs after {step!r}"
+
+
+async def test_reasoning_stream_lays_out_only_when_the_text_height_changes() -> None:
+    """Streamed text that stays on the last line is painted without a layout."""
+    app = _ReasoningTranscriptApp()
+    async with app.run_test(size=(44, 24)) as pilot:
+        message = app.query_one("#reasoning", ReasoningMessage)
+        await _apply_reasoning_action(pilot, message, "append", "one")
+        await _settle_layout(pilot)
+        layouts: list[object] = []
+        app.screen.screen_layout_refresh_signal.subscribe(
+            app, layouts.append, immediate=True
+        )
+
+        await _apply_reasoning_action(pilot, message, "append", " two")
+        await _settle_layout(pilot)
+        assert layouts == []
+        assert "two" in app.export_screenshot()
+
+        await _apply_reasoning_action(pilot, message, "append", " word" * 12)
+        await _settle_layout(pilot)
+        assert layouts
+        assert message.query_one("#reasoning-body", Static).region.height == 2
 
 
 class _RubricResultApp(App[None]):

@@ -65,7 +65,10 @@ from deepagents_code.tui.widgets._links import (
     open_checked_url_async,
     open_style_link,
 )
-from deepagents_code.tui.widgets._static_update import update_in_place
+from deepagents_code.tui.widgets._static_update import (
+    MeasuredStatic,
+    update_in_place,
+)
 from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
 from deepagents_code.unicode_security import render_with_unicode_markers
 
@@ -1770,7 +1773,7 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
             Header, plain-text body, and toggle hint widgets.
         """
         yield _ReasoningToggle(Content.styled("Reasoning", "bold"))
-        yield Static(Content(self._content), id="reasoning-body")
+        yield MeasuredStatic(Content(self._content), id="reasoning-body")
         # A toggle, not a plain Static: the hint says "click", so clicking the
         # hint itself has to work as well as clicking the header.
         yield _ReasoningToggle(id="reasoning-hint")
@@ -1806,6 +1809,10 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
         content = self._content
         has_content = bool(content) and not content.isspace()
         self._body.update(Content(content))
+        if self._has_stale_height():
+            # The body skips the layout while its height is the same, so ask
+            # for the layout that corrects the row.
+            self._body.refresh(layout=True)
         hint_state = (has_content, self._expanded)
         if hint_state == self._hint_state:
             return
@@ -1817,6 +1824,24 @@ class ReasoningMessage(_StreamedTextParts, Vertical):
         self._hint.update(
             Content.styled(f"click or Ctrl+O to {action} reasoning", "dim italic")
         )
+
+    def _has_stale_height(self) -> bool:
+        """Check the height on screen against the heights of the children.
+
+        When a transcript row asks for a layout, the transcript layout keeps
+        the heights of the rows above it. This row then keeps its old height
+        when one of its children changes height in the same layout pass.
+
+        The children stack with no margins, so the sizes of the last layout
+        pass show a stale height. A new measurement is not safe here: outside
+        a layout pass it can leave a wrong size in the caches of Textual.
+
+        Returns:
+            `True` when the row does not have the height of its children.
+        """
+        height = self.outer_size.height - self.styles.gutter.height
+        children = sum(child.outer_size.height for child in self.displayed_children)
+        return height != children
 
     async def append_content(self, text: str) -> None:
         """Append reasoning text and coalesce later renders on a timer."""

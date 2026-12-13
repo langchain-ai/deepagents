@@ -96,6 +96,7 @@ from deepagents_code._session_stats import (
     format_cost_estimate,
     format_token_count,
 )
+from deepagents_code._turn_heap import TurnHeap
 
 # All config imports — credentials, create_model, detect_provider, is_ascii_mode,
 # etc. — are deferred to local imports at their call sites since they are only
@@ -4546,6 +4547,9 @@ class DeepAgentsApp(App):
         self._agent_running = False
         """True while the agent worker is streaming a response."""
 
+        self._turn_heap = TurnHeap()
+        """Freezes the garbage collector's heap after startup and around each turn."""
+
         self._footer_picker_requests: set[str] = set()
         """Footer picker commands currently being submitted."""
 
@@ -7004,6 +7008,9 @@ class DeepAgentsApp(App):
 
     def on_deep_agents_app_server_ready(self, event: ServerReady) -> None:
         """Handle successful background server startup."""
+        # Most long-lived objects exist now. Freeze them, so that a garbage
+        # collection while the user types the first message does not scan them.
+        self._turn_heap.startup_ended()
         # Latch before `_connecting` clears: the `_sync_status_connection` below
         # drops `_resuming` as soon as it sees `_connecting` false. Safe on
         # reconnects only because `_resuming` is never re-armed after init.
@@ -20884,6 +20891,9 @@ class DeepAgentsApp(App):
         # this `False` and be mistaken for a worker that never ran. See
         # `_agent_turn_started`.
         self._agent_turn_started = True
+        # A full garbage collection stops the UI thread while it scans the
+        # heap. From here it scans only the objects that this turn creates.
+        self._turn_heap.turn_started()
         title_thread_id = self._lc_thread_id
         if title_thread_id and title_thread_id not in self._thread_response_completed:
             # Seed resumed history once. Live interrupted rows are finalized for
@@ -21288,12 +21298,29 @@ class DeepAgentsApp(App):
                 if turn_completed and latest_goal_grade is not None
                 else None
             )
+            # The cleanup can start the next turn from the queue, so record
+            # the end of this turn first. See `TurnHeap.turn_started`.
+            self._turn_heap.turn_ended()
             await self._cleanup_agent_task(
                 force_goal_sync=graph_input is not None,
                 goal_criteria_request_id=criteria_request_id,
                 goal_grade=goal_grade,
                 goal_criteria_succeeded=(criteria_request_id is None or task_succeeded),
             )
+            # The collection stops the UI thread. Run it after the next
+            # refresh, so that it cannot delay the frame of the finished turn.
+            self.call_after_refresh(self._settle_turn_heap)
+
+    def _settle_turn_heap(self) -> None:
+        """Collect the garbage that the finished turn left.
+
+        `_run_agent_task` schedules this for the refresh after each turn.
+        """
+        if self._exiting:
+            # The process discards the heap on exit. A collection now would
+            # only delay the exit.
+            return
+        self._turn_heap.settle()
 
     async def _process_next_from_queue(self) -> None:
         """Process the next message from the queue if any exist.

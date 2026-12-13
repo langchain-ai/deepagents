@@ -30257,6 +30257,67 @@ class TestEnsureManagedRipgrep:
         assert any(note.get("severity") == "warning" for note in notices), notices
         assert app._ripgrep_install_failed is True
 
+    async def test_ready_lookup_does_not_yield_the_event_loop(self) -> None:
+        """A lookup that is ready must not hand the event loop to other work.
+
+        The server start awaits this method before it spawns the subprocess.
+        Each suspension there lets other startup work run first, and the
+        first reply is late by the time of that work.
+        """
+        app = DeepAgentsApp(server_kwargs={"assistant_id": "agent", "model_name": None})
+        ran: list[str] = []
+
+        with patch(
+            "deepagents_code.main._should_ensure_managed_ripgrep",
+            return_value=False,
+        ):
+            app._start_ripgrep_lookup()
+            lookup = app._ripgrep_lookup
+            assert lookup is not None
+            await lookup
+            # Other startup work that is ready to run on the event loop.
+            asyncio.get_running_loop().call_soon(ran.append, "other")
+
+            assert await app._ensure_managed_ripgrep() is True
+            assert ran == []
+
+    async def test_early_lookup_runs_off_the_ui_thread(self) -> None:
+        """The lookup before the first frame must not run on the UI thread.
+
+        A slow `PATH` entry would otherwise hold the first frame back.
+        """
+        app = DeepAgentsApp(server_kwargs={"assistant_id": "agent", "model_name": None})
+        ui_thread = threading.get_ident()
+        lookup_threads: list[int] = []
+
+        def needs_install() -> bool:
+            lookup_threads.append(threading.get_ident())
+            return False
+
+        with patch(
+            "deepagents_code.main._should_ensure_managed_ripgrep",
+            side_effect=needs_install,
+        ):
+            app._start_ripgrep_lookup()
+            assert await app._ensure_managed_ripgrep() is True
+
+        assert len(lookup_threads) == 1
+        assert lookup_threads[0] != ui_thread
+
+    async def test_early_lookup_error_marks_install_failed(self) -> None:
+        """An early lookup that raises must end as a failed install."""
+        app = DeepAgentsApp(server_kwargs={"assistant_id": "agent", "model_name": None})
+
+        with patch(
+            "deepagents_code.main._should_ensure_managed_ripgrep",
+            side_effect=OSError("stale mount"),
+        ):
+            app._start_ripgrep_lookup()
+            assert await app._ensure_managed_ripgrep() is False
+
+        assert app._ripgrep_install_failed is True
+        assert app._ripgrep_ensured.is_set()
+
     async def test_start_server_background_ensures_before_spawn(self) -> None:
         """The managed `rg` install must run before the server is spawned."""
         app = DeepAgentsApp(agent=MagicMock(), thread_id="t")

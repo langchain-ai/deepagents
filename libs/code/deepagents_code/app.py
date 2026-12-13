@@ -6057,10 +6057,7 @@ class DeepAgentsApp(App):
                 return False
 
             try:
-                # Keep this `PATH` lookup on the event loop. It is cheap, and a
-                # thread hop would yield to post-paint startup work, which
-                # holds the loop and delays the server spawn behind this check.
-                should_ensure = _should_ensure_managed_ripgrep()
+                should_ensure = await asyncio.to_thread(_should_ensure_managed_ripgrep)
             except OSError:
                 logger.debug("Failed to check for optional tools", exc_info=True)
                 self._ripgrep_install_failed = True
@@ -6638,11 +6635,6 @@ class DeepAgentsApp(App):
                 self.exit(return_code=1)
                 return
 
-        # Write the recent agent beside the server start, not before it. An
-        # `await` that suspends here hands the event loop to post-paint startup
-        # work, which holds it while session init loads the hook runtime. The
-        # server subprocess is the slowest startup step, and it would spawn
-        # only after that work.
         save_task = asyncio.create_task(self._save_recent_agent_at_startup())
         try:
             await self._start_server_and_connect()
@@ -6689,12 +6681,7 @@ class DeepAgentsApp(App):
             )
 
     async def _start_server_and_connect(self) -> None:
-        """Spawn the server, then post `ServerReady` or `ServerStartFailed`.
-
-        Keep the path to the spawn free of awaits that suspend. See
-        `_start_server_background` for the reason. A download of the managed
-        `rg` is the one exception.
-        """
+        """Spawn the server, then post `ServerReady` or `ServerStartFailed`."""
         # Install the managed `rg` and prepend it to `PATH` BEFORE spawning
         # the langgraph subprocess: `ServerProcess.start()` snapshots
         # `os.environ` into the child, so an install that lands after the

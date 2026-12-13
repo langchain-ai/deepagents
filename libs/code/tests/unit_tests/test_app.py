@@ -1369,49 +1369,30 @@ class TestStartupSequence:
             assert "session-init" in started_groups
             branch_gate.set()
 
-    async def test_server_spawn_does_not_wait_for_session_init(
+    async def test_server_spawn_does_not_wait_for_recent_agent_save(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The server must spawn before session init takes the event loop.
+        """A pending config write must not delay server startup."""
+        app = DeepAgentsApp(assistant_id="agent", server_kwargs={})
+        spawned = asyncio.Event()
 
-        Session init loads the hook runtime on the event loop. The server is
-        the slowest startup step, so a spawn that waits behind that work makes
-        the first reply late by the same time.
-        """
-        app = DeepAgentsApp(
-            assistant_id="agent",
-            thread_id="thread-123",
-            server_kwargs={"assistant_id": "agent", "model_name": None},
-            model_kwargs={"model_spec": None},
-        )
-        monkeypatch.setattr(app, "_prewarm_deferred_imports", MagicMock())
-        order: list[str] = []
-        init_session_state = app._init_session_state
+        async def save_agent() -> None:
+            await spawned.wait()
 
-        async def record_session_init() -> None:
-            order.append("session-init")
-            await init_session_state()
+        def start_server(**_: object) -> None:
+            spawned.set()
+            msg = "stop after spawn"
+            raise RuntimeError(msg)
 
-        async def record_spawn(**_: object) -> None:
-            order.append("spawn")
-            # Hold the launch open so no connection result arrives mid-test.
-            await asyncio.Event().wait()
-
-        monkeypatch.setattr(app, "_init_session_state", record_session_init)
+        monkeypatch.setattr(app, "_save_recent_agent_at_startup", save_agent)
+        monkeypatch.setattr(app, "_ensure_managed_ripgrep", AsyncMock())
         monkeypatch.setattr(
             "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
-            record_spawn,
-        )
-        monkeypatch.setattr(
-            "deepagents_code.model_config.save_recent_agent",
-            MagicMock(return_value=True),
+            start_server,
         )
 
-        async with app.run_test() as pilot:
-            await pilot.pause()
-
-        assert order[:1] == ["spawn"], order
-        assert "session-init" in order
+        await asyncio.wait_for(app._start_server_background(), timeout=5)
+        assert spawned.is_set()
 
     @pytest.mark.parametrize(
         "write_error",
@@ -30094,12 +30075,18 @@ class TestEnsureManagedRipgrep:
         """
         app = DeepAgentsApp(agent=MagicMock(), thread_id="t")
 
+        ui_thread = threading.get_ident()
+
+        def needs_install() -> bool:
+            assert threading.get_ident() != ui_thread
+            return True
+
         ensure = AsyncMock(return_value=Path("/usr/bin/rg"))
         prepend = MagicMock()
         with (
             patch(
                 "deepagents_code.main._should_ensure_managed_ripgrep",
-                return_value=True,
+                side_effect=needs_install,
             ),
             patch("deepagents_code.managed_tools.ensure_ripgrep", ensure),
             patch(

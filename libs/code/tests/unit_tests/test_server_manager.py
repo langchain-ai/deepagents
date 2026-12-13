@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import threading
 from typing import TYPE_CHECKING, Any
@@ -10,6 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from types import ModuleType
+
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 import pytest
 
@@ -19,6 +23,7 @@ from deepagents_code.client.launch.server import _ABANDONED_START_GRACE
 from deepagents_code.client.launch.server_manager import (
     _apply_server_config,
     _runtime_package_dependency,
+    _write_checkpointer,
     _write_pyproject,
     server_session,
     start_server_and_get_agent,
@@ -559,6 +564,59 @@ class TestWritePyproject:
 
         assert '"deepagents-code==1.2.3"' in content
         assert "langgraph-cli[inmem]" not in content
+
+
+def _generated_checkpointer(
+    work_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> ModuleType:
+    """Generate the server checkpointer module in `work_dir` and import it."""
+    from deepagents_code import sessions
+
+    monkeypatch.setattr(sessions, "get_db_path", lambda: work_dir / "sessions.db")
+    # `_write_checkpointer` sets this key directly, so register it for cleanup.
+    monkeypatch.setenv(f"{SERVER_ENV_PREFIX}DB_PATH", "")
+    # `langgraph_api.config` can require this server env var on import.
+    monkeypatch.setenv("REDIS_URI", "fake")
+    _write_checkpointer(work_dir)
+    spec = importlib.util.spec_from_file_location(
+        "generated_checkpointer", work_dir / "checkpointer.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _temp_store(saver: AsyncSqliteSaver) -> int:
+    """Return SQLite's `temp_store` setting on the saver's connection."""
+    async with saver.conn.execute("PRAGMA temp_store") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    return row[0]
+
+
+class TestWriteCheckpointer:
+    """Tests for the generated server checkpointer module."""
+
+    async def test_connection_keeps_temp_data_in_memory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The checkpoint connection must keep SQLite temp data out of temp files.
+
+        The run-start history read moves whole checkpoint rows through SQLite
+        temp storage. The setting must be active before the saver runs its first
+        statement, and the saver's own setup must not reset it.
+        """
+        module = _generated_checkpointer(tmp_path, monkeypatch)
+
+        async with module.create_checkpointer() as saver:
+            on_open = await _temp_store(saver)
+            await saver.setup()
+            after_setup = await _temp_store(saver)
+
+        memory = 2  # `PRAGMA temp_store` reports 0 (default), 1 (file), 2 (memory).
+        assert (on_open, after_setup) == (memory, memory)
 
 
 class TestServerSession:

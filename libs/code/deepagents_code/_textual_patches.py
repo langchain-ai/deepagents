@@ -84,6 +84,24 @@ upstream.
     or their resolved colors. It stays until Textual supports an application-wide
     border character policy.
 
+8. One transcript paint for each layout change. A full layout pass queues the
+    region of every widget whose geometry changed, gives each widget its new
+    geometry through `Widget._size_updated`, then paints the queue. The
+    `virtual_size` reactive that `_size_updated` assigns asks for a layout and
+    for a repaint. The next pass is a second layout that also paints the same
+    widgets again, with the same content. For the transcript that is a second
+    full-viewport frame for each line a streamed reply adds. The patch
+    withdraws that repaint request for a container that sets
+    `PAINT_ONCE_PER_LAYOUT`, and for its descendants, when the frame of the
+    running pass already paints the widget. The layout request stays: the
+    second layout re-measures rows that the first one placed from stale sizes.
+    Stock Textual also relies on the repeated paint to show a change that a
+    lazy rebuild of the compositor map hid from a layout pass, for example a
+    scroll between the two passes. The patch therefore records the placements
+    that each full pass shows. When the next pass has no queued paint for a
+    placement that changed, the patch repaints the whole container. Remove
+    when Textual stops requesting a repaint for a new `virtual_size`.
+
 Imported for side effect from `app.py` before any `App()` is created.
 
 Not every Textual-internals workaround lives here: subclasses that shadow a
@@ -674,6 +692,190 @@ else:
     except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
         logger.warning(
             "Textual gutter-selection patch assignment rejected (textual %s): %s",
+            _textual_version,
+            exc,
+        )
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from textual.geometry import Region, Size
+
+PAINT_ONCE_PER_LAYOUT = "PAINT_ONCE_PER_LAYOUT"
+"""Class attribute name that opts a container into one paint per layout change.
+
+A container class that sets this attribute to `True` gets one paint for each
+layout change, for itself and for its descendants. Every other widget keeps
+the stock repaint.
+"""
+
+_DEEPAGENTS_SHOWN_PLACEMENTS = "_deepagents_shown_placements"
+"""Container attribute name for the placements that the last full pass showed.
+
+The value maps each widget on screen to its region and its clip.
+"""
+
+_SIZE_UPDATED_PARAMETERS = ("self", "size", "virtual_size", "container_size", "layout")
+"""Parameters of the `Widget._size_updated` that the repaint patch expects."""
+
+
+def _require_size_updated_shape(method: Callable[..., bool]) -> None:
+    """Reject a `Widget._size_updated` that the repaint patch does not expect.
+
+    Raises:
+        TypeError: If the parameters differ from the ones in Textual 8.2.8.
+    """
+    from inspect import signature
+
+    parameters = signature(method).parameters
+    names = tuple(parameters)
+    if names != _SIZE_UPDATED_PARAMETERS or parameters["layout"].default is not True:
+        msg = f"unexpected `Widget._size_updated` parameters {names}"
+        raise TypeError(msg)
+
+
+try:
+    from textual.dom import NoScreen as _PaintNoScreen
+    from textual.widget import Widget as _PaintWidget
+
+    _original_size_updated = _PaintWidget._size_updated
+    _require_size_updated_shape(_original_size_updated)
+except (ImportError, AttributeError, TypeError, ValueError) as exc:  # pragma: no cover
+    logger.warning(
+        "Textual transcript repaint patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+
+    def _paint_once_container(widget: Widget) -> Widget | None:
+        """Find the container that opts `widget` into one paint for each change.
+
+        Returns:
+            The nearest node, from `widget` up, that sets
+                `PAINT_ONCE_PER_LAYOUT`, or `None` if no node sets it.
+        """
+        for node in widget.ancestors_with_self:
+            opted_in = getattr(node, PAINT_ONCE_PER_LAYOUT, False)
+            if opted_in and isinstance(node, _PaintWidget):
+                return node
+        return None
+
+    def _shown_part(placement: tuple[Region, Region]) -> Region:
+        """Return the part of a placed widget that the screen shows."""
+        region, clip = placement
+        return clip.intersection(region)
+
+    def _frame_paints(widget: Widget, part: Region) -> bool:
+        """Return whether the frame of the running layout pass shows `part`.
+
+        A pass paints the compositor queue. The queue holds the region of each
+        widget whose geometry the pass changed, and the regions that widgets
+        asked it to repaint. Textual can drop a frame that `App.batch_update`
+        holds, so a held frame shows nothing.
+        """
+        compositor = widget.screen._compositor
+        queue = compositor._dirty_regions
+        queued = compositor.size.region in queue or part in queue
+        return queued and not widget.app._batch_count
+
+    def _frame_shows(widget: Widget) -> bool:
+        """Return whether the frame of the running pass paints all of `widget`."""
+        placement = widget.screen._compositor.visible_widgets.get(widget)
+        if placement is None:
+            return False
+        part = _shown_part(placement)
+        return bool(part) and _frame_paints(widget, part)
+
+    def _pass_missed_change(container: Widget) -> bool:
+        """Record what the running pass shows, and compare it with the last record.
+
+        A lazy rebuild of the compositor map (any `Widget.refresh()` can start
+        one) replaces the map that the next pass compares with. That pass then
+        queues no paint for a change that the rebuild took in, for example a
+        new scroll offset. Stock Textual shows such a change only through the
+        repeated paint.
+
+        Returns:
+            Whether a placement changed since the last record without a paint in
+                the frame of the running pass. Always `False` if the frame
+                paints the whole container, or if the screen does not show it.
+        """
+        placements = container.screen._compositor.visible_widgets
+        shown = getattr(container, _DEEPAGENTS_SHOWN_PLACEMENTS, None)
+        # A copy, so that the record does not change with the compositor cache.
+        setattr(container, _DEEPAGENTS_SHOWN_PLACEMENTS, dict(placements))
+        if shown is None or shown == placements or container not in placements:
+            return False
+        if _frame_shows(container):
+            return False
+        changes = shown.items() ^ placements.items()
+        parts = (_shown_part(placement) for _, placement in changes)
+        return any(part and not _frame_paints(container, part) for part in parts)
+
+    def _settle_repaint(widget: Widget, *, changed: bool, pending: bool) -> None:
+        """Apply the repaint patch to one widget of a full layout pass.
+
+        Withdraws the repaint request of the widget if the frame of the pass
+        paints the widget. Asks the container for a repaint if the pass did not
+        queue a change of what the last pass showed.
+
+        Args:
+            widget: A container that opts in, or a widget whose geometry the
+                pass changed.
+            changed: Whether `Widget._size_updated` reported a change.
+            pending: Whether the widget waited for a repaint before that call.
+        """
+        container = _paint_once_container(widget)
+        if container is None:
+            return
+        try:
+            placements = container.screen._compositor.visible_widgets
+            # The comparison with the last record needs a container on screen,
+            # so a request is withdrawn only then.
+            watched = container in placements
+            withdraw = watched and changed and not pending and _frame_shows(widget)
+            missed = widget is container and _pass_missed_change(container)
+        except AttributeError, TypeError, ValueError, _PaintNoScreen:
+            # A Textual internal moved. Every stock repaint request stays.
+            return
+        if withdraw:
+            widget._repaint_required = False
+        if missed:
+            container.refresh()
+
+    def _size_updated_with_one_paint(
+        self: Widget,
+        size: Size,
+        virtual_size: Size,
+        container_size: Size,
+        layout: bool = True,
+    ) -> bool:
+        """Withdraw the repaint request that a new virtual size makes.
+
+        The stock method always runs with the arguments of the caller, so the
+        geometry, the scroll state, and the request for a second layout do not
+        change. Only a repaint request made inside this call is withdrawn, and
+        only when the frame of the running pass already paints the widget. A
+        request that was already pending stays.
+
+        Returns:
+            The stock result: whether the geometry changed.
+        """
+        pending = getattr(self, "_repaint_required", True)
+        changed = _original_size_updated(
+            self, size, virtual_size, container_size, layout
+        )
+        if layout and (changed or getattr(self, PAINT_ONCE_PER_LAYOUT, False)):
+            _settle_repaint(self, changed=changed, pending=pending)
+        return changed
+
+    try:
+        _PaintWidget._size_updated = _size_updated_with_one_paint  # ty: ignore[invalid-assignment]
+    except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "Textual transcript repaint patch assignment rejected (textual %s): %s",
             _textual_version,
             exc,
         )

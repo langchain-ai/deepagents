@@ -446,3 +446,427 @@ class TestPatchedSequenceToKeyEvents:
 
 class TestGutterClampWatcher:
     """Diff gutters stay outside selections from every selection-map update."""
+
+
+# Transcript repaint patch: one transcript paint for each layout change.
+
+
+class PaintedRow(Vertical):
+    """A transcript row: a container that holds the content of one message."""
+
+    DEFAULT_CSS = "PaintedRow { height: auto; margin: 0 0 1 0; }"
+
+
+class PaintedTranscriptApp(App[None]):
+    """Rows in a stream layout inside a scroll container, like the transcript."""
+
+    CSS = "#chat { height: 1fr; } #messages { layout: stream; height: auto; }"
+
+    def __init__(self, chat_type: type[VerticalScroll], rows: int) -> None:
+        super().__init__()
+        self._chat_type = chat_type
+        self._rows = rows
+
+    def compose(self) -> ComposeResult:
+        from textual.containers import Container
+
+        with self._chat_type(id="chat"), Container(id="messages"):
+            for index in range(self._rows):
+                yield PaintedRow(Static(_numbered_lines(4, f"row {index}")))
+
+
+class PaintedTerminal:
+    """The cells that the app writes to the terminal.
+
+    A headless app drops each frame before it reaches the driver. This model
+    receives the same frames, so a test can compare what the terminal shows
+    with the current composition, and can measure the output.
+    """
+
+    def __init__(self, app: App[None], monkeypatch: pytest.MonkeyPatch) -> None:
+        self._app = app
+        self._cells: dict[tuple[int, int], str] = {}
+        self.written = 0
+        display = app._display
+
+        def record(screen, renderable) -> None:
+            self._write(renderable)
+            display(screen, renderable)
+
+        monkeypatch.setattr(app, "_display", record)
+
+    def _write(self, update) -> None:
+        from rich.segment import ControlType
+        from textual._compositor import CompositorUpdate
+
+        # Textual drops a frame while `App.batch_update` holds updates.
+        if not isinstance(update, CompositorUpdate) or self._app._batch_count:
+            return
+        console = self._app.console
+        self.written += len(update.render_segments(console))
+        x = y = 0
+        for segment in console.render(update):
+            if segment.control:
+                for code in segment.control:
+                    if code[0] is ControlType.CURSOR_MOVE_TO and len(code) == 3:
+                        _, x, y = code
+            elif segment.text == "\n":
+                y += 1
+            else:
+                for character in segment.text:
+                    self._cells[x, y] = character
+                    x += 1
+
+    def rows(self) -> list[str]:
+        width, height = self._app.size
+        return [
+            "".join(self._cells.get((x, y), " ") for x in range(width))
+            for y in range(height)
+        ]
+
+
+def _numbered_lines(count: int, tag: str) -> str:
+    return "\n".join(f"{tag} line {number}" for number in range(count))
+
+
+def _transcript_and_stock_chat() -> tuple[type[VerticalScroll], type[VerticalScroll]]:
+    """Return the transcript container, and a copy with the stock repaint."""
+    from deepagents_code.app import _ChatScroll
+
+    class StockChat(_ChatScroll):
+        PAINT_ONCE_PER_LAYOUT = False
+
+    return _ChatScroll, StockChat
+
+
+def _composed_rows(app: App[None]) -> list[str]:
+    return [strip.text for strip in app.screen._compositor.render_strips()]
+
+
+async def _wait_until_painted(pilot: Pilot[None]) -> None:
+    """Wait until no screen or widget waits for a layout or a repaint."""
+    from textual.widget import Widget
+
+    screen = pilot.app.screen
+    quiet = 0
+    for _ in range(500):
+        await pilot.pause(0.002)
+        busy = bool(screen._dirty_widgets) or any(
+            node._layout_required or node._repaint_required or node._scroll_required
+            for node in screen.walk_children(Widget, with_self=True)
+        )
+        quiet = 0 if busy else quiet + 1
+        if quiet == 3:  # a few quiet rounds in a row
+            return
+    pytest.fail("the layout did not settle")
+
+
+async def _stream_painted_reply(
+    chat_type: type[VerticalScroll], monkeypatch: pytest.MonkeyPatch
+) -> tuple[int, list[str]]:
+    """Grow the last row line by line while the view follows the bottom.
+
+    Returns:
+        The size of the output for the growth, and the final screen.
+    """
+    app = PaintedTranscriptApp(chat_type, rows=30)
+    terminal = PaintedTerminal(app, monkeypatch)
+    async with app.run_test(size=(80, 24)) as pilot:
+        reply = Static("reply")
+        await app.query_one("#messages").mount(PaintedRow(reply))
+        app.query_one("#chat").anchor()
+        await _wait_until_painted(pilot)
+        terminal.written = 0
+        for count in range(2, 14):
+            reply.update(_numbered_lines(count, "reply"))
+            await _wait_until_painted(pilot)
+
+        assert terminal.rows() == _composed_rows(app)
+        return terminal.written, terminal.rows()
+
+
+def _transcript_scroll_state(app: App[None]) -> tuple[object, ...]:
+    chat = app.query_one("#chat")
+    bar = chat.vertical_scrollbar
+    return (
+        round(chat.scroll_y),
+        round(chat.max_scroll_y),
+        chat.virtual_size,
+        chat.is_anchored,
+        chat.show_vertical_scrollbar,
+        (round(bar.position), bar.window_size, bar.window_virtual_size),
+        [row.region for row in app.query_one("#messages").children],
+    )
+
+
+async def _run_scroll_cases(
+    chat_type: type[VerticalScroll], monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[object, ...]]:
+    """Run the scroll cases of a session and record the state after each one."""
+    app = PaintedTranscriptApp(chat_type, rows=40)
+    terminal = PaintedTerminal(app, monkeypatch)
+    states: list[tuple[object, ...]] = []
+    async with app.run_test(size=(80, 24)) as pilot:
+        chat = app.query_one("#chat")
+        messages = app.query_one("#messages")
+
+        async def checkpoint() -> None:
+            await _wait_until_painted(pilot)
+            assert terminal.rows() == _composed_rows(app)
+            states.append(_transcript_scroll_state(app))
+
+        # The view follows the bottom while a reply grows.
+        reply = Static(_numbered_lines(2, "reply"))
+        await messages.mount(PaintedRow(reply))
+        chat.anchor()
+        for count in (5, 9):
+            reply.update(_numbered_lines(count, "reply"))
+            await checkpoint()
+            assert chat.scroll_y == chat.max_scroll_y
+
+        # The user scrolls up. The position stays while the reply grows.
+        chat.release_anchor()
+        chat.scroll_to(y=chat.scroll_y - 20, animate=False)
+        await checkpoint()
+        position = chat.scroll_y
+        reply.update(_numbered_lines(14, "reply"))
+        await checkpoint()
+        assert chat.scroll_y == position
+
+        # The terminal changes size.
+        for size in ((50, 16), (80, 24)):
+            await pilot.resize_terminal(*size)
+            await checkpoint()
+
+        # A new row, then a jump to the end.
+        await messages.mount(PaintedRow(Static(_numbered_lines(3, "last"))))
+        chat.scroll_end(animate=False)
+        await checkpoint()
+        assert chat.scroll_y == chat.max_scroll_y
+    return states
+
+
+class TestTranscriptPaintOnce:
+    """The patch removes the repeated paint, and only the repeated paint."""
+
+    async def test_streamed_growth_paints_the_transcript_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A growing reply writes much less, and the screen is the same.
+
+        Stock Textual paints the transcript twice for each new line. The
+        container that opts out shows that cost, and shows that the patch
+        leaves other scroll containers alone.
+        """
+        transcript, stock = _transcript_and_stock_chat()
+        stock_written, stock_screen = await _stream_painted_reply(stock, monkeypatch)
+        written, screen = await _stream_painted_reply(transcript, monkeypatch)
+
+        assert screen == stock_screen
+        assert written < 0.75 * stock_written
+
+    async def test_scroll_state_matches_stock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Scroll offset, scrollbar, and row geometry do not change.
+
+        The cases: follow the bottom during growth, keep the position after
+        the user scrolled up, resize, and `scroll_end` after a mount.
+        """
+        transcript, stock = _transcript_and_stock_chat()
+        expected = await _run_scroll_cases(stock, monkeypatch)
+
+        assert await _run_scroll_cases(transcript, monkeypatch) == expected
+
+    async def test_row_that_grows_as_another_mounts_is_not_cut_off(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The second layout pass stays.
+
+        The stream layout places a row from its old height when the row grows
+        in the frame in which another row mounts. Only the second layout pass,
+        which the new virtual sizes request, gives the row its full height.
+        """
+        transcript, _ = _transcript_and_stock_chat()
+        app = PaintedTranscriptApp(transcript, rows=5)
+        terminal = PaintedTerminal(app, monkeypatch)
+        async with app.run_test(size=(60, 40)) as pilot:
+            await _wait_until_painted(pilot)
+            messages = app.query_one("#messages")
+            row = messages.children[1]
+            with app.batch_update():
+                row.query_one(Static).update(_numbered_lines(7, "grown"))
+                await messages.mount(PaintedRow(Static(_numbered_lines(2, "new"))))
+                await pilot.pause()
+            await _wait_until_painted(pilot)
+
+            assert row.region.height == 7
+            assert terminal.rows() == _composed_rows(app)
+
+    async def test_change_that_a_map_rebuild_hides_from_the_pass_is_painted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pass that queued nothing keeps the stock repaint.
+
+        `Widget.region` can make the compositor rebuild its map between a
+        change and the layout pass. The pass then finds no difference, and only
+        the repaint that the new virtual sizes request shows the change.
+        """
+        transcript, _ = _transcript_and_stock_chat()
+        app = PaintedTranscriptApp(transcript, rows=8)
+        terminal = PaintedTerminal(app, monkeypatch)
+        async with app.run_test(size=(60, 30)) as pilot:
+            await _wait_until_painted(pilot)
+            compositor = app.screen._compositor
+            row = app.query_one("#messages").children[2]
+            with app.batch_update():
+                row.query_one(Static).update(_numbered_lines(7, "grown"))
+                await pilot.pause()
+                compositor._full_map_invalidated = True
+                assert compositor.full_map[row].region.height == 7
+            await _wait_until_painted(pilot)
+
+            assert terminal.rows() == _composed_rows(app)
+
+    async def test_rows_that_a_map_rebuild_moves_between_passes_are_painted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A change that no pass queued repaints the whole transcript.
+
+        The first pass places two rows from their old heights, one too short
+        and one too tall. The compositor then rebuilds its map before the
+        second pass, so that pass finds no difference, and the rows between
+        the two request nothing because only their position changed.
+        """
+        from textual.screen import Screen
+
+        transcript, _ = _transcript_and_stock_chat()
+        app = PaintedTranscriptApp(transcript, rows=5)
+        terminal = PaintedTerminal(app, monkeypatch)
+        async with app.run_test(size=(60, 40)) as pilot:
+            await _wait_until_painted(pilot)
+            compositor = app.screen._compositor
+            messages = app.query_one("#messages")
+            rows = list(messages.children)
+            refresh_layout = Screen._refresh_layout
+            on_layout = Screen._on_layout
+            passes = 0
+
+            def count_pass(screen: Screen, size=None, scroll=False) -> None:
+                nonlocal passes
+                refresh_layout(screen, size, scroll)
+                passes += 1
+
+            async def rebuild_after_first_pass(screen: Screen, message) -> None:
+                await on_layout(screen, message)
+                if passes:
+                    compositor._full_map_invalidated = True
+                    _ = compositor.full_map
+
+            with app.batch_update():
+                rows[1].query_one(Static).update(_numbered_lines(7, "grown"))
+                rows[3].query_one(Static).update(_numbered_lines(1, "shrunk"))
+                await messages.mount(PaintedRow(Static(_numbered_lines(2, "new"))))
+                await pilot.pause()
+                monkeypatch.setattr(Screen, "_refresh_layout", count_pass)
+                monkeypatch.setattr(Screen, "_on_layout", rebuild_after_first_pass)
+            await _wait_until_painted(pilot)
+
+            assert terminal.rows() == _composed_rows(app)
+
+    async def test_scroll_that_a_map_rebuild_hides_from_the_pass_is_painted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A scroll between the two passes of a growth reaches the terminal.
+
+        The first pass shows the growth. The user then scrolls. An earlier
+        scroll left the compositor map stale, so the scroll watcher makes the
+        compositor rebuild it. The second pass compares with the rebuilt map,
+        and queues no paint for the new scroll offset.
+        """
+        from textual.screen import Screen
+
+        transcript, _ = _transcript_and_stock_chat()
+        app = PaintedTranscriptApp(transcript, rows=40)
+        terminal = PaintedTerminal(app, monkeypatch)
+        async with app.run_test(size=(60, 24)) as pilot:
+            chat = app.query_one("#chat")
+            chat.scroll_to(y=60, animate=False, immediate=True)
+            await _wait_until_painted(pilot)
+            compositor = app.screen._compositor
+            refresh_layout = Screen._refresh_layout
+            on_layout = Screen._on_layout
+            passes = 0
+            scrolled = False
+
+            def count_pass(screen: Screen, size=None, scroll=False) -> None:
+                nonlocal passes
+                refresh_layout(screen, size, scroll)
+                passes += 1
+
+            async def scroll_after_first_pass(screen: Screen, message) -> None:
+                nonlocal scrolled
+                await on_layout(screen, message)
+                if passes and not scrolled:
+                    scrolled = True
+                    compositor._full_map_invalidated = True
+                    chat.scroll_to(y=57, animate=False, immediate=True)
+
+            monkeypatch.setattr(Screen, "_refresh_layout", count_pass)
+            monkeypatch.setattr(Screen, "_on_layout", scroll_after_first_pass)
+            last_row = app.query_one("#messages").children[-1]
+            last_row.query_one(Static).update(_numbered_lines(6, "grown"))
+            await _wait_until_painted(pilot)
+
+            assert scrolled
+            assert chat.scroll_y == 57
+            assert terminal.rows() == _composed_rows(app)
+
+    async def test_layout_pass_under_batch_update_keeps_the_repaint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A frame that `App.batch_update` drops does not count as a paint.
+
+        `App.refresh_css` runs a layout pass at once, also while updates are
+        held. Textual drops the frame of that pass, so the repaint request must
+        stay.
+        """
+        transcript, _ = _transcript_and_stock_chat()
+        app = PaintedTranscriptApp(transcript, rows=8)
+        terminal = PaintedTerminal(app, monkeypatch)
+        async with app.run_test(size=(60, 30)) as pilot:
+            await _wait_until_painted(pilot)
+            row = app.query_one("#messages").children[2]
+            with app.batch_update():
+                row.query_one(Static).update(_numbered_lines(7, "grown"))
+                await pilot.pause()
+                app.refresh_css(animate=False)
+                await pilot.pause()
+                await pilot.pause()
+            await _wait_until_painted(pilot)
+
+            assert terminal.rows() == _composed_rows(app)
+
+
+def test_changed_size_update_signature_skips_the_repaint_patch() -> None:
+    """A `Widget._size_updated` of another shape stays as Textual made it."""
+    code = (
+        "import logging\n"
+        "from textual.widget import Widget\n"
+        "def changed(self, size, virtual_size, container_size, extra, layout=True):\n"
+        "    return False\n"
+        "Widget._size_updated = changed\n"
+        "logging.basicConfig(level=logging.WARNING)\n"
+        "import deepagents_code._textual_patches\n"
+        "assert Widget._size_updated is changed\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Textual transcript repaint patch skipped" in result.stderr

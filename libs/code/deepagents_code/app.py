@@ -3256,6 +3256,14 @@ class _ChatScroll(VerticalScroll):
 
     FOCUS_ON_CLICK = False
 
+    PAINT_ONCE_PER_LAYOUT = True
+    """Opts the transcript into the repaint patch in `_textual_patches`.
+
+    Without it, each line that a streamed reply adds paints the transcript
+    twice: once in the layout pass, and once more in the next pass with the
+    same content.
+    """
+
     class Scrolled(Message, namespace="chat"):
         """Posted whenever the chat's vertical scroll offset changes.
 

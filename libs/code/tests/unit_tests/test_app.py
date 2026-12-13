@@ -1394,6 +1394,98 @@ class TestStartupSequence:
         await asyncio.wait_for(app._start_server_background(), timeout=5)
         assert spawned.is_set()
 
+    async def test_server_spawn_does_not_wait_for_session_init(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The server must spawn before session init takes the event loop.
+
+        Session init loads the hook runtime on the event loop. The server is
+        the slowest startup step, so a spawn that waits behind that work makes
+        the first reply late by the same time. The `rg` lookup runs in a
+        thread before the spawn, and that hop must not let session init run
+        first.
+        """
+        app = DeepAgentsApp(
+            assistant_id="agent",
+            thread_id="thread-123",
+            server_kwargs={"assistant_id": "agent", "model_name": None},
+            model_kwargs={"model_spec": None},
+        )
+        monkeypatch.setattr(app, "_prewarm_deferred_imports", MagicMock())
+        order: list[str] = []
+        init_session_state = app._init_session_state
+
+        async def record_session_init() -> None:
+            order.append("session-init")
+            await init_session_state()
+
+        async def record_spawn(
+            *, after_spawn: Callable[[], Awaitable[None]], **_: object
+        ) -> None:
+            order.append("spawn")
+            await after_spawn()
+            # Hold the launch open so no connection result arrives mid-test.
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(app, "_init_session_state", record_session_init)
+        monkeypatch.setattr(
+            "deepagents_code.main._should_ensure_managed_ripgrep", lambda: False
+        )
+        monkeypatch.setattr(
+            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+            record_spawn,
+        )
+        monkeypatch.setattr(
+            "deepagents_code.model_config.save_recent_agent",
+            MagicMock(return_value=True),
+        )
+
+        async with app.run_test() as pilot:
+            async with asyncio.timeout(5):
+                while "session-init" not in order:
+                    await pilot.pause(0.01)
+
+        assert order == ["spawn", "session-init"]
+
+    @pytest.mark.parametrize(
+        ("stalls", "limit"),
+        [(True, 0.01), (False, 60.0)],
+        ids=["start-stalls-before-the-spawn", "start-ends-before-the-spawn"],
+    )
+    async def test_session_init_does_not_depend_on_a_spawn(
+        self, monkeypatch: pytest.MonkeyPatch, *, stalls: bool, limit: float
+    ) -> None:
+        """A server start that never spawns must not hold session state back.
+
+        A start that stalls releases session init at the limit. A start that
+        ends with no spawn releases it at once.
+        """
+        app = DeepAgentsApp(
+            assistant_id="agent",
+            thread_id="thread-123",
+            server_kwargs={"assistant_id": "agent", "model_name": None},
+            model_kwargs={"model_spec": None},
+        )
+        monkeypatch.setattr(app, "_prewarm_deferred_imports", MagicMock())
+        monkeypatch.setattr(
+            "deepagents_code.app._SESSION_INIT_SPAWN_WAIT_SECONDS", limit
+        )
+        release = asyncio.Event()
+
+        async def start_without_spawn() -> None:
+            if stalls:
+                await release.wait()
+
+        monkeypatch.setattr(app, "_start_server_background", start_without_spawn)
+
+        async with app.run_test() as pilot:
+            async with asyncio.timeout(5):
+                while app._session_state is None:
+                    await pilot.pause(0.01)
+            release.set()
+
+        assert app._session_state is not None
+
     @pytest.mark.parametrize(
         "write_error",
         [None, RuntimeError("config store broke")],
@@ -30182,7 +30274,7 @@ class TestEnsureManagedRipgrep:
             return True
 
         def record_start(**kwargs: object) -> object:
-            assert kwargs["after_spawn"] == app._await_prewarm_imports
+            assert kwargs["after_spawn"] == app._after_server_spawn
             call_order.append("start_server")
             msg = "stop here"
             raise RuntimeError(msg)

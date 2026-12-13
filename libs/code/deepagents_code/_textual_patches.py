@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts six independent best-effort patches over private Textual
+This module hosts eight independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -84,6 +84,20 @@ upstream.
     or their resolved colors. It stays until Textual supports an application-wide
     border character policy.
 
+8. Row records for `layout: stream`. `StreamLayout.arrange` caches the
+    placement of each row. It keeps the rows before the first row for which
+    the screen holds a record of a layout request, and measures the rows from
+    there on. Stock Textual 8.2.8 fills in that record only for the direct
+    parent of the widget that asked, and a request can leave the message queue
+    before the screen sees it. A streamed chunk changes a widget inside a
+    transcript row, so the record of `#messages` stays empty, and the layout
+    measures every mounted row again. The patch gives `StreamLayout.arrange` a
+    record that it builds from the layout counters that Textual keeps on each
+    widget. It applies only while the source of `StreamLayout.arrange` is the
+    one it was written for. Otherwise the stock layout keeps measuring every
+    row. Remove the patch when Textual records the changed rows of a stream
+    layout itself.
+
 Imported for side effect from `app.py` before any `App()` is created.
 
 Not every Textual-internals workaround lives here: subclasses that shadow a
@@ -98,8 +112,9 @@ from __future__ import annotations
 
 import logging
 import re
-from inspect import isawaitable
-from typing import TYPE_CHECKING
+from hashlib import sha256
+from inspect import getsource, isawaitable
+from typing import TYPE_CHECKING, NamedTuple
 
 from rich.text import Text
 from textual import __version__ as _textual_version
@@ -109,8 +124,12 @@ from textual.selection import Selection
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
+    from types import FunctionType
 
     from textual.events import Click, Event
+    from textual.geometry import Size
+    from textual.layout import ArrangeResult, WidgetPlacement
+    from textual.layouts.stream import StreamLayout
     from textual.screen import Screen
     from textual.selection import SelectState
     from textual.widget import Widget
@@ -677,3 +696,250 @@ else:
             _textual_version,
             exc,
         )
+
+
+try:
+    from textual.layouts.stream import StreamLayout as _StreamLayout
+    from textual.widget import Widget as _RowWidget
+
+    _original_stream_arrange = _StreamLayout.arrange
+    # The methods that keep the counters `_layout_version` reads. Fail here,
+    # not in a layout pass, if Textual renames one of them.
+    _layout_counter_methods = (
+        _RowWidget.refresh,
+        _RowWidget._check_refresh,
+        _RowWidget.arrange,
+    )
+except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+    logger.warning(
+        "Textual stream-layout patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+    # SHA-256 of `inspect.getsource(StreamLayout.arrange)` in Textual 8.2.8.
+    # `_arrange_with_row_records` depends on how that method reads the screen's
+    # record and its own cached placements. If Textual changes the method,
+    # check both before you update the digest.
+    _STREAM_ARRANGE_SHA256 = (
+        "1477848c41a02041e1c86e63dcce6c6459a7b15fee00ecedb9c644708a679622"
+    )
+    _DEEPAGENTS_ROW_STATE = "_deepagents_row_state"
+
+    class _LayoutVersions(NamedTuple):
+        """The layout versions that one `StreamLayout.arrange` call saw."""
+
+        parent: int | None
+        """Version of the widget that owns the rows."""
+        rows: list[int | None]
+        """Version of each arranged row, in order."""
+
+    def _is_known_stream_arrange(arrange: FunctionType) -> bool:
+        """Whether `arrange` is the `StreamLayout.arrange` the patch was written for.
+
+        The wrapper gives the stock method a record and reads its cache. That
+        is correct only for the method body it was checked against. Any other
+        body keeps running as shipped, including one that Textual has already
+        corrected and one whose source cannot be read.
+
+        Returns:
+            `True` when the source of `arrange` is the one from Textual 8.2.8.
+        """
+        if hasattr(arrange, "__wrapped__"):
+            # `getsource` follows `__wrapped__` to the function inside, and a
+            # wrapper around the method is not the method.
+            return False
+        try:
+            # Pass the function, not its code object. For a code object,
+            # `inspect` resolves the file of every loaded module to find the
+            # owner, which is slow at startup.
+            source = getsource(arrange)
+        except Exception:
+            # The guard must not stop the import, whatever `inspect` raises for
+            # a method without source or with source that it cannot parse.
+            logger.debug(
+                "Cannot read the source of `StreamLayout.arrange`", exc_info=True
+            )
+            return False
+        return sha256(source.encode()).hexdigest() == _STREAM_ARRANGE_SHA256
+
+    def _keeps_layout_counters() -> bool:
+        """Whether Textual counts layout changes where `_layout_version` reads them.
+
+        Returns:
+            `True` when `Widget.refresh` and `Widget._check_refresh` count
+            layout requests, and `Widget.arrange` keys its cache on the counter
+            of the child list.
+        """
+        refresh, check_refresh, arrange = (
+            frozenset(getattr(getattr(method, "__code__", None), "co_names", ()))
+            for method in _layout_counter_methods
+        )
+        requests = {"_layout_required", "_layout_updates"}
+        return (
+            requests <= refresh
+            and requests <= check_refresh
+            and {"_nodes", "_updates"} <= arrange
+        )
+
+    def _layout_version(widget: Widget) -> int | None:
+        """Return a number that changes when the layout of `widget` can change.
+
+        Textual raises `_layout_updates` when the widget asks for a layout, and
+        when a widget below it does. It raises the counter of the child list
+        on each mount, removal, and `display` change below the widget.
+
+        Returns:
+            The sum of both counters. `None` while a request of the widget
+            waits for its idle turn: Textual does not count a further request
+            until then, so the widget must count as changed.
+        """
+        if widget._layout_required:
+            return None
+        return widget._layout_updates + widget._nodes._updates
+
+    def _changed_rows(
+        children: list[Widget],
+        placements: list[WidgetPlacement],
+        seen: list[int | None],
+        current: list[int | None],
+    ) -> set[Widget]:
+        """Return the rows whose cached placement is out of date.
+
+        Args:
+            children: The rows to arrange.
+            placements: The cached placement of each row from the last call.
+            seen: The version of each row at the last call.
+            current: The version of each row now.
+
+        Returns:
+            Each row with a new version, and every row from the first one that
+            is not at its old index.
+        """
+        rows: set[Widget] = set()
+        kept = 0
+        for child, placement, before, now in zip(
+            children, placements, seen, current, strict=False
+        ):
+            if placement.widget is not child:
+                break
+            if before is None or before != now:
+                rows.add(child)
+            kept += 1
+        # A row after a mounted, removed, or hidden one can be at its old index
+        # again. The stock loop would keep its placement, and with it a `y`
+        # that no longer follows the rows before it.
+        rows.update(children[kept:])
+        return rows
+
+    def _rows_to_measure(
+        layout: StreamLayout,
+        parent: Widget,
+        children: list[Widget],
+        current: _LayoutVersions,
+        recorded: set[Widget] | None,
+    ) -> set[Widget]:
+        """Return the record that tells `layout` which rows changed.
+
+        Args:
+            layout: The stream layout of `parent`.
+            parent: The widget that owns the rows.
+            children: The rows to arrange.
+            current: The versions of `parent` and `children` now.
+            recorded: The record that the screen holds for `parent`.
+
+        Returns:
+            The rows to measure again: every row when nothing shows which ones
+            changed. A set that holds only `parent` keeps every cached
+            placement. An empty set leaves the screen's record as it is.
+        """
+        state: tuple[list[WidgetPlacement], _LayoutVersions] | None = getattr(
+            layout, _DEEPAGENTS_ROW_STATE, None
+        )
+        if state is None or state[0] is not layout._cached_placements:
+            # The versions are not the ones of the cache that the layout holds.
+            return set(children)
+        placements, seen = state
+        rows = _changed_rows(children, placements, seen.rows, current.rows)
+        if rows:
+            return rows
+        if current.parent is None or current.parent != seen.parent:
+            # The parent changed and no row accounts for it.
+            return set(children)
+        # No row changed. Keep what the screen recorded. Without a record, name
+        # a widget that is not a row, so that the layout keeps every placement.
+        return set() if recorded else {parent}
+
+    def _arrange_with_row_records(
+        self: StreamLayout,
+        parent: Widget,
+        children: list[Widget],
+        size: Size,
+        greedy: bool = True,
+    ) -> ArrangeResult:
+        """Arrange the rows, and keep each row before the first changed one.
+
+        The stock method keeps a cached placement only for a row before the
+        first one in the screen's record. This wrapper adds the changed rows to
+        that record for the length of the call. The screen's own entries stay
+        in it, so the layout still measures each row that the screen recorded.
+
+        Textual calls the method twice in a layout pass: first with no height,
+        to size the container, then with that height, to place the rows. The
+        second call can keep the placements of the first one, so a row must
+        take its height from its content and not from the container.
+
+        Returns:
+            The placements from the stock method.
+        """
+        records = getattr(parent.screen, "_layout_widgets", None) if children else None
+        if not isinstance(records, dict):
+            return _original_stream_arrange(self, parent, children, size, greedy)
+        current = _LayoutVersions(
+            _layout_version(parent), [_layout_version(child) for child in children]
+        )
+        recorded = records.get(parent)
+        rows = _rows_to_measure(self, parent, children, current, recorded)
+        if rows:
+            records[parent] = rows.union(recorded) if recorded else rows
+        try:
+            placements = _original_stream_arrange(self, parent, children, size, greedy)
+        finally:
+            # The screen tests this mapping to choose its next layout pass, so
+            # it must hold only what the screen wrote.
+            if rows and recorded is None:
+                records.pop(parent, None)
+            elif rows:
+                records[parent] = recorded
+        # The versions are from before the call. A change that the call itself
+        # makes then shows as a new version at the next call.
+        setattr(self, _DEEPAGENTS_ROW_STATE, (placements, current))
+        return placements
+
+    if getattr(_original_stream_arrange, "__name__", None) == (
+        _arrange_with_row_records.__name__
+    ):
+        # This module ran before in this process, and its wrapper is in place.
+        logger.debug("Textual stream-layout patch is already installed")
+    elif not _is_known_stream_arrange(_original_stream_arrange):
+        logger.warning(
+            "Textual stream-layout patch skipped (textual %s): "
+            "`StreamLayout.arrange` does not match the method that the patch "
+            "was written for",
+            _textual_version,
+        )
+    elif not _keeps_layout_counters():
+        logger.warning(
+            "Textual stream-layout patch skipped (textual %s): `Widget` does "
+            "not keep the layout counters that the patch reads",
+            _textual_version,
+        )
+    else:
+        try:
+            _StreamLayout.arrange = _arrange_with_row_records  # ty: ignore[invalid-assignment]
+        except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Textual stream-layout patch assignment rejected (textual %s): %s",
+                _textual_version,
+                exc,
+            )

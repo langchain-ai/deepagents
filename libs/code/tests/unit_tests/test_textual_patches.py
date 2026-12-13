@@ -14,16 +14,25 @@ import pytest
 from textual import events
 from textual._xterm_parser import XTermParser
 from textual.app import App, ComposeResult
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Container, Vertical, VerticalScroll
 from textual.content import Content
 from textual.geometry import Offset
+from textual.layouts.stream import StreamLayout
 from textual.widgets import Markdown, Static
 
 from deepagents_code import _textual_patches  # triggers patch
+from deepagents_code.app import DeepAgentsApp
 from deepagents_code.tui.widgets.diff import _DiffRowStatic
+from deepagents_code.tui.widgets.messages import (
+    AppMessage,
+    AssistantMessage,
+    UserMessage,
+)
 
 if TYPE_CHECKING:
+    from textual.geometry import Region, Size
     from textual.pilot import Pilot
+    from textual.widget import Widget
 
 
 def _keys_for(sequence: str, *, alt: bool) -> list[tuple[str, str | None]]:
@@ -446,3 +455,375 @@ class TestPatchedSequenceToKeyEvents:
 
 class TestGutterClampWatcher:
     """Diff gutters stay outside selections from every selection-map update."""
+
+
+class _TranscriptRow(Vertical):
+    """Transcript row with a body and a footer, which counts its measurements."""
+
+    DEFAULT_CSS = "_TranscriptRow { height: auto; }"
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._text = text
+        self.measured = 0
+        """How often the layout asked this row for its height."""
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._text, classes="body")
+        yield Static("footer", classes="footer")
+
+    def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
+        self.measured += 1
+        return super().get_content_height(container, viewport, width)
+
+
+def _shown_layout(messages: Widget) -> tuple[list[tuple[Widget, Region]], int]:
+    """Return the rows of `messages` as the screen placed them, and its height."""
+    # Read the height first. To find a row that is not on screen, the
+    # compositor arranges every widget again, and that can change the height.
+    height = messages.size.height
+    rows = [(row, row.virtual_region) for row in messages.children if row.display]
+    return rows, height
+
+
+def _stock_layout(messages: Widget) -> tuple[list[tuple[Widget, Region]], int]:
+    """Lay out the rows of `messages` with stock Textual, which measures every row.
+
+    A new `StreamLayout` has no cached placement to keep, so the stock method
+    measures each row. That is the layout the transcript must always show.
+
+    Returns:
+        The region of each row, and the height that the rows need.
+    """
+    rows = [row for row in messages.children if row.display]
+    placements = _textual_patches._original_stream_arrange(
+        StreamLayout(), messages, rows, messages.size
+    )
+    height = max(
+        placement.region.bottom + placement.margin.bottom for placement in placements
+    )
+    return [(placement.widget, placement.region) for placement in placements], height
+
+
+async def _settle(pilot: Pilot[None]) -> None:
+    """Let a change, and the layout passes that follow from it, finish."""
+    for _ in range(3):
+        await pilot.pause()
+
+
+async def _settled_rows(
+    pilot: Pilot[None], messages: Widget
+) -> list[tuple[Widget, Region]]:
+    """Let the layout settle, and check the transcript against stock Textual.
+
+    Returns:
+        The rows on screen.
+    """
+    await _settle(pilot)
+    rows, height = _shown_layout(messages)
+    assert (rows, height) == _stock_layout(messages)
+    return rows
+
+
+async def _mount_transcript(app: DeepAgentsApp, pilot: Pilot[None]) -> Container:
+    """Mount prompts and replies through the app's own mount path.
+
+    Returns:
+        The `layout: stream` container that holds the transcript rows.
+    """
+    await pilot.pause()
+    for index in range(3):
+        await app._mount_message(UserMessage(f"prompt {index}", id=f"prompt{index}"))
+        await app._mount_message(AssistantMessage(f"reply {index}", id=f"reply{index}"))
+    return app.query_one("#messages", Container)
+
+
+class TestStreamLayoutRowRecords:
+    """The transcript keeps the rows before a change, and shows no stale row.
+
+    Each test runs `DeepAgentsApp` and uses `#messages`, the `layout: stream`
+    container of the transcript. A stale cached height there is a visible bug:
+    rows overlap, or a gap opens between them. The tests compare the transcript
+    with the layout that stock Textual gives when it measures every row.
+    """
+
+    async def test_content_changes_keep_stock_placement(self) -> None:
+        """A row that grows moves the rows after it, as a full measurement does."""
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            messages = await _mount_transcript(app, pilot)
+            # Long enough to collapse, so that the expand toggle adds lines.
+            prompt = UserMessage("word " * 2500, id="long-prompt")
+            await app._mount_message(prompt)
+            await app._mount_message(AssistantMessage("after", id="after"))
+            collapsed = await _settled_rows(pilot, messages)
+
+            prompt.toggle_expanded()
+            expanded = await _settled_rows(pilot, messages)
+            assert expanded != collapsed
+
+            reply = app.query_one("#reply0", AssistantMessage)
+            await reply.set_content("one\n\ntwo\n\nthree")
+            rewritten = await _settled_rows(pilot, messages)
+            assert rewritten != expanded
+
+            stream = AssistantMessage("", id="stream")
+            await app._mount_message(stream)
+            await stream.append_content("first paragraph\n\n")
+            started = await _settled_rows(pilot, messages)
+            await stream.append_content("second paragraph\n\nthird paragraph")
+            await stream.stop_stream()
+            finished = await _settled_rows(pilot, messages)
+            assert finished != started
+
+    async def test_structure_changes_keep_stock_placement(self) -> None:
+        """Mounted, removed, and hidden rows leave no stale placement."""
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            messages = app.query_one("#messages", Container)
+            rows = [_TranscriptRow(f"row {index}") for index in range(6)]
+            await messages.mount(*rows)
+            assert [row for row, _ in await _settled_rows(pilot, messages)] == rows
+
+            await messages.mount(_TranscriptRow("appended"))
+            assert len(await _settled_rows(pilot, messages)) == 7
+            await messages.mount(_TranscriptRow("inserted"), before=rows[2])
+            assert len(await _settled_rows(pilot, messages)) == 8
+
+            await rows[1].remove()
+            assert len(await _settled_rows(pilot, messages)) == 7
+            rows[3].display = False
+            assert len(await _settled_rows(pilot, messages)) == 6
+            rows[3].display = True
+            assert len(await _settled_rows(pilot, messages)) == 7
+
+    async def test_row_replaced_in_one_turn_moves_the_rows_after_it(self) -> None:
+        """Rows after a replaced row move down, although each keeps its index."""
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            messages = app.query_one("#messages", Container)
+            rows = [_TranscriptRow(f"row {index}") for index in range(6)]
+            taller = _TranscriptRow("taller\nrow")
+            await messages.mount(*rows)
+            # `taller` is on screen once before it hides. A row that the screen
+            # shows for the first time asks for a second layout pass, and that
+            # pass would repair a stale placement.
+            await messages.mount(taller, after=rows[3])
+            await _settled_rows(pilot, messages)
+            taller.display = False
+            await _settled_rows(pilot, messages)
+            last = rows[5].virtual_region.y
+
+            removal = rows[1].remove()
+            await messages.mount(_TranscriptRow("taller\nrow"), before=rows[2])
+            await removal
+            await _settled_rows(pilot, messages)
+            assert rows[5].virtual_region.y == last + 1
+
+            rows[3].display = False
+            taller.display = True
+            await _settled_rows(pilot, messages)
+            assert rows[5].virtual_region.y == last + 2
+
+    async def test_row_changed_on_both_sides_of_a_layout_pass_shows_its_last_height(
+        self,
+    ) -> None:
+        """A row that changes again before its idle turn gets its new height.
+
+        The screen can lay out the transcript after a row asked for a layout
+        and before the row's idle turn. Textual does not count a request that
+        the row makes in that time.
+        """
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            messages = await _mount_transcript(app, pilot)
+            # Long enough to collapse, so that the expand toggle adds lines.
+            first = UserMessage("word " * 2500, id="first-long-prompt")
+            second = UserMessage("word " * 2500, id="second-long-prompt")
+            await app._mount_message(first)
+            await app._mount_message(second)
+            collapsed = dict(await _settled_rows(pilot, messages))
+
+            first.toggle_expanded()
+            # The screen lays out before the idle turn of `first`. A hidden row
+            # changes the row list, so that this pass arranges the rows.
+            app.query_one("#reply0").display = False
+            app.screen._refresh_layout()
+            first.toggle_expanded()
+            second.toggle_expanded()
+            rows = dict(await _settled_rows(pilot, messages))
+
+            assert rows[first].height == collapsed[first].height
+            assert rows[second].height > collapsed[second].height
+
+    async def test_row_mounted_before_a_scroll_refresh_grows_the_transcript(
+        self,
+    ) -> None:
+        """A scroll refresh between a mount and its layout request loses nothing.
+
+        The screen can refresh for a scroll after a row mounts and before the
+        transcript asks for the layout pass of that mount. The screen must
+        still run that pass, or the transcript keeps its old height.
+        """
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            messages = app.query_one("#messages", Container)
+            rows = [_TranscriptRow(f"row {index}") for index in range(6)]
+            await messages.mount(*rows)
+            await _settled_rows(pilot, messages)
+
+            # A note has no child widget. The children of a row ask for one
+            # more layout pass when they mount, and that would hide a lost one.
+            mounting = messages.mount(AppMessage("note"))
+            app.screen._refresh_layout(scroll=True)
+            await mounting
+
+            assert len(await _settled_rows(pilot, messages)) == 7
+
+    async def test_resize_and_theme_keep_stock_placement(self) -> None:
+        """A new terminal size or theme leaves no stale row height."""
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            messages = await _mount_transcript(app, pilot)
+            reply = app.query_one("#reply1", AssistantMessage)
+            await reply.set_content(
+                "A reply that wraps when the terminal is narrow. " * 3
+                + "\n\n```python\nprint('fenced code')\n```"
+            )
+            wide = await _settled_rows(pilot, messages)
+
+            await pilot.resize_terminal(40, 24)
+            narrow = await _settled_rows(pilot, messages)
+            assert reply.virtual_region.height > dict(wide)[reply].height
+
+            await pilot.resize_terminal(40, 12)
+            assert await _settled_rows(pilot, messages) == narrow
+
+            app.theme = "langchain-light"
+            await _settled_rows(pilot, messages)
+
+    async def test_widgets_hidden_in_one_turn_shrink_every_row(self) -> None:
+        """Each row shrinks when a widget inside every row hides in one turn.
+
+        A hidden widget asks for a layout with a message that replaces the one
+        before it in the screen's queue, so the screen sees only the last
+        request. A row must not need its own message to be measured again.
+        """
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            messages = app.query_one("#messages", Container)
+            rows = [_TranscriptRow(f"row {index}") for index in range(6)]
+            await messages.mount(*rows)
+            await _settled_rows(pilot, messages)
+            assert [row.virtual_region.height for row in rows] == [2] * 6
+
+            for row in rows:
+                row.query_one(".footer").display = False
+            await _settled_rows(pilot, messages)
+
+            assert [row.virtual_region.height for row in rows] == [1] * 6
+
+    async def test_change_inside_a_row_does_not_measure_rows_before_it(self) -> None:
+        """A change in the last row, as a streamed chunk makes, measures only it."""
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            messages = app.query_one("#messages", Container)
+            rows = [_TranscriptRow(f"row {index}") for index in range(8)]
+            await messages.mount(*rows)
+            await _settle(pilot)
+            measured = [row.measured for row in rows]
+
+            rows[-1].query_one(".body", Static).update("row 7\nsecond line")
+            await _settle(pilot)
+
+            assert rows[-1].virtual_region.height == 3
+            assert rows[-1].measured > measured[-1]
+            assert [row.measured for row in rows[:-1]] == measured[:-1]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        pytest.param(
+            "from textual.layouts.vertical import VerticalLayout\n"
+            "StreamLayout.arrange = VerticalLayout.arrange\n",
+            "does not match the method",
+            id="other-source",
+        ),
+        pytest.param(
+            "import functools\n"
+            "stock = StreamLayout.arrange\n"
+            "StreamLayout.arrange = functools.wraps(stock)(\n"
+            "    lambda *args, **kwargs: stock(*args, **kwargs)\n"
+            ")\n",
+            "does not match the method",
+            id="wrapped",
+        ),
+        pytest.param(
+            "from textual.widget import Widget\n"
+            "Widget._check_refresh = lambda self: None\n",
+            "does not keep the layout counters",
+            id="no-layout-counters",
+        ),
+    ],
+)
+def test_stream_layout_patch_keeps_stock_arrange_on_changed_textual(
+    change: str, reason: str
+) -> None:
+    """A Textual that the patch was not written for keeps its own stream layout."""
+    code = (
+        "import logging\n"
+        "from textual.layouts.stream import StreamLayout\n"
+        f"{change}"
+        "shipped = StreamLayout.arrange\n"
+        "warnings = []\n"
+        "handler = logging.Handler()\n"
+        "handler.emit = lambda record: warnings.append(record.getMessage())\n"
+        "logging.getLogger('deepagents_code._textual_patches').addHandler(handler)\n"
+        "import deepagents_code._textual_patches\n"
+        "assert StreamLayout.arrange is shipped, StreamLayout.arrange\n"
+        f"assert any({reason!r} in warning for warning in warnings), warnings\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_stream_layout_patch_is_installed_once() -> None:
+    """A second run of the module keeps the first wrapper, and logs no warning."""
+    code = (
+        "import logging\n"
+        "from importlib.util import module_from_spec, spec_from_file_location\n"
+        "from textual.layouts.stream import StreamLayout\n"
+        "import deepagents_code._textual_patches as patches\n"
+        "installed = StreamLayout.arrange\n"
+        "assert installed is not patches._original_stream_arrange\n"
+        "warnings = []\n"
+        "handler = logging.Handler(logging.WARNING)\n"
+        "handler.emit = lambda record: warnings.append(record.getMessage())\n"
+        "logging.getLogger().addHandler(handler)\n"
+        "spec = spec_from_file_location('second_run', patches.__file__)\n"
+        "spec.loader.exec_module(module_from_spec(spec))\n"
+        "assert StreamLayout.arrange is installed, StreamLayout.arrange\n"
+        "assert not warnings, warnings\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr

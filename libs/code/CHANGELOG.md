@@ -4,47 +4,33 @@
 
 ## [0.2.24](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.23...deepagents-code==0.2.24) (2026-12-13)
 
-
 ### Features
 
-* **code:** add server-scoped MCP selectors to the PTC allowlist ([#8317](https://github.com/langchain-ai/deepagents/issues/8317)) ([99bdc8a](https://github.com/langchain-ai/deepagents/commit/99bdc8aabd4acd0782085629dc6591e00e76b34e))
-
+- Added server-scoped MCP selectors to the PTC allowlist. ([#8317](https://github.com/langchain-ai/deepagents/pull/8317))
 
 ### Bug Fixes
 
-* **code:** group disabled MCP servers in context doctor ([#8423](https://github.com/langchain-ai/deepagents/issues/8423)) ([c1a982c](https://github.com/langchain-ai/deepagents/commit/c1a982c2c61fb0bbcf6e819c7d00ecf9c54f06b2))
-* **code:** keep Claude threads usable when an MCP server fails to load ([#8368](https://github.com/langchain-ai/deepagents/issues/8368)) ([c2b968e](https://github.com/langchain-ai/deepagents/commit/c2b968e458215adbcd333c473b7e4c09333eea80))
-* **code:** render `threads list` rows as plain text ([#8390](https://github.com/langchain-ai/deepagents/issues/8390)) ([f0e4fa3](https://github.com/langchain-ai/deepagents/commit/f0e4fa3d06200b9457746f55880017194a13af07))
-* **code:** show manual update guidance on Windows ([#8071](https://github.com/langchain-ai/deepagents/issues/8071)) ([21a668a](https://github.com/langchain-ai/deepagents/commit/21a668a090fab1053aadcc911f1fd2596dda852a))
-* **code:** stop transcript height hints from growing in long sessions ([#8406](https://github.com/langchain-ai/deepagents/issues/8406)) ([e494a30](https://github.com/langchain-ai/deepagents/commit/e494a304f7b8d740e3586330ec7c22abab3374f5))
-* **code:** wait for a cancelled turn before a server restart ([#8425](https://github.com/langchain-ai/deepagents/issues/8425)) ([353788b](https://github.com/langchain-ai/deepagents/commit/353788bafa8cf9145a9589dabb555d78146c1030))
-
+- Keep Claude threads usable when an MCP server fails to load. ([#8368](https://github.com/langchain-ai/deepagents/pull/8368))
+- Wait for a cancelled turn to finish before restarting the server. ([#8425](https://github.com/langchain-ai/deepagents/pull/8425))
+- Prevent transcript height hints from growing during long sessions. ([#8406](https://github.com/langchain-ai/deepagents/pull/8406))
+- Show manual update guidance on Windows. ([#8071](https://github.com/langchain-ai/deepagents/pull/8071))
+- Render `threads list` rows as plain text. ([#8390](https://github.com/langchain-ai/deepagents/pull/8390))
+- Group disabled MCP servers in context doctor. ([#8423](https://github.com/langchain-ai/deepagents/pull/8423))
 
 ### Performance Improvements
 
-* **code:** build the hook transcript only when a hook is configured ([#8411](https://github.com/langchain-ai/deepagents/issues/8411)) ([b060b55](https://github.com/langchain-ai/deepagents/commit/b060b550cea1daf03dba0d4aa3f5ccceda71bd60))
-* **code:** defer imports and completion warmers past first paint ([#8413](https://github.com/langchain-ai/deepagents/issues/8413)) ([8422c69](https://github.com/langchain-ai/deepagents/commit/8422c69c476657b17540f29d5f7f02bc0e8a825b))
-* **code:** detect server exit sooner during shutdown ([#8398](https://github.com/langchain-ai/deepagents/issues/8398)) ([e83e6f5](https://github.com/langchain-ai/deepagents/commit/e83e6f59c032e1ec1a5d43fa35a5f03047d39f0c))
-* **code:** keep SQLite temp rows in memory for checkpoint reads ([#8395](https://github.com/langchain-ai/deepagents/issues/8395)) ([088f2c6](https://github.com/langchain-ai/deepagents/commit/088f2c6ed7b3c293bde2153d4c662a3aad32481e))
-* **code:** keep typing responsive while `@` searches large repos ([#8394](https://github.com/langchain-ai/deepagents/issues/8394)) ([0d5f8bc](https://github.com/langchain-ai/deepagents/commit/0d5f8bc5a523a6334ba22e4002c313bfcc421188))
-* **code:** look up `rg` before the first frame so the server spawns first ([#8422](https://github.com/langchain-ai/deepagents/issues/8422)) ([6f936dc](https://github.com/langchain-ai/deepagents/commit/6f936dcccca4b29b1e4c84da11d076674be7aa14))
-* **code:** paint the second frame of an interaction one frame sooner ([#8403](https://github.com/langchain-ai/deepagents/issues/8403)) ([02183eb](https://github.com/langchain-ai/deepagents/commit/02183eb7f9068fba3b33bcf4785423ea5385ae95))
-* **code:** paint the typed key and the completion popup in one frame ([#8414](https://github.com/langchain-ai/deepagents/issues/8414)) ([a9d7f89](https://github.com/langchain-ai/deepagents/commit/a9d7f89f456deba2ee722751e7ba48fd5710720c))
-* **code:** pass the ownership gate between queued checkpoint writers ([#8402](https://github.com/langchain-ai/deepagents/issues/8402)) ([410752e](https://github.com/langchain-ai/deepagents/commit/410752efe1ba311f2dc9a3c3c234fa528fa0cca7))
-* **code:** pause the cyclic GC until the first frame ([#8412](https://github.com/langchain-ai/deepagents/issues/8412)) ([d826cc8](https://github.com/langchain-ai/deepagents/commit/d826cc8600a2e78b542653634b1fb645124082f4))
-* **code:** pick the diff syntax lexer from the file name ([#8400](https://github.com/langchain-ai/deepagents/issues/8400)) ([4da9b41](https://github.com/langchain-ai/deepagents/commit/4da9b411f21e290563efae08353f815d3bac1a7e))
-* **code:** reduce idle CPU from the `@` file index refresh ([#8396](https://github.com/langchain-ai/deepagents/issues/8396)) ([cc9f7e4](https://github.com/langchain-ai/deepagents/commit/cc9f7e4d22def748d36fff5eca0dbdb6d81a8e52))
-* **code:** remove the gRPC readiness retry wait from server startup ([#8393](https://github.com/langchain-ai/deepagents/issues/8393)) ([a4e8b64](https://github.com/langchain-ai/deepagents/commit/a4e8b646218098345351ae29f80afcc19b5bbc16))
-* **code:** restore the terminal without a 200 ms wait on quit ([#8397](https://github.com/langchain-ai/deepagents/issues/8397)) ([ae7c0d5](https://github.com/langchain-ai/deepagents/commit/ae7c0d5b3bb8fc4c3ccc211c2dd42c9eb59e9db1))
-* **code:** shorten GC pauses after startup and during agent turns ([#8405](https://github.com/langchain-ai/deepagents/issues/8405)) ([2a40fc0](https://github.com/langchain-ai/deepagents/commit/2a40fc0e9ab65f76d02b9a724216476b2e87f3e4))
-* **code:** show the resumed transcript while the server starts ([#8415](https://github.com/langchain-ai/deepagents/issues/8415)) ([e56b30d](https://github.com/langchain-ai/deepagents/commit/e56b30d6f84c53d252f4f7473bed47652d22ffd8))
-* **code:** skip the final GC pass when a headless run exits ([#8407](https://github.com/langchain-ai/deepagents/issues/8407)) ([f910ee3](https://github.com/langchain-ai/deepagents/commit/f910ee31d08af36ff25c99391550e44ec84294be))
-* **code:** skip the pre-turn state read when no goal or rubric exists ([#8404](https://github.com/langchain-ai/deepagents/issues/8404)) ([5c26707](https://github.com/langchain-ai/deepagents/commit/5c26707e2c41d693625f1a1aaef2ea9d7f10fe67))
-* **code:** skip the unused MCP endpoint import during server startup ([#8408](https://github.com/langchain-ai/deepagents/issues/8408)) ([e5fc72b](https://github.com/langchain-ai/deepagents/commit/e5fc72ba1d68c6708f27081ac8fac848b8473dd4))
-* **code:** speed up the goal notice scan of the message history ([#8399](https://github.com/langchain-ai/deepagents/issues/8399)) ([0c947ee](https://github.com/langchain-ai/deepagents/commit/0c947eeaff0b8072c3a6c110ffdd1251446480bf))
-* **code:** start the server before headless mode loads the agent stack ([#8410](https://github.com/langchain-ai/deepagents/issues/8410)) ([5ccfd35](https://github.com/langchain-ai/deepagents/commit/5ccfd3573cacf1854f0a9355c8e909ea6eb6a893))
-* **code:** start the server before session state init ([#8409](https://github.com/langchain-ai/deepagents/issues/8409)) ([2d4e4ac](https://github.com/langchain-ai/deepagents/commit/2d4e4acb5e6b98c607ab1d3a8c96f09b4075fd2d))
-* **code:** stream replies into one line-rendered widget ([#8416](https://github.com/langchain-ai/deepagents/issues/8416)) ([36c5af4](https://github.com/langchain-ai/deepagents/commit/36c5af42cf3bd5467e93f512ea52fd0848609cd7))
+- Speed up startup by deferring imports and completion warmups until after the first frame, pausing cyclic garbage collection until that frame, and starting the server before session initialization. ([#8413](https://github.com/langchain-ai/deepagents/pull/8413), [#8412](https://github.com/langchain-ai/deepagents/pull/8412), [#8409](https://github.com/langchain-ai/deepagents/pull/8409))
+- Reduce server startup delays by moving the `rg` lookup before the first frame, removing the gRPC readiness retry wait, and skipping an unused MCP endpoint import. ([#8422](https://github.com/langchain-ai/deepagents/pull/8422), [#8393](https://github.com/langchain-ai/deepagents/pull/8393), [#8408](https://github.com/langchain-ai/deepagents/pull/8408))
+- Show the resumed transcript while the server starts. ([#8415](https://github.com/langchain-ai/deepagents/pull/8415))
+- Keep typing responsive during `@` searches in large repositories and reduce idle CPU usage from file-index refreshes. ([#8394](https://github.com/langchain-ai/deepagents/pull/8394), [#8396](https://github.com/langchain-ai/deepagents/pull/8396))
+- Render typed keys and completion popups in the same frame, and display the second frame of an interaction one frame sooner. ([#8414](https://github.com/langchain-ai/deepagents/pull/8414), [#8403](https://github.com/langchain-ai/deepagents/pull/8403))
+- Stream replies into a single line-rendered widget. ([#8416](https://github.com/langchain-ai/deepagents/pull/8416))
+- Shorten garbage-collection pauses after startup and during agent turns. ([#8405](https://github.com/langchain-ai/deepagents/pull/8405))
+- Reduce agent-turn overhead by building hook transcripts only when a hook is configured, skipping pre-turn state reads when no goal or rubric exists, and speeding up goal-notice scans of message history. ([#8411](https://github.com/langchain-ai/deepagents/pull/8411), [#8404](https://github.com/langchain-ai/deepagents/pull/8404), [#8399](https://github.com/langchain-ai/deepagents/pull/8399))
+- Improve checkpoint access by keeping SQLite temporary rows in memory for reads and passing ownership directly between queued writers. ([#8395](https://github.com/langchain-ai/deepagents/pull/8395), [#8402](https://github.com/langchain-ai/deepagents/pull/8402))
+- Select diff syntax highlighting from the file name. ([#8400](https://github.com/langchain-ai/deepagents/pull/8400))
+- Start the server before loading the agent stack in headless mode, and skip the final garbage-collection pass on exit. ([#8410](https://github.com/langchain-ai/deepagents/pull/8410), [#8407](https://github.com/langchain-ai/deepagents/pull/8407))
+- Speed up shutdown by detecting server exit sooner and removing the 200 ms wait before restoring the terminal. ([#8398](https://github.com/langchain-ai/deepagents/pull/8398), [#8397](https://github.com/langchain-ai/deepagents/pull/8397))
 
 ### Dependencies
 

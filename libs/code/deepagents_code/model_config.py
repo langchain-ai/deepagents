@@ -1796,7 +1796,7 @@ def with_recommended_models(
     Args:
         available: Discovered models, after allowlist filtering.
         config: Supplies the allowlist and enabled providers.
-        installed: Whether a provider's integration package is importable. An
+        installed: Whether a provider is usable without installing an extra. An
             allowlist can filter out every profile model of a provider, so
             `available` alone doesn't say which providers are installed.
 

@@ -251,6 +251,7 @@ class TestStartServerAndGetAgent:
         assert config["http"] == {
             "app": "deepagents_code.offload_api:app",
             "enable_custom_route_auth": True,
+            "disable_mcp": True,
         }
 
     async def test_forwards_agent_options_into_server_config(

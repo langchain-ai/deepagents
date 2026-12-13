@@ -234,6 +234,9 @@ def generate_langgraph_json(
     `auth_path` below and THREAT_MODEL.md TB10. `/offload` is served by that
     backend boundary rather than exposed as another client-addressable graph.
 
+    The built-in graph also disables LangGraph's `/mcp` endpoint, which offers
+    graphs as MCP tools and which no dcode client calls.
+
     Args:
         output_dir: Directory to write the config file.
         graph_ref: Python "module:attribute" reference to the graph, where the
@@ -261,6 +264,9 @@ def generate_langgraph_json(
         config["http"] = {
             "app": "deepagents_code.offload_api:app",
             "enable_custom_route_auth": True,
+            # With the endpoint off, the server bootstrap skips the import of
+            # the MCP server SDK that the endpoint is built on.
+            "disable_mcp": True,
         }
     if auth_path:
         config["auth"] = {"path": auth_path}

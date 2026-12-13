@@ -203,6 +203,8 @@ def test_server_interpreter_caches_bytecode(
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setattr(sys, "argv", ["bootstrap", "0", "5", "dev"])
+    # The bootstrap adds an import hook, which must not outlive the test.
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
 
     bootstrap._main()
 
@@ -245,6 +247,8 @@ def test_readonly_install_reuses_existing_bytecode(
     monkeypatch.setattr(sys, "pycache_prefix", None)
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
     monkeypatch.setattr(sys, "argv", ["bootstrap", "0", "5", "dev"])
+    # The bootstrap adds an import hook, which must not outlive the test.
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
 
     bootstrap._main()
 

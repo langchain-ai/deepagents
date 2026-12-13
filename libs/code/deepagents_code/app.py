@@ -197,6 +197,13 @@ _SESSION_INIT_SPAWN_WAIT_SECONDS = 2.0
 The limit keeps a spawn that is late, or that never comes, from holding the
 session state back.
 """
+_CANCELLED_TURN_WAIT_SECONDS = 5.0
+"""Longest wait for a cancelled turn to end before a server restart.
+
+The cleanup of the turn cancels the server run and stores the interruption. A
+restart fences the old server, which then refuses both. The limit keeps a
+restart usable when the turn does not end.
+"""
 _monotonic = time.monotonic
 
 
@@ -6603,9 +6610,34 @@ class DeepAgentsApp(App):
             lease.release()
 
     async def _rotate_thread_ownership(self, *, restart_timeout: float = 30.0) -> None:
-        """Drain checkpoint writes and fence the server being replaced."""
+        """Drain checkpoint writes and fence the server being replaced.
+
+        A cancelled turn gets a limited time to end first. Its cleanup cancels
+        the server run and stores the interruption through the old server.
+        """
+        await self._wait_for_cancelled_turn()
         for lease in tuple(self._thread_leases.values()):
             await asyncio.wait_for(lease.rotate(), timeout=restart_timeout)
+
+    async def _wait_for_cancelled_turn(self) -> None:
+        """Wait, with a limit, until the cleanup of a cancelled turn has ended.
+
+        After the limit the caller continues, so a turn that does not end
+        cannot block a restart.
+        """
+        worker = self._agent_worker
+        if worker is None or not worker.is_cancelled:
+            return
+        # `gather` keeps the result of `wait`, which raises for a cancelled
+        # worker. `asyncio.wait` does not cancel the cleanup at the limit.
+        cleanup = asyncio.gather(worker.wait(), return_exceptions=True)
+        done, _ = await asyncio.wait({cleanup}, timeout=_CANCELLED_TURN_WAIT_SECONDS)
+        if not done:
+            logger.warning(
+                "The cancelled turn did not end in %s s; the server restart "
+                "continues and the interruption may not be stored",
+                _CANCELLED_TURN_WAIT_SECONDS,
+            )
 
     async def _claim_recent_thread(self, agent_name: str | None) -> str | None:
         """Select and reserve the newest available local thread atomically.

@@ -104,6 +104,15 @@ def posix_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "_is_windows", lambda: False)
 
 
+@pytest.fixture
+def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force paste-back OAuth before login binds a loopback socket."""
+    import webbrowser
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(webbrowser, "get", Mock(side_effect=webbrowser.Error))
+
+
 def _self_manages_update_check(request: pytest.FixtureRequest) -> bool:
     """Return whether the test owns app-startup update-check setup."""
     return request.node.get_closest_marker(_UPDATE_CHECK_SELF_MANAGED_MARK) is not None

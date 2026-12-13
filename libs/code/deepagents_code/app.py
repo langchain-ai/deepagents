@@ -190,6 +190,12 @@ from deepagents_code.tui.widgets.welcome import WelcomeBanner
 
 logger = logging.getLogger(__name__)
 _GRACEFUL_EXIT_WAIT_SECONDS = 2.0
+_SESSION_INIT_SPAWN_WAIT_SECONDS = 2.0
+"""Longest wait of session init for the launch server subprocess to spawn.
+
+The limit keeps a spawn that is late, or that never comes, from holding the
+session state back.
+"""
 _monotonic = time.monotonic
 
 
@@ -5094,6 +5100,14 @@ class DeepAgentsApp(App):
         self._ripgrep_ensure_lock = asyncio.Lock()
         """Serializes the one-shot managed-ripgrep install across workers."""
 
+        self._server_spawn_gate: asyncio.Event | None = None
+        """Set when session init no longer has to wait for the server spawn.
+
+        Session init holds the event loop while it loads the hook runtime, so
+        the session-init worker starts after the launch server subprocess is
+        spawned. `None` until `_start_server_worker` starts a server start.
+        """
+
         self._ripgrep_install_failed = False
         """True when the managed-ripgrep install attempt did not yield a binary.
 
@@ -5710,11 +5724,58 @@ class DeepAgentsApp(App):
             from deepagents_code._debug import bind_debug_logging_to_thread
 
             bind_debug_logging_to_thread(self._lc_thread_id)
+        self._server_spawn_gate = asyncio.Event()
         self.run_worker(
-            self._start_server_background,
+            self._run_server_startup,
             exclusive=True,
             group="server-startup",
         )
+
+    async def _run_server_startup(self) -> None:
+        """Run `_start_server_background` and release session init on each exit.
+
+        A server start that fails, or that ends before it spawns the
+        subprocess, must not hold the session-init worker back.
+        """
+        try:
+            await self._start_server_background()
+        finally:
+            self._release_session_init()
+
+    def _release_session_init(self) -> None:
+        """Let the session-init worker take the event loop."""
+        gate = self._server_spawn_gate
+        if gate is not None:
+            gate.set()
+
+    async def _after_server_spawn(self) -> None:
+        """Release session init, then wait for the import prewarm."""
+        self._release_session_init()
+        await self._await_prewarm_imports()
+
+    async def _init_session_state_after_spawn(self) -> None:
+        """Run session state init after the launch server subprocess is spawned.
+
+        Session init loads the hook runtime on the event loop. The server is
+        the slowest startup step, so its spawn must not wait behind that work.
+        Each step before the spawn that suspends, such as the `rg` lookup in a
+        thread, would otherwise hand the event loop to session init first.
+
+        The wait has a limit, and it ends when the server start ends for any
+        cause. With no server start in flight, session init runs at once.
+        """
+        gate = self._server_spawn_gate
+        if gate is not None and not gate.is_set():
+            try:
+                await asyncio.wait_for(
+                    gate.wait(), timeout=_SESSION_INIT_SPAWN_WAIT_SECONDS
+                )
+            except TimeoutError:
+                logger.debug(
+                    "Server subprocess did not spawn in %s s; session init continues",
+                    _SESSION_INIT_SPAWN_WAIT_SECONDS,
+                )
+        await self._init_session_state()
 
     async def _build_ui_adapter_after_prewarm(self) -> None:
         """Build the UI adapter without blocking on the prewarm's import locks."""
@@ -5791,7 +5852,9 @@ class DeepAgentsApp(App):
             group="startup-skill-discovery",
         )
 
-        self.run_worker(self._init_session_state, exclusive=True, group="session-init")
+        self.run_worker(
+            self._init_session_state_after_spawn, exclusive=True, group="session-init"
+        )
         self.set_interval(1.0, self._check_cache_expiry)
         self.set_interval(1.0, self._check_cache_expiring)
 
@@ -6145,6 +6208,8 @@ class DeepAgentsApp(App):
                 self._ripgrep_ensured.set()
                 return True
 
+            # A download can take seconds. Session init must not wait for it.
+            self._release_session_init()
             installed = None
             try:
                 installed = await ensure_ripgrep()
@@ -6712,29 +6777,53 @@ class DeepAgentsApp(App):
                 self.exit(return_code=1)
                 return
 
-        if self._default_assistant_id:
-            from deepagents_code.model_config import save_recent_agent
+        save_task = asyncio.create_task(self._save_recent_agent_at_startup())
+        try:
+            await self._start_server_and_connect()
+        finally:
+            # Join the write so it completes, and any warning shows, before
+            # this worker ends.
+            await save_task
 
+    async def _save_recent_agent_at_startup(self) -> None:
+        """Persist the launch agent as the recent agent and warn on failure.
+
+        The write runs beside the server start, so no write error may escape.
+        An escaped error would end the startup worker in the error state after
+        the server is ready, and the app would report a failed startup for a
+        server that is up.
+        """
+        if not self._default_assistant_id:
+            return
+        from deepagents_code.model_config import save_recent_agent
+
+        try:
             saved = await asyncio.to_thread(
-                save_recent_agent,
+                save_recent_agent, self._default_assistant_id
+            )
+        except Exception:
+            logger.warning(
+                "Recent agent write raised unexpectedly at startup", exc_info=True
+            )
+            saved = False
+        if not saved:
+            logger.warning(
+                "Could not persist recent agent %r to config at startup",
                 self._default_assistant_id,
             )
-            if not saved:
-                logger.warning(
-                    "Could not persist recent agent %r to config at startup",
-                    self._default_assistant_id,
-                )
-                # Mirror the visibility of the picker-swap path: if the
-                # write fails here, the user has no way to know unless
-                # we surface it. Toast severity matches the swap path.
-                self.notify(
-                    "Could not save recent agent to config at startup; "
-                    "next bare launch will not return to it.",
-                    severity="warning",
-                    timeout=6,
-                    markup=False,
-                )
+            # Mirror the visibility of the picker-swap path: if the write fails
+            # here, the user has no way to know unless we surface it. Toast
+            # severity matches the swap path.
+            self.notify(
+                "Could not save recent agent to config at startup; "
+                "next bare launch will not return to it.",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
 
+    async def _start_server_and_connect(self) -> None:
+        """Spawn the server, then post `ServerReady` or `ServerStartFailed`."""
         # Install the managed `rg` and prepend it to `PATH` BEFORE spawning
         # the langgraph subprocess: `ServerProcess.start()` snapshots
         # `os.environ` into the child, so an install that lands after the
@@ -6754,7 +6843,7 @@ class DeepAgentsApp(App):
         try:
             server_result: Any = await start_server_and_get_agent(
                 **self._server_kwargs,  # ty: ignore[invalid-argument-type]
-                after_spawn=self._await_prewarm_imports,
+                after_spawn=self._after_server_spawn,
             )
         except Exception as exc:  # noqa: BLE001  # reported as a startup failure
             server_result = exc

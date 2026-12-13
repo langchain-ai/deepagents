@@ -32,7 +32,6 @@ from deepagents_code.client.headless_resume import (
     ResumeTarget,
 )
 from deepagents_code.client.non_interactive import (
-    RETRY_BOUNDARY_LINE,
     HITLIterationLimitError,
     StreamState,
     ThreadUrlLookupState,
@@ -79,6 +78,7 @@ from deepagents_code.hooks.models.domain import (
 )
 from deepagents_code.hooks.transcript import TranscriptRecorder, TranscriptStore
 from deepagents_code.model_metadata import ModelMetadata
+from deepagents_code.model_retry import RETRY_BOUNDARY_LINE
 from deepagents_code.thread_ownership import ensure_owned, held_lease
 from deepagents_code.tool_display import format_tool_message_content
 
@@ -1251,6 +1251,52 @@ def _make_looping_agent() -> MagicMock:
     mock_agent = _headless_agent()
     mock_agent.astream = MagicMock(side_effect=lambda *_, **__: _async_iter([chunk]))
     return mock_agent
+
+
+class TestApprovalRequestValidation:
+    """`_process_interrupts` checks approval requests against `HITLRequest`.
+
+    These tests use the real validator. The loop tests replace it.
+    """
+
+    @staticmethod
+    def _process(value: object) -> StreamState:
+        from langgraph.types import Interrupt
+
+        from deepagents_code.client.non_interactive import _process_interrupts
+
+        state = StreamState()
+        with patch(
+            "deepagents_code.client.non_interactive.dispatch_hook_fire_and_forget"
+        ):
+            _process_interrupts(
+                {"__interrupt__": [Interrupt(value=value, id="i1")]},
+                state,
+                Console(quiet=True),
+            )
+        return state
+
+    def test_valid_request_waits_for_a_decision(self) -> None:
+        request = {
+            "action_requests": [{"name": "execute", "args": {"command": "ls"}}],
+            "review_configs": [
+                {"action_name": "execute", "allowed_decisions": ["approve", "reject"]}
+            ],
+        }
+
+        state = self._process(request)
+
+        assert state.pending_interrupts == {"i1": request}
+        assert state.interrupt_occurred
+        assert state.hitl_response == {}
+
+    def test_malformed_request_is_rejected(self) -> None:
+        state = self._process({"action_requests": "not a list"})
+
+        assert state.pending_interrupts == {}
+        assert state.hitl_response == {
+            "i1": {"decisions": [{"type": "reject", "message": "Malformed interrupt"}]}
+        }
 
 
 @pytest.fixture
@@ -4460,6 +4506,55 @@ async def test_headless_reports_mcp_tools_from_the_server(
     assert "Loaded 2 MCP tools" in output.getvalue()
 
 
+async def test_failed_agent_stack_import_crashes_and_stops_the_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed agent stack import ends the run as a failed module import does.
+
+    The agent stack loads after the server spawn, so a broken install fails
+    with a server already running. The run must raise the original error, not
+    print a one-line report, and must stop the server that it spawned.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    process = MagicMock()
+    # The fake server runs until it receives the stop signal.
+    process.poll.side_effect = lambda: 0 if process.send_signal.called else None
+    spawn = Mock(return_value=process)
+    launch = "deepagents_code.client.launch"
+    monkeypatch.setattr(
+        f"{launch}.server_manager.tempfile.mkdtemp", Mock(return_value=str(runtime))
+    )
+    monkeypatch.setattr(
+        f"{launch}.server_manager._scaffold_workspace",
+        lambda work_dir: (work_dir / "langgraph.json").write_text("{}"),
+    )
+    monkeypatch.setattr(f"{launch}.server._find_free_port", Mock(return_value=12345))
+    monkeypatch.setattr(f"{launch}.server.subprocess.Popen", spawn)
+    # The fake process has no real pid, so teardown must not look up a group.
+    monkeypatch.setattr(
+        f"{launch}.server.os.getpgid", Mock(side_effect=ProcessLookupError)
+    )
+    monkeypatch.setattr(f"{launch}.server.wait_for_server_healthy", AsyncMock())
+    monkeypatch.setattr(
+        "deepagents_code.client.non_interactive._resolve_shell_allow_list", lambda: None
+    )
+    monkeypatch.setattr(
+        "deepagents_code.client.non_interactive._AGENT_STACK_MODULES",
+        ("deepagents_code.missing_dependency",),
+    )
+
+    with pytest.raises(ModuleNotFoundError, match="missing_dependency"):
+        await run_non_interactive(message="test", quiet=True, no_mcp=True)
+
+    spawn.assert_called_once()
+    process.send_signal.assert_called_once_with(signal.SIGTERM)
+    process.wait.assert_called()
+
+
 class TestHeadlessResume:
     """`run_non_interactive(resume=...)` continues an existing thread or exits 1."""
 
@@ -4658,6 +4753,46 @@ class TestHeadlessResume:
         assert start_server.call_args.kwargs["assistant_id"] == "reviewer"
         agent.aresolve_model.assert_not_awaited()
         assert "model" not in agent.astream.call_args.kwargs["context"]
+
+    async def test_server_starts_with_the_thread_model(
+        self, monkeypatch: pytest.MonkeyPatch, start_server: AsyncMock
+    ) -> None:
+        self._target(monkeypatch)
+
+        code, _stdout, _stderr = await self._run(resume=self._request())
+
+        assert code == 0
+        assert start_server.call_args.kwargs["model_name"] == "openai:thread-model"
+
+    async def test_model_flag_wins_over_the_thread_model_at_server_start(
+        self, monkeypatch: pytest.MonkeyPatch, start_server: AsyncMock
+    ) -> None:
+        self._target(monkeypatch)
+
+        code, _stdout, _stderr = await self._run(
+            resume=self._request(adopt_model=False), model_name="openai:flag-model"
+        )
+
+        assert code == 0
+        assert start_server.call_args.kwargs["model_name"] == "openai:flag-model"
+
+    async def test_missing_model_exits_before_server_start(
+        self, monkeypatch: pytest.MonkeyPatch, start_server: AsyncMock
+    ) -> None:
+        from deepagents_code.model_config import NoModelConfiguredError
+
+        self._target(monkeypatch)
+        monkeypatch.setattr(
+            "deepagents_code.client.headless_resume.resume_launch_model",
+            AsyncMock(side_effect=NoModelConfiguredError("No model configured.")),
+        )
+
+        code, stdout, stderr = await self._run(resume=self._request())
+
+        assert code == 1
+        assert "No model configured." in stderr
+        assert stdout == ""
+        start_server.assert_not_awaited()
 
     async def test_unrestorable_model_warns_and_uses_launch_model(
         self, monkeypatch: pytest.MonkeyPatch, start_server: AsyncMock

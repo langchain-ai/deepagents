@@ -129,8 +129,10 @@ async def ask_user(
     """Ask the user a multiple-choice question and wait for the answer.
 
     Use only for a decision that materially changes the outcome and that you cannot
-    resolve from context. Prefer exactly one question: ask the decision that matters
-    most, and add up to 3 more only when they are tightly related and cannot wait.
+    resolve from context. Do not ask again for a choice the user already made.
+    If no answer would unblock permitted work, explain the blocker promptly instead.
+    Prefer exactly one question: ask the decision that matters most, and add up to
+    3 more only when they are tightly related and cannot wait.
     Give 2-4 distinct options, each with a one-line trade-off, and mark your
     recommendation. The user can always give their own answer and add a note.
     Answers are not approval: gated tools still ask for approval separately.

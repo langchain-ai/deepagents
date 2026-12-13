@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts six independent best-effort patches over private Textual
+This module hosts nine independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -61,8 +61,7 @@ upstream.
 
 5. Detached-widget hit filtering. The compositor keeps reporting a widget as
     visible for a few event-loop iterations after it leaves the DOM, which
-    `Markdown.update` (and therefore the `MarkdownStream` that drives every
-    streaming assistant message) does constantly. `Screen._forward_event`
+    `Markdown.update` does to the blocks it replaces. `Screen._forward_event`
     starts a text selection from `content_widget.parent`, which is `None` for
     such a widget, so a mouse press landing on freshly replaced markdown
     crashes the app with `AttributeError: 'NoneType' object has no attribute
@@ -84,6 +83,37 @@ upstream.
     or their resolved colors. It stays until Textual supports an application-wide
     border character policy.
 
+8. Timer skip correction. A Textual timer skips the ticks that it cannot
+    send in time. Stock `Timer._run` then sleeps until the tick after the next
+    one, so it also drops a tick that is still in the future. The screen
+    repaint timer is paused while nothing is dirty, so the tick that paints
+    the first frame after an idle period is late. The frame after it (a
+    submitted message, an opened menu, a taller chat input) then paints one
+    frame interval later than necessary. The patch swaps in a copy of the loop
+    that wakes on the next tick. A copy cannot follow upstream edits, so it
+    applies only while the source of `Timer._run` is the one it was copied
+    from. Otherwise the stock loop keeps running. Remove the patch when
+    Textual corrects the skip count.
+
+9. Prompt input-thread stop. `LinuxDriver.disable_input` sets `exit_event` and
+    joins the input thread, and Textual restores the terminal only after that
+    join. The thread reads the event only when its `select(0.1)` on stdin times
+    out. It then unregisters stdin and calls `select(0.1)` once more, which can
+    only sleep. Each quit and each suspend (external editor, `SIGTSTP`)
+    therefore keeps the TUI on screen for up to 0.2 s. The patch replaces two
+    names in the `linux_driver` module namespace. `selectors` gives the thread
+    a selector with a wake-up socket. `Event` makes `exit_event.set()` write to
+    that socket, which ends the first `select`. The selector then skips the
+    second one. The Windows and inline drivers keep stock behavior, and so does
+    a process that cannot open a wake-up socket that `select` accepts. Remove
+    when Textual stops its input thread without a timeout.
+
+    The stock wait has a side effect: Textual reads or flushes the keys typed
+    during it, so they do not reach the parent shell after a quit. The patch
+    removes that side effect with the wait. `run_textual_app` therefore
+    flushes terminal input once more after the local server stops. That flush
+    does not depend on this patch, so keep it when the patch goes.
+
 Imported for side effect from `app.py` before any `App()` is created.
 
 Not every Textual-internals workaround lives here: subclasses that shadow a
@@ -96,9 +126,15 @@ as unaudited until you have read it.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
-from inspect import isawaitable
+import selectors
+import socket
+import sys
+import threading
+from hashlib import sha256
+from inspect import getsource, isawaitable
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -109,10 +145,12 @@ from textual.selection import Selection
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
+    from types import FunctionType, ModuleType
 
     from textual.events import Click, Event
     from textual.screen import Screen
     from textual.selection import SelectState
+    from textual.timer import Timer
     from textual.widget import Widget
 
 logger = logging.getLogger(__name__)
@@ -677,3 +715,272 @@ else:
             _textual_version,
             exc,
         )
+
+
+try:
+    from textual import timer as _timer
+
+    _original_timer_run = _timer.Timer._run
+except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+    logger.warning(
+        "Textual timer patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+    # SHA-256 of `inspect.getsource(Timer._run)` in Textual 8.2.8, the loop that
+    # `_run_without_skip_overshoot` copies. If Textual changes the loop, compare
+    # the new one with the copy before you update the digest.
+    _TIMER_RUN_SHA256 = (
+        "60c942a84c1a8765932ea4fe897d61a94d0a74dcd249ec0b4a6aad75757ade50"
+    )
+
+    def _is_copied_timer_run(run: FunctionType) -> bool:
+        """Whether `run` is the exact `Timer._run` that the patch copies.
+
+        A copy cannot follow upstream edits the way a wrapper does. The patch
+        therefore replaces only the source it was copied from. Any other loop
+        keeps running as shipped, including one that already has the corrected
+        skip count and one whose source cannot be read.
+
+        Returns:
+            `True` when the source of `run` matches the copied loop.
+        """
+        if hasattr(run, "__wrapped__"):
+            # `getsource` follows `__wrapped__` to the function inside, and a
+            # wrapper around the loop is not the loop.
+            return False
+        try:
+            # Pass the function, not its code object. For a code object,
+            # `inspect` resolves the file of every loaded module to find the
+            # owner, which costs more than 10 ms at startup.
+            source = getsource(run)
+        except Exception:
+            # The guard must not stop the import, whatever `inspect` raises for
+            # a loop without source or with source that it cannot parse.
+            logger.debug("Cannot read the source of `Timer._run`", exc_info=True)
+            return False
+        return sha256(source.encode()).hexdigest() == _TIMER_RUN_SHA256
+
+    def _count_after_skip(count: int, elapsed: float, interval: float) -> int:
+        """Return the tick count to resume from once late ticks are skipped.
+
+        `Timer._run` sleeps until tick `count + 1`, so the count to resume
+        from is the number of the last tick that is already due. The next tick
+        is then the first one still in the future. The stock loop adds one to
+        that count, which drops a tick that is not late.
+
+        Args:
+            count: Number of the last tick that was sent or skipped.
+            elapsed: Seconds since the timer started.
+            interval: Seconds between ticks.
+
+        Returns:
+            The number of the last due tick, but never less than `count + 1`.
+            The caller has seen tick `count + 1` come due. Float rounding can
+            still put the quotient below it, and a count that does not advance
+            would spin the loop.
+        """
+        return max(count + 1, int(elapsed / interval))
+
+    async def _run_without_skip_overshoot(self: Timer) -> None:
+        """Run the timer, and wake on the next tick after a skip.
+
+        Copy of `Timer._run`. The only behavior change is the `count`
+        assignment in the skip branch. The clock, the sleep, and the exception
+        resolve through `textual.timer` on each use, as in the stock loop.
+        """
+        count = 0
+        repeat = self._repeat
+        interval = self._interval
+        await self._active.wait()
+        start = _timer._time.get_time()
+
+        while repeat is None or count <= repeat:
+            next_timer = start + ((count + 1) * interval)
+            now = _timer._time.get_time()
+            if self._skip and next_timer < now:
+                count = _count_after_skip(count, now - start, interval)
+                continue
+            now = _timer._time.get_time()
+            wait_time = max(0, next_timer - now)
+            await _timer.sleep(wait_time)
+            count += 1
+            await self._active.wait()
+            if self._reset:
+                start = _timer._time.get_time()
+                count = 0
+                self._reset = False
+                continue
+            try:
+                await self._tick(next_timer=next_timer, count=count)
+            except _timer.EventTargetGone:
+                break
+
+    if _is_copied_timer_run(_original_timer_run):
+        try:
+            _timer.Timer._run = _run_without_skip_overshoot
+        except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Textual timer patch assignment rejected (textual %s): %s",
+                _textual_version,
+                exc,
+            )
+    else:
+        logger.warning(
+            "Textual timer patch skipped (textual %s): `Timer._run` does not "
+            "match the loop that the patch copies",
+            _textual_version,
+        )
+
+
+# `SelectorKey.data` of the wake-up socket in a `_WakeableSelector`.
+_WAKE_UP = object()
+
+# Selectors of the input threads that run now. Only `append`, `remove` and
+# `tuple()` touch the list. Each is atomic, so the threads need no lock.
+_input_selectors: list[_WakeableSelector] = []
+
+
+class _WakeableSelector(selectors.SelectSelector):
+    """Input-thread selector that a `_WakingEvent` can wake.
+
+    A wake-up ends the `select` call that waits. It also makes the next call
+    that watches only the wake-up socket return at once.
+
+    A wake-up is never reported as an event. Textual reads stdin for each
+    event that `select` returns, and that read blocks when stdin is empty.
+
+    Construction raises `OSError` or `ValueError` when the process cannot
+    provide a wake-up socket that `select` accepts.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._woken = False
+        self._wake_reader, self._wake_writer = socket.socketpair()
+        try:
+            self._wake_reader.setblocking(False)
+            self._wake_writer.setblocking(False)
+            super().register(self._wake_reader, selectors.EVENT_READ, _WAKE_UP)
+            # `select` rejects a descriptor above its set size (1024 on Linux
+            # and macOS). Fail here, not on each pass of the input loop.
+            super().select(0)
+        except BaseException:
+            self.close()
+            raise
+        _input_selectors.append(self)
+
+    def wake(self) -> None:
+        """Make a `select` call that waits return now."""
+        self._woken = True
+        # A full buffer means that a wake-up is already pending. A closed
+        # socket means that the input thread is gone.
+        with contextlib.suppress(OSError):
+            self._wake_writer.send(b"\0")
+
+    def select(
+        self, timeout: float | None = None
+    ) -> list[tuple[selectors.SelectorKey, int]]:
+        """Wait for input, a wake-up, or the timeout.
+
+        Returns:
+            The ready keys, without the wake-up key.
+        """
+        if self._woken and len(self.get_map()) == 1:
+            # Textual makes its last call after it unregisters stdin, so the
+            # stock call can only sleep. Skip one call for each wake-up, so
+            # that a loop without stdin cannot spin.
+            self._woken = False
+            return []
+        ready = super().select(timeout)
+        if any(key.data is _WAKE_UP for key, _ in ready):
+            with contextlib.suppress(OSError):
+                self._wake_reader.recv(1024)
+        return [(key, mask) for key, mask in ready if key.data is not _WAKE_UP]
+
+    def close(self) -> None:
+        """Release the selector and both ends of its wake-up channel."""
+        with contextlib.suppress(ValueError):
+            _input_selectors.remove(self)
+        super().close()
+        self._wake_reader.close()
+        self._wake_writer.close()
+
+
+class _WakingEvent(threading.Event):
+    """`Event` whose `set` also wakes the input threads out of `select`."""
+
+    def set(self) -> None:
+        """Set the flag, then wake each input selector."""
+        super().set()
+        for selector in tuple(_input_selectors):
+            selector.wake()
+
+
+def _input_selector() -> selectors.BaseSelector:
+    """Build the selector for a Textual input thread.
+
+    Returns:
+        A wakeable selector. When the process cannot provide its wake-up
+            socket, the stock selector, which keeps Textual's own stop wait.
+    """
+    try:
+        return _WakeableSelector()
+    except (OSError, ValueError) as exc:
+        logger.warning("Textual input thread keeps its stock stop wait: %s", exc)
+        return selectors.SelectSelector()
+
+
+class _DriverSelectors:
+    """The `selectors` module as `linux_driver` sees it."""
+
+    SelectSelector = staticmethod(_input_selector)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(selectors, name)
+
+
+def _require_stock_input_loop(driver: ModuleType) -> None:
+    """Check that `driver` has the input loop that the wake-up patch needs.
+
+    The patch works only when the loop builds its selector through the
+    `selectors` name of the module, and stops on an `Event` that comes from
+    the `Event` name of the module.
+
+    Raises:
+        AttributeError: If the module has another shape.
+    """
+    loop_names = driver.LinuxDriver.run_input_thread.__code__.co_names
+    if (
+        driver.selectors is not selectors
+        or driver.Event is not threading.Event
+        or not {"selectors", "SelectSelector", "exit_event"}.issubset(loop_names)
+    ):
+        msg = "linux_driver does not have the expected input loop"
+        raise AttributeError(msg)
+
+
+# Textual uses `LinuxDriver` on each platform but Windows, where the module
+# cannot be imported.
+if sys.platform != "win32":
+    try:
+        from textual.drivers import linux_driver as _linux_driver
+
+        _require_stock_input_loop(_linux_driver)
+    except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "Textual input-thread stop patch skipped (textual %s): %s",
+            _textual_version,
+            exc,
+        )
+    else:
+        try:
+            _linux_driver.selectors = _DriverSelectors()  # ty: ignore[invalid-assignment]
+            _linux_driver.Event = _WakingEvent  # ty: ignore[invalid-assignment]
+        except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Textual input-thread stop patch assignment rejected (textual %s): %s",
+                _textual_version,
+                exc,
+            )

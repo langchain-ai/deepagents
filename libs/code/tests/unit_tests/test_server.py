@@ -91,6 +91,21 @@ class _FakeAsyncClient:
         return self.response
 
 
+class _FakeClock:
+    """Stand-in for the server module's `time`, where a sleep advances the clock."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        """Return the virtual time."""
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        """Advance the virtual time instead of blocking."""
+        self.now += seconds
+
+
 class TestServerPortSelection:
     """Port resolution in `ServerProcess.start()`."""
 
@@ -1622,6 +1637,63 @@ class TestTerminateServerProcess:
             ((4321, signal.SIGKILL),),
             ((4321, 0),),
         ]
+
+    @pytest.mark.parametrize("exit_after", [0.012, 0.123, 2.33])
+    def test_group_exit_ends_the_wait_within_milliseconds(
+        self, monkeypatch: pytest.MonkeyPatch, exit_after: float
+    ) -> None:
+        """Teardown returns soon after the group exits, however long that took.
+
+        Each server stop blocks on this wait, so the gap between the group's
+        exit and the return is added to each quit and each headless run.
+        """
+        self._patch_own_group(monkeypatch)
+        clock = _FakeClock()
+        monkeypatch.setattr(server_module, "time", clock)
+        signals: list[int] = []
+
+        def _killpg(_pgid: int, sig: int) -> None:
+            if sig != 0:
+                signals.append(sig)
+            elif clock.now >= exit_after:
+                raise ProcessLookupError
+
+        monkeypatch.setattr("deepagents_code.client.launch.server.os.killpg", _killpg)
+        process = self._own_group_process()
+
+        _terminate_server_process(process)
+
+        budget = 0.01
+        assert clock.now - exit_after < budget
+        assert signals == [signal.SIGTERM]
+
+    @pytest.mark.parametrize("grace", [None, server_module._ABANDONED_START_GRACE])
+    def test_hung_group_keeps_the_full_grace_before_sigkill(
+        self, monkeypatch: pytest.MonkeyPatch, grace: float | None
+    ) -> None:
+        """A group that ignores SIGTERM is hard-killed when its grace ends."""
+        self._patch_own_group(monkeypatch)
+        clock = _FakeClock()
+        monkeypatch.setattr(server_module, "time", clock)
+        sent: list[tuple[int, float]] = []
+
+        def _killpg(_pgid: int, sig: int) -> None:
+            if sig != 0:
+                sent.append((sig, clock.now))
+            elif sent[-1][0] == signal.SIGKILL:
+                raise ProcessLookupError
+
+        monkeypatch.setattr("deepagents_code.client.launch.server.os.killpg", _killpg)
+        process = self._own_group_process()
+
+        _terminate_server_process(process, grace=grace)
+
+        deadline = server_module._SHUTDOWN_TIMEOUT if grace is None else grace
+        assert sent == [
+            (signal.SIGTERM, 0.0),
+            (signal.SIGKILL, pytest.approx(deadline)),
+        ]
+        assert clock.now == pytest.approx(deadline)
 
     def test_group_wait_ignores_exited_leader(
         self, monkeypatch: pytest.MonkeyPatch

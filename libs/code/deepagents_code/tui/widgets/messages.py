@@ -60,11 +60,7 @@ from deepagents_code.tui.widgets._js_eval_display import (
     JsEvalStdout,
     parse_js_eval_blocks,
 )
-from deepagents_code.tui.widgets._links import (
-    event_targets_link,
-    open_checked_url_async,
-    open_style_link,
-)
+from deepagents_code.tui.widgets._links import event_targets_link, open_style_link
 from deepagents_code.tui.widgets._static_update import update_in_place
 from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
 from deepagents_code.unicode_security import render_with_unicode_markers
@@ -85,8 +81,6 @@ if TYPE_CHECKING:
     from textual.timer import Timer
     from textual.visual import RenderOptions
     from textual.widget import Widget
-    from textual.widgets import Markdown
-    from textual.widgets._markdown import MarkdownStream
 
     from deepagents_code._ask_user_types import AskUserRowSummary, Question
     from deepagents_code.input import MediaTracker
@@ -1446,22 +1440,22 @@ class _StreamedTextParts:
 class AssistantMessage(_StreamedTextParts, Vertical):
     """Widget displaying an assistant message with markdown support.
 
-    A finished message renders through `FinalMarkdown`, one widget for the
-    whole reply. Textual's `Markdown` mounts a widget per block, list item,
-    and table cell, which made every relayout of a long transcript walk
-    thousands of widgets.
+    A message renders through `FinalMarkdown`, one widget for the whole
+    reply, while it streams and after. Textual's `Markdown` mounts a widget
+    per block, list item, and table cell. A long transcript then holds
+    thousands of widgets for every relayout to walk, and a streaming list or
+    table mounts or lays out many of its widgets again on every flush.
 
-    A streaming message mounts a `Markdown` on its first fragment and feeds
-    it through a `MarkdownStream`. `stop_stream` and `set_content` swap it
-    for a `FinalMarkdown` of the complete source in one batched update. The
-    two lay out alike (fences fold in both), so the swap keeps the height.
+    A streaming message mounts a `FinalMarkdown` on its first fragment and
+    appends to it. `stop_stream` and `set_content` give the same widget the
+    complete source, so no widget is swapped when the reply finishes.
 
     The first streamed fragment is written immediately so the response appears
     without waiting for `_STREAM_FLUSH_INTERVAL`. Later tokens are coalesced in
-    `_pending_append` and flushed to the `MarkdownStream` on a throttled timer.
-    Writing every token immediately forced a markdown re-parse per chunk on the
-    UI event loop, which starved keyboard input while the model streamed;
-    batching subsequent writes keeps typing responsive.
+    `_pending_append` and flushed on a throttled timer. Writing every token
+    immediately forced a markdown re-parse per chunk on the UI event loop,
+    which starved keyboard input while the model streamed; batching subsequent
+    writes keeps typing responsive.
 
     Each flush re-parses the last top-level block, so a long list or code fence
     costs more per flush as it grows. The timer waits twice the last render
@@ -1478,30 +1472,6 @@ class AssistantMessage(_StreamedTextParts, Vertical):
         height: auto;
         padding: 0 1;
         margin: 0 0 1 0;
-    }
-
-    AssistantMessage Markdown {
-        padding: 0;
-        margin: 0;
-    }
-
-    /* Markdown blocks carry a bottom margin for inter-block spacing; drop it
-       on the final block so the message has no trailing blank row.
-       `FinalMarkdown` drops the same margin. */
-    AssistantMessage Markdown > MarkdownBlock:last-child {
-        margin-bottom: 0;
-    }
-
-    /* Fold long code lines instead of cropping them, as `FinalMarkdown`
-       does, so a fence keeps its height when the stream finishes. */
-    AssistantMessage MarkdownFence {
-        overflow-x: hidden;
-    }
-
-    AssistantMessage MarkdownFence > Label {
-        width: 1fr;
-        text-wrap: nowrap;
-        text-overflow: fold;
     }
     """
 
@@ -1521,9 +1491,8 @@ class AssistantMessage(_StreamedTextParts, Vertical):
         """
         super().__init__(content, **kwargs)
         self._local_only = local_only
-        self._markdown: Markdown | None = None
-        self._final: FinalMarkdown | None = None
-        self._stream: MarkdownStream | None = None
+        self._markdown: FinalMarkdown | None = None
+        self._stream: _MarkdownStream | None = None
         self._pending_append = ""
 
     def compose(self) -> ComposeResult:
@@ -1533,9 +1502,12 @@ class AssistantMessage(_StreamedTextParts, Vertical):
             A `FinalMarkdown` for initial content; nothing for a message that
                 will stream.
         """
-        if self._content and self._final is None:
-            self._final = FinalMarkdown(self._content, id="assistant-content")
-            yield self._final
+        if self._content and self._markdown is None:
+            # Text that streamed in before the mount is in `_content`. The
+            # widget takes it here, so it must not stay in the buffer.
+            self._pending_append = ""
+            self._markdown = FinalMarkdown(self._content, id="assistant-content")
+            yield self._markdown
 
     def on_mouse_move(self, event: MouseMove) -> None:
         """Match the pointer shape to the cell under the mouse."""
@@ -1545,35 +1517,26 @@ class AssistantMessage(_StreamedTextParts, Vertical):
         """Reset the pointer shape when the mouse leaves the message."""
         self.styles.pointer = "default"
 
-    async def on_markdown_link_clicked(self, event: Markdown.LinkClicked) -> None:
-        """Open streamed Markdown links with the same toast as style links."""
-        event.stop()
-        await open_checked_url_async(event.href, app=self.app, notify_on_success=True)
-
-    async def _ensure_markdown(self) -> Markdown:
-        """Return the streaming `Markdown`, mounting it on first use.
+    async def _ensure_markdown(self) -> FinalMarkdown:
+        """Return the reply's `FinalMarkdown`, mounting it on first use.
 
         Returns:
-            The Markdown widget for this message.
+            The markdown widget for this message.
         """
         if self._markdown is None:
-            from textual.widgets import Markdown
-
-            markdown = Markdown(id="assistant-content", open_links=False)
+            markdown = FinalMarkdown(id="assistant-content")
             await self.mount(markdown)
             self._markdown = markdown
         return self._markdown
 
-    async def _ensure_stream(self) -> MarkdownStream:
+    async def _ensure_stream(self) -> _MarkdownStream:
         """Ensure the markdown stream is initialized.
 
         Returns:
-            The MarkdownStream instance for streaming content.
+            The stream that appends to the markdown widget.
         """
         if self._stream is None:
-            from textual.widgets import Markdown
-
-            self._stream = Markdown.get_stream(await self._ensure_markdown())
+            self._stream = _MarkdownStream(await self._ensure_markdown())
         return self._stream
 
     async def append_content(self, text: str) -> None:
@@ -1590,13 +1553,7 @@ class AssistantMessage(_StreamedTextParts, Vertical):
         if not text:
             return
         self._content_parts.append(text)
-        if self._final is not None:
-            # Text after the reply finished: stream the whole source again.
-            await self._final.remove()
-            self._final = None
-            self._pending_append = self._content
-        else:
-            self._pending_append += text
+        self._pending_append += text
         if self._flush_timer is None:
             await self._flush_pending_append()
             self._schedule_flush(self._STREAM_FLUSH_INTERVAL)
@@ -1612,29 +1569,17 @@ class AssistantMessage(_StreamedTextParts, Vertical):
     async def _on_flush_timer(self) -> None:
         """Flush buffered text, then re-arm the timer scaled to render cost.
 
-        The next delay is twice the time the markdown took to render this
-        flush, so the event loop spends at most half its time on streamed
+        The next delay is twice the time the markdown took to parse and lay
+        out this flush, which `FinalMarkdown.append` does inside the write.
+        The event loop then spends at most half its time on streamed
         markdown. `stop_stream` cancels this timer and flushes at once, so a
         long delay never holds back the end of the message.
         """
         start = monotonic()
         if self._pending_append:
             await self._flush_pending_append()
-            await self._wait_for_render()
         delay = max(self._STREAM_FLUSH_INTERVAL, 2 * (monotonic() - start))
         self._schedule_flush(min(delay, self._STREAM_FLUSH_MAX_INTERVAL))
-
-    async def _wait_for_render(self) -> None:
-        """Wait until the markdown widget finishes the append in progress.
-
-        `MarkdownStream.write` only queues text; the stream's task renders it
-        under `Markdown.lock`. One loop pass lets that task take the lock, so
-        acquiring it here returns once the render is done.
-        """
-        await asyncio.sleep(0)
-        if self._markdown is not None:
-            async with self._markdown.lock:
-                pass
 
     async def _flush_pending_append(self) -> None:
         """Write any buffered streamed text to the markdown stream.
@@ -1658,16 +1603,15 @@ class AssistantMessage(_StreamedTextParts, Vertical):
 
     async def write_initial_content(self) -> None:
         """Show the initial content if `compose` has not already done so."""
-        if self._content and self._final is None and self._markdown is None:
+        if self._content and self._markdown is None:
             await self._show_final()
 
     async def stop_stream(self) -> None:
-        """Stop the streaming and show the finished reply as one widget.
+        """Stop the streaming and show the finished reply.
 
-        Swaps the streamed `Markdown` for a `FinalMarkdown` of the full
-        source, which also repairs blocks the stream split or froze early
-        (a list cut at a flush boundary, links whose reference definition
-        arrived later).
+        The widget parses the full source once, which repairs blocks the
+        stream split or froze early (a list cut at a flush boundary, links
+        whose reference definition arrived later).
         """
         self._stop_flush_timer()
         await self._flush_pending_append()
@@ -1678,8 +1622,7 @@ class AssistantMessage(_StreamedTextParts, Vertical):
     async def set_content(self, content: str) -> None:
         """Set the full message content.
 
-        Cancels any active stream and renders the new content as one
-        `FinalMarkdown`.
+        Cancels any active stream and renders the new content.
 
         Args:
             content: The markdown content to display
@@ -1696,24 +1639,41 @@ class AssistantMessage(_StreamedTextParts, Vertical):
             self._stream = None
 
     async def _show_final(self) -> None:
-        """Replace the streaming `Markdown` with a `FinalMarkdown` of `_content`.
+        """Show `_content` as the finished reply.
 
-        Both changes land in one batched update, so no frame shows the
-        message without content and the transcript does not scroll. A
-        message that is not in the DOM keeps only `_content`; `compose`
-        renders it on mount.
+        The widget that the reply streamed into takes the full source and
+        stays in place, so no frame shows the message without content and
+        the transcript does not scroll. A message that is not in the DOM
+        keeps only `_content`; `compose` renders it on mount.
         """
-        if self._final is not None:
-            self._final.update(self._content)
+        if self._markdown is None and not self.is_attached:
             return
-        if not self.is_attached:
-            return
-        markdown, self._markdown = self._markdown, None
-        self._final = FinalMarkdown(self._content, id="assistant-content")
-        with self.app.batch_update():
-            if markdown is not None:
-                await markdown.remove()
-            await self.mount(self._final)
+        # The full source holds any text that a failed flush left in the
+        # buffer. Drop the buffer, or the next flush writes that text again.
+        self._pending_append = ""
+        if self._markdown is not None:
+            self._markdown.update(self._content)
+        else:
+            self._markdown = FinalMarkdown(self._content, id="assistant-content")
+            await self.mount(self._markdown)
+
+
+class _MarkdownStream:
+    """The stream of one reply into its `FinalMarkdown`.
+
+    `AssistantMessage` holds one from the first fragment until the stream
+    stops, so a message that has one is streaming.
+    """
+
+    def __init__(self, markdown: FinalMarkdown) -> None:
+        self._markdown = markdown
+
+    async def write(self, text: str) -> None:
+        """Append `text` to the widget, which parses and lays it out at once."""
+        self._markdown.append(text)
+
+    async def stop(self) -> None:
+        """End the stream. The widget holds no task or lock to release."""
 
 
 class _ReasoningToggle(Static):

@@ -1872,6 +1872,50 @@ class TestListThreadsCommandNames:
         assert "Not a name" not in rendered
 
 
+class TestListThreadsCommandVerboseRows:
+    """Verbose rows render stored values literally, not as Rich markup."""
+
+    async def test_bracketed_values_render_literally(self) -> None:
+        from io import StringIO
+
+        from rich.console import Console
+
+        threads: list[sessions.ThreadInfo] = [
+            {
+                "thread_id": "closing-tag",
+                "agent_name": "bot",
+                "updated_at": None,
+                "created_at": None,
+                "git_branch": "fix/[wip]",
+                "cwd": "/work/app/[slug]",
+                "initial_prompt": "Explain the [/api/users] route",
+            },
+            {
+                "thread_id": "style-tag",
+                "agent_name": "[bot]",
+                "updated_at": None,
+                "created_at": None,
+                "initial_prompt": "why is items[i] undefined",
+            },
+        ]
+        output = StringIO()
+        console = Console(file=output, width=240, color_system=None)
+        with (
+            patch.object(sessions, "list_threads", AsyncMock(return_value=threads)),
+            patch.object(sessions, "populate_thread_checkpoint_details", AsyncMock()),
+            patch("deepagents_code.config.console", console),
+        ):
+            await sessions.list_threads_command(
+                sort_by="updated", relative=False, verbose=True
+            )
+        rendered = output.getvalue()
+        assert "Explain the [/api/users] route" in rendered
+        assert "fix/[wip]" in rendered
+        assert "/work/app/[slug]" in rendered
+        assert "[bot]" in rendered
+        assert "why is items[i] undefined" in rendered
+
+
 class TestListThreadsCommandJson:
     """Tests for list_threads_command JSON output."""
 

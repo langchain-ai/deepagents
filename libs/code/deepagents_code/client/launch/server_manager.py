@@ -165,6 +165,13 @@ async def create_checkpointer():
     install_delta_history_forwarding()
     saver_class = owned_saver_class(db_path=Path(db_path))
     async with saver_class.from_conn_string(db_path) as saver:
+        # The run-start history read moves each checkpoint row through a temp
+        # table. SQLite spills that table to a temp file when a row outgrows
+        # its small page cache, so a long thread rewrites megabytes of history
+        # to disk on every turn. In memory, the table holds one row at a time.
+        # The setting also keeps sorts on this connection in memory, so a query
+        # here must not sort an unbounded set of checkpoint rows.
+        await saver.conn.execute("PRAGMA temp_store=MEMORY")
         yield saver
 '''
     (work_dir / "checkpointer.py").write_text(content)

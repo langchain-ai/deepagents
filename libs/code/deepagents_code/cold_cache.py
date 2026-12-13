@@ -166,9 +166,9 @@ https://platform.claude.com/docs/en/build-with-claude/prompt-caching
 Other providers (`google_genai`, `fireworks`, `xai`, ...) document no link
 between effort and cache identity, so their effort settings stay out of the
 projection: including them would fire the modal on a false premise.
-On GPT-6+, dcode sends `/effort` changes that way (see
-`configuration_update`), so `cache_identity_params_changed` leaves effort out
-of the comparison there.
+On GPT-6+, the SDK's `ConfigurationUpdateMiddleware` sends `/effort` changes
+in a `configuration_update` block instead, so `cache_identity_params_changed`
+leaves effort out of the comparison there.
 
 `openai_codex` resolves no cache policy today (`resolve_prompt_cache_policy`
 gates on the `openai` provider), so its entries matter only for checkpointed
@@ -808,9 +808,8 @@ def configuration_update_supported(
 ) -> bool:
     """Return whether effort changes can ride a `configuration_update` block.
 
-    OpenAI documents the block for GPT-6 and newer on the Responses API. The
-    version check is a stand-in until `langchain-openai` can fall back for
-    models that reject it.
+    OpenAI documents the block for GPT-6 and newer on the Responses API, and
+    the SDK's `ConfigurationUpdateMiddleware` sends effort changes that way.
 
     Args:
         model_spec: `provider:model` spec of the active model.

@@ -14,6 +14,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Annotated, Any, NotRequired, cast
 
 from deepagents.backends import StateBackend
+from deepagents.middleware import without_configuration_updates
 from deepagents.middleware.memory import MemoryState
 from deepagents.middleware.skills import SkillsMiddleware, SkillsState
 from deepagents.middleware.summarization import create_summarization_middleware
@@ -43,7 +44,6 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from deepagents_code._tool_free import tool_free_model, tool_free_settings
-from deepagents_code.configuration_update import without_configuration_updates
 from deepagents_code.goal_state_notice import anchor_summarization_event
 
 if TYPE_CHECKING:

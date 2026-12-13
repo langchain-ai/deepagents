@@ -2670,12 +2670,22 @@ class TestReadThreadMessages:
         from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
         from langgraph.graph import StateGraph
 
-        def reply(state: DeepAgentState) -> dict[str, list[AIMessage]]:
+        replied = asyncio.Event()
+
+        # Both nodes are coroutines on one event loop, and `fail` waits for
+        # `reply`. The write of `reply` is then saved in each run. Plain
+        # functions run in threads, where `fail` can end first. For this
+        # reason `reply` is `async` with no `await`.
+        async def reply(  # noqa: RUF029
+            state: DeepAgentState,
+        ) -> dict[str, list[AIMessage]]:
             del state
+            replied.set()
             return {"messages": [AIMessage("saved")]}
 
-        def fail(state: DeepAgentState) -> None:
+        async def fail(state: DeepAgentState) -> None:
             del state
+            await replied.wait()
             msg = "interrupted"
             raise RuntimeError(msg)
 

@@ -619,6 +619,39 @@ class _RecordingToolModel(FakeListChatModel):
         return await super()._agenerate(messages, *args, **kwargs)
 
 
+@pytest.mark.parametrize(
+    ("request_text", "responses", "expected"),
+    [
+        ("What did you start?", ["", "The worker started."], "The worker started."),
+        ("Run this without sending an update.", ["", ""], ""),
+    ],
+)
+async def test_runtime_allows_at_most_one_status_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    request_text: str,
+    responses: list[str],
+    expected: str,
+) -> None:
+    model = _RecordingToolModel(responses=responses)
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        assistant_dir=tmp_path,
+        env={"DEEPAGENTS_TALON_CONTEXT_SIZE": "30000"},
+    )
+    await runtime.start()
+
+    result = await runtime.invoke(AgentRequest(conversation_id="chat", text=request_text))
+
+    assert result.text == expected
+    assert len(model.seen) == 2
+
+
 async def test_compact_idle_conversation_summarizes_history_outside_retention(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

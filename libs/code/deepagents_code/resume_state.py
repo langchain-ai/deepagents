@@ -81,6 +81,10 @@ from langchain_core.messages import AIMessage
 from deepagents_code.cold_cache import CacheActivity  # noqa: TC001
 from deepagents_code.goal_state_limits import GOAL_STATUS_VALUES, GoalStatus
 
+# Defined in `model_config` so that a headless resume can read a thread's model
+# before the server spawn without importing this module's middleware stack.
+from deepagents_code.model_config import coerce_model_spec as coerce_model_spec
+
 if TYPE_CHECKING:
     from langgraph.runtime import Runtime
 
@@ -136,24 +140,6 @@ auto-completion in `app.py`, the rubric-event formatters in `textual_adapter`)
 treat any value outside this set as an unrecognized grade rather than silently
 mishandling it.
 """
-
-
-def coerce_model_spec(value: object) -> str | None:
-    """Narrow a persisted model-spec channel to a usable value.
-
-    Shared by `_rubric_model_spec` and `_model_spec`. `INHERIT_RUBRIC_MODEL`
-    passes through unchanged; callers compare the result against it themselves.
-    Every reader of these channels must go through this, so the TUI display and
-    the grader cannot disagree about a malformed checkpoint value.
-
-    Args:
-        value: Raw value read from checkpoint state.
-
-    Returns:
-        The stripped spec or sentinel, otherwise `None` when the channel is
-        absent, blank, or not a string.
-    """
-    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def coerce_goal_proposal_kind(value: object) -> GoalProposalKind | None:

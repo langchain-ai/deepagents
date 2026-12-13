@@ -43,8 +43,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TextIO
 
-from packaging.requirements import InvalidRequirement, Requirement
-from packaging.specifiers import SpecifierSet
 from packaging.utils import NormalizedName, canonicalize_name
 from packaging.version import InvalidVersion, Version
 
@@ -61,6 +59,8 @@ from deepagents_code.model_config import (
 )
 
 if TYPE_CHECKING:
+    from packaging.specifiers import SpecifierSet
+
     from deepagents_code.config_manifest import ConfigOption
     from deepagents_code.configuration.resolver import ResolvedValue
     from deepagents_code.configuration.service import ConfigSources
@@ -572,6 +572,10 @@ def _canonical_prerelease_pin(raw: object) -> str | None:
     """
     if not isinstance(raw, str):
         return None
+    # Deferred: every launch imports this module, and only requirement parsing
+    # needs this import.
+    from packaging.requirements import InvalidRequirement, Requirement
+
     try:
         requirement = Requirement(raw)
     except InvalidRequirement:
@@ -2467,9 +2471,9 @@ def update_install_lock() -> Iterator[bool]:
     # Deferred: importing `filelock` costs tens of milliseconds, and this module
     # is imported on every launch to decide whether an update is even due. Only
     # a launch that reaches an actual install pays for it. This only helps while
-    # nothing else on the pre-TUI path imports `filelock`; `approval_mode`,
-    # `mcp_auth`, and `hooks.trust` all import it at module level, so moving any
-    # of those onto that path would quietly make this deferral pointless.
+    # nothing else on the pre-TUI path imports `filelock`; `mcp_auth` and
+    # `thread_ownership` import it at module level, so moving either onto that
+    # path would quietly make this deferral pointless.
     try:
         from filelock import FileLock, Timeout
     except ImportError:
@@ -2604,6 +2608,10 @@ def _release_python_requirement(version: str) -> SpecifierSet:
     if not isinstance(requires_python, str) or not requires_python.strip():
         msg = f"Missing Requires-Python metadata for v{target}"
         raise ValueError(msg)
+    # Deferred: every launch imports this module, and only this check needs the
+    # specifier parser.
+    from packaging.specifiers import SpecifierSet
+
     return SpecifierSet(requires_python)
 
 
@@ -2869,6 +2877,28 @@ def _windows_upgrade_command(
         if python is not None:
             command += f" --python {_shell_quote(python)}"
         return f"{command} (reselect extras and added packages)"
+
+
+def windows_uv_update_guidance(target_version: str) -> str:
+    """Return instructions for upgrading a Windows uv install from the shell.
+
+    Args:
+        target_version: The available dcode release.
+
+    Returns:
+        The manual upgrade instructions or an incompatible Python explanation.
+    """
+    try:
+        python, _ = _target_python(target_version)
+    except _PythonMigrationRefusedError as exc:
+        return str(exc)
+    include_prereleases = _resolve_include_prereleases(
+        None
+    ) or release_requires_prereleases(target_version)
+    command = _windows_upgrade_command(
+        target_version, python=python, include_prereleases=include_prereleases
+    )
+    return _windows_install_deferral(command)
 
 
 _MIGRATION_RECOVERY = (

@@ -8,11 +8,13 @@ derived-conversation projections must therefore hide it.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import html
 import json
 import logging
 import re
+import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypedDict, cast
@@ -182,13 +184,67 @@ def message_source(message: object) -> str | None:
     return source if isinstance(source, str) and source else None
 
 
+def _defining_class(cls: type, name: str) -> type | None:
+    """Return the class in the MRO of `cls` whose namespace defines `name`."""
+    return next((base for base in cls.__mro__ if name in vars(base)), None)
+
+
+# Bounded, so that classes created at run time cannot grow the cache without limit.
+@functools.lru_cache(maxsize=128)
+def _role_is_instance_data(cls: type) -> bool:
+    """Return whether `role` on a `cls` instance can come only from instance data.
+
+    True for a pydantic model class that defines no `role` attribute and keeps
+    pydantic's own attribute lookup. `getattr(message, "role")` on such an
+    instance succeeds only when `role` is in the instance `__dict__`, where
+    pydantic keeps field values such as `ChatMessage.role`, or in the extras.
+
+    The result is cached for each class. It goes stale only if a class gains one
+    of the checked attributes after its first lookup.
+    """
+    # A model instance implies that `pydantic.main` is loaded. Read the class from
+    # `sys.modules`, because the client imports this module at startup and must
+    # not load pydantic for it.
+    model = getattr(sys.modules.get("pydantic.main"), "BaseModel", None)
+    return (
+        model is not None
+        and _defining_class(cls, "__getattr__") is model
+        and _defining_class(cls, "__getattribute__") is object
+        and _defining_class(cls, "model_extra") is model
+        and _defining_class(cls, "role") is None
+    )
+
+
+def _object_role(message: object) -> object:
+    """Read `role` from a message object that is not a mapping.
+
+    Most pydantic message classes have no `role` field. The plain lookup then
+    falls through to pydantic's `__getattr__`, which builds and raises an
+    `AttributeError`. That failed lookup is most of the cost of a scan over a
+    long history, so skip it when it cannot succeed.
+
+    Returns:
+        The `role` value, or `None` when it is absent.
+    """
+    if (
+        _role_is_instance_data(type(message))
+        and "role" not in vars(message)
+        and not getattr(message, "model_extra", None)
+    ):
+        return None
+    return getattr(message, "role", None)
+
+
 def is_human_message(message: object) -> bool:
     """Return whether a local or serialized message has the human role."""
-    role = _field(message, "role")
-    if isinstance(role, str) and role.lower() in {"user", "human"}:
-        return True
-    kind = _field(message, "type")
+    mapping = message if isinstance(message, Mapping) else None
+    # Read `type` first. It is a declared field on every LangChain message, so the
+    # lookup is cheap, and it settles a `HumanMessage` without a `role` lookup.
+    kind = getattr(message, "type", None) if mapping is None else mapping.get("type")
     if isinstance(kind, str) and kind.lower() in {"human", "humanmessage", "user"}:
+        return True
+    role = _object_role(message) if mapping is None else mapping.get("role")
+    if isinstance(role, str) and role.lower() in {"user", "human"}:
         return True
     # Last-resort class-name check: an in-process `HumanMessage` may expose its
     # role through neither `role` nor `type` (e.g. a bare instance built in a

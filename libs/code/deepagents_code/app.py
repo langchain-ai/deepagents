@@ -5248,7 +5248,10 @@ class DeepAgentsApp(App):
         in the initial TUI render instead of appearing after the first frame.
         """
         # Move all objects allocated during import/compose into the permanent
-        # generation so the cyclic GC skips them during first-paint rendering.
+        # generation so that no later collection scans them. When `cli_main`
+        # paused the collector, it restarts after the first frame with only
+        # the objects allocated from here on. Do not collect first: that scans
+        # the whole startup heap before the frame to free very little.
         import gc
 
         gc.freeze()
@@ -5605,6 +5608,11 @@ class DeepAgentsApp(App):
 
     def _start_background_workers(self) -> None:
         """Register the prewarm worker before starting its consumers after paint."""
+        # The first frame is on screen, so the collector pause from `cli_main`
+        # ends before the workers below start to allocate.
+        from deepagents_code._startup_gc import resume_startup_gc
+
+        resume_startup_gc()
         # Pre-import `html.entities` on the main thread before the worker
         # starts. Python 3.14 replaced the global import lock with per-module
         # locks; a worker importing `markdown_it` (which transitively pulls

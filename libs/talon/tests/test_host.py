@@ -45,8 +45,16 @@ from deepagents_talon.authorization import (
     AuthorizationURL,
     CallbackURLRequested,
     DeviceCode,
+    reset_authorization_handler,
+    set_authorization_handler,
 )
-from deepagents_talon.mcp_auth import MCPAuthorizationError, format_login_error
+from deepagents_talon.mcp import _run_authorized
+from deepagents_talon.mcp_auth import (
+    MCPAuthorizationError,
+    _channel_handlers,
+    _mark_authorization_complete,
+    format_login_error,
+)
 
 
 class RecordingScheduler:
@@ -374,6 +382,67 @@ class ConcurrentAuthorizationAgent(BlockingAgent):
         return AgentResult(text="authorization:pending")
 
 
+class ReauthorizingAgent(BlockingAgent):
+    """Restart authorization in one invocation after its first grant was saved."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
+        self.finished = asyncio.Event()
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        self.requests.append(request)
+        assert request.authorization_handler is not None
+        redirect, callback = _channel_handlers("notion", "http://localhost:3000/callback")
+
+        async def operation() -> None:
+            await redirect("https://auth.example/authorize?step=1")
+            await callback()
+            _mark_authorization_complete()
+            await redirect("https://auth.example/authorize?step=2")
+
+        token = set_authorization_handler(request.authorization_handler)
+        try:
+            await _run_authorized("tool-call-1", operation)
+        except MCPAuthorizationError as exc:
+            self.errors.append(str(exc))
+        finally:
+            reset_authorization_handler(token)
+        self.finished.set()
+        await self.released.wait()
+        return AgentResult(text="authorization:retried")
+
+
+class StaleCompletionAgent(BlockingAgent):
+    """Report an older invocation's completion while a newer flow is active."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[str] = []
+        self.finished = asyncio.Event()
+
+    async def invoke(self, request: AgentRequest) -> AgentResult:
+        self.requests.append(request)
+        assert request.authorization_handler is not None
+        expires_at = asyncio.get_running_loop().time() + 30
+        current = AuthorizationBinding(
+            server_name="notion", invocation_id="tool-call-2", expires_at=expires_at
+        )
+        stale = AuthorizationBinding(
+            server_name="notion", invocation_id="tool-call-1", expires_at=expires_at
+        )
+        await request.authorization_handler(
+            AuthorizationURL(binding=current, url="https://auth.example/authorize")
+        )
+        try:
+            await request.authorization_handler(AuthorizationCompleted(binding=stale))
+        except RuntimeError as exc:
+            self.errors.append(str(exc))
+        self.finished.set()
+        await self.released.wait()
+        return AgentResult(text="authorization:pending")
+
+
 def _config(tmp_path: Path, env: dict[str, str] | None = None) -> TalonConfig:
     return TalonConfig.from_env({"AGENT_ASSISTANT_ID": "test", **(env or {})}, base_home=tmp_path)
 
@@ -662,6 +731,56 @@ async def test_follow_up_preserves_pending_device_authorization(tmp_path: Path) 
     assert active.cancelled()
     assert host._authorization_flows == {}
     assert channel.sent[-1] == ("chat", "Stopped current run.")
+    await host.stop()
+
+
+async def test_reauthorization_completion_clears_flow_without_notice(tmp_path: Path) -> None:
+    channel = RecordingChannel(provider="telegram")
+    agent = ReauthorizingAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+
+    await host.receive_message(
+        channel,
+        ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
+    )
+    await _wait_for_sent_count(channel, 1)
+    await host.receive_message(
+        channel,
+        ChannelMessage(
+            conversation_id="chat",
+            text="http://localhost:3000/callback?code=secret-code&state=secret-state",
+            sender_id="operator",
+        ),
+    )
+    async with asyncio.timeout(2):
+        await agent.finished.wait()
+
+    (error,) = agent.errors
+    assert "`notion` is still pending" in error
+    assert "telegram:chat" not in host._authorization_flows
+    assert len(channel.sent) == 1
+    agent.released.set()
+    await host.stop()
+
+
+async def test_stale_completion_preserves_newer_authorization_flow(tmp_path: Path) -> None:
+    channel = RecordingChannel(provider="telegram")
+    agent = StaleCompletionAgent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+
+    await host.receive_message(
+        channel,
+        ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
+    )
+    async with asyncio.timeout(2):
+        await agent.finished.wait()
+
+    assert agent.errors == ["MCP authorization status does not match the active invocation"]
+    assert host._authorization_flows["telegram:chat"].binding.invocation_id == "tool-call-2"
+    assert "telegram:chat" in host._pending_authorizations
+    agent.released.set()
     await host.stop()
 
 

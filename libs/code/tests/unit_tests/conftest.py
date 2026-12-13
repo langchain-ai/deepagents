@@ -104,6 +104,22 @@ def posix_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "_is_windows", lambda: False)
 
 
+@pytest.fixture
+def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report no browser, so OAuth login takes the paste-back path.
+
+    Login checks `webbrowser.get` before binding the loopback callback server,
+    so a machine with a browser would otherwise open a socket.
+    """
+    import webbrowser
+
+    def _raise(*_args: object, **_kwargs: object) -> object:
+        msg = "no browser"
+        raise webbrowser.Error(msg)
+
+    monkeypatch.setattr("webbrowser.get", _raise)
+
+
 def _self_manages_update_check(request: pytest.FixtureRequest) -> bool:
     """Return whether the test owns app-startup update-check setup."""
     return request.node.get_closest_marker(_UPDATE_CHECK_SELF_MANAGED_MARK) is not None

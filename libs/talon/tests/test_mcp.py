@@ -315,6 +315,7 @@ async def test_mcp_tool_provider_exposes_only_configured_server_authentication(
             "server_name": "notion",
             "status": "unauthenticated",
             "can_authenticate": True,
+            "reason": "MCP server needs authentication",
         },
     )
     assert status_tool.invoke({"server_name": "notion"}) == status_tool.invoke({})[0]
@@ -351,9 +352,10 @@ async def test_mcp_status_schema_is_stable_across_status_changes(
         loaded = await provider.load()
         status_tool = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
         schemas.append(convert_to_openai_tool(status_tool))
-        assert status_tool.invoke({}) == (
-            {"server_name": "notion", "status": status, "can_authenticate": True},
-        )
+        expected = {"server_name": "notion", "status": status, "can_authenticate": True}
+        if status == "unauthenticated":
+            expected["reason"] = "MCP server needs authentication"
+        assert status_tool.invoke({}) == (expected,)
 
     assert schemas[0] == schemas[1]
 
@@ -765,7 +767,7 @@ async def test_server_connection_error_is_reported(
 ) -> None:
     class FailingMCPAdapter(FakeMCPAdapter):
         async def list_tools(self) -> list[StructuredTool]:
-            msg = "connection failed"
+            msg = "connection failed with private-credential"
             raise RuntimeError(msg)
 
     config_path = tmp_path / "custom.mcp.json"
@@ -778,16 +780,20 @@ async def test_server_connection_error_is_reported(
 
     assert result.tools == ()
     assert result.servers[0].status == "error"
-    assert result.servers[0].error == "connection failed"
+    assert result.servers[0].error == "connection failed with private-credential"
 
     provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
     loaded = await provider.load()
-    status_tool = loaded.tools[0]
-    assert status_tool.invoke({}) == (
-        {"server_name": "remote", "status": "error", "can_authenticate": False},
-    )
-    assert "connection failed" not in status_tool.description
-    assert "connection failed" not in str(status_tool.invoke({}))
+    status_tool = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
+    expected = {
+        "server_name": "remote",
+        "status": "error",
+        "can_authenticate": False,
+        "reason": "MCP server failed to load",
+    }
+    assert status_tool.invoke({}) == (expected,)
+    assert status_tool.invoke({"server_name": "remote"}) == expected
+    assert "private-credential" not in status_tool.description
 
 
 @pytest.mark.parametrize(
@@ -800,15 +806,28 @@ async def test_server_connection_error_is_reported(
         ),
     ],
 )
+@pytest.mark.parametrize("chain", ["direct", "cause", "context", "suppressed", "cyclic_cause"])
 async def test_wrapped_channel_authorization_error_does_not_abort_startup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     wrapped: Exception,
+    chain: str,
 ) -> None:
     class AuthorizationRequiredAdapter(FakeMCPAdapter):
         async def list_tools(self) -> list[StructuredTool]:
-            raise wrapped
+            if chain == "direct":
+                raise wrapped
+            msg = "transport wrapper"
+            failure = RuntimeError(msg)
+            failure.__context__ = wrapped
+            if chain == "cause":
+                raise failure from wrapped
+            if chain == "suppressed":
+                raise failure from None
+            if chain == "cyclic_cause":
+                raise failure from failure
+            raise failure
 
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -821,14 +840,24 @@ async def test_wrapped_channel_authorization_error_does_not_abort_startup(
         lambda _self: _stored_tokens(),
     )
 
-    result = await load_mcp_tools(
-        _config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)})
-    )
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+    loaded = await provider.load()
+    status_tool = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
 
-    assert result.tools == ()
-    assert result.servers[0].status == "unauthenticated"
-    assert result.servers[0].error == "MCP server 'notion' needs authentication"
-    assert result.servers[0].uses_oauth is True
+    expected_status = "error" if chain in {"suppressed", "cyclic_cause"} else "unauthenticated"
+    reason = (
+        "MCP server needs authentication"
+        if expected_status == "unauthenticated"
+        else "MCP server failed to load"
+    )
+    expected = {
+        "server_name": "notion",
+        "status": expected_status,
+        "can_authenticate": True,
+        "reason": reason,
+    }
+    assert status_tool.invoke({}) == (expected,)
+    assert status_tool.invoke({"server_name": "notion"}) == expected
     assert "detail must not escape" not in caplog.text
 
 

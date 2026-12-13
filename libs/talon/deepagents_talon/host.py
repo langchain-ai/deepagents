@@ -187,7 +187,11 @@ _AGENT_FAILURE_MESSAGE = "Something went wrong while working on that. Check Talo
 # hangs in any one subagent: the ticker runs due jobs one at a time, so an unbounded run
 # silences every other job.
 _SCHEDULED_RUN_TIMEOUT_SECONDS = 1800.0
-_BACKGROUND_FOLLOW_UP = "Process the completed background subagent results."
+_BACKGROUND_FOLLOW_UP = (
+    "Process the completed background subagent results. If they resolve or materially update "
+    "an explicit Planner work handoff and `message_planner` is available, send the receipt "
+    "there instead of posting it to chat. Do not forward unrelated results to Planner."
+)
 _BACKGROUND_RETRY_BASE_SECONDS = 2.0
 _BACKGROUND_RETRY_MAX_SECONDS = 60.0
 _IDLE_COMPACT_SECONDS = 3300.0
@@ -1356,6 +1360,27 @@ class TalonHost:
             return "Planner runtime is unavailable."
         return "Queued message for Planner."
 
+    def _planner_turn_handler(
+        self, binding: _PlannerBinding | None, *, unattended: bool, is_active: Callable[[], bool]
+    ) -> PlannerMessageHandler | None:
+        if binding is None or not self._planner_binding_is_current(binding):
+            return None
+        enqueue = partial(self._enqueue_main_to_planner, binding=binding)
+        if not unattended:
+            return enqueue
+        sent = False
+
+        async def send_receipt(text: str) -> str:
+            nonlocal sent
+            if not is_active():
+                return "Planner is no longer available for this turn."
+            if sent:
+                return "Only one Planner receipt is allowed per delivery turn."
+            sent = True
+            return await enqueue(text)
+
+        return send_receipt
+
     async def _enqueue_planner_to_main(self, text: str, *, binding: _PlannerBinding) -> str:
         if binding.home is None or not self._planner_binding_is_current(binding):
             return "Planner Home Conversation is unavailable."
@@ -1875,7 +1900,6 @@ class TalonHost:
             route.metadata.get("background_delivery") or route.metadata.get("planner_delivery")
         )
         handoff = turn.planner_handoff
-        is_home = handoff is not None and self._planner_binding_is_current(handoff)
         if isinstance(self.agent, ConversationHistoryRuntime) and self.agent.history_enabled:
             metadata["history_channel"] = _channel_key(channel, turn.provider)
             metadata["history_chat"] = _history_chat(message, turn.provider)
@@ -1963,10 +1987,12 @@ class TalonHost:
                     if handoff is not None
                     else None
                 ),
-                planner_message_handler=(
-                    partial(self._enqueue_main_to_planner, binding=handoff)
-                    if handoff is not None and is_home and not unattended
-                    else None
+                planner_message_handler=self._planner_turn_handler(
+                    handoff,
+                    unattended=unattended,
+                    is_active=lambda: (
+                        active and self._turn_reaches_chat(turn, agent_conversation_id)
+                    ),
                 ),
                 model=turn.model,
                 effort=turn.effort,
@@ -2843,11 +2869,20 @@ class TalonHost:
         agent_conversation_id: str,
         binding: AuthorizationBinding,
     ) -> None:
+        """End the flow whose invocation reached a terminal status.
+
+        A re-authorization within one invocation replaces its binding, so the
+        terminal status ends that invocation's flow before the mismatch is reported.
+        """
         flow = self._authorization_flows.get(agent_conversation_id)
+        if flow is not None and (flow.binding.server_name, flow.binding.invocation_id) == (
+            binding.server_name,
+            binding.invocation_id,
+        ):
+            del self._authorization_flows[agent_conversation_id]
         if flow is None or flow.binding != binding:
             msg = "MCP authorization status does not match the active invocation"
             raise RuntimeError(msg)
-        del self._authorization_flows[agent_conversation_id]
 
     def _clear_authorization(self, agent_conversation_id: str) -> None:
         pending = self._pending_authorizations.pop(agent_conversation_id, None)
@@ -3429,8 +3464,9 @@ def _format_planner_delivery_prompt(message: str) -> str:
     return (
         "The persistent Planner sent the following message. If it explicitly requests work "
         "for Main, handle it within existing approval controls and send the receipt back via "
-        "`message_planner`, not as an Owner reply. Otherwise, relay only Owner-directed content "
-        "concisely, or stay silent if nothing needs to be sent.\n\n<planner_message>\n"
+        "`message_planner` if available, not as an Owner reply. For Owner-directed updates, "
+        "relay only to the Owner; do not echo updates or acknowledgments back to Planner. "
+        "Stay silent if nothing needs to be sent.\n\n<planner_message>\n"
         f"{message}\n</planner_message>"
     )
 

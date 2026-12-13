@@ -2,6 +2,65 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.24](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.23...deepagents-code==0.2.24) (2026-12-13)
+
+### Features
+
+- Added server-scoped MCP selectors to the PTC allowlist. ([#8317](https://github.com/langchain-ai/deepagents/pull/8317))
+
+### Bug Fixes
+
+- Keep Claude threads usable when an MCP server fails to load. ([#8368](https://github.com/langchain-ai/deepagents/pull/8368))
+- Wait for a cancelled turn to finish before restarting the server. ([#8425](https://github.com/langchain-ai/deepagents/pull/8425))
+- Prevent transcript height hints from growing during long sessions. ([#8406](https://github.com/langchain-ai/deepagents/pull/8406))
+- Show manual update guidance on Windows. ([#8071](https://github.com/langchain-ai/deepagents/pull/8071))
+- Render `threads list` rows as plain text. ([#8390](https://github.com/langchain-ai/deepagents/pull/8390))
+- Group disabled MCP servers in context doctor. ([#8423](https://github.com/langchain-ai/deepagents/pull/8423))
+
+### Performance Improvements
+
+- Speed up startup by deferring imports and completion warmups until after the first frame, pausing cyclic garbage collection until that frame, and starting the server before session initialization. ([#8413](https://github.com/langchain-ai/deepagents/pull/8413), [#8412](https://github.com/langchain-ai/deepagents/pull/8412), [#8409](https://github.com/langchain-ai/deepagents/pull/8409))
+- Reduce server startup delays by moving the `rg` lookup before the first frame, removing the gRPC readiness retry wait, and skipping an unused MCP endpoint import. ([#8422](https://github.com/langchain-ai/deepagents/pull/8422), [#8393](https://github.com/langchain-ai/deepagents/pull/8393), [#8408](https://github.com/langchain-ai/deepagents/pull/8408))
+- Show the resumed transcript while the server starts. ([#8415](https://github.com/langchain-ai/deepagents/pull/8415))
+- Keep typing responsive during `@` searches in large repositories and reduce idle CPU usage from file-index refreshes. ([#8394](https://github.com/langchain-ai/deepagents/pull/8394), [#8396](https://github.com/langchain-ai/deepagents/pull/8396))
+- Render typed keys and completion popups in the same frame, and display the second frame of an interaction one frame sooner. ([#8414](https://github.com/langchain-ai/deepagents/pull/8414), [#8403](https://github.com/langchain-ai/deepagents/pull/8403))
+- Stream replies into a single line-rendered widget. ([#8416](https://github.com/langchain-ai/deepagents/pull/8416))
+- Shorten garbage-collection pauses after startup and during agent turns. ([#8405](https://github.com/langchain-ai/deepagents/pull/8405))
+- Reduce agent-turn overhead by building hook transcripts only when a hook is configured, skipping pre-turn state reads when no goal or rubric exists, and speeding up goal-notice scans of message history. ([#8411](https://github.com/langchain-ai/deepagents/pull/8411), [#8404](https://github.com/langchain-ai/deepagents/pull/8404), [#8399](https://github.com/langchain-ai/deepagents/pull/8399))
+- Improve checkpoint access by keeping SQLite temporary rows in memory for reads and passing ownership directly between queued writers. ([#8395](https://github.com/langchain-ai/deepagents/pull/8395), [#8402](https://github.com/langchain-ai/deepagents/pull/8402))
+- Select diff syntax highlighting from the file name. ([#8400](https://github.com/langchain-ai/deepagents/pull/8400))
+- Start the server before loading the agent stack in headless mode, and skip the final garbage-collection pass on exit. ([#8410](https://github.com/langchain-ai/deepagents/pull/8410), [#8407](https://github.com/langchain-ai/deepagents/pull/8407))
+- Speed up shutdown by detecting server exit sooner and removing the 200 ms wait before restoring the terminal. ([#8398](https://github.com/langchain-ai/deepagents/pull/8398), [#8397](https://github.com/langchain-ai/deepagents/pull/8397))
+
+### Dependencies
+
+- `deepagents-acp`: `>=0.1.0,<1.0.0` → `>=0.1.1,<1.0.0`
+- `langchain-anthropic`: `>=1.9.0,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langchain-daytona`: `>=0.0.9` → `>=0.0.10` (`daytona` extra)
+- `langchain-fireworks`: `>=1.8.0,<2.0.0` → `>=1.8.1,<2.0.0` (`fireworks` extra)
+- `langchain-modal`: `>=0.0.8` → `>=0.0.9` (`modal` extra)
+- `langchain-openai`: `>=1.8.8,<2.0.0` → `>=1.8.9,<2.0.0`
+- `langchain-quickjs`: `>=0.4.1,<0.5.0` → `>=0.4.2,<0.5.0`
+- `langchain-runloop`: `>=0.0.7` → `>=0.0.8` (`runloop` extra)
+- `langchain-vercel-sandbox`: `>=0.0.2` → `>=0.0.3` (`vercel` extra)
+- `langgraph-sdk`: `>=0.4.16,<1.0.0` → `>=0.4.17,<1.0.0`
+
+## [0.2.23](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.22...deepagents-code==0.2.23) (2026-12-12)
+
+### Features
+
+- Preserve per-model costs when resuming a session ([#8387](https://github.com/langchain-ai/deepagents/pull/8387)).
+
+### Bug Fixes
+
+- Clear stale partial-cost warnings once the request is priced ([#8383](https://github.com/langchain-ai/deepagents/pull/8383)).
+- Stop legacy hook loader warnings for Hooks v2 files ([#8386](https://github.com/langchain-ai/deepagents/pull/8386)).
+- Keep skipped marketplace entries out of warning logs ([#8388](https://github.com/langchain-ai/deepagents/pull/8388)).
+
+### Performance Improvements
+
+- Reduce time to first paint ([#8384](https://github.com/langchain-ai/deepagents/pull/8384)).
+
 ## [0.2.22](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.21...deepagents-code==0.2.22) (2026-12-12)
 
 ### Features

@@ -104,6 +104,15 @@ def posix_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "_is_windows", lambda: False)
 
 
+@pytest.fixture
+def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Force paste-back OAuth before login binds a loopback socket."""
+    import webbrowser
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(webbrowser, "get", Mock(side_effect=webbrowser.Error))
+
+
 def _self_manages_update_check(request: pytest.FixtureRequest) -> bool:
     """Return whether the test owns app-startup update-check setup."""
     return request.node.get_closest_marker(_UPDATE_CHECK_SELF_MANAGED_MARK) is not None
@@ -615,21 +624,6 @@ def _disable_app_startup_update_checks(
         "deepagents_code.update_check.is_update_check_enabled",
         lambda: False,
     )
-
-
-@pytest.fixture(autouse=True)
-def _disable_server_prespawn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep `run_textual_cli_async` tests from spawning a real server.
-
-    Those tests stub `run_textual_app`, but the prespawn runs before it and
-    would launch a `langgraph dev` subprocess. Tests that cover the prespawn
-    patch it back themselves.
-    """
-
-    async def _no_prespawn(*_: object, **__: object) -> None:
-        await asyncio.sleep(0)
-
-    monkeypatch.setattr("deepagents_code.main._prespawn_server", _no_prespawn)
 
 
 @pytest.fixture(autouse=True)

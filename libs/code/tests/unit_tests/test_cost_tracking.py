@@ -1030,6 +1030,9 @@ class TestCostTrackingMiddleware:
         assert result is not None
         assert result["_session_cost_breakdown"]["request_count"] == 2
         assert result["_session_cost_breakdown"]["priced_request_count"] == 2
+        assert result["_session_cost_breakdown"]["by_model_usd"] == pytest.approx(
+            {f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": result["_session_cost_usd"]}
+        )
 
     def test_zero_cost_breakdown_is_persisted_and_emitted(
         self,
@@ -1062,6 +1065,9 @@ class TestCostTrackingMiddleware:
         assert result["_session_cost_breakdown"]["request_count"] == 1
         assert events[0]["total"] == pytest.approx(0.0)
         assert events[0]["breakdown"]["request_count"] == 1
+        assert events[0]["breakdown"]["by_model_usd"] == {
+            f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": 0.0
+        }
 
     def test_nested_zero_cost_breakdown_transfers_to_parent(
         self,
@@ -1129,7 +1135,7 @@ class TestCostTrackingMiddleware:
 
         completed_state = cast(
             "CostState",
-            {**state, "_session_cost_usd": nested_cost},
+            {**state, **update},
         )
         transfer = middleware.after_agent(completed_state, runtime)
         assert transfer is not None
@@ -1151,6 +1157,9 @@ class TestCostTrackingMiddleware:
         )
         assert parent_update is not None
         assert parent_update["_session_cost_usd"] == pytest.approx(nested_cost)
+        assert parent_update["_session_cost_breakdown"][
+            "by_model_usd"
+        ] == pytest.approx({f"{KNOWN_PROVIDER}:{KNOWN_MODEL}": nested_cost})
 
     def test_sibling_nested_agents_claim_only_their_own_records(
         self,

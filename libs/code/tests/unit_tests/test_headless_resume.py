@@ -129,3 +129,50 @@ async def test_resume_launch_uses_thread_model(
             await resume_launch_model("t-1")
     else:
         assert await resume_launch_model("t-1") == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "spec"),
+    [
+        ("openai:thread", "openai:thread"),
+        ("  openai:thread\n", "openai:thread"),
+        ("thread-alias", "thread-alias"),
+        ("ollama:family:8b", "ollama:family:8b"),
+        ("openrouter:vendor/model", "openrouter:vendor/model"),
+        ("", None),
+        ("   ", None),
+        (None, None),
+        (7, None),
+        (["openai:thread"], None),
+    ],
+)
+async def test_resume_launch_reads_the_spec_as_the_agent_does(
+    monkeypatch: pytest.MonkeyPatch, stored: object, spec: str | None
+) -> None:
+    """The model read before the server spawn matches `coerce_model_spec`.
+
+    The launch path reads the stored spec without the agent middleware stack.
+    For each stored form it must give the value that the agent's reader gives,
+    and the saved default when the thread has no usable spec.
+    """
+    from deepagents_code.client.headless_resume import resume_launch_model
+    from deepagents_code.model_config import ModelConfig
+    from deepagents_code.resume_state import coerce_model_spec
+
+    checkpoint = SimpleNamespace(checkpoint={"channel_values": {"_model_spec": stored}})
+
+    @asynccontextmanager
+    async def checkpointer() -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace(aget_tuple=AsyncMock(return_value=checkpoint))
+
+    monkeypatch.setattr("deepagents_code.sessions.get_checkpointer", checkpointer)
+    monkeypatch.setattr(
+        ModelConfig,
+        "load",
+        classmethod(lambda _cls: ModelConfig(default_model="openai:saved")),
+    )
+    selection = persisted_model({"_model_spec": stored})
+
+    assert coerce_model_spec(stored) == spec
+    assert (selection[0] if selection else None) == spec
+    assert await resume_launch_model("t-1") == (spec or "openai:saved")

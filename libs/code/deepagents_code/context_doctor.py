@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -177,6 +178,29 @@ def _mcp_row(server: MCPServerInfo) -> ContextDoctorRow:
     )
 
 
+def _mcp_rows(servers: Sequence[MCPServerInfo]) -> list[ContextDoctorRow]:
+    rows: list[ContextDoctorRow] = []
+    disabled: dict[str, list[MCPServerInfo]] = defaultdict(list)
+    for server in servers:
+        if server.status == "disabled" and not server.pending_reconnect:
+            disabled[server.error or "disabled"].append(server)
+        else:
+            rows.append(_mcp_row(server))
+    for reason, group in disabled.items():
+        if len(group) == 1:
+            rows.append(_mcp_row(group[0]))
+        else:
+            names = ", ".join(server.name for server in group)
+            rows.append(
+                ContextDoctorRow(
+                    f"MCP: {len(group)} disabled servers",
+                    0,
+                    f"{_bounded(reason).removesuffix('.')}: {names}",
+                )
+            )
+    return rows
+
+
 def build_context_doctor_report(
     *,
     system_prompt: str | None,
@@ -231,7 +255,7 @@ def build_context_doctor_report(
                 detail,
             )
         )
-    rows.extend(_mcp_row(server) for server in mcp_servers)
+    rows.extend(_mcp_rows(mcp_servers))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(
         rows=tuple(rows),

@@ -102,7 +102,16 @@ value is load-bearing: `subprocess.Popen.send_signal` dispatches on it
 exactly, and 0 would mean `CTRL_C_EVENT` instead.
 """
 
-_PROCESS_GROUP_POLL_INTERVAL = 0.05
+_PROCESS_GROUP_POLL_INTERVAL = 0.005
+"""Seconds between probes of a server process group that is shutting down.
+
+Each server stop blocks on this wait, which ends up to one interval after the
+group is gone. The wait has to poll, because a process group has no handle to
+block on. `Popen.wait(timeout=...)` is no substitute: it watches only the
+leader, and on POSIX in CPython 3.14 it sleeps up to 50 ms between its own
+checks. A probe is two system calls, so this interval costs a few milliseconds
+of CPU for each second of waiting.
+"""
 
 _LOG_TAIL_CHARS = 3000
 """Max chars of subprocess log appended to the early-exit `RuntimeError` message.
@@ -225,6 +234,9 @@ def generate_langgraph_json(
     `auth_path` below and THREAT_MODEL.md TB10. `/offload` is served by that
     backend boundary rather than exposed as another client-addressable graph.
 
+    The built-in graph also disables LangGraph's `/mcp` endpoint, which offers
+    graphs as MCP tools and which no dcode client calls.
+
     Args:
         output_dir: Directory to write the config file.
         graph_ref: Python "module:attribute" reference to the graph, where the
@@ -252,6 +264,9 @@ def generate_langgraph_json(
         config["http"] = {
             "app": "deepagents_code.offload_api:app",
             "enable_custom_route_auth": True,
+            # With the endpoint off, the server bootstrap skips the import of
+            # the MCP server SDK that the endpoint is built on.
+            "disable_mcp": True,
         }
     if auth_path:
         config["auth"] = {"path": auth_path}

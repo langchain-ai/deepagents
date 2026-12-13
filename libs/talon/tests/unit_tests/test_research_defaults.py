@@ -24,7 +24,9 @@ def test_install_defaults_preserves_existing_files(tmp_path: Path) -> None:
     fresh = TalonConfig("fresh", tmp_path / "fresh")
     fresh.ensure_home()
     instructions = fresh.home / "AGENTS.md"
-    assert instructions.is_file()
+    guidance = instructions.read_text()
+    assert "Distinguish an unavailable integration from a restriction" in guidance
+    assert "ask only for an unresolved decision that could unblock permitted work." in guidance
     assert instructions.stat().st_mode & 0o777 == 0o600
     assert (fresh.agents_dir / "internal-research" / "AGENTS.md").is_file()
     assert (fresh.agents_dir / "external-research" / "AGENTS.md").is_file()

@@ -1,4 +1,4 @@
-"""Accounting-only transport for JavaScript subagents."""
+"""dcode tool binding and accounting for the QuickJS interpreter."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ import json
 import logging
 import math
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, override
 
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import BaseTool, StructuredTool
 from langchain_quickjs import CodeInterpreterMiddleware
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
@@ -33,6 +34,7 @@ from deepagents_code.thread_ownership import OWNER_KEY
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.messages import ToolMessage
     from langchain_core.runnables import RunnableConfig
     from langgraph.prebuilt.tool_node import ToolCallRequest, ToolRuntime
@@ -55,7 +57,87 @@ def _digest(value: str) -> str:
 
 
 class CostAwareCodeInterpreterMiddleware(CodeInterpreterMiddleware):
-    """Transport cost receipts without caching JavaScript or forwarding state."""
+    """Scope MCP bindings and transport JavaScript subagent cost receipts."""
+
+    _mcp_ptc_bindings: Mapping[str, BaseTool] = MappingProxyType({})
+
+    def bind_mcp_ptc(self, bindings: Mapping[str, BaseTool]) -> None:
+        """Restrict selector-derived names to their original MCP tool bindings."""
+        self._mcp_ptc_bindings = dict(bindings)
+
+    def _accepts_mcp_ptc_binding(self, tool: BaseTool) -> bool:
+        """Reject substitutions for selector-derived names in the live registry.
+
+        Returns:
+            Whether the tool is unrestricted or matches its original binding.
+        """
+        expected = self._mcp_ptc_bindings.get(tool.name)
+        return (
+            expected is None
+            or tool is expected
+            or (
+                isinstance(expected, StructuredTool)
+                and isinstance(tool, StructuredTool)
+                and expected.coroutine is not None
+                and tool.coroutine is expected.coroutine
+                and tool.func is expected.func
+            )
+        )
+
+    @override
+    def wrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelResponse:
+        """Limit QuickJS bindings without changing the model's native tools.
+
+        Returns:
+            The downstream model response.
+        """
+        filtered = self._ptc_request(request)
+        if filtered is request:
+            return super().wrap_model_call(request, handler)
+        return super().wrap_model_call(
+            filtered, lambda prepared: handler(prepared.override(tools=request.tools))
+        )
+
+    @override
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        """Limit QuickJS bindings without changing the model's native tools.
+
+        Returns:
+            The downstream model response.
+        """
+        filtered = self._ptc_request(request)
+        if filtered is request:
+            return await super().awrap_model_call(request, handler)
+        return await super().awrap_model_call(
+            filtered, lambda prepared: handler(prepared.override(tools=request.tools))
+        )
+
+    def _ptc_request(self, request: ModelRequest) -> ModelRequest:
+        """Filter the tools passed to QuickJS's standard model hooks.
+
+        Returns:
+            The request with ineligible bindings removed.
+        """
+        if not self._mcp_ptc_bindings:
+            return request
+        tools = [
+            tool
+            for tool in request.tools
+            if not isinstance(tool, BaseTool) or self._accepts_mcp_ptc_binding(tool)
+        ]
+        return (
+            request
+            if len(tools) == len(request.tools)
+            else request.override(tools=tools)
+        )
 
     @override
     def wrap_tool_call(

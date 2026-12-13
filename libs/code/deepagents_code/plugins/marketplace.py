@@ -12,7 +12,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from deepagents_code.plugins._json import json_object
@@ -44,6 +44,11 @@ if TYPE_CHECKING:
     from typing import IO
 
 logger = logging.getLogger(__name__)
+
+_SUPPORTED_PLUGIN_SOURCES = ", ".join(
+    ("local", *get_args(ExternalPluginRepositorySourceType))
+)
+"""Plugin source types a marketplace entry can use, for skip messages."""
 
 _MARKETPLACE_RELATIVE_PATHS = (
     Path(".claude-plugin") / "marketplace.json",
@@ -716,7 +721,8 @@ def _parse_plugin_source(
     source_type = _external_plugin_repository_source_type(kind)
     if source_type is None:
         warnings.append(
-            f"Skipping marketplace plugin {plugin_name!r}: unsupported source {kind!r}"
+            f"Skipping marketplace plugin {plugin_name!r}: "
+            f"unsupported source {kind!r} (supported: {_SUPPORTED_PLUGIN_SOURCES})"
         )
         return None
     repo, repo_valid = _optional_source_string(
@@ -830,8 +836,11 @@ def _load_marketplace_from_path(root: Path, manifest_path: Path) -> PluginMarket
         for entry in plugins_raw
         if (plugin := _parse_entry(entry, warnings=warnings)) is not None
     )
+    # Skipped entries are third-party catalog content the user never chose, and
+    # the plugin manager shows them from `PluginMarketplace.warnings`, so they
+    # stay out of the warning log that every catalog load would otherwise hit.
     for warning in warnings:
-        logger.warning("%s", warning)
+        logger.debug("%s", warning)
     metadata = json_object(raw.get("metadata"))
     return PluginMarketplace(
         name=name,

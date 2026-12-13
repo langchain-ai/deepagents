@@ -1478,6 +1478,90 @@ def _reduce_message_write_rows(
     return counts
 
 
+async def read_thread_messages(thread_id: str) -> list[Any]:
+    """Read a thread's messages from the local database, without the server.
+
+    The read follows the path the server takes: the latest checkpoint, the
+    nearest `messages` snapshot among its ancestors, the writes after that
+    snapshot, and the writes pending on the latest checkpoint. Every query is a
+    primary-key lookup, so the cost depends on the distance to the snapshot,
+    not on the size of the thread or of the database. The database is opened
+    read-only.
+
+    The result is a preview. The server holds the graph, so only its state is
+    authoritative; compare the two before trusting this one. Any failure
+    raises, and the caller then waits for the server.
+
+    Args:
+        thread_id: Thread to read.
+
+    Returns:
+        The messages, or `[]` when the thread has no checkpoint.
+    """
+    return await asyncio.to_thread(_read_thread_messages, thread_id)
+
+
+def _read_thread_messages(thread_id: str) -> list[Any]:
+    """Blocking part of `read_thread_messages`; runs in a worker thread.
+
+    Returns:
+        The messages, or `[]` when the thread has no checkpoint.
+    """
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    # `mode=ro` makes SQLite refuse every write, so the saver's schema setup
+    # cannot create or change anything.
+    uri = f"{get_db_path().absolute().as_uri()}?mode=ro"
+    config: RunnableConfig = {
+        "configurable": {"thread_id": thread_id, "checkpoint_ns": ""}
+    }
+    with contextlib.closing(
+        sqlite3.connect(uri, uri=True, timeout=_DEFAULT_SQLITE_TIMEOUT)
+    ) as conn:
+        saver = SqliteSaver(conn)
+        head = saver.get_tuple(config)
+        if head is None:
+            return []
+        seed = head.checkpoint["channel_values"].get("messages")
+        deltas: list[Any] = []
+        if seed is None:
+            history = saver.get_delta_channel_history(
+                config=head.config, channels=["messages"]
+            )["messages"]
+            seed = history.get("seed")
+            deltas = [value for _task, _channel, value in history["writes"]]
+        deltas += [
+            value
+            for _task, channel, value in head.pending_writes or []
+            if channel == "messages"
+        ]
+    return _replay_messages(seed, deltas)
+
+
+def _replay_messages(seed: object, deltas: list[Any]) -> list[Any]:
+    """Apply `messages` writes to the snapshot that they follow.
+
+    Args:
+        seed: Snapshot from a checkpoint, or `None` when the thread has none.
+        deltas: Write values after the snapshot, oldest first.
+
+    Returns:
+        The messages left after reducing the deltas.
+
+    Raises:
+        TypeError: If the snapshot does not hold a message list.
+    """
+    from langgraph.types import Overwrite
+
+    # A snapshot checkpoint wraps the list. A checkpoint from before the delta
+    # channel stores the list bare.
+    value = getattr(seed, "value", seed)
+    if value is not None and not isinstance(value, list):
+        msg = f"Unsupported `messages` snapshot: {type(value).__name__}"
+        raise TypeError(msg)
+    return _messages_from_deltas([Overwrite(value=value or []), *deltas])
+
+
 def _visible_message_count(messages: list[object]) -> int:
     """Count messages that appear in user-facing thread history.
 
@@ -1490,9 +1574,18 @@ def _visible_message_count(messages: list[object]) -> int:
 def _count_messages_from_deltas(deltas: list[Any]) -> int:
     """Count messages from an ordered list of `messages`-channel write deltas.
 
+    Returns:
+        Number of visible messages after reducing the deltas.
+    """
+    return _visible_message_count(cast("list[object]", _messages_from_deltas(deltas)))
+
+
+def _messages_from_deltas(deltas: list[Any]) -> list[Any]:
+    """Reduce an ordered list of `messages`-channel write deltas.
+
     Fast path: appends and full-clears (`REMOVE_ALL_MESSAGES`, `Overwrite`) fold
     into one `add_messages` pass — O(n) instead of the O(n^2) incremental fold,
-    so threads with thousands of writes count in milliseconds. For these ops the
+    so threads with thousands of writes reduce in milliseconds. For these ops the
     single-pass result is count-equivalent to the sequential fold (both dedup by
     ID, and clears collapse to the post-clear tail).
 
@@ -1506,7 +1599,7 @@ def _count_messages_from_deltas(deltas: list[Any]) -> int:
     histories, so the common case stays on the fast path.
 
     Returns:
-        Number of messages after reducing the deltas.
+        Messages left after reducing the deltas.
     """
     from langchain_core.messages import RemoveMessage
     from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
@@ -1534,19 +1627,18 @@ def _count_messages_from_deltas(deltas: list[Any]) -> int:
 
     if not needs_exact_fold:
         try:
-            reduced = cast("list[Any]", add_messages([], buffer))
-            return _visible_message_count(cast("list[object]", reduced))
+            return cast("list[Any]", add_messages([], buffer))
         except Exception:
             logger.debug(
                 "Batched message-count fold failed; using sequential fold",
                 exc_info=True,
             )
 
-    return _incremental_message_count(deltas)
+    return _incremental_messages(deltas)
 
 
-def _incremental_message_count(deltas: list[Any]) -> int:
-    """Count messages by folding deltas sequentially through `add_messages`.
+def _incremental_messages(deltas: list[Any]) -> list[Any]:
+    """Reduce deltas by folding them sequentially through `add_messages`.
 
     Exact reference reduction: applies one delta at a time, resetting on
     `Overwrite` and skipping any delta the reducer rejects (e.g. a delete for an
@@ -1554,7 +1646,7 @@ def _incremental_message_count(deltas: list[Any]) -> int:
     a matching count.
 
     Returns:
-        Number of messages after the sequential fold.
+        Messages left after the sequential fold.
     """
     from langgraph.graph.message import add_messages
     from langgraph.types import Overwrite
@@ -1573,7 +1665,7 @@ def _incremental_message_count(deltas: list[Any]) -> int:
                 exc_info=True,
             )
             continue
-    return _visible_message_count(cast("list[object]", reduced))
+    return reduced
 
 
 def _summarize_checkpoint(data: object) -> _CheckpointSummary:
@@ -2260,6 +2352,7 @@ async def list_threads_command(
 
     from rich.markup import escape as escape_markup
     from rich.table import Table
+    from rich.text import Text
 
     from deepagents_code import theme
     from deepagents_code.config import console
@@ -2331,7 +2424,7 @@ async def list_threads_command(
     for t in threads:
         row: list[str] = [
             t["thread_id"],
-            escape_markup(t.get("thread_name") or ""),
+            t.get("thread_name") or "",
             t["agent_name"] or "unknown",
             str(t.get("message_count", 0)),
         ]
@@ -2349,7 +2442,9 @@ async def list_threads_command(
                     prompt,
                 ]
             )
-        table.add_row(*row)
+        # Cells hold stored user data (prompts, paths, branch names); `Text`
+        # renders them literally so brackets can't be parsed as markup.
+        table.add_row(*(Text(cell) for cell in row))
 
     console.print()
     console.print(table)

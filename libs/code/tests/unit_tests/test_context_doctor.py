@@ -78,6 +78,22 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
             status="error",
             error="connection [failed]",
         ),
+        *(
+            MCPServerInfo(
+                name=name,
+                transport="http",
+                status="disabled",
+                error="Disabled by user (F2 to re-enable).",
+            )
+            for name in ("notion", "slack")
+        ),
+        MCPServerInfo(
+            name="github",
+            transport="http",
+            status="disabled",
+            error="Reconnect to load tools.",
+            pending_reconnect=True,
+        ),
     ]
 
     report = build_context_doctor_report(
@@ -97,6 +113,16 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
     assert "MCP: docs (1 tool)" in rendered
     assert "MCP: broken*server" in rendered
     assert "connection [failed]" in rendered
+    disabled_row = next(
+        line
+        for line in rendered.splitlines()
+        if line.startswith("MCP: 2 disabled servers")
+    )
+    assert "~0" in disabled_row
+    assert "notion, slack" in disabled_row
+    assert rendered.count("F2 to re-enable") == 1
+    assert "MCP: github" in rendered
+    assert "Reconnect to load tools." in rendered
     assert "Provider-reported context" in rendered
 
 

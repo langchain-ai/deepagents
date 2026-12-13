@@ -106,6 +106,24 @@ def pad(row: Row, width: int) -> tuple[tuple[Content, bool | None], ...]:
     return (*row.parts, (fill, None))
 
 
+def stack_block(rows: list[Row], block: Block, previous: int | None) -> int:
+    """Stack one block under `rows`, collapsing adjacent margins like Textual.
+
+    Args:
+        rows: Rows stacked so far, extended in place.
+        block: The block to add.
+        previous: Bottom margin of the block above, or `None` for the first
+            block, whose top margin stays.
+
+    Returns:
+        The block's bottom margin, for the next block to collapse with.
+    """
+    gap = block.top if previous is None else max(previous, block.top)
+    rows.extend(blank() for _ in range(gap))
+    rows.extend(block.rows)
+    return block.bottom
+
+
 def stack(blocks: list[Block]) -> list[Row]:
     """Stack blocks vertically, collapsing adjacent margins like Textual.
 
@@ -118,9 +136,6 @@ def stack(blocks: list[Block]) -> list[Row]:
     rows: list[Row] = []
     previous: int | None = None
     for block in blocks:
-        gap = block.top if previous is None else max(previous, block.top)
-        rows.extend(blank() for _ in range(gap))
-        rows.extend(block.rows)
-        previous = block.bottom
+        previous = stack_block(rows, block, previous)
     rows.extend(blank() for _ in range(previous or 0))
     return rows

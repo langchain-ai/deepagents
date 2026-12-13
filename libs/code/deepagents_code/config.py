@@ -27,7 +27,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from deepagents_code._constants import (
     FIREWORKS_PROVIDER_ID_PREFIX,
@@ -2558,6 +2557,10 @@ def _resolve_editable_info() -> tuple[bool, str | None]:
             if editable:
                 url = data.get("url", "")
                 if url.startswith("file://"):
+                    # Deferred: `urllib.request` imports `http.client`, and
+                    # only an editable install reaches this line.
+                    from urllib.request import url2pathname
+
                     path = _contract_editable_path(url2pathname(urlparse(url).path))
     except PackageNotFoundError, FileNotFoundError, json.JSONDecodeError, TypeError:
         logger.debug(

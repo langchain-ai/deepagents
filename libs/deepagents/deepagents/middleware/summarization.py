@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import hashlib
 import inspect
 import logging
@@ -70,10 +71,12 @@ import mimetypes
 import urllib.parse
 import uuid
 import warnings
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Never, NotRequired, cast
 
+from langchain.agents.middleware.internal_call_transformer import internal_call_metadata
 from langchain.agents.middleware.summarization import (
     _DEFAULT_MESSAGES_TO_KEEP,
     _DEFAULT_TRIM_TOKEN_LIMIT,
@@ -98,6 +101,9 @@ from langchain_core.messages import (
     get_buffer_string,
 )
 from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.runnables.config import ensure_config, merge_configs, var_child_runnable_config
+from langgraph.constants import TAG_NOSTREAM
+from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from pydantic import BaseModel
 from typing_extensions import TypedDict
@@ -131,6 +137,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.summarization import Summarizer
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain.chat_models import BaseChatModel
+    from langchain_core.runnables import RunnableConfig
     from langchain_core.tools import BaseTool
 
     from deepagents.backends.protocol import BackendProtocol, FileUploadResponse
@@ -139,6 +146,19 @@ logger = logging.getLogger(__name__)
 
 _OUTPUT_RESERVE_CAP_DIVISOR = 4
 """Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
+
+_AGENT_CALL: contextvars.ContextVar[tuple[ModelRequest, Callable[[ModelRequest], Any]] | None] = contextvars.ContextVar(
+    "deepagents_summarized_agent_call", default=None
+)
+"""The agent's model request being compacted, with the handler that sends it."""
+
+_AGENT_PROMPT_SUMMARY_PREFIX = (
+    "Pause the task for this one reply: the older part of the conversation above is about to be "
+    "replaced by a summary, and you write that summary now. Do not call any tools. Reply with only "
+    "the summary.\n\n"
+)
+
+_AGENT_PROMPT_SUMMARY_FAILED = "Summary through the agent's prompt failed; summarizing standalone."
 
 
 class CompactConversationSchema(BaseModel):
@@ -657,6 +677,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         trim_tokens_to_summarize: int | None = _DEFAULT_TRIM_TOKEN_LIMIT,
         truncate_args_settings: TruncateArgsSettings | None = None,
         summarizer: Summarizer | None = None,
+        reuse_agent_prompt: bool = True,
         **deprecated_kwargs: Any,
     ) -> None:
         """Initialize summarization middleware with backend support.
@@ -740,6 +761,17 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
                         middleware=[summarization],  # replaces the default
                     )
                     ```
+            reuse_agent_prompt: Write automatic summaries as a continuation of the
+                agent's own request, so provider prompt caching covers the history.
+
+                The summary request goes through the agent's model-call handler with
+                the same system prompt, tools, and messages, followed by the summary
+                instructions. Inner middleware sees it, tagged with
+                `lc_source: summarization` metadata. It falls back to the standalone
+                summary when `summarizer` is set, the agent calls another model, the
+                request would not fit, the call fails, or the reply is not plain text.
+                Calls outside a model call, such as `compact_conversation`, always
+                summarize standalone.
 
         Raises:
             TypeError: If the removed `history_path_prefix` argument is provided.
@@ -772,6 +804,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             summarizer=summarizer,
             **deprecated_kwargs,
         )
+
+        self._reuse_agent_prompt = reuse_agent_prompt and summarizer is None
 
         # Whether the configured token counter accepts a `tools` kwarg. Resolved
         # once here (the counter is fixed after construction) so the per-call
@@ -834,11 +868,65 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
 
     def _create_summary(self, messages_to_summarize: list[AnyMessage]) -> str:
         """Generate summary for the given messages."""
+        if (call := self._agent_prompt_summary_call()) is not None:
+            request, handler = call
+            try:
+                with _summary_call_config():
+                    summary = _summary_text(handler(request))
+            except GraphBubbleUp:
+                raise
+            except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
+                logger.warning(_AGENT_PROMPT_SUMMARY_FAILED, exc_info=True)
+                summary = None
+            if summary:
+                return summary
         return self._lc_helper._create_summary(messages_to_summarize)
 
     async def _acreate_summary(self, messages_to_summarize: list[AnyMessage]) -> str:
         """Generate summary for the given messages (async)."""
+        if (call := self._agent_prompt_summary_call()) is not None:
+            request, handler = call
+            try:
+                with _summary_call_config():
+                    summary = _summary_text(await handler(request))
+            except GraphBubbleUp:
+                raise
+            except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
+                logger.warning(_AGENT_PROMPT_SUMMARY_FAILED, exc_info=True)
+                summary = None
+            if summary:
+                return summary
         return await self._lc_helper._acreate_summary(messages_to_summarize)
+
+    @contextmanager
+    def _sharing_agent_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Any],
+        *,
+        overflowed: bool,
+    ) -> Generator[None]:
+        """Expose the agent's request to the summary call made while compacting it."""
+        if not self._reuse_agent_prompt or overflowed:
+            yield
+            return
+        token = _AGENT_CALL.set((request, handler))
+        try:
+            yield
+        finally:
+            _AGENT_CALL.reset(token)
+
+    def _agent_prompt_summary_call(self) -> tuple[ModelRequest, Callable[[ModelRequest], Any]] | None:
+        """Return the summary request that continues the agent's prompt, if it can be sent."""
+        if (call := _AGENT_CALL.get()) is None:
+            return None
+        request, handler = call
+        if not request.messages or not _same_model(request.model, self.model):
+            return None
+        instructions = _AGENT_PROMPT_SUMMARY_PREFIX + self._lc_helper.summary_prompt.format(messages="Every message above this one.")
+        summary_request = request.override(messages=[*request.messages, HumanMessage(content=instructions)])
+        tokens = self._count_tokens(summary_request.messages, summary_request.system_message, summary_request.tools)
+        return None if self._over_budget(summary_request, tokens) else (summary_request, handler)
 
     def _resolve_session_id(self, state: Mapping[str, Any]) -> tuple[str, bool]:
         """Resolve the history-file id and whether this call created it.
@@ -1764,7 +1852,8 @@ A condensed summary follows:
             warnings.warn(msg, stacklevel=2)
 
         # Generate summary
-        summary = self._create_summary(offloaded_media_messages)
+        with self._sharing_agent_call(request.override(messages=truncated_messages), handler, overflowed=overflow_error is not None):
+            summary = self._create_summary(offloaded_media_messages)
 
         # Build summary message with file path reference
         new_messages = self._build_new_messages_with_path(summary, file_path)
@@ -1889,10 +1978,11 @@ A condensed summary follows:
 
         # Offload to backend and generate summary concurrently -- they are independent.
         # If offload fails, summarization still proceeds (with file_path=None).
-        file_path, summary = await asyncio.gather(
-            self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
-            self._acreate_summary(offloaded_media_messages),
-        )
+        with self._sharing_agent_call(request.override(messages=truncated_messages), handler, overflowed=overflow_error is not None):
+            file_path, summary = await asyncio.gather(
+                self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
+                self._acreate_summary(offloaded_media_messages),
+            )
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
             logger.error(msg)
@@ -1946,6 +2036,35 @@ A condensed summary follows:
             model_response=response,
             command=Command(update=update),
         )
+
+
+def _same_model(agent: BaseChatModel, summary: BaseChatModel) -> bool:
+    """Whether the agent's request goes to the model configured to write summaries."""
+    if agent is summary:
+        return True
+    names = [getattr(model, "model_name", None) or getattr(model, "model", None) for model in (agent, summary)]
+    return type(agent) is type(summary) and names[0] is not None and names[0] == names[1]
+
+
+@contextmanager
+def _summary_call_config() -> Generator[None]:
+    """Tag the summary model call as internal, so it is neither streamed nor kept."""
+    extra: RunnableConfig = {"metadata": {"lc_source": "summarization", **internal_call_metadata()}, "tags": [TAG_NOSTREAM]}
+    token = var_child_runnable_config.set(merge_configs(ensure_config(), extra))
+    try:
+        yield
+    finally:
+        var_child_runnable_config.reset(token)
+
+
+def _summary_text(response: ModelResponse | ExtendedModelResponse) -> str | None:
+    """The reply's text, or `None` when it called a tool or wrote nothing."""
+    if isinstance(response, ExtendedModelResponse):
+        response = response.model_response
+    message = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
+    if message is None or message.tool_calls:
+        return None
+    return message.text.strip() or None
 
 
 SummarizationMiddleware = _DeepAgentsSummarizationMiddleware

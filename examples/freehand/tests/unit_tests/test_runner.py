@@ -47,7 +47,8 @@ def test_incorrect_answers_fail() -> None:
     assert not runner.passed('{"west":95,"east":56}', {"east": 56, "west": 83})
 
 
-def test_shared_dataset_and_offline_evaluation() -> None:
+@pytest.mark.parametrize("expanded", [False, True])
+def test_shared_dataset_and_offline_evaluation(expanded: bool) -> None:
     from uuid import UUID, uuid4
     from langsmith import Client
     from langsmith.schemas import Example
@@ -64,9 +65,9 @@ def test_shared_dataset_and_offline_evaluation() -> None:
 
     store.create_dataset.return_value.id = dataset_id
     store.create_examples.side_effect = save
-    data = experiment.examples(store, "fixture")
+    data = experiment.examples(store, "fixture", expanded=expanded)
     store.has_dataset.return_value = True
-    assert experiment.examples(store, "fixture") == data
+    assert experiment.examples(store, "fixture", expanded=expanded) == data
     store.create_examples.assert_called_once()
     with patch.object(runner, "run", return_value={"answer": "{}"}) as run:
         experiment.experiment(
@@ -77,7 +78,9 @@ def test_shared_dataset_and_offline_evaluation() -> None:
             "snapshot",
             upload=False,
         )
-    assert run.call_count == len(experiment.CASES)
+    assert run.call_count == (12 if expanded else 4)
+    for call, row in zip(run.call_args_list, data, strict=True):
+        assert row.inputs and call.args[4] == row.inputs["files"]
     store.list_examples.return_value.pop()
     with pytest.raises(ValueError, match="Dataset differs"):
-        experiment.examples(store, "fixture")
+        experiment.examples(store, "fixture", expanded=expanded)

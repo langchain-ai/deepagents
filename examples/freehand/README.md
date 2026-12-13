@@ -36,3 +36,7 @@ done
 The first invocation creates the dataset if needed. Both runs verify the same prompts, files, and references and reuse the same example IDs. Use a new name for changed fixtures. Each arm runs four cases sequentially: CSV totals, a two-file join, duplicate errors in a noisy log, and a Python pricing boundary bug. Budget for eight sandbox sessions plus model calls. The dataset and traces contain synthetic file contents and model outputs.
 
 Open the printed experiment links or select `freehand-stock-*` and `freehand-minimal-*` in the dataset's Experiments tab and click Compare. Check `correct` (1 or 0), then inspect paired traces and token usage. Root latency includes sandbox setup and teardown; `seconds` measures agent execution only. Check run errors separately from wrong answers. These four cases are a wiring check, not evidence of superiority.
+
+## Run the larger suite
+
+Replace `--dataset freehand-smoke-v1` with `--challenge` in the loop above. This uses `freehand-challenge-v1` without changing the smoke dataset. Each arm runs 12 new tasks: four program analysis problems, four data reconciliation problems, and four evidence searches across 16,000 log lines each. Budget for 24 sandbox sessions per model. Large files test selective retrieval but do not guarantee context compaction.

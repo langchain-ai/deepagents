@@ -5,6 +5,7 @@ import argparse
 from langsmith import Client
 from langsmith.schemas import Example
 
+import challenge
 import runner
 
 CASES = {
@@ -39,14 +40,29 @@ CASES = {
 }
 
 
-def examples(client: Client, name: str) -> list[Example]:
+def examples(client: Client, name: str, *, expanded: bool = False) -> list[Example]:
     """Reuse identical example IDs and fail closed on edited or incomplete datasets."""
+    cases = challenge.CASES if expanded else CASES
     rows = [
         {
-            "inputs": {"case": key, "task": task, "files": files},
+            "inputs": {
+                "case": key,
+                "task": task
+                + (
+                    " Use /tmp/archive-*.log in ascending line ID order."
+                    if key.startswith("evidence-")
+                    else ""
+                )
+                + (
+                    " Reply only with a JSON object with integer values."
+                    if expanded
+                    else ""
+                ),
+                "files": files,
+            },
             "outputs": {"expected": expected},
         }
-        for key, (task, files, expected) in CASES.items()
+        for key, (task, files, expected) in cases.items()
     ]
     if not client.has_dataset(dataset_name=name):
         dataset = client.create_dataset(name)
@@ -85,9 +101,11 @@ def experiment(
 ) -> None:
     """Keep reference answers outside the agent's inputs."""
 
+    fixtures = CASES | challenge.CASES
+
     def target(inputs: dict) -> dict[str, object]:
         return runner.run(
-            model, arm, snapshot, inputs["task"], CASES[inputs["case"]][1]
+            model, arm, snapshot, inputs["task"], fixtures[inputs["case"]][1]
         )
 
     results = client.evaluate(
@@ -112,11 +130,19 @@ if __name__ == "__main__":
     parser.add_argument("arm", choices=["stock", "minimal"])
     parser.add_argument("--model", required=True)
     parser.add_argument("--snapshot", required=True)
-    parser.add_argument("--dataset", default="freehand-smoke-v1")
+    parser.add_argument("--dataset")
+    parser.add_argument("--challenge", action="store_true")
     args = parser.parse_args()
     if ":" not in args.model:
         parser.error("Specify provider:model")
     client = Client()
+    name = args.dataset or (
+        "freehand-challenge-v1" if args.challenge else "freehand-smoke-v1"
+    )
     experiment(
-        client, examples(client, args.dataset), args.arm, args.model, args.snapshot
+        client,
+        examples(client, name, expanded=args.challenge),
+        args.arm,
+        args.model,
+        args.snapshot,
     )

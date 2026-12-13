@@ -47,6 +47,7 @@ from deepagents.middleware._prompt_caching import append_prompt_caching_middlewa
 from deepagents.middleware._state import private_state_field_names
 from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 from deepagents.middleware.async_subagents import AsyncSubAgent, AsyncSubAgentMiddleware
+from deepagents.middleware.configuration_update import ConfigurationUpdateMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -1030,6 +1031,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     deepagent_middleware.append(UnsupportedContentMiddleware())
     # In the tail, so a caller's `ModelFallbackMiddleware` catches refusals first.
     deepagent_middleware.append(ModelRefusalMiddleware())
+    # Innermost, so it sees the model and effort that caller middleware picked
+    # and the summarized history.
+    deepagent_middleware.append(ConfigurationUpdateMiddleware())
     deepagent_middleware = _apply_excluded_middleware(
         deepagent_middleware,
         _profile,

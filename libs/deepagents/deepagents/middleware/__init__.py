@@ -52,6 +52,10 @@ from deepagents.middleware.async_subagents import (
     AsyncSubAgentMiddleware,
     TaskEvent,
 )
+from deepagents.middleware.configuration_update import (
+    ConfigurationUpdateMiddleware,
+    without_configuration_updates,
+)
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.rubric import (
@@ -88,6 +92,7 @@ __all__ = [
     "AsyncSubAgent",
     "AsyncSubAgentMiddleware",
     "CompiledSubAgent",
+    "ConfigurationUpdateMiddleware",
     "CriterionEval",
     "CriterionFail",
     "CriterionPass",
@@ -111,4 +116,5 @@ __all__ = [
     "TaskEvent",
     "UnsupportedContentMiddleware",
     "create_summarization_tool_middleware",
+    "without_configuration_updates",
 ]

@@ -108,7 +108,7 @@ async def test_summary_falls_back_when_the_reply_is_not_a_summary(*, asynchronou
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("case", ["summarizer", "other_model", "over_budget", "disabled", "response_format", "tool_choice"])
+@pytest.mark.parametrize("case", ["summarizer", "other_model", "over_budget", "disabled", "response_format", "tool_choice", "dict_tool_choice"])
 async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, asynchronous: bool, case: str) -> None:
     request = _request(limit=3000 if case == "over_budget" else 100000)
     kwargs: dict[str, object] = {}
@@ -123,6 +123,8 @@ async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, async
         request = request.override(response_format=ToolStrategy(Answer))
     elif case == "tool_choice":
         request = request.override(tool_choice="any")
+    elif case == "dict_tool_choice":
+        request = request.override(tool_choice={"type": "tool", "name": "search"})
     sent, handler = _replying()
 
     result = await _invoke(middleware, request, handler, asynchronous=asynchronous)

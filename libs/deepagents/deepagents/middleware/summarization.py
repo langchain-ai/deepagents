@@ -2049,7 +2049,7 @@ def _same_model(agent: BaseChatModel, summary: BaseChatModel) -> bool:
 
 def _constrains_reply(request: ModelRequest) -> bool:
     """Whether the request forces a structured output or tool call, which a summary reply cannot satisfy."""
-    return request.response_format is not None or request.tool_choice not in {None, "auto", "none"}
+    return request.response_format is not None or request.tool_choice not in (None, "auto", "none")
 
 
 @contextmanager

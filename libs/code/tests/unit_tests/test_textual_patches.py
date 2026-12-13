@@ -8,10 +8,17 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import io
 import os
 import random
+import selectors
+import signal
 import subprocess
 import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -29,9 +36,9 @@ from deepagents_code import _textual_patches  # triggers patch
 from deepagents_code.tui.widgets.diff import _DiffRowStatic
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
-    from pathlib import Path
+    from collections.abc import AsyncIterator, Callable, Iterator
 
+    from textual.drivers.linux_driver import LinuxDriver
     from textual.message import Message
     from textual.pilot import Pilot
 
@@ -259,8 +266,7 @@ class TestDetachedHitGuard:
     async def test_mouse_down_on_detached_widget_does_not_crash(self) -> None:
         """A press on a widget pruned since the last repaint must be ignored.
 
-        `Markdown.update` — which `MarkdownStream` runs on every streaming
-        assistant message — detaches its old blocks while the compositor still
+        `Markdown.update` detaches its old blocks while the compositor still
         reports them as visible. `_detach` is exactly what Textual calls during
         that prune, so calling it directly pins the race window deterministically
         instead of spinning the event loop until it happens to be observed.
@@ -798,6 +804,199 @@ def test_timer_patch_leaves_an_unverified_loop_in_place(
     )
     result = subprocess.run(
         [sys.executable, "-c", code, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+class KeyRecorderApp(App[None]):
+    """App that records the keys its driver posts, without running."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: asyncio.Queue[str] = asyncio.Queue()
+
+    def post_message(self, message: Message) -> bool:
+        if isinstance(message, events.Key):
+            self.keys.put_nowait(message.key)
+        return True
+
+
+def _open_descriptors() -> set[str]:
+    return {entry.name for entry in Path("/dev/fd").iterdir()}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Textual has no `LinuxDriver`")
+class TestInputThreadStop:
+    """The driver stops its input thread without a `select` timeout."""
+
+    KEY_WAIT = 10
+    """Seconds to wait for a key that must arrive."""
+
+    STOCK_STOP = 0.1
+    """Seconds that the stock driver needs at least to stop its input thread.
+
+    Its last `select(0.1)` watches nothing, so it always sleeps this long.
+    """
+
+    SELECT_LIMIT = 1024
+    """First descriptor number that `select` rejects, on Linux and macOS."""
+
+    @pytest.fixture
+    async def terminal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> AsyncIterator[tuple[LinuxDriver, KeyRecorderApp, int]]:
+        """Yield a real driver on a pty, its app, and the other pty end."""
+        import pty
+
+        from textual.drivers.linux_driver import LinuxDriver
+
+        primary, secondary = pty.openpty()
+        # The driver reads input from `sys.__stdin__` and renders to
+        # `sys.__stderr__`. It also takes the process signal handlers.
+        stdin = SimpleNamespace(fileno=lambda: secondary, isatty=lambda: True)
+        monkeypatch.setattr(sys, "__stdin__", stdin)
+        monkeypatch.setattr(sys, "__stderr__", io.StringIO())
+        monkeypatch.setattr(signal, "signal", lambda *_: None)
+        app = KeyRecorderApp()
+        driver = LinuxDriver(app)
+        try:
+            yield driver, app, primary
+        finally:
+            driver.disable_input()
+            driver.close()
+            os.close(primary)
+            os.close(secondary)
+
+    @pytest.fixture
+    def descriptors_past_select_limit(self) -> Iterator[None]:
+        """Let the process open more files than `select` accepts."""
+        import resource
+
+        wanted = self.SELECT_LIMIT + 16
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft >= wanted:
+            yield
+            return
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
+        except OSError, ValueError:
+            pytest.skip("the process cannot open more files than `select` accepts")
+        try:
+            yield
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    async def test_quit_and_suspend_do_not_wait_for_a_select_timeout(
+        self, terminal: tuple[LinuxDriver, KeyRecorderApp, int]
+    ) -> None:
+        """Textual restores the terminal only after the input thread stops."""
+        driver, app, primary = terminal
+        stops = []
+        for stop in (
+            driver.suspend_application_mode,
+            driver.suspend_application_mode,
+            driver.stop_application_mode,
+        ):
+            driver.start_application_mode()
+            os.write(primary, b"x")
+            await asyncio.wait_for(app.keys.get(), self.KEY_WAIT)
+            started = time.perf_counter()
+            stop()
+            stops.append(time.perf_counter() - started)
+
+        # One fast stop proves the wake-up, because the stock driver has none.
+        # The minimum keeps a loaded machine from failing the test.
+        assert min(stops) < self.STOCK_STOP / 2
+
+    async def test_input_returns_after_resume_and_stop_leaks_nothing(
+        self, terminal: tuple[LinuxDriver, KeyRecorderApp, int]
+    ) -> None:
+        """Each input thread owns two sockets, which must go away with it."""
+        driver, app, primary = terminal
+        threads = set(threading.enumerate())
+        descriptors = _open_descriptors()
+
+        driver.start_application_mode()
+        os.write(primary, b"a")
+        assert await asyncio.wait_for(app.keys.get(), self.KEY_WAIT) == "a"
+        driver.suspend_application_mode()
+        driver.resume_application_mode()
+        os.write(primary, b"b")
+        assert await asyncio.wait_for(app.keys.get(), self.KEY_WAIT) == "b"
+        driver.stop_application_mode()
+        driver.close()
+
+        # Garbage from another test can close a descriptor at any time, so
+        # check only that nothing new stays behind.
+        assert set(threading.enumerate()) <= threads
+        assert _open_descriptors() <= descriptors
+
+    def test_wait_without_input_lasts_when_no_stop_is_requested(self) -> None:
+        """Only a stop request ends a wait early, so no input loop can spin."""
+        from textual.drivers import linux_driver
+
+        wait = 0.05
+        selector = linux_driver.selectors.SelectSelector()
+        try:
+            started = time.perf_counter()
+            ready = selector.select(wait)
+            waited = time.perf_counter() - started
+        finally:
+            selector.close()
+
+        assert ready == []
+        assert waited >= wait * 0.8
+
+    @pytest.mark.usefixtures("descriptors_past_select_limit")
+    def test_input_is_read_past_the_select_descriptor_limit(self) -> None:
+        """A process with more than 1024 open files must still read input.
+
+        `select` rejects a descriptor above its set size. Stock Textual gives
+        it only stdin, so a wake-up socket with a high number must not reach
+        it: the input thread would fail on each pass.
+        """
+        from textual.drivers import linux_driver
+
+        reader, writer = os.pipe()
+        held = [os.dup(reader)]
+        try:
+            while held[-1] < self.SELECT_LIMIT:
+                held.append(os.dup(reader))
+            descriptors = _open_descriptors()
+            selector = linux_driver.selectors.SelectSelector()
+            try:
+                selector.register(reader, selectors.EVENT_READ)
+                os.write(writer, b"x")
+                ready = selector.select(self.KEY_WAIT)
+            finally:
+                selector.close()
+
+            assert [key.fd for key, _ in ready] == [reader]
+            assert _open_descriptors() <= descriptors
+        finally:
+            for descriptor in (*held, reader, writer):
+                os.close(descriptor)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Textual has no `LinuxDriver`")
+def test_unexpected_input_loop_keeps_stock_driver_names() -> None:
+    """A driver module with another shape must keep both of its names."""
+    code = (
+        "import threading, types\n"
+        "from textual.drivers import linux_driver\n"
+        "other = types.SimpleNamespace()\n"
+        "linux_driver.selectors = other\n"
+        "import deepagents_code._textual_patches\n"
+        "assert linux_driver.selectors is other\n"
+        "assert linux_driver.Event is threading.Event\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         timeout=30,

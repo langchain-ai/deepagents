@@ -3352,8 +3352,8 @@ async def execute_task_textual(
                                         await adapter._set_spinner("Thinking")
 
                                 # Append just the new text chunk for smoother
-                                # streaming (uses MarkdownStream internally for
-                                # better performance)
+                                # streaming (the widget re-parses only its last
+                                # block)
                                 await current_msg.append_content(text)
                                 _notify_user_visible_output_started()
 
@@ -4829,7 +4829,7 @@ async def _flush_assistant_text_ns(
 ) -> None:
     """Flush accumulated assistant text for a specific namespace.
 
-    Finalizes the streaming by stopping the MarkdownStream.
+    Finalizes the streaming by stopping the message's stream.
     If no message exists yet, creates one with the full content.
     """
     if not text.strip():

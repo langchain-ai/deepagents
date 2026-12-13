@@ -183,6 +183,126 @@ class TestFuzzySearch:
             )
             assert actual == expected, query
 
+    @pytest.mark.parametrize("limit", [1, 2, 3, 5, 10])
+    @pytest.mark.parametrize("include_dotfiles", [False, True])
+    def test_small_limit_matches_reference_ranking(
+        self, include_dotfiles: bool, limit: int
+    ) -> None:
+        """A small limit returns the top of the full reference ranking.
+
+        With a small limit, `_fuzzy_search` skips fuzzy scoring when substring
+        matches fill the result. Otherwise it skips each file that cannot score
+        above the weakest fuzzy match it holds. Neither skip may change the
+        result.
+        """
+        for query in _RANKING_QUERIES:
+            expected = _reference_fuzzy_search(
+                query, _RANKING_CORPUS, include_dotfiles=include_dotfiles
+            )[:limit]
+            actual = _fuzzy_search(
+                query, _RANKING_CORPUS, limit=limit, include_dotfiles=include_dotfiles
+            )
+            assert actual == expected, query
+
+    def test_fuzzy_matches_fill_slots_after_substring_matches(self) -> None:
+        """Each limit returns the top of one ranking: substring, then fuzzy.
+
+        A substring match ranks above every fuzzy match, also when the query is
+        only in a directory name. The best fuzzy matches fill the slots that
+        remain, wherever they are in the file list.
+        """
+        files = [
+            "docs/chta.md",  # fuzzy
+            "src/chat_models.py",  # start of the filename
+            "notes/cha.txt",  # best fuzzy match
+            "chat/README.md",  # directory only, start of the path
+            "web/mychat.css",  # inside the filename
+            "lib/cat.py",  # fuzzy
+            "web/snapchat/app.ts",  # directory only, inside a name
+            "tests/test_chat.py",  # filename, after `_`
+            "src/caht.py",  # fuzzy, same score as `docs/chta.md`
+        ]
+        ranking = [
+            "src/chat_models.py",
+            "tests/test_chat.py",
+            "web/mychat.css",
+            "chat/README.md",
+            "web/snapchat/app.ts",
+            "notes/cha.txt",
+            "lib/cat.py",
+            "docs/chta.md",
+            "src/caht.py",
+        ]
+        for limit in range(len(files) + 2):
+            assert _fuzzy_search("chat", files, limit=limit) == ranking[:limit], limit
+
+    def test_equal_scores_keep_file_list_order(self) -> None:
+        """Files with the same score stay in file-list order at every limit."""
+        files = [
+            "c/wdiget.py",  # fuzzy
+            "b/widget.py",  # substring
+            "a/wdiget.py",  # fuzzy
+            "a/widget.py",  # substring
+            "b/wdiget.py",  # fuzzy
+        ]
+        ranking = [
+            "b/widget.py",
+            "a/widget.py",
+            "c/wdiget.py",
+            "a/wdiget.py",
+            "b/wdiget.py",
+        ]
+        for limit in range(len(files) + 1):
+            assert _fuzzy_search("widget", files, limit=limit) == ranking[:limit], limit
+
+    def test_higher_of_two_close_fuzzy_scores_wins(self) -> None:
+        """The higher of two close fuzzy scores wins, wherever the file is."""
+        files = [
+            "a/wid_get.txt",  # ratio 12/17 = 0.706
+            "b/widge.py",  # ratio 10/14 = 0.714
+        ]
+        assert _fuzzy_search("widget", files, limit=1) == ["b/widge.py"]
+        assert _fuzzy_search("widget", files[::-1], limit=1) == ["b/widge.py"]
+
+    def test_fuzzy_match_counts_letters_in_query_order(self) -> None:
+        """A fuzzy match counts letters in query order; gaps are allowed.
+
+        `dlm.py` has every letter of the query, so it passes the cheap checks.
+        Only two of its letters are in order, so the full score rejects it.
+        """
+        files = [
+            "dlm.py",
+            "middle.py",  # ratio is exactly the minimum
+            "modules.txt",  # too long to reach the minimum ratio
+            "model.py",
+        ]
+        assert _fuzzy_search("mdl", files) == ["model.py", "middle.py"]
+
+    def test_ignores_case_and_normalizes_backslash_paths(self) -> None:
+        """Letter case never matters, and a backslash in a path counts as `/`."""
+        files = [
+            "docs/Paths.md",  # fuzzy
+            "win\\Src\\Path_Utils.py",  # start of the filename
+            "win\\Src\\Pth_U.txt",  # fuzzy
+            "lib/PATH_UTILS.md",  # start of the filename
+            "a_path_u/b.py",  # directory only
+        ]
+        ranking = [
+            "lib/PATH_UTILS.md",
+            "win\\Src\\Path_Utils.py",
+            "a_path_u/b.py",
+            "win\\Src\\Pth_U.txt",
+            "docs/Paths.md",
+        ]
+        assert _fuzzy_search("path_u", files) == ranking
+        assert _fuzzy_search("PATH_U", files) == ranking
+        # A `/` in the query finds the backslash path. Fuzzy matching still
+        # uses filenames only.
+        assert _fuzzy_search("src/path", files) == [
+            "win\\Src\\Path_Utils.py",
+            "docs/Paths.md",
+        ]
+
 
 class TestHelperFunctions:
     """Tests for helper functions."""

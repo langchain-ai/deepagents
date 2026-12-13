@@ -44,6 +44,7 @@ from textual.containers import Container, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
+from textual.errors import NoWidget
 from textual.events import Click, Key
 from textual.message import Message
 from textual.notifications import Notification as _Notification, Notify as _Notify
@@ -71,6 +72,7 @@ from deepagents_code._constants import (
     MCP_REENABLED_PENDING_ERROR,
     SDK_DEFAULT_RUBRIC_MAX_ITERATIONS,
     SESSION_END_DRAIN_TIMEOUT_SECONDS,
+    SYSTEM_MESSAGE_PREFIX,
 )
 from deepagents_code._content_blocks import reasoning_text
 from deepagents_code._git import (
@@ -94,6 +96,7 @@ from deepagents_code._session_stats import (
     format_cost_estimate,
     format_token_count,
 )
+from deepagents_code._turn_heap import TurnHeap
 
 # All config imports — credentials, create_model, detect_provider, is_ascii_mode,
 # etc. — are deferred to local imports at their call sites since they are only
@@ -192,6 +195,12 @@ _CANCELLED_TURN_WAIT_SECONDS = 5.0
 
 A restart fences the old server, and a run that the fence stops stores nothing.
 The limit keeps a restart usable when the turn does not end.
+"""
+_SESSION_INIT_SPAWN_WAIT_SECONDS = 2.0
+"""Longest wait of session init for the launch server subprocess to spawn.
+
+The limit keeps a spawn that is late, or that never comes, from holding the
+session state back.
 """
 _monotonic = time.monotonic
 
@@ -423,29 +432,60 @@ def _message_timestamp_footer_id(message_id: str) -> str:
     return f"{message_id}-timestamp-footer"
 
 
+def _laid_out_top(child: Widget) -> int | None:
+    """Return the top row of `child` in its container, if it is laid out.
+
+    `Widget.virtual_region` reports an empty region at row 0 for a widget that
+    the compositor has not placed. A real row 0 looks the same, so ask the
+    screen for the placement instead.
+
+    Returns:
+        The top row, or `None` when `child` has no place in the layout yet.
+    """
+    try:
+        return child.screen.find_widget(child).virtual_region.y
+    except NoScreen, NoWidget:
+        return None
+
+
 def _displayed_row_slots(children: Sequence[Widget]) -> dict[Widget, int]:
-    """Map each displayed child to the rows it takes in the vertical layout.
+    """Map each laid-out displayed child to its rows in the vertical layout.
 
     A slot runs from a child's top edge to the next displayed child's top edge.
     It therefore includes the margin that Textual collapses between the two
     neighbors, which `region` and `outer_size` both leave out. The last child,
     or one whose neighbor is not laid out yet, adds its own bottom margin.
 
+    A displayed child that is not laid out yet has no slot. Its top edge is
+    unknown, and a slot measured from row 0 would take every row above the
+    next child, the top spacer included.
+
     Returns:
-        Slot height in rows for every displayed child.
+        Slot height in rows for every displayed child that is laid out.
     """
     shown = [child for child in children if child.display]
     if not shown:
         return {}
+    tops = [_laid_out_top(child) for child in shown]
     slots: dict[Widget, int] = {}
-    for child, below in zip(shown, [*shown[1:], None], strict=True):
-        own = child.outer_size.height + child.styles.margin.bottom
-        if below is None:
-            slots[child] = own
+    for child, top, below_top in zip(shown, tops, [*tops[1:], None], strict=True):
+        if top is None:
             continue
-        gap = below.virtual_region.y - child.virtual_region.y
+        own = child.outer_size.height + child.styles.margin.bottom
+        gap = own if below_top is None else below_top - top
         slots[child] = gap if gap >= 0 else own
     return slots
+
+
+def _add_rows(total: int | None, rows: int | None) -> int | None:
+    """Add two row counts, where `None` is a count that is not known yet.
+
+    Returns:
+        The sum, or `None` when either count is unknown.
+    """
+    if total is None or rows is None:
+        return None
+    return total + rows
 
 
 def _orphaned_tool_group_summaries(
@@ -839,6 +879,17 @@ def _goal_state_change_notice(
     if goal_state_fingerprint(previous) == goal_state_fingerprint(current):
         return None
     return build_goal_state_notice(current, prior_blocker=prior_blocker)
+
+
+def _is_goal_free_state(state_values: dict[str, Any]) -> bool:
+    """Return whether thread state holds no goal-state message, goal, or rubric.
+
+    `DeepAgentsApp._ensure_goal_state_notice` changes nothing on such a state.
+    """
+    messages = state_values.get("messages", [])
+    return latest_goal_state_message_index(
+        messages if isinstance(messages, list) else []
+    ) is None and not has_goal_or_rubric_state(state_values)
 
 
 def _extra_is_ready(extra: str) -> bool | None:
@@ -3742,6 +3793,13 @@ class DeepAgentsApp(App):
 
         self._register_custom_themes()
         self._terminal_stderr_guard: TerminalStderrGuard | None = None
+        self._tui_started = False
+        """Whether Textual mounted the app in this run.
+
+        Textual mounts the app only after its driver takes the terminal, so
+        `run_textual_app` discards pending terminal input only after such a
+        run."""
+
         self._hook_trust: WorkspaceTrust | None = hook_trust
         """Project-hook trust shared across pending and live manager state."""
 
@@ -4289,6 +4347,14 @@ class DeepAgentsApp(App):
         self._last_consumed_next_previous_rubric: str | None = None
         """Sticky rubric value that was active before the latest one-shot turn."""
 
+        self._goal_free_thread_id: str | None = None
+        """Thread known to hold no goal-state message and no goal or rubric state.
+
+        `_ensure_goal_state_notice` changes nothing on such a thread, so it
+        skips its read of the whole thread state. Only a state read sets this.
+        Every client action that can end the condition clears it.
+        """
+
         self._goal_rubric_sync_warned: bool = False
         """Whether the user was already warned that a goal/rubric refresh failed.
         Reset on the next successful refresh so the warning is not repeated every
@@ -4492,6 +4558,9 @@ class DeepAgentsApp(App):
 
         self._agent_running = False
         """True while the agent worker is streaming a response."""
+
+        self._turn_heap = TurnHeap()
+        """Freezes the garbage collector's heap after startup and around each turn."""
 
         self._footer_picker_requests: set[str] = set()
         """Footer picker commands currently being submitted."""
@@ -5037,6 +5106,22 @@ class DeepAgentsApp(App):
         self._ripgrep_ensure_lock = asyncio.Lock()
         """Serializes the one-shot managed-ripgrep install across workers."""
 
+        self._server_spawn_gate: asyncio.Event | None = None
+        """Set when session init no longer has to wait for the server spawn.
+
+        Session init holds the event loop while it loads the hook runtime, so
+        the session-init worker starts after the launch server subprocess is
+        spawned. `None` until `_start_server_worker` starts a server start.
+        """
+
+        self._ripgrep_lookup: asyncio.Future[bool] | None = None
+        """Early `PATH` lookup for `rg`, started before the first frame.
+
+        `_ensure_managed_ripgrep` takes the result. A result that is ready
+        lets the server start reach its spawn with no thread hop. `None` when
+        no lookup is started, and again after the result is taken.
+        """
+
         self._ripgrep_install_failed = False
         """True when the managed-ripgrep install attempt did not yield a binary.
 
@@ -5253,6 +5338,7 @@ class DeepAgentsApp(App):
         The optional onboarding setup starts here so its first modal participates
         in the initial TUI render instead of appearing after the first frame.
         """
+        self._tui_started = True
         # Move all objects allocated during import/compose into the permanent
         # generation so that no later collection scans them. When `cli_main`
         # paused the collector, it restarts after the first frame with only
@@ -5335,6 +5421,10 @@ class DeepAgentsApp(App):
                 dependency_result=dependency_result,
             )
 
+        # Before the first frame, so that the result is ready when the server
+        # start needs it. The lookup runs in a thread and does not hold the
+        # frame back.
+        self._start_ripgrep_lookup()
         self.call_after_refresh(self._start_background_workers)
         self.call_after_refresh(self._post_paint_init)
 
@@ -5652,11 +5742,83 @@ class DeepAgentsApp(App):
             from deepagents_code._debug import bind_debug_logging_to_thread
 
             bind_debug_logging_to_thread(self._lc_thread_id)
+        self._server_spawn_gate = asyncio.Event()
         self.run_worker(
-            self._start_server_background,
+            self._run_server_startup,
             exclusive=True,
             group="server-startup",
         )
+
+    def _start_ripgrep_lookup(self) -> None:
+        """Start the `PATH` lookup for `rg` in a thread before the first frame.
+
+        The server start needs the result before it spawns the subprocess. A
+        lookup that starts there suspends the server start, and other startup
+        work then takes the event loop before the spawn. A result that is
+        ready by then costs no suspension. The thread keeps a slow `PATH`
+        entry off the UI thread.
+        """
+        if self._server_kwargs is None or self._server_startup_deferred:
+            return
+        try:
+            from deepagents_code.main import _should_ensure_managed_ripgrep
+        except ImportError:
+            # `_ensure_managed_ripgrep` reports the failed import.
+            return
+        lookup = asyncio.get_running_loop().run_in_executor(
+            None, _should_ensure_managed_ripgrep
+        )
+        # Mark an error as retrieved. An exit before the server start leaves
+        # no reader for it.
+        lookup.add_done_callback(lambda done: done.cancelled() or done.exception())
+        self._ripgrep_lookup = lookup
+
+    async def _run_server_startup(self) -> None:
+        """Run `_start_server_background` and release session init on each exit.
+
+        A server start that fails, or that ends before it spawns the
+        subprocess, must not hold the session-init worker back.
+        """
+        try:
+            await self._start_server_background()
+        finally:
+            self._release_session_init()
+
+    def _release_session_init(self) -> None:
+        """Let the session-init worker take the event loop."""
+        gate = self._server_spawn_gate
+        if gate is not None:
+            gate.set()
+
+    async def _after_server_spawn(self) -> None:
+        """Release session init, then wait for the import prewarm."""
+        self._release_session_init()
+        await self._await_prewarm_imports()
+
+    async def _init_session_state_after_spawn(self) -> None:
+        """Run session state init after the launch server subprocess is spawned.
+
+        Session init loads the hook runtime on the event loop. The server is
+        the slowest startup step, so its spawn must not wait behind that work.
+        Each step before the spawn that suspends, such as an `rg` lookup that
+        is not ready, would otherwise hand the event loop to session init
+        first.
+
+        The wait has a limit, and it ends when the server start ends for any
+        cause. With no server start in flight, session init runs at once.
+        """
+        gate = self._server_spawn_gate
+        if gate is not None and not gate.is_set():
+            try:
+                await asyncio.wait_for(
+                    gate.wait(), timeout=_SESSION_INIT_SPAWN_WAIT_SECONDS
+                )
+            except TimeoutError:
+                logger.debug(
+                    "Server subprocess did not spawn in %s s; session init continues",
+                    _SESSION_INIT_SPAWN_WAIT_SECONDS,
+                )
+        await self._init_session_state()
 
     async def _build_ui_adapter_after_prewarm(self) -> None:
         """Build the UI adapter without blocking on the prewarm's import locks."""
@@ -5733,7 +5895,9 @@ class DeepAgentsApp(App):
             group="startup-skill-discovery",
         )
 
-        self.run_worker(self._init_session_state, exclusive=True, group="session-init")
+        self.run_worker(
+            self._init_session_state_after_spawn, exclusive=True, group="session-init"
+        )
         self.set_interval(1.0, self._check_cache_expiry)
         self.set_interval(1.0, self._check_cache_expiring)
 
@@ -6075,8 +6239,15 @@ class DeepAgentsApp(App):
                 self._ripgrep_ensured.set()
                 return False
 
+            lookup, self._ripgrep_lookup = self._ripgrep_lookup, None
             try:
-                should_ensure = await asyncio.to_thread(_should_ensure_managed_ripgrep)
+                if lookup is None:
+                    should_ensure = await asyncio.to_thread(
+                        _should_ensure_managed_ripgrep
+                    )
+                else:
+                    # A lookup that is done does not suspend this coroutine.
+                    should_ensure = await lookup
             except OSError:
                 logger.debug("Failed to check for optional tools", exc_info=True)
                 self._ripgrep_install_failed = True
@@ -6087,6 +6258,8 @@ class DeepAgentsApp(App):
                 self._ripgrep_ensured.set()
                 return True
 
+            # A download can take seconds. Session init must not wait for it.
+            self._release_session_init()
             installed = None
             try:
                 installed = await ensure_ripgrep()
@@ -6680,29 +6853,53 @@ class DeepAgentsApp(App):
                 self.exit(return_code=1)
                 return
 
-        if self._default_assistant_id:
-            from deepagents_code.model_config import save_recent_agent
+        save_task = asyncio.create_task(self._save_recent_agent_at_startup())
+        try:
+            await self._start_server_and_connect()
+        finally:
+            # Join the write so it completes, and any warning shows, before
+            # this worker ends.
+            await save_task
 
+    async def _save_recent_agent_at_startup(self) -> None:
+        """Persist the launch agent as the recent agent and warn on failure.
+
+        The write runs beside the server start, so no write error may escape.
+        An escaped error would end the startup worker in the error state after
+        the server is ready, and the app would report a failed startup for a
+        server that is up.
+        """
+        if not self._default_assistant_id:
+            return
+        from deepagents_code.model_config import save_recent_agent
+
+        try:
             saved = await asyncio.to_thread(
-                save_recent_agent,
+                save_recent_agent, self._default_assistant_id
+            )
+        except Exception:
+            logger.warning(
+                "Recent agent write raised unexpectedly at startup", exc_info=True
+            )
+            saved = False
+        if not saved:
+            logger.warning(
+                "Could not persist recent agent %r to config at startup",
                 self._default_assistant_id,
             )
-            if not saved:
-                logger.warning(
-                    "Could not persist recent agent %r to config at startup",
-                    self._default_assistant_id,
-                )
-                # Mirror the visibility of the picker-swap path: if the
-                # write fails here, the user has no way to know unless
-                # we surface it. Toast severity matches the swap path.
-                self.notify(
-                    "Could not save recent agent to config at startup; "
-                    "next bare launch will not return to it.",
-                    severity="warning",
-                    timeout=6,
-                    markup=False,
-                )
+            # Mirror the visibility of the picker-swap path: if the write fails
+            # here, the user has no way to know unless we surface it. Toast
+            # severity matches the swap path.
+            self.notify(
+                "Could not save recent agent to config at startup; "
+                "next bare launch will not return to it.",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
 
+    async def _start_server_and_connect(self) -> None:
+        """Spawn the server, then post `ServerReady` or `ServerStartFailed`."""
         # Install the managed `rg` and prepend it to `PATH` BEFORE spawning
         # the langgraph subprocess: `ServerProcess.start()` snapshots
         # `os.environ` into the child, so an install that lands after the
@@ -6722,7 +6919,7 @@ class DeepAgentsApp(App):
         try:
             server_result: Any = await start_server_and_get_agent(
                 **self._server_kwargs,  # ty: ignore[invalid-argument-type]
-                after_spawn=self._await_prewarm_imports,
+                after_spawn=self._after_server_spawn,
             )
         except Exception as exc:  # noqa: BLE001  # reported as a startup failure
             server_result = exc
@@ -6976,6 +7173,9 @@ class DeepAgentsApp(App):
 
     def on_deep_agents_app_server_ready(self, event: ServerReady) -> None:
         """Handle successful background server startup."""
+        # Most long-lived objects exist now. Freeze them, so that a garbage
+        # collection while the user types the first message does not scan them.
+        self._turn_heap.startup_ended()
         # Latch before `_connecting` clears: the `_sync_status_connection` below
         # drops `_resuming` as soon as it sees `_connecting` false. Safe on
         # reconnects only because `_resuming` is never re-armed after init.
@@ -11613,7 +11813,13 @@ class DeepAgentsApp(App):
             self.call_after_refresh(self._measure_message_heights, tuple(message_ids))
 
     def _measure_message_heights(self, message_ids: tuple[str, ...]) -> None:
-        """Cache mounted row heights and update virtual spacers once."""
+        """Cache mounted row heights and update virtual spacers once.
+
+        This can run before a new row has a place in the layout. For example,
+        Textual runs `call_after_refresh` callbacks without a layout pass while
+        a `batch_update` is open. Such a row keeps its current hint, and
+        `_measure_mounted_rows` measures it before the next prune.
+        """
         try:
             messages = self.query_one("#messages", Container)
         except NoMatches:
@@ -11631,6 +11837,18 @@ class DeepAgentsApp(App):
         if changed:
             self._sync_transcript_spacers(messages)
 
+    def _measure_mounted_rows(self, container: Container) -> None:
+        """Cache the current height of every mounted row that is laid out.
+
+        The measurement after a mount can miss a row, and a row can change
+        height later (streamed text, a fold). A prune calls this first. The
+        spacer then takes exactly the rows that the prune removes, and the
+        hydration checks get a correct estimate of the rows that stay.
+        """
+        heights = self._transcript_row_heights(list(container.children))
+        for message_id, (rows, hidden) in heights.items():
+            self._message_store.set_height_hint(message_id, rows, hidden=hidden)
+
     def _transcript_row_heights(
         self, children: Sequence[Widget]
     ) -> dict[str, tuple[int, bool]]:
@@ -11643,27 +11861,37 @@ class DeepAgentsApp(App):
         rows. Other non-store children (spacers, transient notices) are not
         attributed.
 
+        A message is left out while its own widget, its summary line, or its
+        footer is displayed but not laid out yet. Its height is then unknown,
+        and the caller keeps the current hint.
+
         Returns:
             Map of message ID to `(rows, hidden)`, where `hidden` is whether the
                 message widget itself is not displayed.
         """
         slots = _displayed_row_slots(children)
-        heights: dict[str, tuple[int, bool]] = {}
+        heights: dict[str, tuple[int | None, bool]] = {}
         owner: str | None = None
-        carry = 0
+        carry: int | None = 0
         for child in children:
-            rows = slots.get(child, 0)
+            # A hidden child takes no rows. A displayed child without a slot is
+            # not laid out, so its rows are unknown (`None`).
+            rows = slots.get(child) if child.display else 0
             if isinstance(child, ToolGroupSummary):
-                carry += rows
+                carry = _add_rows(carry, rows)
             elif owner is not None and child.id == _message_timestamp_footer_id(owner):
                 owned, hidden = heights[owner]
-                heights[owner] = (owned + rows, hidden)
+                heights[owner] = (_add_rows(owned, rows), hidden)
             elif child.id and self._message_store.get_message(child.id) is not None:
-                heights[child.id] = (rows + carry, not child.display)
+                heights[child.id] = (_add_rows(rows, carry), not child.display)
                 owner, carry = child.id, 0
             else:
                 owner = None
-        return heights
+        return {
+            message_id: (rows, hidden)
+            for message_id, (rows, hidden) in heights.items()
+            if rows is not None
+        }
 
     async def _mount_transient_app_message(self, content: str) -> AppMessage | None:
         """Mount an `AppMessage` that is not tracked by the message store.
@@ -15723,6 +15951,9 @@ class DeepAgentsApp(App):
         """Write one state update through the local or remote graph."""
         if not self._agent or not self._lc_thread_id:
             return
+        # Every client write of goal fields or a goal-state notice goes through
+        # here, and a failed write can still land.
+        self._goal_free_thread_id = None
         config: RunnableConfig = {"configurable": {"thread_id": self._lc_thread_id}}
         if remote := self._remote_agent():
             remote_config: dict[str, Any] = {
@@ -15772,6 +16003,25 @@ class DeepAgentsApp(App):
             self._rubric_model = self._rubric_startup_model
             self._rubric_model_recorded = False
 
+    def _thread_known_goal_free(self) -> bool:
+        """Return whether the goal-state notice check has nothing to do.
+
+        The check reads the whole thread state, which grows with the history.
+        It changes nothing while the thread holds no goal-state message and no
+        goal or rubric state. The client state counts too, because a goal or
+        rubric that failed to persist can still reach the thread later.
+
+        Returns:
+            `True` when a state read found the current thread goal-free, no
+                client action ended that since, and the client holds no goal
+                or rubric state.
+        """
+        if not self._lc_thread_id or self._goal_free_thread_id != self._lc_thread_id:
+            return False
+        return self._next_rubric is None and not has_goal_or_rubric_state(
+            self._goal_state_update()
+        )
+
     async def _ensure_goal_state_notice(
         self,
         *,
@@ -15780,6 +16030,9 @@ class DeepAgentsApp(App):
     ) -> bool:
         """Backfill or re-pin the authoritative notice before a model call.
 
+        Reads the whole thread state unless `_thread_known_goal_free` shows
+        that there is nothing to backfill or re-pin.
+
         Returns:
             Whether it is safe to proceed with the model call. A notice may be
                 deferred when graph middleware must first repair dangling tool
@@ -15787,9 +16040,17 @@ class DeepAgentsApp(App):
         """
         if not self._agent or not self._lc_thread_id:
             return True
+        thread_id = self._lc_thread_id
+        # Skip and mark only when this call reads the thread itself. A caller
+        # snapshot can predate a write, and a pending `state_update` is not in
+        # the thread yet, so neither proves the thread goal-free.
+        fresh_read = state_values is None and state_update is None
+        if fresh_read and self._thread_known_goal_free():
+            return True
+        self._goal_free_thread_id = None
         try:
             if state_values is None:
-                state_values = await self._get_thread_state_values(self._lc_thread_id)
+                state_values = await self._get_thread_state_values(thread_id)
             desired_state = dict(state_values)
             if state_update is not None:
                 desired_state.update(state_update)
@@ -15820,6 +16081,8 @@ class DeepAgentsApp(App):
             ):
                 return True
             if latest_candidate is None and not has_goal_or_rubric_state(desired_state):
+                if fresh_read:
+                    self._goal_free_thread_id = thread_id
                 return True
             effective = _effective_conversation(
                 messages,
@@ -20825,6 +21088,9 @@ class DeepAgentsApp(App):
         # this `False` and be mistaken for a worker that never ran. See
         # `_agent_turn_started`.
         self._agent_turn_started = True
+        # A full garbage collection stops the UI thread while it scans the
+        # heap. From here it scans only the objects that this turn creates.
+        self._turn_heap.turn_started()
         title_thread_id = self._lc_thread_id
         if title_thread_id and title_thread_id not in self._thread_response_completed:
             # Seed resumed history once. Live interrupted rows are finalized for
@@ -21002,6 +21268,17 @@ class DeepAgentsApp(App):
                         self._sync_status_rubric()
             if graph_input is None and goal_notice_ready and not goal_notice_written:
                 goal_notice_ready = await self._ensure_goal_state_notice()
+            if (
+                graph_input is not None
+                or rubric is not None
+                or message_kwargs
+                or SYSTEM_MESSAGE_PREFIX in message
+            ):
+                # Only a plain prompt is known to keep the thread goal-free. A
+                # rubric input adds rubric state. Message metadata or `[SYSTEM]`
+                # text can make the message count as a goal-state notice. This
+                # runs after the check above, which can mark the thread.
+                self._goal_free_thread_id = None
 
             if not goal_notice_ready:
                 # A goal/rubric state write failed (not a deferral — deferrals
@@ -21218,12 +21495,29 @@ class DeepAgentsApp(App):
                 if turn_completed and latest_goal_grade is not None
                 else None
             )
+            # The cleanup can start the next turn from the queue, so record
+            # the end of this turn first. See `TurnHeap.turn_started`.
+            self._turn_heap.turn_ended()
             await self._cleanup_agent_task(
                 force_goal_sync=graph_input is not None,
                 goal_criteria_request_id=criteria_request_id,
                 goal_grade=goal_grade,
                 goal_criteria_succeeded=(criteria_request_id is None or task_succeeded),
             )
+            # The collection stops the UI thread. Run it after the next
+            # refresh, so that it cannot delay the frame of the finished turn.
+            self.call_after_refresh(self._settle_turn_heap)
+
+    def _settle_turn_heap(self) -> None:
+        """Collect the garbage that the finished turn left.
+
+        `_run_agent_task` schedules this for the refresh after each turn.
+        """
+        if self._exiting:
+            # The process discards the heap on exit. A collection now would
+            # only delay the exit.
+            return
+        self._turn_heap.settle()
 
     async def _process_next_from_queue(self) -> None:
         """Process the next message from the queue if any exist.
@@ -21770,6 +22064,13 @@ class DeepAgentsApp(App):
             context-token count, and the persisted model spec (if any).
         """
         state_values = await self._get_thread_state_values(thread_id)
+        # `_ensure_goal_state_notice` gives the same result on this state, so the
+        # first turn does not read the thread again. Another process can add
+        # goal history while the client is on a different thread, so a state
+        # that is not goal-free drops an earlier mark.
+        self._goal_free_thread_id = (
+            thread_id if _is_goal_free_state(state_values) else None
+        )
         context_tokens = _persisted_context_tokens(state_values)
         raw_spec = state_values.get("_model_spec")
         model_spec = raw_spec if isinstance(raw_spec, str) else ""
@@ -22825,6 +23126,8 @@ class DeepAgentsApp(App):
             except NoMatches:
                 return 0
 
+        # Measure while the rows that leave are still in the layout.
+        self._measure_mounted_rows(messages_container)
         pruned_ids, doomed = self._collect_pruned_rows(
             messages_container, to_prune, direction
         )
@@ -33789,6 +34092,34 @@ class TextualAppError(Exception):
         self.result = result
 
 
+def _discard_terminal_input() -> None:
+    """Discard the keys that wait in the terminal input queue.
+
+    The TUI leaves the screen as soon as the user quits, but the process ends
+    only after the local server stops. A key typed in that time stays in the
+    terminal queue and goes to the parent shell when the process ends. A second
+    Ctrl+D would then close that shell.
+
+    Stock Textual discards such keys for about 0.2 s, because it waits that
+    long for its input thread. The input-thread patch in `_textual_patches` removes that
+    wait, so this flush keeps the protection.
+
+    The protection lasts only while the server stop keeps the process alive.
+    When process exit gets fast, `dcode` behaves like any program that exits
+    at once: a key typed after the exit belongs to the shell.
+    """
+    if sys.platform == "win32":
+        return
+    import termios
+
+    stdin = sys.__stdin__
+    # `LinuxDriver` reads this descriptor. A closed stdin raises `ValueError`,
+    # and a redirected stdin has no terminal queue.
+    with suppress(termios.error, OSError, ValueError):
+        if stdin is not None and stdin.isatty():
+            termios.tcflush(stdin.fileno(), termios.TCIFLUSH)
+
+
 async def run_textual_app(
     *,
     agent: Any = None,  # noqa: ANN401
@@ -33976,6 +34307,10 @@ async def run_textual_app(
 
             release_all()
         emit_preserved_log_notices()
+        # Last, so that the flush also covers the server stop above. A run
+        # that never started the TUI leaves type-ahead to the shell.
+        if app._tui_started:
+            _discard_terminal_input()
 
     return AppResult(
         return_code=app.return_code or 0,

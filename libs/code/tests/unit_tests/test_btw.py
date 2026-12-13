@@ -34,7 +34,7 @@ from langchain_core.messages import (
 from langgraph.runtime import ExecutionInfo, Runtime
 from textual import events
 from textual.containers import VerticalScroll
-from textual.widgets import Markdown, Static, TextArea
+from textual.widgets import Static, TextArea
 
 from deepagents_code.btw import BtwOperation
 from deepagents_code.client.remote_client import RemoteAgent
@@ -89,9 +89,7 @@ async def btw_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[BtwServer
 
 def _shown(message: AssistantMessage) -> str:
     """Return the markdown source an assistant message displays."""
-    content = message.query_one("#assistant-content")
-    assert isinstance(content, Markdown | FinalMarkdown)
-    return content.source
+    return message.query_one("#assistant-content", FinalMarkdown).source
 
 
 async def test_tool_free_snapshot_keeps_state_and_uses_compaction(
@@ -2180,36 +2178,35 @@ async def test_stream_follows_bottom_without_displacing_history_reader(
 
     release = asyncio.Event()
     finish = asyncio.Event()
-    render_started = asyncio.Event()
-    render_release = asyncio.Event()
     first_rendered = asyncio.Event()
     final_rendered = asyncio.Event()
+    # An answer renders its first fragment in the write, and later text from
+    # a flush timer. With `delay_render`, a short fragment goes first, so the
+    # text that overflows the modal renders after its write returned.
+    intro = "Intro.\n\n" if delay_render else ""
     text = "\n\n".join(f"Paragraph {i}" for i in range(40))
-    append = Markdown.append
-    if not delay_render:
-        render_release.set()
+    append = FinalMarkdown.append
 
-    async def delayed_append(markdown: Markdown, content: str) -> None:
-        render_started.set()
-        await render_release.wait()
-        await append(markdown, content)
-        (first_rendered if content == text else final_rendered).set()
+    def hooked_append(markdown: FinalMarkdown, content: str) -> None:
+        append(markdown, content)
+        if content == text:
+            first_rendered.set()
+        elif content != intro:
+            final_rendered.set()
 
-    monkeypatch.setattr(Markdown, "append", delayed_append)
+    monkeypatch.setattr(FinalMarkdown, "append", hooked_append)
 
     async def stream(_question: str, on_text: Callable[[str], Awaitable[None]]) -> str:
+        await on_text(intro)
         await on_text(text)
         await release.wait()
         await on_text("\n\nFinal paragraph.")
         await finish.wait()
-        return text + "\n\nFinal paragraph."
+        return intro + text + "\n\nFinal paragraph."
 
     app = App()
     async with app.run_test(size=(80, 24)) as pilot:
         app.push_screen(BtwScreen(AsyncMock(), "why", stream_answer=stream))
-        await asyncio.wait_for(render_started.wait(), 2)
-        await pilot.pause()
-        render_release.set()
         await asyncio.wait_for(first_rendered.wait(), 2)
         await pilot.pause()
         scroll = app.screen.query_one("#btw-scroll", VerticalScroll)

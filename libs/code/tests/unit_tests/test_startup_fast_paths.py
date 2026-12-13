@@ -57,6 +57,35 @@ def test_app_import_defers_transcript_renderers() -> None:
     )
 
 
+def test_headless_defers_agent_stack_until_the_server_spawn() -> None:
+    """Headless mode should load the agent stack while the server boots.
+
+    `main` imports the headless module before the server spawn, and `-r` reads
+    the thread's model there too. Neither step may load LangChain, LangGraph, or
+    the SDK. `_load_agent_stack` then loads them for the first reply.
+    """
+    code = """
+        import asyncio
+        import sys
+
+        from deepagents_code.client import headless_resume, non_interactive
+
+        def agent_stack():
+            roots = {"deepagents", "langchain", "langchain_core", "langgraph"}
+            return sorted(n for n in sys.modules if n.partition(".")[0] in roots)
+
+        assert headless_resume.persisted_model({"_model_spec": "openai:x"})
+        assert not agent_stack(), agent_stack()
+
+        asyncio.run(non_interactive._load_agent_stack())
+        for name in ("langchain_core.messages", "langgraph.types"):
+            assert name in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=60
+    )
+
+
 def test_first_refresh_defers_optional_work() -> None:
     """The first frame should not load modules that only later features use."""
     code = """

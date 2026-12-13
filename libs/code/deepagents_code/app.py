@@ -3768,6 +3768,13 @@ class DeepAgentsApp(App):
 
         self._register_custom_themes()
         self._terminal_stderr_guard: TerminalStderrGuard | None = None
+        self._tui_started = False
+        """Whether Textual mounted the app in this run.
+
+        Textual mounts the app only after its driver takes the terminal, so
+        `run_textual_app` discards pending terminal input only after such a
+        run."""
+
         self._hook_trust: WorkspaceTrust | None = hook_trust
         """Project-hook trust shared across pending and live manager state."""
 
@@ -5279,6 +5286,7 @@ class DeepAgentsApp(App):
         The optional onboarding setup starts here so its first modal participates
         in the initial TUI render instead of appearing after the first frame.
         """
+        self._tui_started = True
         # Move all objects allocated during import/compose into the permanent
         # generation so that no later collection scans them. When `cli_main`
         # paused the collector, it restarts after the first frame with only
@@ -33787,6 +33795,34 @@ class TextualAppError(Exception):
         self.result = result
 
 
+def _discard_terminal_input() -> None:
+    """Discard the keys that wait in the terminal input queue.
+
+    The TUI leaves the screen as soon as the user quits, but the process ends
+    only after the local server stops. A key typed in that time stays in the
+    terminal queue and goes to the parent shell when the process ends. A second
+    Ctrl+D would then close that shell.
+
+    Stock Textual discards such keys for about 0.2 s, because it waits that
+    long for its input thread. The input-thread patch in `_textual_patches` removes that
+    wait, so this flush keeps the protection.
+
+    The protection lasts only while the server stop keeps the process alive.
+    When process exit gets fast, `dcode` behaves like any program that exits
+    at once: a key typed after the exit belongs to the shell.
+    """
+    if sys.platform == "win32":
+        return
+    import termios
+
+    stdin = sys.__stdin__
+    # `LinuxDriver` reads this descriptor. A closed stdin raises `ValueError`,
+    # and a redirected stdin has no terminal queue.
+    with suppress(termios.error, OSError, ValueError):
+        if stdin is not None and stdin.isatty():
+            termios.tcflush(stdin.fileno(), termios.TCIFLUSH)
+
+
 async def run_textual_app(
     *,
     agent: Any = None,  # noqa: ANN401
@@ -33974,6 +34010,10 @@ async def run_textual_app(
 
             release_all()
         emit_preserved_log_notices()
+        # Last, so that the flush also covers the server stop above. A run
+        # that never started the TUI leaves type-ahead to the shell.
+        if app._tui_started:
+            _discard_terminal_input()
 
     return AppResult(
         return_code=app.return_code or 0,

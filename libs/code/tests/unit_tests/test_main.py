@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import select
 import signal
 import sys
 from contextlib import contextmanager
@@ -32,6 +33,7 @@ from deepagents_code.app import (
     AppResult,
     DeepAgentsApp,
     TextualAppError,
+    _discard_terminal_input,
     run_textual_app,
 )
 from deepagents_code.config import reset_langsmith_url_cache
@@ -2845,6 +2847,172 @@ class TestServerCleanupLifecycle:
             )
 
         emit.assert_called_once_with()
+
+
+class _Terminal:
+    """A pty that stands in for the terminal of the process.
+
+    `type` plays the user. `pending` plays the parent shell, which reads the
+    terminal after the process ends.
+    """
+
+    def __init__(self) -> None:
+        import pty
+
+        self._keyboard, self.stdin = pty.openpty()
+
+    def type(self, keys: bytes) -> None:
+        os.write(self._keyboard, keys)
+
+    def pending(self) -> bytes:
+        ready, _, _ = select.select([self.stdin], [], [], 0)
+        return os.read(self.stdin, 1024) if ready else b""
+
+    def close(self) -> None:
+        os.close(self._keyboard)
+        os.close(self.stdin)
+
+
+def _closed_stream() -> TextIOWrapper:
+    stream = TextIOWrapper(BytesIO(), encoding="utf-8")
+    stream.close()
+    return stream
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminals only")
+class TestShutdownTerminalInput:
+    """Verify what happens to keys that wait in the terminal at exit.
+
+    The TUI leaves the screen before the process ends, so the user can type
+    while `dcode` still shuts down. Those keys must not reach the parent shell:
+    a second Ctrl+D or an `exit` line would close it. Type-ahead of a run that
+    never showed the TUI belongs to the shell.
+    """
+
+    TYPED = b"exit\n"
+
+    @pytest.fixture
+    def terminal(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Terminal]:
+        """Make the stdin of the process a terminal."""
+        terminal = _Terminal()
+        stdin = SimpleNamespace(fileno=lambda: terminal.stdin, isatty=lambda: True)
+        monkeypatch.setattr(sys, "__stdin__", stdin)
+        try:
+            yield terminal
+        finally:
+            terminal.close()
+
+    async def test_keys_typed_while_the_server_stops_are_discarded(
+        self, terminal: _Terminal, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The flush runs after the server stop, the last slow shutdown step."""
+        monkeypatch.setattr(
+            "deepagents_code.update_check.is_update_check_enabled", lambda: False
+        )
+        server_proc = MagicMock()
+        server_proc.stop.side_effect = lambda: terminal.type(self.TYPED)
+
+        async def _show_tui(app: DeepAgentsApp) -> None:
+            # Textual mounts the app only after its driver starts, so a
+            # headless run stands in for a run on the terminal.
+            async with app.run_test() as pilot:
+                await pilot.pause()
+            app._server_proc = server_proc
+
+        with (
+            patch.object(DeepAgentsApp, "run_async", new=_show_tui),
+            patch(
+                "deepagents_code._terminal_stderr.TerminalStderrGuard.install",
+                return_value=MagicMock(active=False),
+            ),
+            patch("deepagents_code.client.launch.server.emit_preserved_log_notices"),
+        ):
+            await run_textual_app(thread_id="t-1")
+
+        server_proc.stop.assert_called_once_with()
+        assert terminal.pending() == b""
+
+    async def test_type_ahead_stays_when_the_tui_never_started(
+        self, terminal: _Terminal
+    ) -> None:
+        """A run that fails before the TUI starts must not eat type-ahead."""
+        terminal.type(self.TYPED)
+
+        with (
+            patch(
+                "deepagents_code._terminal_stderr.TerminalStderrGuard.install",
+                side_effect=OSError("too many open files"),
+            ),
+            patch("deepagents_code.client.launch.server.emit_preserved_log_notices"),
+            pytest.raises(TextualAppError, match="too many open files"),
+        ):
+            await run_textual_app(thread_id="t-1")
+
+        assert terminal.pending() == self.TYPED
+
+    def test_headless_run_leaves_type_ahead_to_the_shell(
+        self, terminal: _Terminal, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Headless mode never takes the terminal, so it must not flush it."""
+        monkeypatch.setattr(
+            ModelConfig,
+            "load",
+            classmethod(lambda _cls: ModelConfig(default_model="openai:default")),
+        )
+        terminal.type(self.TYPED)
+        with (
+            patch("sys.argv", ["dcode", "-n", "hello", "--no-interpreter", "--no-mcp"]),
+            patch("sys.stdin", SimpleNamespace(isatty=lambda: True)),
+            patch("deepagents_code.main.check_optional_tools", return_value=[]),
+            patch(
+                "deepagents_code.client.non_interactive.run_non_interactive",
+                AsyncMock(return_value=0),
+            ),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            cli_main()
+
+        assert exc_info.value.code == 0
+        assert terminal.pending() == self.TYPED
+
+    @pytest.mark.parametrize(
+        "make_stdin",
+        [
+            pytest.param(lambda: None, id="missing"),
+            pytest.param(
+                lambda: SimpleNamespace(isatty=lambda: False), id="redirected"
+            ),
+            pytest.param(_closed_stream, id="closed"),
+        ],
+    )
+    def test_stdin_that_is_no_terminal_is_not_flushed(
+        self, make_stdin: Callable[[], object], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only a terminal has an input queue to discard."""
+        import termios
+
+        monkeypatch.setattr(sys, "__stdin__", make_stdin())
+        flush = MagicMock()
+        monkeypatch.setattr(termios, "tcflush", flush)
+
+        _discard_terminal_input()
+
+        flush.assert_not_called()
+
+    def test_flush_failure_does_not_break_the_exit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A terminal that rejects the flush must not turn the exit into a crash."""
+        import termios
+
+        stdin = SimpleNamespace(fileno=lambda: 0, isatty=lambda: True)
+        monkeypatch.setattr(sys, "__stdin__", stdin)
+        flush = MagicMock(side_effect=termios.error(25, "Inappropriate ioctl"))
+        monkeypatch.setattr(termios, "tcflush", flush)
+
+        _discard_terminal_input()
+
+        flush.assert_called_once_with(0, termios.TCIFLUSH)
 
 
 class TestCheckOptionalTools:

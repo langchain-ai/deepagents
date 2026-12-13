@@ -9,6 +9,7 @@ from deepagents_code.unicode_security import (
     check_url_safety,
     detect_dangerous_unicode,
     format_warning_detail,
+    is_safe_file_path,
     iter_string_values,
     looks_like_url_key,
     render_with_unicode_markers,
@@ -103,6 +104,29 @@ def test_sanitize_control_chars_no_truncation_by_default() -> None:
     """Without `max_length`, the full text survives."""
     long_text = "x" * 300
     assert sanitize_control_chars(long_text, collapse_whitespace=False) == long_text
+
+
+def test_is_safe_file_path_rejects_only_control_chars_in_ascii() -> None:
+    """ASCII control characters make a path unsafe; no other ASCII character does.
+
+    ASCII-only paths skip the per-character scan. A non-ASCII letter forces the
+    scan, so both routes must give each ASCII character the same verdict.
+    """
+    for codepoint in range(128):
+        safe = codepoint >= 0x20 and codepoint != 0x7F
+        path = f"src/a{chr(codepoint)}b.py"
+        assert is_safe_file_path(path) is safe, hex(codepoint)
+        assert is_safe_file_path(f"{path}\u00e9") is safe, hex(codepoint)
+
+
+@pytest.mark.parametrize("hidden", ["\u034f", "\u115f", "\u1160"])
+def test_is_safe_file_path_rejects_deceptive_printable_chars(hidden: str) -> None:
+    """Deceptive code points that `str.isprintable` accepts stay unsafe.
+
+    The shortcut for ASCII paths relies on `isprintable`, so it must not apply
+    to these characters.
+    """
+    assert not is_safe_file_path(f"src/a{hidden}b.py")
 
 
 def test_render_with_unicode_markers_makes_hidden_chars_visible() -> None:

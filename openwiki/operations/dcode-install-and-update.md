@@ -57,7 +57,7 @@ The current wheel has an exact `deepagents==0.7.44` requirement and these notabl
 | Area | Published requirement |
 | --- | --- |
 | Framework | `langchain>=1.5.2,<2.0.0`, `langchain-core>=1.9.0,<2.0.0`, `langgraph-checkpoint-sqlite>=3.1.3,<4.0.0` |
-| Client and local server | `langgraph-sdk>=0.4.14,<1.0.0`, `langgraph-cli[inmem]>=0.4.45,<1.0.0`, `langgraph-runtime-inmem>=0.39.0,<1.0.0` |
+| Client and local server | `langgraph-sdk>=0.4.14,<1.0.0`, `langgraph-cli[inmem]>=0.5.1,<1.0.0` |
 | Built-in model integrations | `langchain-anthropic>=1.8.0,<2.0.0`, `langchain-google-genai>=4.4.3,<5.0.0`, `langchain-openai>=1.8.6,<2.0.0` |
 | Protocols and pricing | `fastmcp>=4.0.0b4`, `mcp>=2.0.0`, `deepagents-acp>=0.1.0,<1.0.0`, `genai-prices>=0.2.5,<0.3.0` |
 | Directly imported support libraries | `pydantic>=2.13.0,<3.0.0`, `anyio>=4.14.2`, `filelock>=3.29.7,<4.3` |

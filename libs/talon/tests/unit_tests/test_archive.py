@@ -169,7 +169,7 @@ async def _send(host, channel, text):
 
 
 @pytest.mark.parametrize("backend", [InMemorySaver, AsyncSqliteSaver])
-async def test_host_new_recall_and_reset_all_history(tmp_path, monkeypatch, backend):
+async def test_host_new_and_recall(tmp_path, monkeypatch, backend):
     monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", _graph_factory)
     config = TalonConfig.from_env({"AGENT_ASSISTANT_ID": "test"}, base_home=tmp_path)
     config.ensure_home()
@@ -187,12 +187,6 @@ async def test_host_new_recall_and_reset_all_history(tmp_path, monkeypatch, back
             assert whatsapp.sent[-1] == ("chat", "sessions:2")
             await _send(host, telegram, "recall")
             assert telegram.sent[-1] == ("chat", "found:0")
-            await _send(host, whatsapp, "/reset-all-history@TestBot")
-            assert "Cleared all conversation history" in whatsapp.sent[-1][1]
-            await _send(host, whatsapp, "recall")
-            assert whatsapp.sent[-1] == ("chat", "found:0")
-            assert (await saver.archive.search_page(WHATSAPP, query="orchard"))["results"] == []
-            assert await saver.archive.entries(TELEGRAM)
         finally:
             await host.stop()
 
@@ -212,45 +206,6 @@ async def test_failed_archive_deletion_retains_registration_for_retry(tmp_path):
         await saver.clear_history(WHATSAPP)
         assert await saver.archive.sessions(WHATSAPP) == []
         assert await saver.archive.entries(WHATSAPP) == []
-
-
-@pytest.mark.parametrize("backend", [InMemorySaver, AsyncSqliteSaver])
-async def test_reset_cancels_active_turn_before_deleting_history(tmp_path, monkeypatch, backend):
-    entered = asyncio.Event()
-
-    def factory(**kwargs: object):
-        async def reply(_state):
-            entered.set()
-            await asyncio.Event().wait()
-
-        graph = StateGraph(MessagesState)
-        graph.add_node("reply", reply)
-        graph.add_edge(START, "reply")
-        graph.add_edge("reply", END)
-        return graph.compile(checkpointer=kwargs["checkpointer"])
-
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", factory)
-    config = TalonConfig.from_env({"AGENT_ASSISTANT_ID": "test"}, base_home=tmp_path)
-    config.ensure_home()
-    channel = RecordingChannel("whatsapp")
-    async with make_saver(str(config.checkpoint_path), backend) as saver:
-        runtime = make_runtime(saver, tmp_path)
-        host = TalonHost(config=config, agent=runtime, channels=[channel])
-        await host.start()
-        try:
-            await host.receive_message(channel, ChannelMessage("chat", "orchard"))
-            await entered.wait()
-            await host.receive_message(channel, ChannelMessage("chat", "/reset-all-history"))
-            assert channel.sent == [
-                (
-                    "chat",
-                    "Cleared all conversation history for this chat. Started a fresh conversation.",
-                )
-            ]
-            assert await saver.archive.entries(WHATSAPP) == []
-            assert await saver.aget({"configurable": {"thread_id": "whatsapp:chat"}}) is None
-        finally:
-            await host.stop()
 
 
 @pytest.mark.parametrize("backend", [InMemorySaver, AsyncSqliteSaver])

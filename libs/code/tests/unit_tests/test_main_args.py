@@ -2475,3 +2475,106 @@ class TestHeadlessProgramStatus:
         monkeypatch.setenv("DEEPAGENTS_CODE_TERMINAL_STATUS", "0")
         reports, _ = self._run(monkeypatch, AsyncMock(return_value=0))
         assert reports == []
+
+
+class TestExitSkipsFinalGc:
+    """A clean exit freezes the heap so shutdown skips its final GC passes."""
+
+    @staticmethod
+    def _run_headless(run: AsyncMock) -> tuple[bool, BaseException]:
+        """Run `cli_main` headless; return whether the heap froze, and the exit."""
+        from deepagents_code.main import cli_main
+
+        mock_stdin = MagicMock()
+        mock_stdin.isatty.return_value = True
+        argv = ["deepagents", "-n", "hi", "--model", "openai:test-model"]
+        with (
+            patch.object(sys, "argv", [*argv, "--timeout", "30"]),
+            patch.object(sys, "stdin", mock_stdin),
+            patch("deepagents_code.main.check_optional_tools", return_value=[]),
+            patch(
+                "deepagents_code.main._should_ensure_managed_ripgrep",
+                return_value=False,
+            ),
+            patch("deepagents_code.client.non_interactive.run_non_interactive", run),
+            # The mock records the freeze and keeps the heap of the pytest
+            # worker collectable.
+            patch("gc.freeze") as freeze,
+            pytest.raises((SystemExit, RuntimeError)) as exc_info,
+        ):
+            cli_main()
+        return freeze.called, exc_info.value
+
+    @pytest.mark.parametrize(
+        ("run", "exit_code"),
+        [
+            (AsyncMock(return_value=0), 0),
+            (AsyncMock(return_value=1), 1),
+            (AsyncMock(return_value=124), 124),
+            (AsyncMock(return_value=130), 130),
+            (AsyncMock(side_effect=TimeoutError), 124),
+        ],
+    )
+    def test_headless_stop_freezes_heap_and_keeps_exit_code(
+        self, run: AsyncMock, exit_code: int
+    ) -> None:
+        """Every exit code that the run decides, and a timeout, freeze the heap."""
+        froze, exc = self._run_headless(run)
+        assert isinstance(exc, SystemExit)
+        assert exc.code == exit_code
+        assert froze
+
+    @pytest.mark.parametrize(
+        ("failure", "exit_code"),
+        [(KeyboardInterrupt, 130), (SystemExit(143), 143)],
+    )
+    def test_headless_interrupt_or_signal_keeps_full_shutdown(
+        self, failure: type[BaseException] | BaseException, exit_code: int
+    ) -> None:
+        """Finalizers stay a safety net when teardown may have been cut short."""
+        froze, exc = self._run_headless(AsyncMock(side_effect=failure))
+        assert isinstance(exc, SystemExit)
+        assert exc.code == exit_code
+        assert not froze
+
+    def test_headless_crash_keeps_full_shutdown(self) -> None:
+        """An escaped exception still exits with a traceback and no freeze."""
+        failure = RuntimeError("boom")
+        froze, exc = self._run_headless(AsyncMock(side_effect=failure))
+        assert exc is failure
+        assert not froze
+
+    def test_clean_tui_exit_freezes_heap(self) -> None:
+        """The interactive path freezes the same way on a normal return."""
+        from deepagents_code.main import cli_main
+
+        mock_stdin = MagicMock()
+        mock_stdin.isatty.return_value = True
+        result = MagicMock()
+        result.return_code = 0
+        result.thread_id = None
+        result.update_available = (False, None)
+        result.session_stats = MagicMock(request_count=0)
+        with (
+            patch.object(sys, "argv", ["deepagents", "-m", "hello"]),
+            patch.object(sys, "stdin", mock_stdin),
+            patch(
+                "deepagents_code.main.run_textual_cli_async",
+                AsyncMock(return_value=result),
+            ),
+            patch("deepagents_code.main._run_startup_auto_update"),
+            patch("deepagents_code.main._resolve_agent_arg", return_value="agent"),
+            patch("deepagents_code.main._check_mcp_project_trust", return_value=False),
+            patch(
+                "deepagents_code.main._resolve_interpreter_enabled",
+                return_value=False,
+            ),
+            patch("deepagents_code.main._print_session_stats"),
+            patch(
+                "deepagents_code.main._should_check_teardown_thread",
+                return_value=False,
+            ),
+            patch("gc.freeze") as freeze,
+        ):
+            cli_main()
+        assert freeze.called

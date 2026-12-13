@@ -3,11 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Self, cast
+from typing import cast
 
+import httpx
 import pytest
 
 from deepagents_talon.channels.base import (
@@ -52,6 +51,9 @@ class RecordingTransport:
             self.media_bytes.append(await asyncio.to_thread(Path(file_path).read_bytes))
         return {"success": True, "message_id": "sent"}
 
+    async def aclose(self) -> None:
+        pass
+
 
 class DelayedHealthTransport:
     def __init__(self) -> None:
@@ -80,15 +82,12 @@ class FailingSendTransport:
         raise _WhatsAppBridgeError(msg, retryable=self.retryable)
 
 
-class JsonResponse:
-    def __enter__(self) -> Self:
-        return self
+class ClosingMockTransport(httpx.MockTransport):
+    close_count = 0
 
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return json.dumps({"success": True}).encode()
+    async def aclose(self) -> None:
+        self.close_count += 1
+        await super().aclose()
 
 
 def test_config_from_talon_env_maps_exposure(
@@ -190,51 +189,92 @@ def test_config_from_talon_env_accepts_explicit_bridge_token(tmp_path: Path) -> 
     assert whatsapp.bridge_token == "test-token"  # noqa: S105  # inert test token
 
 
-def test_bridge_transport_sends_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, object] = {}
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
+async def test_bridge_transport_sends_bearer_token_on_loopback(tmp_path: Path, host: str) -> None:
+    requests: list[httpx.Request] = []
 
-    def fake_urlopen(request: object, *, timeout: float) -> JsonResponse:
-        captured["request"] = request
-        captured["timeout"] = timeout
-        return JsonResponse()
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"success": True})
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    config = WhatsAppChannelConfig(session_dir=tmp_path, host=host)
     transport = _BridgeTransport(
-        base_url="http://127.0.0.1:3000",
+        base_url=config.base_url,
         timeout=2,
-        token="test-token",  # noqa: S106  # inert test token
+        token=config.bridge_token,
+        transport=httpx.MockTransport(handle),
     )
+    try:
+        result = await transport.get("/health")
+        assert transport._get_client().trust_env is False
+    finally:
+        await transport.aclose()
 
-    result = transport._request("GET", "/health", None)
-
-    request = cast("urllib.request.Request", captured["request"])
     assert result == {"success": True}
-    assert captured["timeout"] == 2
-    assert request.get_header("Authorization") == "Bearer test-token"
+    (request,) = requests
+    assert request.method == "GET"
+    assert request.url.host == host
+    assert request.url.path == "/health"
+    assert request.headers["Authorization"] == f"Bearer {config.bridge_token}"
+    assert request.extensions["timeout"] == dict.fromkeys(("connect", "read", "write", "pool"), 2)
 
 
-def test_bridge_transport_marks_service_unavailable_as_retryable(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("status", [307, 502, 503])
+async def test_bridge_transport_rejects_non_success_without_following_redirects(
+    status: int,
 ) -> None:
-    def fake_urlopen(request: object, *, timeout: float) -> JsonResponse:
-        del request, timeout
-        url = "http://127.0.0.1:3000/send"
-        reason = "Service Unavailable"
-        raise urllib.error.HTTPError(
-            url,
-            503,
-            reason,
-            hdrs=None,
-            fp=None,
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert str(request.url) == "http://127.0.0.1:3000/send"
+        assert json.loads(request.content) == {"chatId": "chat", "text": "hello"}
+        return httpx.Response(
+            status,
+            content=b"not JSON",
+            headers={"Location": "http://example.com/not-the-bridge"},
         )
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    transport = _BridgeTransport(
+        base_url="http://127.0.0.1:3000", timeout=2, transport=httpx.MockTransport(handle)
+    )
+    try:
+        with pytest.raises(_WhatsAppBridgeError, match="POST /send") as exc_info:
+            await transport.post("/send", {"chatId": "chat", "text": "hello"})
+    finally:
+        await transport.aclose()
+
+    assert exc_info.value.retryable is (status == 503)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://127.0.0.1:3000",
+        "http://example.com:3000",
+        "http://127.0.0.1@example.com:3000",
+        "http://user:secret@127.0.0.1:3000",
+        "http://127.0.0.1:70000",
+        "http://[::1",
+        "http://127.0.0.1:3000/?private=query",
+    ],
+)
+def test_bridge_transport_rejects_invalid_origins(url: str) -> None:
+    with pytest.raises(_WhatsAppBridgeError, match="must use an HTTP loopback origin"):
+        _BridgeTransport(base_url=url, timeout=2)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
+def test_bridge_transport_rejects_unbounded_timeouts(timeout: float) -> None:
+    with pytest.raises(_WhatsAppBridgeError, match="timeout must be positive and finite"):
+        _BridgeTransport(base_url="http://127.0.0.1:3000", timeout=timeout)
+
+
+async def test_bridge_transport_disallows_absolute_endpoint_urls() -> None:
     transport = _BridgeTransport(base_url="http://127.0.0.1:3000", timeout=2)
-
-    with pytest.raises(_WhatsAppBridgeError) as exc_info:
-        transport._request("POST", "/send", {"chatId": "chat", "text": "hello"})
-
-    assert exc_info.value.retryable is True
+    try:
+        with pytest.raises(_WhatsAppBridgeError, match="Invalid WhatsApp bridge endpoint"):
+            await transport.get("http://example.com/path")
+    finally:
+        await transport.aclose()
 
 
 def test_config_rejects_open_exposure_without_acknowledgement(tmp_path: Path) -> None:
@@ -878,6 +918,79 @@ async def test_channel_waits_for_bridge_health_before_polling(tmp_path: Path) ->
     assert (await channel.status()).detail == "qr_pending"
 
 
+async def test_channel_stop_cancels_poll_and_closes_transport(tmp_path: Path) -> None:
+    poll_started = asyncio.Event()
+    poll_cancelled = asyncio.Event()
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "connected"})
+        assert request.url.path == "/messages"
+        poll_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            poll_cancelled.set()
+        return httpx.Response(200, json=[])
+
+    config = WhatsAppChannelConfig(session_dir=tmp_path)
+    http_transport = ClosingMockTransport(handle)
+    transport = _BridgeTransport(base_url=config.base_url, timeout=2, transport=http_transport)
+    channel = WhatsAppChannel(config, transport=transport)
+    for close_count in (1, 2):
+        poll_started.clear()
+        poll_cancelled.clear()
+        await channel.start()
+        try:
+            await asyncio.wait_for(poll_started.wait(), timeout=1)
+        finally:
+            await channel.stop()
+        assert poll_cancelled.is_set()
+        assert http_transport.close_count == close_count
+        assert (await channel.status()).connected is False
+
+
+async def test_channel_failed_start_closes_transport_and_stops_bridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeProcess:
+        stdout = None
+        stderr = None
+        returncode: int | None = None
+
+        def terminate(self) -> None:
+            self.returncode = 0
+
+        async def wait(self) -> int:
+            assert self.returncode is not None
+            return self.returncode
+
+    process = FakeProcess()
+
+    async def spawn(*_command: str, **_kwargs: object) -> FakeProcess:
+        return process
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/health"
+        return httpx.Response(503)
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
+    monkeypatch.setattr(
+        "deepagents_talon.channels.whatsapp.DEFAULT_BRIDGE_START_TIMEOUT_SECONDS", 0
+    )
+    config = WhatsAppChannelConfig(session_dir=tmp_path, bridge_command=("node", "bridge.js"))
+    http_transport = ClosingMockTransport(handle)
+    transport = _BridgeTransport(base_url=config.base_url, timeout=2, transport=http_transport)
+    channel = WhatsAppChannel(config, transport=transport)
+
+    with pytest.raises(_WhatsAppBridgeError, match="did not become ready before startup timeout"):
+        await channel.start()
+
+    assert process.returncode == 0
+    assert http_transport.close_count == 1
+    assert (await channel.status()).connected is False
+
+
 async def test_channel_forwards_bridge_output_to_logs(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -928,20 +1041,46 @@ def test_bridge_script_is_packaged() -> None:
     assert _bridge_script_path().with_name("package-lock.json").is_file()
 
 
-async def test_transport_wraps_connection_interruptions(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failure", [b"malformed JSON", b"\xff", None])
+async def test_transport_wraps_ambiguous_failures_without_leaking_details(
+    failure: bytes | None,
 ) -> None:
-    def fake_urlopen(request: object, *, timeout: float) -> JsonResponse:  # noqa: ARG001
-        msg = "connection lost during sleep"
-        raise ConnectionResetError(msg)
+    def handle(request: httpx.Request) -> httpx.Response:
+        if failure is not None:
+            return httpx.Response(200, content=failure)
+        msg = "sensitive connection details"
+        raise httpx.ReadError(msg, request=request)
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    transport = _BridgeTransport(base_url="http://127.0.0.1:3000", timeout=1)
+    transport = _BridgeTransport(
+        base_url="http://127.0.0.1:3000", timeout=1, transport=httpx.MockTransport(handle)
+    )
+    try:
+        with pytest.raises(_WhatsAppBridgeError, match="request failed: GET /health") as exc_info:
+            await transport.get("/health")
+    finally:
+        await transport.aclose()
 
-    with pytest.raises(_WhatsAppBridgeError, match="request failed") as exc_info:
-        await transport.get("/health")
+    assert exc_info.value.retryable is False
+    assert exc_info.value.__context__ is None
 
-    assert isinstance(exc_info.value.__cause__, ConnectionResetError)
+
+async def test_channel_handles_bridge_error_payload_without_exposing_it(tmp_path: Path) -> None:
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"success": False, "error": "private bridge details"})
+
+    config = WhatsAppChannelConfig(session_dir=tmp_path)
+    transport = _BridgeTransport(
+        base_url=config.base_url, timeout=1, transport=httpx.MockTransport(handle)
+    )
+    channel = WhatsAppChannel(config, transport=transport)
+    try:
+        result = await channel.send_message("chat", "hello")
+    finally:
+        await channel.stop()
+
+    assert result.success is False
+    assert result.retryable is False
+    assert result.error == "WhatsApp bridge returned an error"
 
 
 async def test_health_watchdog_retries_failed_bridge_restart(

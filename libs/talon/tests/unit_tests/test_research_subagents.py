@@ -28,6 +28,7 @@ from deepagents_talon.authorization import (
 )
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.mcp_auth import _channel_handlers
+from deepagents_talon.mcp_config import MCPConfigStore
 from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import prepare_subagents
@@ -440,6 +441,7 @@ async def test_compiled_subagent_policy_changes_keep_parent_usable(
         parent,
         parent,
         subagents=[{"name": "child", "description": "Research", "runnable": RunnableLambda(child)}],
+        tools=[MCPConfigStore(tmp_path / ".mcp.json", lambda: None).batch_tool()],
         approval_store=store,
     )
     if not background:
@@ -1022,6 +1024,7 @@ async def test_transcript_reads_compact_fresh_subagent_history(
     spec = {
         "name": "researcher",
         "description": "Research",
+        "system_prompt": "Review the transcript pages.",
         "tools": [] if dynamic else [read_transcript],
     }
     if override:
@@ -1045,7 +1048,7 @@ async def test_transcript_reads_compact_fresh_subagent_history(
         research = [
             messages
             for messages in child._seen
-            if "Answer the delegated question" in str(messages[0].content)
+            if "Review the transcript pages." in str(messages[0].content)
         ]
         sizes = [count_tokens_approximately(messages) for messages in research]
         assert len(sizes) == 17

@@ -52,8 +52,7 @@ class DeviceCode:
 class AuthorizationCompleted:
     """Bounded notification that authorization completed.
 
-    A terminal completion lets the host-owned notice replace the proactive
-    login turn's otherwise redundant model response.
+    Set `terminal` when the host-owned notice should replace the agent response.
     """
 
     binding: AuthorizationBinding

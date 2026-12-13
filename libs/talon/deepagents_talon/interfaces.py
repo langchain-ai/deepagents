@@ -168,6 +168,7 @@ class AgentRequest:
             `None` for the runtime's default. Set only by the host, never from
             channel metadata.
         effort: Reasoning control captured by the host for this turn's model.
+        can_continue: Host check that an interactive turn still owns its conversation.
     """
 
     conversation_id: str
@@ -212,6 +213,9 @@ class AgentRequest:
     )
     model: str | None = field(default=None, kw_only=True)
     effort: str | None = field(default=None, kw_only=True)
+    can_continue: Callable[[], bool] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,6 +19,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
 
 from langchain_quickjs import CodeInterpreterMiddleware
+from langchain_quickjs._repl import _PTCBindings
 from tests._common import FakeChatModel
 from tests.unit_tests._slots import drop_slots, slots_of, warm_slot
 
@@ -247,7 +248,7 @@ def test_before_agent_closes_stale_context_and_its_caches() -> None:
         slot = warm_slot(mw, "stale")
         slot.eval_sync("var leaked = 1")
         runtime = slot._runtime
-        mw._ptc_tools_by_slot["stale"] = ()
+        mw._ptc_tools_by_slot["stale"] = _PTCBindings((), frozenset())
 
         mw.before_agent(state, MagicMock())  # type: ignore[arg-type]
 

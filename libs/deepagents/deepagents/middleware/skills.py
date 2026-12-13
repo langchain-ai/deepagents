@@ -978,6 +978,13 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
     (`extras={"defer_loading": True}`), reading or pinning the skill
     discloses it automatically.
 
+    ## Customizing the skills listing
+
+    Subclass and override `format_skills_locations` or `format_skills_list`
+    to change the `{skills_locations}` or `{skills_list}` text that fills the
+    `system_prompt` template. Pass a matching `system_prompt` if the new
+    listing changes how the model should find a skill's `SKILL.md`.
+
     ## Placement
 
     `create_deep_agent` places this middleware for you. When composing
@@ -1075,8 +1082,16 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
         # callable without their skill.
         self._skill_tool_resolver = _normalize_skill_tools(tools)
 
-    def _format_skills_locations(self) -> str:
-        """Format skills locations for display in system prompt."""
+    def format_skills_locations(self) -> str:
+        """Render the `{skills_locations}` slot of the system prompt.
+
+        Override to change how skill sources are described, for example to
+        state once how a skill's `SKILL.md` path is built so that
+        `format_skills_list` can leave it out of each entry.
+
+        Returns:
+            Text for the `{skills_locations}` slot.
+        """
         locations = []
         last = len(self.sources) - 1
 
@@ -1086,8 +1101,20 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
 
         return "\n".join(locations)
 
-    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
-        """Format skills metadata for display in system prompt."""
+    def format_skills_list(self, skills: list[SkillMetadata]) -> str:
+        """Render the `{skills_list}` slot of the system prompt.
+
+        Override to change how skills are listed, for example to group them
+        by source or shorten their descriptions. Each skill's full
+        instructions are at `skill["path"]`.
+
+        Args:
+            skills: Skills to list, after later sources have overridden
+                earlier ones. May be empty.
+
+        Returns:
+            Text for the `{skills_list}` slot.
+        """
         if not skills:
             paths = [f"{source_path}" for source_path in self.sources]
             return f"(No skills available yet. You can create skills in {' or '.join(paths)})"
@@ -1104,6 +1131,14 @@ class SkillsMiddleware(AgentMiddleware[SkillsState, ContextT, ResponseT]):
             lines.append(f"  -> Read `{skill['path']}` for full instructions")
 
         return "\n".join(lines)
+
+    # Older subclasses override these private names, so `modify_request` calls
+    # them and they defer to the public hooks.
+    def _format_skills_locations(self) -> str:
+        return self.format_skills_locations()
+
+    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
+        return self.format_skills_list(skills)
 
     def _format_skills_load_warnings(self, errors: list[str]) -> str:
         """Format skill loading warnings for display in system prompt."""

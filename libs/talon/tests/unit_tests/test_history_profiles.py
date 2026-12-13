@@ -279,6 +279,49 @@ async def test_openrouter_sends_text_and_dimensions_without_loading_local_models
     assert all("dimensions" not in body for body in requests)
 
 
+@pytest.mark.parametrize(
+    ("base_url", "key"),
+    [
+        ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+        ("https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY"),
+        ("https://embeddings.example.org/v1", "OPENAI_API_KEY"),
+    ],
+)
+async def test_openai_compatible_host_selects_its_provider_key(
+    tmp_path, monkeypatch, base_url: str, key: str
+):
+    tokens = []
+    async_client = httpx.AsyncClient
+
+    def respond(request):
+        tokens.append(request.headers["authorization"])
+        body = json.loads(request.content)
+        data = [{"index": i, "embedding": [1.0, 0.0]} for i, _ in enumerate(body["input"])]
+        return httpx.Response(200, json={"data": data})
+
+    class AsyncClient(async_client):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", AsyncClient)
+    keys = ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY")
+    env = {
+        "AGENT_ASSISTANT_ID": "assistant",
+        "DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH": "1",
+        PREFIX + "ADAPTER": "openai-compatible",
+        PREFIX + "MODEL": "test-model",
+        PREFIX + "DIMS": "2",
+        PREFIX + "MAX_INPUT_TOKENS": "512",
+        PREFIX + "BASE_URL": base_url,
+        **{name: f"token-for-{name}" for name in keys},
+    }
+    config = TalonConfig.from_env(env, base_home=tmp_path)
+    config.ensure_home()
+    async with open_profile(config) as profile:
+        await profile.embed.aembed_query("question")
+    assert tokens == [f"Bearer token-for-{key}"]
+
+
 async def test_voyage_preserves_document_and_query_input_types(tmp_path, monkeypatch):
     voyageai = pytest.importorskip("voyageai")
 

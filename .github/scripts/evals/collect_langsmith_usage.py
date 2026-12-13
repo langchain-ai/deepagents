@@ -14,15 +14,19 @@ clean one. Token/cost data lives only in LangSmith, so a missing
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import os
-import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
+
+if TYPE_CHECKING:
+    from langsmith import Client
 
 
 class RunLike(Protocol):
@@ -32,32 +36,12 @@ class RunLike(Protocol):
     prompt_tokens: int | None
     completion_tokens: int | None
     total_tokens: int | None
-    total_cost: Decimal | None
     error: str | None
 
-
-class ClientLike(Protocol):
-    """Narrow ``langsmith.Client`` interface used by the collector."""
-
-    def list_runs(
-        self,
-        *,
-        project_name: str,
-        is_root: bool,
-        select: list[str],
-    ) -> Iterable[RunLike]:
-        """List runs from one LangSmith project."""
+    @property
+    def total_cost(self) -> Decimal | float | None: ...
 
 
-SELECT_FIELDS = [
-    "id",
-    "tags",
-    "prompt_tokens",
-    "completion_tokens",
-    "total_tokens",
-    "total_cost",
-    "error",
-]
 RETRY_DELAYS = (5.0, 10.0, 20.0, 30.0)
 
 
@@ -145,9 +129,7 @@ def _totals_block(tally: _Totals) -> dict[str, object]:
     }
 
 
-def summarize_runs(
-    runs: Iterable[RunLike], *, expected_rollouts: int | None
-) -> dict[str, object]:
+def summarize_runs(runs: Iterable[RunLike], *, expected_rollouts: int | None) -> dict[str, object]:
     """Aggregate root Harbor rollout traces without inspecting child runs.
 
     Accumulates two parallel totals: one over all rollouts ("true spend") and
@@ -181,7 +163,11 @@ def summarize_runs(
     status = "complete"
     if expected_rollouts is not None and any(
         count < expected_rollouts
-        for count in (counts["observed"], overall.token_rollouts, overall.priced_rollouts)
+        for count in (
+            counts["observed"],
+            overall.token_rollouts,
+            overall.priced_rollouts,
+        )
     ):
         status = "partial"
     return {
@@ -242,23 +228,34 @@ def _fully_covered(usage: dict[str, object]) -> bool:
     )
 
 
-def _query_once(
-    client: ClientLike, experiment: str, expected_rollouts: int | None
+async def _query_once(
+    client: Client, experiment: str, expected_rollouts: int | None
 ) -> dict[str, object]:
-    runs = client.list_runs(
-        project_name=experiment,
+    project = await client.aread_project(project_name=experiment)
+    runs = client.runs.query(
+        project_ids=[str(project.id)],
+        min_start_time=project.start_time - timedelta(days=1),
         is_root=True,
-        select=SELECT_FIELDS,
+        include_subtree_usage=True,
+        selects=[
+            "ID",
+            "TAGS",
+            "PROMPT_TOKENS",
+            "COMPLETION_TOKENS",
+            "TOTAL_TOKENS",
+            "TOTAL_COST",
+            "ERROR",
+        ],
     )
-    return summarize_runs(runs, expected_rollouts=expected_rollouts)
+    return summarize_runs([run async for run in runs], expected_rollouts=expected_rollouts)
 
 
-def collect_all(
+async def collect_all(
     experiments: dict[str, int | None],
-    client: ClientLike | None,
+    client: Client | None,
     *,
     attempts: int = 5,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     delays: tuple[float, ...] = RETRY_DELAYS,
 ) -> dict[str, object]:
     """Collect every experiment in shared retry rounds to bound total delay."""
@@ -271,7 +268,7 @@ def collect_all(
         for attempt in range(attempts):
             for experiment in sorted(pending):
                 try:
-                    current = _query_once(client, experiment, experiments[experiment])
+                    current = await _query_once(client, experiment, experiments[experiment])
                 except Exception as exc:  # noqa: BLE001  # API clients expose several transport exceptions
                     print(
                         f"::warning::LangSmith usage query failed for {experiment!r} "
@@ -287,7 +284,7 @@ def collect_all(
             if not pending:
                 break
             if attempt + 1 < attempts:
-                sleep(delays[min(attempt, len(delays) - 1)])
+                await sleep(delays[min(attempt, len(delays) - 1)])
 
     for experiment, usage in output.items():
         if usage["status"] != "complete" or not _fully_covered(usage):
@@ -318,14 +315,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--attempts must be >= 1")
 
     experiments = load_experiments(args.experiments_json)
-    client: ClientLike | None = None
+    client: Client | None = None
     if experiments and os.environ.get("LANGSMITH_API_KEY"):
         from langsmith import Client
 
         client = Client()
     elif experiments:
         print("::warning::LANGSMITH_API_KEY is unavailable; usage analysis skipped")
-    result = collect_all(experiments, client, attempts=args.attempts)
+    result = asyncio.run(collect_all(experiments, client, attempts=args.attempts))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return 0

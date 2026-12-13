@@ -20,3 +20,19 @@ done
 ```
 
 Use separate processes because registration changes the model's profile for the process. Each invocation creates a fresh sandbox and requests deletion on exit. The JSON result reports exact answer correctness (east 56, west 83), agent wall time excluding setup, and provider-reported token usage by model (`null` if unavailable). Execution errors raise rather than counting as incorrect answers. A single pair verifies wiring, not a performance advantage.
+
+## Save and compare experiments in LangSmith
+
+With the same environment as above, run the following from `examples/freehand`:
+
+```sh
+export LANGSMITH_TRACING=true
+for arm in stock minimal; do
+  uv run --project ../../libs/deepagents --no-sync python experiment.py "$arm" \
+    --model "$MODEL" --snapshot "$SNAPSHOT_ID" --dataset freehand-smoke-v1 || break
+done
+```
+
+The first invocation creates the dataset if needed. Both runs verify the same prompts, files, and references and reuse the same example IDs. Use a new name for changed fixtures. Each arm runs four cases sequentially: CSV totals, a two-file join, duplicate errors in a noisy log, and a Python pricing boundary bug. Budget for eight sandbox sessions plus model calls. The dataset and traces contain synthetic file contents and model outputs.
+
+Open the printed experiment links or select `freehand-stock-*` and `freehand-minimal-*` in the dataset's Experiments tab and click Compare. Check `correct` (1 or 0), then inspect paired traces and token usage. Root latency includes sandbox setup and teardown; `seconds` measures agent execution only. Check run errors separately from wrong answers. These four cases are a wiring check, not evidence of superiority.

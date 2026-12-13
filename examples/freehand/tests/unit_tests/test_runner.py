@@ -25,7 +25,7 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
         assert model.invoke.call_args.args[0][0].text.strip() == runner.PROMPT
     else:
         assert {"execute", "read_file", "task"} <= tools
-    assert result["passed"] is True
+    assert runner.passed(str(result["answer"]), {"east": 56, "west": 83})
     assert model.invoke.call_args.args[0][-1].text == runner.TASK
 
 
@@ -43,5 +43,41 @@ def test_cleanup_on_failure() -> None:
 
 
 def test_incorrect_answers_fail() -> None:
-    assert not runner.passed("no result")
-    assert not runner.passed('{"west":95,"east":56}')
+    assert not runner.passed("no result", {"east": 56, "west": 83})
+    assert not runner.passed('{"west":95,"east":56}', {"east": 56, "west": 83})
+
+
+def test_shared_dataset_and_offline_evaluation() -> None:
+    from uuid import UUID, uuid4
+    from langsmith import Client
+    from langsmith.schemas import Example
+    import experiment
+
+    store = Mock()
+    store.has_dataset.return_value = False
+    dataset_id = uuid4()
+
+    def save(*, dataset_id: UUID, examples: list[dict]) -> None:
+        store.list_examples.return_value = [
+            Example(id=uuid4(), dataset_id=dataset_id, **row) for row in examples
+        ]
+
+    store.create_dataset.return_value.id = dataset_id
+    store.create_examples.side_effect = save
+    data = experiment.examples(store, "fixture")
+    store.has_dataset.return_value = True
+    assert experiment.examples(store, "fixture") == data
+    store.create_examples.assert_called_once()
+    with patch.object(runner, "run", return_value={"answer": "{}"}) as run:
+        experiment.experiment(
+            Client(api_key="fixture", auto_batch_tracing=False),
+            data,
+            "minimal",
+            "fixture",
+            "snapshot",
+            upload=False,
+        )
+    assert run.call_count == len(experiment.CASES)
+    store.list_examples.return_value.pop()
+    with pytest.raises(ValueError, match="Dataset differs"):
+        experiment.examples(store, "fixture")

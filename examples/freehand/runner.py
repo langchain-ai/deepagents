@@ -41,30 +41,39 @@ def build_agent(
     return create_deep_agent(model=model, backend=backend)
 
 
-def passed(answer: str) -> bool:
+def passed(answer: str, expected: dict[str, int]) -> bool:
     """Grade the final response independently of the sandbox."""
     try:
         totals = json.loads(answer)
     except json.JSONDecodeError:
         return False
-    return totals == {"east": 56, "west": 83} and all(
+    return totals == expected and all(
         isinstance(value, int) for value in totals.values()
     )
 
 
-def run(model: str, arm: str, snapshot: str) -> dict[str, object]:
+def run(
+    model: str,
+    arm: str,
+    snapshot: str,
+    task: str = TASK,
+    files: dict[str, str] | None = None,
+) -> dict[str, object]:
     """Run the same fixture in a fresh sandbox and collect usage across model calls."""
     with SandboxClient() as client:
         sandbox = client.create_sandbox(snapshot_id=snapshot, idle_ttl_seconds=600)
         try:
-            sandbox.write("/tmp/orders.csv", ORDERS)
+            for path, content in (
+                files if files is not None else {"/tmp/orders.csv": ORDERS}
+            ).items():
+                sandbox.write(path, content)
             agent = build_agent(
                 model, LangSmithSandbox(sandbox), minimal=arm == "minimal"
             )
             usage = UsageMetadataCallbackHandler()
             start = perf_counter()
             result = agent.invoke(
-                {"messages": [{"role": "user", "content": TASK}]},
+                {"messages": [{"role": "user", "content": task}]},
                 config={
                     "callbacks": [usage],
                     "recursion_limit": 40,
@@ -76,7 +85,7 @@ def run(model: str, arm: str, snapshot: str) -> dict[str, object]:
                 "arm": arm,
                 "model": model,
                 "snapshot": snapshot,
-                "passed": passed(result["messages"][-1].text),
+                "answer": result["messages"][-1].text,
                 "seconds": elapsed,
                 "usage": usage.usage_metadata or None,
             }
@@ -94,4 +103,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if ":" not in args.model:
         parser.error("Specify provider:model")
-    print(json.dumps(run(args.model, args.arm, args.snapshot)))
+    result = run(args.model, args.arm, args.snapshot)
+    result["passed"] = passed(str(result["answer"]), {"east": 56, "west": 83})
+    print(json.dumps(result))

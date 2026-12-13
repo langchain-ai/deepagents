@@ -5108,6 +5108,14 @@ class DeepAgentsApp(App):
         spawned. `None` until `_start_server_worker` starts a server start.
         """
 
+        self._ripgrep_lookup: asyncio.Future[bool] | None = None
+        """Early `PATH` lookup for `rg`, started before the first frame.
+
+        `_ensure_managed_ripgrep` takes the result. A result that is ready
+        lets the server start reach its spawn with no thread hop. `None` when
+        no lookup is started, and again after the result is taken.
+        """
+
         self._ripgrep_install_failed = False
         """True when the managed-ripgrep install attempt did not yield a binary.
 
@@ -5407,6 +5415,10 @@ class DeepAgentsApp(App):
                 dependency_result=dependency_result,
             )
 
+        # Before the first frame, so that the result is ready when the server
+        # start needs it. The lookup runs in a thread and does not hold the
+        # frame back.
+        self._start_ripgrep_lookup()
         self.call_after_refresh(self._start_background_workers)
         self.call_after_refresh(self._post_paint_init)
 
@@ -5731,6 +5743,30 @@ class DeepAgentsApp(App):
             group="server-startup",
         )
 
+    def _start_ripgrep_lookup(self) -> None:
+        """Start the `PATH` lookup for `rg` in a thread before the first frame.
+
+        The server start needs the result before it spawns the subprocess. A
+        lookup that starts there suspends the server start, and other startup
+        work then takes the event loop before the spawn. A result that is
+        ready by then costs no suspension. The thread keeps a slow `PATH`
+        entry off the UI thread.
+        """
+        if self._server_kwargs is None or self._server_startup_deferred:
+            return
+        try:
+            from deepagents_code.main import _should_ensure_managed_ripgrep
+        except ImportError:
+            # `_ensure_managed_ripgrep` reports the failed import.
+            return
+        lookup = asyncio.get_running_loop().run_in_executor(
+            None, _should_ensure_managed_ripgrep
+        )
+        # Mark an error as retrieved. An exit before the server start leaves
+        # no reader for it.
+        lookup.add_done_callback(lambda done: done.cancelled() or done.exception())
+        self._ripgrep_lookup = lookup
+
     async def _run_server_startup(self) -> None:
         """Run `_start_server_background` and release session init on each exit.
 
@@ -5758,8 +5794,9 @@ class DeepAgentsApp(App):
 
         Session init loads the hook runtime on the event loop. The server is
         the slowest startup step, so its spawn must not wait behind that work.
-        Each step before the spawn that suspends, such as the `rg` lookup in a
-        thread, would otherwise hand the event loop to session init first.
+        Each step before the spawn that suspends, such as an `rg` lookup that
+        is not ready, would otherwise hand the event loop to session init
+        first.
 
         The wait has a limit, and it ends when the server start ends for any
         cause. With no server start in flight, session init runs at once.
@@ -6196,8 +6233,15 @@ class DeepAgentsApp(App):
                 self._ripgrep_ensured.set()
                 return False
 
+            lookup, self._ripgrep_lookup = self._ripgrep_lookup, None
             try:
-                should_ensure = await asyncio.to_thread(_should_ensure_managed_ripgrep)
+                if lookup is None:
+                    should_ensure = await asyncio.to_thread(
+                        _should_ensure_managed_ripgrep
+                    )
+                else:
+                    # A lookup that is done does not suspend this coroutine.
+                    should_ensure = await lookup
             except OSError:
                 logger.debug("Failed to check for optional tools", exc_info=True)
                 self._ripgrep_install_failed = True

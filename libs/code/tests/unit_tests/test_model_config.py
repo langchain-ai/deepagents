@@ -1978,42 +1978,6 @@ class TestGetAvailableModels:
                         assert profile["max_output_tokens"] == 123
 
 
-def test_with_recommended_models_fills_profile_gaps(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Allowed recommendations join installed providers only.
-
-    `codex` stands for a provider the allowlist emptied out of discovery.
-    """
-    monkeypatch.setattr(
-        model_config,
-        "RECOMMENDED_MODELS",
-        {
-            "openai:gpt-new": "",
-            "openai:gpt-blocked": "",
-            "codex:gpt-new": "",
-            "xai:grok-new": "",
-        },
-    )
-    config = ModelConfig(
-        allowed_models=(
-            "openai:gpt-old",
-            "openai:gpt-new",
-            "codex:gpt-new",
-            "xai:grok-new",
-        ),
-        allowed_models_source="config.toml",
-    )
-
-    merged = model_config.with_recommended_models(
-        {"openai": ["gpt-old"]},
-        config,
-        installed=lambda provider: provider != "xai",
-    )
-
-    assert merged == {"openai": ["gpt-old", "gpt-new"], "codex": ["gpt-new"]}
-
-
 class TestGetAvailableModelsMergesConfig:
     """Tests for get_available_models() merging config-file providers."""
 

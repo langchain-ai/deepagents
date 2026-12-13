@@ -63,7 +63,19 @@ def test_acp_mode_rejects_auto_classifier_model(
 
 
 async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> None:
-    """ACP passes the resolved main provider's default into agent construction."""
+    """ACP resolves the classifier and picker options from provider settings."""
+    from deepagents_code import config_manifest, model_config
+
+    expected = [
+        "openai:gpt-5.6-sol",
+        "openai:gpt-5.6-luna",
+        "openai:new",
+        "openai_codex:new",
+    ]
+    recommended = ["openai:new", "openai:blocked", "openai_codex:new", "xai:new"]
+    config = model_config.ModelConfig(
+        allowed_models=(*expected, "xai:new"), allowed_models_source="config.toml"
+    )
     classifier_models: list[str | None] = []
     model_result = SimpleNamespace(
         model=object(),
@@ -83,8 +95,9 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
         yield Checkpointer()
 
     class AgentServer:
-        def __init__(self, build_agent, **_kwargs: object) -> None:
+        def __init__(self, build_agent, **kwargs: object) -> None:
             self.build_agent = build_agent
+            assert kwargs["models"] == [{"value": s, "name": s} for s in expected]
 
         def _session_config(self, session_id: str) -> dict[str, dict[str, str]]:
             return {"configurable": {"thread_id": session_id}}
@@ -109,7 +122,18 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
         patch("deepagents_code.config.credentials") as credentials,
         patch("deepagents_code.agent.create_cli_agent", side_effect=create_cli_agent),
         patch("deepagents_code.agent.load_async_subagents", return_value=None),
-        patch("deepagents_code.model_config.get_available_models", return_value={}),
+        patch.object(model_config.ModelConfig, "load", return_value=config),
+        patch.object(
+            model_config,
+            "get_available_models",
+            return_value={"openai": ["gpt-5.6-luna"]},
+        ),
+        patch.object(
+            model_config, "RECOMMENDED_MODELS", dict.fromkeys(recommended, "")
+        ),
+        patch.object(
+            config_manifest, "is_provider_package_installed", lambda p: p != "xai"
+        ),
         patch("deepagents_code.model_config.save_recent_model"),
         patch("deepagents_code.model_config.touch_recent_model"),
         patch(

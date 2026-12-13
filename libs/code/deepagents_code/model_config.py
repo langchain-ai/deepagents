@@ -36,7 +36,7 @@ from deepagents_code._paths import PATHS
 from deepagents_code.configuration.writer import USER_CONFIG_WRITE_LOCK
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping
 
     from deepagents_code.config_manifest import ConfigOption
     from deepagents_code.configuration.resolver import RankedProviderValue
@@ -1118,24 +1118,9 @@ RECOMMENDED_MODELS: dict[str, str] = {
     "openrouter:z-ai/glm-5.3-flash": "GLM 5.3 Flash",
     "xai:grok-4.7": "Grok 4.7",
 }
-"""Hand-curated stable models promoted across the UI, mapped to a
-human-readable display name.
+"""Recommended specs for onboarding, `/model`, and ACP.
 
-Used by the onboarding picker (`curated=True`), by the in-`/model`
-"Recommended only" toggle (Ctrl+R), and by ACP mode to fill gaps in upstream
-profiles (`with_recommended_models`). Membership tests and iteration operate on
-the spec keys; the names are a display fallback for the model selector's
-`_get_model_display_name` when a provider package (and thus its profile `name`)
-is not installed — the common case for uninstalled recommendations and
-onboarding, where the raw
-model id (e.g. `accounts/fireworks/models/kimi-k3`) would otherwise
-show. When a profile is available its upstream `name` wins, so these stay a
-safety net rather than a second source of truth.
-
-Same model IDs may appear under multiple providers (e.g. GLM 5.2 via
-`baseten`, `fireworks`, `ollama`, and `openrouter`) and are listed under each
-provider intentionally so the user can pick whichever provider they have
-credentials for.
+The TUI uses these display names when upstream profiles omit them.
 """
 
 
@@ -1779,41 +1764,6 @@ def get_available_models() -> dict[str, list[str]]:
     available = _discover_available_models(apply_allowlist=True)
     _available_models_cache = (cache_key, available)
     return available
-
-
-def with_recommended_models(
-    available: Mapping[str, Sequence[str]],
-    config: ModelConfig,
-    *,
-    installed: Callable[[str], bool],
-) -> dict[str, list[str]]:
-    """Add the recommended models that installed providers' profiles omit.
-
-    Upstream profiles lag new model releases; the TUI picker fills the same gap
-    from `RECOMMENDED_MODELS`. Unlike the TUI, uninstalled providers are left
-    out, since there is no install prompt to route a pick to.
-
-    Args:
-        available: Discovered models, after allowlist filtering.
-        config: Supplies the allowlist and enabled providers.
-        installed: Whether a provider is usable without installing an extra. An
-            allowlist can filter out every profile model of a provider, so
-            `available` alone doesn't say which providers are installed.
-
-    Returns:
-        A copy of `available` with each allowed recommended model appended to
-            its provider.
-    """
-    merged = {provider: list(models) for provider, models in available.items()}
-    for spec in RECOMMENDED_MODELS:
-        provider, _, model = spec.partition(":")
-        if not config.is_model_allowed(spec) or model in merged.get(provider, ()):
-            continue
-        if provider in merged or (
-            config.is_provider_enabled(provider) and installed(provider)
-        ):
-            merged.setdefault(provider, []).append(model)
-    return merged
 
 
 def _discover_available_models(*, apply_allowlist: bool) -> dict[str, list[str]]:

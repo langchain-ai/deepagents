@@ -59,6 +59,27 @@ async def test_memory_guard_checks_edit_postimage_and_preserves_normal_writes(
     assert path.read_text(encoding="utf-8") == f"updated\n{_MARKER}placeholder\n"
 
 
+@pytest.mark.parametrize("sandboxed", [False, True])
+async def test_memory_edits_allow_existing_matches_but_reject_new_ones(
+    tmp_path: Path, *, sandboxed: bool
+) -> None:
+    backend = (
+        sandbox_backend(_FakeSandbox(), tmp_path)
+        if sandboxed
+        else DeepAgentRuntime(model="test:model", assistant_dir=tmp_path, env={}).backend
+    )
+    path = tmp_path / "memory" / "AGENTS.md"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"{_FIXTURE}\nnotes\n", encoding="utf-8")
+
+    assert (await backend.aedit(str(path), "notes", "updated notes")).error is None
+    expected = f"{_FIXTURE}\nupdated notes\n"
+    assert path.read_text(encoding="utf-8") == expected
+    assert (await backend.aedit(str(path), "updated notes", _FIXTURE)).error
+    assert (await backend.aedit(str(path), _FIXTURE, _MARKER + "X" * 36)).error
+    assert path.read_text(encoding="utf-8") == expected
+
+
 async def test_local_memory_alias_is_protected_but_unrelated_files_are_unchanged(
     tmp_path: Path,
 ) -> None:

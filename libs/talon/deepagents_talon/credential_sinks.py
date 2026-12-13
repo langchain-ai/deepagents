@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections import Counter
 from threading import Lock
 from typing import TYPE_CHECKING, override
 
@@ -121,12 +122,16 @@ class ProtectedMemoryBackend(CompositeBackend):
         if isinstance(result, str):
             return EditResult(error=redact_credentials(result))
         updated, occurrences = result
-        if _CREDENTIAL.search(updated):
+        if _credential_matches(updated) - _credential_matches(content):
             return EditResult(error=_CREDENTIAL_ERROR)
         written = super().write(path, updated)
         if written.error is not None:
             return EditResult(error=redact_credentials(written.error))
         return EditResult(path=written.path, occurrences=occurrences)
+
+
+def _credential_matches(text: str) -> Counter[str]:
+    return Counter(match[0] for match in _CREDENTIAL.finditer(text))
 
 
 def _normalize_newlines(text: str) -> str:

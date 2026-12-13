@@ -154,6 +154,7 @@ async def create_checkpointer():
     from deepagents_code._checkpointer_adapter import (
         install_delta_history_forwarding,
     )
+    from deepagents_code._grpc_startup import install_grpc_start_before_probe
     from deepagents_code.thread_ownership import owned_saver_class
 
     db_path = os.environ.get("{db_path_var}")
@@ -163,6 +164,8 @@ async def create_checkpointer():
             "env var before server startup."
         )
     install_delta_history_forwarding()
+    # The server lifespan enters this factory before it starts the gRPC server.
+    install_grpc_start_before_probe()
     saver_class = owned_saver_class(db_path=Path(db_path))
     async with saver_class.from_conn_string(db_path) as saver:
         # The run-start history read moves each checkpoint row through a temp

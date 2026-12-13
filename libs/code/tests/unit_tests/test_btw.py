@@ -1545,6 +1545,52 @@ async def test_app_requires_a_message_before_btw(
         notify.assert_called_once_with("Send a message before asking /btw.")
 
 
+@pytest.mark.parametrize(
+    ("prompt_in_flight", "notices"),
+    [
+        (
+            True,
+            [
+                (
+                    "/btw reads the saved conversation, which can lack the "
+                    "response in progress."
+                )
+            ],
+        ),
+        (False, []),
+    ],
+    ids=["during-a-response", "between-responses"],
+)
+async def test_app_tells_the_user_when_btw_can_lack_the_response_in_progress(
+    btw_app: tuple[DeepAgentsApp, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    prompt_in_flight: bool,
+    notices: list[str],
+) -> None:
+    """A run stores its state when it ends, and `/btw` reads stored state."""
+    app, remote = btw_app
+    remote.abtw.return_value = "Side answer"
+    monkeypatch.setattr(
+        app,
+        "_get_thread_state_values",
+        AsyncMock(return_value={"messages": [HumanMessage(content="main")]}),
+    )
+    notify = MagicMock()
+    monkeypatch.setattr(app, "notify", notify)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._connecting = False
+        if prompt_in_flight:
+            app._agent_running = True
+            app._agent_turn_started = True
+            app._active_user_message = UserMessage("main")
+        await app._handle_command("/btw Why this approach?")
+        await pilot.pause()
+
+        assert isinstance(app.screen, BtwScreen)
+        assert [call.args[0] for call in notify.call_args_list] == notices
+
+
 async def test_app_keyboard_scroll_and_escape_leave_main_worker_running(
     btw_app: tuple[DeepAgentsApp, MagicMock],
     monkeypatch: pytest.MonkeyPatch,

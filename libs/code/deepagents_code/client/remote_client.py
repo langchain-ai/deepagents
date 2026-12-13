@@ -1068,7 +1068,8 @@ class RemoteAgent:
             config: Config with `configurable.thread_id`.
 
         Returns:
-            Whether the thread is known to have no active run. A run with
+            Whether no listed run remained active. A run whose create request
+                is still in flight is not listed. A run with
                 `durability="exit"` stores its state only when it ends, so a
                 state read after `False` can lack the work of that run.
 
@@ -1481,8 +1482,9 @@ async def _cancel_active_runs(graph: Any, thread_id: str) -> bool:  # noqa: ANN4
         thread_id: Server-side thread identifier.
 
     Returns:
-        Whether the thread is known to have no active run: runs were listed in
-            every status and each listed run ended within the bound.
+        Whether no listed run remained active: runs were listed in every
+            status and each listed run ended within the bound. A run whose
+            create request is still in flight is not listed.
     """
     try:
         client = graph._validate_client()

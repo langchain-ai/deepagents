@@ -21,7 +21,12 @@ from deepagents_code.thread_ownership import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
     from langchain_core.runnables import RunnableConfig
+
+    from deepagents_code.app import DeepAgentsApp
 
 _CLIENT = """
 import sys
@@ -448,4 +453,99 @@ async def test_failed_server_restart_still_fences_old_writer(tmp_path, monkeypat
         with pytest.raises(ThreadOwnershipError, match="reservation changed"):
             old_client._prepare_mutation(config)
     finally:
+        release_all()
+
+
+def _app_with_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turn: object
+) -> tuple[DeepAgentsApp, AsyncMock, str]:
+    """Build an app whose server restart fails after the ownership rotation.
+
+    Returns:
+        The app, the restart double, and the ownership token of the old server.
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    from deepagents_code import sessions
+    from deepagents_code.app import DeepAgentsApp
+    from deepagents_code.client.remote_client import RemoteAgent
+
+    monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+    app = DeepAgentsApp(thread_id="thread", server_kwargs={})
+    app._reserve_thread("thread")
+    old_client = RemoteAgent("http://localhost", local_ownership=True)
+    config = {"configurable": {"thread_id": "thread"}}
+    token = old_client._prepare_mutation(config)["configurable"][OWNER_KEY]
+    app._agent = old_client
+    app._server_proc = MagicMock()
+    restart = AsyncMock(side_effect=RuntimeError("stop failed"))
+    monkeypatch.setattr(app, "_agent_worker", turn)
+    monkeypatch.setattr(app, "_sync_status_connection", MagicMock())
+    monkeypatch.setattr(app, "post_message", MagicMock())
+    monkeypatch.setattr(app, "_restart_server_process", restart)
+    return app, restart, token
+
+
+async def _respawn(app: DeepAgentsApp) -> None:
+    await app._respawn_server(
+        log_message="restart failed",
+        mcp_failure_log="mcp failed",
+        mcp_failure_toast="mcp failed",
+    )
+
+
+async def test_cancelled_turn_stores_its_state_before_restart_fences_the_server(
+    tmp_path, monkeypatch
+):
+    """A server restart during a turn must not refuse the last write of the turn.
+
+    A run stores its state when it ends. The cleanup of the cancelled turn ends
+    the run, so the fence must come after that cleanup.
+    """
+    db_path = tmp_path / "sessions.db"
+    stored: list[str] = []
+
+    class _CancelledTurn:
+        """Worker double whose cleanup writes with the token of the old server."""
+
+        is_cancelled = True
+
+        async def wait(self) -> None:
+            await asyncio.sleep(0)
+            async with writer_guard("thread", db_path=db_path, token=token):
+                stored.append("state of the cancelled turn")
+
+    app, _restart, token = _app_with_turn(tmp_path, monkeypatch, _CancelledTurn())
+    try:
+        await _respawn(app)
+
+        assert stored == ["state of the cancelled turn"]
+        with pytest.raises(ThreadOwnershipError, match="ownership changed"):
+            async with writer_guard("thread", db_path=db_path, token=token):
+                pytest.fail("The old server can write after the restart")
+    finally:
+        release_all()
+
+
+async def test_turn_that_does_not_end_cannot_block_a_restart(tmp_path, monkeypatch):
+    """`/restart` exists for a stuck turn, so the wait for the turn has a limit."""
+    released = asyncio.Event()
+
+    class _StuckTurn:
+        is_cancelled = True
+
+        async def wait(self) -> None:
+            await released.wait()
+
+    app, restart, _token = _app_with_turn(tmp_path, monkeypatch, _StuckTurn())
+    monkeypatch.setattr("deepagents_code.app._CANCELLED_TURN_WAIT_SECONDS", 0.01)
+    try:
+        async with asyncio.timeout(5) as guard:
+            await _respawn(app)
+
+        assert not guard.expired()
+        restart.assert_awaited_once()
+    finally:
+        released.set()
+        await asyncio.sleep(0)
         release_all()

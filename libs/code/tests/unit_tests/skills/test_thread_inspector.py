@@ -502,9 +502,24 @@ def _note_graph(checkpointer: SqliteSaver, *, ask: bool = False) -> CompiledStat
 
 
 def _assert_transcript_matches_state(
-    inspector: ModuleType, db: Path, graph: CompiledStateGraph, count: int
+    inspector: ModuleType,
+    db: Path,
+    graph: CompiledStateGraph,
+    count: int,
+    *,
+    ordered: bool = True,
 ) -> None:
-    """Compare the inspector's transcript with the state a resume would load."""
+    """Compare the inspector's transcript with the state a resume would load.
+
+    Args:
+        inspector: The loaded inspector script.
+        db: Database that the graph wrote.
+        graph: Graph whose state is the reference.
+        count: Expected number of messages.
+        ordered: `False` when two tasks of one superstep store writes on the
+            same checkpoint. The inspector orders those writes by task ID and
+            LangGraph orders them by task path, so only the content is compared.
+    """
     config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
     state = graph.get_state(config).values["messages"]
     warnings: list[str] = []
@@ -514,10 +529,10 @@ def _assert_transcript_matches_state(
     finally:
         conn.close()
 
+    shown = [message.content for message in messages]
+    expected = [message.content for message in state]
     assert len(state) == count
-    assert [message.content for message in messages] == [
-        message.content for message in state
-    ]
+    assert shown == expected if ordered else sorted(shown) == sorted(expected)
     assert warnings == []
 
 
@@ -543,17 +558,27 @@ def test_reconstructs_every_turn_when_a_run_ends_on_a_snapshot(
             _assert_transcript_matches_state(inspector, db, graph, 3 * (index + 1))
 
 
-@pytest.mark.parametrize("durability", ["exit", "async"])
+@pytest.mark.parametrize(
+    ("prompt_mode", "answer_mode"),
+    [("exit", "exit"), ("async", "async"), ("exit", "async")],
+    ids=["exit", "async", "prompt-exit-answer-async"],
+)
 def test_reconstructs_what_a_resume_loads_after_an_interrupt(
-    inspector: ModuleType, tmp_path: Path, durability: Durability
+    inspector: ModuleType,
+    tmp_path: Path,
+    prompt_mode: Durability,
+    answer_mode: Durability,
 ) -> None:
     """The transcript follows the writes that LangGraph keeps and discards.
 
     A finished sibling's two messages stay pending on the interrupted
     checkpoint and show. A new prompt in place of an answer discards them, and
-    the second interrupted run leaves two new ones pending.
+    the second interrupted run leaves two new ones pending. An answer keeps
+    them. dcode sends `"exit"` with a prompt and `"async"` with an answer, so
+    one thread holds runs of both modes.
     """
     from langgraph.checkpoint.sqlite import SqliteSaver
+    from langgraph.types import Command
 
     db = tmp_path / "sessions.db"
     config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
@@ -561,8 +586,13 @@ def test_reconstructs_what_a_resume_loads_after_an_interrupt(
         graph = _note_graph(saver, ask=True)
         for index, count in enumerate((3, 4)):
             prompt = HumanMessage(f"prompt {index}", id=f"human-{index}")
-            graph.invoke(_NoteState([prompt]), config, durability=durability)
+            graph.invoke(_NoteState([prompt]), config, durability=prompt_mode)
             _assert_transcript_matches_state(inspector, db, graph, count)
+        graph.invoke(Command(resume="answer"), config, durability=answer_mode)
+        _assert_transcript_matches_state(inspector, db, graph, 5, ordered=False)
+        prompt = HumanMessage("prompt 2", id="human-2")
+        graph.invoke(_NoteState([prompt]), config, durability=prompt_mode)
+        _assert_transcript_matches_state(inspector, db, graph, 8, ordered=False)
 
 
 def test_main_lists_threads(

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import threading
 from contextlib import closing
 from functools import cache
 from typing import TYPE_CHECKING, cast, override
@@ -322,6 +323,13 @@ def _usage_channel_values(kind: str, blob: bytes) -> dict[str, object]:
 _UNBUILT = object()
 """Stand-in for a serialized object that the light decode did not build."""
 
+_LIGHT_DECODE_FAILURE_LOGGED = threading.Event()
+"""Set when the process has logged a failed light decode.
+
+A row that the light decode cannot read fails again on each usage read, and the
+full decode reads it each time. One log record with the traceback is sufficient.
+"""
+
 
 def _light_channel_values(kind: str, blob: bytes) -> dict[str, object] | None:
     """Decode the channel values of a row without building serialized objects.
@@ -338,10 +346,13 @@ def _light_channel_values(kind: str, blob: bytes) -> dict[str, object] | None:
         values = serializer.loads_typed((kind, blob)).get("channel_values", {})
         unbuilt = any(_holds_unbuilt(values.get(key)) for key in _USAGE_CHANNELS)
     except Exception:
-        logger.warning(
-            "Light decode of a checkpoint failed; decoding it in full",
-            exc_info=True,
-        )
+        if not _LIGHT_DECODE_FAILURE_LOGGED.is_set():
+            _LIGHT_DECODE_FAILURE_LOGGED.set()
+            logger.warning(
+                "Light decode of a checkpoint failed; decoding it in full. "
+                "This process does not log later failures",
+                exc_info=True,
+            )
         return None
     return None if unbuilt else values
 

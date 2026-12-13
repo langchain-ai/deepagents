@@ -576,6 +576,13 @@ async def list_threads(
 
         # Aggregate every column except `thread_id`. A bare column makes SQLite
         # read one table row per group, which drops the covering-index plan.
+        #
+        # A thread needs a row in the root namespace. A run that starts from a
+        # prompt stores its root row when it ends, but a subagent can store rows
+        # in its own namespace before that. If the run is lost, those rows are
+        # not a thread that a resume can load. The test is in `HAVING`, one
+        # primary-key seek for each thread: the covering index has no
+        # `checkpoint_ns`, so the same test in `WHERE` reads each table row.
         query = f"""
             SELECT thread_id,
                    MAX(json_extract(metadata, '$.agent_name')) as agent_name,
@@ -588,6 +595,11 @@ async def list_threads(
             FROM checkpoints
             {where_sql}
             GROUP BY thread_id
+            HAVING EXISTS (
+                SELECT 1 FROM checkpoints AS root
+                WHERE root.thread_id = checkpoints.thread_id
+                  AND root.checkpoint_ns = ''
+            )
             ORDER BY {order_col} DESC
             LIMIT ?
         """  # noqa: S608  # where_sql/order_col derived from controlled internal values; user values use ? placeholders
@@ -1572,10 +1584,12 @@ async def _load_message_counts_from_writes_batch(
     are selected by checkpoint ID instead of a walk of the head checkpoint's
     parent chain: dcode only ever appends to the latest checkpoint (no time
     travel, no `checkpoint_id`-targeted `aupdate_state`), so histories are
-    linear and ID order is chain order. The fold includes the writes on the
-    latest checkpoint itself. That matches what dcode shows when a thread is
-    opened: it reads state via `aget_state` without a `checkpoint_id`, which
-    applies pending writes (`apply_pending_writes=True`).
+    linear. ID order is chain order while the clock does not step back between
+    two processes: checkpoint IDs are monotonic only in one process. The fold
+    includes the writes on the latest checkpoint itself. That matches what
+    dcode shows when a thread is opened: it reads state via `aget_state`
+    without a `checkpoint_id`, which applies the pending writes of the latest
+    checkpoint.
 
     Args:
         conn: Database connection.
@@ -2177,7 +2191,7 @@ async def rename_thread(
         async with conn.execute(
             "INSERT INTO dcode_thread_names (thread_id, name) "
             "SELECT ?, ? WHERE EXISTS "
-            "(SELECT 1 FROM checkpoints WHERE thread_id = ?) "
+            "(SELECT 1 FROM checkpoints WHERE thread_id = ? AND checkpoint_ns = '') "
             "AND (? = 0 OR NOT EXISTS (SELECT 1 FROM checkpoints "
             "WHERE thread_id = ? "
             "AND json_extract(metadata, '$.thread_name') IS NOT NULL)) "

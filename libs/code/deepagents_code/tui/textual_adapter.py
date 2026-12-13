@@ -132,7 +132,7 @@ from deepagents_code._tool_stream import (
     normalize_tool_status,
     tool_call_buffer_key,
 )
-from deepagents_code._tracing import stream_trace_config
+from deepagents_code._tracing import stream_durability, stream_trace_config
 from deepagents_code.config import build_stream_config, get_glyphs
 from deepagents_code.file_ops import FileOpTracker, record_display_caveat
 from deepagents_code.hooks import (
@@ -2270,7 +2270,7 @@ async def execute_task_textual(
                 subgraphs=True,
                 config=stream_trace_config(config, stream_input),
                 context=context,
-                durability="exit",
+                durability=stream_durability(stream_input),
             )
             async for chunk in _finalize_usage_round(
                 stream,

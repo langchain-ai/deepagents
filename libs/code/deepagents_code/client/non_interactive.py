@@ -67,7 +67,7 @@ from deepagents_code._tool_stream import (
     normalize_tool_status,
     tool_call_buffer_key,
 )
-from deepagents_code._tracing import stream_trace_config
+from deepagents_code._tracing import stream_durability, stream_trace_config
 from deepagents_code._version import __version__
 from deepagents_code.agent import DEFAULT_AGENT_NAME
 from deepagents_code.config import (
@@ -165,11 +165,8 @@ _MAX_HITL_ITERATIONS = 50
 """Safety cap on the number of HITL interrupt round-trips to prevent infinite
 loops (e.g. when the agent keeps retrying rejected commands)."""
 
-_CLIENT_STOP_SIGNALS = (asyncio.CancelledError, KeyboardInterrupt, SystemExit)
-"""Exceptions that stop the client while its server run can still be active."""
-
 _INTERRUPTED_RUN_END_WAIT_SECONDS = 2.0
-"""Longest wait for the server to end the run of a stopped client.
+"""Longest wait for the server to end a run that the client left active.
 
 The limit keeps a server that does not answer from blocking the process exit.
 """
@@ -1951,7 +1948,7 @@ async def _stream_agent(
             subgraphs=True,
             config=stream_trace_config(config, stream_input),
             context=context,
-            durability="exit",
+            durability=stream_durability(stream_input),
         ):
             summarization = _summarization_stream_status(chunk)
             compaction_id = _compaction_result_id(chunk)
@@ -2067,10 +2064,13 @@ async def _end_headless_session(
 
 
 async def _end_interrupted_run(agent: object, config: RunnableConfig) -> None:
-    """Ask the server to end the run that a stopped client left active.
+    """Ask the server to end a run that the client left active.
 
-    The server stores a run when the run ends. The server stop that follows a
-    client stop kills a run that is still active, and that run stores nothing.
+    The client can leave its stream while the server run continues. Causes are a
+    stop signal, a hook stop, a failed write to the output, and a transport
+    error. A run in `"exit"` mode stores its state when it ends, and the server
+    stop that follows the client exit kills a run that is still active. For a
+    run that has ended, the request costs two list calls.
 
     Args:
         agent: The agent (Pregel or RemoteAgent).
@@ -2079,17 +2079,19 @@ async def _end_interrupted_run(agent: object, config: RunnableConfig) -> None:
     cancel = getattr(agent, "acancel_active_runs", None)
     if cancel is None:
         return
-    ended = False
+    ended: bool | None = False
+    error: Exception | None = None
     try:
         ended = await asyncio.wait_for(
             cancel(config), timeout=_INTERRUPTED_RUN_END_WAIT_SECONDS
         )
-    except Exception:
-        logger.debug("Request to end the interrupted run failed", exc_info=True)
+    except Exception as exc:  # noqa: BLE001  # the client exits; report, do not raise
+        error = exc
     if ended is False:
         logger.warning(
             "The server run of the interrupted session is not confirmed as "
-            "ended; the server can lose the progress of that run"
+            "ended; the server can lose the progress of that run",
+            exc_info=error,
         )
 
 
@@ -2415,10 +2417,11 @@ async def _run_agent_loop(
                 agent, stream_input, config, state, console, file_op_tracker, context
             )
         run_completed = True
-    except BaseException as exc:
+    except BaseException:
+        # Each exception can leave the server run active: the client stops
+        # reading the stream, and the server continues the run.
         try:
-            if isinstance(exc, _CLIENT_STOP_SIGNALS):
-                await _end_interrupted_run(agent, config)
+            await _end_interrupted_run(agent, config)
         finally:
             await _end_headless_session(state, SessionEndCause.OTHER)
         raise

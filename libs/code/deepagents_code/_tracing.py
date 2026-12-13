@@ -1,14 +1,15 @@
-"""Trace labels that mark interrupt-resume rounds within a turn.
+"""Per-round stream settings that tell a resume round apart from the initial run.
 
 Grouping itself comes from callers reusing one turn's stream config, so every
 round carries the same `thread_id`/`turn_id`/`turn_number` (see
-`build_stream_config`). This module only adds the marker that tells a resume
-round apart from the initial run.
+`build_stream_config`). This module adds the trace marker of a resume round and
+selects the checkpoint durability mode of each round.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -19,6 +20,30 @@ if TYPE_CHECKING:
 # renaming it silently breaks those saved filters. Shares the `dcode:` tag
 # namespace with `dcode:auto` (see `deepagents_code.auto_mode`).
 RESUME_TRACE_TAG = "dcode:resume"
+
+
+def stream_durability(stream_input: object) -> Literal["exit", "async"]:
+    """Select the checkpoint durability mode for one graph invocation.
+
+    A run that starts from new input stores its state when it ends. That saves
+    one checkpoint write for each step, and a server stop loses only that input.
+
+    A run that continues stored work stores each step. The answer to an approval
+    is such a run: its tool call has side effects. If a server stop returned the
+    thread to the pending approval, the next approval would run that tool call a
+    second time.
+
+    Args:
+        stream_input: Graph input for this round. A mapping starts a run from
+            new input. Any other value, such as a `Command`, continues stored
+            work.
+
+    Returns:
+        `"exit"` for new input. `"async"` for each other input, so that an input
+            kind that this function does not know keeps a checkpoint for each
+            step.
+    """
+    return "exit" if isinstance(stream_input, Mapping) else "async"
 
 
 def stream_trace_config(config: RunnableConfig, stream_input: Any) -> RunnableConfig:  # noqa: ANN401

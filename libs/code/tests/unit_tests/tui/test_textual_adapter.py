@@ -1703,6 +1703,7 @@ class _SequencedAgent:
         self.stream_inputs: list[dict | Command] = []
         self.contexts: list[Any] = []
         self.configs: list[Any] = []
+        self.durabilities: list[object] = []
         self.store_items: list[tuple[tuple[str, ...], str, dict[str, Any]]] = []
 
     async def aput_store_item(
@@ -1720,6 +1721,7 @@ class _SequencedAgent:
         *_: Any,
         context: object = None,
         config: object = None,
+        durability: object = None,
         **__: Any,
     ) -> AsyncIterator[tuple[Any, ...]]:
         """Yield chunks for this invocation and record stream inputs/context.
@@ -1732,6 +1734,7 @@ class _SequencedAgent:
         self.stream_inputs.append(stream_input)
         self.contexts.append(dict(context) if isinstance(context, dict) else context)
         self.configs.append(config)
+        self.durabilities.append(durability)
         chunks = self._streams_by_call.pop(0) if self._streams_by_call else []
         for chunk in chunks:
             yield chunk
@@ -5659,6 +5662,63 @@ class TestExecuteTaskTextualAskUser:
         ]
         app_messages = [widget for widget in mounted if isinstance(widget, AppMessage)]
         assert not any("Command rejected" in str(msg._content) for msg in app_messages)
+
+    async def test_only_the_run_that_starts_from_the_prompt_defers_checkpoints(
+        self,
+    ) -> None:
+        """A run that resumes from an approval stores each step.
+
+        A server stop after the approved tool call must not return the thread
+        to the pending approval, because the next approval would run the tool
+        again.
+        """
+        future: asyncio.Future[object] = asyncio.Future()
+        future.set_result({"type": "approve"})
+
+        async def request_approval(
+            _action_requests: list[dict[str, Any]],
+            _assistant_id: str | None,
+        ) -> asyncio.Future[object]:
+            await asyncio.sleep(0)
+            return future
+
+        agent = _SequencedAgent(
+            streams_by_call=[
+                [
+                    _hitl_interrupt_chunk(
+                        {
+                            "action_requests": [
+                                {"name": "execute", "args": {"command": "make"}}
+                            ],
+                            "review_configs": [
+                                {
+                                    "action_name": "execute",
+                                    "allowed_decisions": ["approve", "reject"],
+                                }
+                            ],
+                        }
+                    )
+                ],
+                [],
+            ]
+        )
+        adapter = TextualUIAdapter(
+            mount_message=_mock_mount,
+            update_status=_noop_status,
+            request_approval=request_approval,
+        )
+
+        await execute_task_textual(
+            user_input="hello",
+            agent=agent,
+            assistant_id="assistant",
+            session_state=_session_state(auto_approve=False),
+            adapter=adapter,
+        )
+
+        rounds = [type(stream_input).__name__ for stream_input in agent.stream_inputs]
+        assert rounds == ["dict", "Command"]
+        assert agent.durabilities == ["exit", "async"]
 
     async def test_server_operation_bare_rejection_resumes_agent(self) -> None:
         """A criteria agent must receive a bare rejection and finish without context."""

@@ -153,7 +153,7 @@ Why: without this policy, each `wrap_model_call` and `awrap_model_call` span tra
 
 ### Checkpointed state
 
-Each checkpoint row stores the value of every graph state channel inline. The SQLite saver does not deduplicate blobs, and only `messages` is delta-encoded. Thus every state value is written again in each checkpoint row. A TUI or headless run stores one row when it ends (`durability="exit"`); a run in another mode stores one row after each step.
+Each checkpoint row stores the value of every graph state channel inline. The SQLite saver does not deduplicate blobs, and only `messages` is delta-encoded. Thus every state value is written again in each checkpoint row. A TUI or headless run that starts from a prompt stores its rows when it ends or stops for an approval or a question (`durability="exit"`): one row, or at most two rows for the first run of a thread. A nested graph that fails or waits for input stores its own rows. A run that resumes from an approval or a question, and a run in another mode, stores one row after each step.
 
 - Do not put large or derivable values in state channels. This includes rendered prompts, file contents, caches, and metadata that you can compute again. The rule also applies to private channels (`PrivateStateAttr`).
 - Store large per-thread data in a dcode side table keyed by thread ID, such as `dcode_thread_names` (`sessions.py`) or `dcode_thread_workspaces` (`workspace.py`). Write to it only when the data changes.

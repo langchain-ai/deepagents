@@ -1,12 +1,17 @@
-"""Tests for trace grouping helpers."""
+"""Tests for per-round stream settings: trace grouping and durability."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
 from langgraph.types import Command
 
-from deepagents_code._tracing import RESUME_TRACE_TAG, stream_trace_config
+from deepagents_code._tracing import (
+    RESUME_TRACE_TAG,
+    stream_durability,
+    stream_trace_config,
+)
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -70,3 +75,26 @@ def test_resume_tags_a_config_that_has_no_tags_key() -> None:
 
     assert resumed["tags"] == [RESUME_TRACE_TAG]
     assert "tags" not in config
+
+
+@pytest.mark.parametrize(
+    ("stream_input", "mode"),
+    [
+        ({"messages": [{"role": "user", "content": "hello"}]}, "exit"),
+        (
+            Command(resume={"interrupt-1": {"decisions": [{"type": "approve"}]}}),
+            "async",
+        ),
+        (None, "async"),
+    ],
+    ids=["prompt", "answer-to-approval", "no-new-input"],
+)
+def test_only_a_run_from_new_input_defers_its_checkpoints(
+    stream_input: object, mode: str
+) -> None:
+    """A run that continues stored work keeps a checkpoint for each step.
+
+    Such a run can execute an approved tool call. If the server stops, the
+    thread must not return to the state before that tool call.
+    """
+    assert stream_durability(stream_input) == mode

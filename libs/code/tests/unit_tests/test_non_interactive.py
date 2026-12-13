@@ -1387,8 +1387,19 @@ def _agent_stopped_by(error: BaseException) -> MagicMock:
     return agent
 
 
+class _OpenStream:
+    """Agent stream that gives chunks and does not end: the run stays active."""
+
+    def __aiter__(self) -> _OpenStream:
+        return self
+
+    async def __anext__(self) -> object:
+        await asyncio.sleep(0)
+        return ("", "updates", {})
+
+
 class TestInterruptedRunEndsOnServer:
-    """A stopped headless client asks the server to end its active run.
+    """A headless client that leaves its stream asks the server to end the run.
 
     The server stores a run when the run ends, so a run that the server stop
     kills leaves nothing to resume.
@@ -1415,10 +1426,24 @@ class TestInterruptedRunEndsOnServer:
 
     @pytest.mark.parametrize(
         "stop",
-        [asyncio.CancelledError(), KeyboardInterrupt(), SystemExit(143)],
-        ids=["cancelled", "keyboard-interrupt", "termination-signal"],
+        [
+            asyncio.CancelledError(),
+            KeyboardInterrupt(),
+            SystemExit(143),
+            ClientHookStopError("stopped by hook"),
+            BrokenPipeError("output closed"),
+            RuntimeError("connection lost"),
+        ],
+        ids=[
+            "cancelled",
+            "keyboard-interrupt",
+            "termination-signal",
+            "hook-stop",
+            "closed-output",
+            "transport-error",
+        ],
     )
-    async def test_stopped_client_asks_the_server_to_end_the_run(
+    async def test_client_that_leaves_the_stream_asks_the_server_to_end_the_run(
         self, stop: BaseException
     ) -> None:
         agent = _agent_stopped_by(stop)
@@ -1429,15 +1454,23 @@ class TestInterruptedRunEndsOnServer:
 
         agent.acancel_active_runs.assert_awaited_once_with(config)
 
-    async def test_failed_run_sends_no_request(self) -> None:
-        """A run that fails has ended on the server, so it needs no request."""
-        agent = _agent_stopped_by(RuntimeError("model failed"))
+    async def test_client_error_in_the_middle_of_the_stream_ends_the_run(self) -> None:
+        """The server run is still active when chunk processing fails."""
+        agent = _headless_agent()
+        agent.astream = MagicMock(side_effect=lambda *_, **__: _OpenStream())
+        agent.acancel_active_runs = AsyncMock(return_value=True)
         config: RunnableConfig = {"configurable": {"thread_id": "thread-1"}}
 
-        with pytest.raises(RuntimeError, match="model failed"):
+        with (
+            patch(
+                "deepagents_code.client.non_interactive._process_stream_chunk",
+                side_effect=BrokenPipeError("output closed"),
+            ),
+            pytest.raises(BrokenPipeError),
+        ):
             await self._run(agent, config)
 
-        agent.acancel_active_runs.assert_not_awaited()
+        agent.acancel_active_runs.assert_awaited_once_with(config)
 
     async def test_server_that_does_not_answer_cannot_block_the_exit(
         self, caplog: pytest.LogCaptureFixture
@@ -1468,6 +1501,46 @@ class TestInterruptedRunEndsOnServer:
         assert any(
             "not confirmed as ended" in record.message for record in caplog.records
         )
+
+
+async def test_only_the_run_that_starts_from_the_prompt_defers_checkpoints() -> None:
+    """A run that resumes from an approval stores each step.
+
+    A server stop after the approved tool call must not return the thread to
+    the pending approval, because the next approval would run the tool again.
+    """
+    rounds = [[_make_interrupt_chunk()], []]
+    agent = _headless_agent()
+    agent.astream = MagicMock(side_effect=lambda *_, **__: _async_iter(rounds.pop(0)))
+    file_op_tracker = MagicMock()
+    file_op_tracker.complete_with_message.return_value = None
+    config: RunnableConfig = {"configurable": {"thread_id": "t1"}}
+
+    with (
+        patch(
+            "deepagents_code.client.non_interactive.dispatch_hook",
+            new_callable=AsyncMock,
+        ),
+        patch("deepagents_code.client.non_interactive.dispatch_hook_fire_and_forget"),
+        patch(
+            "deepagents_code.client.non_interactive._resolve_shell_allow_list",
+            return_value=None,
+        ),
+        patch(
+            "deepagents_code.client.non_interactive._HITL_REQUEST_ADAPTER"
+        ) as mock_adapter,
+    ):
+        runtime_state.model_name = ""
+        mock_adapter.validate_python.side_effect = lambda v: v
+        await _run_agent_loop(
+            agent, "task", config, Console(quiet=True), file_op_tracker, quiet=True
+        )
+
+    modes = [
+        (type(call.args[0]).__name__, call.kwargs["durability"])
+        for call in agent.astream.call_args_list
+    ]
+    assert modes == [("dict", "exit"), ("Command", "async")]
 
 
 class TestMaxTurns:

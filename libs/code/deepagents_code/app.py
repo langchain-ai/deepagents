@@ -187,6 +187,12 @@ from deepagents_code.tui.widgets.welcome import WelcomeBanner
 
 logger = logging.getLogger(__name__)
 _GRACEFUL_EXIT_WAIT_SECONDS = 2.0
+_CANCELLED_TURN_WAIT_SECONDS = 5.0
+"""Longest wait for a cancelled turn to end before a server restart.
+
+A restart fences the old server, and a run that the fence stops stores nothing.
+The limit keeps a restart usable when the turn does not end.
+"""
 _monotonic = time.monotonic
 
 
@@ -6369,9 +6375,35 @@ class DeepAgentsApp(App):
             lease.release()
 
     async def _rotate_thread_ownership(self, *, restart_timeout: float = 30.0) -> None:
-        """Drain checkpoint writes and fence the server being replaced."""
+        """Drain checkpoint writes and fence the server being replaced.
+
+        A cancelled turn gets a limited time to end first. Its run stores its
+        state when it ends, and the fence makes the old server refuse that write.
+        """
+        await self._wait_for_cancelled_turn()
         for lease in tuple(self._thread_leases.values()):
             await asyncio.wait_for(lease.rotate(), timeout=restart_timeout)
+
+    async def _wait_for_cancelled_turn(self) -> None:
+        """Wait, with a limit, until the cleanup of a cancelled turn has ended.
+
+        The cleanup cancels the server run and waits for it. The run stores its
+        state when it ends. After the limit the caller continues, so a turn that
+        does not end cannot block a restart.
+        """
+        worker = self._agent_worker
+        if worker is None or not worker.is_cancelled:
+            return
+        # `gather` keeps the result of `wait`, which raises for a cancelled
+        # worker. `asyncio.wait` does not cancel the cleanup at the limit.
+        cleanup = asyncio.gather(worker.wait(), return_exceptions=True)
+        done, _ = await asyncio.wait({cleanup}, timeout=_CANCELLED_TURN_WAIT_SECONDS)
+        if not done:
+            logger.warning(
+                "The cancelled turn did not end in %s s; the server restart "
+                "continues and the turn can be lost",
+                _CANCELLED_TURN_WAIT_SECONDS,
+            )
 
     async def _claim_recent_thread(self, agent_name: str | None) -> str | None:
         """Select and reserve the newest available local thread atomically.
@@ -18416,6 +18448,13 @@ class DeepAgentsApp(App):
             if not await self._has_conversation_messages():
                 self.notify("Send a message before asking /btw.")
                 return
+            if self._prompt_in_flight():
+                # The side question reads stored state. A run that starts from
+                # a prompt stores its state when it ends.
+                self.notify(
+                    "/btw reads the saved conversation, which can lack the "
+                    "response in progress."
+                )
             parts = command.strip().split(maxsplit=1)
             question = parts[1].strip() if len(parts) > 1 else ""
             thread_id = self._lc_thread_id
@@ -19428,9 +19467,11 @@ class DeepAgentsApp(App):
     def _prompt_in_flight(self) -> bool:
         """Check whether a user turn of the current thread is still in flight.
 
-        A run stores its state when it ends (`durability="exit"`), so the
-        stored thread does not hold the prompt of a turn in flight. During the
-        first turn of a thread, the thread is not stored at all.
+        A run that starts from a prompt stores its state when it ends or stops
+        for an approval or a question (`durability="exit"`). Until then, the
+        stored thread lacks the prompt of the turn in flight. During the first
+        turn of a thread, the thread has no row in the root namespace; a
+        subagent can store rows in its own namespace before that.
 
         `_agent_turn_started` (not just `_agent_running`) is required: a
         message that failed to send (agent unavailable) leaves

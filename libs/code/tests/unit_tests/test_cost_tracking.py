@@ -3114,11 +3114,17 @@ def fresh_usage_serializers() -> Iterator[None]:
     """Rebuild the usage route's cached serializers around a test that swaps them."""
     from deepagents_code import btw_api
 
-    btw_api._light_serializer.cache_clear()
-    btw_api._serializer.cache_clear()
+    # A test can replace these functions; teardown can run before that is undone.
+    light, full = btw_api._light_serializer, btw_api._serializer
+
+    def reset() -> None:
+        light.cache_clear()
+        full.cache_clear()
+        btw_api._LIGHT_DECODE_FAILURE_LOGGED.clear()
+
+    reset()
     yield
-    btw_api._light_serializer.cache_clear()
-    btw_api._serializer.cache_clear()
+    reset()
 
 
 @pytest.mark.usefixtures("fresh_usage_serializers")
@@ -3148,6 +3154,34 @@ async def test_usage_read_works_when_langgraph_rejects_the_unpack_hook(
 
     assert usage == {"_session_cost_usd": 1.25}
     assert "did not accept a custom unpack hook" in caplog.text
+
+
+@pytest.mark.usefixtures("fresh_usage_serializers")
+async def test_row_that_the_light_decode_cannot_read_is_reported_one_time(
+    side_cost_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each usage read of such a row fails the same way, so one record is enough."""
+    from deepagents_code import btw_api
+
+    class Unreadable:
+        def loads_typed(self, _data: tuple[str, bytes]) -> dict[str, object]:
+            msg = "row that the light decode cannot read"
+            raise ValueError(msg)
+
+    monkeypatch.setattr(btw_api, "_database_path", lambda: side_cost_db)
+    monkeypatch.setattr(btw_api, "_light_serializer", Unreadable)
+    await _write_usage_checkpoint(side_cost_db, {"_session_cost_usd": 1.25})
+
+    with caplog.at_level(logging.WARNING, logger="deepagents_code.btw_api"):
+        reads = [
+            await asyncio.to_thread(btw_api._read_usage_channels, THREAD_ID)
+            for _ in range(2)
+        ]
+
+    assert reads == [{"_session_cost_usd": 1.25}] * 2
+    assert caplog.text.count("Light decode of a checkpoint failed") == 1
 
 
 async def test_server_without_usage_route_falls_back_to_full_state(

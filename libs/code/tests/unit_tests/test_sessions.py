@@ -550,6 +550,45 @@ class TestThreadFunctions:
         # ...but its stranded archive is removed regardless.
         assert not archive.exists()
 
+    @staticmethod
+    def _add_subagent_rows(db_path: Path, thread_id: str) -> None:
+        """Store rows that only a subagent namespace owns for `thread_id`."""
+        metadata = json.dumps(
+            {"agent_name": "agent1", "updated_at": "2026-06-01T12:00:00+00:00"}
+        )
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            conn.execute(
+                "INSERT INTO checkpoints "
+                "(thread_id, checkpoint_ns, checkpoint_id, metadata) "
+                "VALUES (?, 'task:abc', ?, ?)",
+                (thread_id, f"sub_{thread_id}", metadata),
+            )
+            conn.commit()
+
+    def test_thread_with_only_subagent_rows_is_not_listed(self, temp_db: Path) -> None:
+        """A lost run can leave subagent rows; a resume cannot load them."""
+        self._add_subagent_rows(temp_db, "ghost")
+        self._add_subagent_rows(temp_db, "thread2")
+
+        with patch.object(sessions, "get_db_path", return_value=temp_db):
+            threads = asyncio.run(sessions.list_threads())
+
+        assert {t["thread_id"] for t in threads} == {"thread1", "thread2", "thread3"}
+
+    def test_thread_with_only_subagent_rows_cannot_be_renamed(
+        self, temp_db: Path
+    ) -> None:
+        """A name needs a thread that the list shows."""
+        self._add_subagent_rows(temp_db, "ghost")
+        self._add_subagent_rows(temp_db, "thread2")
+
+        with patch.object(sessions, "get_db_path", return_value=temp_db):
+            ghost = asyncio.run(sessions.rename_thread("ghost", "Lost run"))
+            stored = asyncio.run(sessions.rename_thread("thread2", "Kept run"))
+
+        assert ghost is False
+        assert stored is True
+
 
 class TestFormatTimestamp:
     """Tests for format_timestamp helper."""
@@ -1716,26 +1755,36 @@ class TestThreadsStoredByRealRuns:
         await graph.ainvoke(self._turn(1), config, durability="exit")
         await self._assert_row_matches_state(graph, config, 5, "prompt 0")
 
-    @pytest.mark.parametrize("durability", ["exit", "async"])
+    @pytest.mark.parametrize(
+        ("prompt_mode", "answer_mode"),
+        [("exit", "exit"), ("async", "async"), ("exit", "async")],
+        ids=["exit", "async", "prompt-exit-answer-async"],
+    )
     async def test_interrupted_run_counts_what_a_resume_loads(
-        self, checkpointer: AsyncSqliteSaver, durability: Durability
+        self,
+        checkpointer: AsyncSqliteSaver,
+        prompt_mode: Durability,
+        answer_mode: Durability,
     ) -> None:
         """Rows follow the writes that LangGraph keeps and discards on interrupts.
 
         A finished sibling's two messages stay pending on the interrupted
         checkpoint and count. A new prompt in place of an answer discards them,
-        and an answer keeps them.
+        and an answer keeps them. dcode sends `"exit"` with a prompt and
+        `"async"` with an answer, so one thread holds runs of both modes.
         """
         from langgraph.types import Command
 
         graph = _question_graph(checkpointer)
         config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
-        await graph.ainvoke(self._turn(0), config, durability=durability)
+        await graph.ainvoke(self._turn(0), config, durability=prompt_mode)
         await self._assert_row_matches_state(graph, config, 3, "prompt 0")
-        await graph.ainvoke(self._turn(1), config, durability=durability)
+        await graph.ainvoke(self._turn(1), config, durability=prompt_mode)
         await self._assert_row_matches_state(graph, config, 4, "prompt 0")
-        await graph.ainvoke(Command(resume="answer"), config, durability=durability)
+        await graph.ainvoke(Command(resume="answer"), config, durability=answer_mode)
         await self._assert_row_matches_state(graph, config, 5, "prompt 0")
+        await graph.ainvoke(self._turn(2), config, durability=prompt_mode)
+        await self._assert_row_matches_state(graph, config, 8, "prompt 0")
 
     async def test_thread_seeded_by_state_update_shows_its_seed(
         self, checkpointer: AsyncSqliteSaver

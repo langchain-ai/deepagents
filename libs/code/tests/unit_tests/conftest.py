@@ -106,18 +106,11 @@ def posix_host(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Report no browser, so OAuth login takes the paste-back path.
-
-    Login checks `webbrowser.get` before binding the loopback callback server,
-    so a machine with a browser would otherwise open a socket.
-    """
+    """Force paste-back OAuth before login binds a loopback socket."""
     import webbrowser
+    from unittest.mock import Mock
 
-    def _raise(*_args: object, **_kwargs: object) -> object:
-        msg = "no browser"
-        raise webbrowser.Error(msg)
-
-    monkeypatch.setattr("webbrowser.get", _raise)
+    monkeypatch.setattr(webbrowser, "get", Mock(side_effect=webbrowser.Error))
 
 
 def _self_manages_update_check(request: pytest.FixtureRequest) -> bool:

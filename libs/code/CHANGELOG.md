@@ -46,6 +46,19 @@
 * **code:** start the server before session state init ([#8409](https://github.com/langchain-ai/deepagents/issues/8409)) ([2d4e4ac](https://github.com/langchain-ai/deepagents/commit/2d4e4acb5e6b98c607ab1d3a8c96f09b4075fd2d))
 * **code:** stream replies into one line-rendered widget ([#8416](https://github.com/langchain-ai/deepagents/issues/8416)) ([36c5af4](https://github.com/langchain-ai/deepagents/commit/36c5af42cf3bd5467e93f512ea52fd0848609cd7))
 
+### Dependencies
+
+- `deepagents-acp`: `>=0.1.0,<1.0.0` → `>=0.1.1,<1.0.0`
+- `langchain-anthropic`: `>=1.9.0,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langchain-daytona`: `>=0.0.9` → `>=0.0.10` (`daytona` extra)
+- `langchain-fireworks`: `>=1.8.0,<2.0.0` → `>=1.8.1,<2.0.0` (`fireworks` extra)
+- `langchain-modal`: `>=0.0.8` → `>=0.0.9` (`modal` extra)
+- `langchain-openai`: `>=1.8.8,<2.0.0` → `>=1.8.9,<2.0.0`
+- `langchain-quickjs`: `>=0.4.1,<0.5.0` → `>=0.4.2,<0.5.0`
+- `langchain-runloop`: `>=0.0.7` → `>=0.0.8` (`runloop` extra)
+- `langchain-vercel-sandbox`: `>=0.0.2` → `>=0.0.3` (`vercel` extra)
+- `langgraph-sdk`: `>=0.4.16,<1.0.0` → `>=0.4.17,<1.0.0`
+
 ## [0.2.23](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.22...deepagents-code==0.2.23) (2026-12-12)
 
 ### Features

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import threading
 from typing import TYPE_CHECKING, Any
@@ -10,6 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from types import ModuleType
+
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 import pytest
 
@@ -19,6 +23,7 @@ from deepagents_code.client.launch.server import _ABANDONED_START_GRACE
 from deepagents_code.client.launch.server_manager import (
     _apply_server_config,
     _runtime_package_dependency,
+    _write_checkpointer,
     _write_pyproject,
     server_session,
     start_server_and_get_agent,
@@ -246,6 +251,7 @@ class TestStartServerAndGetAgent:
         assert config["http"] == {
             "app": "deepagents_code.offload_api:app",
             "enable_custom_route_auth": True,
+            "disable_mcp": True,
         }
 
     async def test_forwards_agent_options_into_server_config(
@@ -561,6 +567,59 @@ class TestWritePyproject:
         assert "langgraph-cli[inmem]" not in content
 
 
+def _generated_checkpointer(
+    work_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> ModuleType:
+    """Generate the server checkpointer module in `work_dir` and import it."""
+    from deepagents_code import sessions
+
+    monkeypatch.setattr(sessions, "get_db_path", lambda: work_dir / "sessions.db")
+    # `_write_checkpointer` sets this key directly, so register it for cleanup.
+    monkeypatch.setenv(f"{SERVER_ENV_PREFIX}DB_PATH", "")
+    # `langgraph_api.config` can require this server env var on import.
+    monkeypatch.setenv("REDIS_URI", "fake")
+    _write_checkpointer(work_dir)
+    spec = importlib.util.spec_from_file_location(
+        "generated_checkpointer", work_dir / "checkpointer.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _temp_store(saver: AsyncSqliteSaver) -> int:
+    """Return SQLite's `temp_store` setting on the saver's connection."""
+    async with saver.conn.execute("PRAGMA temp_store") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    return row[0]
+
+
+class TestWriteCheckpointer:
+    """Tests for the generated server checkpointer module."""
+
+    async def test_connection_keeps_temp_data_in_memory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The checkpoint connection must keep SQLite temp data out of temp files.
+
+        The run-start history read moves whole checkpoint rows through SQLite
+        temp storage. The setting must be active before the saver runs its first
+        statement, and the saver's own setup must not reset it.
+        """
+        module = _generated_checkpointer(tmp_path, monkeypatch)
+
+        async with module.create_checkpointer() as saver:
+            on_open = await _temp_store(saver)
+            await saver.setup()
+            after_setup = await _temp_store(saver)
+
+        memory = 2  # `PRAGMA temp_store` reports 0 (default), 1 (file), 2 (memory).
+        assert (on_open, after_setup) == (memory, memory)
+
+
 class TestServerSession:
     """Tests for the server_session async context manager."""
 
@@ -608,6 +667,29 @@ class TestServerSession:
         await_args = start.await_args
         assert await_args is not None
         assert await_args.kwargs["summarization_model"] == "openai:summary-model"
+
+    async def test_forwards_after_spawn(self) -> None:
+        """The context manager forwards the post-spawn hook.
+
+        Headless mode loads the agent stack in this hook while the server
+        boots. A wrapper that drops it moves that load into the first reply.
+        """
+        mock_server = MagicMock()
+        mock_server.stop = MagicMock()
+        after_spawn = AsyncMock()
+
+        with patch(
+            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+            new_callable=AsyncMock,
+            return_value=(MagicMock(), mock_server, None),
+        ) as start:
+            async with server_session(assistant_id="agent", after_spawn=after_spawn):
+                pass
+
+        start.assert_awaited_once()
+        await_args = start.await_args
+        assert await_args is not None
+        assert await_args.kwargs["after_spawn"] is after_spawn
 
 
 class TestPreflightValidateMCPConfig:

@@ -477,6 +477,65 @@ async def test_file_completion_uses_refreshed_file_list(
     assert labels == {"@old_module.py", "@new_module.py"}
 
 
+@pytest.mark.parametrize("warm", [False, True])
+async def test_refresh_keeps_index_when_file_list_is_unchanged(
+    warm: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forced refresh that finds the same files does not index them again.
+
+    This holds for an index from the background warm-up and for one built on
+    first use.
+    """
+    controller = FuzzyFileController(MagicMock(), cwd=tmp_path)
+    monkeypatch.setattr(
+        autocomplete_module,
+        "_get_project_files",
+        lambda _root: ["README.md", "src/main.py"],
+    )
+
+    if warm:
+        await controller.warm_cache()
+    index = controller._get_file_index()
+    await controller.warm_cache(force=True)
+
+    assert controller._get_file_index() is index
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param(["old_a.py", "old_b.py", "new_c.py"], id="added"),
+        pytest.param(["old_a.py"], id="deleted"),
+        pytest.param(["old_a.py", "new_b.py"], id="renamed"),
+        pytest.param(["old_b.py", "old_a.py"], id="reordered"),
+    ],
+)
+async def test_refresh_applies_each_kind_of_file_list_change(
+    changed: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forced refresh applies every change to the file list.
+
+    A rename keeps the number of files and a reorder keeps the set of files, so
+    only a comparison of the complete list can show that the index is stale.
+    """
+    view = MagicMock()
+    controller = FuzzyFileController(view, cwd=tmp_path)
+    listing = ["old_a.py", "old_b.py"]
+    monkeypatch.setattr(
+        autocomplete_module, "_get_project_files", lambda _root: list(listing)
+    )
+    await controller.warm_cache()
+    await controller.warm_cache(force=True)
+
+    listing[:] = changed
+    await controller.warm_cache(force=True)
+
+    assert controller._get_files() == changed
+    controller.on_text_changed("@", 1)
+    labels = {label for label, _ in view.render_completion_suggestions.call_args[0][0]}
+    assert labels == {f"@{path}" for path in changed}
+
+
 class TestGetProjectFiles:
     """Tests for _get_project_files."""
 

@@ -62,6 +62,7 @@ def config(tmp_path: Path) -> TalonConfig:
     asyncio.run(_seed(config))
     config.conversation_state_path.write_text(json.dumps({"slack:DHOME": 2}))
     home = HomeConversation("slack", "DHOME", "slack:DHOME", "UOWNER")
+    linked = HomeConversation("slack", "COTHER:1.0", "slack:COTHER:1.0", "UOWNER", is_dm=False)
     worker = InFlightWorkerRecord(task_id="w-1", name="worker")
     planner = PlannerState(
         enabled=True,
@@ -69,6 +70,7 @@ def config(tmp_path: Path) -> TalonConfig:
         thread_generation=1,
         last_wake_at=WAKE,
         in_flight_workers=(worker,),
+        threads=(linked,),
         pending_planner_approval_tools=("deploy",),
     )
     save_planner_state(config.planner_state_path, planner)
@@ -97,6 +99,7 @@ def test_reset_keeps_planner_history_unless_target_is_home(config: TalonConfig) 
     planner = load_planner_state(config.planner_state_path)
     assert (planner.enabled, planner.thread_generation, planner.last_wake_at) == (True, 2, WAKE)
     assert planner.home is not None
+    assert [thread.conversation_id for thread in planner.threads] == ["COTHER:1.0"]
     assert planner.in_flight_workers == ()
     assert planner.pending_planner_approval_tools == ()
 

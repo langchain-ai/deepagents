@@ -103,6 +103,7 @@ async def reset_history(config: TalonConfig, saver: ConversationSaver, scope: Ar
                 home=home,
                 thread_generation=planner.thread_generation + 1,
                 last_wake_at=planner.last_wake_at,
+                threads=planner.threads,
             ),
         )
     await saver.clear_history(scope)

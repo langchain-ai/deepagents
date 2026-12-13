@@ -3689,11 +3689,13 @@ async def _run_acp_cli_async(
         resolve_auto_classifier_model_for_provider,
     )
     from deepagents_code.model_config import (
+        ModelConfig,
         ModelConfigError,
         ModelNotAllowedError,
         get_available_models,
         save_recent_model,
         touch_recent_model,
+        with_recommended_models,
     )
     from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
     from deepagents_code.project_utils import ProjectContext
@@ -3738,7 +3740,9 @@ async def _run_acp_cli_async(
                 resolved_spec,
                 *(
                     f"{provider}:{model}"
-                    for provider, available in get_available_models().items()
+                    for provider, available in with_recommended_models(
+                        get_available_models(), ModelConfig.load()
+                    ).items()
                     for model in available
                 ),
             ]

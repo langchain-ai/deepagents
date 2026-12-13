@@ -1978,6 +1978,25 @@ class TestGetAvailableModels:
                         assert profile["max_output_tokens"] == 123
 
 
+def test_with_recommended_models_fills_profile_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Allowed recommendations join installed providers only."""
+    monkeypatch.setattr(
+        model_config,
+        "RECOMMENDED_MODELS",
+        {"openai:gpt-new": "", "openai:gpt-blocked": "", "xai:grok-new": ""},
+    )
+    config = ModelConfig(
+        allowed_models=("openai:gpt-old", "openai:gpt-new", "xai:grok-new"),
+        allowed_models_source="config.toml",
+    )
+
+    merged = model_config.with_recommended_models({"openai": ["gpt-old"]}, config)
+
+    assert merged == {"openai": ["gpt-old", "gpt-new"]}
+
+
 class TestGetAvailableModelsMergesConfig:
     """Tests for get_available_models() merging config-file providers."""
 

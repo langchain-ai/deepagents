@@ -64,3 +64,23 @@ def test_cache_params_other_than_effort_still_move_identity() -> None:
 
 def test_resumed_user_message_hides_configuration_update() -> None:
     assert _user_message_text([_block("high"), {"type": "text", "text": "hi"}]) == "hi"
+
+
+@pytest.mark.parametrize(("default", "changed"), [("medium", False), (None, True)])
+def test_clearing_effort_warns_without_a_known_default(
+    monkeypatch: pytest.MonkeyPatch, default: str | None, changed: bool
+) -> None:
+    """`/effort clear` can only ride a block when the default level is known."""
+    monkeypatch.setattr(
+        "deepagents_code.reasoning_effort.default_effort_for_model",
+        lambda _spec: default,
+    )
+    assert (
+        cache_identity_params_changed(
+            {},
+            {"reasoning_effort": "high"},
+            model_spec="openai:gpt-6",
+            last_spec="openai:gpt-6",
+        )
+        is changed
+    )

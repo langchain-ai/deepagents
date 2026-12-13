@@ -1010,7 +1010,7 @@ def resolve_prompt_cache_policy(
     return None
 
 
-EFFORT_IDENTITY_KEY = "reasoning_effort"
+_EFFORT_IDENTITY_KEY = "reasoning_effort"
 """Checkpoint key the effective effort value is projected under.
 
 Canonical rather than request-shaped: the identity question is whether the
@@ -1038,7 +1038,7 @@ def _effort_identity_entries(
         provider: Lowercase provider name from the model spec.
 
     Returns:
-        `{EFFORT_IDENTITY_KEY: value}` when an effort setting is present and
+        `{_EFFORT_IDENTITY_KEY: value}` when an effort setting is present and
             non-`None`, or `{}` when the provider has none configured.
     """
     from deepagents_code.reasoning_effort import _effort_paths
@@ -1046,11 +1046,11 @@ def _effort_identity_entries(
     for path in _effort_paths(provider):
         if len(path) == 1:
             if path[0] in model_params and model_params[path[0]] is not None:
-                return {EFFORT_IDENTITY_KEY: model_params[path[0]]}
+                return {_EFFORT_IDENTITY_KEY: model_params[path[0]]}
         else:
             nested = model_params.get(path[0])
             if isinstance(nested, dict) and nested.get(path[1]) is not None:
-                return {EFFORT_IDENTITY_KEY: nested[path[1]]}
+                return {_EFFORT_IDENTITY_KEY: nested[path[1]]}
     return {}
 
 
@@ -1089,10 +1089,12 @@ def cache_identity_params_changed(
 ) -> bool:
     """Return whether cache-participating params moved since the last turn.
 
-    On a model that takes `configuration_update`, an effort change on a thread
-    that already reached that model keeps the recorded request-level effort
-    and carries the new one in a block (see `configuration_update`), so the
-    effort no longer moves the cached prefix there.
+    On a model that takes `configuration_update`, the SDK's
+    `ConfigurationUpdateMiddleware` keeps the thread's request-level effort and
+    carries a change in a block, so the effort no longer moves the cached
+    prefix there. The exception is a change back to the model's default when
+    the profile names no default level: no block can say that, so the
+    middleware sends it at request level and the cache is lost.
 
     Args:
         current_params: Effective params for the upcoming request.
@@ -1105,12 +1107,33 @@ def cache_identity_params_changed(
     """
     current = cache_identity_params(current_params, model_spec=model_spec)
     last = cache_identity_params(last_params, model_spec=last_spec)
-    if model_spec == last_spec and configuration_update_supported(
+    if _effort_rides_block(current, model_spec, last_spec, current_params):
+        current.pop(_EFFORT_IDENTITY_KEY, None)
+        last.pop(_EFFORT_IDENTITY_KEY, None)
+    return current != last
+
+
+def _effort_rides_block(
+    current: Mapping[str, Any],
+    model_spec: str,
+    last_spec: str | None,
+    current_params: Mapping[str, Any] | None,
+) -> bool:
+    """Return whether an effort change is carried in a `configuration_update`.
+
+    Returns:
+        `True` on an unchanged GPT-6+ model, unless the new effort is the
+            model default and its profile names no default level.
+    """
+    if model_spec != last_spec or not configuration_update_supported(
         model_spec, current_params
     ):
-        current.pop(EFFORT_IDENTITY_KEY, None)
-        last.pop(EFFORT_IDENTITY_KEY, None)
-    return current != last
+        return False
+    if current.get(_EFFORT_IDENTITY_KEY) is not None:
+        return True
+    from deepagents_code.reasoning_effort import default_effort_for_model
+
+    return default_effort_for_model(model_spec) is not None
 
 
 def estimate_rewarm_cost(

@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import re
+import subprocess
+import sys
+import textwrap
+from fnmatch import fnmatchcase
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from pygments.lexers import find_lexer_class, get_all_lexers
+from pygments.lexers.special import TextLexer
+from pygments.plugin import LEXER_ENTRY_POINT
 from rich.cells import get_character_cell_size
+from textual.highlight import guess_language, highlight
 from textual.style import Style
 from textual.visual import RenderOptions
 from textual.widgets import Static
@@ -15,25 +25,28 @@ from deepagents_code.tui.widgets import diff as diff_module
 from deepagents_code.tui.widgets.diff import _DiffRowStatic, compose_diff_lines
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from textual.app import ComposeResult
-    from textual.content import Content
+    from textual.content import Content, Span
     from textual.selection import Selection
     from textual.strip import Strip
 
 
 @pytest.fixture(autouse=True)
 def _clear_highlight_cache() -> Iterator[None]:
-    """Keep the module-level highlight cache from leaking between tests.
+    """Keep the module-level highlight caches from leaking between tests.
 
     `_highlight_lines_cached` is an `lru_cache` on `(code, path)`, so one test's
     highlighted lines — or its cached lexer *failure* — would otherwise be served
-    to the next test using the same snippet.
+    to the next test using the same snippet. `_language_from_name` caches per
+    path, so a choice made while a test fakes a plugin lexer would outlive it.
     """
     diff_module._highlight_lines_cached.cache_clear()
+    diff_module._language_from_name.cache_clear()
     yield
     diff_module._highlight_lines_cached.cache_clear()
+    diff_module._language_from_name.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -287,6 +300,214 @@ class TestComposeDiffLines:
         )
         row = next(r for r in rows if "if x:" in r.plain)
         assert not _keyword_spans(row), f"drifted row was highlighted: {row.spans}"
+
+
+_SOURCES = (
+    "import os\n\n\ndef main():\n    return os.getcwd()\n",
+    "<?php echo 1; ?>\n{% block body %}{{ value }}{% endblock %}\n<html></html>\n",
+)
+"""Two unlike sources, so that a choice that reads the content shows as a difference."""
+
+_DECIDED_BY_NAME = (
+    "main.py",
+    "index.ts",
+    "App.tsx",
+    "data.json",
+    "README.md",
+    "config.yaml",
+    "pyproject.toml",
+    "main.rs",
+    "main.go",
+    "main.c",
+    "main.cpp",
+    "Main.java",
+    "script.rb",
+    "run.sh",
+    "Makefile",
+    "Dockerfile",
+    ".bashrc",
+)
+"""Common file names that exactly one lexer claims."""
+
+_LEFT_TO_CONTENT = (
+    # A template lexer also takes these names (`_ALIAS_FILENAME_PATTERNS`).
+    "index.js",
+    "index.html",
+    "style.css",
+    "layout.xml",
+    "script.php",
+    # Several lexers claim the name.
+    "main.h",
+    "query.sql",
+    # No lexer claims the name.
+    "LICENSE",
+    ".gitignore",
+    "noext",
+    "notes.unknownext",
+    # Lexer patterns are case-sensitive.
+    "SCRIPT.PY",
+    # Textual maps this extension itself.
+    "app.tcss",
+)
+"""Common file names that the lookup leaves to the content guess."""
+
+
+def _styled(lines: Iterable[Content]) -> list[tuple[str, list[Span]]]:
+    """Return the text and the spans of each line.
+
+    `Content` equality compares the text only, so a wrong lexer would pass it.
+    """
+    return [(line.plain, list(line.spans)) for line in lines]
+
+
+def _sample_name(pattern: str) -> str:
+    """Return a file name that matches the Pygments glob `pattern`."""
+    name = re.sub(r"\[(.)[^\]]*\]", r"\1", pattern).replace("*", "x")
+    assert fnmatchcase(name, pattern), f"{name!r} does not match {pattern!r}"
+    return name
+
+
+class TestLexerChoice:
+    """The lexer picked from the file name is the lexer of the content guess.
+
+    Textual's `guess_language` is the reference. `highlight` runs it when it gets
+    no language, so it defines the result that the name lookup must reproduce.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _no_plugin_lexers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Hide the plugin lexers of the environment from Pygments.
+
+        One installed plugin lexer, such as those of IPython, leaves every name
+        to the guess. These tests would then depend on the environment.
+        """
+        monkeypatch.setattr("pygments.plugin.iter_entry_points", lambda _group: [])
+
+    def test_common_names_get_the_guessed_language(self) -> None:
+        """The name decides, and the content does not change the answer."""
+        chosen = {
+            name: diff_module._language_from_name(f"src/{name}")
+            for name in _DECIDED_BY_NAME
+        }
+        for source in _SOURCES:
+            guessed = {
+                name: guess_language(source, f"src/{name}") for name in _DECIDED_BY_NAME
+            }
+            assert chosen == guessed
+
+    def test_names_that_need_the_content_are_left_to_the_guess(self) -> None:
+        """`highlight` then gets no language and guesses from the content."""
+        chosen = {
+            name: diff_module._language_from_name(f"src/{name}")
+            for name in _LEFT_TO_CONTENT
+        }
+        assert chosen == dict.fromkeys(_LEFT_TO_CONTENT)
+
+    def test_highlighted_lines_equal_those_of_the_content_guess(self) -> None:
+        """Text and styles are the same with and without the name lookup."""
+        for name in (*_DECIDED_BY_NAME, *_LEFT_TO_CONTENT):
+            path = f"src/{name}"
+            for source in _SOURCES:
+                lines = diff_module._highlight_lines(source, path)
+                guessed = highlight(source, path=path, tab_size=0).split("\n")
+                assert lines is not None, path
+                assert _styled(lines) == _styled(guessed), path
+
+    def test_every_name_the_lookup_decides_matches_the_guess(self) -> None:
+        """One sample name for each file name pattern of the installed lexers."""
+        names = {
+            _sample_name(pattern)
+            for _name, _aliases, patterns, _mimetypes in get_all_lexers(plugins=False)
+            for pattern in patterns
+        }
+        chosen = {
+            name: language
+            for name in sorted(names)
+            if (language := diff_module._language_from_name(name)) is not None
+        }
+        # A lookup that decides nothing would pass the comparison below.
+        assert len(chosen) > len(names) // 2
+        for source in _SOURCES:
+            assert chosen == {name: guess_language(source, name) for name in chosen}
+
+    def test_alias_patterns_match_the_installed_pygments(self) -> None:
+        """The copied patterns are those of the installed lexer classes.
+
+        The lookup cannot read them from the classes, because that imports every
+        lexer module. A Pygments release that changes the set must fail here, so
+        that the copy changes together with the lockfile.
+        """
+        installed = {
+            pattern
+            for name, _aliases, _patterns, _mimetypes in get_all_lexers(plugins=False)
+            for pattern in find_lexer_class(name).alias_filenames
+        }
+        assert set(diff_module._ALIAS_FILENAME_PATTERNS) == installed
+
+    def test_a_plugin_lexer_leaves_the_choice_to_the_guess(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A plugin lexer can claim the name too, and then the content decides."""
+        entry = SimpleNamespace(load=lambda: TextLexer)
+
+        def _entry_points(group: str) -> list[SimpleNamespace]:
+            """Report one installed plugin lexer."""
+            return [entry] if group == LEXER_ENTRY_POINT else []
+
+        assert diff_module._language_from_name("main.py") is not None
+        diff_module._language_from_name.cache_clear()
+        monkeypatch.setattr("pygments.plugin.iter_entry_points", _entry_points)
+
+        assert diff_module._language_from_name("main.py") is None
+
+    def test_a_failed_lookup_renders_the_row_as_plain_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An error in the lookup must not reach `compose`."""
+
+        def _unreadable(_group: str) -> list[SimpleNamespace]:
+            """Fail the way unreadable package metadata does."""
+            raise OSError(msg)
+
+        msg = "cannot read the entry points"
+        monkeypatch.setattr("pygments.plugin.iter_entry_points", _unreadable)
+        rows = _contents(
+            compose_diff_lines("@@ -1 +1 @@\n+if x:", path="m.py", after="if x:\n")
+        )
+
+        row = next(r for r in rows if "if x:" in r.plain)
+        assert not _keyword_spans(row), f"a row was styled after a failure: {row.spans}"
+
+    def test_a_python_diff_does_not_import_every_lexer(self) -> None:
+        """The first diff of a session loads one lexer module, not all of them.
+
+        The content guess imports every lexer module on its first call, and that
+        blocks the message pump. Runs in a subprocess so that `sys.modules` holds
+        only what this render loaded. The subprocess sees the plugin lexers of
+        the environment, so a dependency that adds one fails this test.
+        """
+        code = """
+            import sys
+
+            from textual.widgets import Static
+
+            from deepagents_code.tui.widgets.diff import compose_diff_lines
+
+            rows = [
+                widget.render()
+                for widget in compose_diff_lines(
+                    "@@ -1 +1 @@\\n+if x:", path="src/m.py", after="if x:\\n"
+                )
+                if isinstance(widget, Static)
+            ]
+            styles = {span.style for row in rows for span in row.spans}
+            assert "$text-accent" in styles, f"the row is not highlighted: {styles}"
+            lexers = [m for m in sys.modules if m.startswith("pygments.lexers.")]
+            assert len(lexers) < 10, f"{len(lexers)} lexer modules were imported"
+        """
+        subprocess.run(
+            [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+        )
 
 
 class TestClampSelection:

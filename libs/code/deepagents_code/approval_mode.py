@@ -16,8 +16,6 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TypedDict
 
-from filelock import FileLock, Timeout
-
 logger = logging.getLogger(__name__)
 
 APPROVAL_MODE_NAMESPACE: tuple[str, str] = ("deepagents_code", "approval_mode")
@@ -373,6 +371,10 @@ def _approval_state_lock(path: Path) -> Iterator[None]:
     Callers should handle `filelock.Timeout` (lock wait expired) and `OSError`
     (lock directory creation failure).
     """
+    # Deferred: every launch imports this module for `ApprovalMode`, but only a
+    # state write takes the lock.
+    from filelock import FileLock
+
     # These run during __enter__, before the lock is held. Any OSError from
     # mkdir/chmod propagates out of the `with` to the caller, which must catch
     # it (the only caller, `_merge_approval_state`, does).
@@ -485,6 +487,8 @@ def _merge_approval_state(
     Returns:
         `True` when the locked merge-write succeeds, otherwise `False`.
     """
+    from filelock import Timeout
+
     try:
         with _approval_state_lock(path):
             payload = {

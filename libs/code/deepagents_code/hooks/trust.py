@@ -14,8 +14,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from filelock import FileLock, Timeout
-
 from deepagents_code.project_utils import ProjectContext
 
 if TYPE_CHECKING:
@@ -78,6 +76,10 @@ def _trust_store_lock(path: Path) -> Iterator[None]:
     Callers should handle `filelock.Timeout` (lock wait expired) and `OSError`
     (lock directory creation failure).
     """
+    # Deferred: every interactive launch imports this module to read the trust
+    # store, but only a trust grant takes the lock.
+    from filelock import FileLock
+
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name != "nt":
         path.parent.chmod(0o700)
@@ -286,6 +288,8 @@ def trust_project_hooks(
         without mutating the on-disk store. Callers must treat `False` as a
         real persistence failure, not as an implicit session grant.
     """
+    from filelock import Timeout
+
     from deepagents_code.hooks.models.trust import (
         STORE_VERSION,
         HooksTrustEntry,

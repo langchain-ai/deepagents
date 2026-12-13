@@ -5238,6 +5238,7 @@ class DeepAgentsApp(App):
             yield ChatInput(
                 cwd=self._cwd,
                 image_tracker=self._image_tracker,
+                defer_cache_warmers=True,
                 id="input-area",
             )
 
@@ -5255,7 +5256,10 @@ class DeepAgentsApp(App):
         """
         self._tui_started = True
         # Move all objects allocated during import/compose into the permanent
-        # generation so the cyclic GC skips them during first-paint rendering.
+        # generation so that no later collection scans them. When `cli_main`
+        # paused the collector, it restarts after the first frame with only
+        # the objects allocated from here on. Do not collect first: that scans
+        # the whole startup heap before the frame to free very little.
         import gc
 
         gc.freeze()
@@ -5612,6 +5616,11 @@ class DeepAgentsApp(App):
 
     def _start_background_workers(self) -> None:
         """Register the prewarm worker before starting its consumers after paint."""
+        # The first frame is on screen, so the collector pause from `cli_main`
+        # ends before the workers below start to allocate.
+        from deepagents_code._startup_gc import resume_startup_gc
+
+        resume_startup_gc()
         # Pre-import `html.entities` on the main thread before the worker
         # starts. Python 3.14 replaced the global import lock with per-module
         # locks; a worker importing `markdown_it` (which transitively pulls
@@ -5632,6 +5641,10 @@ class DeepAgentsApp(App):
             group="startup-langsmith-redaction",
         )
         self._startup_task = asyncio.create_task(self._refresh_git_branch())
+        # The chat input leaves its completion warmers to the app, so that they
+        # start here, after the first frame, and not on mount.
+        if self._chat_input is not None:
+            self._chat_input.start_cache_warmers()
 
     def _start_server_worker(self) -> None:
         """Run `_start_server_background` in the startup server worker."""
@@ -7557,10 +7570,9 @@ class DeepAgentsApp(App):
         Phase 1 contacts PyPI, records the latest version on the app, and
         refreshes the stale-install header so a long-running session can reveal
         or hide the banner in place.
-        Phase 2 surfaces a detected update without installing it in-session
-        (the actual install runs at startup via `_run_startup_auto_update`):
-        when auto-update is enabled it mounts a durable prompt to restart so the
-        startup path can upgrade. Otherwise it registers an actionable notice,
+        Phase 2 surfaces a detected update without installing it in-session.
+        When auto-update is enabled it mounts a durable message with update
+        instructions for the current platform. Otherwise it registers a notice,
         reachable via ctrl+n on either path. A periodic recheck also mounts a
         durable message pointing at it; the initial check schedules the update
         modal instead.
@@ -7626,16 +7638,28 @@ class DeepAgentsApp(App):
         try:
             from deepagents_code._version import __version__ as cli_version
             from deepagents_code.update_check import (
+                _is_windows,
+                detect_install_method,
                 format_installed_age_suffix,
                 format_release_age_parenthetical,
                 mark_update_notified,
                 release_requires_prereleases,
                 should_notify_update,
+                windows_uv_update_guidance,
             )
 
             if is_auto_update_enabled():
                 if not await asyncio.to_thread(should_notify_update, latest):
                     return
+                if (
+                    _is_windows()
+                    and await asyncio.to_thread(detect_install_method) == "uv"
+                ):
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                else:
+                    hint = (
+                        "Quit and relaunch dcode to install the update automatically."
+                    )
                 release_age = await asyncio.to_thread(
                     format_release_age_parenthetical,
                     latest,
@@ -7651,7 +7675,7 @@ class DeepAgentsApp(App):
                         release_age=release_age,
                         installed_age=installed_age,
                     )
-                    + "Quit and relaunch dcode to install the update automatically."
+                    + hint
                 )
                 await self._surface_update_message(
                     latest,
@@ -9272,13 +9296,17 @@ class DeepAgentsApp(App):
                 # are resolved here at call time. Hoisting this to module scope
                 # would silently defeat those patches.
                 from deepagents_code.update_check import (
+                    _is_windows,
                     detect_install_method,
                     is_auto_update_enabled,
+                    windows_uv_update_guidance,
                 )
 
                 method = await asyncio.to_thread(detect_install_method)
                 upgrade_supported = method in {"uv", "brew"}
-                if upgrade_supported:
+                if method == "uv" and _is_windows():
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                elif upgrade_supported:
                     if await asyncio.to_thread(is_auto_update_enabled):
                         hint = "Quit and relaunch dcode to install it automatically."
                     else:
@@ -33714,8 +33742,8 @@ def _discard_terminal_input() -> None:
     Ctrl+D would then close that shell.
 
     Stock Textual discards such keys for about 0.2 s, because it waits that
-    long for its input thread. Patch 8 in `_textual_patches` removes that wait,
-    so this flush keeps the protection.
+    long for its input thread. The input-thread patch in `_textual_patches` removes that
+    wait, so this flush keeps the protection.
 
     The protection lasts only while the server stop keeps the process alive.
     When process exit gets fast, `dcode` behaves like any program that exits

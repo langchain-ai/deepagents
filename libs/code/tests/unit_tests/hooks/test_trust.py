@@ -235,7 +235,7 @@ async def test_runtime_refuses_loaded_project_hooks_without_trust(
 
 
 def test_no_project_hooks_defers_validation(tmp_path: Path) -> None:
-    """Checking an empty workspace must not import hooks validation."""
+    """Checking an empty workspace must not import hooks validation or locking."""
     (tmp_path / ".git").mkdir()
     code = """
         import sys
@@ -248,6 +248,7 @@ def test_no_project_hooks_defers_validation(tmp_path: Path) -> None:
             "deepagents_code.hooks.loading",
             "deepagents_code.hooks.models.domain",
             "deepagents_code.hooks.models.trust",
+            "filelock",
             "pydantic",
         ):
             assert name not in sys.modules, name

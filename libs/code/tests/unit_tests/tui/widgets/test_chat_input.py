@@ -467,9 +467,8 @@ class TestShellSyntaxHighlighting:
             assert text_area.get_line(0).plain == "echo first"
 
             text_area.text = "echo second"
-            with patch.object(
-                chat_input_module,
-                "highlight",
+            with patch(
+                "textual.highlight.highlight",
                 side_effect=RuntimeError("lexer exploded"),
             ):
                 line = text_area.get_line(0)
@@ -836,6 +835,94 @@ class TestThreadCompletionIntegration:
             assert chat._text_area.text == (
                 "compare @@(thread:11111111-2222-3333-4444-555555555555) "
             )
+
+
+class _DeferredWarmersApp(App[None]):
+    """App that starts the completion cache warmers itself, as `dcode` does."""
+
+    def __init__(self, cwd: Path) -> None:
+        super().__init__()
+        self.input_cwd = cwd
+
+    def compose(self) -> ComposeResult:
+        yield ChatInput(id="chat-input", cwd=self.input_cwd, defer_cache_warmers=True)
+
+
+class TestDeferredCacheWarmers:
+    """Tests for a chat input whose owner starts the completion cache warmers."""
+
+    @pytest.fixture
+    def listings(self, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+        """Replace the project file listing and record each call."""
+        roots: list[Path] = []
+
+        def list_files(root: Path) -> list[str]:
+            roots.append(root)
+            return ["parser.py"]
+
+        monkeypatch.setattr(
+            "deepagents_code.tui.widgets.autocomplete._get_project_files", list_files
+        )
+        return roots
+
+    @pytest.fixture
+    def load_threads(self, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+        """Replace the stored thread read with one thread."""
+        thread: ThreadInfo = {
+            "thread_id": "11111111-2222-3333-4444-555555555555",
+            "agent_name": "coder",
+            "updated_at": None,
+            "initial_prompt": "Fix the parser",
+        }
+        load = AsyncMock(return_value=[thread])
+        monkeypatch.setattr("deepagents_code.sessions.list_threads", load)
+        monkeypatch.setattr(
+            "deepagents_code.sessions.populate_thread_checkpoint_details", AsyncMock()
+        )
+        return load
+
+    @pytest.mark.usefixtures("load_threads")
+    async def test_cold_file_query_lists_files_once(
+        self, tmp_path: Path, listings: list[Path]
+    ) -> None:
+        """An `@` query before the warmers start lists the files itself, once."""
+        app = _DeferredWarmersApp(tmp_path)
+        async with app.run_test() as pilot:
+            chat = app.query_one(ChatInput)
+            text_area = chat.input_widget
+            assert text_area is not None
+            await pilot.pause()
+            await chat.workers.wait_for_complete()
+            assert not listings
+
+            text_area.insert("@pars")
+            await pilot.pause()
+            assert chat._current_suggestions == [("@parser.py", "py")]
+
+            chat.start_cache_warmers()
+            await chat.workers.wait_for_complete()
+            assert len(listings) == 1
+
+    @pytest.mark.usefixtures("listings")
+    async def test_open_thread_query_refreshes_when_warmers_start(
+        self, tmp_path: Path, load_threads: AsyncMock
+    ) -> None:
+        """An `@@` query typed before the warmers start resolves once they run."""
+        app = _DeferredWarmersApp(tmp_path)
+        async with app.run_test() as pilot:
+            chat = app.query_one(ChatInput)
+            text_area = chat.input_widget
+            assert text_area is not None
+            text_area.insert("compare @@parser")
+            await pilot.pause()
+            await chat.workers.wait_for_complete()
+            load_threads.assert_not_called()
+            assert not chat._current_suggestions
+
+            chat.start_cache_warmers()
+            await chat.workers.wait_for_complete()
+            await pilot.pause()
+            assert chat._current_suggestions[0][0] == "Fix the parser"
 
 
 class TestDismissCompletion:

@@ -22,13 +22,14 @@ from importlib.metadata import (
     version as pkg_version,
 )
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlparse
-from urllib.request import url2pathname
 
-from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
+
+if TYPE_CHECKING:
+    from packaging.requirements import Requirement
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,10 @@ def _file_url_to_path(url: str) -> Path | None:
         return None
     if parsed.scheme != "file":
         return None
+    # Deferred: `urllib.request` imports `http.client`, and the interpreter
+    # pre-flight imports this module on every interactive launch.
+    from urllib.request import url2pathname
+
     path = url2pathname(parsed.path)
     if parsed.netloc and parsed.netloc != "localhost":
         # A UNC path such as `file://server/share/proj`.
@@ -587,6 +592,10 @@ def sdk_requirement_from_cli(
 
 def _sdk_requirement_from_entries(requirements: list[str]) -> Requirement | None:
     """Return the applicable base SDK requirement from dependency entries."""
+    # Deferred: the interpreter pre-flight imports this module on every
+    # interactive launch, and only requirement parsing needs this import.
+    from packaging.requirements import InvalidRequirement, Requirement
+
     target = canonicalize_name("deepagents")
     for raw in requirements:
         try:
@@ -1270,6 +1279,8 @@ def get_optional_dependency_status(
         )
         return ()
 
+    from packaging.requirements import InvalidRequirement, Requirement
+
     own_name = distribution_name.lower()
     installed: dict[str, list[tuple[str, str]]] = {}
     missing: dict[str, list[str]] = {}
@@ -1343,6 +1354,8 @@ def extra_for_package(
             package,
         )
         return None
+
+    from packaging.requirements import InvalidRequirement, Requirement
 
     own_name = canonicalize_name(distribution_name)
     target = canonicalize_name(package)

@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts six independent best-effort patches over private Textual
+This module hosts eight independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -84,6 +84,18 @@ upstream.
     or their resolved colors. It stays until Textual supports an application-wide
     border character policy.
 
+8. Timer skip correction. A Textual timer skips the ticks that it cannot
+    send in time. Stock `Timer._run` then sleeps until the tick after the next
+    one, so it also drops a tick that is still in the future. The screen
+    repaint timer is paused while nothing is dirty, so the tick that paints
+    the first frame after an idle period is late. The frame after it (a
+    submitted message, an opened menu, a taller chat input) then paints one
+    frame interval later than necessary. The patch swaps in a copy of the loop
+    that wakes on the next tick. A copy cannot follow upstream edits, so it
+    applies only while the source of `Timer._run` is the one it was copied
+    from. Otherwise the stock loop keeps running. Remove the patch when
+    Textual corrects the skip count.
+
 Imported for side effect from `app.py` before any `App()` is created.
 
 Not every Textual-internals workaround lives here: subclasses that shadow a
@@ -98,7 +110,8 @@ from __future__ import annotations
 
 import logging
 import re
-from inspect import isawaitable
+from hashlib import sha256
+from inspect import getsource, isawaitable
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -109,10 +122,12 @@ from textual.selection import Selection
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
+    from types import FunctionType
 
     from textual.events import Click, Event
     from textual.screen import Screen
     from textual.selection import SelectState
+    from textual.timer import Timer
     from textual.widget import Widget
 
 logger = logging.getLogger(__name__)
@@ -676,4 +691,121 @@ else:
             "Textual gutter-selection patch assignment rejected (textual %s): %s",
             _textual_version,
             exc,
+        )
+
+
+try:
+    from textual import timer as _timer
+
+    _original_timer_run = _timer.Timer._run
+except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+    logger.warning(
+        "Textual timer patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+    # SHA-256 of `inspect.getsource(Timer._run)` in Textual 8.2.8, the loop that
+    # `_run_without_skip_overshoot` copies. If Textual changes the loop, compare
+    # the new one with the copy before you update the digest.
+    _TIMER_RUN_SHA256 = (
+        "60c942a84c1a8765932ea4fe897d61a94d0a74dcd249ec0b4a6aad75757ade50"
+    )
+
+    def _is_copied_timer_run(run: FunctionType) -> bool:
+        """Whether `run` is the exact `Timer._run` that the patch copies.
+
+        A copy cannot follow upstream edits the way a wrapper does. The patch
+        therefore replaces only the source it was copied from. Any other loop
+        keeps running as shipped, including one that already has the corrected
+        skip count and one whose source cannot be read.
+
+        Returns:
+            `True` when the source of `run` matches the copied loop.
+        """
+        if hasattr(run, "__wrapped__"):
+            # `getsource` follows `__wrapped__` to the function inside, and a
+            # wrapper around the loop is not the loop.
+            return False
+        try:
+            # Pass the function, not its code object. For a code object,
+            # `inspect` resolves the file of every loaded module to find the
+            # owner, which costs more than 10 ms at startup.
+            source = getsource(run)
+        except Exception:
+            # The guard must not stop the import, whatever `inspect` raises for
+            # a loop without source or with source that it cannot parse.
+            logger.debug("Cannot read the source of `Timer._run`", exc_info=True)
+            return False
+        return sha256(source.encode()).hexdigest() == _TIMER_RUN_SHA256
+
+    def _count_after_skip(count: int, elapsed: float, interval: float) -> int:
+        """Return the tick count to resume from once late ticks are skipped.
+
+        `Timer._run` sleeps until tick `count + 1`, so the count to resume
+        from is the number of the last tick that is already due. The next tick
+        is then the first one still in the future. The stock loop adds one to
+        that count, which drops a tick that is not late.
+
+        Args:
+            count: Number of the last tick that was sent or skipped.
+            elapsed: Seconds since the timer started.
+            interval: Seconds between ticks.
+
+        Returns:
+            The number of the last due tick, but never less than `count + 1`.
+            The caller has seen tick `count + 1` come due. Float rounding can
+            still put the quotient below it, and a count that does not advance
+            would spin the loop.
+        """
+        return max(count + 1, int(elapsed / interval))
+
+    async def _run_without_skip_overshoot(self: Timer) -> None:
+        """Run the timer, and wake on the next tick after a skip.
+
+        Copy of `Timer._run`. The only behavior change is the `count`
+        assignment in the skip branch. The clock, the sleep, and the exception
+        resolve through `textual.timer` on each use, as in the stock loop.
+        """
+        count = 0
+        repeat = self._repeat
+        interval = self._interval
+        await self._active.wait()
+        start = _timer._time.get_time()
+
+        while repeat is None or count <= repeat:
+            next_timer = start + ((count + 1) * interval)
+            now = _timer._time.get_time()
+            if self._skip and next_timer < now:
+                count = _count_after_skip(count, now - start, interval)
+                continue
+            now = _timer._time.get_time()
+            wait_time = max(0, next_timer - now)
+            await _timer.sleep(wait_time)
+            count += 1
+            await self._active.wait()
+            if self._reset:
+                start = _timer._time.get_time()
+                count = 0
+                self._reset = False
+                continue
+            try:
+                await self._tick(next_timer=next_timer, count=count)
+            except _timer.EventTargetGone:
+                break
+
+    if _is_copied_timer_run(_original_timer_run):
+        try:
+            _timer.Timer._run = _run_without_skip_overshoot
+        except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Textual timer patch assignment rejected (textual %s): %s",
+                _textual_version,
+                exc,
+            )
+    else:
+        logger.warning(
+            "Textual timer patch skipped (textual %s): `Timer._run` does not "
+            "match the loop that the patch copies",
+            _textual_version,
         )

@@ -100,6 +100,28 @@ async def test_effort_on_the_model_rides_a_block(asynchronous: bool) -> None:  #
     assert update["messages"][0].id == "h2"
 
 
+async def test_block_goes_on_a_saved_message() -> None:
+    """A context message added only to the request never carries the block."""
+    saved = _history()
+    request_only = HumanMessage("<dynamic-context>...</dynamic-context>", id="ctx")
+    sent: list[ModelRequest] = []
+    request = ModelRequest(
+        model=_gpt("high"),
+        messages=[*saved, request_only],
+        tools=[],
+        model_settings={},
+        runtime=cast("Any", SimpleNamespace(context=None)),
+        state=cast("Any", {"messages": saved, **_pin("medium")}),
+    )
+    result = ConfigurationUpdateMiddleware().wrap_model_call(request, lambda req: sent.append(req) or ModelResponse(result=[]))
+
+    assert sent[0].messages[-1] is request_only
+    assert sent[0].messages[-2].content[0] == _block("high")
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    assert [m.id for m in result.command.update["messages"]] == ["h2"]
+
+
 async def test_effort_in_call_settings_rides_a_block() -> None:
     sent, update = await _call(_gpt(), _history(), state=_pin("medium"), settings={"reasoning_effort": "high"})
 

@@ -10,6 +10,7 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
@@ -233,16 +234,26 @@ class _CheckpointSummary(NamedTuple):
     message_count: int | None
     """Number of messages inlined in the latest checkpoint, or `None`.
 
-    `None` means the latest checkpoint did not inline the `messages` channel
-    value, so the count is unknown and must be reconstructed from the `writes`
-    table. This happens when `messages` uses a `DeltaChannel` (a LangGraph
-    channel the deepagents SDK applies to `messages` as of v0.6) and the latest
-    checkpoint falls between periodic snapshots. An `int` (including `0`) is a
+    `None` means the latest checkpoint does not hold the `messages` channel
+    value as a plain list, so the count is unknown and must be reconstructed
+    from the stored value and the `writes` table. This is the usual case when
+    `messages` uses a `DeltaChannel` (a LangGraph channel the deepagents SDK
+    applies to `messages` as of v0.6). An `int` (including `0`) is a
     trustworthy count.
     """
 
     initial_prompt: str | None
     """First human prompt recovered from the latest checkpoint."""
+
+
+class _StoredMessages(NamedTuple):
+    """A `messages` channel value read from the checkpoint that stores it."""
+
+    checkpoint_id: str
+    """ID of the checkpoint that stores the value."""
+
+    messages: list[object]
+    """The stored message list."""
 
 
 def format_timestamp(iso_timestamp: str | None) -> str:
@@ -884,13 +895,15 @@ def _thread_freshness(thread: ThreadInfo) -> str | None:
     checkpoint, which in principle can change without a new checkpoint ID — so
     this token does not capture intra-checkpoint write churn. In practice that
     is benign: dcode only mutates `messages` through the agent graph, and every
-    batch of message writes culminates in a new checkpoint (each superstep,
-    `aupdate_state`, interrupt, and cancellation all advance
-    `latest_checkpoint_id`). The only window where a cached count can lag is
-    opening the `/threads` selector mid-superstep against an actively streaming
-    thread; the selector does not live-refresh, so that count stays put until
-    the modal is reopened (by then a new checkpoint exists and the cache
-    refreshes). Making the key write-sensitive would require probing the
+    batch of message writes culminates in a new checkpoint. A run with
+    `durability="exit"` (what dcode requests) stores its message writes and its
+    final checkpoint when it ends, including after an interrupt or a
+    cancellation; any other run stores a checkpoint after each superstep; and
+    `aupdate_state` advances `latest_checkpoint_id` too. The only window where
+    a cached count can lag is opening the `/threads` selector while a run
+    stores that state; the selector does not live-refresh, so that count stays
+    put until the modal is reopened (by then a new checkpoint exists and the
+    cache refreshes). Making the key write-sensitive would require probing the
     `writes` table for every row on every `list_threads`, which is not worth it
     for a cosmetic count.
     """
@@ -932,7 +945,7 @@ async def _populate_checkpoint_fields(
     """Populate checkpoint-derived thread fields, cheapest source first.
 
     Order: the in-memory caches, then counts an earlier session saved to
-    `dcode_thread_message_counts`, then the `writes` and `checkpoints` tables.
+    `_MESSAGE_COUNTS_TABLE`, then the `writes` and `checkpoints` tables.
     Counts computed here are saved so later sessions skip recomputing them.
     """
     serde = await _get_jsonplus_serializer()
@@ -1009,8 +1022,9 @@ async def _load_prompts_and_summaries(
     # `initial_prompt` cannot be recovered from the latest checkpoint alone:
     # `after_model` middleware (e.g., `ResumeStateMiddleware`) writes partial
     # checkpoints whose `channel_values` omit `messages`. Read the very first
-    # write to the `messages` channel from the `writes` table instead — that
-    # row holds the user's original input.
+    # write to the `messages` channel from the `writes` table instead, after
+    # the value stored before it — together they hold the user's original
+    # input.
     started_at = time.perf_counter()
     prompts = (
         await _load_initial_prompts_from_writes_batch(conn, prompt_ids, serde)
@@ -1019,8 +1033,8 @@ async def _load_prompts_and_summaries(
     )
     _log_phase("Initial prompt loading", started_at, len(prompt_ids), len(prompts))
 
-    # A latest checkpoint is decoded only for a count, or for a prompt whose
-    # first `messages` write is missing or unreadable.
+    # A latest checkpoint is decoded only for a count, or for a prompt that the
+    # stored `messages` value and the first `messages` write do not give.
     fallback_ids = [tid for tid in prompt_ids if tid not in prompts]
     summary_ids = list(dict.fromkeys([*count_ids, *fallback_ids]))
     started_at = time.perf_counter()
@@ -1060,7 +1074,8 @@ async def _load_message_counts(
     When `messages` uses a `DeltaChannel` (LangGraph channel applied by the
     deepagents SDK as of v0.6) the full list is only snapshotted into
     `channel_values` periodically, so the latest checkpoint usually omits it;
-    the count must then be reconstructed from the `writes` table.
+    the count must then be reconstructed from the newest snapshot and the
+    `writes` table.
 
     Returns:
         The counts filled in, keyed by thread ID.
@@ -1101,13 +1116,21 @@ def _log_phase(label: str, started_at: float, requested: int, loaded: int) -> No
         )
 
 
-_MESSAGE_COUNTS_TABLE = "dcode_thread_message_counts"
+_MESSAGE_COUNTS_TABLE = "dcode_thread_message_counts_v2"
 """Message counts saved across sessions, keyed by thread and freshness token.
 
 A count from the `writes` replay can take seconds to compute for a batch of
 threads on a large database, so it is saved and reused until the thread's
 freshness token (see `_thread_freshness`) changes.
+
+The `_v2` table holds only counts that start from the newest stored `messages`
+value (see `_load_stored_messages`). Releases that used the unsuffixed table
+replayed every write of a thread. That count is wrong for a thread whose writes
+LangGraph did not keep, and such a release can still run next to this one.
 """
+
+_LEGACY_MESSAGE_COUNTS_TABLE = "dcode_thread_message_counts"
+"""Counts table of earlier releases. It is not read; `delete_thread` clears it."""
 
 
 async def _apply_saved_message_counts(
@@ -1292,37 +1315,175 @@ async def _load_latest_checkpoint_summaries_batch(
     return results
 
 
+_STORED_MESSAGES_CANDIDATE_SQL = (
+    "SELECT requested.key, c.checkpoint_id, c.type, c.checkpoint "
+    "FROM json_each(?) AS requested JOIN checkpoints AS c ON c.rowid = ("
+    "SELECT rowid FROM checkpoints WHERE thread_id = requested.key "
+    "AND checkpoint_ns = '' AND checkpoint_id <= COALESCE(requested.value, "
+    "(SELECT MAX(checkpoint_id) FROM checkpoints "
+    "WHERE thread_id = requested.key AND checkpoint_ns = '')) "
+    "AND COALESCE(json_extract(metadata, "
+    "'$.counters_since_delta_snapshot.messages[1]'), 0) = 0 "
+    "ORDER BY checkpoint_id DESC LIMIT 1 OFFSET ?)"
+)
+"""Find, per thread, one root checkpoint that can store the `messages` value.
+
+The first parameter is a JSON object that maps each thread ID to the newest
+checkpoint ID to consider, or to `null` for the thread's latest checkpoint.
+The second parameter is the number of matches to skip, newest first, so a
+caller can go past a match that stores no value.
+
+For a `DeltaChannel`, LangGraph keeps in the checkpoint metadata the number of
+supersteps since the channel last stored its full value, and removes that
+number when the channel stores one. A checkpoint that stores `messages`
+therefore has no such number. This is true for a channel snapshot, for a seeded
+thread, and for every checkpoint of a thread whose `messages` channel is not a
+`DeltaChannel`. A checkpoint written before the first superstep of a thread has
+no number either but stores no value, so the caller must decode a match to
+confirm it. The test lets the search pass the checkpoints between snapshots
+without decoding them.
+"""
+
+_MAX_STORED_MESSAGES_CANDIDATES = 4
+"""Checkpoints to decode per thread in the search for a stored `messages` value.
+
+Only a checkpoint from before the first superstep of a thread matches
+`_STORED_MESSAGES_CANDIDATE_SQL` without storing a value, so a search needs at
+most a few matches. The limit bounds the work for a thread whose checkpoints
+cannot be decoded.
+"""
+
+_MESSAGE_WRITES_SQL = (
+    "SELECT w.thread_id, w.checkpoint_id, w.task_id, w.idx, w.type, w.value "
+    "FROM json_each(?) AS requested CROSS JOIN writes AS w "
+    "WHERE w.thread_id = requested.key AND w.checkpoint_ns = '' "
+    "AND w.checkpoint_id >= requested.value AND w.channel = 'messages'"
+)
+"""Fetch root `messages` writes from a given checkpoint onward, per thread.
+
+The parameter is a JSON object that maps each thread ID to the oldest
+checkpoint ID to read from (`""` reads every write). `CROSS JOIN` keeps the
+requested threads as the outer loop, so each thread is one primary-key range
+scan.
+"""
+
+
+async def _load_stored_messages(
+    conn: aiosqlite.Connection,
+    newest: Mapping[str, str | None],
+    serde: JsonPlusSerializer,
+) -> dict[str, _StoredMessages]:
+    """Load the newest stored `messages` value of each thread.
+
+    The `writes` table alone does not hold a conversation. LangGraph stores the
+    full `messages` value in a checkpoint instead of the writes that built it
+    when a `DeltaChannel` snapshots, when `update_state` seeds a new thread,
+    and when a run with `durability="exit"` ends on a snapshot. The value of
+    the channel at a later point is then that stored value, followed by the
+    `messages` writes saved on that checkpoint and on the checkpoints after it.
+    This is how LangGraph itself rebuilds the channel.
+
+    Args:
+        conn: Database connection.
+        newest: Newest checkpoint ID to consider for each thread. `None` starts
+            at the thread's latest checkpoint.
+        serde: Serializer for decoding checkpoint blobs.
+
+    Returns:
+        The stored value for each thread that has one. A thread is absent when
+            no root checkpoint at or before its limit stores a readable
+            `messages` value.
+    """
+    loop = asyncio.get_running_loop()
+    found: dict[str, _StoredMessages] = {}
+    pending = dict(newest)
+    for skipped in range(_MAX_STORED_MESSAGES_CANDIDATES):
+        if not pending:
+            break
+        async with conn.execute(
+            _STORED_MESSAGES_CANDIDATE_SQL, (json.dumps(pending), skipped)
+        ) as cursor:
+            rows = await cursor.fetchall()
+        decoded = await loop.run_in_executor(
+            None, _decode_stored_messages, list(rows), serde
+        )
+        found.update(decoded)
+        # A match that stores no value sends the search to the next older one.
+        pending = {row[0]: pending[row[0]] for row in rows if row[0] not in decoded}
+    return found
+
+
+def _decode_stored_messages(
+    rows: list[tuple[str, str, str | None, bytes | None]],
+    serde: JsonPlusSerializer,
+) -> dict[str, _StoredMessages]:
+    """Decode candidate checkpoints and keep those that store `messages`.
+
+    Runs synchronously in a worker thread: a snapshot holds a whole
+    conversation, so the decode is CPU-bound.
+
+    Returns:
+        The stored value by thread ID, for each candidate that stores one.
+    """
+    found: dict[str, _StoredMessages] = {}
+    for tid, checkpoint_id, type_str, checkpoint_blob in rows:
+        if not type_str or not checkpoint_blob:
+            continue
+        try:
+            data = serde.loads_typed((type_str, checkpoint_blob))
+            messages = _stored_messages(data)
+        except Exception:
+            logger.warning(
+                "Failed to deserialize checkpoint %s for thread %s; "
+                "message count and initial prompt may be incomplete",
+                checkpoint_id,
+                tid,
+                exc_info=True,
+            )
+            continue
+        if messages is not None:
+            found[tid] = _StoredMessages(checkpoint_id, messages)
+    return found
+
+
 async def _load_initial_prompts_from_writes_batch(
     conn: aiosqlite.Connection,
     thread_ids: list[str],
     serde: JsonPlusSerializer,
 ) -> dict[str, str | None]:
-    """Batch-load initial prompts from the LangGraph `writes` table.
+    """Batch-load initial prompts from the stored values and the `writes` table.
 
-    For each thread, returns the first human/user message extracted from the
-    earliest root-namespace write to the `messages` channel, in primary-key
-    order (`checkpoint_id`, `task_id`, `idx`). Each lookup walks that order and
-    stops at the first match, which is usually among the thread's first rows,
-    rather than ranking every write the thread has.
+    For each thread, returns the first human/user message of the conversation
+    as it was after the earliest root-namespace write to the `messages`
+    channel. That is the `messages` value stored at or before that write (see
+    `_load_stored_messages`), followed by the write itself. The stored value
+    matters when a first run with `durability="exit"` ends on a snapshot:
+    LangGraph then keeps the snapshot and not the writes of that run, so the
+    earliest write is from a later run. A thread with no `messages` write is
+    read from its newest stored value alone.
+
+    The earliest write is found in primary-key order (`checkpoint_id`,
+    `task_id`, `idx`). Each lookup walks that order and stops at the first
+    match, which is usually among the thread's first rows, rather than ranking
+    every write the thread has.
 
     Args:
         conn: Database connection.
         thread_ids: Thread IDs to look up.
-        serde: Serializer for decoding write blobs.
+        serde: Serializer for decoding checkpoint and write blobs.
 
     Returns:
-        Dict mapping thread IDs to their initial prompt text. Threads with no
-        readable write to the `messages` channel are absent from the result;
-        threads whose first such write decoded but contained no human/user
-        entry map to `None`.
+        Dict mapping thread IDs to their initial prompt text. Threads with
+            neither a stored `messages` value nor a readable first write to
+            the `messages` channel are absent from the result; threads whose
+            messages decoded but contained no human/user entry map to `None`.
     """
     if not thread_ids:
         return {}
 
-    results: dict[str, str | None] = {}
-    loop = asyncio.get_running_loop()
     async with conn.execute(
-        "SELECT w.thread_id, w.type, w.value FROM json_each(?) AS requested "
+        "SELECT w.thread_id, w.checkpoint_id, w.type, w.value "
+        "FROM json_each(?) AS requested "
         "JOIN writes AS w ON w.rowid = (SELECT rowid FROM writes "
         "WHERE thread_id = requested.value AND checkpoint_ns = '' "
         "AND channel = 'messages' "
@@ -1331,14 +1492,33 @@ async def _load_initial_prompts_from_writes_batch(
     ) as cursor:
         rows = await cursor.fetchall()
 
-    for row in rows:
-        tid, type_str, value_blob = row
+    newest: dict[str, str | None] = dict.fromkeys(thread_ids)
+    newest.update({row[0]: row[1] for row in rows})
+    stored = await _load_stored_messages(conn, newest, serde)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _initial_prompts, list(rows), stored, serde)
+
+
+def _initial_prompts(
+    rows: list[tuple[str, str, str | None, bytes | None]],
+    stored: Mapping[str, _StoredMessages],
+    serde: JsonPlusSerializer,
+) -> dict[str, str | None]:
+    """Find each thread's initial prompt in its stored value and first write.
+
+    Runs synchronously in a worker thread, with one hop for the whole batch.
+
+    Returns:
+        Initial prompt by thread ID, for each thread with readable messages.
+    """
+    messages_by_thread: dict[str, list[object]] = {
+        tid: list(value.messages) for tid, value in stored.items()
+    }
+    for tid, _checkpoint_id, type_str, value_blob in rows:
         if not type_str or not value_blob:
             continue
         try:
-            messages = await loop.run_in_executor(
-                None, serde.loads_typed, (type_str, value_blob)
-            )
+            messages = serde.loads_typed((type_str, value_blob))
         except Exception:
             logger.warning(
                 "Failed to deserialize initial messages write for thread %s",
@@ -1346,11 +1526,12 @@ async def _load_initial_prompts_from_writes_batch(
                 exc_info=True,
             )
             continue
-        if not isinstance(messages, list):
-            continue
-        results[tid] = _initial_prompt_from_messages(cast("list[object]", messages))
-
-    return results
+        if isinstance(messages, list):
+            messages_by_thread.setdefault(tid, []).extend(messages)
+    return {
+        tid: _initial_prompt_from_messages(messages)
+        for tid, messages in messages_by_thread.items()
+    }
 
 
 async def _load_message_counts_from_writes_batch(
@@ -1358,18 +1539,20 @@ async def _load_message_counts_from_writes_batch(
     thread_ids: list[str],
     serde: JsonPlusSerializer,
 ) -> dict[str, int]:
-    """Reconstruct message counts from the LangGraph `writes` table.
+    """Reconstruct message counts from stored values and the `writes` table.
 
     For threads whose latest checkpoint does not inline the `messages` channel
-    value — a `DeltaChannel` between snapshots, where the deepagents SDK (>= 0.6)
-    applies LangGraph's `DeltaChannel` to `messages` — the full list is rebuilt
-    by replaying every `messages` write, then counted. We replay through
-    `add_messages` as a count-equivalent stand-in for the channel's actual
-    reducer (`_messages_delta_reducer`): both dedup by ID and honor
-    `RemoveMessage` / `REMOVE_ALL_MESSAGES`, so they produce the same final
-    message set. An `Overwrite` write resets the accumulator to its value,
-    matching the net effect of `DeltaChannel.replay_writes` (where the last
-    `Overwrite` is the reset point).
+    value as a plain list — the deepagents SDK (>= 0.6) applies LangGraph's
+    `DeltaChannel` to `messages` — the full list is rebuilt from the newest
+    stored value and every `messages` write from that checkpoint onward (see
+    `_load_stored_messages`), then counted. A thread with no stored value is
+    rebuilt from all of its writes. We replay through `add_messages` as a
+    count-equivalent stand-in for the channel's actual reducer
+    (`_messages_delta_reducer`): both dedup by ID and honor `RemoveMessage` /
+    `REMOVE_ALL_MESSAGES`, so they produce the same final message set. An
+    `Overwrite` write resets the accumulator to its value, matching the net
+    effect of `DeltaChannel.replay_writes` (where the last `Overwrite` is the
+    reset point).
 
     Reduction runs in a single worker-thread hop per chunk (decode is CPU-bound
     and a long thread can have thousands of writes; dispatching per row both
@@ -1382,26 +1565,27 @@ async def _load_message_counts_from_writes_batch(
     inline path and the conversation the `/threads` selector cares about;
     subgraph (subagent) writes under the same `thread_id` are excluded.
 
-    Folding the *entire* write history (rather than walking the head
-    checkpoint's parent chain) is intentional and matches what dcode shows when
-    a thread is opened: it reads state via `aget_state` without a
-    `checkpoint_id`, which applies pending writes (`apply_pending_writes=True`),
-    so the latest checkpoint's not-yet-committed `messages` writes are part of
-    the user-visible list and must be counted. dcode only ever appends to the
-    latest checkpoint (no time travel, no `checkpoint_id`-targeted
-    `aupdate_state`), so histories are linear and the full fold equals the
-    head-of-chain reconstruction. A forked/abandoned branch (which dcode does
-    not create) is the only case where this could over-count.
+    The fold must start at the newest stored value. Writes from before it are
+    not always in the table (a run with `durability="exit"` that ends on a
+    snapshot stores none), and a write that LangGraph discarded can still be
+    there, so a fold of the whole table can count too few or too many. Writes
+    are selected by checkpoint ID instead of a walk of the head checkpoint's
+    parent chain: dcode only ever appends to the latest checkpoint (no time
+    travel, no `checkpoint_id`-targeted `aupdate_state`), so histories are
+    linear and ID order is chain order. The fold includes the writes on the
+    latest checkpoint itself. That matches what dcode shows when a thread is
+    opened: it reads state via `aget_state` without a `checkpoint_id`, which
+    applies pending writes (`apply_pending_writes=True`).
 
     Args:
         conn: Database connection.
         thread_ids: Thread IDs to look up.
-        serde: Serializer for decoding write blobs.
+        serde: Serializer for decoding checkpoint and write blobs.
 
     Returns:
-        Dict mapping each thread ID with at least one decodable `messages`
-            write to its reconstructed message count. Threads with no such
-            writes are absent from the result.
+        Dict mapping each thread ID with a stored `messages` value or at least
+            one decodable `messages` write to its reconstructed message count.
+            Threads with neither are absent from the result.
     """
     if not thread_ids:
         return {}
@@ -1409,25 +1593,19 @@ async def _load_message_counts_from_writes_batch(
     loop = asyncio.get_running_loop()
     results: dict[str, int] = {}
     # Chunks partition by thread, so every write for a given thread lands in the
-    # same query; each thread is counted exactly once. Ordering by
-    # (checkpoint_id, task_id, idx) replays deltas oldest-to-newest, matching how
-    # LangGraph applies them on load.
+    # same query; each thread is counted exactly once. A chunk also bounds how
+    # many decoded conversations are held in memory at a time.
     for start in range(0, len(thread_ids), _SQLITE_MAX_VARIABLE_NUMBER):
         chunk = thread_ids[start : start + _SQLITE_MAX_VARIABLE_NUMBER]
-        placeholders = ",".join("?" * len(chunk))
-        query = f"""
-            SELECT thread_id, type, value
-            FROM writes
-            WHERE thread_id IN ({placeholders})
-              AND checkpoint_ns = ''
-              AND channel = 'messages'
-            ORDER BY thread_id, checkpoint_id ASC, task_id ASC, idx ASC
-        """  # noqa: S608  # placeholders built from len(chunk); user values use ? params
-        async with conn.execute(query, chunk) as cursor:
+        stored = await _load_stored_messages(conn, dict.fromkeys(chunk), serde)
+        oldest = {
+            tid: stored[tid].checkpoint_id if tid in stored else "" for tid in chunk
+        }
+        async with conn.execute(_MESSAGE_WRITES_SQL, (json.dumps(oldest),)) as cursor:
             rows = await cursor.fetchall()
 
         chunk_counts = await loop.run_in_executor(
-            None, _reduce_message_write_rows, list(rows), serde
+            None, _reduce_message_write_rows, list(rows), stored, serde
         )
         results.update(chunk_counts)
 
@@ -1435,34 +1613,19 @@ async def _load_message_counts_from_writes_batch(
 
 
 def _reduce_message_write_rows(
-    rows: list[tuple[str, str | None, bytes | None]],
+    rows: list[tuple[str, str, str, int, str | None, bytes | None]],
+    stored: Mapping[str, _StoredMessages],
     serde: JsonPlusSerializer,
 ) -> dict[str, int]:
     """Decode `messages`-channel write rows and count messages per thread.
 
-    Runs synchronously in a worker thread. Rows must be ordered so each thread's
-    deltas are oldest-to-newest. Undecodable rows are skipped (logged), matching
-    the per-row error handling of the previous implementation.
+    Runs synchronously in a worker thread. Each thread's fold starts from its
+    stored value, when it has one, and applies its writes oldest-to-newest.
 
     Returns:
         Mapping of thread ID to reconstructed message count.
     """
-    deltas_by_thread: dict[str, list[Any]] = {}
-    for tid, type_str, value_blob in rows:
-        if not type_str or not value_blob:
-            continue
-        try:
-            delta = serde.loads_typed((type_str, value_blob))
-        except Exception:
-            logger.warning(
-                "Failed to replay messages write for thread %s; "
-                "message count may be inaccurate",
-                tid,
-                exc_info=True,
-            )
-            continue
-        deltas_by_thread.setdefault(tid, []).append(delta)
-
+    deltas_by_thread = _decode_message_deltas(rows, stored, serde)
     counts: dict[str, int] = {}
     for tid, deltas in deltas_by_thread.items():
         try:
@@ -1476,6 +1639,44 @@ def _reduce_message_write_rows(
                 exc_info=True,
             )
     return counts
+
+
+def _decode_message_deltas(
+    rows: list[tuple[str, str, str, int, str | None, bytes | None]],
+    stored: Mapping[str, _StoredMessages],
+    serde: JsonPlusSerializer,
+) -> dict[str, list[Any]]:
+    """Build each thread's ordered deltas: its stored value, then its writes.
+
+    Rows are sorted here by thread, then by (`checkpoint_id`, `task_id`,
+    `idx`). LangGraph replays the writes of one checkpoint in task path order,
+    which differs only in the order of the parallel tasks of one superstep.
+    Those tasks add different messages, so the count is the same. Undecodable
+    rows are skipped (logged).
+
+    Returns:
+        Mapping of thread ID to its deltas, oldest first.
+    """
+    deltas_by_thread: dict[str, list[Any]] = {
+        tid: [value.messages] for tid, value in stored.items()
+    }
+    for tid, _checkpoint_id, _task_id, _idx, type_str, value_blob in sorted(
+        rows, key=itemgetter(0, 1, 2, 3)
+    ):
+        if not type_str or not value_blob:
+            continue
+        try:
+            delta = serde.loads_typed((type_str, value_blob))
+        except Exception:
+            logger.warning(
+                "Failed to replay messages write for thread %s; "
+                "message count may be inaccurate",
+                tid,
+                exc_info=True,
+            )
+            continue
+        deltas_by_thread.setdefault(tid, []).append(delta)
+    return deltas_by_thread
 
 
 def _visible_message_count(messages: list[object]) -> int:
@@ -1614,6 +1815,30 @@ def _checkpoint_messages(data: object) -> list[object] | None:
         return None
 
     return cast("list[object]", messages)
+
+
+def _stored_messages(data: object) -> list[object] | None:
+    """Return the `messages` value that a decoded checkpoint stores, or `None`.
+
+    Unlike `_checkpoint_messages`, this also reads a `DeltaChannel` snapshot.
+    The channel restores the value from what the checkpoint holds, so the
+    snapshot's storage format stays private to LangGraph.
+    """
+    if not isinstance(data, dict):
+        return None
+    channel_values = cast("dict[str, object]", data).get("channel_values")
+    if not isinstance(channel_values, dict):
+        return None
+    stored = cast("dict[str, object]", channel_values).get("messages")
+    if stored is None:
+        return None
+
+    from langgraph.channels.delta import DeltaChannel
+
+    # The reducer only applies writes, so reading a stored value never calls it.
+    channel = DeltaChannel(lambda state, _writes: state)
+    value = channel.from_checkpoint(stored).get()
+    return cast("list[object]", value) if isinstance(value, list) else None
 
 
 def _initial_prompt_from_messages(messages: list[object]) -> str | None:
@@ -2011,6 +2236,7 @@ async def delete_thread(thread_id: str) -> bool:
                 "dcode_btw_prompts",
                 "dcode_thread_names",
                 _MESSAGE_COUNTS_TABLE,
+                _LEGACY_MESSAGE_COUNTS_TABLE,
             ):
                 if await _table_exists(conn, table):
                     await conn.execute(

@@ -11,9 +11,9 @@ import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 from uuid import UUID, uuid4
 
@@ -42,6 +42,7 @@ from langchain_core.outputs import (
     LLMResult,
 )
 from langchain_core.tools import BaseTool, tool
+from langgraph.channels.delta import DeltaChannel
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolRuntime  # noqa: TC002  # Runtime tool injection.
@@ -72,7 +73,7 @@ from deepagents_code.cost_tracking import (
 from deepagents_code.model_retry import CodeModelRetryMiddleware
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
     from pathlib import Path
 
     from genai_prices import UpdatePrices
@@ -3009,6 +3010,144 @@ async def test_usage_route_reports_no_channels_without_a_checkpoint(
     thread_id = "another-thread" if database == "other-thread" else THREAD_ID
     usage = await _usage_reader(offload_api.app)(f"/dcode/threads/{thread_id}/usage")
     assert usage == {"cost": None, "checkpoint": {}}
+
+
+def _append(
+    base: list[BaseMessage], writes: Sequence[list[BaseMessage]]
+) -> list[BaseMessage]:
+    return [*base, *(message for write in writes for message in write)]
+
+
+@dataclass
+class _SnapshotState:
+    """Graph state whose `messages` channel snapshots on every update.
+
+    The dcode agent stores `messages` in a LangGraph `DeltaChannel` too.
+    """
+
+    messages: Annotated[
+        list[BaseMessage], DeltaChannel(_append, snapshot_frequency=1)
+    ] = field(default_factory=list)
+    _session_cost_usd: float = 0.0
+
+
+async def _run_to_message_snapshot(path: Path) -> None:
+    """Run a graph whose latest checkpoint stores a `messages` snapshot.
+
+    With `durability="exit"`, a run that ends on a channel snapshot stores the
+    whole list in its one checkpoint.
+    """
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from langgraph.graph import END, START, StateGraph
+
+    def reply(state: _SnapshotState) -> dict[str, object]:
+        answer = AIMessage(f"reply {len(state.messages)}")
+        return {"messages": [answer], "_session_cost_usd": 1.25}
+
+    builder = StateGraph(_SnapshotState)
+    builder.add_node("reply", reply)
+    builder.add_edge(START, "reply")
+    builder.add_edge("reply", END)
+    config: RunnableConfig = {"configurable": {"thread_id": THREAD_ID}}
+    async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
+        graph = builder.compile(checkpointer=saver)
+        prompt = _SnapshotState([HumanMessage("history")])
+        await graph.ainvoke(prompt, config, durability="exit")
+        stored = await saver.aget_tuple(config)
+    assert stored is not None
+    assert "messages" in stored.checkpoint["channel_values"]
+
+
+async def test_usage_route_leaves_a_stored_message_snapshot_unbuilt(
+    side_cost_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The usage read does not build the history that the checkpoint stores.
+
+    The client reads usage after every turn, so a read that builds each message
+    of a snapshot grows with the thread.
+    """
+    from deepagents_code import btw_api, offload_api
+
+    monkeypatch.setattr(btw_api, "_database_path", lambda: side_cost_db)
+    await _run_to_message_snapshot(side_cost_db)
+    built: list[BaseMessage] = []
+    build = BaseMessage.__init__
+
+    def record(message: BaseMessage, *args: Any, **kwargs: Any) -> None:
+        built.append(message)
+        build(message, *args, **kwargs)
+
+    monkeypatch.setattr(BaseMessage, "__init__", record)
+
+    usage = await _usage_reader(offload_api.app)(f"/dcode/threads/{THREAD_ID}/usage")
+
+    assert usage == {"cost": None, "checkpoint": {"_session_cost_usd": 1.25}}
+    assert built == []
+
+
+async def test_usage_read_builds_an_object_stored_in_a_usage_channel(
+    side_cost_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A usage channel that holds a serialized object is still read in full."""
+    from datetime import UTC, datetime
+
+    from deepagents_code import btw_api
+
+    monkeypatch.setattr(btw_api, "_database_path", lambda: side_cost_db)
+    requested_at = datetime.now(UTC)
+    values: dict[str, object] = {
+        "_session_cost_usd": 1.25,
+        "_last_model_request_at": requested_at,
+        "_last_cache_params": {"since": [requested_at]},
+    }
+    await _write_usage_checkpoint(
+        side_cost_db, {**values, "messages": [HumanMessage("history")]}
+    )
+
+    usage = await asyncio.to_thread(btw_api._read_usage_channels, THREAD_ID)
+
+    assert usage == values
+
+
+@pytest.fixture
+def fresh_usage_serializers() -> Iterator[None]:
+    """Rebuild the usage route's cached serializers around a test that swaps them."""
+    from deepagents_code import btw_api
+
+    btw_api._light_serializer.cache_clear()
+    btw_api._serializer.cache_clear()
+    yield
+    btw_api._light_serializer.cache_clear()
+    btw_api._serializer.cache_clear()
+
+
+@pytest.mark.usefixtures("fresh_usage_serializers")
+async def test_usage_read_works_when_langgraph_rejects_the_unpack_hook(
+    side_cost_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without LangGraph's internal unpack hook the read is slower, not wrong."""
+    from langgraph.checkpoint.serde import jsonplus
+
+    from deepagents_code import btw_api
+
+    class WithoutUnpackHook(jsonplus.JsonPlusSerializer):
+        def __init__(self) -> None:
+            super().__init__()
+
+    monkeypatch.setattr(btw_api, "_database_path", lambda: side_cost_db)
+    monkeypatch.setattr(jsonplus, "JsonPlusSerializer", WithoutUnpackHook)
+    await _write_usage_checkpoint(
+        side_cost_db,
+        {"messages": [HumanMessage("history")], "_session_cost_usd": 1.25},
+    )
+
+    with caplog.at_level(logging.WARNING, logger="deepagents_code.btw_api"):
+        usage = await asyncio.to_thread(btw_api._read_usage_channels, THREAD_ID)
+
+    assert usage == {"_session_cost_usd": 1.25}
+    assert "did not accept a custom unpack hook" in caplog.text
 
 
 async def test_server_without_usage_route_falls_back_to_full_state(

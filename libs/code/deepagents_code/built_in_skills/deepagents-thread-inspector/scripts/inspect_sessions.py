@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 
 _RUNTIME_IMPORTS = (
+    ("langgraph.channels.delta", "DeltaChannel"),
     ("langgraph.checkpoint.serde.jsonplus", "JsonPlusSerializer"),
     ("langgraph.graph.message", "add_messages"),
     ("langgraph.types", "Overwrite"),
@@ -290,56 +291,108 @@ def _list_threads(conn: sqlite3.Connection, limit: int) -> list[dict[str, object
     return [dict(row) for row in rows]
 
 
+_STORED_MESSAGES_SQL = (
+    "SELECT checkpoint_id, type, checkpoint FROM checkpoints "
+    "WHERE thread_id = ? AND checkpoint_ns = '' "
+    "AND COALESCE(json_extract(metadata, "
+    "'$.counters_since_delta_snapshot.messages[1]'), 0) = 0 "
+    "ORDER BY checkpoint_id DESC LIMIT ?"
+)
+"""Root checkpoints that can store the `messages` value, newest first.
+
+LangGraph stores the full list in a checkpoint only at times: when the
+`messages` channel snapshots, when a thread is seeded, and in every checkpoint
+of a thread that does not use a `DeltaChannel`. The metadata of such a
+checkpoint has no count of supersteps since the last snapshot. A checkpoint
+from before the first superstep has no count either but stores no value, so
+each match must be decoded.
+"""
+
+_MAX_STORED_CANDIDATES = 4
+"""Checkpoints to decode in the search for a stored `messages` value.
+
+Only a checkpoint from before the first superstep of a thread matches the
+search without storing a value, so a few matches are enough. The limit bounds
+the work for a thread whose checkpoints cannot be decoded.
+"""
+
+
 def _load_inline_messages(
     conn: sqlite3.Connection,
     thread_id: str,
     serde: JsonPlusSerializer,
     warnings: list[str] | None = None,
 ) -> tuple[str, list[MessageLikeRepresentation]] | None:
-    checkpoint_row = conn.execute(
-        "SELECT checkpoint_id, type, checkpoint FROM checkpoints "
-        "WHERE thread_id = ? AND checkpoint_ns = '' "
-        "ORDER BY checkpoint_id DESC LIMIT 1",
-        (thread_id,),
-    ).fetchone()
-    if (
-        not checkpoint_row
-        or not checkpoint_row["type"]
-        or not checkpoint_row["checkpoint"]
-    ):
+    """Return the newest `messages` value that a root checkpoint stores.
+
+    Returns:
+        The ID of the checkpoint and its stored messages, or `None` when no
+            checkpoint stores a readable value.
+    """
+    rows = conn.execute(_STORED_MESSAGES_SQL, (thread_id, _MAX_STORED_CANDIDATES))
+    # Rows are read one at a time, so an older checkpoint is decoded only when
+    # a newer match stores no readable value.
+    for row in rows:
+        inline = _stored_messages(row, serde, warnings)
+        if inline is not None:
+            return str(row["checkpoint_id"]), inline
+    return None
+
+
+def _stored_messages(
+    row: sqlite3.Row, serde: JsonPlusSerializer, warnings: list[str] | None
+) -> list[MessageLikeRepresentation] | None:
+    """Return the `messages` list that one checkpoint row stores.
+
+    Returns:
+        The stored messages, or `None` when the row stores no readable list.
+    """
+    from langgraph.channels.delta import DeltaChannel
+
+    stored = _channel_values(row, serde, warnings).get("messages")
+    if stored is None:
         return None
-    try:
-        checkpoint = serde.loads_typed(
-            (checkpoint_row["type"], checkpoint_row["checkpoint"])
+    # The channel restores a snapshot or a plain list. The reducer only
+    # applies writes, so reading a stored value never calls it.
+    channel = DeltaChannel(lambda state, _writes: state)
+    inline = channel.from_checkpoint(stored).get()
+    if isinstance(inline, list):
+        return list(cast("list[MessageLikeRepresentation]", inline))
+    # Present but malformed: read older data instead of reporting an empty
+    # conversation for a thread that may hold real messages.
+    if warnings is not None:
+        warnings.append(
+            f"Stored messages of checkpoint {row['checkpoint_id']} were "
+            "malformed; messages are rebuilt from older data and can be "
+            "incomplete."
         )
+    return None
+
+
+def _channel_values(
+    row: sqlite3.Row, serde: JsonPlusSerializer, warnings: list[str] | None
+) -> dict[str, object]:
+    """Decode the channel values that one checkpoint row stores.
+
+    Returns:
+        The channel values, or an empty mapping when the row is unreadable.
+    """
+    if not row["type"] or not row["checkpoint"]:
+        return {}
+    try:
+        checkpoint = serde.loads_typed((row["type"], row["checkpoint"]))
     except Exception as exc:
-        # Corrupt latest checkpoint: fall back to replaying the writes table
-        # rather than aborting, and record why the fast path was skipped.
+        # Corrupt checkpoint: read older data rather than aborting, and record
+        # why this checkpoint was skipped.
         if warnings is not None:
             warnings.append(
-                f"Could not deserialize the latest checkpoint ({exc}); "
-                "falling back to the writes table."
+                f"Could not deserialize checkpoint {row['checkpoint_id']} "
+                f"({exc}); messages are rebuilt from older data and can be "
+                "incomplete."
             )
-        return None
-    if not isinstance(checkpoint, dict):
-        return None
-    channel_values = checkpoint.get("channel_values")
-    if not isinstance(channel_values, dict) or "messages" not in channel_values:
-        return None
-    inline = channel_values["messages"]
-    if not isinstance(inline, list):
-        # Present but malformed: force the writes fallback instead of reporting
-        # an empty conversation for a thread that may hold real messages.
-        if warnings is not None:
-            warnings.append(
-                "Inline checkpoint messages were malformed; "
-                "falling back to the writes table."
-            )
-        return None
-    return (
-        str(checkpoint_row["checkpoint_id"]),
-        list(cast("list[MessageLikeRepresentation]", inline)),
-    )
+        return {}
+    values = checkpoint.get("channel_values") if isinstance(checkpoint, dict) else None
+    return cast("dict[str, object]", values) if isinstance(values, dict) else {}
 
 
 def _reconstruct_messages(
@@ -347,28 +400,39 @@ def _reconstruct_messages(
     thread_id: str,
     warnings: list[str] | None = None,
 ) -> list[MessageLikeRepresentation]:
+    """Rebuild a thread's messages from what LangGraph stored for the thread.
+
+    The conversation is the newest stored `messages` value, followed by the
+    `messages` writes saved on that checkpoint and on the checkpoints after
+    it. Older writes are not replayed: the stored value already holds what
+    they added, they are not always in the table (a run with
+    `durability="exit"` that ends on a snapshot stores none), and LangGraph
+    can have discarded one that is still there.
+
+    The writes of one checkpoint are applied in task ID order. LangGraph
+    applies them in task path order, so the messages that parallel tasks add
+    in one superstep can be listed here in a different order.
+
+    Returns:
+        The messages of the thread's root conversation, oldest first.
+    """
     from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
     from langgraph.graph.message import add_messages
     from langgraph.types import Overwrite
 
     serde = JsonPlusSerializer()
-    inline_checkpoint = _load_inline_messages(conn, thread_id, serde, warnings)
-    if inline_checkpoint is None:
-        messages: list[MessageLikeRepresentation] = []
-        rows = conn.execute(
-            "SELECT checkpoint_id, task_id, idx, type, value FROM writes "
-            "WHERE thread_id = ? AND checkpoint_ns = '' AND channel = 'messages' "
-            "ORDER BY checkpoint_id ASC, task_id ASC, idx ASC",
-            (thread_id,),
-        ).fetchall()
-    else:
-        checkpoint_id, messages = inline_checkpoint
-        rows = conn.execute(
-            "SELECT checkpoint_id, task_id, idx, type, value FROM writes "
-            "WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id = ? "
-            "AND channel = 'messages' ORDER BY task_id ASC, idx ASC",
-            (thread_id, checkpoint_id),
-        ).fetchall()
+    checkpoint_id = ""
+    messages: list[MessageLikeRepresentation] = []
+    stored = _load_inline_messages(conn, thread_id, serde, warnings)
+    if stored is not None:
+        checkpoint_id, messages = stored
+    rows = conn.execute(
+        "SELECT checkpoint_id, task_id, idx, type, value FROM writes "
+        "WHERE thread_id = ? AND checkpoint_ns = '' AND checkpoint_id >= ? "
+        "AND channel = 'messages' "
+        "ORDER BY checkpoint_id ASC, task_id ASC, idx ASC",
+        (thread_id, checkpoint_id),
+    ).fetchall()
     for row in rows:
         type_name = row["type"]
         value = row["value"]

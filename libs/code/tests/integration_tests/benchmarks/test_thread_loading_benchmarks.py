@@ -74,6 +74,13 @@ def write_history_db(tmp_path_factory: pytest.TempPathFactory) -> Path:
     historical = b"x" * (64 * 1024)
     conn = sqlite3.connect(path)
     try:
+        # The prompt loader also looks for a `messages` value stored at or
+        # before the first write. These threads store none.
+        conn.execute(
+            "CREATE TABLE checkpoints "
+            "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
+            "type TEXT, checkpoint BLOB, metadata TEXT)"
+        )
         conn.execute(
             "CREATE TABLE writes "
             "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, task_id TEXT, "

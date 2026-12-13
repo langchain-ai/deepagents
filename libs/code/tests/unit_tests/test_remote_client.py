@@ -370,6 +370,56 @@ class TestRemoteAgentAstream:
         finally:
             release_all()
 
+    @pytest.mark.parametrize("resume", [False, True], ids=["input", "resume"])
+    @pytest.mark.parametrize("durability", ["exit", None], ids=["exit", "default"])
+    async def test_stream_request_carries_durability(
+        self, monkeypatch: pytest.MonkeyPatch, durability: str | None, resume: bool
+    ) -> None:
+        """Run and resume requests carry the caller's durability mode.
+
+        Without a mode the request has no `durability` field, so the server
+        default applies.
+        """
+        import json
+
+        import httpx
+        from langgraph.pregel.remote import RemoteGraph
+        from langgraph.types import Command
+        from langgraph_sdk.client import LangGraphClient
+
+        monkeypatch.delenv(LANGSMITH_REPLICA_PROJECTS, raising=False)
+        requests: list[dict[str, Any]] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b'event: updates\ndata: {"agent": {"done": true}}\n\n',
+            )
+
+        transport = httpx.MockTransport(respond)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            agent = RemoteAgent("http://test", local_ownership=False)
+            agent._graph = RemoteGraph("agent", client=LangGraphClient(client))
+            agent._workspaces[_TEST_THREAD_ID] = {"workspace_id": "test-workspace"}
+            stream = agent.astream(
+                Command(resume="approved") if resume else {"messages": []},
+                config=_config(),
+                stream_mode=["updates"],
+                subgraphs=True,
+                durability=durability,
+            )
+            events = [event async for event in stream]
+
+        assert events == [((), "updates", {"agent": {"done": True}})]
+        assert [request.get("durability") for request in requests] == [durability]
+        assert [("durability" in request) for request in requests] == [
+            durability is not None
+        ]
+
     async def test_updates_with_interrupt_converted(self) -> None:
         """Interrupt dicts in updates events are converted to Interrupt."""
         from langgraph.types import Interrupt
@@ -734,6 +784,55 @@ class TestRemoteAgentCancelActiveRuns:
             "run-1",
             "run-2",
         }
+
+    @staticmethod
+    def _agent_with_runs(listed: list[Any], cancel: AsyncMock) -> RemoteAgent:
+        """Build an agent whose server lists `listed` per status, in order."""
+        agent = RemoteAgent(
+            url="http://localhost:8123", graph_name="agent", local_ownership=False
+        )
+        mock_client = MagicMock()
+        mock_client.runs.list = AsyncMock(side_effect=listed)
+        mock_client.runs.cancel = cancel
+        mock_graph = MagicMock()
+        mock_graph._validate_client.return_value = mock_client
+        agent._graph = mock_graph
+        return agent
+
+    @pytest.mark.parametrize(
+        ("listed", "cancel_error", "settled"),
+        [
+            pytest.param([[{"run_id": "run-1"}], []], None, True, id="run-ended"),
+            pytest.param([[], []], None, True, id="no-active-run"),
+            pytest.param(
+                [[{"run_id": "run-1"}], []],
+                RuntimeError("down"),
+                False,
+                id="cancel-failed",
+            ),
+            pytest.param([RuntimeError("down"), []], None, False, id="listing-failed"),
+        ],
+    )
+    async def test_reports_whether_the_thread_has_no_active_run(
+        self, listed: list[Any], cancel_error: Exception | None, *, settled: bool
+    ) -> None:
+        """A caller must know when a run can still store state after the call."""
+        agent = self._agent_with_runs(listed, AsyncMock(side_effect=cancel_error))
+
+        assert await agent.acancel_active_runs(_config()) is settled
+
+    async def test_reports_a_run_that_did_not_end_in_time(self) -> None:
+        async def never_ends(*_args: Any, **_kwargs: Any) -> None:
+            await asyncio.Event().wait()
+
+        agent = self._agent_with_runs(
+            [[{"run_id": "run-1"}], []], AsyncMock(side_effect=never_ends)
+        )
+
+        with patch(
+            "deepagents_code.client.remote_client._RUN_CANCEL_WAIT_SECONDS", 0.01
+        ):
+            assert await agent.acancel_active_runs(_config()) is False
 
     async def test_raises_when_thread_id_missing(self) -> None:
         agent = RemoteAgent(

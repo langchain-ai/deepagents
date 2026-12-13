@@ -372,6 +372,61 @@ class TestInterruptCleanup:
         saved = agent.aupdate_state.await_args.args[1]["messages"]
         assert all(not isinstance(message, AIMessage) for message in saved)
 
+    @pytest.mark.parametrize(
+        ("run_ended", "saved_tool_calls"),
+        [(True, ["call-1"]), (False, [])],
+        ids=["run-ended", "run-still-active"],
+    )
+    async def test_displayed_tool_request_is_saved_only_after_the_run_ended(
+        self, *, run_ended: bool, saved_tool_calls: list[str]
+    ) -> None:
+        """A run that is still active can store the displayed tool request itself.
+
+        Such a run stores its output when it ends, so the state read does not
+        show the request yet. A copy saved by cleanup would then be a second one.
+        """
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        state = SimpleNamespace(
+            values={"messages": [HumanMessage(content="Run execute")]}
+        )
+        agent = SimpleNamespace(
+            acancel_active_runs=AsyncMock(return_value=run_ended),
+            aget_state=AsyncMock(return_value=state),
+            aupdate_state=AsyncMock(),
+        )
+        adapter = TextualUIAdapter(
+            mount_message=AsyncMock(),
+            update_status=_noop_status,
+            request_approval=_mock_approval,
+            set_spinner=AsyncMock(),
+            set_active_message=MagicMock(),
+        )
+        adapter._current_tool_messages = {
+            "call-1": _make_tool_widget("execute", {"command": "sleep 120"})
+        }
+
+        await _handle_interrupt_cleanup(
+            adapter=adapter,
+            agent=agent,
+            config={"configurable": {"thread_id": "t-1"}},
+            pending_text_by_namespace={(): "I will run that."},
+            captured_input_tokens=0,
+            captured_output_tokens=0,
+            turn_stats=SessionStats(),
+            start_time=0.0,
+        )
+
+        saved = agent.aupdate_state.await_args.args[1]["messages"]
+        assert [
+            call["id"]
+            for message in saved
+            if isinstance(message, AIMessage)
+            for call in message.tool_calls
+        ] == saved_tool_calls
+        assert isinstance(saved[-1], HumanMessage)
+        assert "Task interrupted by user" in saved[-1].content
+
     async def test_fully_persisted_assistant_output_is_not_appended_again(self) -> None:
         """Checkpointed text and tool calls require only the interruption notice."""
         from langchain_core.messages import AIMessage

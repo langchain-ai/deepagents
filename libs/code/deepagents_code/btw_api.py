@@ -297,8 +297,88 @@ def _read_usage_channels(thread_id: str) -> dict[str, object]:
         ).fetchone()
     if row is None or not row[0] or not row[1]:
         return {}
-    values = _serializer().loads_typed((row[0], row[1])).get("channel_values", {})
+    values = _usage_channel_values(row[0], row[1])
     return {key: values[key] for key in _USAGE_CHANNELS if key in values}
+
+
+def _usage_channel_values(kind: str, blob: bytes) -> dict[str, object]:
+    """Decode the channel values of one checkpoint row for the usage read.
+
+    The usage channels hold plain data. A row can also hold a snapshot of the
+    whole message history, and a full decode builds every message of the thread
+    to throw it away. The light decode leaves serialized objects unbuilt, so
+    the read does not grow with the thread.
+
+    Returns:
+        The decoded channel values. A channel other than a usage channel can
+            hold `_UNBUILT` in place of an object.
+    """
+    values = _light_channel_values(kind, blob)
+    if values is None:
+        values = _serializer().loads_typed((kind, blob)).get("channel_values", {})
+    return values
+
+
+_UNBUILT = object()
+"""Stand-in for a serialized object that the light decode did not build."""
+
+
+def _light_channel_values(kind: str, blob: bytes) -> dict[str, object] | None:
+    """Decode the channel values of a row without building serialized objects.
+
+    Returns:
+        The channel values, or `None` when the row needs a full decode: the
+            light decode is not available, it failed, or a usage channel holds
+            a serialized object.
+    """
+    serializer = _light_serializer()
+    if serializer is None:
+        return None
+    try:
+        values = serializer.loads_typed((kind, blob)).get("channel_values", {})
+        unbuilt = any(_holds_unbuilt(values.get(key)) for key in _USAGE_CHANNELS)
+    except Exception:
+        logger.warning(
+            "Light decode of a checkpoint failed; decoding it in full",
+            exc_info=True,
+        )
+        return None
+    return None if unbuilt else values
+
+
+def _holds_unbuilt(value: object) -> bool:
+    """Return whether a decoded value holds an object that was not built."""
+    if isinstance(value, dict):
+        return any(_holds_unbuilt(item) for pair in value.items() for item in pair)
+    if isinstance(value, list | tuple):
+        return any(_holds_unbuilt(item) for item in value)
+    return value is _UNBUILT
+
+
+@cache
+def _light_serializer() -> JsonPlusSerializer | None:
+    """Return a serializer that leaves serialized objects unbuilt.
+
+    LangGraph serializes each object, such as a message or a channel snapshot,
+    as an extension value and builds it in a hook. `__unpack_ext_hook__`
+    replaces that hook. It is an internal keyword of `JsonPlusSerializer`, so a
+    LangGraph release can remove it. Usage reads then decode whole checkpoints,
+    which is slower on a long thread and gives the same result.
+
+    Returns:
+        The serializer, or `None` when LangGraph does not accept the keyword.
+    """
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    try:
+        return JsonPlusSerializer(__unpack_ext_hook__=lambda _code, _data: _UNBUILT)
+    except TypeError:
+        logger.warning(
+            "LangGraph did not accept a custom unpack hook; usage reads decode "
+            "whole checkpoints",
+            exc_info=True,
+        )
+        return None
 
 
 @cache

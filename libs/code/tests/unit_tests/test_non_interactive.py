@@ -1372,6 +1372,104 @@ async def test_headless_compact_permission_uses_live_context() -> None:
     assert state.hitl_response["interrupt-1"]["decisions"] == [{"type": "approve"}]
 
 
+async def _stream_stopped_by(error: BaseException) -> AsyncIterator[object]:
+    """Create an agent stream that ends with `error` before its first chunk."""
+    await asyncio.sleep(0)
+    raise error
+    yield  # Makes this function an async generator.
+
+
+def _agent_stopped_by(error: BaseException) -> MagicMock:
+    """Return a remote-agent double whose stream ends with `error`."""
+    agent = _headless_agent()
+    agent.astream = MagicMock(side_effect=lambda *_, **__: _stream_stopped_by(error))
+    agent.acancel_active_runs = AsyncMock(return_value=True)
+    return agent
+
+
+class TestInterruptedRunEndsOnServer:
+    """A stopped headless client asks the server to end its active run.
+
+    The server stores a run when the run ends, so a run that the server stop
+    kills leaves nothing to resume.
+    """
+
+    async def _run(self, agent: MagicMock, config: RunnableConfig) -> None:
+        with (
+            patch(
+                "deepagents_code.client.non_interactive.dispatch_hook",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "deepagents_code.client.non_interactive.dispatch_hook_fire_and_forget"
+            ),
+        ):
+            await _run_agent_loop(
+                agent,
+                "task",
+                config,
+                Console(quiet=True),
+                MagicMock(),
+                quiet=True,
+            )
+
+    @pytest.mark.parametrize(
+        "stop",
+        [asyncio.CancelledError(), KeyboardInterrupt(), SystemExit(143)],
+        ids=["cancelled", "keyboard-interrupt", "termination-signal"],
+    )
+    async def test_stopped_client_asks_the_server_to_end_the_run(
+        self, stop: BaseException
+    ) -> None:
+        agent = _agent_stopped_by(stop)
+        config: RunnableConfig = {"configurable": {"thread_id": "thread-1"}}
+
+        with pytest.raises(type(stop)):
+            await self._run(agent, config)
+
+        agent.acancel_active_runs.assert_awaited_once_with(config)
+
+    async def test_failed_run_sends_no_request(self) -> None:
+        """A run that fails has ended on the server, so it needs no request."""
+        agent = _agent_stopped_by(RuntimeError("model failed"))
+        config: RunnableConfig = {"configurable": {"thread_id": "thread-1"}}
+
+        with pytest.raises(RuntimeError, match="model failed"):
+            await self._run(agent, config)
+
+        agent.acancel_active_runs.assert_not_awaited()
+
+    async def test_server_that_does_not_answer_cannot_block_the_exit(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async def never_answers(_config: object) -> bool:
+            await asyncio.Event().wait()
+            return True
+
+        agent = _agent_stopped_by(asyncio.CancelledError())
+        agent.acancel_active_runs = never_answers
+        config: RunnableConfig = {"configurable": {"thread_id": "thread-1"}}
+
+        with (
+            patch(
+                "deepagents_code.client.non_interactive."
+                "_INTERRUPTED_RUN_END_WAIT_SECONDS",
+                0.01,
+            ),
+            caplog.at_level(
+                logging.WARNING, logger="deepagents_code.client.non_interactive"
+            ),
+        ):
+            async with asyncio.timeout(5) as guard:
+                with pytest.raises(asyncio.CancelledError):
+                    await self._run(agent, config)
+
+        assert not guard.expired()
+        assert any(
+            "not confirmed as ended" in record.message for record in caplog.records
+        )
+
+
 class TestMaxTurns:
     """Tests for max_turns parameter in _run_agent_loop."""
 

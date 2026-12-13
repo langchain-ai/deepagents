@@ -879,7 +879,7 @@ class RemoteAgent:
         subgraphs: bool = False,
         config: Mapping[str, Any] | None = None,
         context: Any | None = None,  # noqa: ANN401
-        durability: str | None = None,  # noqa: ARG002
+        durability: str | None = None,
     ) -> AsyncIterator[tuple[tuple[str, ...], str, Any]]:
         """Stream agent execution, yielding tuples matching Pregel's format.
 
@@ -894,7 +894,11 @@ class RemoteAgent:
             config: LangGraph config with `configurable.thread_id`, etc.
             context: Runtime context (e.g. `CLIContext`) forwarded to the
                 server via the SDK's `context=` parameter.
-            durability: Ignored (server manages durability).
+            durability: Checkpoint durability mode of the server run (`"sync"`,
+                `"async"`, or `"exit"`). With `"exit"` the server stores the
+                run once, when it ends, in place of a checkpoint after each
+                superstep. `None` sends no mode, so the server default
+                (`"async"`) applies.
 
         Yields:
             3-tuples of `(namespace, stream_mode, data)`.
@@ -934,6 +938,10 @@ class RemoteAgent:
         replica_project = get_langsmith_replica_project()
         if replica_project:
             extra_stream_kwargs["langsmith_tracing"] = {"project_name": replica_project}
+        if durability is not None:
+            # The server reads the mode from each run request. A resumed run
+            # does not inherit the mode of the run that it continues.
+            extra_stream_kwargs["durability"] = durability
 
         async for ns, mode, data in graph.astream(
             input,
@@ -1049,7 +1057,7 @@ class RemoteAgent:
             )
             raise
 
-    async def acancel_active_runs(self, config: dict[str, Any]) -> None:
+    async def acancel_active_runs(self, config: dict[str, Any]) -> bool:
         """Cancel pending/running runs on the configured thread.
 
         Best-effort: per-run cancellation failures are swallowed by
@@ -1059,11 +1067,16 @@ class RemoteAgent:
         Args:
             config: Config with `configurable.thread_id`.
 
+        Returns:
+            Whether the thread is known to have no active run. A run with
+                `durability="exit"` stores its state only when it ends, so a
+                state read after `False` can lack the work of that run.
+
         Raises:
             ValueError: If `thread_id` is not present in `config`.
         """  # noqa: DOC502 — raised by _require_thread_id
         thread_id = _require_thread_id(config)
-        await _cancel_active_runs(self._get_graph(), thread_id)
+        return await _cancel_active_runs(self._get_graph(), thread_id)
 
     async def aupdate_state(
         self,
@@ -1446,7 +1459,7 @@ class RemoteAgent:
         return self
 
 
-async def _cancel_active_runs(graph: Any, thread_id: str) -> None:  # noqa: ANN401
+async def _cancel_active_runs(graph: Any, thread_id: str) -> bool:  # noqa: ANN401
     """Cancel pending/running runs on a thread and wait for them to settle.
 
     Best-effort: per-run cancellation failures are logged at DEBUG and
@@ -1466,6 +1479,10 @@ async def _cancel_active_runs(graph: Any, thread_id: str) -> None:  # noqa: ANN4
     Args:
         graph: Underlying `RemoteGraph` instance.
         thread_id: Server-side thread identifier.
+
+    Returns:
+        Whether the thread is known to have no active run: runs were listed in
+            every status and each listed run ended within the bound.
     """
     try:
         client = graph._validate_client()
@@ -1476,10 +1493,11 @@ async def _cancel_active_runs(graph: Any, thread_id: str) -> None:  # noqa: ANN4
             thread_id,
             exc_info=True,
         )
-        return
+        return False
 
     run_ids: list[str] = []
     listed_any = False
+    listed_all = True
     for status in ("running", "pending"):
         try:
             runs = await client.runs.list(thread_id, status=status, limit=10)
@@ -1490,6 +1508,7 @@ async def _cancel_active_runs(graph: Any, thread_id: str) -> None:  # noqa: ANN4
                 thread_id,
                 exc_info=True,
             )
+            listed_all = False
             continue
         listed_any = True
         for run in runs:
@@ -1503,12 +1522,9 @@ async def _cancel_active_runs(graph: Any, thread_id: str) -> None:  # noqa: ANN4
             "still see the conflict",
             thread_id,
         )
-        return
+        return False
 
-    if not run_ids:
-        return
-
-    async def _cancel_one(run_id: str) -> None:
+    async def _cancel_one(run_id: str) -> bool:
         try:
             await asyncio.wait_for(
                 client.runs.cancel(thread_id, run_id, wait=True, action="interrupt"),
@@ -1522,6 +1538,7 @@ async def _cancel_active_runs(graph: Any, thread_id: str) -> None:  # noqa: ANN4
                 run_id,
                 thread_id,
             )
+            return False
         except Exception:
             logger.debug(
                 "Failed to cancel run %s on thread %s",
@@ -1529,8 +1546,11 @@ async def _cancel_active_runs(graph: Any, thread_id: str) -> None:  # noqa: ANN4
                 thread_id,
                 exc_info=True,
             )
+            return False
+        return True
 
-    await asyncio.gather(*(_cancel_one(rid) for rid in run_ids))
+    ended = await asyncio.gather(*(_cancel_one(rid) for rid in run_ids))
+    return listed_all and all(ended)
 
 
 # ---------------------------------------------------------------------------

@@ -4,11 +4,14 @@ import asyncio
 import json
 import sqlite3
 from contextlib import asynccontextmanager, closing
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
+from langgraph.channels.delta import DeltaChannel
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from deepagents_code import sessions
@@ -17,11 +20,21 @@ from deepagents_code._env_vars import RECENT_THREADS
 from deepagents_code.app import TextualSessionState
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
     from pathlib import Path
 
     import aiosqlite
     from langchain_core.runnables import RunnableConfig
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from langgraph.graph.state import CompiledStateGraph
+    from langgraph.types import Durability
+
+_CHECKPOINTS_TABLE = (
+    "CREATE TABLE checkpoints "
+    "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
+    "type TEXT, checkpoint BLOB, metadata TEXT)"
+)
+"""Checkpoint table for tests of the loaders that read both tables."""
 
 
 async def test_thread_seed_is_resumable_and_preserves_later_work(
@@ -1088,11 +1101,43 @@ class TestSavedMessageCounts:
         import aiosqlite
 
         async with aiosqlite.connect(tmp_path / "sessions.db") as conn:
-            await conn.execute("CREATE TABLE dcode_thread_message_counts (id TEXT)")
+            await conn.execute(
+                f"CREATE TABLE {sessions._MESSAGE_COUNTS_TABLE} (id TEXT)"  # pyright: ignore[reportPrivateUsage]
+            )
             thread = self._thread("cp_1")
             await self._populate(conn, thread, 4)
 
         assert thread["message_count"] == 4
+
+    async def test_count_saved_by_an_older_release_is_recomputed(
+        self, tmp_path: Path
+    ) -> None:
+        """A count in the table of an older release is not reused.
+
+        Older releases replayed every write of a thread. That count is wrong
+        for a thread whose writes LangGraph did not keep.
+        """
+        import aiosqlite
+
+        async with aiosqlite.connect(tmp_path / "sessions.db") as conn:
+            await self._save_count_as_older_release(conn)
+            thread = self._thread("cp_1")
+            mock_summary = await self._populate(conn, thread, 4)
+
+        assert thread["message_count"] == 4
+        mock_summary.assert_awaited_once()
+
+    @staticmethod
+    async def _save_count_as_older_release(conn: aiosqlite.Connection) -> None:
+        """Save a count for `thread-a` in the table that older releases used."""
+        await conn.execute(
+            "CREATE TABLE dcode_thread_message_counts (thread_id TEXT PRIMARY "
+            "KEY NOT NULL, freshness TEXT NOT NULL, message_count INTEGER NOT NULL)"
+        )
+        await conn.execute(
+            "INSERT INTO dcode_thread_message_counts VALUES ('thread-a', 'cp_1', 9)"
+        )
+        await conn.commit()
 
     async def test_delete_thread_removes_saved_count(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1104,6 +1149,26 @@ class TestSavedMessageCounts:
         )
         async with sessions._connect() as conn:
             await self._populate(conn, self._thread("cp_1"), 4)
+
+        assert await sessions.delete_thread("thread-a")
+        async with (
+            sessions._connect() as conn,
+            conn.execute(
+                f"SELECT COUNT(*) FROM {sessions._MESSAGE_COUNTS_TABLE}"  # pyright: ignore[reportPrivateUsage]
+            ) as cursor,
+        ):
+            assert await cursor.fetchone() == (0,)
+
+    async def test_delete_thread_removes_count_saved_by_an_older_release(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Deleting a thread also deletes the count that an older release saved."""
+        monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+        await sessions.save_thread_seed(
+            "thread-a", {}, agent_name="agent", cwd=str(tmp_path)
+        )
+        async with sessions._connect() as conn:
+            await self._save_count_as_older_release(conn)
 
         assert await sessions.delete_thread("thread-a")
         async with (
@@ -1518,6 +1583,175 @@ class TestMessageCountFromCheckpointBlob:
                 mock_writes.assert_not_awaited()
         finally:
             sessions._message_count_cache.clear()  # pyright: ignore[reportPrivateUsage]
+
+
+def _append(
+    base: list[AnyMessage], writes: Sequence[list[AnyMessage]]
+) -> list[AnyMessage]:
+    return [*base, *(message for write in writes for message in write)]
+
+
+@dataclass
+class _ChatState:
+    """Graph state that stores `messages` the way the dcode agent does.
+
+    The channel is a LangGraph `DeltaChannel`: a checkpoint holds the full list
+    only when the channel snapshots, here after three updates.
+    """
+
+    messages: Annotated[
+        list[AnyMessage], DeltaChannel(_append, snapshot_frequency=3)
+    ] = field(default_factory=list)
+    replies: int = 1
+
+
+def _reply_graph(checkpointer: AsyncSqliteSaver) -> CompiledStateGraph:
+    """Build a graph that adds one AI message per superstep, `replies` times."""
+    from langgraph.graph import END, START, StateGraph
+
+    def reply(state: _ChatState) -> dict[str, object]:
+        count = len(state.messages)
+        return {
+            "messages": [AIMessage(f"reply {count}", id=f"ai-{count}")],
+            "replies": state.replies - 1,
+        }
+
+    builder = StateGraph(_ChatState)
+    builder.add_node("reply", reply)
+    builder.add_edge(START, "reply")
+    builder.add_conditional_edges(
+        "reply", lambda state: "reply" if state.replies > 0 else END
+    )
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _question_graph(checkpointer: AsyncSqliteSaver) -> CompiledStateGraph:
+    """Build a graph where one task finishes while its sibling asks a question."""
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import interrupt
+
+    def note(state: _ChatState) -> dict[str, object]:
+        count = len(state.messages)
+        notes = [AIMessage(text, id=f"{text}-{count}") for text in ("note", "more")]
+        return {"messages": notes}
+
+    def ask(state: _ChatState) -> dict[str, object]:
+        answer = interrupt("question")
+        count = len(state.messages)
+        return {"messages": [AIMessage(answer, id=f"answer-{count}")]}
+
+    builder = StateGraph(_ChatState)
+    for name, node in (("note", note), ("ask", ask)):
+        builder.add_node(name, node)
+        builder.add_edge(START, name)
+        builder.add_edge(name, END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+class TestThreadsStoredByRealRuns:
+    """Thread rows must match the state that LangGraph rebuilds for the thread.
+
+    With `durability="exit"` LangGraph stores a run when the run ends. A run
+    that ends on a channel snapshot stores the full `messages` value and none
+    of its writes, so the `writes` table alone no longer holds the conversation.
+    """
+
+    @pytest.fixture
+    async def checkpointer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> AsyncIterator[AsyncSqliteSaver]:
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+        db_path = tmp_path / "sessions.db"
+        monkeypatch.setattr(sessions, "get_db_path", lambda: db_path)
+        async with AsyncSqliteSaver.from_conn_string(str(db_path)) as saver:
+            yield saver
+
+    @staticmethod
+    async def _assert_row_matches_state(
+        graph: CompiledStateGraph, config: RunnableConfig, count: int, prompt: str
+    ) -> None:
+        """Compare the listed thread row with the state a resume would load."""
+        threads = await sessions.list_threads()
+        await sessions.populate_thread_checkpoint_details(threads)
+        state = await graph.aget_state(config)
+        assert len(state.values["messages"]) == count
+        assert [thread.get("message_count") for thread in threads] == [count]
+        assert [thread.get("initial_prompt") for thread in threads] == [prompt]
+
+    @staticmethod
+    def _turn(index: int, replies: int = 1) -> _ChatState:
+        prompt = HumanMessage(f"prompt {index}", id=f"human-{index}")
+        return _ChatState(messages=[prompt], replies=replies)
+
+    @pytest.mark.parametrize("durability", ["exit", "async"])
+    async def test_count_and_prompt_follow_each_run(
+        self, checkpointer: AsyncSqliteSaver, durability: Durability
+    ) -> None:
+        """Rows stay right when a run in the middle ends on a snapshot.
+
+        The second run reaches the snapshot threshold. With `durability="exit"`
+        its writes are not stored, and the third run's writes follow the
+        snapshot.
+        """
+        graph = _reply_graph(checkpointer)
+        config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+        for index in range(3):
+            await graph.ainvoke(self._turn(index), config, durability=durability)
+            await self._assert_row_matches_state(
+                graph, config, 2 * (index + 1), "prompt 0"
+            )
+
+    async def test_first_run_on_snapshot_keeps_first_prompt(
+        self, checkpointer: AsyncSqliteSaver
+    ) -> None:
+        """The first prompt survives when the first run stores no writes.
+
+        The earliest write in the table then belongs to the second run.
+        """
+        graph = _reply_graph(checkpointer)
+        config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+        await graph.ainvoke(self._turn(0, replies=2), config, durability="exit")
+        await self._assert_row_matches_state(graph, config, 3, "prompt 0")
+        await graph.ainvoke(self._turn(1), config, durability="exit")
+        await self._assert_row_matches_state(graph, config, 5, "prompt 0")
+
+    @pytest.mark.parametrize("durability", ["exit", "async"])
+    async def test_interrupted_run_counts_what_a_resume_loads(
+        self, checkpointer: AsyncSqliteSaver, durability: Durability
+    ) -> None:
+        """Rows follow the writes that LangGraph keeps and discards on interrupts.
+
+        A finished sibling's two messages stay pending on the interrupted
+        checkpoint and count. A new prompt in place of an answer discards them,
+        and an answer keeps them.
+        """
+        from langgraph.types import Command
+
+        graph = _question_graph(checkpointer)
+        config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+        await graph.ainvoke(self._turn(0), config, durability=durability)
+        await self._assert_row_matches_state(graph, config, 3, "prompt 0")
+        await graph.ainvoke(self._turn(1), config, durability=durability)
+        await self._assert_row_matches_state(graph, config, 4, "prompt 0")
+        await graph.ainvoke(Command(resume="answer"), config, durability=durability)
+        await self._assert_row_matches_state(graph, config, 5, "prompt 0")
+
+    async def test_thread_seeded_by_state_update_shows_its_seed(
+        self, checkpointer: AsyncSqliteSaver
+    ) -> None:
+        """A thread seeded with `aupdate_state`, as a handoff is, lists its seed.
+
+        LangGraph stores the seed as a snapshot with no write, before and after
+        the first run.
+        """
+        graph = _reply_graph(checkpointer)
+        config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+        seed = {"messages": [HumanMessage("Summary", id="seed")], "replies": 0}
+        await graph.aupdate_state(config, seed, as_node="reply")
+        await self._assert_row_matches_state(graph, config, 1, "Summary")
+        await graph.ainvoke(self._turn(1), config, durability="exit")
+        await self._assert_row_matches_state(graph, config, 3, "Summary")
 
 
 class TestGetThreadLimit:
@@ -2024,6 +2258,7 @@ class TestLoadInitialPromptsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.execute(
                 "INSERT INTO writes VALUES (?, '', ?, '', 0, 'messages', ?, ?)",
                 ("t1", "cp_a", blob[0], blob[1]),
@@ -2050,6 +2285,7 @@ class TestLoadInitialPromptsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, '', ?, 'messages', ?, ?)",
                 [
@@ -2080,6 +2316,7 @@ class TestLoadInitialPromptsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, ?, ?, '', ?, ?, ?, ?)",
                 [
@@ -2108,6 +2345,7 @@ class TestLoadInitialPromptsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
 
             results = await sessions._load_initial_prompts_from_writes_batch(  # pyright: ignore[reportPrivateUsage]
                 conn, ["t1", "t2"], serde
@@ -2137,6 +2375,7 @@ class TestLoadInitialPromptsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.execute(
                 "INSERT INTO writes VALUES (?, '', ?, '', 0, 'messages', ?, ?)",
                 ("t1", "cp_a", "msgpack", b"\xff\xff garbage"),
@@ -2167,6 +2406,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2196,6 +2436,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2232,6 +2473,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2271,6 +2513,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2318,6 +2561,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2353,6 +2597,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, ?, ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2388,6 +2633,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2415,6 +2661,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
 
             results = await sessions._load_message_counts_from_writes_batch(  # pyright: ignore[reportPrivateUsage]
                 conn, ["t1", "t2"], serde
@@ -2445,6 +2692,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             await conn.executemany(
                 "INSERT INTO writes VALUES (?, '', ?, ?, 0, 'messages', ?, ?)",
                 [
@@ -2481,6 +2729,7 @@ class TestLoadMessageCountsFromWritesBatch:
                 "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
                 "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
             )
+            await conn.execute(_CHECKPOINTS_TABLE)
             rows = []
             for i in range(n):
                 type_str, blob = serde.dumps_typed(
@@ -2498,6 +2747,99 @@ class TestLoadMessageCountsFromWritesBatch:
             )
 
         assert results == {"t1": n}
+
+    @staticmethod
+    async def _count(
+        checkpoints: list[tuple[str, str, object]],
+        writes: list[tuple[str, str, object]],
+    ) -> dict[str, int]:
+        """Count thread `t1` from `(namespace, checkpoint_id, value)` rows.
+
+        A `bytes` checkpoint value is stored as it is, to model a corrupt row.
+        """
+        import aiosqlite
+
+        serde = JsonPlusSerializer()
+        async with aiosqlite.connect(":memory:") as conn:
+            await conn.execute(_CHECKPOINTS_TABLE)
+            await conn.execute(
+                "CREATE TABLE writes "
+                "(thread_id TEXT, checkpoint_ns TEXT, checkpoint_id TEXT, "
+                "task_id TEXT, idx INTEGER, channel TEXT, type TEXT, value BLOB)"
+            )
+            for namespace, checkpoint_id, value in checkpoints:
+                blob = (
+                    ("msgpack", value)
+                    if isinstance(value, bytes)
+                    else serde.dumps_typed({"channel_values": {"messages": value}})
+                )
+                await conn.execute(
+                    "INSERT INTO checkpoints VALUES ('t1', ?, ?, ?, ?, '{}')",
+                    (namespace, checkpoint_id, *blob),
+                )
+            for namespace, checkpoint_id, value in writes:
+                await conn.execute(
+                    "INSERT INTO writes "
+                    "VALUES ('t1', ?, ?, 'task', 0, 'messages', ?, ?)",
+                    (namespace, checkpoint_id, *serde.dumps_typed(value)),
+                )
+            await conn.commit()
+            return await sessions._load_message_counts_from_writes_batch(  # pyright: ignore[reportPrivateUsage]
+                conn, ["t1"], serde
+            )
+
+    @staticmethod
+    def _messages(*ids: str) -> list[dict[str, str]]:
+        return [{"type": "ai", "content": "text", "id": id_} for id_ in ids]
+
+    async def test_counts_from_the_newest_stored_value(self) -> None:
+        """A write from before the newest stored value is not replayed.
+
+        LangGraph can discard a write and then store the full value, so only
+        the stored value and the writes after it are the conversation.
+        """
+        results = await self._count(
+            checkpoints=[
+                ("", "cp_b", self._messages("m1")),
+                ("", "cp_d", self._messages("m1", "m2", "m3")),
+            ],
+            writes=[
+                ("", "cp_a", self._messages("m1")),
+                ("", "cp_c", self._messages("discarded")),
+                ("", "cp_d", self._messages("m4")),
+                ("", "cp_e", self._messages("m5")),
+            ],
+        )
+
+        assert results == {"t1": 5}
+
+    async def test_ignores_value_stored_by_subagent_checkpoint(self) -> None:
+        """A subagent checkpoint's stored messages are not the conversation.
+
+        The root checkpoint stores no `messages` value here, so the search for
+        a stored value goes on to older checkpoints.
+        """
+        results = await self._count(
+            checkpoints=[
+                ("task:abc", "cp_b", self._messages("s1", "s2", "s3")),
+                ("", "cp_c", None),
+            ],
+            writes=[("", "cp_a", self._messages("m1"))],
+        )
+
+        assert results == {"t1": 1}
+
+    async def test_unreadable_stored_value_falls_back_to_older_one(self) -> None:
+        """A corrupt checkpoint does not hide the stored value before it."""
+        results = await self._count(
+            checkpoints=[
+                ("", "cp_a", self._messages("m1", "m2")),
+                ("", "cp_c", b"\xff\xff garbage"),
+            ],
+            writes=[("", "cp_b", self._messages("m3"))],
+        )
+
+        assert results == {"t1": 3}
 
 
 class TestCountMessagesFromDeltas:

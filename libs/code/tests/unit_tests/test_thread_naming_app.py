@@ -91,6 +91,46 @@ async def test_manual_naming_failure_has_readable_reason(
     )
 
 
+@pytest.mark.parametrize("generate", [False, True], ids=["given-name", "generated"])
+@pytest.mark.parametrize(
+    ("first_turn_running", "wait_for"),
+    [(True, "Wait for the first response to end"), (False, "Send a message")],
+    ids=["first-response-running", "no-message-sent"],
+)
+async def test_naming_an_unstored_thread_gives_the_reason(
+    naming_app: DeepAgentsApp,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    generate: bool,
+    first_turn_running: bool,
+    wait_for: str,
+) -> None:
+    """A thread is stored when its first response ends and has no name before."""
+    notify = MagicMock()
+    monkeypatch.setattr(naming_app, "notify", notify)
+    monkeypatch.setattr(naming_app, "_agent_running", first_turn_running)
+    monkeypatch.setattr(naming_app, "_agent_turn_started", first_turn_running)
+    monkeypatch.setattr(
+        naming_app, "_active_user_message", MagicMock() if first_turn_running else None
+    )
+    # What the store holds before the first run of a thread ends.
+    monkeypatch.setattr(
+        "deepagents_code.sessions.rename_thread", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        naming_app, "_get_thread_state_values", AsyncMock(return_value={"messages": []})
+    )
+
+    if generate:
+        await naming_app._generate_thread_name(
+            "original", "provider:chat", automatic=False
+        )
+        notify.assert_called_once_with(f"{wait_for} before generating a thread name.")
+    else:
+        await naming_app._save_thread_name("original", "Release audit")
+        notify.assert_called_once_with(f"{wait_for} before naming this thread.")
+
+
 @pytest.mark.parametrize("automatic", [False, True])
 @pytest.mark.parametrize("rename_model", ["", "openai:test-titles", "openai:test-chat"])
 async def test_naming_uses_the_selected_models_endpoint(

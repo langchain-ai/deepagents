@@ -165,6 +165,15 @@ _MAX_HITL_ITERATIONS = 50
 """Safety cap on the number of HITL interrupt round-trips to prevent infinite
 loops (e.g. when the agent keeps retrying rejected commands)."""
 
+_CLIENT_STOP_SIGNALS = (asyncio.CancelledError, KeyboardInterrupt, SystemExit)
+"""Exceptions that stop the client while its server run can still be active."""
+
+_INTERRUPTED_RUN_END_WAIT_SECONDS = 2.0
+"""Longest wait for the server to end the run of a stopped client.
+
+The limit keeps a server that does not answer from blocking the process exit.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class _AttemptLifecycleScope:
@@ -2057,6 +2066,33 @@ async def _end_headless_session(
         )
 
 
+async def _end_interrupted_run(agent: object, config: RunnableConfig) -> None:
+    """Ask the server to end the run that a stopped client left active.
+
+    The server stores a run when the run ends. The server stop that follows a
+    client stop kills a run that is still active, and that run stores nothing.
+
+    Args:
+        agent: The agent (Pregel or RemoteAgent).
+        config: LangGraph runnable config that names the thread.
+    """
+    cancel = getattr(agent, "acancel_active_runs", None)
+    if cancel is None:
+        return
+    ended = False
+    try:
+        ended = await asyncio.wait_for(
+            cancel(config), timeout=_INTERRUPTED_RUN_END_WAIT_SECONDS
+        )
+    except Exception:
+        logger.debug("Request to end the interrupted run failed", exc_info=True)
+    if ended is False:
+        logger.warning(
+            "The server run of the interrupted session is not confirmed as "
+            "ended; the server can lose the progress of that run"
+        )
+
+
 def _dispatch_orphaned_tool_result_hooks(
     state: StreamState, tool_output: str, *, reason: str = "Stream ended"
 ) -> None:
@@ -2379,8 +2415,12 @@ async def _run_agent_loop(
                 agent, stream_input, config, state, console, file_op_tracker, context
             )
         run_completed = True
-    except BaseException:
-        await _end_headless_session(state, SessionEndCause.OTHER)
+    except BaseException as exc:
+        try:
+            if isinstance(exc, _CLIENT_STOP_SIGNALS):
+                await _end_interrupted_run(agent, config)
+        finally:
+            await _end_headless_session(state, SessionEndCause.OTHER)
         raise
     finally:
         # Close out any `tool.use` with no matching `ToolMessage` — e.g. a stream

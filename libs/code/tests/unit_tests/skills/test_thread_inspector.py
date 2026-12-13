@@ -3,13 +3,22 @@
 import importlib.util
 import json
 import sqlite3
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 import pytest
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
+from langgraph.channels.delta import DeltaChannel
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from types import ModuleType
+
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.checkpoint.sqlite import SqliteSaver
+    from langgraph.graph.state import CompiledStateGraph
+    from langgraph.types import Durability
 
 _SCRIPT = (
     Path(__file__).resolve().parents[3]
@@ -443,6 +452,117 @@ def test_load_inline_messages_falls_back_when_malformed(
 
     assert result is None
     assert any("malformed" in warning.lower() for warning in warnings)
+
+
+def _append(
+    base: list[AnyMessage], writes: Sequence[list[AnyMessage]]
+) -> list[AnyMessage]:
+    return [*base, *(message for write in writes for message in write)]
+
+
+@dataclass
+class _NoteState:
+    """Graph state that stores `messages` the way the dcode agent does.
+
+    The channel is a LangGraph `DeltaChannel`: a checkpoint holds the full list
+    only when the channel snapshots, here after three updates.
+    """
+
+    messages: Annotated[
+        list[AnyMessage], DeltaChannel(_append, snapshot_frequency=3)
+    ] = field(default_factory=list)
+
+
+def _note_graph(checkpointer: SqliteSaver, *, ask: bool = False) -> CompiledStateGraph:
+    """Build a graph where each run adds two AI messages.
+
+    With `ask`, a sibling task interrupts the run, so the two messages stay
+    pending on the stored checkpoint.
+    """
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import interrupt
+
+    def note(state: _NoteState) -> dict[str, object]:
+        count = len(state.messages)
+        texts = (f"note {count}", f"more {count}")
+        return {"messages": [AIMessage(text, id=text) for text in texts]}
+
+    def question(state: _NoteState) -> dict[str, object]:
+        answer = interrupt("question")
+        count = len(state.messages)
+        return {"messages": [AIMessage(answer, id=f"answer-{count}")]}
+
+    builder = StateGraph(_NoteState)
+    nodes = {"note": note, "question": question} if ask else {"note": note}
+    for name, node in nodes.items():
+        builder.add_node(name, node)
+        builder.add_edge(START, name)
+        builder.add_edge(name, END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+def _assert_transcript_matches_state(
+    inspector: ModuleType, db: Path, graph: CompiledStateGraph, count: int
+) -> None:
+    """Compare the inspector's transcript with the state a resume would load."""
+    config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+    state = graph.get_state(config).values["messages"]
+    warnings: list[str] = []
+    conn = inspector._connect_read_only(db)
+    try:
+        messages = inspector._reconstruct_messages(conn, "thread", warnings)
+    finally:
+        conn.close()
+
+    assert len(state) == count
+    assert [message.content for message in messages] == [
+        message.content for message in state
+    ]
+    assert warnings == []
+
+
+@pytest.mark.parametrize("durability", ["exit", "async"])
+def test_reconstructs_every_turn_when_a_run_ends_on_a_snapshot(
+    inspector: ModuleType, tmp_path: Path, durability: Durability
+) -> None:
+    """The transcript keeps the turns whose writes LangGraph does not store.
+
+    The second run reaches the snapshot threshold. With `durability="exit"`
+    LangGraph then stores the full list and none of that run's writes, and the
+    third run's writes follow the snapshot.
+    """
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    db = tmp_path / "sessions.db"
+    config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+    with SqliteSaver.from_conn_string(str(db)) as saver:
+        graph = _note_graph(saver)
+        for index in range(3):
+            prompt = HumanMessage(f"prompt {index}", id=f"human-{index}")
+            graph.invoke(_NoteState([prompt]), config, durability=durability)
+            _assert_transcript_matches_state(inspector, db, graph, 3 * (index + 1))
+
+
+@pytest.mark.parametrize("durability", ["exit", "async"])
+def test_reconstructs_what_a_resume_loads_after_an_interrupt(
+    inspector: ModuleType, tmp_path: Path, durability: Durability
+) -> None:
+    """The transcript follows the writes that LangGraph keeps and discards.
+
+    A finished sibling's two messages stay pending on the interrupted
+    checkpoint and show. A new prompt in place of an answer discards them, and
+    the second interrupted run leaves two new ones pending.
+    """
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    db = tmp_path / "sessions.db"
+    config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+    with SqliteSaver.from_conn_string(str(db)) as saver:
+        graph = _note_graph(saver, ask=True)
+        for index, count in enumerate((3, 4)):
+            prompt = HumanMessage(f"prompt {index}", id=f"human-{index}")
+            graph.invoke(_NoteState([prompt]), config, durability=durability)
+            _assert_transcript_matches_state(inspector, db, graph, count)
 
 
 def test_main_lists_threads(

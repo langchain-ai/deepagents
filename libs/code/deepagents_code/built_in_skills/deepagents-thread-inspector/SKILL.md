@@ -7,11 +7,11 @@ compatibility: designed for deepagents-code
 
 # Deep Agents Thread Inspector
 
-For conversation inspection, prefer LangSmith tooling when available for a traced thread. For saved thread titles, use the local store. Use `scripts/inspect_sessions.py` instead of manually decoding database blobs. It opens the database read-only and deserializes the root message channel with LangGraph's strict MsgPack loader — reading the materialized messages from the latest checkpoint, or replaying writes in checkpoint order when that fast path is unavailable — and emits JSON.
+For conversation inspection, prefer LangSmith tooling when available for a traced thread. For saved thread titles, use the local store. Use `scripts/inspect_sessions.py` instead of manually decoding database blobs. It opens the database read-only and deserializes the root message channel with LangGraph's strict MsgPack loader — reading the newest materialized messages that a checkpoint stores, then replaying the writes saved after them in checkpoint order — and emits JSON.
 
 ## Look up the current thread's title
 
-Call `get_current_thread_id` to identify this conversation, then run the script with that ID and `--mode summary` as shown below. Read `thread.thread_name`: it contains the saved title, including manual renames, with a fallback to the latest root checkpoint's name for older stores. If it is `null`, report that the thread has no saved title. If the current ID is unavailable, ask for it; do not infer the current thread from the most recent entry in the thread list.
+Call `get_current_thread_id` to identify this conversation, then run the script with that ID and `--mode summary` as shown below. Read `thread.thread_name`: it contains the saved title, including manual renames, with a fallback to the latest root checkpoint's name for older stores. If it is `null`, report that the thread has no saved title. A TUI or headless run saves a new thread when its first run ends or waits for input, so the script can report `Thread not found` for the current ID; report then that the thread has no saved title. If the current ID is unavailable, ask for it; do not infer the current thread from the most recent entry in the thread list.
 
 ## Inspect local state
 
@@ -45,6 +45,7 @@ Synthesize the JSON rather than pasting it verbatim.
 - State the user's request, the assistant's conclusion, and significant tool actions or failures.
 - Distinguish stored facts from your interpretation.
 - For the latest turn, describe only the final user message and subsequent activity unless earlier context is required to make it understandable.
+- For the current thread, say that the store can lack the run in progress: a TUI or headless run saves the thread when the run ends or waits for input, not after each step.
 - Mention truncation when a relevant record has `content_truncated` or `args_truncated` set.
 - Surface reconstruction problems when the result includes a top-level `warnings` array (for example, a corrupt checkpoint, a skipped write, or malformed metadata) so conclusions are appropriately hedged.
 - Do not expose unrelated credentials, tokens, personal data, or hidden reasoning that may appear in local records.

@@ -19425,6 +19425,28 @@ class DeepAgentsApp(App):
         skill_name, args = parse_skill_command(command)
         await self._invoke_skill(skill_name, args, command=command)
 
+    def _prompt_in_flight(self) -> bool:
+        """Check whether a user turn of the current thread is still in flight.
+
+        A run stores its state when it ends (`durability="exit"`), so the
+        stored thread does not hold the prompt of a turn in flight. During the
+        first turn of a thread, the thread is not stored at all.
+
+        `_agent_turn_started` (not just `_agent_running`) is required: a
+        message that failed to send (agent unavailable) leaves
+        `_active_user_message` mounted, and a later non-message operation such
+        as goal-criteria generation also sets `_agent_running`. Only a turn
+        whose worker actually started means the prompt is in flight.
+
+        Returns:
+            Whether the worker of a user turn has started and has not finished.
+        """
+        return (
+            self._agent_running
+            and self._agent_turn_started
+            and self._active_user_message is not None
+        )
+
     async def _has_conversation_messages(self) -> bool:
         """Check whether the current thread has at least one human message.
 
@@ -19437,16 +19459,7 @@ class DeepAgentsApp(App):
         """
         if not self._agent or not self._lc_thread_id:
             return False
-        # `_agent_turn_started` (not just `_agent_running`) is required: a
-        # message that failed to send (agent unavailable) leaves
-        # `_active_user_message` mounted, and a later non-message operation
-        # such as goal-criteria generation also sets `_agent_running`. Only a
-        # turn whose worker actually started means the prompt is in flight.
-        if (
-            self._agent_running
-            and self._agent_turn_started
-            and self._active_user_message is not None
-        ):
+        if self._prompt_in_flight():
             return True
         try:
             # Use the shared helper so the thread is registered first
@@ -20064,7 +20077,11 @@ class DeepAgentsApp(App):
             pending.cancel()
         try:
             if not await rename_thread(thread_id, name):
-                self.notify("Send a message before naming this thread.")
+                self.notify(
+                    "Wait for the first response to end before naming this thread."
+                    if self._prompt_in_flight()
+                    else "Send a message before naming this thread."
+                )
                 return
             self._refresh_thread_name_selectors()
             if self._chat_input:
@@ -20231,7 +20248,13 @@ class DeepAgentsApp(App):
                     messages = self._first_thread_name_turn(messages)
                 if not messages:
                     if not automatic:
-                        self.notify("Send a message before generating a thread name.")
+                        self.notify(
+                            "Wait for the first response to end before generating "
+                            "a thread name."
+                            if thread_id == self._lc_thread_id
+                            and self._prompt_in_flight()
+                            else "Send a message before generating a thread name."
+                        )
                     return
                 try:
                     name, _ = await answer_with_cost(

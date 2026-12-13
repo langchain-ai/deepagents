@@ -4588,10 +4588,15 @@ async def _handle_interrupt_cleanup(
     # is defense-in-depth layered on top of aupdate_state's own 409 -> cancel ->
     # retry path (see RemoteAgent.aupdate_state); a failure here is not fatal.
     # Absent on local agents, so this is a no-op for them.
+    #
+    # A remote run with `durability="exit"` stores its output when it ends. Until
+    # the cancel is confirmed, the state read below can lack output that the run
+    # stores later, so it cannot show which displayed output the graph owns.
+    runs_settled = True
     cancel_active_runs = getattr(agent, "acancel_active_runs", None)
     if cancel_active_runs is not None:
         try:
-            await cancel_active_runs(config)
+            runs_settled = await cancel_active_runs(config) is not False
         except ValueError:
             # A missing thread_id is a contract violation (a bug), not a
             # transient remote failure — surface it rather than downgrading it
@@ -4600,16 +4605,25 @@ async def _handle_interrupt_cleanup(
         except Exception:
             # Remote cancel is best-effort defense-in-depth; transient remote
             # failures here are recovered by aupdate_state's 409 retry below.
+            runs_settled = False
             logger.warning(
                 "Failed to cancel active remote runs for thread %s",
                 config.get("configurable", {}).get("thread_id"),
                 exc_info=True,
             )
+    if recover_interrupted_turn and not runs_settled:
+        # Saving displayed output now could add a second copy of a tool request
+        # that the run stores when it ends. Save only the interruption notice.
+        logger.warning(
+            "Remote runs for thread %s are not confirmed as ended; saving the "
+            "interruption notice without the displayed assistant output",
+            config.get("configurable", {}).get("thread_id"),
+        )
 
     persisted_tool_call_ids: set[str] = set()
     persisted_text = ""
     get_state = getattr(agent, "aget_state", None)
-    if recover_interrupted_turn and get_state is not None:
+    if recover_interrupted_turn and runs_settled and get_state is not None:
         try:
             state = await get_state(config)
             current_messages = _current_turn_messages(state)
@@ -4630,7 +4644,7 @@ async def _handle_interrupt_cleanup(
             persisted_tool_call_ids,
             persisted_text,
         )
-        if recover_interrupted_turn
+        if recover_interrupted_turn and runs_settled
         else None
     )
 

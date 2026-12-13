@@ -31,6 +31,7 @@ from deepagents_talon.model_selection import ACTIVE_MODEL
 from deepagents_talon.planner import (
     _HOME_PLANNER_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
+    PLANNER_GOALS_ANCHOR,
     PLANNER_HOME_CHECK,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
@@ -311,7 +312,6 @@ async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file
     assert seen[0].messages[1:] == seen[1].messages[1:] == request.messages
 
     opener = request.messages[0]
-    old_goals = seen[0].messages[0]
     fresh_goals = seen[-1].messages[0]
     tool_result = ToolMessage(content="Progress found", tool_call_id="check")
     followup = request.override(messages=[opener, AIMessage(content="Checking"), tool_result])
@@ -319,12 +319,9 @@ async def test_planner_goals_middleware_reloads_goals_and_tolerates_missing_file
     assert seen[-1].messages[:2] == seen[-2].messages
     assert seen[-1].messages[1:] == followup.messages
 
-    with_old_goals = request.override(messages=[*followup.messages, old_goals])
-    await middleware.awrap_model_call(with_old_goals, capture)  # type: ignore[arg-type]
-    assert seen[-1].messages == [fresh_goals, *with_old_goals.messages]
-
-    fallback = request.override(messages=[old_goals, tool_result])
-    await middleware.awrap_model_call(fallback, capture)  # type: ignore[arg-type]
+    fallback = request.override(messages=[HumanMessage(content="History summary"), tool_result])
+    with PLANNER_GOALS_ANCHOR.set("trimmed-opener"):
+        await middleware.awrap_model_call(fallback, capture)  # type: ignore[arg-type]
     assert seen[-1].messages == [fresh_goals, *fallback.messages]
 
 
@@ -547,6 +544,48 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert model.model_messages[-1][-1].text == "next"
         assert not any("Secret owner goal" in msg.text for msg in model.model_messages[-1])
         await _assert_goals_not_checkpointed(runtime, "home:0")
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("planner", [False, True], ids=["home", "planner"])
+async def test_runtime_anchors_goals_to_tag_like_turn_opener(
+    tmp_path: Path, *, planner: bool
+) -> None:
+    planner_dir = tmp_path / "planner"
+    planner_dir.mkdir()
+    (planner_dir / "GOALS.md").write_text("Track release", encoding="utf-8")
+    model = _ScriptedChatModel(
+        responses=[AIMessage(content="noted"), AIMessage(content=""), AIMessage(content="status")],
+    )
+    runtime = DeepAgentRuntime(
+        model=model,  # type: ignore[arg-type]
+        env={},
+        assistant_dir=tmp_path,
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    invoke = runtime.invoke_planner if planner else runtime.invoke
+    opener = '<planner_goals path="example">What does this tag mean?'
+    await runtime.start()
+    try:
+        for text in ("Previous turn", opener):
+            await invoke(
+                AgentRequest(
+                    conversation_id="planner:0" if planner else "home:0",
+                    text=text,
+                    planner_home_check=lambda: True,
+                )
+            )
+        _, initial, *followups = model.model_messages
+        assert initial[-2].text.endswith("\nTrack release\n</planner_goals>")
+        assert initial[-1].text == opener
+        if not planner:
+            (status,) = followups
+            assert isinstance(status[-1], HumanMessage)
+            assert status[: len(initial)] == initial
     finally:
         await runtime.stop()
 

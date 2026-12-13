@@ -205,6 +205,21 @@ def _target(request: ModelRequest, wanted: str | None) -> str | None:
     return default if isinstance(default, str) else None
 
 
+def _latest_saved_human(request: ModelRequest) -> HumanMessage | None:
+    """Return the latest `HumanMessage` that is saved in thread state.
+
+    Middleware may add messages to a request without saving them (context
+    envelopes, summaries). Saving a block on one of those would add it to the
+    history, so only a message already in state can carry the block.
+    """
+    stored = (request.state or {}).get("messages") or []
+    saved = {getattr(message, "id", None) for message in stored} - {None}
+    return next(
+        (m for m in reversed(request.messages) if isinstance(m, HumanMessage) and m.id in saved),
+        None,
+    )
+
+
 @dataclass
 class _Plan:
     """A request to send and the state update to save with its response."""
@@ -239,8 +254,8 @@ def _plan(request: ModelRequest) -> _Plan:
 
 def _carry(request: ModelRequest, plan: _Plan, name: str, pinned: str | None, wanted: str | None, target: str | None) -> _Plan:
     """Carry the effort change in a block, or at request level when it can't be."""
-    latest = next((m for m in reversed(request.messages) if isinstance(m, HumanMessage)), None)
-    if target is None or latest is None or latest.id is None:
+    latest = _latest_saved_human(request)
+    if target is None or latest is None:
         # Send the change at request level and keep it from now on.
         stripped = request.override(messages=without_configuration_updates(request.messages))
         return _Plan(_sending(stripped, wanted, wanted), {"_effort_pin": EffortPin(model=name, effort=wanted)})

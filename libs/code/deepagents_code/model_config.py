@@ -517,6 +517,28 @@ class ModelSpec:
         return f"{self.provider}:{self.model}"
 
 
+def coerce_model_spec(value: object) -> str | None:
+    """Narrow a persisted model-spec channel to a usable value.
+
+    Shared by `_rubric_model_spec` and `_model_spec`. `INHERIT_RUBRIC_MODEL`
+    passes through unchanged; callers compare the result against it themselves.
+    Every reader of these channels must go through this, so the TUI display and
+    the grader cannot disagree about a malformed checkpoint value.
+
+    Defined here and re-exported by `resume_state`, so that a headless resume
+    can read a thread's model before the server spawn without the agent
+    middleware stack that `resume_state` imports.
+
+    Args:
+        value: Raw value read from checkpoint state.
+
+    Returns:
+        The stripped spec or sentinel, otherwise `None` when the channel is
+        absent, blank, or not a string.
+    """
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def parse_model_allowlist(value: object) -> tuple[str, ...]:
     """Parse an ordered model allowlist of exact specs and provider wildcards.
 
@@ -1021,6 +1043,7 @@ CODEX_MODELS: frozenset[str] = frozenset(
         "gpt-6.1-terra",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
+        "gpt-6.3-astra",
     }
 )
 """Curated lineup from https://developers.openai.com/codex/models.

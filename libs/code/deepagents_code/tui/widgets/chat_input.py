@@ -21,7 +21,6 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.geometry import Offset, Size
-from textual.highlight import highlight
 from textual.message import Message
 from textual.reactive import reactive
 from textual.strip import Strip
@@ -170,6 +169,22 @@ so it must match what the popup actually renders. Interpolated into
 `CompletionPopup.DEFAULT_CSS` as its `max-height` to keep the two in step.
 """
 
+_PAINT_HOLD_TIMEOUT_SECONDS = 0.1
+"""Longest time `ChatInput` may hold the paint for the completion popup.
+
+A hold normally ends within a few milliseconds, as soon as the popup matches
+the draft. The timeout only bounds a hold whose release never arrives, so a
+lost release costs one late frame instead of a frozen screen.
+"""
+
+_PAINT_HOLD_MAX_FILES = 1000
+"""Largest `@` file index for which a draft edit may hold the paint.
+
+A file search scores every indexed path on the event loop, and the hold makes
+the echo of the typed character wait for that search. Above this size the
+search can take longer than a frame, so the edit paints at once instead.
+"""
+
 _DOUBLE_CLICK_CHAIN = 2
 """Textual `Click.chain` count that marks a click as a double-click.
 
@@ -197,7 +212,7 @@ deliberate click-pause-click interaction.
 _FILE_CACHE_REFRESH_INTERVAL_SECONDS = 30.0
 """How often to refresh the `@` file-completion cache in the background.
 
-The cache is pre-warmed on mount and re-warmed on cwd switches, but files
+The cache is pre-warmed at startup and re-warmed on cwd switches, but files
 created or deleted mid-session would otherwise stay stale until the next switch.
 A periodic refresh keeps `@` suggestions current; the walk runs off the event
 loop and swaps in atomically, so it never blocks typing."""
@@ -207,6 +222,7 @@ if TYPE_CHECKING:
     from textual.app import ComposeResult
     from textual.events import Click
     from textual.screen import Screen
+    from textual.widgets.text_area import Edit, EditResult
 
     from deepagents_code.config_manifest import CursorStyle
     from deepagents_code.input import MediaTracker, ParsedPastedPathPayload
@@ -296,7 +312,10 @@ class CompletionOption(Static):
         else:
             content = Content.from_markup("[bold]$label[/bold]", label=display_label)
 
-        self.update(content)
+        # The option has a fixed height and fills the popup's width, so new
+        # text cannot move anything. Without `layout=False` every keystroke
+        # that changes option text reflows the whole screen.
+        self.update(content, layout=False)
 
         if self._is_selected:
             self.add_class("completion-option-selected")
@@ -313,9 +332,17 @@ class CompletionOption(Static):
         self, label: str, description: str, index: int, *, is_selected: bool
     ) -> None:
         """Replace label, description, index, and selection in-place."""
+        self._index = index
+        # A filter key often leaves most rows as they were. A row with the same
+        # text and highlight needs no new render.
+        if (label, description, is_selected) == (
+            self._label,
+            self._description,
+            self._is_selected,
+        ):
+            return
         self._label = label
         self._description = description
-        self._index = index
         self._is_selected = is_selected
         self._update_display()
 
@@ -444,9 +471,10 @@ class CompletionPopup(VerticalScroll):
         # Increment generation so stale callbacks from prior calls are skipped.
         self._rebuild_generation += 1
         gen = self._rebuild_generation
-        # show() is still deferred to _rebuild_options to avoid stale content,
-        # but the rebuild runs before the next paint so prompt and popup changes
-        # appear in the same frame.
+        # show() is still deferred to _rebuild_options to avoid stale content.
+        # The rebuild must stay a `call_next` callback: `ChatInput` holds the
+        # paint and queues the release behind it on this widget, so prompt and
+        # popup changes appear in the same frame.
         self.call_next(lambda: self._rebuild_options(gen))
 
     async def _rebuild_options(self, generation: int) -> None:
@@ -481,8 +509,9 @@ class CompletionPopup(VerticalScroll):
         # DOM mutations: trim extras / mount new widgets
         try:
             if existing > needed:
-                for option in self._options[needed:]:
-                    await option.remove()
+                # One removal for all extra rows. Each awaited removal takes
+                # several loop passes, and the paint waits for this rebuild.
+                await self.remove_children(self._options[needed:])
                 del self._options[needed:]
 
             if needed > existing:
@@ -718,6 +747,10 @@ class ChatTextArea(PasteBurstTextArea):
         if lines is None or source != self._highlighted_source:
             language = "batch" if sys.platform == "win32" else "sh"
             try:
+                # Deferred: `textual.highlight` imports pygments, and only a
+                # shell draft needs it.
+                from textual.highlight import highlight
+
                 # `tab_size=1` keeps span offsets aligned with the document's
                 # raw character offsets: Pygments expands tabs (default 8),
                 # while `_render_line` does its own tab expansion downstream.
@@ -970,6 +1003,24 @@ class ChatTextArea(PasteBurstTextArea):
     def set_completion_active(self, *, active: bool) -> None:
         """Set whether completion suggestions are visible."""
         self._completion_active = active
+
+    def edit(self, edit: Edit) -> EditResult:
+        """Perform an edit and hold the paint while the completion popup follows.
+
+        The popup learns of an edit a few message-loop passes later. A paint in
+        between shows the new draft above the old suggestions.
+
+        Args:
+            edit: The edit to perform.
+
+        Returns:
+            Data relating to the edit.
+        """
+        result = super().edit(edit)
+        owner = self._chat_input_owner
+        if owner is not None and self._completion_active:
+            owner._hold_paint_for_edit()
+        return result
 
     def action_insert_newline(self) -> None:
         """Insert a newline character."""
@@ -2312,6 +2363,8 @@ class ChatInput(Vertical):
         cwd: str | Path | None = None,
         history_file: Path | None = None,
         image_tracker: MediaTracker | None = None,
+        *,
+        defer_cache_warmers: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the chat input widget.
@@ -2321,9 +2374,14 @@ class ChatInput(Vertical):
             history_file: Override path for persisted input history.
                 Resolved by `_default_history_path()` when `None`.
             image_tracker: Optional tracker for attached images
+            defer_cache_warmers: Do not start the `@` file and `@@` thread
+                completion cache warmers on mount. The owner starts them with
+                `start_cache_warmers`, so that they can run after the first
+                frame.
             **kwargs: Additional arguments for parent
         """
         super().__init__(**kwargs)
+        self._defer_cache_warmers = defer_cache_warmers
         self._cwd = Path(cwd) if cwd else Path.cwd()
         self._image_tracker = image_tracker
         self._input_box: ChatInputBox | None = None
@@ -2333,6 +2391,9 @@ class ChatInput(Vertical):
         self._action_buttons: Horizontal | None = None
         self._text_area: ChatTextArea | None = None
         self._popup: CompletionPopup | None = None
+        # Open while painting is held so a draft change and the completion
+        # popup that follows it share one frame. See `_hold_paint`.
+        self._paint_hold: contextlib.ExitStack | None = None
         self._completion_manager: MultiCompletionManager | None = None
         self._completion_view: _CompletionViewAdapter | None = None
         self._slash_controller: SlashCommandController | None = None
@@ -2492,8 +2553,8 @@ class ChatInput(Vertical):
 
         self._rebuild_argument_hints(get_slash_commands())
 
-        self._warm_file_cache()
-        self._initialize_thread_cache()
+        if not self._defer_cache_warmers:
+            self.start_cache_warmers()
         self.set_interval(
             _FILE_CACHE_REFRESH_INTERVAL_SECONDS,
             self._refresh_file_cache,
@@ -2506,6 +2567,21 @@ class ChatInput(Vertical):
         self.watch(self.app, "theme", self._on_theme_change, init=False)
         self._sync_resize_handle_color()
         self._text_area.focus()
+
+    def start_cache_warmers(self) -> None:
+        """Start the `@` file and `@@` thread completion cache warmers.
+
+        `on_mount` calls this unless `defer_cache_warmers` is set. The warmers
+        list the project files and load recent threads in the background. An
+        owner that defers them calls this after the first frame, so that the
+        work does not compete with it.
+
+        Completion stays correct before the warmers finish: a cold `@` query
+        lists the files synchronously, and an open `@@` query refreshes when
+        the threads load.
+        """
+        self._warm_file_cache()
+        self._initialize_thread_cache()
 
     def _on_theme_change(self) -> None:
         """Recolor the resize handle when the app theme changes."""
@@ -2615,7 +2691,7 @@ class ChatInput(Vertical):
             exclusive: Cancel any other in-flight warmer in the shared worker
                 group before starting, so a slow walk is superseded by the next
                 tick rather than stacking overlapping walks. Used by the
-                periodic refresh; the on-mount/cwd-switch warmers run
+                periodic refresh; the startup/cwd-switch warmers run
                 non-exclusively so a quick invalidation can warm concurrently.
         """
         file_controller = getattr(self, "_file_controller", None)
@@ -2749,8 +2825,94 @@ class ChatInput(Vertical):
         if self._action_buttons is not None and self._action_buttons.display != visible:
             self._action_buttons.display = visible
 
+    def _hold_paint_for_edit(self) -> None:
+        """Hold the paint for a draft edit that the completion popup follows.
+
+        The slash and thread sources answer in well under a frame. The file
+        source scores every indexed path on the event loop, so with a large or
+        cold index the hold would delay the echo of the typed character by the
+        whole search. Such an edit paints at once and the popup follows.
+        """
+        files = getattr(self, "_file_controller", None)
+        manager = self._completion_manager
+        if files is not None and manager is not None and manager.is_active(files):
+            count = files.indexed_file_count
+            if count is None or count > _PAINT_HOLD_MAX_FILES:
+                return
+        self._hold_paint()
+
+    def _hold_paint(self) -> None:
+        """Suspend painting until `_release_paint` runs.
+
+        A draft change can paint at once, but the completion popup is rebuilt a
+        few message-loop passes later, which is one or two frames too late. A
+        hold between the two puts both changes in one frame.
+        """
+        if self._paint_hold is not None or not self.is_attached:
+            return
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(self.app.batch_update())
+            # The normal release runs on the message loops of this widget and
+            # of the popup. A plain event-loop timer also ends the hold when
+            # one of them is busy or gone.
+            timer = asyncio.get_running_loop().call_later(
+                _PAINT_HOLD_TIMEOUT_SECONDS, self._release_paint
+            )
+            stack.callback(timer.cancel)
+            self._paint_hold = stack.pop_all()
+
+    def _release_paint(self) -> None:
+        """End the paint hold and let the screens paint what it held back."""
+        hold, self._paint_hold = self._paint_hold, None
+        if hold is None:
+            return
+        hold.close()
+        for screen in self.app.screen_stack:
+            if self.display:
+                # Ending a batch does not prompt the screens. Without this, the
+                # frame that was held back waits for an unrelated message.
+                screen.check_idle()
+            else:
+                # The composer is on its way out. The screen can still hold a
+                # repaint request for a child that already left the DOM, and a
+                # paint of such a child fails. A layout pass drops it first.
+                screen.refresh(layout=True, repaint=False)
+
+    def _release_paint_after_popup(self) -> None:
+        """End the paint hold once the popup has caught up with the draft.
+
+        The release runs after three steps, each for a reason:
+
+        1. `call_next` callbacks on one widget run in order, so the first round
+           on the popup waits for each rebuild that is already queued.
+        2. A rebuild that mounts rows also queues the end of that mount on the
+           popup. The second round waits for it, so the popup can report its
+           new layout to the screen.
+        3. `call_soon` runs after the widget tasks that are already scheduled.
+           The rebuilt rows report their new content to the screen in those.
+        """
+        popup = self._popup
+        if popup is None:
+            self._release_paint()
+        elif self._paint_hold is not None:
+            loop = asyncio.get_running_loop()
+            popup.call_next(popup.call_next, loop.call_soon, self._release_paint)
+
+    def on_unmount(self) -> None:
+        """End a paint hold so a removed composer cannot stop the screen."""
+        self._release_paint()
+
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         """Detect input mode and update completions."""
+        try:
+            self._handle_text_area_changed(event)
+        finally:
+            # The edit behind this event can hold the paint for the popup. Each
+            # way out of the handler must end that hold.
+            self._release_paint_after_popup()
+
+    def _handle_text_area_changed(self, event: TextArea.Changed) -> None:
+        """Apply a draft change: mode detection, media sync, completions."""
         text = event.text_area.text
         # Reveal the clear/copy buttons only when there is a meaningful draft to
         # act on, so an empty input keeps a clean, uncluttered border.
@@ -4357,6 +4519,11 @@ class ChatInput(Vertical):
                 self._popup.update_selection(selected_index)
             else:
                 self._popup.update_suggestions(suggestions, selected_index)
+                # The popup applies the new list in a later loop pass. Hold the
+                # paint until then, so a change without a draft edit (`/` that
+                # opens the menu) also lands in one frame.
+                self._hold_paint()
+                self._release_paint_after_popup()
         # Tell TextArea that completion is active so it yields navigation keys
         if self._text_area:
             self._text_area.set_completion_active(active=bool(suggestions))

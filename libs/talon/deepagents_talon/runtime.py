@@ -298,13 +298,10 @@ _RETRYABLE_MESSAGE_MARKERS = (
     "try again later",
 )
 
-_CONTINUATION_NUDGE = (
-    "Your action budget was exhausted mid-task. Continue working and complete the task. "
-    "If you have already finished, provide your final answer now."
-)
-_FORCE_SUMMARY_PROMPT = (
-    "You ran out of actions. Provide a concise summary of everything you have "
-    "accomplished so far. Do not call any more tools."
+_EMPTY_REPLY_STATUS_PROMPT = (
+    "If the operator asked for no reply or update, return no text. Otherwise, briefly "
+    "report what you found or started using the information already available. "
+    "Do not call tools, poll, or wait for background work."
 )
 _CRON_AUTO_DENY_MESSAGE = (
     "Tool approval is unavailable for scheduled runs; skipped the gated tool call."
@@ -443,7 +440,7 @@ class DeepAgentRuntime:
         recursion_limit: Per-invocation graph recursion limit.
         max_retries: Retries for transient provider, parse, context-limit, and
             transport errors.
-        max_continuations: Number of continuation nudges after empty responses.
+        max_continuations: Retained for API compatibility.
         env: Environment values for model, path, and backend settings.
             `DEEPAGENTS_TALON_VERBOSITY` selects silent (1, default), sparse (2), or
             unrestricted (3) interim updates. Defaults to `os.environ`.
@@ -1757,19 +1754,7 @@ class DeepAgentRuntime:
         if text:
             return text
 
-        for attempt in range(self.max_continuations):
-            logger.warning(
-                "Agent returned no text for conversation %s; sending continuation nudge %d/%d",
-                request.conversation_id,
-                attempt + 1,
-                self.max_continuations,
-            )
-            state = await self._invoke_until_unblocked(_CONTINUATION_NUDGE, request, activity)
-            text = _last_text(state)
-            if text:
-                return text
-
-        state = await self._invoke_until_unblocked(_FORCE_SUMMARY_PROMPT, request, activity)
+        state = await self._invoke_until_unblocked(_EMPTY_REPLY_STATUS_PROMPT, request, activity)
         return _last_text(state)
 
     async def _invoke_until_unblocked(

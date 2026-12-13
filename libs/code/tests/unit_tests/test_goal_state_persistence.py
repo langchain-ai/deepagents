@@ -1,7 +1,9 @@
 """Tests for persisted goal-state notice reconciliation."""
 
 import logging
+from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,6 +15,9 @@ from deepagents_code.goal_state_notice import (
     build_goal_state_notice,
     goal_state_notice_info,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def _active_state() -> dict[str, object]:
@@ -289,6 +294,292 @@ async def test_notice_defers_for_incomplete_tool_result_batch(
     ):
         assert await app._ensure_goal_state_notice()
     updater.aupdate_state.assert_awaited_once()
+
+
+def _goal_free_checkpoint() -> dict[str, Any]:
+    """Return thread state with no goal-state message, goal, or rubric."""
+    return {
+        "messages": [
+            HumanMessage(content="hello", id="user-1"),
+            AIMessage(content="hi", id="ai-1"),
+        ]
+    }
+
+
+def _goal_free_app() -> tuple[DeepAgentsApp, AsyncMock]:
+    """Return an app on `thread-1` and the mock that records its state writes."""
+    updater = SimpleNamespace(aupdate_state=AsyncMock())
+    app = DeepAgentsApp(agent=MagicMock())
+    app._agent = updater
+    app._lc_thread_id = "thread-1"
+    return app, updater.aupdate_state
+
+
+@contextmanager
+def _usage_sync_disabled(app: DeepAgentsApp) -> Iterator[None]:
+    """Stop the post-turn usage sync.
+
+    With a local agent it reads the whole thread state through the same method
+    as the goal-state notice check, so it would hide whether the check read
+    the thread.
+    """
+    with patch.object(
+        app, "_sync_session_cost_from_checkpoint", new_callable=AsyncMock
+    ):
+        yield
+
+
+async def test_goal_free_thread_is_read_once() -> None:
+    """The check does not read a thread again once a read found it goal-free."""
+    app, write = _goal_free_app()
+    fetch = AsyncMock(return_value=_goal_free_checkpoint())
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice()
+        assert await app._ensure_goal_state_notice()
+
+    fetch.assert_awaited_once_with("thread-1")
+    write.assert_not_awaited()
+
+
+async def test_goal_changed_on_server_still_appends_notice() -> None:
+    """A goal set after a goal-free check brings the per-turn read back.
+
+    The agent's `update_goal` tool changes goal state on the server during a
+    turn, so the next check must read the thread to append the current notice.
+    """
+    app, write = _goal_free_app()
+    with patch.object(
+        app,
+        "_get_thread_state_values",
+        AsyncMock(return_value=_goal_free_checkpoint()),
+    ):
+        assert await app._ensure_goal_state_notice()
+
+    app._active_goal = "ship it"
+    app._goal_status = "active"
+    accepted = app._goal_state_update()
+    active_notice = build_goal_state_notice(accepted, event_id="goal-event-active")
+    assert await app._persist_goal_rubric_state(
+        notice=active_notice,
+        state_update=accepted,
+    )
+    write.reset_mock()
+    blocked = {
+        **accepted,
+        "_goal_status": "blocked",
+        "_goal_status_note": "need credentials",
+        "messages": [*_goal_free_checkpoint()["messages"], active_notice],
+    }
+    fetch = AsyncMock(return_value=blocked)
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice()
+
+    fetch.assert_awaited_once_with("thread-1")
+    assert write.await_args is not None
+    current = write.await_args.args[1]["messages"][0]
+    assert "Goal status: blocked" in current.content
+    assert current.id != active_notice.id
+
+
+async def test_goal_write_ends_the_goal_free_result() -> None:
+    """A cleared goal leaves the client empty but its notice in the thread."""
+    app, write = _goal_free_app()
+    checkpoint = _goal_free_checkpoint()
+    with patch.object(
+        app,
+        "_get_thread_state_values",
+        AsyncMock(return_value=checkpoint),
+    ):
+        assert await app._ensure_goal_state_notice()
+
+    cleared = app._goal_state_update()
+    cleared_notice = build_goal_state_notice(cleared, event_id="goal-event-cleared")
+    assert await app._persist_goal_rubric_state(
+        notice=cleared_notice,
+        state_update=cleared,
+    )
+    write.reset_mock()
+    fetch = AsyncMock(
+        return_value={"messages": [*checkpoint["messages"], cleared_notice]}
+    )
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice()
+
+    fetch.assert_awaited_once_with("thread-1")
+    write.assert_not_awaited()
+
+
+async def test_unsaved_client_rubric_keeps_the_read() -> None:
+    """A rubric the thread never received still goes out with the next turn."""
+    app, _ = _goal_free_app()
+    fetch = AsyncMock(return_value=_goal_free_checkpoint())
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice()
+        app._active_rubric = "tests pass"
+        assert await app._ensure_goal_state_notice()
+        assert await app._ensure_goal_state_notice()
+
+    assert fetch.await_count == 3
+
+
+async def test_caller_snapshot_does_not_mark_thread_goal_free() -> None:
+    """A snapshot the caller read earlier can predate a goal write."""
+    app, _ = _goal_free_app()
+    fetch = AsyncMock(return_value=_goal_free_checkpoint())
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice(state_values=_goal_free_checkpoint())
+        fetch.assert_not_awaited()
+        assert await app._ensure_goal_state_notice()
+
+    fetch.assert_awaited_once_with("thread-1")
+
+
+async def test_check_that_sees_goal_history_drops_the_goal_free_result() -> None:
+    """The post-turn sync passes its own snapshot, which can show goal history."""
+    app, write = _goal_free_app()
+    cleared_notice = build_goal_state_notice({}, event_id="goal-event-cleared")
+    changed = {"messages": [*_goal_free_checkpoint()["messages"], cleared_notice]}
+    fetch = AsyncMock(side_effect=[_goal_free_checkpoint(), changed])
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice()
+        assert await app._ensure_goal_state_notice(state_values=changed)
+        assert await app._ensure_goal_state_notice()
+
+    assert fetch.await_count == 2
+    write.assert_not_awaited()
+
+
+async def test_goal_free_result_does_not_carry_to_another_thread() -> None:
+    """A thread the client moves to without a history load is read first."""
+    app, _ = _goal_free_app()
+    fetch = AsyncMock(return_value=_goal_free_checkpoint())
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice()
+        app._lc_thread_id = "thread-2"
+        assert await app._ensure_goal_state_notice()
+        assert await app._ensure_goal_state_notice()
+
+    assert [call.args for call in fetch.await_args_list] == [
+        ("thread-1",),
+        ("thread-2",),
+    ]
+
+
+async def test_resumed_goal_free_thread_skips_the_first_read() -> None:
+    """The history load on resume already shows that the thread is goal-free."""
+    app, write = _goal_free_app()
+    fetch = AsyncMock(return_value=_goal_free_checkpoint())
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        await app._fetch_thread_history_data("thread-1")
+        assert await app._ensure_goal_state_notice()
+
+    fetch.assert_awaited_once_with("thread-1")
+    write.assert_not_awaited()
+
+
+async def test_resumed_thread_with_goal_history_keeps_the_read() -> None:
+    """A resume drops a goal-free result when the thread changed elsewhere.
+
+    Another process can add goal history while this client is on a different
+    thread, so the history load must not keep the earlier result.
+    """
+    app, _ = _goal_free_app()
+    cleared_notice = build_goal_state_notice({}, event_id="goal-event-cleared")
+    changed = {"messages": [*_goal_free_checkpoint()["messages"], cleared_notice]}
+    fetch = AsyncMock(side_effect=[_goal_free_checkpoint(), changed, changed])
+
+    with patch.object(app, "_get_thread_state_values", fetch):
+        assert await app._ensure_goal_state_notice()
+        await app._fetch_thread_history_data("thread-1")
+        assert await app._ensure_goal_state_notice()
+
+    assert fetch.await_count == 3
+
+
+async def test_plain_turns_read_a_goal_free_thread_once() -> None:
+    """Plain prompts on a goal-free thread do not repeat the full state read."""
+    app = DeepAgentsApp(agent=MagicMock())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._agent = SimpleNamespace(aupdate_state=AsyncMock())
+        app._lc_thread_id = "thread-1"
+        fetch = AsyncMock(return_value=_goal_free_checkpoint())
+
+        with (
+            patch(
+                "deepagents_code.tui.textual_adapter.execute_task_textual",
+                new_callable=AsyncMock,
+            ) as execute,
+            _usage_sync_disabled(app),
+            patch.object(app, "_get_thread_state_values", fetch),
+        ):
+            await app._run_agent_task("first prompt")
+            await app._run_agent_task("second prompt")
+
+        assert execute.await_count == 2
+        fetch.assert_awaited_once_with("thread-1")
+
+
+@pytest.mark.parametrize(
+    ("turn", "client_rubric"),
+    [
+        pytest.param(
+            {"message": "[SYSTEM] Goal/rubric state changed."},
+            None,
+            id="notice-text",
+        ),
+        pytest.param(
+            {
+                "message": "run the skill",
+                "message_kwargs": {"additional_kwargs": {"lc_source": "goal_state"}},
+            },
+            None,
+            id="message-metadata",
+        ),
+        pytest.param(
+            {"message": "", "graph_input": {"messages": []}},
+            None,
+            id="graph-input",
+        ),
+        pytest.param({"message": "grade this"}, "tests pass", id="rubric-input"),
+    ],
+)
+async def test_turn_that_can_add_goal_state_restores_the_read(
+    turn: dict[str, Any],
+    client_rubric: str | None,
+) -> None:
+    """Only a plain prompt keeps a goal-free result for the next turn."""
+    app = DeepAgentsApp(agent=MagicMock())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._agent = SimpleNamespace(aupdate_state=AsyncMock())
+        app._lc_thread_id = "thread-1"
+        fetch = AsyncMock(return_value=_goal_free_checkpoint())
+
+        with (
+            patch(
+                "deepagents_code.tui.textual_adapter.execute_task_textual",
+                new_callable=AsyncMock,
+            ),
+            _usage_sync_disabled(app),
+            patch.object(app, "_get_thread_state_values", fetch),
+        ):
+            await app._run_agent_task("first prompt")
+            app._active_rubric = client_rubric
+            await app._run_agent_task(**turn)
+            app._active_rubric = None
+            reads = fetch.await_count
+            await app._run_agent_task("next prompt")
+
+        assert fetch.await_count == reads + 1
 
 
 def test_anchor_summarization_event_follows_id_after_removal() -> None:

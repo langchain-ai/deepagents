@@ -879,13 +879,15 @@ class RemoteAgent:
         subgraphs: bool = False,
         config: Mapping[str, Any] | None = None,
         context: Any | None = None,  # noqa: ANN401
-        durability: str | None = None,  # noqa: ARG002
     ) -> AsyncIterator[tuple[tuple[str, ...], str, Any]]:
         """Stream agent execution, yielding tuples matching Pregel's format.
 
         Delegates to `RemoteGraph.astream` (which handles `messages-tuple`
         negotiation, SSE routing, and namespace parsing) and converts the raw
         message dicts into LangChain message objects for the adapter.
+
+        The request sets no durability mode. The server then uses its default,
+        `"async"`, and stores a checkpoint after each step of the run.
 
         Args:
             input: The input to send (messages dict or Command).
@@ -894,7 +896,6 @@ class RemoteAgent:
             config: LangGraph config with `configurable.thread_id`, etc.
             context: Runtime context (e.g. `CLIContext`) forwarded to the
                 server via the SDK's `context=` parameter.
-            durability: Ignored (server manages durability).
 
         Yields:
             3-tuples of `(namespace, stream_mode, data)`.

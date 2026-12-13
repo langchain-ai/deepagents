@@ -36,8 +36,8 @@ def _token_to_content(token: Token) -> Content:
     """Convert an inline token to `Content`.
 
     Mirrors `MarkdownBlock._token_to_content` from Textual 8.2.8, including
-    its quirks (inline HTML is dropped), so text and link spans match the
-    streamed `Markdown`.
+    its quirks (inline HTML is dropped), so text and link spans match
+    Textual's `Markdown`.
 
     Args:
         token: A markdown-it `inline` token.
@@ -101,9 +101,21 @@ def parse(source: str) -> list[Node]:
     """
     from markdown_it import MarkdownIt
 
+    return build(MarkdownIt("gfm-like").parse(source))
+
+
+def build(tokens: list[Token]) -> list[Node]:
+    """Build the block tree for markdown-it block tokens.
+
+    Args:
+        tokens: Tokens of whole top-level blocks.
+
+    Returns:
+        Top-level blocks. HTML blocks are dropped, as `Markdown` drops them.
+    """
     root = Node("root")
     stack = [root]
-    for token in MarkdownIt("gfm-like").parse(source):
+    for token in tokens:
         kind = token.type
         if kind in {"fence", "code_block"}:
             fence = Node("fence", code=token.content.rstrip(), lexer=token.info)

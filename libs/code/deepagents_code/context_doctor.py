@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -114,7 +115,7 @@ def format_skills_prompt(
     Returns:
         The formatted skills prompt.
     """
-    from deepagents.middleware.skills import SKILLS_SYSTEM_PROMPT
+    from deepagents_code.plugins.adapters.skills_middleware import SKILLS_SYSTEM_PROMPT
 
     lines: list[str] = []
     for skill in skills:
@@ -134,6 +135,9 @@ def format_skills_prompt(
         skills_locations=skills_locations,
         skills_load_warnings="",
         skills_list=skills_list,
+        skill_script_usage=(
+            "Read scripts with `read_file`; this backend does not support execution."
+        ),
     )
 
 
@@ -172,6 +176,29 @@ def _mcp_row(server: MCPServerInfo) -> ContextDoctorRow:
     return ContextDoctorRow(
         _bounded(f"MCP: {server.name} ({count} {noun})"), estimate_text_tokens(text)
     )
+
+
+def _mcp_rows(servers: Sequence[MCPServerInfo]) -> list[ContextDoctorRow]:
+    rows: list[ContextDoctorRow] = []
+    disabled: dict[str, list[MCPServerInfo]] = defaultdict(list)
+    for server in servers:
+        if server.status == "disabled" and not server.pending_reconnect:
+            disabled[server.error or "disabled"].append(server)
+        else:
+            rows.append(_mcp_row(server))
+    for reason, group in disabled.items():
+        if len(group) == 1:
+            rows.append(_mcp_row(group[0]))
+        else:
+            names = ", ".join(server.name for server in group)
+            rows.append(
+                ContextDoctorRow(
+                    f"MCP: {len(group)} disabled servers",
+                    0,
+                    f"{_bounded(reason).removesuffix('.')}: {names}",
+                )
+            )
+    return rows
 
 
 def build_context_doctor_report(
@@ -228,7 +255,7 @@ def build_context_doctor_report(
                 detail,
             )
         )
-    rows.extend(_mcp_row(server) for server in mcp_servers)
+    rows.extend(_mcp_rows(mcp_servers))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(
         rows=tuple(rows),

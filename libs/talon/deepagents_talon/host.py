@@ -2869,11 +2869,20 @@ class TalonHost:
         agent_conversation_id: str,
         binding: AuthorizationBinding,
     ) -> None:
+        """End the flow whose invocation reached a terminal status.
+
+        A re-authorization within one invocation replaces its binding, so the
+        terminal status ends that invocation's flow before the mismatch is reported.
+        """
         flow = self._authorization_flows.get(agent_conversation_id)
+        if flow is not None and (flow.binding.server_name, flow.binding.invocation_id) == (
+            binding.server_name,
+            binding.invocation_id,
+        ):
+            del self._authorization_flows[agent_conversation_id]
         if flow is None or flow.binding != binding:
             msg = "MCP authorization status does not match the active invocation"
             raise RuntimeError(msg)
-        del self._authorization_flows[agent_conversation_id]
 
     def _clear_authorization(self, agent_conversation_id: str) -> None:
         pending = self._pending_authorizations.pop(agent_conversation_id, None)

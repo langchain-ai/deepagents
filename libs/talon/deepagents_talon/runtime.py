@@ -2227,8 +2227,13 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
         None
         if request is None
         or request.metadata.get("trigger") == "cron"
-        or request.metadata.get("background_delivery") is True
-        or request.metadata.get("planner_delivery") is True
+        or (
+            (
+                request.metadata.get("background_delivery")
+                or request.metadata.get("planner_delivery")
+            )
+            and (check is None or not check())
+        )
         else request.planner_message_handler
     )
     home_token = PLANNER_HOME_CHECK.set(check)

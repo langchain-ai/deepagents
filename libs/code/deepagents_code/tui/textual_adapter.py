@@ -2270,7 +2270,6 @@ async def execute_task_textual(
                 subgraphs=True,
                 config=stream_trace_config(config, stream_input),
                 context=context,
-                durability="exit",
             )
             async for chunk in _finalize_usage_round(
                 stream,

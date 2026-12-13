@@ -136,7 +136,7 @@ def persisted_model(
     Returns:
         The `(spec, params)` pair, or `None` when no model is recorded.
     """
-    from deepagents_code.resume_state import coerce_model_spec
+    from deepagents_code.model_config import coerce_model_spec
 
     spec = coerce_model_spec(values.get("_model_spec"))
     if spec is None:

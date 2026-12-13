@@ -154,6 +154,7 @@ async def create_checkpointer():
     from deepagents_code._checkpointer_adapter import (
         install_delta_history_forwarding,
     )
+    from deepagents_code._grpc_startup import install_grpc_start_before_probe
     from deepagents_code.thread_ownership import owned_saver_class
 
     db_path = os.environ.get("{db_path_var}")
@@ -163,8 +164,17 @@ async def create_checkpointer():
             "env var before server startup."
         )
     install_delta_history_forwarding()
+    # The server lifespan enters this factory before it starts the gRPC server.
+    install_grpc_start_before_probe()
     saver_class = owned_saver_class(db_path=Path(db_path))
     async with saver_class.from_conn_string(db_path) as saver:
+        # The run-start history read moves each checkpoint row through a temp
+        # table. SQLite spills that table to a temp file when a row outgrows
+        # its small page cache, so a long thread rewrites megabytes of history
+        # to disk on every turn. In memory, the table holds one row at a time.
+        # The setting also keeps sorts on this connection in memory, so a query
+        # here must not sort an unbounded set of checkpoint rows.
+        await saver.conn.execute("PRAGMA temp_store=MEMORY")
         yield saver
 '''
     (work_dir / "checkpointer.py").write_text(content)
@@ -608,6 +618,7 @@ async def server_session(
     host: str = "127.0.0.1",
     port: int = _EPHEMERAL_PORT,
     cwd: str | None = None,
+    after_spawn: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[tuple[RemoteAgent, ServerProcess]]:
     """Async context manager that starts a server and guarantees cleanup.
 
@@ -656,6 +667,8 @@ async def server_session(
             pick a free ephemeral port instead of the well-known `langgraph dev`
             port 2024.
         cwd: Explicit project workspace to bind to new threads.
+        after_spawn: Awaited once the server subprocess is spawned, before
+            the health check. See `ServerProcess.start`.
 
     Yields:
         Tuple of `(remote_agent, server_process)`.
@@ -696,6 +709,7 @@ async def server_session(
             host=host,
             port=port,
             cwd=cwd,
+            after_spawn=after_spawn,
         )
         yield agent, server_proc
     finally:

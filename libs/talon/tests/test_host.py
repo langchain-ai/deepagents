@@ -22,6 +22,7 @@ from deepagents_talon.host import (
     TalonHost,
     _BackgroundRoute,
     _format_tool_approval_prompt,
+    _send_question_message,
 )
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -1945,25 +1946,73 @@ async def test_host_logs_reaction_without_pending_approval(tmp_path: Path, caplo
     assert "RAW_PROVIDER_METADATA" not in caplog.text
 
 
-async def test_host_runs_scheduled_job_and_delivers_result(tmp_path: Path) -> None:
+async def test_host_redacts_progress_and_final_reply(tmp_path: Path) -> None:
+    fixture = "lsv2_pt_" + "SYNTHETIC" * 4
+    deliveries: list[tuple[str, str, str, str]] = []
+
+    class Agent(BlockingAgent):
+        async def invoke(self, request: AgentRequest) -> AgentResult:
+            assert request.message_handler is not None
+            await request.message_handler(f"Working on {fixture} now.")
+            return AgentResult(text=f"Done with {fixture}. Keep this note.")
+
+        async def record_delivered_reply(
+            self, session: str, channel: str, chat: str, text: str
+        ) -> None:
+            deliveries.append((session, channel, chat, text))
+            self.released.set()
+
+    channel = RecordingChannel()
+    agent = Agent()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await channel.receive("run")
+        await asyncio.wait_for(agent.released.wait(), timeout=2)
+    finally:
+        await host.stop()
+
+    assert channel.sent == [
+        ("chat", "Working on [redacted] now."),
+        ("chat", "Done with [redacted]. Keep this note."),
+    ]
+    assert deliveries == [("test:chat", "test", "chat", "Done with [redacted]. Keep this note.")]
+
+
+async def test_host_redacts_question_text() -> None:
+    fixture = "lsv2_pt_" + "SYNTHETIC" * 4
+    channel = RecordingChannel()
+    message = ChannelMessage(conversation_id="chat", text="run")
+    await _send_question_message(channel, message, f"Continue with {fixture}?")
+    assert channel.sent == [("chat", "Continue with [redacted]?")]
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+async def test_host_runs_scheduled_job_and_delivers_result(
+    tmp_path: Path, *, sensitive: bool
+) -> None:
     channel = RecordingChannel()
     agent = BlockingAgent()
     host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
     store = CronJobStore(assistant_id="test", cron_dir=tmp_path / "test" / "cron")
+    fixture = "lsv2_pt_" + "SYNTHETIC" * 4
+    prompt = f"scheduled prompt {fixture}" if sensitive else "scheduled prompt"
     job = store.create_job(
-        prompt="scheduled prompt",
+        prompt=prompt,
         schedule=CronSchedule.parse("in 5m"),
         origin=CronOrigin(conversation_id="chat"),
     )
     await host.start()
 
     text = await host.run_scheduled_job(job)
-    await host.deliver_scheduled_result(channel, job, text)
+    expected = "reply:scheduled prompt [redacted]" if sensitive else "reply:scheduled prompt"
+    assert text == expected
+    await host.deliver_scheduled_result(channel, job, f"reply:{prompt}")
     await host.stop()
 
-    assert [request.text for request in agent.requests] == ["scheduled prompt"]
+    assert [request.text for request in agent.requests] == [prompt]
     assert agent.requests[0].metadata["trigger"] == "cron"
-    assert channel.sent == [("chat", "reply:scheduled prompt")]
+    assert channel.sent == [("chat", expected)]
 
 
 async def test_scheduled_job_passes_its_pinned_skills(tmp_path: Path) -> None:

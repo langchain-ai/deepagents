@@ -66,6 +66,7 @@ from deepagents_talon.codex_sessions import (
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
+from deepagents_talon.credential_sinks import ProtectedMemoryBackend
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
 from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
 from deepagents_talon.dcode_sessions import (
@@ -2251,7 +2252,13 @@ def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) 
         env=_backend_child_env(values),
         inherit_env=False,
     )
-    return CompositeBackend(default=local, routes={}, artifacts_root=artifacts)
+    return ProtectedMemoryBackend(
+        assistant_dir=home.expanduser(),
+        default=local,
+        routes={},
+        artifacts_root=artifacts,
+        local_root=local.cwd,
+    )
 
 
 def _prepare_artifacts(home: Path) -> str:

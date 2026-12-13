@@ -12,9 +12,9 @@ Lag semantics:
 
 Deferred projection:
     Projecting a message (redaction and validation) is the expensive step, and
-    only a hook command reads the result. A session with no configured hook
-    queues its messages with `defer_messages()`. They are projected only if
-    `materialize()` or `revision()` is called.
+    only a hook command reads the result. A store created with
+    `defer_projection=True` queues the messages that `append_messages()` gets.
+    They are projected only if `materialize()` or `revision()` is called.
 """
 
 from __future__ import annotations
@@ -169,6 +169,7 @@ class TranscriptStore:
         root: Path,
         *,
         retention_revisions: int = DEFAULT_RETENTION_REVISIONS,
+        defer_projection: bool = False,
     ) -> None:
         """Create a store rooted at `root`.
 
@@ -176,6 +177,9 @@ class TranscriptStore:
             root: Directory that will contain per-thread transcript files.
             retention_revisions: Maximum prior `.bak-*` revisions retained per
                 transcript after each rewrite.
+            defer_projection: Make `append_messages` queue its messages, as
+                `defer_messages` does. Set it for a session that has no
+                transcript reader.
 
         Raises:
             ValueError: If `retention_revisions` is negative.
@@ -185,6 +189,7 @@ class TranscriptStore:
             raise ValueError(msg)
         self.root = root.expanduser().resolve()
         self.retention_revisions = retention_revisions
+        self._defer_projection = defer_projection
         self._buffers: dict[tuple[str, str | None], _TranscriptBuffer] = {}
         self._lock = threading.RLock()
         _ensure_private_directories(self.root, self.root)
@@ -226,11 +231,17 @@ class TranscriptStore:
     ) -> None:
         """Append redacted message projections to the in-memory buffer.
 
+        A store created with `defer_projection=True` queues the messages
+        instead (see `defer_messages`).
+
         Args:
             thread_id: Conversation thread identifier.
             messages: LangChain messages to project.
             agent_id: Optional subagent scope.
         """
+        if self._defer_projection:
+            self.defer_messages(thread_id, messages, agent_id=agent_id)
+            return
         with self._lock:
             buffer = self._buffer(thread_id, agent_id)
             # Deferred messages arrived first, so their records come first.

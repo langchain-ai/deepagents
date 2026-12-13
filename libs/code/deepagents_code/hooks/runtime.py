@@ -126,7 +126,10 @@ class HooksRuntime:
         store = TranscriptStore(
             transcript_root
             if transcript_root is not None
-            else DEFAULT_CONFIG_DIR / "transcripts"
+            else DEFAULT_CONFIG_DIR / "transcripts",
+            # Only a hook command reads the transcript. With no configured
+            # hook, this session has no reader.
+            defer_projection=not snapshot.configured_events(),
         )
         engine = HookEngine(snapshot)
         return cls(
@@ -173,21 +176,21 @@ class HooksRuntime:
     ) -> None:
         """Buffer conversation messages into the client transcript store.
 
-        Only a hook command reads the transcript. With a configured hook, each
-        message is projected now. A hook then sees the message as it was
-        appended, and no hook pays for a backlog. With no configured hook, this
-        session has no reader, so the store defers the projection (see
+        The store decides when it projects a message. The store that `create`
+        builds projects each message now if a hook is configured. A hook then
+        sees the message as it was appended, and no hook pays for a backlog.
+        With no configured hook, that store defers the projection (see
         `TranscriptStore.defer_messages`).
+
+        Each append goes through `TranscriptStore.append_messages`, so a store
+        subclass that overrides the method sees every message.
 
         Args:
             thread_id: Conversation thread identifier.
             messages: LangChain messages to project.
             agent_id: Optional subagent scope.
         """
-        if self.configured_events():
-            self.transcripts.append_messages(thread_id, messages, agent_id=agent_id)
-        else:
-            self.transcripts.defer_messages(thread_id, messages, agent_id=agent_id)
+        self.transcripts.append_messages(thread_id, messages, agent_id=agent_id)
 
     async def invoke(self, invocation: HookInvocation) -> HookDecision:
         """Materialize transcripts, execute matching handlers, and return a decision.

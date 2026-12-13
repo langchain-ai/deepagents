@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import json
 import os
@@ -38,6 +39,7 @@ from deepagents_code.hooks.transcript import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from langchain_core.messages import BaseMessage
@@ -468,6 +470,44 @@ def test_runtime_with_a_hook_records_a_message_as_it_was_appended(
 
     assert '"content":"as appended"' in main
     assert "changed later" not in main
+
+
+def test_runtime_append_reaches_a_store_subclass_without_a_hook(
+    tmp_path: Path,
+) -> None:
+    """A store subclass that refuses an append also refuses it with no hook.
+
+    Another package subclasses the store and overrides `append_messages` to
+    refuse writes for an erased conversation. A runtime with no configured hook
+    must not write around that check.
+    """
+
+    class _GuardedStore(TranscriptStore):
+        def append_messages(
+            self,
+            thread_id: str,
+            messages: Sequence[BaseMessage],
+            *,
+            agent_id: str | None = None,
+        ) -> None:
+            if thread_id == "erased":
+                msg = "conversation has been deleted"
+                raise OSError(msg)
+            super().append_messages(thread_id, messages, agent_id=agent_id)
+
+    plain = _runtime(tmp_path / "plain", hooks=False)
+    runtime = dataclasses.replace(
+        plain, transcripts=_GuardedStore(tmp_path / "guarded")
+    )
+    late = [HumanMessage(id="late", content="late")]
+
+    with pytest.raises(OSError, match="deleted"):
+        runtime.append_messages("erased", late)
+
+    runtime.append_messages("kept", late)
+    assert (
+        '"content":"late"' in runtime.transcripts.materialize("kept").path.read_text()
+    )
 
 
 def test_attempt_discard_cleans_partial_chunks(tmp_path: Path) -> None:

@@ -43,6 +43,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from deepagents_code._tool_free import tool_free_model, tool_free_settings
+from deepagents_code.configuration_update import without_configuration_updates
 from deepagents_code.goal_state_notice import anchor_summarization_event
 
 if TYPE_CHECKING:
@@ -348,7 +349,9 @@ def _tool_free_transcript(messages: Sequence[BaseMessage]) -> list[AnyMessage]:
         A transcript without executable tool calls or provider-only metadata.
     """
     transcript: list[AnyMessage] = []
-    for message in messages:
+    # Persisted `/effort` blocks would reach a side question that may go to
+    # Chat Completions, which rejects them.
+    for message in without_configuration_updates(cast("list[AnyMessage]", messages)):
         if isinstance(message, HumanMessage):
             if message.content:
                 transcript.append(HumanMessage(content=deepcopy(message.content)))

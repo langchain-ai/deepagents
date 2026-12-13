@@ -113,6 +113,33 @@ async def test_effort_change_keeps_request_effort_and_persists_block(
     assert update["_model_params"] == {"reasoning_effort": "high"}
 
 
+async def test_effort_returns_after_summarization_drops_the_block() -> None:
+    """A summary that replaced the block's message gets a fresh block next turn.
+
+    Summarization runs outside this middleware, so the request here already has
+    the summary in place of the message that carried the block.
+    """
+    summarized: list[AnyMessage] = [
+        HumanMessage("Here is a summary of the conversation to date: ...", id="s"),
+        AIMessage("done", id="a2"),
+        HumanMessage("next", id="h3"),
+    ]
+
+    sent, update = await _call(
+        _model("gpt-6"),
+        summarized,
+        effort="high",
+        state=_recorded("openai:gpt-6", "medium"),
+    )
+
+    assert _request_effort(sent) == "medium"
+    assert sent.messages[-1].content == [
+        _block("high"),
+        {"type": "text", "text": "next"},
+    ]
+    assert update["messages"] == [sent.messages[-1]]
+
+
 async def test_same_effort_on_later_turn_adds_nothing() -> None:
     messages: list[AnyMessage] = [
         HumanMessage([_block("high"), {"type": "text", "text": "a"}], id="h1"),

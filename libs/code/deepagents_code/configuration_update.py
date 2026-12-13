@@ -177,14 +177,29 @@ def strip_configuration_updates(request: ModelRequest) -> ModelRequest:
         `request` unchanged when no block is present, otherwise a copy without
             them.
     """
+    messages = without_configuration_updates(request.messages)
+    if messages is request.messages:
+        return request
+    return request.override(messages=messages)
+
+
+def without_configuration_updates(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """Drop `configuration_update` blocks from stored messages.
+
+    Use this on any path that replays stored history to a model outside
+    `ConfigurableModelMiddleware`, such as `/btw`.
+
+    Returns:
+        `messages` itself when no block is present, otherwise a new list
+            without them.
+    """
     if not any(
         _is_update_block(block)
-        for message in request.messages
+        for message in messages
         for block in _message_blocks(message)
     ):
-        return request
-    messages = [_without_blocks(message) for message in request.messages]
-    return request.override(messages=messages)
+        return messages
+    return [_without_blocks(message) for message in messages]
 
 
 def _without_blocks(message: AnyMessage) -> AnyMessage:

@@ -21454,15 +21454,15 @@ class DeepAgentsApp(App):
                 # interrupted turn never reaches the checkpoint read below.
                 self._refresh_session_cost_display()
             # Settle the display on the committed total. Only a completed turn
-            # is read back: `durability="exit"` may drop an aborted turn's
-            # writes, and the streamed totals already seen are closer to what
-            # was actually spent than that turn's stale checkpoint.
+            # is read back: a cancelled run does not store the step it was in,
+            # and the streamed totals already seen are closer to what was
+            # actually spent than that turn's stale checkpoint.
             if turn_completed and self._lc_thread_id is not None:
                 await self._sync_session_cost_from_checkpoint()
                 await self._refresh_cache_timing()
             elif turn_stats.request_count > 0:
                 # An interrupted turn never reads the checkpoint back (its
-                # writes may have been dropped), but the model *was* reached,
+                # last step is not stored), but the model *was* reached,
                 # and the checkpoint read is the only other thing that advances
                 # the in-memory request time. Leaving it stale would make the
                 # very next send report "no record of when this thread last

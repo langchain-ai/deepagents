@@ -1992,7 +1992,6 @@ async def _stream_agent(
             subgraphs=True,
             config=stream_trace_config(config, stream_input),
             context=context,
-            durability="exit",
         ):
             summarization = _summarization_stream_status(chunk)
             compaction_id = _compaction_result_id(chunk)

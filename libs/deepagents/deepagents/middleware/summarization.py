@@ -769,7 +769,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
                 instructions. Inner middleware sees it, tagged with
                 `lc_source: summarization` metadata. It falls back to the standalone
                 summary when `summarizer` is set, the agent calls another model, the
-                request would not fit, the call fails, or the reply is not plain text.
+                agent's request forces a `response_format` or `tool_choice`, the request
+                would not fit, the call fails, or the reply is not plain text.
                 Calls outside a model call, such as `compact_conversation`, always
                 summarize standalone.
 
@@ -921,7 +922,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         if (call := _AGENT_CALL.get()) is None:
             return None
         request, handler = call
-        if not request.messages or not _same_model(request.model, self.model):
+        if not request.messages or not _same_model(request.model, self.model) or _constrains_reply(request):
             return None
         instructions = _AGENT_PROMPT_SUMMARY_PREFIX + self._lc_helper.summary_prompt.format(messages="Every message above this one.")
         summary_request = request.override(messages=[*request.messages, HumanMessage(content=instructions)])
@@ -2044,6 +2045,11 @@ def _same_model(agent: BaseChatModel, summary: BaseChatModel) -> bool:
         return True
     names = [getattr(model, "model_name", None) or getattr(model, "model", None) for model in (agent, summary)]
     return type(agent) is type(summary) and names[0] is not None and names[0] == names[1]
+
+
+def _constrains_reply(request: ModelRequest) -> bool:
+    """Whether the request forces a structured output or tool call, which a summary reply cannot satisfy."""
+    return request.response_format is not None or request.tool_choice not in {None, "auto", "none"}
 
 
 @contextmanager

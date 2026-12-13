@@ -5,10 +5,17 @@ from typing import cast
 
 import pytest
 from langchain.agents.middleware.types import AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from pydantic import BaseModel
 
 from deepagents.middleware.summarization import SummarizationMiddleware
 from tests.unit_tests.middleware.test_summarization_middleware import MockBackend, make_mock_model, make_mock_runtime
+
+
+class Answer(BaseModel):
+    answer: str
+
 
 TOOLS = [{"name": "search", "description": "Search the web.", "input_schema": {"type": "object"}}]
 
@@ -101,7 +108,7 @@ async def test_summary_falls_back_when_the_reply_is_not_a_summary(*, asynchronou
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("case", ["summarizer", "other_model", "over_budget", "disabled"])
+@pytest.mark.parametrize("case", ["summarizer", "other_model", "over_budget", "disabled", "response_format", "tool_choice"])
 async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, asynchronous: bool, case: str) -> None:
     request = _request(limit=3000 if case == "over_budget" else 100000)
     kwargs: dict[str, object] = {}
@@ -112,6 +119,10 @@ async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, async
     middleware = _middleware(request, **kwargs)
     if case == "other_model":
         request = request.override(model=make_mock_model("other"))
+    elif case == "response_format":
+        request = request.override(response_format=ToolStrategy(Answer))
+    elif case == "tool_choice":
+        request = request.override(tool_choice="any")
     sent, handler = _replying()
 
     result = await _invoke(middleware, request, handler, asynchronous=asynchronous)

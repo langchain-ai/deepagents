@@ -67,6 +67,46 @@ def test_search_requires_terms_and_only_uses_eligible_top_level_metadata() -> No
         {"name": "getInvoice", "summary": "Fetch billing data."}
     ]
     assert search.invoke({"query": "billing +nested"}) == []
+    assert search.invoke({"query": "nest"}) == []
+    assert {match["name"] for match in search.invoke({"query": "invo"})} == {
+        "getInvoice",
+        "current_invoice",
+    }
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("cale", ["calendar_events"]),
+        ("cal", []),
+        ("+cale", []),
+        ("+cale events", []),
+        ("+calendar even", ["calendar_events"]),
+        ("+calendar +invite even", []),
+        ("id", ["calendar_events", "invite_guest"]),
+        ("lend", []),
+        ("calender", []),
+    ],
+)
+def test_search_only_expands_ordinary_prefixes(query: str, expected: list[str]) -> None:
+    search = _search(
+        _catalog_tool("calendar_events", "List dates."),
+        _catalog_tool("invite_guest", "Invite a guest."),
+    )
+    assert [match["name"] for match in search.invoke({"query": query})] == expected
+
+
+def test_search_ranks_exact_above_repeated_prefix_and_breaks_ties_by_name() -> None:
+    search = _search(
+        _catalog_tool("z_calendar", "calendar " * 40),
+        _catalog_tool("b_calendar", "calendar " * 40),
+        _catalog_tool("z_cale", "List dates."),
+    )
+    assert [match["name"] for match in search.invoke({"query": "cale", "limit": 2})] == [
+        "z_cale",
+        "b_calendar",
+    ]
+    assert [match["name"] for match in search.invoke({"query": "+cale calendar"})] == ["z_cale"]
 
 
 @pytest.mark.parametrize("query", ["", "unknown", "?!"])

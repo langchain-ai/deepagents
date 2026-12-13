@@ -573,12 +573,28 @@ async def test_planner_tool_discovery_searches_only_the_dispatchable_catalog(
             "attached_tools": ["list_projects"],
             "selectable_matches": [{"name": "ReadMe_ListIssues", "summary": "List open tickets."}],
         }
-        assert (await discover.ainvoke({"worker": "researcher", "query": "+nohits"}))[
-            "selectable_matches"
-        ] == []
+        assert await discover.ainvoke({"worker": "researcher", "query": "issu"}) == result
+        for query in ("+nohits", "+issu", "hidd"):
+            assert (await discover.ainvoke({"worker": "researcher", "query": query}))[
+                "selectable_matches"
+            ] == []
         assert "error" in await discover.ainvoke({"worker": "missing", "query": "issues"})
     finally:
         await runtime.stop()
+
+
+async def test_planner_tool_discovery_returns_null_when_selection_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    model = RecordingToolModel(responses=[AIMessage(content="ok")])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, include_web_tools=False, env={})
+    discover = runtime._planner_attachment_tool(
+        [{"name": "fixed", "mode": "compiled", "tools": []}],
+        TaskTools(model=model, interrupt_on=None, backend=runtime.backend),
+    )
+    assert (await discover.ainvoke({"worker": "fixed", "query": "issu"}))[
+        "selectable_matches"
+    ] is None
 
 
 async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool(

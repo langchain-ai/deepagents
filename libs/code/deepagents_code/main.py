@@ -3688,6 +3688,7 @@ async def _run_acp_cli_async(
         is_memory_auto_save_enabled,
         resolve_auto_classifier_model_for_provider,
     )
+    from deepagents_code.config_manifest import is_provider_package_installed
     from deepagents_code.model_config import (
         ModelConfig,
         ModelConfigError,
@@ -3741,7 +3742,9 @@ async def _run_acp_cli_async(
                 *(
                     f"{provider}:{model}"
                     for provider, available in with_recommended_models(
-                        get_available_models(), ModelConfig.load()
+                        get_available_models(),
+                        ModelConfig.load(),
+                        installed=is_provider_package_installed,
                     ).items()
                     for model in available
                 ),

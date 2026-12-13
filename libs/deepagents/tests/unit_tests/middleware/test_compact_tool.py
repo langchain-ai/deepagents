@@ -487,7 +487,7 @@ class TestMalformedEvent:
         assert result is not messages
 
     def test_cutoff_exceeds_message_count(self) -> None:
-        """Should return only summary when cutoff_index > len(messages)."""
+        """Should fall back to raw messages when cutoff_index > len(messages)."""
         messages = _make_messages(3)
         summary_msg = MagicMock()
         event = {
@@ -496,8 +496,7 @@ class TestMalformedEvent:
             "file_path": None,
         }
         result = SummarizationMiddleware._apply_event_to_messages(messages, event)
-        assert len(result) == 1
-        assert result[0] is summary_msg
+        assert result == messages
 
 
 class TestCompactBackendUsage:

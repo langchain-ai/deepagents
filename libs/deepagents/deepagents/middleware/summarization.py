@@ -574,25 +574,43 @@ def _bound_reasoning_types(message: AIMessage) -> frozenset[str]:
     return frozenset()
 
 
-def _resolve_cutoff_index(
+def _resolve_cutoff_bounds(
     messages: list[AnyMessage],
     event: SummarizationEvent,
-) -> int:
-    """Return the event's cutoff index, by `cutoff_message_id` when it is still present.
+    stored_cutoff: int,
+) -> int | None:
+    """Resolve `event`'s cutoff index and verify it is in bounds for `messages`.
 
-    Args:
-        messages: Full message list from state.
-        event: A `_summarization_event` dict.
-
-    Returns:
-        The cutoff index in `messages`.
+    Returns `None` when `stored_cutoff` is negative, out of bounds, or when an
+    explicit `cutoff_message_id` is missing and the fallback index would hide
+    all messages.
     """
+    if stored_cutoff < 0:
+        return None
     cutoff_id = event.get("cutoff_message_id")
     if cutoff_id:
         for index, message in enumerate(messages):
             if message.id == cutoff_id:
                 return index
-    return event["cutoff_index"]
+        if stored_cutoff >= len(messages):
+            return None
+        return stored_cutoff
+    if stored_cutoff > len(messages):
+        return None
+    return stored_cutoff
+
+
+def _resolve_valid_cutoff(
+    messages: list[AnyMessage],
+    event: SummarizationEvent,
+) -> int | None:
+    """Return a valid cutoff index in `messages`, or `None` when `event` is stale or malformed."""
+    if not isinstance(event, dict) or event.get("summary_message") is None:
+        return None
+    stored_cutoff = event.get("cutoff_index")
+    if not isinstance(stored_cutoff, int) or isinstance(stored_cutoff, bool):
+        return None
+    return _resolve_cutoff_bounds(messages, event, stored_cutoff)
 
 
 def _cutoff_message_id(messages: list[AnyMessage], cutoff_index: int) -> str | None:
@@ -989,26 +1007,27 @@ A condensed summary follows:
         if event is None:
             return list(messages)
 
-        try:
-            summary_msg = event["summary_message"]
-            stored_cutoff = event["cutoff_index"]
-        except (KeyError, TypeError) as exc:
-            logger.warning("Malformed _summarization_event (missing keys): %s", exc)
+        if not isinstance(event, dict):
+            logger.warning("Malformed _summarization_event (expected dict, got %s)", type(event).__name__)
             return list(messages)
-        cutoff_idx = _resolve_cutoff_index(messages, event)
-
-        if cutoff_idx > len(messages):
+        summary_msg = event.get("summary_message")
+        stored_cutoff = event.get("cutoff_index")
+        if summary_msg is None or not isinstance(stored_cutoff, int) or isinstance(stored_cutoff, bool):
+            logger.warning("Malformed _summarization_event (missing or invalid keys)")
+            return list(messages)
+        cutoff_idx = _resolve_cutoff_bounds(messages, event, stored_cutoff)
+        if cutoff_idx is None:
             logger.warning(
-                "Summarization cutoff_index %d exceeds message count %d; remaining slice will be empty",
-                cutoff_idx,
+                "Summarization cutoff_index %d is out of bounds for %d message(s); ignoring stale summary event",
+                stored_cutoff,
                 len(messages),
             )
-            return [summary_msg]
+            return list(messages)
 
         kept_from = event.get("created_at_index")
-        if not isinstance(kept_from, int):
+        if not isinstance(kept_from, int) or isinstance(kept_from, bool):
             kept_from = cutoff_idx
-        elif isinstance(stored_cutoff, int):
+        else:
             kept_from += cutoff_idx - stored_cutoff
         result: list[AnyMessage] = [summary_msg]
         for index, message in enumerate(messages[cutoff_idx:], start=cutoff_idx):
@@ -1039,12 +1058,21 @@ A condensed summary follows:
         """
         if event is None:
             return effective_cutoff
+        if not isinstance(event, dict):
+            logger.warning("Malformed _summarization_event: expected dict, got %s", type(event).__name__)
+            return effective_cutoff
         prior_cutoff = event.get("cutoff_index")
-        if not isinstance(prior_cutoff, int):
+        if not isinstance(prior_cutoff, int) or isinstance(prior_cutoff, bool):
             logger.warning("Malformed _summarization_event: missing cutoff_index")
             return effective_cutoff
+        if event.get("summary_message") is None or prior_cutoff < 0:
+            logger.warning("Malformed _summarization_event: invalid cutoff_index or missing summary_message")
+            return effective_cutoff
         if messages is not None:
-            prior_cutoff = _resolve_cutoff_index(messages, event)
+            resolved = _resolve_cutoff_bounds(messages, event, prior_cutoff)
+            if resolved is None:
+                return effective_cutoff
+            prior_cutoff = resolved
         return prior_cutoff + effective_cutoff - 1
 
     def _should_truncate_args(self, messages: list[AnyMessage], total_tokens: int) -> bool:
@@ -1553,9 +1581,19 @@ A condensed summary follows:
             return path
 
     @staticmethod
-    def _with_replacements(response: ModelResponse, replacements: list[AnyMessage]) -> ModelResponse | ExtendedModelResponse:
+    def _with_replacements(
+        response: ModelResponse,
+        replacements: list[AnyMessage],
+        *,
+        clear_stale_event: bool = False,
+    ) -> ModelResponse | ExtendedModelResponse:
+        update: dict[str, Any] = {}
         if replacements:
-            return ExtendedModelResponse(model_response=response, command=Command(update={"messages": replacements}))
+            update["messages"] = replacements
+        if clear_stale_event:
+            update[SUMMARIZATION_EVENT_KEY] = None
+        if update:
+            return ExtendedModelResponse(model_response=response, command=Command(update=update))
         return response
 
     @staticmethod
@@ -1697,9 +1735,15 @@ A condensed summary follows:
                 `ExtendedModelResponse` with the summary event and/or offloaded
                 tool result replacements.
 
-                If `cutoff_index <= 0`, no compaction occurs and no
-                `_summarization_event` update is emitted.
+                If `cutoff_index <= 0`, no compaction occurs and no new
+                `_summarization_event` is emitted (a stale prior event is still
+                cleared to `None`).
         """
+        prior_event = request.state.get(SUMMARIZATION_EVENT_KEY)
+        raw_state_messages = request.state.get("messages")
+        stale_check_messages = raw_state_messages if isinstance(raw_state_messages, list) else request.messages
+        stale_event = prior_event is not None and _resolve_valid_cutoff(stale_check_messages, prior_event) is None
+
         # Get effective messages based on previous summarization events
         effective_messages = self._get_effective_messages(request)
 
@@ -1722,18 +1766,20 @@ A condensed summary follows:
         overflow_error: Exception | None = None
         if not should_summarize:
             try:
-                return handler(request.override(messages=truncated_messages))
+                response = handler(request.override(messages=truncated_messages))
             except Exception as exc:
                 if not _is_context_overflow(exc):
                     raise
                 overflow_error = exc
                 # Fallback to summarization on context overflow
+            else:
+                return self._with_replacements(response, [], clear_stale_event=stale_event)
 
         # Step 3: Perform summarization
         cutoff_index = self._determine_cutoff_index(truncated_messages)
         if cutoff_index <= 0:
             response, replacements = self._call_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
-            return self._with_replacements(response, replacements)
+            return self._with_replacements(response, replacements, clear_stale_event=stale_event)
 
         messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
 
@@ -1838,9 +1884,15 @@ A condensed summary follows:
                 `ExtendedModelResponse` with the summary event and/or offloaded
                 tool result replacements.
 
-                If `cutoff_index <= 0`, no compaction occurs and no
-                `_summarization_event` update is emitted.
+                If `cutoff_index <= 0`, no compaction occurs and no new
+                `_summarization_event` is emitted (a stale prior event is still
+                cleared to `None`).
         """
+        prior_event = request.state.get(SUMMARIZATION_EVENT_KEY)
+        raw_state_messages = request.state.get("messages")
+        stale_check_messages = raw_state_messages if isinstance(raw_state_messages, list) else request.messages
+        stale_event = prior_event is not None and _resolve_valid_cutoff(stale_check_messages, prior_event) is None
+
         # Get effective messages based on previous summarization events
         effective_messages = self._get_effective_messages(request)
 
@@ -1863,18 +1915,20 @@ A condensed summary follows:
         overflow_error: Exception | None = None
         if not should_summarize:
             try:
-                return await handler(request.override(messages=truncated_messages))
+                response = await handler(request.override(messages=truncated_messages))
             except Exception as exc:
                 if not _is_context_overflow(exc):
                     raise
                 overflow_error = exc
                 # Fallback to summarization on context overflow
+            else:
+                return self._with_replacements(response, [], clear_stale_event=stale_event)
 
         # Step 3: Perform summarization
         cutoff_index = self._determine_cutoff_index(truncated_messages)
         if cutoff_index <= 0:
             response, replacements = await self._acall_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
-            return self._with_replacements(response, replacements)
+            return self._with_replacements(response, replacements, clear_stale_event=stale_event)
 
         messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
 

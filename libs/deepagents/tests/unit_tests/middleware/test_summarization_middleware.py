@@ -3795,3 +3795,237 @@ def test_cutoff_message_id_survives_checkpoint_and_removal(tmp_path: Path) -> No
 
     assert messages[event["cutoff_index"]].id != cutoff_message.id
     assert SummarizationMiddleware._apply_event_to_messages(messages, event)[1].id == cutoff_message.id
+
+
+@pytest.mark.parametrize("stale_cutoff", [-1, 4, 10])
+def test_apply_event_falls_back_to_raw_messages_when_cutoff_out_of_bounds(stale_cutoff: int) -> None:
+    messages = _labelled_messages([0, 1, 2])
+    event: SummarizationEvent = {
+        "cutoff_index": stale_cutoff,
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+
+    effective = SummarizationMiddleware._apply_event_to_messages(messages, event)
+
+    assert effective == messages
+
+
+def test_apply_event_rejects_negative_cutoff_even_when_anchor_id_present() -> None:
+    messages = _labelled_messages([0, 1, 2])
+    event: SummarizationEvent = {
+        "cutoff_index": -1,
+        "cutoff_message_id": "s1",
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+
+    assert SummarizationMiddleware._apply_event_to_messages(messages, event) == messages
+
+
+def test_apply_event_allows_full_compaction_cutoff_equal_to_len() -> None:
+    messages = _labelled_messages([0, 1, 2])
+    summary = HumanMessage(content="handoff summary")
+    event: SummarizationEvent = {
+        "cutoff_index": len(messages),
+        "cutoff_message_id": None,
+        "summary_message": summary,
+        "file_path": None,
+    }
+
+    effective = SummarizationMiddleware._apply_event_to_messages(messages, event)
+
+    assert effective == [summary]
+
+
+def test_apply_event_falls_back_when_anchor_id_missing_and_cutoff_equals_len() -> None:
+    messages = _labelled_messages([0, 1, 2])
+    event: SummarizationEvent = {
+        "cutoff_index": len(messages),
+        "cutoff_message_id": "missing-anchor",
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+
+    effective = SummarizationMiddleware._apply_event_to_messages(messages, event)
+
+    assert effective == messages
+
+
+def test_apply_event_falls_back_when_summary_message_is_none() -> None:
+    messages = _labelled_messages([0, 1, 2])
+    event = cast("SummarizationEvent", {"cutoff_index": 1, "summary_message": None, "file_path": None})
+
+    effective = SummarizationMiddleware._apply_event_to_messages(messages, event)
+
+    assert effective == messages
+
+
+def test_compute_state_cutoff_handles_corrupted_and_negative_events() -> None:
+    assert SummarizationMiddleware._compute_state_cutoff(cast("Any", "corrupted"), 4) == 4
+    assert (
+        SummarizationMiddleware._compute_state_cutoff(
+            cast("SummarizationEvent", {"cutoff_index": -2, "summary_message": HumanMessage(content="s")}),
+            4,
+        )
+        == 4
+    )
+    assert (
+        SummarizationMiddleware._compute_state_cutoff(
+            cast("SummarizationEvent", {"cutoff_index": 2, "summary_message": None}),
+            4,
+        )
+        == 4
+    )
+
+
+def test_wrap_model_call_clears_stale_event_without_summarizing() -> None:
+    middleware = SummarizationMiddleware(
+        model=make_mock_model(),
+        backend=MockBackend(),
+        trigger=("messages", 10),
+        keep=("messages", 2),
+    )
+    messages = _labelled_messages([0, 1])
+    stale: SummarizationEvent = {
+        "cutoff_index": 25,
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+    state = cast("AgentState[Any]", {"messages": messages, "_summarization_event": stale})
+
+    result, modified_request = call_wrap_model_call(middleware, state, make_mock_runtime())
+
+    assert modified_request is not None
+    assert modified_request.messages == messages
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    assert result.command.update == {"_summarization_event": None}
+
+
+async def test_awrap_model_call_clears_stale_event_without_summarizing() -> None:
+    middleware = SummarizationMiddleware(
+        model=make_mock_model(),
+        backend=MockBackend(),
+        trigger=("messages", 10),
+        keep=("messages", 2),
+    )
+    messages = _labelled_messages([0, 1])
+    stale: SummarizationEvent = {
+        "cutoff_index": 5,
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+    state = cast("AgentState[Any]", {"messages": messages, "_summarization_event": stale})
+
+    result, modified_request = await _async_call_wrap_model_call(middleware, state, make_mock_runtime())
+
+    assert modified_request is not None
+    assert modified_request.messages == messages
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    assert result.command.update == {"_summarization_event": None}
+
+
+def test_wrap_model_call_recomputes_cutoff_from_raw_messages_when_prior_event_stale() -> None:
+    middleware = SummarizationMiddleware(
+        model=make_mock_model(),
+        backend=MockBackend(),
+        trigger=("messages", 5),
+        keep=("messages", 2),
+    )
+    messages = _labelled_messages(list(range(6)))
+    stale: SummarizationEvent = {
+        "cutoff_index": 50,
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+    state = cast("AgentState[Any]", {"messages": messages, "_summarization_event": stale})
+
+    result, modified_request = call_wrap_model_call(middleware, state, make_mock_runtime())
+
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    new_event = result.command.update["_summarization_event"]
+    assert new_event["cutoff_index"] == 4
+    assert new_event["cutoff_message_id"] == "s4"
+    assert modified_request is not None
+    assert [m.content for m in modified_request.messages[1:]] == ["S4", "S5"]
+
+
+async def test_awrap_model_call_recomputes_cutoff_from_raw_messages_when_prior_event_stale() -> None:
+    middleware = SummarizationMiddleware(
+        model=make_mock_model(),
+        backend=MockBackend(),
+        trigger=("messages", 5),
+        keep=("messages", 2),
+    )
+    messages = _labelled_messages(list(range(6)))
+    stale: SummarizationEvent = {
+        "cutoff_index": 50,
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+    state = cast("AgentState[Any]", {"messages": messages, "_summarization_event": stale})
+
+    result, modified_request = await _async_call_wrap_model_call(middleware, state, make_mock_runtime())
+
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    new_event = result.command.update["_summarization_event"]
+    assert new_event["cutoff_index"] == 4
+    assert new_event["cutoff_message_id"] == "s4"
+    assert modified_request is not None
+    assert [m.content for m in modified_request.messages[1:]] == ["S4", "S5"]
+
+
+def test_wrap_model_call_does_not_clear_valid_state_event_when_request_messages_trimmed() -> None:
+    middleware = SummarizationMiddleware(
+        model=make_mock_model(),
+        backend=MockBackend(),
+        trigger=("messages", 10),
+        keep=("messages", 2),
+    )
+    state_messages = _labelled_messages([0, 1, 2, 3, 4])
+    valid_event: SummarizationEvent = {
+        "cutoff_index": 3,
+        "cutoff_message_id": "s3",
+        "summary_message": HumanMessage(content="valid summary"),
+        "file_path": None,
+    }
+    state = cast("AgentState[Any]", {"messages": state_messages, "_summarization_event": valid_event})
+    trimmed_request_messages = _labelled_messages([3, 4])
+    request = ModelRequest(
+        model=make_mock_model(),
+        messages=trimmed_request_messages,
+        state=state,
+        runtime=make_mock_runtime(),
+    )
+
+    result = middleware.wrap_model_call(request, lambda _req: ModelResponse(result=[AIMessage(content="ok")]))
+
+    assert isinstance(result, ModelResponse)
+
+
+def test_wrap_model_call_clears_stale_event_when_cutoff_index_is_zero() -> None:
+    middleware = SummarizationMiddleware(
+        model=make_mock_model(),
+        backend=MockBackend(),
+        trigger=("messages", 1),
+        keep=("messages", 5),
+    )
+    messages = _labelled_messages([0, 1])
+    stale: SummarizationEvent = {
+        "cutoff_index": 25,
+        "summary_message": HumanMessage(content="stale summary"),
+        "file_path": None,
+    }
+    state = cast("AgentState[Any]", {"messages": messages, "_summarization_event": stale})
+
+    result, modified_request = call_wrap_model_call(middleware, state, make_mock_runtime())
+
+    assert modified_request is not None
+    assert modified_request.messages == messages
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    assert result.command.update == {"_summarization_event": None}

@@ -8,6 +8,7 @@ import inspect
 import logging
 import os
 import signal
+import sqlite3
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
         Set as AbstractSet,
     )
 
-    from langchain_core.messages import HumanMessage
+    from langchain_core.messages import BaseMessage, HumanMessage
     from textual.pilot import Pilot
 
     from deepagents_code.mcp_auth import McpServerSpec
@@ -28070,6 +28071,303 @@ class TestResumeScrollPosition:
             # Resume reaches the bottom via a refresh-deferred scroll after the
             # initial tail load, not bottom-follow (see `DeepAgentsApp.on_mount`).
             assert not chat.is_anchored
+
+
+class TestLocalHistoryPaint:
+    """`-r` paints the transcript from local disk and settles on the server copy."""
+
+    @staticmethod
+    def _make_app() -> DeepAgentsApp:
+        # `server_kwargs=None` keeps the startup worker from resolving the
+        # resume before the test does.
+        return DeepAgentsApp(agent=MagicMock(), server_kwargs=None, server_proc=None)
+
+    @staticmethod
+    def _thread(count: int) -> list[BaseMessage]:
+        """Alternate user and assistant messages, as a checkpoint stores them."""
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        return [
+            (AIMessage if index % 2 else HumanMessage)(f"turn {index}", id=f"m{index}")
+            for index in range(count)
+        ]
+
+    @staticmethod
+    def _server_payload(stored: list[BaseMessage]) -> _ThreadHistoryPayload:
+        """Project `stored` as the server returns it: JSON dicts, not objects."""
+        rows, transcript = DeepAgentsApp._prepare_thread_history_messages(
+            [message.model_dump() for message in stored]
+        )
+        return _ThreadHistoryPayload(
+            messages=rows,
+            context_tokens=0,
+            model_spec="",
+            transcript_messages=transcript,
+        )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _local_database(read: Callable[[str], Awaitable[list[Any]]]) -> Iterator[None]:
+        """Make `read` the local database read of an existing thread."""
+        with (
+            patch(
+                "deepagents_code.sessions.thread_exists", AsyncMock(return_value=True)
+            ),
+            patch(
+                "deepagents_code.sessions.get_thread_agent",
+                AsyncMock(return_value=None),
+            ),
+            patch("deepagents_code.sessions.read_thread_messages", read),
+        ):
+            yield
+
+    @classmethod
+    async def _resume(cls, app: DeepAgentsApp, stored: list[BaseMessage]) -> None:
+        """Resolve `-r resumed` and wait for the local paint that it starts."""
+        app._resume_thread_intent = "resumed"
+        with cls._local_database(AsyncMock(return_value=stored)):
+            await app._resolve_resume_thread()
+            assert app._local_history_task is not None
+            await app._local_history_task
+
+    @staticmethod
+    def _turns(app: DeepAgentsApp) -> list[str]:
+        """Return the conversation text that the transcript holds, in order."""
+        return [
+            row.content
+            for row in app._message_store.get_all_messages()
+            if row.type in {MessageType.USER, MessageType.ASSISTANT}
+        ]
+
+    @staticmethod
+    def _resumed_notices(app: DeepAgentsApp) -> int:
+        return sum(
+            "Resumed thread" in str(widget._content) for widget in app.query(AppMessage)
+        )
+
+    @staticmethod
+    async def _at_end(pilot: Pilot[None], chat: _ChatScroll) -> None:
+        """Wait for the refresh-deferred scroll to reach the end."""
+        for _ in range(20):
+            await pilot.pause()
+            if chat.max_scroll_y > 0 and chat.scroll_y == chat.max_scroll_y:
+                return
+
+    async def test_identical_server_history_changes_nothing(self) -> None:
+        """The server copy confirms the local paint: no remount, no scroll."""
+        from langchain_core.messages import AIMessage, ToolMessage
+
+        app = self._make_app()
+        stored = [
+            *self._thread(40),
+            AIMessage(
+                "",
+                id="call",
+                tool_calls=[{"id": "tc", "name": "read_file", "args": {"path": "a"}}],
+            ),
+            ToolMessage("contents", tool_call_id="tc", id="result"),
+            *self._thread(2),
+        ]
+
+        async with app.run_test(size=(80, 12)) as pilot:
+            await pilot.pause()
+            await self._resume(app, stored)
+            chat = app.query_one("#chat", _ChatScroll)
+            messages = app.query_one("#messages", Container)
+            await self._at_end(pilot, chat)
+            mounted = list(messages.children)
+            rows = app._message_store.get_all_messages()
+            assert self._turns(app)[-1] == "turn 1"
+
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=self._server_payload(stored)
+            )
+            for _ in range(5):
+                await pilot.pause()
+
+            # The same widgets and rows: nothing was cleared or mounted again.
+            assert list(messages.children) == mounted
+            now = app._message_store.get_all_messages()
+            assert len(now) == len(rows)
+            assert all(a is b for a, b in zip(now, rows, strict=True))
+            assert self._resumed_notices(app) == 1
+            # The view is where a server-first resume leaves it.
+            assert chat.max_scroll_y > 0
+            assert chat.scroll_y == chat.max_scroll_y
+            assert not chat.is_anchored
+
+    async def test_scrolled_view_stays_when_server_history_matches(self) -> None:
+        """Reading older messages during boot is not interrupted by the server."""
+        app = self._make_app()
+        stored = self._thread(24)
+
+        async with app.run_test(size=(80, 12)) as pilot:
+            await pilot.pause()
+            await self._resume(app, stored)
+            chat = app.query_one("#chat", _ChatScroll)
+            await self._at_end(pilot, chat)
+            chat.scroll_home(animate=False)
+            await pilot.pause()
+            assert chat.scroll_y == 0
+
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=self._server_payload(stored)
+            )
+            for _ in range(5):
+                await pilot.pause()
+
+            assert chat.scroll_y == 0
+            assert not chat.is_anchored
+
+    async def test_newest_message_stays_in_view_when_the_banner_grows(self) -> None:
+        """The banner gains rows on connect, which is after the local paint."""
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        app = self._make_app()
+        stored = self._thread(24)
+
+        async with app.run_test(size=(80, 12)) as pilot:
+            await pilot.pause()
+            await self._resume(app, stored)
+            chat = app.query_one("#chat", _ChatScroll)
+            await self._at_end(pilot, chat)
+            height = chat.max_scroll_y
+
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            banner.set_connected(3, mcp_errored=1)
+            for _ in range(5):
+                await pilot.pause()
+            assert chat.max_scroll_y > height
+            assert chat.scroll_y == chat.max_scroll_y
+
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=self._server_payload(stored)
+            )
+            for _ in range(5):
+                await pilot.pause()
+
+            assert chat.scroll_y == chat.max_scroll_y
+            assert not chat.is_anchored
+
+    async def test_different_server_history_replaces_the_local_paint(self) -> None:
+        """The server wins: one transcript, and the queued prompt survives."""
+        app = self._make_app()
+        stored = self._thread(8)
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            await self._resume(app, stored[:6])
+            assert self._turns(app) == [f"turn {index}" for index in range(6)]
+            app._connecting = True
+            await app._submit_input("typed during boot", "normal")
+            app._connecting = False
+            queued = app.query_one(QueuedUserMessage)
+
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=self._server_payload(stored)
+            )
+            await pilot.pause()
+
+            assert self._turns(app) == [f"turn {index}" for index in range(8)]
+            assert len(app.query(UserMessage)) + len(app.query(AssistantMessage)) == 8
+            assert self._resumed_notices(app) == 1
+            # The prompt is still queued, below the transcript.
+            messages = app.query_one("#messages", Container)
+            assert messages.children[-1] is queued
+            assert [message.text for message in app._pending_messages] == [
+                "typed during boot"
+            ]
+
+    async def test_failed_local_read_leaves_the_server_path(self) -> None:
+        """A locked or corrupt database paints nothing and shows no error."""
+        app = self._make_app()
+        stored = self._thread(4)
+        read = AsyncMock(side_effect=sqlite3.OperationalError("database is locked"))
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app._resume_thread_intent = "resumed"
+            with self._local_database(read):
+                await app._resolve_resume_thread()
+                assert app._local_history_task is not None
+                await app._local_history_task
+            assert app._message_store.total_count == 0
+
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=self._server_payload(stored)
+            )
+            await pilot.pause()
+
+            read.assert_awaited_once_with("resumed")
+            assert self._turns(app) == [f"turn {index}" for index in range(4)]
+            assert self._resumed_notices(app) == 1
+            assert not app.query(ErrorMessage)
+
+    async def test_empty_thread_paints_nothing(self) -> None:
+        """A thread without messages mounts no rows and no resume notice."""
+        app = self._make_app()
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            await self._resume(app, [])
+            await pilot.pause()
+            assert app._message_store.total_count == 0
+
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=self._server_payload([])
+            )
+            await pilot.pause()
+
+            assert app._message_store.total_count == 0
+            assert self._resumed_notices(app) == 0
+
+    async def test_large_thread_mounts_only_the_tail_window(self) -> None:
+        """The local paint is virtualized like a server-first resume."""
+        app = self._make_app()
+
+        async with app.run_test(size=(80, 12)) as pilot:
+            await pilot.pause()
+            await self._resume(app, self._thread(579))
+            chat = app.query_one("#chat", _ChatScroll)
+            await self._at_end(pilot, chat)
+
+            store = app._message_store
+            assert store.total_count == 580
+            assert store.visible_count == 31
+            assert store.has_messages_above
+            assert len(app.query(UserMessage)) + len(app.query(AssistantMessage)) == 30
+            assert chat.max_scroll_y > 0
+            assert chat.scroll_y == chat.max_scroll_y
+
+    async def test_server_history_does_not_wait_for_a_slow_local_read(self) -> None:
+        """A local read that is still running is dropped for the server rows."""
+        app = self._make_app()
+        stored = self._thread(4)
+        started = asyncio.Event()
+
+        async def slow_read(_thread_id: str) -> list[Any]:
+            started.set()
+            await asyncio.Event().wait()
+            return stored
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app._resume_thread_intent = "resumed"
+            with self._local_database(slow_read):
+                await app._resolve_resume_thread()
+                await asyncio.wait_for(started.wait(), timeout=10)
+
+                await asyncio.wait_for(
+                    app._load_thread_history(
+                        thread_id="resumed",
+                        preloaded_payload=self._server_payload(stored),
+                    ),
+                    timeout=10,
+                )
+            await pilot.pause()
+
+            assert self._turns(app) == [f"turn {index}" for index in range(4)]
+            assert self._resumed_notices(app) == 1
 
 
 class TestWelcomeBannerLiveUpdates:

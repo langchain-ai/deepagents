@@ -20,9 +20,10 @@ import webbrowser
 from collections import deque
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -2543,6 +2544,36 @@ class _ThreadHistoryPayload:
         )
 
 
+_HISTORY_ROW_CONTENT = attrgetter(
+    *(
+        row_field.name
+        for row_field in fields(MessageData)
+        if row_field.name
+        not in {"id", "timestamp", "height_hint", "tool_group_messages"}
+    )
+)
+"""Reads the `MessageData` fields that two loads of one history have in common.
+
+Each load gives a row a new `id` and `timestamp`, `height_hint` is a layout
+measurement, and `_history_fingerprint` descends into `tool_group_messages`.
+"""
+
+
+def _history_fingerprint(rows: Sequence[MessageData]) -> tuple[object, ...]:
+    """Return what history rows show, without the identity of one load.
+
+    Args:
+        rows: Converted history rows.
+
+    Returns:
+        A value that is equal for two row lists that render the same transcript.
+    """
+    return tuple(
+        (*_HISTORY_ROW_CONTENT(row), _history_fingerprint(row.tool_group_messages))
+        for row in rows
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _ThreadsResumeTarget:
     """Concrete `/threads -r` target and its owning agent."""
@@ -3940,6 +3971,23 @@ class DeepAgentsApp(App):
         """Set once `-r` resume resolution has completed or is unnecessary."""
         if resume_thread is None:
             self._resume_thread_resolved_event.set()
+
+        self._local_history_task: asyncio.Task[None] | None = None
+        """Paints the resumed transcript from the local database during boot."""
+
+        self._local_history: tuple[str, tuple[object, ...] | None] | None = None
+        """Thread and row content that the local paint put on the screen.
+
+        The content is `None` while the paint is in progress, which no server
+        history matches. Reset when the server history settles the paint and
+        when the transcript is cleared.
+        """
+
+        self._local_history_pin: tuple[_ChatScroll, int] | None = None
+        """Chat that the local paint anchored, and the bottom-follow generation.
+
+        Holds the widget because a query from the app misses it under a modal.
+        """
 
         self._initial_prompt = initial_prompt
         """Prompt to auto-submit after first paint (from `-m`)."""
@@ -6788,6 +6836,13 @@ class DeepAgentsApp(App):
                     self._assistant_id = agent_name
                     if self._server_kwargs:
                         self._server_kwargs["assistant_id"] = agent_name
+            if not self._has_initial_submission():
+                # The history is on local disk, so show it while the server
+                # boots; `_load_thread_history` settles it against the server
+                # state. A launch with an initial submission loads no history.
+                self._local_history_task = asyncio.create_task(
+                    self._paint_local_history(candidate)
+                )
         except ThreadOwnershipError as exc:
             await self._blocked_resume_choice(str(exc))
         except OSError as exc:
@@ -22359,6 +22414,113 @@ class DeepAgentsApp(App):
             return False
         return True
 
+    async def _paint_local_history(self, thread_id: str) -> None:
+        """Paint a resumed transcript from the local sessions database.
+
+        The server start takes most of the launch time, and the transcript is
+        already on local disk. `_settle_local_history` checks the paint against
+        the server state when that arrives. A failure is only logged: the
+        server path then renders the transcript.
+
+        Args:
+            thread_id: The thread that `-r` resolved to.
+        """
+        from deepagents_code.sessions import read_thread_messages
+
+        try:
+            # The read and the render use modules that the prewarm thread
+            # imports. A second importing thread can deadlock with it.
+            await self._await_prewarm_imports()
+            stored = await read_thread_messages(thread_id)
+            rows, _ = await asyncio.to_thread(
+                self._prepare_thread_history_messages,
+                stored,
+                show_reasoning=self._show_reasoning,
+            )
+            if not rows or thread_id != self._lc_thread_id or self._exiting:
+                return
+            # Taken before the render: the store changes its rows in place.
+            shown = _history_fingerprint(rows)
+            # No content until the render is complete, so a partial paint
+            # never passes for the server history.
+            self._local_history = (thread_id, None)
+            if await self._render_thread_history(thread_id, rows):
+                self._pin_local_history()
+                self._local_history = (thread_id, shown)
+            else:
+                self._local_history = None
+        except Exception:
+            logger.warning(
+                "Could not paint the local transcript for %s", thread_id, exc_info=True
+            )
+
+    def _pin_local_history(self) -> None:
+        """Hold the early transcript at its end until the server state arrives.
+
+        `_render_thread_history` scrolls to the end once. That is enough when
+        the server is ready, but an early paint precedes more layout changes:
+        the banner gains rows when the server connects. An anchored chat
+        follows its end in every layout pass until the user scrolls.
+        """
+        with suppress(NoMatches):
+            chat = self.query_one("#chat", _ChatScroll)
+            chat.anchor()
+            self._local_history_pin = (chat, chat._bottom_follow_generation)
+
+    def _unpin_local_history(self) -> None:
+        """Drop the anchor of `_pin_local_history`.
+
+        The chat is then as a server-first history load leaves it: at the end
+        and not anchored. A view that the user scrolled stays where it is, and
+        so does an anchor that another path armed later.
+        """
+        pin, self._local_history_pin = self._local_history_pin, None
+        if pin is None:
+            return
+        chat, generation = pin
+        if chat._bottom_follow_generation != generation:
+            return
+        at_end = chat.scroll_y >= chat.max_scroll_y
+        chat.anchor(False)
+        if at_end:
+            # Deferred, so it also covers layout that is still pending.
+            chat.scroll_end(animate=False)
+
+    async def _settle_local_history(
+        self, thread_id: str, payload: _ThreadHistoryPayload
+    ) -> bool:
+        """Check the local transcript paint against the server state.
+
+        The server state wins. A paint that shows the same rows stays, so the
+        screen does not change. Any other paint is cleared for the caller to
+        render the server rows; prompts queued in the meantime stay queued.
+
+        Args:
+            thread_id: Thread whose history the server returned.
+            payload: History that the server returned.
+
+        Returns:
+            Whether the screen already shows the rows of `payload`.
+        """
+        task, self._local_history_task = self._local_history_task, None
+        if task is not None:
+            if self._local_history is None:
+                # Nothing is on the screen yet, and the server rows are here.
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        painted, self._local_history = self._local_history, None
+        if painted is None:
+            return False
+        if painted == (thread_id, _history_fingerprint(payload.messages)):
+            logger.debug("Kept the local transcript for %s", thread_id)
+            return True
+        logger.info(
+            "Local transcript for %s differs from the server state; reloading",
+            thread_id,
+        )
+        await self._clear_messages(keep_queued=True)
+        return False
+
     async def _load_thread_history(
         self,
         *,
@@ -22416,6 +22578,9 @@ class DeepAgentsApp(App):
                 if preloaded_payload is not None
                 else await self._fetch_thread_history_data(history_thread_id)
             )
+            # Settled before the restore below mounts rows of its own: a local
+            # paint that the server history does not confirm is cleared here.
+            painted = await self._settle_local_history(history_thread_id, payload)
             await self._restore_goal_rubric_state(payload)
             size_error = self._active_goal_state_size_error()
             size_warning = (
@@ -22473,132 +22638,8 @@ class DeepAgentsApp(App):
             if payload.context_tokens > 0:
                 self._on_tokens_update(payload.context_tokens)
 
-            if not payload.messages:
-                return
-
-            # 5. Cache container ref (single query). Queried before the store
-            # load so history can be reconciled against widgets already in the
-            # DOM (see below).
-            try:
-                messages_container = self.query_one("#messages", Container)
-            except NoMatches:
-                logger.warning(
-                    "Skipping transcript render for %s: no #messages container",
-                    history_thread_id,
-                )
-                return
-            await self._ensure_transcript_spacers(messages_container)
-
-            # 3. Reconcile against existing state before loading the store.
-            # Mounting a widget whose ID already exists raises `DuplicateIds`,
-            # which would abort the entire history load. Widened message IDs
-            # make natural collisions vanishingly unlikely, but a re-entrant
-            # load (e.g. a server respawn that re-runs the startup sequence
-            # over a non-cleared store and its surviving widgets) can still
-            # reintroduce an already-present ID. Two guards keep this safe:
-            #
-            #   a) Drop payload messages whose ID is already in the store (or
-            #      repeated within the payload) before `bulk_load`. Otherwise
-            #      `bulk_load` would append duplicate entries to `_messages`,
-            #      desyncing the visible window from the DOM and tripping up
-            #      later pruning/hydration.
-            #   b) Skip mounting any visible message whose ID is already in the
-            #      DOM. `bulk_load` returns a window over the *whole* store, so
-            #      a surviving pre-existing entry can still surface as a mount
-            #      candidate even after (a); its widget already exists.
-            seen: set[str] = set()
-            deduped: list[MessageData] = []
-            for msg_data in payload.messages:
-                if (
-                    msg_data.id in seen
-                    or self._message_store.get_message(msg_data.id) is not None
-                ):
-                    continue
-                seen.add(msg_data.id)
-                deduped.append(msg_data)
-            dropped = len(payload.messages) - len(deduped)
-            if dropped:
-                logger.warning(
-                    "Dropped %d duplicate history message(s) for thread %s: "
-                    "IDs were already in the store or repeated in the payload",
-                    dropped,
-                    history_thread_id,
-                )
-
-            # Bulk load into store (sets visible window over the deduped set).
-            _archived, visible = self._message_store.bulk_load(deduped)
-
-            # 6-7. Create and mount the initial visible widget window,
-            # skipping any whose ID is already mounted (guard (b) above).
-            # `existing_ids` includes footer node IDs, which never collide with
-            # the `msg-`/`asst-` message IDs checked here.
-            existing_ids = {
-                node.id for node in messages_container.children if node.id is not None
-            }
-            mounted: list[tuple[Widget, MessageData]] = []
-            nodes: list[Widget] = []
-            for msg_data in visible:
-                if msg_data.id in existing_ids:
-                    logger.debug(
-                        "Skipping already-mounted history widget %s in thread %s",
-                        msg_data.id,
-                        history_thread_id,
-                    )
-                    continue
-                existing_ids.add(msg_data.id)
-                widget, footer = self._build_message_with_timestamp_footer(msg_data)
-                mounted.append((widget, msg_data))
-                nodes.append(widget)
-                if footer is not None:
-                    nodes.append(footer)
-            if nodes:
-                await self._mount_transcript_nodes(messages_container, nodes)
-
-            # 8. Render content for AssistantMessage after mount
-            assistant_updates = [
-                widget.set_content(msg_data.content)
-                for widget, msg_data in mounted
-                if isinstance(widget, _STREAMED_TEXT_WIDGETS) and msg_data.content
-            ]
-            if assistant_updates:
-                assistant_results = await asyncio.gather(
-                    *assistant_updates,
-                    return_exceptions=True,
-                )
-                for error in assistant_results:
-                    if isinstance(error, Exception):
-                        logger.warning(
-                            "Failed to render assistant history message for %s: %s",
-                            history_thread_id,
-                            error,
-                        )
-            self._schedule_message_height_measurements(
-                [msg_data.id for _widget, msg_data in mounted]
-            )
-            self._sync_transcript_spacers(messages_container)
-
-            # 9. Add footer immediately and resolve link asynchronously
-            thread_msg_widget = AppMessage(f"Resumed thread: {history_thread_id}")
-            await self._mount_message(thread_msg_widget)
-            self._schedule_thread_message_link(
-                thread_msg_widget,
-                prefix="Resumed thread",
-                thread_id=history_thread_id,
-            )
-            # 10. Scroll once to bottom after history loads. Leave `immediate`
-            # at its default: `scroll_end()` defers via `call_after_refresh` so
-            # `max_scroll_y` is read once layout has settled. With
-            # `immediate=True` it reads bounds computed before the just-mounted
-            # history is laid out and strands the view short of the newest
-            # message. Validated against Textual 8.2.8; guarded by
-            # `TestResumeScrollPosition`.
-            with suppress(NoMatches):
-                chat = self.query_one("#chat", VerticalScroll)
-                chat.scroll_end(animate=False)
-            # A compact tail may not scroll, so no Scrolled event will start
-            # hydration. Fill only until the transcript is tall enough to
-            # scroll, checking the settled layout after each batch.
-            self.call_after_refresh(self._fill_history_viewport)
+            if payload.messages and not painted:
+                await self._render_thread_history(history_thread_id, payload.messages)
 
         except asyncio.CancelledError:
             # The offloaded conversion and hook projection are await points, so
@@ -22626,6 +22667,8 @@ class DeepAgentsApp(App):
                 ),
             )
         finally:
+            # On every exit: a failed load must not leave the chat anchored.
+            self._unpin_local_history()
             if size_warning is not None:
                 try:
                     await self._mount_message(size_warning)
@@ -22642,6 +22685,143 @@ class DeepAgentsApp(App):
                     await self._remount_pending_goal_rubric_review()
                 except Exception:
                     logger.exception("Failed to restore pending goal review")
+
+    async def _render_thread_history(
+        self, history_thread_id: str, messages: list[MessageData]
+    ) -> bool:
+        """Load a thread's rows into the store and mount the tail window.
+
+        Args:
+            history_thread_id: Thread that the rows belong to.
+            messages: Converted rows, oldest first.
+
+        Returns:
+            Whether the rows reached the screen.
+        """
+        # 5. Cache container ref (single query). Queried before the store
+        # load so history can be reconciled against widgets already in the
+        # DOM (see below).
+        try:
+            messages_container = self.query_one("#messages", Container)
+        except NoMatches:
+            logger.warning(
+                "Skipping transcript render for %s: no #messages container",
+                history_thread_id,
+            )
+            return False
+        await self._ensure_transcript_spacers(messages_container)
+
+        # 3. Reconcile against existing state before loading the store.
+        # Mounting a widget whose ID already exists raises `DuplicateIds`,
+        # which would abort the entire history load. Widened message IDs
+        # make natural collisions vanishingly unlikely, but a re-entrant
+        # load (e.g. a server respawn that re-runs the startup sequence
+        # over a non-cleared store and its surviving widgets) can still
+        # reintroduce an already-present ID. Two guards keep this safe:
+        #
+        #   a) Drop payload messages whose ID is already in the store (or
+        #      repeated within the payload) before `bulk_load`. Otherwise
+        #      `bulk_load` would append duplicate entries to `_messages`,
+        #      desyncing the visible window from the DOM and tripping up
+        #      later pruning/hydration.
+        #   b) Skip mounting any visible message whose ID is already in the
+        #      DOM. `bulk_load` returns a window over the *whole* store, so
+        #      a surviving pre-existing entry can still surface as a mount
+        #      candidate even after (a); its widget already exists.
+        seen: set[str] = set()
+        deduped: list[MessageData] = []
+        for msg_data in messages:
+            if (
+                msg_data.id in seen
+                or self._message_store.get_message(msg_data.id) is not None
+            ):
+                continue
+            seen.add(msg_data.id)
+            deduped.append(msg_data)
+        dropped = len(messages) - len(deduped)
+        if dropped:
+            logger.warning(
+                "Dropped %d duplicate history message(s) for thread %s: "
+                "IDs were already in the store or repeated in the payload",
+                dropped,
+                history_thread_id,
+            )
+
+        # Bulk load into store (sets visible window over the deduped set).
+        _archived, visible = self._message_store.bulk_load(deduped)
+
+        # 6-7. Create and mount the initial visible widget window,
+        # skipping any whose ID is already mounted (guard (b) above).
+        # `existing_ids` includes footer node IDs, which never collide with
+        # the `msg-`/`asst-` message IDs checked here.
+        existing_ids = {
+            node.id for node in messages_container.children if node.id is not None
+        }
+        mounted: list[tuple[Widget, MessageData]] = []
+        nodes: list[Widget] = []
+        for msg_data in visible:
+            if msg_data.id in existing_ids:
+                logger.debug(
+                    "Skipping already-mounted history widget %s in thread %s",
+                    msg_data.id,
+                    history_thread_id,
+                )
+                continue
+            existing_ids.add(msg_data.id)
+            widget, footer = self._build_message_with_timestamp_footer(msg_data)
+            mounted.append((widget, msg_data))
+            nodes.append(widget)
+            if footer is not None:
+                nodes.append(footer)
+        if nodes:
+            await self._mount_transcript_nodes(messages_container, nodes)
+
+        # 8. Render content for AssistantMessage after mount
+        assistant_updates = [
+            widget.set_content(msg_data.content)
+            for widget, msg_data in mounted
+            if isinstance(widget, _STREAMED_TEXT_WIDGETS) and msg_data.content
+        ]
+        if assistant_updates:
+            assistant_results = await asyncio.gather(
+                *assistant_updates,
+                return_exceptions=True,
+            )
+            for error in assistant_results:
+                if isinstance(error, Exception):
+                    logger.warning(
+                        "Failed to render assistant history message for %s: %s",
+                        history_thread_id,
+                        error,
+                    )
+        self._schedule_message_height_measurements(
+            [msg_data.id for _widget, msg_data in mounted]
+        )
+        self._sync_transcript_spacers(messages_container)
+
+        # 9. Add footer immediately and resolve link asynchronously
+        thread_msg_widget = AppMessage(f"Resumed thread: {history_thread_id}")
+        await self._mount_message(thread_msg_widget)
+        self._schedule_thread_message_link(
+            thread_msg_widget,
+            prefix="Resumed thread",
+            thread_id=history_thread_id,
+        )
+        # 10. Scroll once to bottom after history loads. Leave `immediate`
+        # at its default: `scroll_end()` defers via `call_after_refresh` so
+        # `max_scroll_y` is read once layout has settled. With
+        # `immediate=True` it reads bounds computed before the just-mounted
+        # history is laid out and strands the view short of the newest
+        # message. Validated against Textual 8.2.8; guarded by
+        # `TestResumeScrollPosition`.
+        with suppress(NoMatches):
+            chat = self.query_one("#chat", VerticalScroll)
+            chat.scroll_end(animate=False)
+        # A compact tail may not scroll, so no Scrolled event will start
+        # hydration. Fill only until the transcript is tall enough to
+        # scroll, checking the settled layout after each batch.
+        self.call_after_refresh(self._fill_history_viewport)
+        return True
 
     def _build_message_with_timestamp_footer(
         self, data: MessageData
@@ -23616,14 +23796,29 @@ class DeepAgentsApp(App):
             )
             self._schedule_message_height_measurements([event.widget.id])
 
-    async def _clear_messages(self) -> None:
-        """Clear the transcript while mutation is serialized."""
-        async with self._transcript_mutation_lock:
-            await self._clear_messages_unlocked()
+    async def _clear_messages(self, *, keep_queued: bool = False) -> None:
+        """Clear the transcript while mutation is serialized.
 
-    async def _clear_messages_unlocked(self) -> None:
-        """Clear the messages area and message store."""
+        Args:
+            keep_queued: Leave the placeholders of queued prompts mounted.
+        """
+        async with self._transcript_mutation_lock:
+            await self._clear_messages_unlocked(keep_queued=keep_queued)
+
+    async def _clear_messages_unlocked(self, *, keep_queued: bool = False) -> None:
+        """Clear the messages area and message store.
+
+        Args:
+            keep_queued: Leave the placeholders of queued prompts mounted. Their
+                prompts are still pending, so a caller that redraws the same
+                thread must not drop them.
+        """
         self._transcript_generation += 1
+        # The screen no longer shows what the local paint put there.
+        if self._local_history_task is not None:
+            self._local_history_task.cancel()
+            self._local_history_task = None
+        self._local_history = None
         self._agent_status.start_new_conversation()
         # Drop buffered `!` shell output so it never leaks across a thread
         # reset, switch, or resume.
@@ -23646,10 +23841,19 @@ class DeepAgentsApp(App):
         # Same reasoning for the startup `-m` placeholder: remove_children()
         # below detaches its widget, so the pointer must not outlive it or
         # `_sync_status_queued`'s `+1` would strand the queued count.
-        self._initial_prompt_queued_widget = None
+        if not keep_queued:
+            self._initial_prompt_queued_widget = None
         try:
             messages = self.query_one("#messages", Container)
-            await messages.remove_children()
+            await messages.remove_children(
+                [
+                    child
+                    for child in messages.children
+                    if not isinstance(child, QueuedUserMessage)
+                ]
+                if keep_queued
+                else "*"
+            )
         except NoMatches:
             logger.warning(
                 "Messages container (#messages) not found during clear; "
@@ -24614,6 +24818,8 @@ class DeepAgentsApp(App):
             self._agent_worker.cancel()
         if self._git_branch_refresh_task is not None:
             self._git_branch_refresh_task.cancel()
+        if self._local_history_task is not None:
+            self._local_history_task.cancel()
         for task in self._thread_name_tasks.values():
             task.cancel()
         self._terminal_title.restore()

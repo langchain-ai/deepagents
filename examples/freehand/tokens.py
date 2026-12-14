@@ -12,7 +12,12 @@ from langchain.agents.middleware import (
     wrap_model_call,
 )
 from langchain_core.callbacks import UsageMetadataCallbackHandler
-from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.messages.utils import count_tokens_approximately as estimate
 from langchain_core.outputs import LLMResult
 
@@ -94,12 +99,7 @@ def meter(usage: TrialUsage) -> AgentMiddleware:
         original = request.system_message
         messages = [original, *request.messages] if original else request.messages
         status = usage.status(estimate(messages))
-        prompt = SystemMessage(
-            content_blocks=[
-                *(original.content_blocks if original else []),
-                {"type": "text", "text": "\n\n" + status},
-            ]
-        )
-        return handler(request.override(system_message=prompt))
+        report = HumanMessage(content=f"[Runtime usage] {status}")
+        return handler(request.override(messages=[*request.messages, report]))
 
     return token_meter

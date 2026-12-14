@@ -25,12 +25,15 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
     if arm != "stock":
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
-        assert prompt.startswith(runner.PROMPT)
-        assert ("Turn 1;" in prompt) == (arm == "metered")
+        assert prompt == runner.PROMPT
     else:
         assert {"execute", "read_file", "task"} <= tools
     assert runner.passed(str(result["answer"]), {"east": 56, "west": 83})
-    assert model.invoke.call_args.args[0][-1].text == runner.TASK
+    messages = model.invoke.call_args.args[0]
+    if arm == "metered":
+        assert messages[-1].text.startswith("[Runtime usage] Turn 1;")
+        messages = messages[:-1]
+    assert messages[-1].text == runner.TASK
 
 
 def test_cleanup_on_failure() -> None:

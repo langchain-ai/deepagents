@@ -55,6 +55,15 @@ def test_note_follows_each_tool_turn_with_running_totals() -> None:
     assert messages[-1].text == "done"
 
 
+def test_context_window_comes_from_the_model_profile() -> None:
+    model = GenericFakeChatModel(messages=iter([_tool_turn("a", 1000, 0), AIMessage(content="done")]))
+    model.profile = {"max_input_tokens": 128_000}
+    agent = create_agent(model=model, tools=[lookup], middleware=[MeterMiddleware()])
+    messages = agent.invoke({"messages": [HumanMessage("go")]})["messages"]
+
+    assert _notes(messages)[0].startswith("[meter] turn 1 | context 1,050 / 128,000 tokens | ")
+
+
 def test_no_note_when_the_model_answers_without_tools() -> None:
     messages = _run(MeterMiddleware(), [AIMessage(content="done")])
     assert _notes(messages) == []

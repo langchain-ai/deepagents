@@ -20,6 +20,10 @@ from langchain.agents.middleware.types import AgentMiddleware, AgentState, Priva
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langchain_core.language_models import BaseChatModel
     from langgraph.runtime import Runtime
 
 METER_MESSAGE_SOURCE = "meter"
@@ -75,7 +79,7 @@ class MeterMiddleware(AgentMiddleware[MeterState, Any, Any]):
         from deepagents import create_deep_agent
         from deepagents.middleware import MeterMiddleware
 
-        agent = create_deep_agent(middleware=[MeterMiddleware(context_window=200_000, max_minutes=30)])
+        agent = create_deep_agent(middleware=[MeterMiddleware(max_minutes=30)])
         ```
     """
 
@@ -93,6 +97,8 @@ class MeterMiddleware(AgentMiddleware[MeterState, Any, Any]):
 
         Args:
             context_window: The model's context window in tokens, shown next to the context size.
+
+                Read from the model profile's `max_input_tokens` when not given.
             max_turns: Turn budget to report against. The middleware never stops the run.
             max_minutes: Time budget, in minutes, to report against. The middleware never stops the run.
             warn_at: Share of a budget, between 0 and 1, after which the note adds `budget nearly used`.
@@ -108,6 +114,7 @@ class MeterMiddleware(AgentMiddleware[MeterState, Any, Any]):
             msg = "warn_at must be greater than 0 and at most 1"
             raise ValueError(msg)
         self.context_window = context_window
+        self._profile_window: int | None = None
         self.max_turns = max_turns
         self.max_minutes = max_minutes
         self.warn_at = warn_at
@@ -146,6 +153,24 @@ class MeterMiddleware(AgentMiddleware[MeterState, Any, Any]):
         """Add the meter note before the next model call (async version)."""
         return self.before_model(state, runtime)
 
+    def wrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelResponse:
+        """Remember the request model's context window for the next note."""
+        self._profile_window = _profile_window(request.model)
+        return handler(request)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        """Remember the request model's context window for the next note (async version)."""
+        self._profile_window = _profile_window(request.model)
+        return await handler(request)
+
     def status_line(self, totals: MeterTotals) -> str:
         """Format the note the model sees.
 
@@ -156,7 +181,8 @@ class MeterMiddleware(AgentMiddleware[MeterState, Any, Any]):
             The one-line status.
         """
         minutes = (time.time() - totals["started_at"]) / 60
-        size = f"{totals['context_tokens']:,}" + (f" / {self.context_window:,}" if self.context_window else "")
+        window = self.context_window or self._profile_window
+        size = f"{totals['context_tokens']:,}" + (f" / {window:,}" if window else "")
         parts = [
             f"[meter] turn {totals['turns']}",
             f"context {size} tokens",
@@ -194,3 +220,10 @@ def _add_usage(totals: MeterTotals, message: AIMessage) -> MeterTotals:
         cached_tokens=totals["cached_tokens"] + cached,
         output_tokens=totals["output_tokens"] + output_tokens,
     )
+
+
+def _profile_window(model: BaseChatModel) -> int | None:
+    """Return the model profile's `max_input_tokens`, if it has one."""
+    profile = getattr(model, "profile", None)
+    limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
+    return limit if isinstance(limit, int) else None

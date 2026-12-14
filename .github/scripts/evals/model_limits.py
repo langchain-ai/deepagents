@@ -31,15 +31,19 @@ PROFILE_OVERRIDES: dict[str, dict[str, int]] = {
 def limits(spec: str, profile: Mapping[str, object]) -> tuple[int | None, int | None]:
     """Return `(max_input_tokens, max_output_tokens)` for `spec`.
 
-    Overrides win over the profile, field by field.
+    Overrides win over the profile, field by field. An output limit that fills
+    95% of the window or more, as some catalogs list, is capped at a quarter of
+    the window, matching the SDK's summarization budget: harnesses set the
+    output aside from the window, and a full-window output leaves no input.
     """
     merged = {**profile, **PROFILE_OVERRIDES.get(spec, {})}
     window = merged.get("max_input_tokens")
     output = merged.get("max_output_tokens")
-    return (
-        window if isinstance(window, int) else None,
-        output if isinstance(output, int) else None,
-    )
+    window = window if isinstance(window, int) else None
+    output = output if isinstance(output, int) else None
+    if window is not None and output is not None and output >= int(window * 0.95):
+        output = window // 4
+    return window, output
 
 
 def load_profile(spec: str) -> Mapping[str, object]:

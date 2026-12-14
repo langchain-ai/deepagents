@@ -200,7 +200,8 @@ def render_comment(collector: Collector) -> str:
         shown = "—" if score is None else f"{score:.1%}"
         lines.append(
             f"- `{row['benchmark']}` / `{row['model']}` / `{row['harness']}`: "
-            f"{shown} from run [{row['run_id']}]({row['run_url']})"
+            f"{shown} from run [{row['run_id']}]"
+            f"(https://github.com/{collector.repo}/actions/runs/{row['run_id']})"
         )
     if not collector.rows:
         lines.append("Nothing was published.")

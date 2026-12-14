@@ -40,7 +40,6 @@ def _run_row(run_id: str, harness: str = "bare", **overrides: Any) -> dict[str, 
         "benchmark": "harvey",
         "model": "anthropic:claude-opus-5-5",
         "harness": harness,
-        "run_url": f"https://github.com/{REPO}/actions/runs/{run_id}",
         "score": 0.6,
         "n_trials": 40,
         "workflow": "📊 Evals - Harbor",
@@ -183,7 +182,9 @@ def test_approved_run_is_published_with_who_approved_it(
     assert list(row) == [
         c["name"] for c in json.loads((tmp_path / "results.schema.json").read_text())
     ]
-    assert "60.0% from run [101]" in comment
+    assert (
+        f"60.0% from run [101](https://github.com/{REPO}/actions/runs/101)" in comment
+    )
 
 
 def test_later_approval_replaces_earlier_for_the_same_setup(

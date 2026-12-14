@@ -5129,19 +5129,17 @@ class TestDiscoveryDeadline:
         mcp_servers.register("stuck", "tool")
         release = asyncio.Event()
 
-        async def stubborn(_client: StatefulProxyClient) -> list[Tool]:
+        async def stubborn(client: StatefulProxyClient) -> StatefulProxyClient:
             try:
                 await asyncio.Event().wait()
             finally:
                 await release.wait()
-            return []
+            return client
 
         with (
             patch("deepagents_code.mcp_tools._check_stdio_server"),
-            patch.object(StatefulProxyClient, "list_tools", stubborn),
-            patch.object(
-                module, "_server_startup_timeouts", lambda _i: {"stuck": 0.05}
-            ),
+            patch.object(StatefulProxyClient, "__aenter__", stubborn),
+            patch.object(module, "_server_startup_timeouts", lambda _i: {"stuck": 0.5}),
         ):
             _tools, manager, infos = await asyncio.wait_for(
                 _load_tools_from_config({"mcpServers": {"stuck": {"command": "node"}}}),

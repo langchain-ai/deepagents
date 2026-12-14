@@ -7,7 +7,10 @@ from typing import TYPE_CHECKING, ClassVar
 from textual.geometry import Region
 from textual.widget import Widget
 
-from deepagents_code.tui.widgets._links import open_checked_url_async
+from deepagents_code.tui.widgets._links import (
+    open_checked_url_async,
+    update_link_tooltip,
+)
 from deepagents_code.tui.widgets.final_markdown._layout import Theme, layout
 from deepagents_code.tui.widgets.final_markdown._parse import parse
 from deepagents_code.tui.widgets.final_markdown._stream import (
@@ -21,6 +24,7 @@ from deepagents_code.tui.widgets.final_markdown._visual import (
 )
 
 if TYPE_CHECKING:
+    from rich.style import Style
     from textual.selection import Selection
     from textual.strip import Strip
     from textual.visual import Visual
@@ -342,6 +346,13 @@ class FinalMarkdown(Widget):
             pieces.append((row.joiner if pieces else "") + text)
             blank = False
         return "".join(pieces).rstrip("\n"), "\n"
+
+    def watch_hover_style(
+        self, previous_hover_style: Style, hover_style: Style
+    ) -> None:
+        """Preview the destination of the link under the pointer."""
+        super().watch_hover_style(previous_hover_style, hover_style)
+        update_link_tooltip(self, hover_style)
 
     async def action_link(self, href: str) -> None:
         """Open a clicked link with the shared URL safety check.

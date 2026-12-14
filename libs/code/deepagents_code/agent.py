@@ -2910,6 +2910,10 @@ def create_cli_agent(
 
         headless_mcp_names = gated_mcp_tool_names(mcp_tools)
 
+    # Skills load from the host filesystem, which only a local shell can reach;
+    # a remote sandbox runs commands where those paths don't exist.
+    can_execute_skill_scripts = sandbox is None and enable_shell
+
     def _subagent_cli_middleware(
         *,
         has_explicit_model: bool,
@@ -2986,6 +2990,7 @@ def create_cli_agent(
                     sources=skill_sources,
                     path_base=effective_cwd,
                     tools=skill_tools,
+                    can_execute_scripts=can_execute_skill_scripts,
                 ),
             )
         if provider_tool_search and mcp_tools:
@@ -3205,6 +3210,7 @@ def create_cli_agent(
             sources=skill_sources,
             path_base=effective_cwd,
             tools=skill_tools,
+            can_execute_scripts=can_execute_skill_scripts,
         )
         agent_middleware.append(skills_middleware)
         instruction_middleware.append(skills_middleware)

@@ -42,6 +42,30 @@ def test_skill_source_explanation_in_agent_and_context_doctor() -> None:
         assert "{skill_script_usage}" not in prompt
 
 
+def test_skill_script_guidance_follows_shell_access() -> None:
+    template = (
+        "{skills_locations}{skills_load_warnings}{skills_list}\n{skill_script_usage}"
+    )
+    request = ModelRequest(
+        model=GenericFakeChatModel(messages=iter([])),
+        messages=[],
+        state={"messages": []},
+    )
+    for can_execute in (True, False):
+        middleware = PluginSkillsMiddleware(
+            backend=FilesystemBackend(),
+            sources=[],
+            system_prompt=template,
+            can_execute_scripts=can_execute,
+        )
+        result = middleware.modify_request(request)
+        assert result.system_message is not None
+        assert (
+            "Run scripts with `execute`" in result.system_message.text
+        ) is can_execute
+        assert "{skill_script_usage}" not in result.system_message.text
+
+
 def test_format_memory_prompt_strips_html_comments() -> None:
     prompt = format_memory_prompt(
         [("AGENTS.md", "visible<!-- secret marker -->\ntext")],

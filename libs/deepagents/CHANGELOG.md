@@ -2,6 +2,33 @@
 
 # Deep Agents Changelog
 
+## [0.7.51](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.50...deepagents==0.7.51) (2026-12-14)
+
+### Bug Fixes
+
+- Fixed automatic summaries to reuse the agent's cached prompt ([#8424](https://github.com/langchain-ai/deepagents/pull/8424)).
+- Corrected SDK guidance for supporting files and scripts ([#7829](https://github.com/langchain-ai/deepagents/pull/7829)).
+
+## [0.7.50](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.49...deepagents==0.7.50) (2026-12-14)
+
+### Features
+
+- Enable prompt caching for Claude through LangSmith Gateway ([#8472](https://github.com/langchain-ai/deepagents/pull/8472)).
+
+### Bug Fixes
+
+- Raise minimum dependency versions to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/pull/8346)).
+
+### Dependencies
+
+- `langchain`: `>=1.5.3,<2.0.0` → `>=1.6.0,<2.0.0`
+- `langchain-anthropic`: `>=1.9.0,<2.0.0` → `>=1.9.1,<2.0.0`
+- `langchain-aws`: `>=1.10.2,<2.0.0` → `>=1.10.3,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.2,<2.0.0` → `>=1.9.4,<2.0.0`
+- `langchain-quickjs`: `>=0.4.0` → `>=0.4.2` (`quickjs` extra)
+- `langgraph`: `>=1.3.2,<2.0.0` → `>=1.3.3,<2.0.0`
+- `langsmith`: `>=0.16.11` → `>=0.16.12`
+
 ## [0.7.49](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.48...deepagents==0.7.49) (2026-12-10)
 
 ### Bug Fixes

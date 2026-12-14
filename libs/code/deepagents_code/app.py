@@ -3564,6 +3564,7 @@ class DeepAgentsApp(App):
         ),
         Binding("ctrl+d", "quit_app", "Quit", show=False, priority=True),
         Binding("ctrl+t", "toggle_subagent_panel", "Toggle Subagents", show=False),
+        Binding("f2", "edit_thread_name", "Edit Thread Name", show=False),
         # `check_action` steps this binding aside (returns `False`) while a
         # `DebugConsoleScreen` is active so the console's own `shift+tab`
         # reverse-focus traversal runs instead; keep the action name in sync
@@ -3932,7 +3933,6 @@ class DeepAgentsApp(App):
         """Thread that `_thread_name` belongs to, so reloads of it keep the name."""
         self._thread_name_revision = 0
         self._thread_name_tasks: dict[str, asyncio.Task[None]] = {}
-        self._pending_thread_name_proposal: tuple[str, str] | None = None
         self._auto_named_threads: set[str] = set()
         self._thread_response_completed: dict[str, bool] = {}
         from deepagents_code.model_config import load_terminal_tab_title
@@ -5400,7 +5400,6 @@ class DeepAgentsApp(App):
         self._terminal_title.start()
         self._update_terminal_title()
         self._agent_status.start()
-        self.screen_change_signal.subscribe(self, self._on_thread_name_screen_change)
         self.app_resume_signal.subscribe(self, self._on_terminal_resume)
 
         chat = self.query_one("#chat", VerticalScroll)
@@ -15717,7 +15716,12 @@ class DeepAgentsApp(App):
         skills = list(self._discovered_skills)
         skills_prompt = None
         try:
-            skills_prompt = format_skills_prompt(skills, sources=skill_sources)
+            skills_prompt = format_skills_prompt(
+                skills,
+                sources=skill_sources,
+                can_execute_scripts=self._sandbox_type is None
+                and bool((self._server_kwargs or {}).get("enable_shell", True)),
+            )
         except Exception:
             logger.exception("Failed to format skills for /context-doctor")
         provider_tokens, conversation_tokens = await self._get_context_usage_counts()
@@ -18757,6 +18761,7 @@ class DeepAgentsApp(App):
                 f"  Ctrl+G          {editor_help}\n"
                 "  Ctrl+R          Search and reuse submitted prompts\n"
                 "                  (press again for the full-screen view)\n"
+                "  F2              Edit the current thread name\n"
                 "  Ctrl+N          Review pending notifications\n"
                 "  Ctrl+T          Toggle the subagent panel\n"
                 "  Ctrl+\\          Toggle the debug console\n"
@@ -20431,15 +20436,14 @@ class DeepAgentsApp(App):
                 screen.refresh_threads()
 
     async def _save_thread_name(self, thread_id: str, name: str) -> None:
-        """Save a manual name only while its originating thread is active."""
+        """Save an explicit rename only while its originating thread is active."""
         from deepagents_code.sessions import rename_thread
 
         if thread_id != self._lc_thread_id or self._exiting:
             return
-        # Invalidate callbacks already queued for refresh before saving yields.
         self._thread_name_revision += 1
-        self._pending_thread_name_proposal = None
-        if pending := self._thread_name_tasks.get(thread_id):
+        pending = self._thread_name_tasks.get(thread_id)
+        if pending is not None and pending is not asyncio.current_task():
             pending.cancel()
         try:
             if not await rename_thread(thread_id, name):
@@ -20453,7 +20457,11 @@ class DeepAgentsApp(App):
                 self._thread_name = name
                 self._thread_name_owner = thread_id
                 self._update_terminal_title()
-                self.notify(f"Thread renamed: {name}", markup=False)
+                async with self._transcript_mutation_lock:
+                    if self._tui_started and thread_id == self._lc_thread_id:
+                        await self._mount_message_unlocked(
+                            AppMessage(f"Thread renamed: {name} (F2 to edit)")
+                        )
         except Exception as exc:
             logger.warning("Could not save thread name", exc_info=True)
             self.notify(
@@ -20461,7 +20469,7 @@ class DeepAgentsApp(App):
             )
 
     async def _rename_current_thread(self, name: str) -> None:
-        """Apply an explicit name or generate an editable proposal."""
+        """Apply a supplied or generated name to the current thread."""
         from deepagents_code.model_config import load_thread_config
         from deepagents_code.sessions import validate_thread_name
 
@@ -20534,7 +20542,6 @@ class DeepAgentsApp(App):
                 self.notify("A thread name is already being generated.")
             return
         self._thread_name_revision += 1
-        self._pending_thread_name_proposal = None
         task = asyncio.create_task(
             self._generate_thread_name(
                 thread_id,
@@ -20585,7 +20592,7 @@ class DeepAgentsApp(App):
         automatic: bool,
         model_params: dict[str, object] | None = None,
     ) -> None:
-        """Generate off the message pump, then persist or offer a proposal."""
+        """Generate and save a thread name off the message pump."""
         from langchain_core.messages.utils import convert_to_messages
 
         from deepagents_code.btw_cost import answer_with_cost
@@ -20631,10 +20638,8 @@ class DeepAgentsApp(App):
                         self._refresh_thread_name_selectors()
                     if thread_id == self._lc_thread_id:
                         await self._load_thread_name()
-                elif thread_id == self._lc_thread_id and not self._exiting:
-                    self.call_after_refresh(
-                        self._offer_thread_name, thread_id, name, revision
-                    )
+                elif revision == self._thread_name_revision:
+                    await self._save_thread_name(thread_id, name)
         except Exception as exc:
             logger.warning("Thread name generation failed", exc_info=True)
             if not automatic and thread_id == self._lc_thread_id and not self._exiting:
@@ -20672,35 +20677,15 @@ class DeepAgentsApp(App):
         except Exception:
             logger.warning("Could not refresh thread naming costs", exc_info=True)
 
-    def _offer_thread_name(self, thread_id: str, name: str, revision: int) -> None:
-        """Offer a proposal only on its original thread after other modals unwind."""
-        if (
-            revision != self._thread_name_revision
-            or thread_id != self._lc_thread_id
-            or self._exiting
-        ):
-            return
-        self._pending_thread_name_proposal = (thread_id, name)
-        self._show_pending_thread_name()
-
-    def _on_thread_name_screen_change(self, _screen: Screen) -> None:
-        """Retry deferred proposals after modal dismissal callbacks finish."""
-        if self._pending_thread_name_proposal is not None:
-            self.call_after_refresh(self._show_pending_thread_name)
-
-    def _show_pending_thread_name(self) -> None:
-        """Show the pending proposal once the chat screen owns input again."""
+    def action_edit_thread_name(self) -> None:
+        """Open the thread name editor on demand."""
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 
-        if self._pending_thread_name_proposal is None:
+        thread_id = self._lc_thread_id
+        if not thread_id:
+            self.notify("Send a message before naming this thread.")
             return
-        thread_id, name = self._pending_thread_name_proposal
-        if thread_id != self._lc_thread_id or self._exiting:
-            self._pending_thread_name_proposal = None
-            return
-        if isinstance(self.screen, ModalScreen):
-            return
-        self._pending_thread_name_proposal = None
+        name = self._thread_name if self._thread_name_owner == thread_id else ""
 
         def apply_name(result: str | None) -> None:
             if result is not None:
@@ -28307,6 +28292,10 @@ class DeepAgentsApp(App):
                 active screen or default key handling take the key); `True` to
                 leave it enabled.
         """
+        if action == "edit_thread_name":
+            return isinstance(self.screen, _MainScreen) and not (
+                self._thread_switching or self._exiting
+            )
         if action == "open_prompt_clipboard":
             return not self._prompt_clipboard_blocked()
         if action == "open_notifications":
@@ -32479,7 +32468,6 @@ class DeepAgentsApp(App):
         async with self._environment_mutation_lock:
             # Naming clients resolve provider defaults lazily. Cancel and drain
             # old-workspace requests before any new connection settings load.
-            self._pending_thread_name_proposal = None
             tasks = list(self._thread_name_tasks.values())
             for task in tasks:
                 task.cancel()

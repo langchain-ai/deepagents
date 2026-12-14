@@ -176,7 +176,12 @@ def test_langsmith_link_compares_only_experiments_of_one_dataset(
 
 @pytest.mark.parametrize(
     ("score", "mark"),
-    [(0.60, "🟢 +2.0"), (0.575, "⚪ -0.5"), (0.55, "🔴 -3.0")],
+    [
+        (0.62, "🟢 +4.0"),
+        (0.60, "+2.0 <sub>within noise</sub>"),
+        (0.575, "-0.5 <sub>within noise</sub>"),
+        (0.55, "🔴 -3.0"),
+    ],
 )
 def test_change_is_marked_up_down_or_noise(
     mod: ModuleType, score: float, mark: str

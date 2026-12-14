@@ -23,8 +23,8 @@ from typing import Any
 
 KEY = ("benchmark", "model", "harness")
 MARKER = "<!-- harness-benchmark-run -->"
-# A change smaller than this many points is marked as noise rather than up/down.
-NOISE_PTS = 1.0
+# A change smaller than this many points is shown as within noise, not up/down.
+NOISE_PTS = 3.0
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -59,15 +59,18 @@ def _dollars(value: float | None) -> str:
 def score_cell(current: float | None, baseline: float | None) -> str:
     """Return the score with its change from the published one.
 
-    The change is marked up (🟢), down (🔴) or within noise (⚪); 🆕 means
-    nothing is published for this setup yet.
+    A change of `NOISE_PTS` or more is marked up (🟢) or down (🔴); a smaller
+    one is shown plain and labeled within noise. 🆕 means nothing is published
+    for this setup yet.
     """
     if current is None:
         return "—"
     if baseline is None:
         return f"**{_percent(current)}** 🆕"
-    points = (current - baseline) * 100
-    mark = "🟢" if points >= NOISE_PTS else "🔴" if points <= -NOISE_PTS else "⚪"
+    points = round((current - baseline) * 100, 1)  # compare what is shown
+    if abs(points) < NOISE_PTS:
+        return f"**{_percent(current)}** {points:+.1f} <sub>within noise</sub>"
+    mark = "🟢" if points > 0 else "🔴"
     return f"**{_percent(current)}** {mark} {points:+.1f}"
 
 
@@ -132,7 +135,8 @@ def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> 
             f"Commit `{sha}` on `{first.get('branch')}`. **Published** is what the "
             "Hex dashboard shows now, from main. Score is the mean reward, with "
             "errored trials counted as 0. 🟢 / 🔴: up or down "
-            f"{NOISE_PTS:g} pt or more from the published score; ⚪: within that. "
+            f"{NOISE_PTS:g} points or more from the published score; smaller "
+            "changes are within run-to-run noise. "
             "**compare** opens "
             "this run and the published one side by side in LangSmith, task by task."
         ),

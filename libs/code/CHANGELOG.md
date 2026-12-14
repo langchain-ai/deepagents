@@ -2,6 +2,13 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.25](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.24...deepagents-code==0.2.25) (2026-12-14)
+
+### Bug Fixes
+
+- Show recommended models in the ACP model picker ([#8451](https://github.com/langchain-ai/deepagents/pull/8451)).
+- Refresh Auto classifier recommendations ([#8456](https://github.com/langchain-ai/deepagents/pull/8456)).
+
 ## [0.2.24](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.23...deepagents-code==0.2.24) (2026-12-13)
 
 ### Features

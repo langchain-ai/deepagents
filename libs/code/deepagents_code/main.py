@@ -3687,7 +3687,10 @@ async def _run_acp_cli_async(
         is_memory_auto_save_enabled,
         resolve_auto_classifier_model_for_provider,
     )
+    from deepagents_code.config_manifest import is_provider_package_installed
     from deepagents_code.model_config import (
+        RECOMMENDED_MODELS,
+        ModelConfig,
         ModelConfigError,
         ModelNotAllowedError,
         get_available_models,
@@ -3730,6 +3733,20 @@ async def _run_acp_cli_async(
     with contextlib.suppress(ModelNotAllowedError):
         save_recent_model(resolved_spec)
     touch_recent_model(resolved_spec)
+
+    config = ModelConfig.load()
+    by_provider = {
+        provider: names.copy() for provider, names in get_available_models().items()
+    }
+    for spec in RECOMMENDED_MODELS:
+        if not config.is_model_allowed(spec):
+            continue
+        provider, _, name = spec.partition(":")
+        if provider in by_provider or (
+            config.is_provider_enabled(provider)
+            and is_provider_package_installed(provider)
+        ):
+            by_provider.setdefault(provider, []).append(name)
     models = [
         {"value": spec, "name": spec}
         for spec in dict.fromkeys(
@@ -3737,7 +3754,7 @@ async def _run_acp_cli_async(
                 resolved_spec,
                 *(
                     f"{provider}:{model}"
-                    for provider, available in get_available_models().items()
+                    for provider, available in by_provider.items()
                     for model in available
                 ),
             ]

@@ -120,7 +120,7 @@ class TestSubagentMiddlewareInit:
         assert "state_schema" in create_hints
         assert "return" in create_hints
 
-    def test_create_sub_agent_defaults_to_empty_system_prompt(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_create_sub_agent_defaults_to_no_system_prompt(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, object] = {}
 
         def fake_create_agent(model: object, **kwargs: object) -> object:
@@ -140,7 +140,7 @@ class TestSubagentMiddlewareInit:
             }
         )
 
-        assert captured["system_prompt"] == ""
+        assert captured["system_prompt"] is None
 
     def test_rejects_invalid_subagent_mode(self) -> None:
         invalid_spec: Any = {

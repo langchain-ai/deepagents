@@ -76,7 +76,6 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Never, NotRequired, cast
 
-from langchain.agents.middleware.internal_call_transformer import internal_call_metadata
 from langchain.agents.middleware.summarization import (
     _DEFAULT_MESSAGES_TO_KEEP,
     _DEFAULT_TRIM_TOKEN_LIMIT,
@@ -2131,7 +2130,7 @@ def _constrains_reply(request: ModelRequest) -> bool:
 @contextmanager
 def _summary_call_config() -> Generator[None]:
     """Tag the summary model call as internal, so it is neither streamed nor kept."""
-    extra: RunnableConfig = {"metadata": {"lc_source": "summarization", **internal_call_metadata()}, "tags": [TAG_NOSTREAM]}
+    extra: RunnableConfig = {"metadata": {"lc_source": "summarization"}, "tags": [TAG_NOSTREAM]}
     token = var_child_runnable_config.set(merge_configs(ensure_config(), extra))
     try:
         yield

@@ -40,6 +40,12 @@ def _system_message_as_text(message: SystemMessage) -> str:
     return str(message.text).rstrip("\n") + "\n"
 
 
+def _system_prompt_as_text(messages: list[Any]) -> str:
+    """Render the system prompt a model call received; none renders as a blank line."""
+    system_messages = [m for m in messages if isinstance(m, SystemMessage)]
+    return _system_message_as_text(system_messages[0]) if system_messages else "\n"
+
+
 def _invoke_for_snapshot(agent: object, payload: dict[str, Any]) -> None:
     """Invoke the agent and tolerate fake-model exhaustion after the first call."""
     try:
@@ -102,13 +108,11 @@ def test_system_prompt_snapshot_with_execute(snapshots_dir: Path, *, update_snap
     )
 
     messages = history[0]["messages"]
-    system_messages = [m for m in messages if isinstance(m, SystemMessage)]
-    assert len(system_messages) >= 1
 
     snapshot_path = snapshots_dir / "system_prompt_with_execute.md"
     _assert_snapshot(
         snapshot_path,
-        _system_message_as_text(system_messages[0]),
+        _system_prompt_as_text(messages),
         update_snapshots=update_snapshots,
     )
 
@@ -248,13 +252,11 @@ def test_system_prompt_snapshot_without_execute(snapshots_dir: Path, *, update_s
     )
 
     messages = history[0]["messages"]
-    system_messages = [m for m in messages if isinstance(m, SystemMessage)]
-    assert len(system_messages) >= 1
 
     snapshot_path = snapshots_dir / "system_prompt_without_execute.md"
     _assert_snapshot(
         snapshot_path,
-        _system_message_as_text(system_messages[0]),
+        _system_prompt_as_text(messages),
         update_snapshots=update_snapshots,
     )
 
@@ -337,13 +339,11 @@ def test_system_prompt_snapshot_with_sync_and_async_subagents(snapshots_dir: Pat
     )
 
     messages = history[0]["messages"]
-    system_messages = [m for m in messages if isinstance(m, SystemMessage)]
-    assert len(system_messages) >= 1
 
     snapshot_path = snapshots_dir / "system_prompt_with_sync_and_async_subagents.md"
     _assert_snapshot(
         snapshot_path,
-        _system_message_as_text(system_messages[0]),
+        _system_prompt_as_text(messages),
         update_snapshots=update_snapshots,
     )
 

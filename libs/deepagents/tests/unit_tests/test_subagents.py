@@ -1993,6 +1993,44 @@ class TestSubAgents:
         assert saw_parent_model_update, "Should have seen the parent final model update in the stream"
         assert seen_agent_names == {"supervisor", "worker"}
 
+    def test_forked_subagent_gets_no_system_message_when_the_parent_has_none(self) -> None:
+        """A fork matches its parent's prefix, so it sends no empty system message either."""
+        parent = GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "task",
+                                "args": {"description": "Continue the conversation", "subagent_type": "worker"},
+                                "id": "call_worker",
+                                "type": "tool_call",
+                            }
+                        ],
+                    ),
+                    AIMessage(content="done"),
+                ]
+            ),
+        )
+        worker = GenericFakeChatModel(messages=iter([AIMessage(content="fork result")]))
+        agent = create_deep_agent(
+            model=parent,
+            subagents=[
+                {
+                    "name": "worker",
+                    "description": "Continues the current conversation.",
+                    "model": worker,
+                    "mode": "fork",
+                }
+            ],
+        )
+
+        agent.invoke({"messages": [HumanMessage(content="hi")]})
+
+        received = worker.call_history[0]["messages"]
+        assert not any(message.type == "system" for message in received)
+
     def test_forked_subagent_messages_are_hidden_unless_subgraphs_requested(self) -> None:
         """A fork receives history once without replaying it into either output stream."""
         history_one = "HISTORY_MESSAGE_ONE"

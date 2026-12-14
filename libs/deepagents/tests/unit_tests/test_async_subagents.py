@@ -39,6 +39,7 @@ from deepagents.middleware.async_subagents import (
 )
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from tests.unit_tests.chat_model import GenericFakeChatModel
+from tests.utils import MINIMAL_PNG_BYTES
 
 
 def _make_spec(name: str = "test-agent", **overrides: Any) -> AsyncSubAgent:
@@ -435,7 +436,7 @@ async def test_nonfork_tools_do_not_reload_media_after_approval(tmp_path: Path, 
 @pytest.mark.parametrize("invocation", ["sync", "async"])
 @pytest.mark.parametrize("edit_target", [False, True])
 async def test_fork_rehydrates_offloaded_media(tmp_path: Path, invocation: str, *, edit_target: bool) -> None:
-    image = b"\x89PNG\r\n\x1a\n uploaded image"
+    image = MINIMAL_PNG_BYTES
     media = [
         {"type": "image", "mime_type": "image/png", "base64": base64.b64encode(image).decode("ascii")},
         {"type": "file", "mime_type": "application/pdf", "base64": base64.b64encode(b"%PDF-1.4 report").decode("ascii")},

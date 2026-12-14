@@ -68,6 +68,7 @@ from deepagents.middleware.filesystem import (
 )
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT, SubAgentMiddleware
+from tests.utils import MINIMAL_PNG_BASE64
 
 
 def _make_backend(files=None):
@@ -2416,7 +2417,7 @@ class TestFilesystemMiddleware:
 
         class ImageBackend(StateBackend):
             def read(self, path, *, offset=0, limit=100):
-                return ReadResult(file_data={"content": "<base64_data>", "encoding": "base64"})
+                return ReadResult(file_data={"content": MINIMAL_PNG_BASE64, "encoding": "base64"})
 
         middleware = FilesystemMiddleware(backend=ImageBackend())
         runtime = ToolRuntime(
@@ -2442,7 +2443,7 @@ class TestFilesystemMiddleware:
             def read(self, path, *, offset=0, limit=100):
                 return ReadResult(
                     file_data={
-                        "content": "<base64_data>",
+                        "content": MINIMAL_PNG_BASE64,
                         "encoding": "base64",
                     }
                 )
@@ -2469,7 +2470,7 @@ class TestFilesystemMiddleware:
         assert isinstance(result.content, list)
         assert result.content[0]["type"] == "image"
         assert result.content[0]["mime_type"] == "image/png"
-        assert result.content[0]["base64"] == "<base64_data>"
+        assert result.content[0]["base64"] == MINIMAL_PNG_BASE64
 
     def test_read_file_base64_unknown_extension_returns_file_block(self):
         """Binary reads route on `encoding`, not the extension map (#3657).

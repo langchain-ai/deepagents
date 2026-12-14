@@ -45,7 +45,13 @@ from deepagents.middleware.subagents import SubAgent, create_sub_agent
 from deepagents.middleware.summarization import create_summarization_tool_middleware
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from tests.unit_tests.chat_model import GenericFakeChatModel as FakeChatModelWithHistory
-from tests.utils import SampleMiddlewareWithTools, SampleMiddlewareWithToolsAndState, assert_all_deepagent_qualities
+from tests.utils import (
+    ALT_PNG_BYTES,
+    MINIMAL_PNG_BYTES,
+    SampleMiddlewareWithTools,
+    SampleMiddlewareWithToolsAndState,
+    assert_all_deepagent_qualities,
+)
 
 
 class SystemMessageCapturingMiddleware(AgentMiddleware):
@@ -1402,7 +1408,7 @@ class TestDeepAgentEndToEnd:
 
     def test_deep_agent_read_image_file(self, tmp_path: Path, backend: BackendProtocol) -> None:
         """Test that reading an image returns a ToolMessage with content blocks."""
-        img_bytes = b"\x89PNG\r\n\x1a\n fake image data"
+        img_bytes = MINIMAL_PNG_BYTES
 
         starter_files = None
         if isinstance(backend, FilesystemBackend):
@@ -1446,7 +1452,7 @@ class TestDeepAgentEndToEnd:
         assert "base64" in tm.content[0]
 
 
-_OFFLOAD_PNG = b"\x89PNG\r\n\x1a\n fake image data"
+_OFFLOAD_PNG = MINIMAL_PNG_BYTES
 _OFFLOAD_PNG_B64 = base64.b64encode(_OFFLOAD_PNG).decode("ascii")
 _OFFLOAD_PNG_DIGEST = hashlib.sha256(_OFFLOAD_PNG).hexdigest()
 
@@ -1579,7 +1585,7 @@ class TestBinaryContentOffload:
 
     def test_resumed_thread_batches_downloads_for_multiple_blobs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
-        other = b"\x89PNG\r\n\x1a\n another image"
+        other = ALT_PNG_BYTES
         (tmp_path / "a.png").write_bytes(_OFFLOAD_PNG)
         (tmp_path / "b.png").write_bytes(other)
         # Pre-create `blobs/` so the concurrent uploads don't race on creating it. On Windows,
@@ -1685,7 +1691,7 @@ class TestBinaryContentOffload:
             middleware=[FilesystemMiddleware(backend=backend, offload_binary_content=False)],
             checkpointer=checkpointer,
         ).invoke({"messages": [self._human_image()]}, config)
-        other = b"\x89PNG\r\n\x1a\n another image"
+        other = ALT_PNG_BYTES
         second = HumanMessage(content=[{"type": "image", "mime_type": "image/png", "base64": base64.b64encode(other).decode("ascii")}])
 
         agent = self._agent(backend, FixedGenericFakeChatModel(messages=iter([AIMessage(content="Another picture.")])), checkpointer)
@@ -5229,7 +5235,7 @@ def _docx_base64() -> str:
 
 
 def _image_base64() -> str:
-    return base64.b64encode(b"\x89PNG\r\n\x1a\n fake image data").decode("ascii")
+    return base64.b64encode(MINIMAL_PNG_BYTES).decode("ascii")
 
 
 def _read_file_agent(
@@ -5327,7 +5333,7 @@ async def test_read_file_invalid_request_fallback(
         "messages": [HumanMessage(content="Read the file")],
         "files": {
             file_path: create_file_data(
-                "invalid" if file_path.endswith(".txt") else _docx_base64(), encoding="utf-8" if file_path.endswith(".txt") else "base64"
+                "invalid" if file_path.endswith(".txt") else _image_base64(), encoding="utf-8" if file_path.endswith(".txt") else "base64"
             )
         },
     }
@@ -5401,7 +5407,9 @@ async def test_read_file_fallback_preserves_previously_accepted_media(*, async_m
     config = {"configurable": {"thread_id": "mixed-files"}}
     inputs = {
         "messages": [HumanMessage(content="Read the files")],
-        "files": {path: create_file_data(_docx_base64(), encoding="base64") for path in ["/valid.png", "/invalid.png"]},
+        # Both reads must be locally valid images so the rejection comes from the
+        # model, which is what this test exercises.
+        "files": {path: create_file_data(_image_base64(), encoding="base64") for path in ["/valid.png", "/invalid.png"]},
     }
     result = await agent.ainvoke(inputs, config) if async_mode else agent.invoke(inputs, config)
     assert result["messages"][-1].content == "done"
@@ -5549,7 +5557,7 @@ class TestMultimodalProfileScrubProfileGatedBlocks:
 
     def test_image_stripped_when_profile_disallows(self) -> None:
         model = FixedGenericFakeChatModel(messages=iter([]), profile={"image_inputs": False})
-        img_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n fake image data").decode("ascii")
+        img_b64 = base64.b64encode(MINIMAL_PNG_BYTES).decode("ascii")
         _read_file_agent(model=model, file_path="/photo.png", file_content=img_b64)
 
         tool_message = _second_call_tool_message(model)
@@ -5573,7 +5581,7 @@ class TestMultimodalProfileScrubProfileGatedBlocks:
     def test_image_stripped_by_tool_message_specific_field(self) -> None:
         """A model may allow images generally but reject them specifically in a `ToolMessage`."""
         model = FixedGenericFakeChatModel(messages=iter([]), profile={"image_inputs": True, "image_tool_message": False})
-        img_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n fake image data").decode("ascii")
+        img_b64 = base64.b64encode(MINIMAL_PNG_BYTES).decode("ascii")
         _read_file_agent(model=model, file_path="/photo.png", file_content=img_b64)
 
         tool_message = _second_call_tool_message(model)

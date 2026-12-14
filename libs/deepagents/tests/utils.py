@@ -1,3 +1,4 @@
+import base64
 from typing import ClassVar
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
@@ -5,6 +6,15 @@ from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langgraph.types import Command
+
+MINIMAL_PNG_BYTES = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+"""A real 1x1 RGBA PNG (69 bytes), the smallest payload `read_file` accepts as an image."""
+
+MINIMAL_PNG_BASE64 = base64.b64encode(MINIMAL_PNG_BYTES).decode("ascii")
+"""`MINIMAL_PNG_BYTES` pre-encoded, for tests that inject a base64 image block."""
+
+ALT_PNG_BYTES = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC")
+"""A second real 1x1 PNG, distinct in content from `MINIMAL_PNG_BYTES`."""
 
 
 def assert_all_deepagent_qualities(agent):

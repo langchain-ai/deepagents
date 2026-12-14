@@ -6,6 +6,7 @@ import base64
 import concurrent.futures
 import contextlib
 import contextvars
+import logging
 import mimetypes
 import threading
 import uuid
@@ -203,6 +204,8 @@ _VIDEO_SAMPLING_RATE: Final = 0.5
 _MULTIMODAL_BLOCK_TYPES: Final = frozenset(_EXTENSION_TO_FILE_TYPE.values())
 """Content block types `read_file` may emit that require multimodal model support."""
 
+logger = logging.getLogger(__name__)
+
 
 def _tool_error(name: str, tool_call_id: str | None, content: str) -> ToolMessage:
     """Build a `ToolMessage` carrying a plain text error."""
@@ -385,6 +388,129 @@ def _get_read_file_type(path: str, *, video_enabled: bool) -> FileType:
     if video_enabled and PurePosixPath(path).suffix.lower() in _VIDEO_EXTRA_EXTENSIONS:
         return "video"
     return file_type
+
+
+PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
+"""Eight-byte magic number every PNG starts with."""
+
+PNG_IEND_CHUNK: Final = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+"""Canonical zero-length `IEND` chunk every complete PNG ends with."""
+
+JPEG_SIGNATURE: Final = b"\xff\xd8\xff"
+"""SOI marker plus a leading segment marker; JPEG always opens with these."""
+
+JPEG_EOI: Final = b"\xff\xd9"
+"""End-of-image marker; a JPEG without it was truncated."""
+
+GIF_SIGNATURES: Final = (b"GIF87a", b"GIF89a")
+"""The only two GIF headers in existence."""
+
+GIF_TRAILER: Final = b";"
+"""GIF stream terminator."""
+
+HEIF_FTYP_BRANDS: Final = frozenset(
+    {
+        b"heic",
+        b"heix",
+        b"hevc",
+        b"hevx",
+        b"heim",
+        b"heis",
+        b"hevm",
+        b"hevs",
+        b"mif1",
+        b"msf1",
+    }
+)
+"""`ftyp` brands that identify an actual HEIF/HEIC still image."""
+
+MAX_IMAGE_SIDE: Final = 100_000
+"""Upper bound on a declared image dimension; beyond this the header is bogus."""
+
+PNG_MIN_BYTES: Final = 33
+"""Signature plus a 13-byte `IHDR` header: below this a PNG cannot hold its first chunk."""
+
+PNG_IHDR_LENGTH: Final = 13
+"""`IHDR` payload length fixed by the PNG spec."""
+
+HEIF_MIN_BYTES: Final = 12
+"""Size box, `ftyp`, and a brand: the shortest possible HEIF header."""
+
+
+def _image_payload_problem(raw: bytes, path: str) -> str | None:  # noqa: C901, PLR0911, PLR0912
+    """Explain why `raw` cannot be the image its extension claims, or `None` when it can.
+
+    Only the header and the trailer are inspected, so the check costs a couple of
+    slices per read while still catching the two ways a fake `.png` reaches a
+    provider: a payload that never was an image, and one truncated mid-file.
+
+    Args:
+        raw: Decoded file bytes.
+        path: Path the bytes were read from; its suffix selects the checks.
+
+    Returns:
+        A short human-readable reason on failure, `None` when the header matches
+        the extension (or the extension is not checked here).
+    """
+    suffix = PurePosixPath(path).suffix.lower()
+    size = len(raw)
+
+    if suffix == ".png":
+        if not raw.startswith(PNG_SIGNATURE):
+            return "PNG signature is missing"
+        if size < PNG_MIN_BYTES:
+            return f"PNG is too short to hold an IHDR chunk ({size} bytes)"
+        if raw[12:16] != b"IHDR" or int.from_bytes(raw[8:12], "big") != PNG_IHDR_LENGTH:
+            return "PNG does not open with an IHDR chunk"
+        width = int.from_bytes(raw[16:20], "big")
+        height = int.from_bytes(raw[20:24], "big")
+        if not 0 < width <= MAX_IMAGE_SIDE or not 0 < height <= MAX_IMAGE_SIDE:
+            return f"PNG header declares an impossible size ({width}x{height})"
+        if b"IDAT" not in raw:
+            return "PNG has no IDAT chunk"
+        if not raw.endswith(PNG_IEND_CHUNK):
+            return "PNG is truncated or has no IEND chunk"
+        return None
+
+    if suffix in {".jpg", ".jpeg"}:
+        if not raw.startswith(JPEG_SIGNATURE):
+            return "JPEG signature is missing"
+        if not raw.endswith(JPEG_EOI):
+            return "JPEG is truncated (no EOI marker)"
+        return None
+
+    if suffix == ".gif":
+        if not raw.startswith(GIF_SIGNATURES):
+            return "GIF signature is missing"
+        if raw[-1:] != GIF_TRAILER:
+            return "GIF is truncated (no trailer byte)"
+        return None
+
+    if suffix == ".webp":
+        if not raw.startswith(b"RIFF") or raw[8:12] != b"WEBP":
+            return "WebP signature is missing"
+        declared = int.from_bytes(raw[4:8], "little") + 8
+        if declared != size:
+            return f"WebP container declares {declared} bytes but the file has {size}"
+        return None
+
+    if suffix in {".heic", ".heif"}:
+        if size < HEIF_MIN_BYTES or raw[4:8] != b"ftyp":
+            return "HEIF/HEIC does not open with an ftyp box"
+        if raw[8:12] not in HEIF_FTYP_BRANDS:
+            return "HEIF/HEIC ftyp brand is not a still-image brand"
+        return None
+
+    return None
+
+
+def _image_block_problem(base64_content: str, path: str) -> str | None:
+    """Validate a base64 image payload emitted for `path`; `None` when it is usable."""
+    try:
+        raw = base64.b64decode(base64_content, validate=True)
+    except (BinasciiError, ValueError) as exc:
+        return f"payload is not valid base64 ({exc})"
+    return _image_payload_problem(raw, path)
 
 
 @dataclass
@@ -2284,7 +2410,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             args_schema=LsSchema,
         )
 
-    def _create_read_file_tool(self) -> BaseTool:  # noqa: C901
+    def _create_read_file_tool(self) -> BaseTool:  # noqa: C901, PLR0915
         """Create the read_file tool."""
         video_enabled = video_dependencies_available()
         default_description = READ_FILE_VIDEO_TOOL_DESCRIPTION if video_enabled else READ_FILE_TOOL_DESCRIPTION
@@ -2305,7 +2431,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
 
             return content
 
-        def _handle_read_result(  # one branch per distinct read-result disposition
+        def _handle_read_result(  # noqa: PLR0911  # one branch per distinct read-result disposition
             read_result: ReadResult,
             validated_path: str,
             tool_call_id: str | None,
@@ -2372,6 +2498,21 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             if encoding == "base64" or file_type != "text":
                 block_type = file_type if file_type != "text" else "file"
                 mime_type = mimetypes.guess_type("file" + Path(validated_path).suffix)[0] or "application/octet-stream"
+                # An image suffix is a claim, not proof: verify the header and
+                # trailer before the payload reaches the model, where a
+                # mislabeled or truncated file comes back as a provider 400 that
+                # silently degrades the read (#see `_replace_rejected_file_content`).
+                if block_type == "image":
+                    problem = _image_block_problem(content, validated_path)
+                    if problem is not None:
+                        logger.warning("read_file rejected malformed image %s: %s", validated_path, problem)
+                        return _tool_error(
+                            "read_file",
+                            tool_call_id,
+                            f"Error: '{validated_path}' has an image extension but its content is not a valid image "
+                            f"({problem}). The file was not sent to the model; ask the user for a usable image file "
+                            "instead of retrying the same path.",
+                        )
                 return ToolMessage(
                     content_blocks=cast("list[ContentBlock]", [{"type": block_type, "base64": content, "mime_type": mime_type}]),
                     name="read_file",
@@ -3603,10 +3744,11 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             state_command = _with_update(state_command, updates)
         try:
             response = handler(request)
-        except ModelInvalidRequestError:
+        except ModelInvalidRequestError as exc:
             messages = _replace_rejected_file_content(request.messages)
             if messages == request.messages:
                 raise
+            logger.warning("Model rejected multimodal content; retrying without it: %s", exc)
             response = handler(request.override(messages=messages))
             replacements = [message for original, message in zip(request.messages, messages, strict=True) if message is not original]
             update = dict(cast("dict[str, Any]", state_command.update)) if state_command is not None else {}
@@ -3658,10 +3800,11 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             state_command = _with_update(state_command, updates)
         try:
             response = await handler(request)
-        except ModelInvalidRequestError:
+        except ModelInvalidRequestError as exc:
             messages = _replace_rejected_file_content(request.messages)
             if messages == request.messages:
                 raise
+            logger.warning("Model rejected multimodal content; retrying without it: %s", exc)
             response = await handler(request.override(messages=messages))
             replacements = [message for original, message in zip(request.messages, messages, strict=True) if message is not original]
             update = dict(cast("dict[str, Any]", state_command.update)) if state_command is not None else {}

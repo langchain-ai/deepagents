@@ -31,6 +31,7 @@ from deepagents.middleware.filesystem import (
     _find_delete_deny_patterns,
 )
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
+from tests.utils import MINIMAL_PNG_BASE64
 
 
 def _runtime(tool_call_id: str = "") -> ToolRuntime:
@@ -926,7 +927,7 @@ class TestFilesystemMiddlewarePermissions:
     def test_read_binary_allowed_on_permitted_path(self):
         class ImageBackend(StateBackend):
             def read(self, path, *, offset=0, limit=100):
-                return ReadResult(file_data={"content": "<base64_data>", "encoding": "base64"})
+                return ReadResult(file_data={"content": MINIMAL_PNG_BASE64, "encoding": "base64"})
 
         middleware = FilesystemMiddleware(backend=ImageBackend())
         read_tool = next(t for t in middleware.tools if t.name == "read_file")
@@ -934,12 +935,12 @@ class TestFilesystemMiddlewarePermissions:
         result = _invoke_with_permissions(read_tool, {"file_path": "/app/screenshot.png"}, rules)
         assert isinstance(result, list)
         assert result[0]["type"] == "image"
-        assert result[0]["base64"] == "<base64_data>"
+        assert result[0]["base64"] == MINIMAL_PNG_BASE64
 
     def test_read_binary_denied_on_restricted_path(self):
         class ImageBackend(StateBackend):
             def read(self, path, *, offset=0, limit=100):
-                return ReadResult(file_data={"content": "<base64_data>", "encoding": "base64"})
+                return ReadResult(file_data={"content": MINIMAL_PNG_BASE64, "encoding": "base64"})
 
         middleware = FilesystemMiddleware(backend=ImageBackend())
         read_tool = next(t for t in middleware.tools if t.name == "read_file")
@@ -1543,7 +1544,7 @@ class TestAsyncFilesystemMiddlewarePermissions:
     async def test_read_binary_allowed_async(self):
         class ImageBackend(StateBackend):
             async def aread(self, path, *, offset=0, limit=100):
-                return ReadResult(file_data={"content": "<base64_data>", "encoding": "base64"})
+                return ReadResult(file_data={"content": MINIMAL_PNG_BASE64, "encoding": "base64"})
 
         middleware = FilesystemMiddleware(backend=ImageBackend())
         read_tool = next(t for t in middleware.tools if t.name == "read_file")
@@ -1551,7 +1552,7 @@ class TestAsyncFilesystemMiddlewarePermissions:
         result = await _ainvoke_with_permissions(read_tool, {"file_path": "/app/screenshot.png"}, rules)
         assert isinstance(result, list)
         assert result[0]["type"] == "image"
-        assert result[0]["base64"] == "<base64_data>"
+        assert result[0]["base64"] == MINIMAL_PNG_BASE64
 
     async def test_read_backend_error_passthrough_async(self):
         class ErrorBackend(StateBackend):

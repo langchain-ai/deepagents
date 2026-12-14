@@ -154,7 +154,7 @@ _INPUT_HEADROOM = 0.95
 """Share of the advertised input limit a request may fill."""
 
 _SUMMARY_REPLY_FLOOR = 8192
-"""Least room, in tokens, the shared summary request must leave for its reply."""
+"""Least room, in tokens, a shared summary request must leave for its reply when its reply limit is lowered."""
 
 _AGENT_CALL: contextvars.ContextVar[tuple[ModelRequest, Callable[[ModelRequest], Any]] | None] = contextvars.ContextVar(
     "deepagents_summarized_agent_call", default=None
@@ -961,7 +961,9 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         summary_request = request.override(messages=[*request.messages, HumanMessage(content=instructions)])
         tokens = self._count_tokens(summary_request.messages, summary_request.system_message, summary_request.tools)
         summary_request = self._with_fitting_reply_limit(summary_request, tokens)
-        return None if summary_request is None else (summary_request, handler)
+        if summary_request is None or self._over_budget(summary_request, tokens):
+            return None
+        return summary_request, handler
 
     @staticmethod
     def _with_fitting_reply_limit(request: ModelRequest, tokens: int) -> ModelRequest | None:
@@ -978,8 +980,9 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             tokens: Its input token count.
 
         Returns:
-            The request to send, or `None` when fewer than `_SUMMARY_REPLY_FLOOR`
-                tokens remain for the reply after any reasoning budget.
+            The request to send, or `None` when a limit must be lowered and fewer than
+                `_SUMMARY_REPLY_FLOOR` tokens remain for the reply after any reasoning
+                budget. A request with no limit to lower is returned as it is.
         """
         profile = request.model.profile
         limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
@@ -987,17 +990,20 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             return request
         room = int(limit * _INPUT_HEADROOM) - tokens
         settings = dict(request.model_settings)
+        lowered = {}
+        for key in _OUTPUT_LIMIT_KEYS:
+            value = settings.get(key, getattr(request.model, key, None))
+            if isinstance(value, int) and not isinstance(value, bool) and value > room:
+                lowered[key] = room
+        if not lowered:
+            return request
         thinking = settings.get("thinking", getattr(request.model, "thinking", None))
         reasoning = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
         if not isinstance(reasoning, int) or isinstance(reasoning, bool):
             reasoning = 0
         if room < _SUMMARY_REPLY_FLOOR + reasoning:
             return None
-        for key in _OUTPUT_LIMIT_KEYS:
-            value = settings.get(key, getattr(request.model, key, None))
-            if isinstance(value, int) and not isinstance(value, bool) and value > room:
-                settings[key] = room
-        return request.override(model_settings=settings)
+        return request.override(model_settings={**settings, **lowered})
 
     def _resolve_session_id(self, state: Mapping[str, Any]) -> tuple[str, bool]:
         """Resolve the history-file id and whether this call created it.

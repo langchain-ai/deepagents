@@ -124,8 +124,9 @@ async def test_summary_falls_back_when_the_reply_is_not_a_summary(*, asynchronou
 )
 async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, asynchronous: bool, case: str) -> None:
     request = _request(limit=3000 if case == "over_budget" else 100000, words={"little_reply_room": 9000, "reasoning_budget": 5000}.get(case, 200))
-    if case == "reasoning_budget":
+    if case in {"little_reply_room", "reasoning_budget"}:
         request.model.max_tokens = 64000
+    if case == "reasoning_budget":
         request.model.thinking = {"type": "enabled", "budget_tokens": 40000}
     kwargs: dict[str, object] = {}
     if case == "summarizer":
@@ -166,14 +167,20 @@ async def test_summary_lowers_a_reply_limit_that_leaves_no_input_budget(*, async
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_summary_keeps_a_reply_limit_that_already_fits(*, asynchronous: bool) -> None:
-    request = _request()
-    request.model.max_tokens = 1000
+@pytest.mark.parametrize(("words", "reply_limit"), [(200, 1000), (9000, None)], ids=["limit_fits", "no_limit_and_little_room"])
+async def test_summary_shares_the_prompt_unchanged_when_no_reply_limit_needs_lowering(
+    *, asynchronous: bool, words: int, reply_limit: int | None
+) -> None:
+    request = _request(words=words)
+    if reply_limit is not None:
+        request.model.max_tokens = reply_limit
     sent, handler = _replying(AIMessage(content="shared summary"))
 
-    await _invoke(_middleware(request), request, handler, asynchronous=asynchronous)
+    result = await _invoke(_middleware(request), request, handler, asynchronous=asynchronous)
 
+    assert len(sent) == 2
     assert "max_tokens" not in sent[0].model_settings
+    assert "shared summary" in _summary(result)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

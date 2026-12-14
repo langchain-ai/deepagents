@@ -31,22 +31,6 @@ The sections below describe target configuration. Selecting `environment:` in wo
 | `ORG_MEMBERSHIP_APP_CLIENT_ID` | Actions variable | Identifies the GitHub App used by repository automation. |
 | `ORG_MEMBERSHIP_APP_PRIVATE_KEY` | Secret | Authenticates the GitHub App so workflows can mint short-lived installation tokens. |
 
-### `openwiki`
-
-This environment is selected by `.github/workflows/openwiki-update.yml`.
-
-| Secret | Purpose | Minimum permissions |
-| --- | --- | --- |
-| `OPENWIKI_APP_PRIVATE_KEY` | Authenticate the dedicated OpenWiki GitHub App so the workflow can mint a short-lived installation token. | GitHub repository contents: read/write; pull requests: read/write |
-| `OPENAI_API_KEY` | A LangSmith service key, not an OpenAI key. The workflow sends it to the LangSmith Gateway's OpenAI-compatible endpoint set by `OPENAI_BASE_URL`. | LangSmith `gateway:invoke`, `workspaces:read` |
-
-| Actions variable | Value | Purpose |
-| --- | --- | --- |
-| `OPENWIKI_APP_CLIENT_ID` | Dedicated OpenWiki GitHub App client ID | Identify the App installed only on `langchain-ai/deepagents`; do not reuse the shared repository automation App. |
-| `OPENAI_BASE_URL` | `https://gateway.smith.langchain.com/openai/v1` | Set LangSmith gateway target. |
-
-The workflow sets `LANGSMITH_TRACING: "false"`, so the environment holds no tracing key. If tracing is turned on, add a separate workspace-scoped key with `runs:create` instead of widening the Gateway key. The environment should not require reviewers because the workflow runs on a schedule. Restrict deployments to `main`. Install the dedicated OpenWiki App only on this repository and grant it only repository contents and pull requests read/write; the workflow further scopes each installation token to this repository.
-
 ### `labeling`
 
 This environment is selected by `auto-label-by-package.yml`, `sync_topic_labels.yml` (classifier dry runs), and `pr_labeler.yml` (with `deployment: false`; its "Apply PR labels" step reads the classifier credentials below on `pull_request_target`, which checks out only the base branch).

@@ -6,7 +6,7 @@ from typing import cast
 import pytest
 from langchain.agents.middleware.types import AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain.agents.structured_output import ToolStrategy
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel
 
 from deepagents.middleware.summarization import SummarizationMiddleware
@@ -131,3 +131,63 @@ async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, async
 
     assert len(sent) == 1
     assert "summary" in _summary(result)
+
+
+def _write(index: int) -> list[AnyMessage]:
+    """A `write_file` call with a large argument, and its result."""
+    call = {"id": f"call{index}", "name": "write_file", "args": {"file_path": f"/app/{index}.py", "content": "line\n" * 100}}
+    return [
+        AIMessage(content="", tool_calls=[call], id=f"write{index}"),
+        ToolMessage(content="Updated file", tool_call_id=f"call{index}", id=f"result{index}"),
+    ]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    ("summarize_at", "truncate_at", "first_call"),
+    [
+        (5, 5, [HumanMessage(content="write the app", id="h0"), *_write(0)]),
+        (7, 4, [HumanMessage(content="write the app", id="h0"), *_write(0), *_write(1)]),
+    ],
+    ids=["truncation_starts_on_the_summarizing_call", "truncation_reaches_a_newer_write"],
+)
+async def test_summary_request_extends_the_previous_request_when_arguments_are_truncated(
+    *, asynchronous: bool, summarize_at: int, truncate_at: int, first_call: list[AnyMessage]
+) -> None:
+    model = make_mock_model("standalone summary")
+    model.profile = {"max_input_tokens": 100000}
+    middleware = SummarizationMiddleware(
+        model=model,
+        backend=MockBackend(),
+        trigger=("messages", summarize_at),
+        keep=("messages", 2),
+        truncate_args_settings={"trigger": ("messages", truncate_at), "keep": ("messages", 2), "max_length": 50},
+    )
+    sent, handler = _replying(AIMessage(content="written", id="a0"), AIMessage(content="shared summary"))
+
+    def request(messages: list[AnyMessage]) -> ModelRequest:
+        state = cast("AgentState", {"messages": messages})
+        return ModelRequest(
+            model=model,
+            messages=messages,
+            system_message=SystemMessage(content="agent instructions"),
+            tools=TOOLS,
+            state=state,
+            runtime=make_mock_runtime(),
+        )
+
+    if asynchronous:
+
+        async def async_handler(current: ModelRequest) -> ModelResponse:
+            return handler(current)
+
+        await middleware.awrap_model_call(request(first_call), async_handler)
+    else:
+        middleware.wrap_model_call(request(first_call), handler)
+    later = [*first_call, AIMessage(content="written", id="a0"), HumanMessage(content="now the tests", id="h1")]
+
+    await _invoke(middleware, request(later), handler, asynchronous=asynchronous)
+
+    previous_request, summary_request = sent[0], sent[1]
+    assert "Do not call any tools" in summary_request.messages[-1].text
+    assert summary_request.messages[: len(previous_request.messages)] == previous_request.messages

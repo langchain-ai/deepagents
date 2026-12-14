@@ -911,11 +911,34 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         if not self._reuse_agent_prompt or overflowed:
             yield
             return
-        token = _AGENT_CALL.set((request, handler))
+        token = _AGENT_CALL.set((self._as_previously_sent(request), handler))
         try:
             yield
         finally:
             _AGENT_CALL.reset(token)
+
+    def _as_previously_sent(self, request: ModelRequest) -> ModelRequest:
+        """Return the request with its history as the previous model call sent it.
+
+        Argument truncation is recomputed on every call, and which messages count as
+        old moves as the conversation grows. The messages truncated for this call can
+        therefore differ from the ones the provider cached. Truncating only what the
+        previous call saw, with that call's token count, reproduces its request, and
+        the messages added since follow unchanged.
+
+        Args:
+            request: The model request, with messages not yet truncated.
+
+        Returns:
+            The request to continue with the summary instructions.
+        """
+        messages = request.messages
+        last_reply = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), None)
+        if last_reply is None:
+            return request
+        earlier = messages[:last_reply]
+        sent, _ = self._truncate_args(earlier, self._count_tokens(earlier, request.system_message, request.tools))
+        return request.override(messages=[*sent, *messages[last_reply:]])
 
     def _agent_prompt_summary_call(self) -> tuple[ModelRequest, Callable[[ModelRequest], Any]] | None:
         """Return the summary request that continues the agent's prompt, if it can be sent."""
@@ -1853,7 +1876,7 @@ A condensed summary follows:
             warnings.warn(msg, stacklevel=2)
 
         # Generate summary
-        with self._sharing_agent_call(request.override(messages=truncated_messages), handler, overflowed=overflow_error is not None):
+        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
             summary = self._create_summary(offloaded_media_messages)
 
         # Build summary message with file path reference
@@ -1979,7 +2002,7 @@ A condensed summary follows:
 
         # Offload to backend and generate summary concurrently -- they are independent.
         # If offload fails, summarization still proceeds (with file_path=None).
-        with self._sharing_agent_call(request.override(messages=truncated_messages), handler, overflowed=overflow_error is not None):
+        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
             file_path, summary = await asyncio.gather(
                 self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
                 self._acreate_summary(offloaded_media_messages),

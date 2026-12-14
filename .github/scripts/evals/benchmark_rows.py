@@ -61,6 +61,9 @@ RUN_SCHEMA: Schema = (
     ("harness", "STRING", "REQUIRED"),
     ("commit_sha", "STRING", "NULLABLE"),
     ("branch", "STRING", "NULLABLE"),
+    # Set only on published rows (`benchmark_publish.py`): the PR whose merge
+    # approved the run, and when it was appended.
+    ("pr_number", "INTEGER", "NULLABLE"),
     ("langsmith_experiment_id", "STRING", "NULLABLE"),
     ("langsmith_dataset_id", "STRING", "NULLABLE"),
     ("langsmith_url", "STRING", "NULLABLE"),
@@ -74,6 +77,7 @@ RUN_SCHEMA: Schema = (
     ("input_tokens", "INTEGER", "NULLABLE"),
     ("cached_tokens", "INTEGER", "NULLABLE"),
     ("output_tokens", "INTEGER", "NULLABLE"),
+    ("published_at", "TIMESTAMP", "NULLABLE"),
 )
 
 TRIAL_SCHEMA: Schema = (

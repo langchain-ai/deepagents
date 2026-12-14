@@ -166,14 +166,10 @@ def test_approved_run_is_published_with_who_approved_it(
     assert count == 2
     assert {r["harness"] for r in rows} == {"bare", "claude-code"}
     row = rows[0]
-    assert (row["published_by"], row["pr_number"], row["merge_sha"]) == (
-        "alice",
-        7,
-        SHA,
-    )
+    assert row["pr_number"] == 7
+    assert row["published_at"]
     assert row["score"] == 0.6
-    # Run-only columns stay in the runs table.
-    assert "workflow" not in row
+    assert row["workflow"] == "📊 Evals - Harbor"
     trials = [
         json.loads(line)
         for line in (tmp_path / "trials.jsonl").read_text().splitlines()

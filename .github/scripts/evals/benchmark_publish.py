@@ -8,8 +8,8 @@ dispatched from the PR's branch. For each approved run it downloads the rows
 the run built (`benchmark-rows-*` artifacts, see `benchmark_rows.py`) and
 writes to `--out-dir`, for the `src_deepagents_benchmarks` tables Hex reads:
 
-- `results.jsonl`: one row per benchmark, model and harness: the run summary,
-  who approved it, the PR and the merge commit. When several approved runs
+- `results.jsonl`: one run row per benchmark, model and harness, with the
+  merged PR's number and the publish time filled in. When several approved runs
   cover the same benchmark, model and harness, the last approval wins.
 - `trials.jsonl`: the trials of the runs in `results.jsonl`, for per-task
   detail.
@@ -48,41 +48,6 @@ Gh = Callable[..., str]
 COMMAND = re.compile(r"^/publish-evals\s+(\d+)\s*$", re.MULTILINE)
 HARBOR_WORKFLOW = ".github/workflows/harbor.yml"
 KEY = ("benchmark", "model", "harness")
-# Run columns copied onto a published row; the rest of a run row (workflow,
-# actor, timings) only matters for the PR.
-RUN_COLUMNS = (
-    "run_id",
-    "run_attempt",
-    "benchmark",
-    "model",
-    "harness",
-    "run_url",
-    "commit_sha",
-    "branch",
-    "langsmith_experiment",
-    "langsmith_experiment_id",
-    "langsmith_dataset_id",
-    "langsmith_url",
-    "dataset",
-    "reasoning_effort",
-    "n_trials",
-    "n_scored",
-    "n_errors",
-    "score",
-    "cost_usd",
-    "input_tokens",
-    "cached_tokens",
-    "output_tokens",
-)
-PUBLISHED_SCHEMA = (
-    ("published_at", "TIMESTAMP", "REQUIRED"),
-    ("published_by", "STRING", "REQUIRED"),
-    ("approval_url", "STRING", "NULLABLE"),
-    ("pr_number", "INTEGER", "REQUIRED"),
-    ("pr_url", "STRING", "NULLABLE"),
-    ("merge_sha", "STRING", "REQUIRED"),
-    *(column for column in RUN_SCHEMA if column[0] in RUN_COLUMNS),
-)
 
 
 def gh(*args: str) -> str:
@@ -168,28 +133,22 @@ def _read_all(root: Path, name: str) -> Rows:
     ]
 
 
-def published_row(
-    row: dict[str, Any], approval: dict[str, Any], pr: dict[str, Any], sha: str
-) -> dict[str, Any]:
-    """Return the published row for one run row."""
+def published_row(row: dict[str, Any], pr: dict[str, Any]) -> dict[str, Any]:
+    """Return a run row with the merged PR's number and the publish time set."""
     values = {
-        **{column: row.get(column) for column in RUN_COLUMNS},
-        "published_at": datetime.now(UTC).isoformat(),
-        "published_by": approval["author"],
-        "approval_url": approval["url"],
+        **row,
         "pr_number": pr["number"],
-        "pr_url": pr.get("html_url"),
-        "merge_sha": sha,
+        "published_at": datetime.now(UTC).isoformat(),
     }
-    return {name: values.get(name) for name, _, _ in PUBLISHED_SCHEMA}
+    return {name: values.get(name) for name, _, _ in RUN_SCHEMA}
 
 
 class Collector:
     """Check a merged PR's approvals and gather the rows to publish."""
 
-    def __init__(self, repo: str, sha: str, pr: dict[str, Any], run: Gh) -> None:
+    def __init__(self, repo: str, pr: dict[str, Any], run: Gh) -> None:
         """Hold the merge being published."""
-        self.repo, self.sha, self.pr, self.run = repo, sha, pr, run
+        self.repo, self.pr, self.run = repo, pr, run
         self.rows: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.trials: dict[tuple[Any, ...], Rows] = {}
         self.skipped: list[str] = []
@@ -207,7 +166,7 @@ class Collector:
             return
         for row in self._latest_attempts(rows):
             key = _key(row)
-            self.rows[key] = published_row(row, approval, self.pr, self.sha)
+            self.rows[key] = published_row(row, self.pr)
             # Trials point at their run by run id and attempt only.
             self.trials[key] = [
                 t
@@ -268,7 +227,7 @@ def streamable(row: dict[str, Any], schema: Schema) -> dict[str, Any]:
 def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
     """Write the merged PR's approved rows and comment; return the row count."""
     out.mkdir(parents=True, exist_ok=True)
-    for table, schema in (("results", PUBLISHED_SCHEMA), ("trials", TRIAL_SCHEMA)):
+    for table, schema in (("results", RUN_SCHEMA), ("trials", TRIAL_SCHEMA)):
         (out / f"{table}.schema.json").write_text(
             json.dumps(bigquery_schema(schema), indent=2) + "\n"
         )
@@ -276,7 +235,7 @@ def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
     found = approvals(_comments(repo, pr, run)) if pr else []
     if not pr or not found:
         return 0
-    collector = Collector(repo, sha, pr, run)
+    collector = Collector(repo, pr, run)
     for approval in found:
         collector.add(approval)
     rows = list(collector.rows.values())

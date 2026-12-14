@@ -46,18 +46,19 @@ LANGSMITH_WEB = "https://smith.langchain.com"
 Schema = tuple[tuple[str, str, str], ...]
 
 # (name, BigQuery type, mode). Order is the column order of a new table.
-# A run is one benchmark, model and harness of a GitHub run attempt; trials
-# reference it by these columns.
+# A run is one GitHub run attempt; trials reference it by these columns. This
+# holds because `harbor.yml`, the only caller that sets `benchmark`, runs one
+# benchmark, model and harness per dispatch.
 RUN_KEY: Schema = (
     ("run_id", "STRING", "REQUIRED"),
     ("run_attempt", "INTEGER", "REQUIRED"),
-    ("benchmark", "STRING", "REQUIRED"),
-    ("model", "STRING", "REQUIRED"),
-    ("harness", "STRING", "REQUIRED"),
 )
 
 RUN_SCHEMA: Schema = (
     *RUN_KEY,
+    ("benchmark", "STRING", "REQUIRED"),
+    ("model", "STRING", "REQUIRED"),
+    ("harness", "STRING", "REQUIRED"),
     ("run_url", "STRING", "NULLABLE"),
     ("workflow", "STRING", "NULLABLE"),
     ("actor", "STRING", "NULLABLE"),

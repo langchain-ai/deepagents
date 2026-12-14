@@ -3729,6 +3729,7 @@ class DeepAgentsApp(App):
         mcp_preload_kwargs: dict[str, Any] | None = None,
         model_kwargs: dict[str, Any] | None = None,
         model_explicitly_set: bool = False,
+        auto_classifier_model_is_provider_default: bool = False,
         interpreter_arg: bool | None = None,
         defer_server_start: bool = False,
         hook_trust: WorkspaceTrust | None = None,
@@ -3792,6 +3793,9 @@ class DeepAgentsApp(App):
 
                 When `True`, an explicit choice wins over the model persisted
                 in a resumed thread (no resume adoption).
+            auto_classifier_model_is_provider_default: Whether the startup Auto
+                classifier was derived from the main model's provider rather
+                than named by the user, so a main-model switch re-derives it.
             interpreter_arg: The raw `--interpreter`/`--no-interpreter` tri-state
                 (`True`/`False`/`None`). Used only to distinguish an explicit
                 opt-out from a sandbox-suppressed default when surfacing the
@@ -4446,8 +4450,15 @@ class DeepAgentsApp(App):
         statements. This flag puts `INHERIT_CLASSIFIER_MODEL` on the run context
         for the latter."""
 
-        self._auto_classifier_model_is_retry_default: bool = False
-        """Whether deferred-startup retry derived the classifier from its provider."""
+        self._auto_classifier_model_is_provider_default: bool = (
+            auto_classifier_model_is_provider_default
+        )
+        """Whether the classifier is the main provider's default, not a user choice.
+
+        Set when no flag, env, `config.toml`, or managed value named a classifier,
+        so `_auto_classifier_model` was derived from the main model's provider.
+        A main-model switch re-derives it for the new provider; `/auto model`
+        (including `clear`) makes it a user choice and stops that."""
 
         self._active_goal: str | None = None
         """Goal objective accepted by the user and backed by the active rubric."""
@@ -25580,10 +25591,10 @@ class DeepAgentsApp(App):
 
     def _notify_auto_classifier_active(self) -> None:
         """Disclose a distinct authorization classifier on Auto activation."""
-        # Truthiness, not `is None`: every other reader of this attribute treats
-        # a blank spec as "inherit", and disagreeing here announced a distinct
-        # reviewer when there was none.
-        if not self._auto_classifier_model:
+        # Display spec, not the raw attribute: a blank spec and the inherit
+        # sentinel both mean "inherit", and treating either as a model
+        # announced a distinct reviewer when there was none.
+        if not self._auto_classifier_display_spec():
             return
         if self._auto_classifier_model == self._effective_model_spec():
             return
@@ -25592,6 +25603,55 @@ class DeepAgentsApp(App):
             severity="information",
             markup=False,
         )
+
+    async def _follow_main_model_classifier(self, provider: str) -> str:
+        """Re-derive a provider-default classifier after a main-model switch.
+
+        A classifier the user named (flag, env, `config.toml`, managed policy,
+        or `/auto model`) is left alone. One derived from the old provider's
+        default would otherwise keep reviewing on that provider's credentials
+        and quota after the user switched away from it.
+
+        Args:
+            provider: Provider of the new main model.
+
+        Returns:
+            Suffix for the "Switched to" notice naming the classifier in effect.
+        """
+        from deepagents_code.model_config import ModelSpec
+
+        if self._auto_classifier_model_is_provider_default:
+            from deepagents_code.config import (
+                resolve_auto_classifier_model_for_provider,
+            )
+
+            previous = self._auto_classifier_display_spec()
+            classifier_model = await asyncio.to_thread(
+                resolve_auto_classifier_model_for_provider, provider
+            )
+            # A live switch keeps the running server, whose startup classifier
+            # still names the old provider's default. A bare `None` on the run
+            # context would leave that in place; only the inherit sentinel
+            # overrides it.
+            if classifier_model is None:
+                classifier_model = INHERIT_CLASSIFIER_MODEL
+            self._auto_classifier_model = classifier_model
+            if self._server_kwargs is not None:
+                self._server_kwargs["auto_classifier_model"] = classifier_model
+            display = self._auto_classifier_display_spec()
+            if display is None:
+                return ". Auto-mode classifier model also switched."
+            if display != previous:
+                return f". Auto classifier switched to {display}."
+            return ""
+
+        display = self._auto_classifier_display_spec()
+        if display is None:
+            return ". Auto-mode classifier model also switched."
+        parsed = ModelSpec.try_parse(display)
+        if parsed is not None and parsed.provider != provider:
+            return f". Auto still reviews with {display} (`/auto model` to change)."
+        return ""
 
     def _auto_classifier_context_value(self) -> str | None:
         """Return the per-run `classifier_model` value for the graph context.
@@ -25604,7 +25664,10 @@ class DeepAgentsApp(App):
         display = self._auto_classifier_display_spec()
         if display:
             return display
-        if self._auto_classifier_model_cleared:
+        if (
+            self._auto_classifier_model_cleared
+            or self._auto_classifier_model == INHERIT_CLASSIFIER_MODEL
+        ):
             return INHERIT_CLASSIFIER_MODEL
         return None
 
@@ -25853,7 +25916,7 @@ class DeepAgentsApp(App):
 
         self._auto_classifier_model = display
         self._auto_classifier_model_cleared = display is None
-        self._auto_classifier_model_is_retry_default = False
+        self._auto_classifier_model_is_provider_default = False
         if self._server_kwargs is not None:
             self._server_kwargs["auto_classifier_model"] = display
 
@@ -33979,10 +34042,8 @@ class DeepAgentsApp(App):
 
             self._last_model_unchanged = None
             params_suffix = _format_model_params(extra_kwargs)
-            classifier_suffix = (
-                ". Auto-mode classifier model also switched."
-                if self._auto_classifier_display_spec() is None
-                else ""
+            classifier_suffix = await self._follow_main_model_classifier(
+                result.provider
             )
             if not persist:
                 # Session-only switch (e.g. adopting a resumed thread's model):
@@ -34072,7 +34133,7 @@ class DeepAgentsApp(App):
         if provider and not parsed:
             display = f"{provider}:{model_name}"
         if provider and (
-            self._auto_classifier_model_is_retry_default
+            self._auto_classifier_model_is_provider_default
             or (
                 self._server_kwargs.get("auto_classifier_model") is None
                 and not self._auto_classifier_model_cleared
@@ -34085,7 +34146,7 @@ class DeepAgentsApp(App):
             classifier_model = resolve_auto_classifier_model_for_provider(provider)
             self._auto_classifier_model = classifier_model
             self._server_kwargs["auto_classifier_model"] = classifier_model
-            self._auto_classifier_model_is_retry_default = True
+            self._auto_classifier_model_is_provider_default = True
 
         new_model_kwargs: dict[str, Any] = {
             "model_spec": display,
@@ -34306,6 +34367,7 @@ async def run_textual_app(
     mcp_preload_kwargs: dict[str, Any] | None = None,
     model_kwargs: dict[str, Any] | None = None,
     model_explicitly_set: bool = False,
+    auto_classifier_model_is_provider_default: bool = False,
     interpreter_arg: bool | None = None,
     defer_server_start: bool = False,
     hook_trust: WorkspaceTrust | None = None,
@@ -34362,6 +34424,9 @@ async def run_textual_app(
 
             When `True`, the explicit choice wins over a resumed thread's
             persisted model (no resume adoption).
+        auto_classifier_model_is_provider_default: Whether the startup Auto
+            classifier was derived from the main model's provider rather than
+            named by the user, so a main-model switch re-derives it.
         interpreter_arg: The raw `--interpreter`/`--no-interpreter` tri-state,
             forwarded to the app so the disabled-by-sandbox advisory can tell an
             explicit opt-out from a sandbox-suppressed default.
@@ -34412,6 +34477,9 @@ async def run_textual_app(
         mcp_preload_kwargs=mcp_preload_kwargs,
         model_kwargs=model_kwargs,
         model_explicitly_set=model_explicitly_set,
+        auto_classifier_model_is_provider_default=(
+            auto_classifier_model_is_provider_default
+        ),
         interpreter_arg=interpreter_arg,
         defer_server_start=defer_server_start,
         hook_trust=hook_trust,

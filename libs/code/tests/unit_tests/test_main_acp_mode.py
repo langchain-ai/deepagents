@@ -68,7 +68,7 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
 
     expected = [
         "openai:gpt-5.6-sol",
-        "openai:gpt-5.6-luna",
+        "openai:gpt-6-luna",
         "openai:new",
         "openai_codex:new",
     ]
@@ -126,7 +126,7 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
         patch.object(
             model_config,
             "get_available_models",
-            return_value={"openai": ["gpt-5.6-luna"]},
+            return_value={"openai": ["gpt-6-luna"]},
         ),
         patch.object(
             model_config, "RECOMMENDED_MODELS", dict.fromkeys(recommended, "")
@@ -159,7 +159,7 @@ async def test_acp_defaults_classifier_after_provider_resolution(tmp_path) -> No
 
     assert exit_code == 0
     assert held_lease("acp-retained", db_path=tmp_path / "sessions.db") is None
-    assert classifier_models == ["openai:gpt-5.6-luna"]
+    assert classifier_models == ["openai:gpt-6-luna"]
 
 
 async def test_acp_gates_mutating_mcp_tools(tmp_path) -> None:

@@ -14,7 +14,6 @@ from langchain.agents.middleware import (
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import (
     BaseMessage,
-    HumanMessage,
     SystemMessage,
     ToolMessage,
 )
@@ -92,6 +91,8 @@ class TrialUsage(UsageMetadataCallbackHandler):
 def meter(usage: TrialUsage) -> AgentMiddleware:
     """Override only the outgoing request, never the stored conversation."""
 
+    reports: dict[str, str] = {}
+
     @wrap_model_call
     def token_meter(
         request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
@@ -99,7 +100,20 @@ def meter(usage: TrialUsage) -> AgentMiddleware:
         original = request.system_message
         messages = [original, *request.messages] if original else request.messages
         status = usage.status(estimate(messages))
-        report = HumanMessage(content=f"[Runtime usage] {status}")
-        return handler(request.override(messages=[*request.messages, report]))
+        outgoing = list(request.messages)
+        if outgoing and isinstance(outgoing[-1], ToolMessage):
+            reports.setdefault(outgoing[-1].tool_call_id, status)
+        for i, message in enumerate(outgoing):
+            if isinstance(message, ToolMessage) and message.tool_call_id in reports:
+                suffix = "\n\n[Runtime usage] " + reports[message.tool_call_id]
+                content = message.content
+                outgoing[i] = message.model_copy(
+                    update={
+                        "content": content + suffix
+                        if isinstance(content, str)
+                        else [*content, suffix]
+                    }
+                )
+        return handler(request.override(messages=outgoing))
 
     return token_meter

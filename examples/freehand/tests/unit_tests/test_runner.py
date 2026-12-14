@@ -30,9 +30,6 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
         assert {"execute", "read_file", "task"} <= tools
     assert runner.passed(str(result["answer"]), {"east": 56, "west": 83})
     messages = model.invoke.call_args.args[0]
-    if arm == "metered":
-        assert messages[-1].text.startswith("[Runtime usage] Turn 1;")
-        messages = messages[:-1]
     assert messages[-1].text == runner.TASK
 
 
@@ -112,3 +109,20 @@ def test_replay_and_usage() -> None:
     assert second["new_tool"] == first["replayed_tool"] == 0
     assert "20/4; last call input/output: 10/2" in usage.status(10)
     assert usage.usage_metadata["fixture"]["total_tokens"] == 24
+
+
+def test_reports_preserve_prefix() -> None:
+    middleware = runner.meter(runner.TrialUsage())
+    request = Mock(
+        system_message=None, messages=[ToolMessage(content="first", tool_call_id="a")]
+    )
+    handler = Mock()
+    middleware.wrap_model_call(request, handler)
+    first = request.override.call_args.kwargs["messages"][0].text
+    assert "[Runtime usage]" in first
+    request.messages.append(ToolMessage(content="next", tool_call_id="b"))
+    middleware.wrap_model_call(request, handler)
+    previous, current = request.override.call_args.kwargs["messages"]
+    assert previous.text == first
+    assert current.text.count("[Runtime usage]") == 1
+    assert request.messages[0].text == "first"

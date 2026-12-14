@@ -2,6 +2,23 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.26](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.25...deepagents-code==0.2.26) (2026-12-14)
+
+
+### Features
+
+* **code:** apply generated thread names immediately ([#8480](https://github.com/langchain-ai/deepagents/issues/8480)) ([f767ecd](https://github.com/langchain-ai/deepagents/commit/f767ecd4353e7000287117999414a023b06fdd31))
+* **code:** preview chat link destinations on hover ([#8478](https://github.com/langchain-ai/deepagents/issues/8478)) ([38bd8d4](https://github.com/langchain-ai/deepagents/commit/38bd8d4921af4447efc9ae8b3a3cf07434a35837))
+* **code:** use the thread name as the default terminal title ([#8481](https://github.com/langchain-ai/deepagents/issues/8481)) ([69e4df4](https://github.com/langchain-ai/deepagents/commit/69e4df4b56942c120ce331710d61f4ca36d16115))
+
+
+### Bug Fixes
+
+* **code:** base skill script guidance on shell access ([#8483](https://github.com/langchain-ai/deepagents/issues/8483)) ([4c30162](https://github.com/langchain-ai/deepagents/commit/4c30162098abb15708f77c085a88426e7b3641ef))
+* **code:** keep long model retries within the backoff cap ([#8461](https://github.com/langchain-ai/deepagents/issues/8461)) ([74017b0](https://github.com/langchain-ai/deepagents/commit/74017b09e88ff9b4e0525166564e7715487a0803))
+* **code:** open local HTML, PDF, and image links from the TUI ([#8477](https://github.com/langchain-ai/deepagents/issues/8477)) ([b2da5e9](https://github.com/langchain-ai/deepagents/commit/b2da5e92872a621bb7d93e46f22635581ff31699))
+* **code:** prevent Anthropic 400 errors when MCP servers drop tools ([#8476](https://github.com/langchain-ai/deepagents/issues/8476)) ([a034066](https://github.com/langchain-ai/deepagents/commit/a034066b1181c1a3d4998429e3f494422a7708a2))
+
 ## [0.2.25](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.24...deepagents-code==0.2.25) (2026-12-14)
 
 ### Bug Fixes

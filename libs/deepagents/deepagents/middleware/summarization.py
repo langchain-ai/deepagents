@@ -180,6 +180,14 @@ SUMMARIZATION_EVENT_KEY = "_summarization_event"
 SUMMARIZATION_SESSION_ID_KEY = "_summarization_session_id"
 """State key holding the id that names the offload history file."""
 
+SUMMARIZATION_REQUESTED_KEY = "_summarization_requested"
+"""State key a host sets to `True` to compact on the next model call.
+
+Any middleware hook that writes state can set it, such as `before_agent`. The
+summarization middleware then compacts on its next model call even below its
+trigger, and sets the key back to `False` in the same state update.
+"""
+
 _BEDROCK_PROVIDERS = frozenset({"bedrock", "bedrock_converse"})
 """`model_provider` values for Amazon Bedrock, which serves Claude among other models."""
 
@@ -273,6 +281,9 @@ class SummarizationState(AgentState):
 
     Scoped per graph invocation so parallel sub-agents do not share one history file.
     """
+
+    _summarization_requested: Annotated[NotRequired[bool], PrivateStateAttr]
+    """Private field a host sets to ask for compaction on the next model call."""
 
 
 class SummarizationDefaults(TypedDict):
@@ -1718,9 +1729,16 @@ A condensed summary follows:
             return path
 
     @staticmethod
-    def _with_replacements(response: ModelResponse, replacements: list[AnyMessage]) -> ModelResponse | ExtendedModelResponse:
+    def _with_replacements(
+        response: ModelResponse, replacements: list[AnyMessage], *, requested: bool = False
+    ) -> ModelResponse | ExtendedModelResponse:
+        update: dict[str, Any] = {}
         if replacements:
-            return ExtendedModelResponse(model_response=response, command=Command(update={"messages": replacements}))
+            update["messages"] = replacements
+        if requested:
+            update[SUMMARIZATION_REQUESTED_KEY] = False
+        if update:
+            return ExtendedModelResponse(model_response=response, command=Command(update=update))
         return response
 
     @staticmethod
@@ -1844,6 +1862,9 @@ A condensed summary follows:
 
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
+        - A host request in state (`SUMMARIZATION_REQUESTED_KEY`) compacts on
+            this call as the thresholds would, and is cleared in the state
+            update. With nothing to cut, the thread is sent as it is.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
@@ -1881,7 +1902,8 @@ A condensed summary follows:
         # Step 2: Check if summarization should happen
         if truncate_modified:
             total_tokens = self._count_tokens(truncated_messages, request.system_message, request.tools)
-        should_summarize = self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
+        requested = bool(request.state.get(SUMMARIZATION_REQUESTED_KEY))
+        should_summarize = requested or self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
 
         # If no summarization needed, return with truncated messages
         overflow_error: Exception | None = None
@@ -1898,7 +1920,7 @@ A condensed summary follows:
         cutoff_index = self._determine_cutoff_index(truncated_messages)
         if cutoff_index <= 0:
             response, replacements = self._call_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
-            return self._with_replacements(response, replacements)
+            return self._with_replacements(response, replacements, requested=requested)
 
         messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
 
@@ -1964,6 +1986,8 @@ A condensed summary follows:
         }
         if new_state_tail:
             update["messages"] = list(new_state_tail)
+        if requested:
+            update[SUMMARIZATION_REQUESTED_KEY] = False
 
         # Return ExtendedModelResponse with state update
         return ExtendedModelResponse(
@@ -1986,6 +2010,9 @@ A condensed summary follows:
 
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
+        - A host request in state (`SUMMARIZATION_REQUESTED_KEY`) compacts on
+            this call as the thresholds would, and is cleared in the state
+            update. With nothing to cut, the thread is sent as it is.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
@@ -2023,7 +2050,8 @@ A condensed summary follows:
         # Step 2: Check if summarization should happen
         if truncate_modified:
             total_tokens = self._count_tokens(truncated_messages, request.system_message, request.tools)
-        should_summarize = self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
+        requested = bool(request.state.get(SUMMARIZATION_REQUESTED_KEY))
+        should_summarize = requested or self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
 
         # If no summarization needed, return with truncated messages
         overflow_error: Exception | None = None
@@ -2040,7 +2068,7 @@ A condensed summary follows:
         cutoff_index = self._determine_cutoff_index(truncated_messages)
         if cutoff_index <= 0:
             response, replacements = await self._acall_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
-            return self._with_replacements(response, replacements)
+            return self._with_replacements(response, replacements, requested=requested)
 
         messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
 
@@ -2107,6 +2135,8 @@ A condensed summary follows:
         }
         if new_state_tail:
             update["messages"] = list(new_state_tail)
+        if requested:
+            update[SUMMARIZATION_REQUESTED_KEY] = False
 
         # Return ExtendedModelResponse with state update
         return ExtendedModelResponse(

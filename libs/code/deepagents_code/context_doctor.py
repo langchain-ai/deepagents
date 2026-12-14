@@ -109,13 +109,23 @@ def format_skills_locations(sources: Sequence[str | tuple[str, ...]]) -> str:
 def format_skills_prompt(
     skills: Sequence[ExtendedSkillMetadata],
     sources: Sequence[str | tuple[str, ...]] = (),
+    *,
+    can_execute_scripts: bool = False,
 ) -> str:
     """Approximate the progressive-disclosure skill index sent to the model.
+
+    Args:
+        skills: Discovered skills to list.
+        sources: Skill source directories, optionally labeled.
+        can_execute_scripts: Whether the agent's shell can run skill scripts.
 
     Returns:
         The formatted skills prompt.
     """
-    from deepagents_code.plugins.adapters.skills_middleware import SKILLS_SYSTEM_PROMPT
+    from deepagents_code.plugins.adapters.skills_middleware import (
+        SKILLS_SYSTEM_PROMPT,
+        fill_skill_script_usage,
+    )
 
     lines: list[str] = []
     for skill in skills:
@@ -131,13 +141,13 @@ def format_skills_prompt(
         lines.append(f"  -> Read `{skill['path']}` for full instructions")
     skills_list = "\n".join(lines) or "(No skills available yet)"
     skills_locations = format_skills_locations(sources)
-    return SKILLS_SYSTEM_PROMPT.format(
+    template = fill_skill_script_usage(
+        SKILLS_SYSTEM_PROMPT, can_execute_scripts=can_execute_scripts
+    )
+    return template.format(
         skills_locations=skills_locations,
         skills_load_warnings="",
         skills_list=skills_list,
-        skill_script_usage=(
-            "Read scripts with `read_file`; this backend does not support execution."
-        ),
     )
 
 

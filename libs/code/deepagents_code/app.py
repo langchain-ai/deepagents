@@ -15716,7 +15716,12 @@ class DeepAgentsApp(App):
         skills = list(self._discovered_skills)
         skills_prompt = None
         try:
-            skills_prompt = format_skills_prompt(skills, sources=skill_sources)
+            skills_prompt = format_skills_prompt(
+                skills,
+                sources=skill_sources,
+                can_execute_scripts=self._sandbox_type is None
+                and bool((self._server_kwargs or {}).get("enable_shell", True)),
+            )
         except Exception:
             logger.exception("Failed to format skills for /context-doctor")
         provider_tokens, conversation_tokens = await self._get_context_usage_counts()

@@ -4,15 +4,13 @@
 
 ## [0.7.50](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.49...deepagents==0.7.50) (2026-12-14)
 
-
 ### Features
 
-* **sdk:** enable prompt caching for Claude through LangSmith Gateway ([#8472](https://github.com/langchain-ai/deepagents/issues/8472)) ([18c4ff3](https://github.com/langchain-ai/deepagents/commit/18c4ff3184902a40661d3a9a8287a018b0dd708d))
-
+- Enable prompt caching for Claude through LangSmith Gateway ([#8472](https://github.com/langchain-ai/deepagents/pull/8472)).
 
 ### Bug Fixes
 
-* **deps:** raise dependency minimums to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/issues/8346)) ([dbc4481](https://github.com/langchain-ai/deepagents/commit/dbc4481ab5849af885c4dceae20e582cc53a50fc))
+- Raise minimum dependency versions to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/pull/8346)).
 
 ### Dependencies
 

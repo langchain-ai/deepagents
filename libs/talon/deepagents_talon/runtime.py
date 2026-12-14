@@ -939,8 +939,15 @@ class DeepAgentRuntime:
             PlannerGoalsMiddleware(backend=self.backend, goals_path=self._planner_goals_path()),
             PlannerModelTimeoutMiddleware(),
         ]
+        memory = self._resolve_memory()
+        if memory:
+            middleware.append(
+                TalonMemoryMiddleware(backend=self.backend, sources=memory, add_cache_control=True)
+            )
         middleware.append(
-            AnthropicPromptCachingMiddleware(ttl="1h", unsupported_model_behavior="ignore")
+            AnthropicPromptCachingMiddleware(
+                ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
+            )
         )
         return middleware
 

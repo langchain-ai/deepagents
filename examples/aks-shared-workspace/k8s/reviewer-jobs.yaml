@@ -1,0 +1,94 @@
+# Parallel specialist reviewer Jobs sharing one Azure Files RWX PVC.
+# Replace <your-acr>/deepagents-aks-workspace:latest with your built container image
+# and create a Secret named `deepagents-llm-credentials` with your model API key.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepagent-reviewer-security
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: reviewer
+          image: <your-acr>/deepagents-aks-workspace:latest
+          args: ["--mode", "reviewer", "--role", "security"]
+          envFrom:
+            - secretRef:
+                name: deepagents-llm-credentials
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            - name: shared-workspace
+              mountPath: /mnt/azurefiles
+              subPath: sessions/pr-101
+            - name: local-scratch
+              mountPath: /tmp
+      volumes:
+        - name: shared-workspace
+          persistentVolumeClaim:
+            claimName: deepagents-shared-workspace
+        - name: local-scratch
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepagent-reviewer-auth
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: reviewer
+          image: <your-acr>/deepagents-aks-workspace:latest
+          args: ["--mode", "reviewer", "--role", "auth"]
+          envFrom:
+            - secretRef:
+                name: deepagents-llm-credentials
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            - name: shared-workspace
+              mountPath: /mnt/azurefiles
+              subPath: sessions/pr-101
+            - name: local-scratch
+              mountPath: /tmp
+      volumes:
+        - name: shared-workspace
+          persistentVolumeClaim:
+            claimName: deepagents-shared-workspace
+        - name: local-scratch
+          emptyDir: {}

@@ -85,6 +85,7 @@ Production agents powered by the LangChain stack:
 | [**Content Writer**](deploy-content-writer/) | Content writer with per-user memory and Supabase auth |
 | [**GTM Strategist**](deploy-gtm-agent/) | GTM strategy agent coordinating sync and async subagents |
 | [**Async Subagent Server**](async-subagent-server/) | Self-hosted Agent Protocol server exposing a researcher as an async subagent |
+| [**AKS Shared Workspace**](aks-shared-workspace/) | Multi-agent PR review fleet on AKS sharing a persistent Azure Files NFS (RWX) volume via `CompositeBackend` |
 
 ### Advanced patterns
 

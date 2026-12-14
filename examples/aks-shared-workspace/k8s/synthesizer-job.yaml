@@ -1,0 +1,48 @@
+# Lead synthesizer Job that runs after specialist reviewer Jobs complete.
+# Reads all `/reviews/review-*.md` files from the shared Azure Files RWX PVC
+# and writes `/reviews/FINAL_PR_SUMMARY.md`.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: deepagent-lead-synthesizer
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: synthesizer
+          image: <your-acr>/deepagents-aks-workspace:latest
+          args: ["--mode", "synthesizer"]
+          envFrom:
+            - secretRef:
+                name: deepagents-llm-credentials
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          volumeMounts:
+            - name: shared-workspace
+              mountPath: /mnt/azurefiles
+              subPath: sessions/pr-101
+            - name: local-scratch
+              mountPath: /tmp
+      volumes:
+        - name: shared-workspace
+          persistentVolumeClaim:
+            claimName: deepagents-shared-workspace
+        - name: local-scratch
+          emptyDir: {}

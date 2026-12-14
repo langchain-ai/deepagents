@@ -882,12 +882,12 @@ class TestSystemPromptAssembly:
 
         assert result is msg
 
-    def test_empty_string_base_system_prompt_replaces_with_empty(self) -> None:
+    def test_empty_string_base_system_prompt_leaves_no_prompt(self) -> None:
         prompt = self._build_and_capture_system_prompt(
             "custprov",
             HarnessProfile(base_system_prompt=""),
         )
-        assert prompt == ""
+        assert prompt is None
 
     def test_empty_string_suffix_still_appended(self) -> None:
         prompt = self._build_and_capture_system_prompt(
@@ -899,10 +899,27 @@ class TestSystemPromptAssembly:
         )
         assert prompt == "Custom base.\n\n"
 
-    def test_default_base_is_empty(self) -> None:
-        """With no profile base and no caller base, the assembled base is empty."""
+    def test_default_base_leaves_no_prompt(self) -> None:
+        """With no profile base and no caller prompt, there is no system prompt."""
         prompt = self._build_and_capture_system_prompt("defprov", HarnessProfile())
-        assert prompt == ""
+        assert prompt is None
+
+    def test_model_receives_no_system_message_without_a_system_prompt(self) -> None:
+        """Some OpenAI-compatible hosts reject a system message with empty content."""
+        model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+
+        create_deep_agent(model=model).invoke({"messages": [{"role": "user", "content": "hi"}]})
+
+        received = model.call_history[0]["messages"]
+        assert not any(isinstance(message, SystemMessage) for message in received)
+
+    def test_model_receives_the_system_prompt_as_a_system_message(self) -> None:
+        model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
+
+        create_deep_agent(model=model, system_prompt="Be brief.").invoke({"messages": [{"role": "user", "content": "hi"}]})
+
+        received = model.call_history[0]["messages"]
+        assert [message.text for message in received if isinstance(message, SystemMessage)] == ["Be brief."]
 
 
 class TestBaseAgentPromptDeprecation:

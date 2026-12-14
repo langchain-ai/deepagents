@@ -12,7 +12,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Offset
 from textual.selection import Selection
-from textual.widgets import Markdown
+from textual.widgets import Markdown, Static
 
 from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
 from deepagents_code.tui.widgets.final_markdown._stream import StreamLayout
@@ -176,6 +176,27 @@ async def test_encoded_link_opens_original_target(
         await pilot.click(FinalMarkdown, offset=(1, 0))
         await pilot.pause()
         opener.assert_awaited_once_with(url, app=app, notify_on_success=True)
+
+
+async def test_hover_shows_link_destination_then_clears_on_plain_text() -> None:
+    """A tooltip follows the hovered link rather than the whole message."""
+    first_url = "https://example.com/a%2Fb?q=a%26b"
+    second_url = "https://example.org/guide"
+    app = _FinalApp(f"[Docs]({first_url}) and [Guide]({second_url})")
+    app.TOOLTIP_DELAY = 0.01
+    async with app.run_test(tooltips=True) as pilot:
+        tooltip = app.screen.query_one("#textual-tooltip", Static)
+        assert not tooltip.display
+
+        for x, url in [(1, first_url), (10, second_url)]:
+            await pilot.hover(FinalMarkdown, offset=(x, 0))
+            await pilot.pause(0.05)
+            assert tooltip.display
+            assert str(tooltip.render()) == url
+
+        await pilot.hover(FinalMarkdown, offset=(6, 0))
+        await pilot.pause(0.05)
+        assert not tooltip.display
 
 
 @pytest.mark.parametrize("width", [6, 12, 17])

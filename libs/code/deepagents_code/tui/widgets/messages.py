@@ -60,7 +60,11 @@ from deepagents_code.tui.widgets._js_eval_display import (
     JsEvalStdout,
     parse_js_eval_blocks,
 )
-from deepagents_code.tui.widgets._links import event_targets_link, open_style_link
+from deepagents_code.tui.widgets._links import (
+    event_targets_link,
+    open_style_link,
+    update_link_tooltip,
+)
 from deepagents_code.tui.widgets._static_update import update_in_place
 from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
 from deepagents_code.unicode_security import render_with_unicode_markers
@@ -73,6 +77,7 @@ if TYPE_CHECKING:
         ConsoleOptions,
         RenderResult,
     )
+    from rich.style import Style as RichStyle
     from textual.app import ComposeResult
     from textual.content import _FormattedLine
     from textual.css.styles import RulesMap
@@ -5866,6 +5871,13 @@ class ErrorMessage(Static):
         if event.style.link:
             open_style_link(event)
 
+    def watch_hover_style(
+        self, previous_hover_style: RichStyle, hover_style: RichStyle
+    ) -> None:
+        """Preview the destination of the link under the pointer."""
+        super().watch_hover_style(previous_hover_style, hover_style)
+        update_link_tooltip(self, hover_style)
+
     def on_mouse_move(self, event: MouseMove) -> None:
         """Match the pointer shape to the cell under the mouse."""
         self.styles.pointer = _pointer_shape_for(event)
@@ -6293,6 +6305,13 @@ class AppMessage(Static):
     def on_click(self, event: Click) -> None:  # noqa: PLR6301  # Textual event handler
         """Open style-embedded hyperlinks on single click."""
         open_style_link(event)
+
+    def watch_hover_style(
+        self, previous_hover_style: RichStyle, hover_style: RichStyle
+    ) -> None:
+        """Preview the destination of the link under the pointer."""
+        super().watch_hover_style(previous_hover_style, hover_style)
+        update_link_tooltip(self, hover_style)
 
     def on_mouse_move(self, event: MouseMove) -> None:
         """Match the pointer shape to the cell under the mouse."""

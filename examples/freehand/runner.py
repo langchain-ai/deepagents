@@ -4,9 +4,9 @@ import argparse
 import json
 from time import perf_counter
 
-from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langgraph.graph.state import CompiledStateGraph
 from langsmith.sandbox import SandboxClient
+from tokens import TrialUsage, meter
 
 from deepagents import (
     GeneralPurposeSubagentProfile,
@@ -22,7 +22,11 @@ PROMPT = "You have a shell in a disposable Linux sandbox. The execute tool runs 
 
 
 def build_agent(
-    model: str, backend: LangSmithSandbox, *, minimal: bool
+    model: str,
+    backend: LangSmithSandbox,
+    *,
+    minimal: bool,
+    feedback: TrialUsage | None = None,
 ) -> CompiledStateGraph:
     """Keep SDK context management in both arms."""
     if not minimal:
@@ -38,7 +42,9 @@ def build_agent(
             general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
         ),
     )
-    return create_deep_agent(model=model, backend=backend)
+    return create_deep_agent(
+        model=model, backend=backend, middleware=[meter(feedback)] if feedback else []
+    )
 
 
 def passed(answer: str, expected: dict[str, int]) -> bool:
@@ -67,10 +73,13 @@ def run(
                 files if files is not None else {"/tmp/orders.csv": ORDERS}
             ).items():
                 sandbox.write(path, content)
+            usage = TrialUsage()
             agent = build_agent(
-                model, LangSmithSandbox(sandbox), minimal=arm == "minimal"
+                model,
+                LangSmithSandbox(sandbox),
+                minimal=arm != "stock",
+                feedback=usage if arm == "metered" else None,
             )
-            usage = UsageMetadataCallbackHandler()
             start = perf_counter()
             result = agent.invoke(
                 {"messages": [{"role": "user", "content": task}]},
@@ -88,6 +97,7 @@ def run(
                 "answer": result["messages"][-1].text,
                 "seconds": elapsed,
                 "usage": usage.usage_metadata or None,
+                "model_calls": usage.calls,
             }
         finally:
             client.delete_sandbox(sandbox.name)
@@ -95,7 +105,7 @@ def run(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=["stock", "minimal"])
+    parser.add_argument("arm", choices=["stock", "minimal", "metered"])
     parser.add_argument("--model", required=True, help="provider:model")
     parser.add_argument(
         "--snapshot", required=True, help="LangSmith sandbox snapshot ID"

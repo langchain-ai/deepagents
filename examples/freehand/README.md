@@ -1,6 +1,6 @@
 # Compare stock Deep Agents with a shell-only harness
 
-This smoke test asks both agents to total paid orders from the same CSV. Stock uses the SDK defaults. Minimal replaces the authored prompt with a description of the environment, disables general-purpose delegation, and filters file tools from model requests so only `execute` remains. Both retain automatic summarization. This tests a combination of changes, not the full [Freehand protocol](https://arxiv.org/html/2612.02442v2). Neither resource feedback nor editable history is enabled.
+This smoke test asks all three agents to total paid orders from the same CSV. Stock uses the SDK defaults. Minimal replaces the authored prompt with a description of the environment, disables general-purpose delegation, and filters file tools from model requests so only `execute` remains. All retain automatic summarization. This tests a combination of changes, not the full [Freehand protocol](https://arxiv.org/html/2612.02442v2). Metered adds a transient usage report to Minimal’s system message on each call. No arm supports editable history.
 
 From the repository root, install the SDK development environment and run the offline checks:
 
@@ -10,16 +10,16 @@ cd examples/freehand
 uv run --project ../../libs/deepagents --no-sync python -m pytest tests/unit_tests/test_runner.py
 ```
 
-For a live pair, configure `LANGSMITH_API_KEY`, the model provider's credentials, `MODEL` (a `provider:model` identifier), and `SNAPSHOT_ID` (a LangSmith Linux sandbox snapshot with a writable `/tmp`). Use a clean snapshot without secrets or shared volumes. Both agents can execute arbitrary commands inside the sandbox. Tool filtering is not isolation. Runs incur model and sandbox charges. Optionally enable `LANGSMITH_TRACING=true` to inspect the two traces.
+For a live comparison, configure `LANGSMITH_API_KEY`, the model provider's credentials, `MODEL` (a `provider:model` identifier), and `SNAPSHOT_ID` (a LangSmith Linux sandbox snapshot with a writable `/tmp`). Use a clean snapshot without secrets or shared volumes. All agents can execute arbitrary commands inside the sandbox. Tool filtering is not isolation. Runs incur model and sandbox charges. Optionally enable `LANGSMITH_TRACING=true` to inspect the traces.
 
 ```sh
-for arm in stock minimal; do
+for arm in stock minimal metered; do
   uv run --project ../../libs/deepagents --no-sync python runner.py "$arm" \
     --model "$MODEL" --snapshot "$SNAPSHOT_ID"
 done
 ```
 
-Use separate processes because registration changes the model's profile for the process. Each invocation creates a fresh sandbox and requests deletion on exit. The JSON result reports exact answer correctness (east 56, west 83), agent wall time excluding setup, and provider-reported token usage by model (`null` if unavailable). Execution errors raise rather than counting as incorrect answers. A single pair verifies wiring, not a performance advantage.
+Use separate processes because registration changes the model's profile for the process. Each invocation creates a fresh sandbox and requests deletion on exit. The JSON result reports exact answer correctness (east 56, west 83), agent wall time excluding setup, and provider-reported token usage by model (`null` if unavailable). Execution errors raise rather than counting as incorrect answers. A single comparison verifies wiring, not a performance advantage.
 
 ## Save and compare experiments in LangSmith
 
@@ -27,16 +27,18 @@ With the same environment as above, run the following from `examples/freehand`:
 
 ```sh
 export LANGSMITH_TRACING=true
-for arm in stock minimal; do
+for arm in stock minimal metered; do
   uv run --project ../../libs/deepagents --no-sync python experiment.py "$arm" \
     --model "$MODEL" --snapshot "$SNAPSHOT_ID" --dataset freehand-smoke-v1 || break
 done
 ```
 
-The first invocation creates the dataset if needed. Both runs verify the same prompts, files, and references and reuse the same example IDs. Use a new name for changed fixtures. Each arm runs four cases sequentially: CSV totals, a two-file join, duplicate errors in a noisy log, and a Python pricing boundary bug. Budget for eight sandbox sessions plus model calls. The dataset and traces contain synthetic file contents and model outputs.
+The first invocation creates the dataset if needed. All runs verify the same prompts, files, and references and reuse the same example IDs. Use a new name for changed fixtures. Each arm runs four cases sequentially: CSV totals, a two-file join, duplicate errors in a noisy log, and a Python pricing boundary bug. Budget for 12 sandbox sessions plus model calls. The dataset and traces contain synthetic file contents and model outputs.
 
-Open the printed experiment links or select `freehand-stock-*` and `freehand-minimal-*` in the dataset's Experiments tab and click Compare. Check `correct` (1 or 0), then inspect paired traces and token usage. Root latency includes sandbox setup and teardown; `seconds` measures agent execution only. Check run errors separately from wrong answers. These four cases are a wiring check, not evidence of superiority.
+Open the printed experiment links or select `freehand-stock-*`, `freehand-minimal-*`, and `freehand-metered-*` in the dataset's Experiments tab and click Compare. Check `correct` (1 or 0), then inspect paired traces and token usage. Root latency includes sandbox setup and teardown; `seconds` measures agent execution only. Check run errors separately from wrong answers. These four cases are a wiring check, not evidence of superiority.
 
 ## Run the larger suite
 
-Replace `--dataset freehand-smoke-v1` with `--challenge` in the loop above. This uses `freehand-challenge-v1` without changing the smoke dataset. Each arm runs 12 new tasks: four program analysis problems, four data reconciliation problems, and four evidence searches across 16,000 log lines each. Budget for 24 sandbox sessions per model. Large files test selective retrieval but do not guarantee context compaction.
+Replace `--dataset freehand-smoke-v1` with `--challenge` in the loop above. This uses `freehand-challenge-v1` without changing the smoke dataset. Each arm runs 12 new tasks: four program analysis problems, four data reconciliation problems, and four evidence searches across 16,000 log lines each. Budget for 36 sandbox sessions per model. Large files test selective retrieval but do not guarantee context compaction.
+
+`model_calls` uses LangSmith model run IDs. Only `usage` contains provider counts. Do not add cached input or reasoning again. Other fields estimate overlapping parts of each request: `messages` includes system and tool messages, `schemas` is separate, and tool call IDs distinguish new from replayed observations. Metered estimates message size before adding the report. A changing system prefix can reduce cache hits. Compare cache reads separately.

@@ -127,7 +127,7 @@ def experiment(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=["stock", "minimal"])
+    parser.add_argument("arm", choices=["stock", "minimal", "metered"])
     parser.add_argument("--model", required=True)
     parser.add_argument("--snapshot", required=True)
     parser.add_argument("--dataset")

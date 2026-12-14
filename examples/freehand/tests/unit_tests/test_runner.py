@@ -1,15 +1,17 @@
 """Check actual SDK model requests without sandbox or model API calls."""
 
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
 from langchain_openai import ChatOpenAI
 
 import runner
 
 
-@pytest.mark.parametrize("arm", ["stock", "minimal"])
+@pytest.mark.parametrize("arm", ["stock", "minimal", "metered"])
 def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     model = Mock()
@@ -20,9 +22,11 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
     ):
         result = runner.run(f"openai:fixture-{arm}", arm, "snapshot")
     tools = {tool.name for tool in bind.call_args.args[0]}
-    if arm == "minimal":
+    if arm != "stock":
         assert tools == {"execute"}
-        assert model.invoke.call_args.args[0][0].text.strip() == runner.PROMPT
+        prompt = model.invoke.call_args.args[0][0].text.strip()
+        assert prompt.startswith(runner.PROMPT)
+        assert ("Turn 1;" in prompt) == (arm == "metered")
     else:
         assert {"execute", "read_file", "task"} <= tools
     assert runner.passed(str(result["answer"]), {"east": 56, "west": 83})
@@ -84,3 +88,24 @@ def test_shared_dataset_and_offline_evaluation(expanded: bool) -> None:
     store.list_examples.return_value.pop()
     with pytest.raises(ValueError, match="Dataset differs"):
         experiment.examples(store, "fixture", expanded=expanded)
+
+
+def test_replay_and_usage() -> None:
+    usage = runner.TrialUsage()
+    observation = ToolMessage(content="sample", tool_call_id="a")
+    reply = AIMessage(
+        content="ok",
+        usage_metadata={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+        response_metadata={"model_name": "fixture"},
+    )
+    for _ in range(2):
+        key = uuid4()
+        usage.on_chat_model_start({}, [[observation]], run_id=key)
+        usage.on_llm_end(
+            LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=key
+        )
+    first, second = usage.calls.values()
+    assert first["new_tool"] == second["replayed_tool"] != 0
+    assert second["new_tool"] == first["replayed_tool"] == 0
+    assert "20/4; last call input/output: 10/2" in usage.status(10)
+    assert usage.usage_metadata["fixture"]["total_tokens"] == 24

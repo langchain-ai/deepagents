@@ -1,0 +1,105 @@
+"""Per-trial request estimates alongside native LangSmith model traces."""
+
+from collections.abc import Callable
+from threading import Lock
+from typing import cast
+from uuid import UUID
+
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelRequest,
+    ModelResponse,
+    wrap_model_call,
+)
+from langchain_core.callbacks import UsageMetadataCallbackHandler
+from langchain_core.messages import BaseMessage, SystemMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately as estimate
+from langchain_core.outputs import LLMResult
+
+
+class TrialUsage(UsageMetadataCallbackHandler):
+    """Join request composition to provider usage by LangSmith model run ID."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: dict[str, dict[str, object]] = {}
+        self.seen: set[str] = set()
+        self.guard = Lock()
+        self.last = "unknown"
+
+    def on_chat_model_start(
+        self,
+        serialized: dict,
+        messages: list[list[BaseMessage]],
+        *,
+        run_id: UUID,
+        **kwargs: object,
+    ) -> None:
+        params = kwargs.get("invocation_params")
+        tools = params.get("tools", []) if isinstance(params, dict) else []
+        batch = messages[0]
+        with self.guard:
+            observations = {"new_tool": 0, "replayed_tool": 0}
+            for message in batch:
+                if isinstance(message, ToolMessage):
+                    key = (
+                        "replayed_tool"
+                        if message.tool_call_id in self.seen
+                        else "new_tool"
+                    )
+                    observations[key] += estimate([message])
+                    self.seen.add(message.tool_call_id)
+            self.calls[str(run_id)] = {
+                "system": estimate(m for m in batch if isinstance(m, SystemMessage)),
+                "schemas": estimate(
+                    [],
+                    tools=cast(list, tools) if isinstance(tools, list) else None,
+                ),
+                "messages": estimate(batch),
+                **observations,
+            }
+
+    def on_llm_end(self, response: LLMResult, **kwargs: object) -> None:
+        super().on_llm_end(response, **kwargs)
+        run_id = kwargs["run_id"]
+        if not response.generations or not response.generations[0]:
+            return
+        message = getattr(response.generations[0][0], "message", None)
+        usage = getattr(message, "usage_metadata", None)
+        with self.guard:
+            self.calls.setdefault(str(run_id), {})["usage"] = usage
+            self.last = (
+                f"{usage['input_tokens']}/{usage['output_tokens']}"
+                if usage
+                else "unknown"
+            )
+
+    def status(self, context: int) -> str:
+        with self.guard:
+            values = [row.get("usage") for row in self.calls.values()]
+            known = [cast(dict[str, int], u) for u in values if isinstance(u, dict)]
+            inputs = sum(u["input_tokens"] for u in known)
+            outputs = sum(u["output_tokens"] for u in known)
+            total = f"{inputs}/{outputs}" if len(known) == len(values) else "unknown"
+            return f"Turn {len(values) + 1}; estimated message tokens: {context}; cumulative input/output: {total}; last call input/output: {self.last}."
+
+
+def meter(usage: TrialUsage) -> AgentMiddleware:
+    """Override only the outgoing request, never the stored conversation."""
+
+    @wrap_model_call
+    def token_meter(
+        request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
+    ) -> ModelResponse:
+        original = request.system_message
+        messages = [original, *request.messages] if original else request.messages
+        status = usage.status(estimate(messages))
+        prompt = SystemMessage(
+            content_blocks=[
+                *(original.content_blocks if original else []),
+                {"type": "text", "text": "\n\n" + status},
+            ]
+        )
+        return handler(request.override(system_message=prompt))
+
+    return token_meter

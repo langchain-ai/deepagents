@@ -4,10 +4,9 @@
 
 ## [0.7.52](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.51...deepagents==0.7.52) (2026-12-14)
 
-
 ### Bug Fixes
 
-* **sdk:** send no system message when the system prompt is empty ([#8490](https://github.com/langchain-ai/deepagents/issues/8490)) ([524faea](https://github.com/langchain-ai/deepagents/commit/524faea919d8a6be6254d69359493c28c714a24d))
+- The SDK no longer sends a system message when the system prompt is empty ([#8490](https://github.com/langchain-ai/deepagents/pull/8490)).
 
 ## [0.7.51](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.50...deepagents==0.7.51) (2026-12-14)
 

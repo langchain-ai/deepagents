@@ -4,11 +4,10 @@
 
 ## [0.2.25](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.24...deepagents-code==0.2.25) (2026-12-14)
 
-
 ### Bug Fixes
 
-* **code:** offer recommended models in the ACP model picker ([#8451](https://github.com/langchain-ai/deepagents/issues/8451)) ([23aca4a](https://github.com/langchain-ai/deepagents/commit/23aca4ab7ee9e67a7f542e7c3b936fff1f6b83c9))
-* **code:** refresh Auto classifier recommendations ([#8456](https://github.com/langchain-ai/deepagents/issues/8456)) ([6f912e6](https://github.com/langchain-ai/deepagents/commit/6f912e65dc4e5404fbfe7de3354363e1fac76d02))
+- Show recommended models in the ACP model picker ([#8451](https://github.com/langchain-ai/deepagents/pull/8451)).
+- Refresh Auto classifier recommendations ([#8456](https://github.com/langchain-ai/deepagents/pull/8456)).
 
 ## [0.2.24](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.23...deepagents-code==0.2.24) (2026-12-13)
 

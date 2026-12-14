@@ -12,8 +12,10 @@
 #   - `release(...)` PR titles pass only when every changed file matches a
 #     release-please generated/version-file pattern. Release-please PRs can touch
 #     those files across package dirs.
-#   - `uv.lock` files are ignored for every title: relocking a dependent doesn't
-#     change what it publishes, and release-please excludes them too.
+#   - `uv.lock` files and each package's release-please `exclude-paths` (its
+#     `tests/` directory) are ignored for every title: relocking a dependent or
+#     refreshing its test snapshots doesn't change what it publishes, and
+#     release-please excludes them too.
 #   - Apply the `ci:allow-scope-mismatch` label when another mismatch is intentional.
 #     The check re-runs on `labeled`/`unlabeled`, leaves an informational sticky
 #     note, and passes while the label is present.
@@ -326,7 +328,7 @@ jobs:
               '',
               'Edit the PR title scope so it covers the changed package directory (for example, use `fix(code): ...` for `libs/code/**`), or move the files so they match the declared scope.',
               '',
-              'Relocked `uv.lock` files are already ignored here. If another package\'s `pyproject.toml` or source changes, land that in its own PR first.',
+              'Relocked `uv.lock` files and changes under a package\'s `tests/` are already ignored here. If another package\'s `pyproject.toml` or source changes, land that in its own PR first.',
               '',
               '### If intentional',
               '',

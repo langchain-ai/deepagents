@@ -14520,9 +14520,9 @@ class TestApprovalPositionBindings:
             reason = approval.query_one("#approval-reason-input", Input)
             selected = approval.query_one(".approval-option-selected", Static)
 
-            app._offer_thread_name(
-                "thread-123", "Cache repair", app._thread_name_revision
-            )
+            app._thread_name = "Cache repair"
+            app._thread_name_owner = "thread-123"
+            await pilot.press("f2")
             await pilot.pause()
             screen = app.screen
             assert isinstance(screen, ThreadNameScreen)

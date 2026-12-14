@@ -15,6 +15,7 @@ from deepagents import (
     register_harness_profile,
 )
 from deepagents.backends.langsmith import LangSmithSandbox
+from deepagents.middleware.summarization import SummarizationMiddleware
 
 TASK = "Sum paid cents by store in /tmp/orders.csv. Reply only with a JSON object mapping store names to integer totals."
 ORDERS = "store,status,cents\neast,paid,37\nwest,void,12\neast,paid,19\nwest,paid,83\n"
@@ -26,15 +27,42 @@ def build_agent(
     backend: LangSmithSandbox,
     *,
     minimal: bool,
+    editable: bool = False,
     feedback: TrialUsage | None = None,
 ) -> CompiledStateGraph:
-    """Keep SDK context management in both arms."""
+    """Use overflow recovery without routine summarization for editable trials."""
     if not minimal:
         return create_deep_agent(model=model, backend=backend)
+    prompt = PROMPT
+    middleware = []
+    if editable:
+        if feedback is None:
+            raise ValueError("Editable trials require usage feedback")
+        path = "/tmp/context-edits.json"
+        prompt += f' You can replace earlier shell observations in your working context by writing a JSON object to {path}, mapping observation numbers to replacement text (e.g. {{"1":"summary","2":""}}). Omit a key to restore the original. Edits apply on the next turn.'
+        if backend.upload_files([(path, b"{}")])[0].error:
+            raise RuntimeError("Cannot initialize context edits")
+
+        def read_edits() -> bytes:
+            result = backend.execute(
+                f"test -f {path} && head -c 65537 {path}", timeout=5
+            )
+            return (
+                result.output.encode()
+                if result.exit_code == 0 and not result.truncated
+                else b"{}"
+            )
+
+        middleware = [
+            SummarizationMiddleware(model=model, backend=backend, trigger=None),
+            meter(feedback, read_edits),
+        ]
+    elif feedback:
+        middleware = [meter(feedback)]
     register_harness_profile(
         model,
         HarnessProfile(
-            base_system_prompt=PROMPT,
+            base_system_prompt=prompt,
             excluded_tools=frozenset(
                 {"ls", "read_file", "write_file", "edit_file", "glob", "grep", "delete"}
             ),
@@ -42,9 +70,7 @@ def build_agent(
             general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
         ),
     )
-    return create_deep_agent(
-        model=model, backend=backend, middleware=[meter(feedback)] if feedback else []
-    )
+    return create_deep_agent(model=model, backend=backend, middleware=middleware)
 
 
 def passed(answer: str, expected: dict[str, int]) -> bool:
@@ -78,7 +104,8 @@ def run(
                 model,
                 LangSmithSandbox(sandbox),
                 minimal=arm != "stock",
-                feedback=usage if arm == "metered" else None,
+                editable=arm == "editable",
+                feedback=usage if arm in {"metered", "editable"} else None,
             )
             start = perf_counter()
             result = agent.invoke(
@@ -105,7 +132,7 @@ def run(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=["stock", "minimal", "metered"])
+    parser.add_argument("arm", choices=["stock", "minimal", "metered", "editable"])
     parser.add_argument("--model", required=True, help="provider:model")
     parser.add_argument(
         "--snapshot", required=True, help="LangSmith sandbox snapshot ID"

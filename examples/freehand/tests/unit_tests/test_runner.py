@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI
 import runner
 
 
-@pytest.mark.parametrize("arm", ["stock", "minimal", "metered"])
+@pytest.mark.parametrize("arm", ["stock", "minimal", "metered", "editable"])
 def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     model = Mock()
@@ -25,7 +25,10 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
     if arm != "stock":
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
-        assert prompt == runner.PROMPT
+        if arm == "editable":
+            assert "context-edits.json" in prompt
+        else:
+            assert prompt == runner.PROMPT
     else:
         assert {"execute", "read_file", "task"} <= tools
     assert runner.passed(str(result["answer"]), {"east": 56, "west": 83})
@@ -126,3 +129,24 @@ def test_reports_preserve_prefix() -> None:
     assert previous.text == first
     assert current.text.count("[Runtime usage]") == 1
     assert request.messages[0].text == "first"
+
+
+def test_editable_replaces_only_known_observations_and_restores() -> None:
+    read = Mock(
+        side_effect=[b'{"1":"note"}', b'{"1":"note","2":"unknown"}', b"not json", b"{}"]
+    )
+    middleware = runner.meter(runner.TrialUsage(), read)
+    original = ToolMessage(content="large observation", tool_call_id="a")
+    request = Mock(system_message=None, messages=[original])
+    for expected in [
+        "large observation",
+        "note",
+        "large observation",
+        "large observation",
+        "large observation",
+    ]:
+        middleware.wrap_model_call(request, Mock())
+        result = request.override.call_args.kwargs["messages"][0]
+        assert result.text.split("\n")[0] == expected
+        assert result.tool_call_id == "a"
+        assert original.text == "large observation"

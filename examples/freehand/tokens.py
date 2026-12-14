@@ -1,5 +1,6 @@
 """Per-trial request estimates alongside native LangSmith model traces."""
 
+import json
 from collections.abc import Callable
 from threading import Lock
 from typing import cast
@@ -88,24 +89,59 @@ class TrialUsage(UsageMetadataCallbackHandler):
             return f"Turn {len(values) + 1}; estimated message tokens: {context}; cumulative input/output: {total}; last call input/output: {self.last}."
 
 
-def meter(usage: TrialUsage) -> AgentMiddleware:
+def edits(raw: bytes, count: int) -> dict[str, str]:
+    """Accept only bounded replacements for known observation numbers."""
+    if len(raw) > 65536:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    if (
+        not isinstance(data, dict)
+        or not data.keys() <= {str(i + 1) for i in range(count)}
+        or not all(isinstance(v, str) for v in data.values())
+    ):
+        return {}
+    return data
+
+
+def meter(
+    usage: TrialUsage, read_edits: Callable[[], bytes] | None = None
+) -> AgentMiddleware:
     """Override only the outgoing request, never the stored conversation."""
 
     reports: dict[str, str] = {}
+
+    numbers: dict[str, str] = {}
 
     @wrap_model_call
     def token_meter(
         request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
     ) -> ModelResponse:
         original = request.system_message
-        messages = [original, *request.messages] if original else request.messages
-        status = usage.status(estimate(messages))
         outgoing = list(request.messages)
+        if read_edits and reports:
+            replacements = edits(read_edits(), len(numbers))
+            for index, item in enumerate(outgoing):
+                if isinstance(item, ToolMessage) and item.tool_call_id in numbers:
+                    number = numbers[item.tool_call_id]
+                    if number in replacements:
+                        outgoing[index] = item.model_copy(
+                            update={"content": replacements[number]}
+                        )
+        messages = [original, *outgoing] if original else outgoing
+        status = usage.status(estimate(messages))
         if outgoing and isinstance(outgoing[-1], ToolMessage):
             reports.setdefault(outgoing[-1].tool_call_id, status)
         for i, message in enumerate(outgoing):
             if isinstance(message, ToolMessage) and message.tool_call_id in reports:
                 suffix = "\n\n[Runtime usage] " + reports[message.tool_call_id]
+                if read_edits:
+                    number = numbers.setdefault(
+                        message.tool_call_id, str(len(numbers) + 1)
+                    )
+                    suffix += f" [Observation {number}]"
                 content = message.content
                 outgoing[i] = message.model_copy(
                     update={

@@ -183,9 +183,14 @@ SUMMARIZATION_SESSION_ID_KEY = "_summarization_session_id"
 SUMMARIZATION_REQUESTED_KEY = "_summarization_requested"
 """State key a host sets to `True` to compact on the next model call.
 
-Any middleware hook that writes state can set it, such as `before_agent`. The
-summarization middleware then compacts on its next model call even below its
-trigger, and sets the key back to `False` in the same state update.
+Set it from a middleware hook that runs before the model call, `before_agent`
+or `before_model`. The summarization middleware then compacts on its next model
+call even below its trigger, and sets the key back to `False` in the same state
+update.
+
+The key takes one write per graph step. Do not set it from `wrap_model_call` or
+from tools, where it can meet a second write in the same step. It is private
+state, so a value passed in the graph input is ignored.
 """
 
 _BEDROCK_PROVIDERS = frozenset({"bedrock", "bedrock_converse"})

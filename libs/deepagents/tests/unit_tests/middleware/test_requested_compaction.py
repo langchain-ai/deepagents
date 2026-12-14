@@ -137,6 +137,40 @@ async def test_thread_without_a_request_is_sent_unchanged(*, asynchronous: bool,
     assert not isinstance(result, ExtendedModelResponse)
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_request_compacts_a_thread_that_was_compacted_before(*, asynchronous: bool) -> None:
+    first = _request(requested=True)
+    backend = MockBackend()
+
+    def handler(current: ModelRequest) -> ModelResponse:  # noqa: ARG001
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    earlier = await _invoke(_middleware(first, backend), first, handler, asynchronous=asynchronous)
+    assert isinstance(earlier, ExtendedModelResponse)
+    messages = [
+        *first.messages,
+        AIMessage(content="done", id="done"),
+        HumanMessage(content="a later question", id="later"),
+        AIMessage(content="a later answer", id="later-answer"),
+        HumanMessage(content="the newest question", id="newest"),
+    ]
+    state = {"messages": messages, **earlier.command.update, SUMMARIZATION_REQUESTED_KEY: True}
+    resumed = first.override(messages=messages, state=cast("AgentState", state))
+    sent: list[ModelRequest] = []
+
+    def recording(current: ModelRequest) -> ModelResponse:
+        sent.append(current)
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    result = await _invoke(_middleware(resumed, backend), resumed, recording, asynchronous=asynchronous)
+
+    assert [message.id for message in sent[0].messages[1:]] == ["later", "later-answer", "newest"]
+    assert isinstance(result, ExtendedModelResponse)
+    update = result.command.update
+    assert update[SUMMARIZATION_EVENT_KEY]["cutoff_message_id"] == "later"
+    assert update[SUMMARIZATION_REQUESTED_KEY] is False
+
+
 class _RequestCompaction(AgentMiddleware):
     """A host policy that asks for compaction when a run starts."""
 

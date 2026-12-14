@@ -2,6 +2,24 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.26](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.25...deepagents-code==0.2.26) (2026-12-14)
+
+### Features
+
+- Apply generated thread names immediately and use the thread name as the default terminal title ([#8480](https://github.com/langchain-ai/deepagents/pull/8480), [#8481](https://github.com/langchain-ai/deepagents/pull/8481)).
+- Preview chat link destinations on hover ([#8478](https://github.com/langchain-ai/deepagents/pull/8478)).
+
+### Bug Fixes
+
+- Prevent Anthropic 400 errors when MCP servers drop tools ([#8476](https://github.com/langchain-ai/deepagents/pull/8476)).
+- Keep long model retries within the backoff cap ([#8461](https://github.com/langchain-ai/deepagents/pull/8461)).
+- Fix opening local HTML, PDF, and image links from the TUI ([#8477](https://github.com/langchain-ai/deepagents/pull/8477)).
+- Base skill script guidance on shell access ([#8483](https://github.com/langchain-ai/deepagents/pull/8483)).
+
+### Dependencies
+
+- `deepagents`: `==0.7.49` → `==0.7.51`
+
 ## [0.2.25](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.24...deepagents-code==0.2.25) (2026-12-14)
 
 ### Bug Fixes

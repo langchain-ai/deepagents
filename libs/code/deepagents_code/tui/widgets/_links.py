@@ -1,4 +1,4 @@
-"""Shared link-click handling for Textual widgets."""
+"""Shared link handling for Textual widgets."""
 
 from __future__ import annotations
 
@@ -9,11 +9,19 @@ import webbrowser
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from deepagents_code.unicode_security import check_url_safety, strip_dangerous_unicode
+from textual.content import Content
+
+from deepagents_code.unicode_security import (
+    check_url_safety,
+    sanitize_control_chars,
+    strip_dangerous_unicode,
+)
 
 if TYPE_CHECKING:
+    from rich.style import Style
     from textual.app import App
     from textual.events import Click, MouseMove
+    from textual.widget import Widget
 
 
 def _event_app(event: object, app: App | None = None) -> App | None:
@@ -171,6 +179,24 @@ def event_targets_link(event: MouseMove) -> bool:
         `True` when the hovered character belongs to a link span.
     """
     return _style_url(event.style) is not None
+
+
+def update_link_tooltip(widget: Widget, hover_style: Style) -> None:
+    """Reset Textual's tooltip delay when the hovered link destination changes.
+
+    Args:
+        widget: The widget that rendered the link span.
+        hover_style: The style of the cell under the pointer.
+    """
+    url = _style_url(hover_style)
+    tooltip = (
+        Content(sanitize_control_chars(url, collapse_whitespace=False)) if url else None
+    )
+    if tooltip == widget.tooltip:
+        return
+    widget.tooltip = None
+    if tooltip is not None:
+        widget.tooltip = tooltip
 
 
 async def open_checked_url_async(

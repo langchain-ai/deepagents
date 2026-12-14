@@ -106,11 +106,8 @@ def test_graded_trial_row_carries_run_reward_rubric_and_cost(
     [row] = _rows(mod, root, tmp_path / "rows")
 
     assert (row["run_id"], row["run_attempt"], row["harness"]) == ("42", 2, "bare")
-    assert (row["task"], row["trial_name"], row["trial_id"]) == (
-        "memo",
-        "memo__abc",
-        "id-memo__abc",
-    )
+    assert (row["task"], row["trial_name"]) == ("memo", "memo__abc")
+    assert "trial_id" not in row
     assert row["reward"] == 0.0
     assert row["rewards"] == {"reward": 0.0}
     assert (row["criteria_met"], row["criteria_total"]) == (2, 3)

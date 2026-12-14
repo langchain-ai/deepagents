@@ -86,7 +86,6 @@ TRIAL_SCHEMA: Schema = (
     *RUN_KEY,
     ("task", "STRING", "REQUIRED"),
     ("trial_name", "STRING", "REQUIRED"),
-    ("trial_id", "STRING", "NULLABLE"),
     ("reward", "FLOAT", "NULLABLE"),
     ("rewards", "JSON", "NULLABLE"),
     ("criteria_met", "INTEGER", "NULLABLE"),
@@ -208,7 +207,6 @@ def trial_row(
     return {
         "task": result["task_name"].split("/")[-1],
         "trial_name": result["trial_name"],
-        "trial_id": result.get("id"),
         "reward": reward if _is_number(reward) else None,
         "rewards": rewards or None,
         "criteria_met": criteria[0] if criteria else None,

@@ -530,8 +530,8 @@ class TestModelSwitchErrorHandling:
         [
             (
                 "openai:gpt-6-astra",
-                "openai:gpt-5.6-luna",
-                ". Auto classifier switched to openai:gpt-5.6-luna.",
+                "openai:gpt-6-luna",
+                ". Auto classifier switched to openai:gpt-6-luna.",
             ),
             (
                 "ollama:qwen3",

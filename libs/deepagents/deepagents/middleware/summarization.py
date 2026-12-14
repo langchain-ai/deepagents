@@ -188,6 +188,9 @@ or `before_model`. The summarization middleware then compacts on its next model
 call even below its trigger, and sets the key back to `False` in the same state
 update.
 
+A requested compaction writes its summary with the standalone prompt, whatever
+`reuse_agent_prompt` is set to.
+
 The key takes one write per graph step. Do not set it from `wrap_model_call` or
 from tools, where it can meet a second write in the same step. It is private
 state, so a value passed in the graph input is ignored.
@@ -796,7 +799,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
                 summary when `summarizer` is set, the agent calls another model, the
                 agent's request forces a `response_format` or `tool_choice`, the request
                 would not fit, the call fails, or the reply is not plain text.
-                Calls outside a model call, such as `compact_conversation`, always
+                Calls outside a model call, such as `compact_conversation`, and
+                compactions requested through `SUMMARIZATION_REQUESTED_KEY` always
                 summarize standalone.
 
         Raises:
@@ -931,9 +935,15 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Any],
         *,
         overflowed: bool,
+        requested: bool,
     ) -> Generator[None]:
-        """Expose the agent's request to the summary call made while compacting it."""
-        if not self._reuse_agent_prompt or overflowed:
+        """Expose the agent's request to the summary call made while compacting it.
+
+        A requested compaction summarizes standalone. A host asks for one when the
+        cached prompt has likely expired, and the shared request would write the whole
+        history to the cache just before the summary replaces it.
+        """
+        if not self._reuse_agent_prompt or overflowed or requested:
             yield
             return
         token = _AGENT_CALL.set((request, handler))
@@ -1956,7 +1966,12 @@ A condensed summary follows:
             warnings.warn(msg, stacklevel=2)
 
         # Generate summary
-        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
+        with self._sharing_agent_call(
+            request.override(messages=effective_messages),
+            handler,
+            overflowed=overflow_error is not None,
+            requested=requested,
+        ):
             summary = self._create_summary(offloaded_media_messages)
 
         # Build summary message with file path reference
@@ -2088,7 +2103,12 @@ A condensed summary follows:
 
         # Offload to backend and generate summary concurrently -- they are independent.
         # If offload fails, summarization still proceeds (with file_path=None).
-        with self._sharing_agent_call(request.override(messages=effective_messages), handler, overflowed=overflow_error is not None):
+        with self._sharing_agent_call(
+            request.override(messages=effective_messages),
+            handler,
+            overflowed=overflow_error is not None,
+            requested=requested,
+        ):
             file_path, summary = await asyncio.gather(
                 self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
                 self._acreate_summary(offloaded_media_messages),

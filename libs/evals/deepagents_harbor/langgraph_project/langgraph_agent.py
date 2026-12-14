@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from deepagents import create_deep_agent
+from deepagents.middleware import MeterMiddleware
 from deepagents.backends import LocalShellBackend
 from deepagents_code._glm_5p2_profile import _GLM_5P2_MODEL_SPECS
 from deepagents_code.agent import create_cli_agent
@@ -514,7 +515,9 @@ async def make_bare_graph(config: dict[str, object] | None = None) -> object:
         # Retry a failed model call so a transient provider error does not end
         # the trial; an error that outlasts the retries still errors the trial
         # rather than scoring it as a failure.
-        middleware=[ModelRetryMiddleware(max_retries=3, on_failure="error")],
+        # Experiment: show the model a usage meter after every tool turn, with the
+        # context window read from the model profile and no budget.
+        middleware=[ModelRetryMiddleware(max_retries=3, on_failure="error"), MeterMiddleware()],
     )
 
 

@@ -129,10 +129,55 @@ def _gateway_anthropic_cache_key(request: ModelRequest[Any]) -> str | None:
     return None
 
 
-def _create_openai_prompt_caching_middleware() -> AgentMiddleware[Any, Any, Any] | None:
-    """Install the Gateway policy when `langchain-openai` provides the middleware."""
-    middleware_cls = _prompt_caching_middleware_class("langchain_openai", "OpenAIPromptCachingMiddleware")
-    return middleware_cls(prompt_cache_key=_gateway_anthropic_cache_key) if middleware_cls is not None else None
+class _LazyOpenAIPromptCachingMiddleware(AgentMiddleware[Any, Any, Any]):
+    """Load the OpenAI caching middleware only for an actual `ChatOpenAI` attempt."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
+
+    def __init__(self) -> None:
+        """Initialize without importing `langchain_openai`."""
+        super().__init__()
+        self._delegate: AgentMiddleware[Any, Any, Any] | None = None
+
+    @property
+    def name(self) -> str:
+        """Use the provider middleware's name for replacement and exclusion."""
+        return "OpenAIPromptCachingMiddleware"
+
+    @property
+    def excluded_as(self) -> type[AgentMiddleware[Any, Any, Any]]:
+        """Expose the provider class for class-based exclusions without importing it."""
+        module = sys.modules.get("langchain_openai.middleware.prompt_caching")
+        return getattr(module, self.name, type(self))
+
+    def _resolve(self, request: ModelRequest[Any]) -> AgentMiddleware[Any, Any, Any] | None:
+        """Resolve the optional delegate without loading OpenAI for other models."""
+        model_cls = getattr(sys.modules.get("langchain_openai.chat_models"), "ChatOpenAI", None)
+        if model_cls is None or not isinstance(request.model, model_cls):
+            return None
+        if self._delegate is None:
+            middleware_cls = _prompt_caching_middleware_class("langchain_openai", self.name)
+            if middleware_cls is not None:
+                self._delegate = middleware_cls(prompt_cache_key=_gateway_anthropic_cache_key)
+        return self._delegate
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], ModelResponse],
+    ) -> ModelCallResult:
+        """Apply Gateway prompt caching on supported synchronous calls."""
+        delegate = self._resolve(request)
+        return handler(request) if delegate is None else delegate.wrap_model_call(request, handler)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse]],
+    ) -> ModelCallResult:
+        """Apply Gateway prompt caching on supported asynchronous calls."""
+        delegate = self._resolve(request)
+        return await (handler(request) if delegate is None else delegate.awrap_model_call(request, handler))
 
 
 def append_prompt_caching_middleware(middleware: list[AgentMiddleware[Any, Any, Any]]) -> None:
@@ -144,6 +189,4 @@ def append_prompt_caching_middleware(middleware: list[AgentMiddleware[Any, Any, 
     fireworks_middleware = _create_fireworks_prompt_caching_middleware()
     if fireworks_middleware is not None:
         middleware.append(fireworks_middleware)
-    openai_middleware = _create_openai_prompt_caching_middleware()
-    if openai_middleware is not None:
-        middleware.append(openai_middleware)
+    middleware.append(_LazyOpenAIPromptCachingMiddleware())

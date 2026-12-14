@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import warnings
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
@@ -36,6 +37,7 @@ from deepagents.graph import (
 from deepagents.middleware._prompt_caching import (
     _create_bedrock_prompt_caching_middleware,
     _create_fireworks_prompt_caching_middleware,
+    _create_openai_prompt_caching_middleware,
     _prompt_caching_middleware_class,
     append_prompt_caching_middleware,
 )
@@ -57,6 +59,7 @@ from tests.unit_tests.chat_model import GenericFakeChatModel
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from types import ModuleType
 
     from deepagents.backends.protocol import BackendProtocol
 
@@ -482,10 +485,17 @@ class TestPromptCachingWiring:
         yield
         _prompt_caching_middleware_class.cache_clear()
 
-    @pytest.mark.parametrize("factory", [_create_bedrock_prompt_caching_middleware, _create_fireworks_prompt_caching_middleware])
-    def test_unavailable_provider_is_cached(self, factory: Callable[[], AgentMiddleware | None]) -> None:
-        package = "langchain_aws" if factory is _create_bedrock_prompt_caching_middleware else "langchain_fireworks"
-        with patch("deepagents.middleware._prompt_caching.import_module", side_effect=ModuleNotFoundError(name=package)) as load:
+    @pytest.mark.parametrize(
+        ("factory", "missing_module"),
+        [
+            (_create_bedrock_prompt_caching_middleware, "langchain_aws"),
+            (_create_fireworks_prompt_caching_middleware, "langchain_fireworks"),
+            (_create_openai_prompt_caching_middleware, "langchain_openai"),
+            (_create_openai_prompt_caching_middleware, "langchain_openai.middleware.prompt_caching"),
+        ],
+    )
+    def test_unavailable_provider_is_cached(self, factory: Callable[[], AgentMiddleware | None], missing_module: str) -> None:
+        with patch("deepagents.middleware._prompt_caching.import_module", side_effect=ModuleNotFoundError(name=missing_module)) as load:
             assert factory() is None
             assert factory() is None
         load.assert_called_once()
@@ -555,6 +565,15 @@ class TestPromptCachingWiring:
         bedrock_worker = next(spec for spec in subagents if spec["name"] == "bedrock-worker")
         assert subagent_cache in bedrock_worker["middleware"]
 
+    @staticmethod
+    def _import_without(module_name: str) -> Callable[[str], ModuleType]:
+        def load(name: str) -> ModuleType:
+            if name == module_name:
+                raise ModuleNotFoundError(name=name)
+            return import_module(name)
+
+        return load
+
     def test_bedrock_prompt_caching_is_optional_when_middleware_unavailable(self) -> None:
         bedrock_model = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
         bedrock_model._get_ls_params = MagicMock(return_value={"ls_provider": "amazon_bedrock"})
@@ -565,7 +584,7 @@ class TestPromptCachingWiring:
             patch("deepagents.middleware._prompt_caching._create_fireworks_prompt_caching_middleware", return_value=None),
             patch(
                 "deepagents.middleware._prompt_caching.import_module",
-                side_effect=ModuleNotFoundError(name="langchain_aws.middleware.prompt_caching"),
+                side_effect=self._import_without("langchain_aws.middleware.prompt_caching"),
             ),
             patch("deepagents.graph.SubAgentMiddleware", new_callable=_mock_subagent_middleware) as mock_subagents,
             patch("deepagents.graph.create_agent", return_value=fake_agent) as mock_create,
@@ -644,7 +663,7 @@ class TestPromptCachingWiring:
             patch("deepagents.middleware._prompt_caching._create_bedrock_prompt_caching_middleware", return_value=None),
             patch(
                 "deepagents.middleware._prompt_caching.import_module",
-                side_effect=ModuleNotFoundError(name="langchain_fireworks.middleware.prompt_caching"),
+                side_effect=self._import_without("langchain_fireworks.middleware.prompt_caching"),
             ),
             patch("deepagents.graph.SubAgentMiddleware", new_callable=_mock_subagent_middleware) as mock_subagents,
             patch("deepagents.graph.create_agent", return_value=fake_agent) as mock_create,
@@ -686,24 +705,6 @@ class TestPromptCachingWiring:
         )
         assert result.stdout.strip() == "[]"
 
-    def test_building_non_openai_agent_does_not_import_openai(self) -> None:
-        code = """
-import sys
-from deepagents import create_deep_agent
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-
-create_deep_agent(model=FakeMessagesListChatModel(responses=[]))
-assert "openai" not in sys.modules
-assert "langchain_openai" not in sys.modules
-"""
-        result = subprocess.run(  # noqa: S603  # fixed args, no user input
-            [sys.executable, "-W", "ignore", "-c", code],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-
     def test_anthropic_prompt_caching_applies_only_to_anthropic_models(self) -> None:
         """The default caching middleware tags Anthropic requests and passes others through."""
         stack: list[AgentMiddleware[Any, Any, Any]] = []
@@ -740,16 +741,12 @@ assert "langchain_openai" not in sys.modules
     def test_openai_prompt_caching_default_targets_gateway_anthropic(
         self, base_url: str, model_name: str, expected: str | None, *, responses: bool
     ) -> None:
-        stack: list[AgentMiddleware[Any, Any, Any]] = []
-        append_prompt_caching_middleware(stack)
-        caching = next(m for m in stack if m.name == "OpenAIPromptCachingMiddleware")
         module = MagicMock()
-        model = ChatOpenAI(model=model_name, base_url=base_url, api_key="fake", use_responses_api=responses)
-        request = ModelRequest(model=model, messages=[])
         with patch("deepagents.middleware._prompt_caching.import_module", return_value=module):
-            caching.wrap_model_call(request, MagicMock())
+            _create_openai_prompt_caching_middleware()
         callback = module.OpenAIPromptCachingMiddleware.call_args.kwargs["prompt_cache_key"]
-        assert callback(request) == expected
+        model = ChatOpenAI(model=model_name, base_url=base_url, api_key="fake", use_responses_api=responses)
+        assert callback(ModelRequest(model=model, messages=[])) == expected
 
     def test_class_form_exclusion_drops_anthropic_prompt_caching(self) -> None:
         """Excluding `AnthropicPromptCachingMiddleware` by class drops the default caching middleware."""

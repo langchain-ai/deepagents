@@ -1586,7 +1586,6 @@ jobs:
           ROW_SHA: ${{ inputs.branch_sha || github.sha }}
           WORKFLOW: ${{ github.workflow }}
           ACTOR: ${{ github.triggering_actor }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           experiment="$(python3 .github/scripts/evals/experiment_name.py)"
           python3 .github/scripts/evals/benchmark_rows.py \
@@ -1594,7 +1593,6 @@ jobs:
             --out-dir _rows \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --run-url "$RUN_URL" \
             --workflow "$WORKFLOW" \
             --actor "$ACTOR" \
             --commit-sha "$ROW_SHA" \

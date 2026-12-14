@@ -59,7 +59,6 @@ RUN_SCHEMA: Schema = (
     ("benchmark", "STRING", "REQUIRED"),
     ("model", "STRING", "REQUIRED"),
     ("harness", "STRING", "REQUIRED"),
-    ("run_url", "STRING", "NULLABLE"),
     ("workflow", "STRING", "NULLABLE"),
     ("actor", "STRING", "NULLABLE"),
     ("commit_sha", "STRING", "NULLABLE"),
@@ -347,7 +346,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.add_argument(f"--{name}", default="")
     parser.add_argument("--run-attempt", type=int, default=1)
     for name in (
-        "run-url",
         "workflow",
         "actor",
         "commit-sha",
@@ -364,7 +362,6 @@ def _run_columns(args: argparse.Namespace) -> dict[str, Any]:
     """Return the columns shared by every row of this run (empty strings → null)."""
     names = (
         "run_id",
-        "run_url",
         "workflow",
         "actor",
         "commit_sha",

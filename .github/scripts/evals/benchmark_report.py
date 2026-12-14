@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -119,10 +120,18 @@ HEADER = (
 )
 
 
+def run_url(run_id: str) -> str:
+    """Return the GitHub Actions page of a run, from the Actions environment."""
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    repo = os.environ.get("GITHUB_REPOSITORY", "langchain-ai/deepagents")
+    return f"{server}/{repo}/actions/runs/{run_id}"
+
+
 def render_comment(runs: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> str:
     """Return the PR comment for one workflow run's benchmark runs."""
     first = runs[0][0]
-    run_id, url = first["run_id"], first.get("run_url")
+    run_id = first["run_id"]
+    url = run_url(run_id)
     sha = (first.get("commit_sha") or "")[:7]
     lines = [
         MARKER,

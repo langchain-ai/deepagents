@@ -32,7 +32,6 @@ def mod() -> ModuleType:
 def _run(**overrides: Any) -> dict[str, Any]:
     return {
         "run_id": "42",
-        "run_url": "https://github.com/o/r/actions/runs/42",
         "commit_sha": "abcdef1234",
         "branch": "me/evals/x",
         "benchmark": "harvey",
@@ -112,8 +111,10 @@ def test_baseline_is_null_without_published_rows(
 
 
 def test_comment_compares_each_run_and_says_how_to_publish(
-    mod: ModuleType, tmp_path: Path
+    mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     rows = tmp_path / "rows"
     for name, run, baseline in (
         ("a", _run(), _published()),
@@ -135,6 +136,7 @@ def test_comment_compares_each_run_and_says_how_to_publish(
         "| harvey;claude-opus-5-5;claude-code | **61.2%** 🆕 | — | — | — | 40 (1) |"
         in comment
     )
+    assert "run [42](https://github.com/o/r/actions/runs/42)" in comment
     assert "/publish-evals 42" in comment
     assert "`abcdef1` on `me/evals/x`" in comment
 

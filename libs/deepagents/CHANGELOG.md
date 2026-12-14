@@ -2,6 +2,13 @@
 
 # Deep Agents Changelog
 
+## [0.7.53](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.52...deepagents==0.7.53) (2026-12-14)
+
+
+### Bug Fixes
+
+* **sdk:** drop deprecated `internal_call_metadata()` from summary calls ([#8491](https://github.com/langchain-ai/deepagents/issues/8491)) ([a8550ed](https://github.com/langchain-ai/deepagents/commit/a8550edb505d454de792ff27e3eb04aae56118d9))
+
 ## [0.7.52](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.51...deepagents==0.7.52) (2026-12-14)
 
 ### Bug Fixes

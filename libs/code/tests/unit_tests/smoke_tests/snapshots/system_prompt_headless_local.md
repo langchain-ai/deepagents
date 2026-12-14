@@ -288,7 +288,7 @@ Skills follow a **progressive disclosure** pattern - you see their name and desc
 - A skill provides proven patterns for complex tasks
 
 **Skill Scripts:**
-Skills may contain Python scripts or other executable files. Read scripts with `read_file`; this backend does not support execution.
+Skills may contain Python scripts or other executable files. Run scripts with `execute` using their absolute paths, or read them with `read_file`.
 
 **Example Workflow:**
 

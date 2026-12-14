@@ -208,10 +208,12 @@ class Collector:
         for row in self._latest_attempts(rows):
             key = _key(row)
             self.rows[key] = published_row(row, approval, self.pr, self.sha)
+            # Trials point at their run by run id and attempt only.
             self.trials[key] = [
                 t
                 for t in trials
-                if _key(t) == key and t.get("run_attempt") == row.get("run_attempt")
+                if (t.get("run_id"), t.get("run_attempt"))
+                == (row.get("run_id"), row.get("run_attempt"))
             ]
 
     def _problem(self, run_id: str, author: str) -> str | None:

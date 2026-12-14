@@ -110,7 +110,7 @@ class FakeGh:
 
 
 def _trial(row: dict[str, Any], task: str) -> dict[str, Any]:
-    keys = ("run_id", "run_attempt", "benchmark", "model", "harness")
+    keys = ("run_id", "run_attempt")
     return {**{k: row[k] for k in keys}, "task": task, "reward": 1.0}
 
 
@@ -147,10 +147,17 @@ def test_approved_run_is_published_with_who_approved_it(
 ) -> None:
     fake = FakeGh(
         comments=[
-            _comment("looks good\n/publish-evals 101", "alice", "2026-12-10T00:00:00Z")
+            _comment(
+                "looks good\n/publish-evals 101\n/publish-evals 102",
+                "alice",
+                "2026-12-10T00:00:00Z",
+            )
         ],
-        runs={"101": _harbor_run()},
-        rows={"101": [_run_row("101"), _run_row("101", harness="claude-code")]},
+        runs={"101": _harbor_run(), "102": _harbor_run()},
+        rows={
+            "101": [_run_row("101")],
+            "102": [_run_row("102", harness="claude-code")],
+        },
         writers={"alice"},
     )
 
@@ -171,11 +178,11 @@ def test_approved_run_is_published_with_who_approved_it(
         json.loads(line)
         for line in (tmp_path / "trials.jsonl").read_text().splitlines()
     ]
-    assert sorted((t["harness"], t["task"]) for t in trials) == [
-        ("bare", "a"),
-        ("bare", "b"),
-        ("claude-code", "a"),
-        ("claude-code", "b"),
+    assert sorted((t["run_id"], t["task"]) for t in trials) == [
+        ("101", "a"),
+        ("101", "b"),
+        ("102", "a"),
+        ("102", "b"),
     ]
     assert list(row) == [
         c["name"] for c in json.loads((tmp_path / "results.schema.json").read_text())

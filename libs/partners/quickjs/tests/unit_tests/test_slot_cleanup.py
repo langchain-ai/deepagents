@@ -62,6 +62,12 @@ def ask() -> str:
     return str(interrupt("continue?"))
 
 
+@tool
+def lookup() -> str:
+    """Return a fixed answer."""
+    return "found"
+
+
 def _last_eval(result: dict[str, Any]) -> str:
     evals = [
         m for m in result["messages"] if isinstance(m, ToolMessage) and m.name == "eval"
@@ -213,6 +219,43 @@ async def test_rebuilt_agent_resumes_paused_eval_with_its_tools(
     result = await _invoke(rebuilt, Command(resume="yes"), config, mode)
 
     assert "<result>yes</result>" in _last_eval(result), _last_eval(result)
+
+
+@pytest.mark.parametrize("mode", ["invoke", "ainvoke"])
+async def test_run_picked_up_in_another_process_evals_with_its_tools(
+    mode: InvokeMode,
+) -> None:
+    """A run that stops before its tools node and is picked up where no model call
+    has run and no slot is warm, as after a restart, still binds the tools `ptc`
+    exposes, and only those."""
+    saver = InMemorySaver()
+    config = {"configurable": {"thread_id": "another-process"}}
+
+    def build(script: list[AIMessage]) -> tuple[Any, CodeInterpreterMiddleware]:
+        mw = CodeInterpreterMiddleware(ptc=["lookup"])
+        agent = create_agent(
+            model=FakeChatModel(messages=iter(script)),
+            tools=[lookup, boom],
+            middleware=[mw],
+            checkpointer=saver,
+            interrupt_before=["tools"],
+        )
+        return agent, mw
+
+    code = "[await tools.lookup({}), typeof tools.boom]"
+    first, first_mw = build([_eval_call(code, "c1")])
+    await _invoke(first, {"messages": [HumanMessage("go")]}, config, mode)
+    drop_slots(first_mw)
+
+    second, second_mw = build([AIMessage(content="done")])
+    try:
+        result = await _invoke(second, None, config, mode)
+    finally:
+        drop_slots(second_mw)
+
+    assert '<result>["found", "undefined"]</result>' in _last_eval(result), _last_eval(
+        result
+    )
 
 
 @pytest.mark.parametrize("mode", ["invoke", "ainvoke"])

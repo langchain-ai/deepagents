@@ -129,19 +129,17 @@ def _exception_leaves(exc: BaseException) -> Iterator[BaseException]:
         yield exc
 
 
-def _authentication_required(exc: BaseException) -> bool:
-    return any(
-        isinstance(leaf, (_MCPLoginRequiredError, MCPAuthorizationError))
-        for leaf in _exception_leaves(exc)
-    )
-
-
 def mcp_authorization_required(exc: BaseException) -> bool:
     """Check whether a wrapped MCP failure requires the owner's authorization."""
     return _has_auth_error(exc, MCPAuthorizationError)
 
 
-def _has_auth_error(exc: BaseException, error_type: type[MCPAuthorizationError]) -> bool:
+def _has_auth_error(
+    exc: BaseException,
+    error_type: type[MCPAuthorizationError],
+    *,
+    include_suppressed_context: bool = True,
+) -> bool:
     pending = [exc]
     seen: set[int] = set()
     while pending:
@@ -153,7 +151,9 @@ def _has_auth_error(exc: BaseException, error_type: type[MCPAuthorizationError])
             return True
         if isinstance(failure, BaseExceptionGroup):
             pending.extend(failure.exceptions)
-        cause = failure.__cause__ or failure.__context__
+        cause = failure.__cause__
+        if cause is None and (include_suppressed_context or not failure.__suppress_context__):
+            cause = failure.__context__
         if cause is not None:
             pending.append(cause)
     return False
@@ -544,7 +544,9 @@ async def load_mcp_tools(config: TalonConfig) -> MCPTools:
             TimeoutError,
             ValueError,
         ) as exc:
-            authentication_required = _authentication_required(exc)
+            authentication_required = _has_auth_error(
+                exc, MCPAuthorizationError, include_suppressed_context=False
+            )
             error = (
                 f"MCP server {name!r} needs authentication"
                 if authentication_required
@@ -595,7 +597,14 @@ def _server_status(server: MCPServerInfo, *, include_tools: bool = False) -> dic
         "status": server.status,
         "can_authenticate": server.uses_oauth,
     }
-    if include_tools and server.status == "ok":
+    if server.status != "ok":
+        # Stored diagnostics can contain credentials.
+        status["reason"] = {
+            "disabled": "Disabled in MCP configuration",
+            "unauthenticated": "MCP server needs authentication",
+            "awaiting_reconnect": "MCP server is awaiting reconnection",
+        }.get(server.status, "MCP server failed to load")
+    elif include_tools:
         entries = [(info, True) for info in server.tools]
         entries += [(info, False) for info in server.filtered_tools]
         status["tools"] = [

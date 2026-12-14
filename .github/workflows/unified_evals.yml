@@ -12,7 +12,7 @@ on:
         type: string
         default: "autonomous,conversation,research"
       agent_impls:
-        description: "Comma-separated harnesses: bare, dcode, codex, claude-code, pi. Native agents require supported provider models and no branch comparison; conversation retains tau3 and also runs native agents. Each config runs as its own (model, config) row."
+        description: "Comma-separated harnesses: bare, dcode, codex, claude-code, pi, copilot-cli. Native agents require supported provider models and no branch comparison; conversation retains tau3 and also runs native agents. Each config runs as its own (model, config) row."
         type: string
         default: "bare"
       branches_to_compare:
@@ -42,7 +42,7 @@ on:
         type: string
         default: "1.0"
       reasoning_effort:
-        description: "Reasoning effort: the chat model constructor's `reasoning_effort` for Deep Agents graphs; Codex/Claude Code `reasoning_effort` and Pi `thinking` for native agents (Claude Code rejects minimal). Empty = each harness's default (Codex defaults to high)."
+        description: "Reasoning effort: the chat model constructor's `reasoning_effort` for Deep Agents graphs; Codex/Claude Code/Copilot CLI `reasoning_effort` and Pi `thinking` for native agents (Claude Code and Copilot CLI reject minimal). Empty = each harness's default (Codex defaults to high)."
         type: choice
         default: ""
         options:

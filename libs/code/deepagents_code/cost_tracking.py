@@ -61,6 +61,7 @@ import json
 import logging
 import math
 import operator
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -156,6 +157,7 @@ class CostBreakdown(TypedDict):
     cache_read_cost_complete: bool
     reasoning_cost_complete: bool
     historical_complete: bool
+    by_model_usd: NotRequired[dict[str, float]]
     priced_cost_complete: NotRequired[dict[str, bool]]
     unpriced_input_tokens: NotRequired[int]
     unpriced_output_tokens: NotRequired[int]
@@ -237,6 +239,28 @@ def _empty_cost_breakdown(*, historical_complete: bool = True) -> CostBreakdown:
     }
 
 
+def _model_costs(breakdown: Mapping[str, object] | None) -> dict[str, float]:
+    """Read valid per-model amounts from a possibly legacy breakdown.
+
+    Returns:
+        A map of model labels to their settled USD costs.
+    """
+    if breakdown is None or breakdown.get("version") != COST_BREAKDOWN_VERSION:
+        return {}
+    costs = breakdown.get("by_model_usd")
+    if not isinstance(costs, Mapping):
+        return {}
+    return {
+        label: float(cost)
+        for label, cost in costs.items()
+        if isinstance(label, str)
+        and label
+        and isinstance(cost, int | float)
+        and not isinstance(cost, bool)
+        and 0 <= cost <= sys.float_info.max
+    }
+
+
 def _merge_cost_breakdowns(
     left: CostBreakdown | None, right: CostBreakdown | None
 ) -> CostBreakdown:
@@ -299,6 +323,9 @@ def _merge_cost_breakdowns(
             result[key] = bool(result[key] and source.get(key) is True)  # type: ignore[literal-required]
         _merge_unpriced_tokens(result, source)
         _merge_priced_cost_completeness(result, source)
+        for label, cost in _model_costs(source).items():
+            models = result.setdefault("by_model_usd", {})
+            models[label] = models.get(label, 0.0) + cost
     return result
 
 
@@ -341,6 +368,7 @@ def _breakdown_for_estimate(
     estimate: _CostEstimate | None,
     *,
     usage_metadata: Mapping[str, Any] | None = None,
+    model: str = "",
     provider: str = "",
     historical_complete: bool = True,
 ) -> CostBreakdown:
@@ -367,6 +395,9 @@ def _breakdown_for_estimate(
     result["input_cost_usd"] = estimate.input_cost_usd
     result["output_cost_usd"] = estimate.output_cost_usd
     result["total_cost_usd"] = estimate.total_cost_usd
+    if model:
+        label = f"{provider}:{model}" if provider else model
+        result["by_model_usd"] = {label: estimate.total_cost_usd}
     result["cache_creation_tokens_complete"] = (
         estimate.cache_creation_tokens is not None
     )
@@ -2820,7 +2851,10 @@ def _price_operation_records(
         breakdown = _merge_cost_breakdowns(
             breakdown,
             _breakdown_for_estimate(
-                estimate, usage_metadata=record.usage_metadata, provider=provider
+                estimate,
+                usage_metadata=record.usage_metadata,
+                model=model,
+                provider=provider,
             ),
         )
         if estimate is None:
@@ -3270,9 +3304,11 @@ class CostTrackingMiddleware(AgentMiddleware[CostState, ContextT]):
                 if main_message_id is not None and record.message_id == main_message_id:
                     provider = _resolve_pricing_provider(provider, fallback[1])
                 pricing_attempted = True
+                model, pricing_provider = _pricing_target(
+                    record.model_name, provider, fallback
+                )
                 estimate = _request_estimate(
-                    record.usage_metadata,
-                    *_pricing_target(record.model_name, provider, fallback),
+                    record.usage_metadata, model, pricing_provider
                 )
                 defer_to_message = (
                     price_latest_message
@@ -3286,9 +3322,8 @@ class CostTrackingMiddleware(AgentMiddleware[CostState, ContextT]):
                         _breakdown_for_estimate(
                             estimate,
                             usage_metadata=record.usage_metadata,
-                            provider=_pricing_target(
-                                record.model_name, provider, fallback
-                            )[1],
+                            model=model,
+                            provider=pricing_provider,
                         ),
                     )
                     represented_count += 1
@@ -3337,16 +3372,21 @@ class CostTrackingMiddleware(AgentMiddleware[CostState, ContextT]):
                         fallback_provider=fallback[1],
                     )
                     pricing_attempted = True
+                    model, pricing_provider = _pricing_target(
+                        model_name, provider, fallback
+                    )
                     estimate = _request_estimate(
                         getattr(message, "usage_metadata", None),
-                        *_pricing_target(model_name, provider, fallback),
+                        model,
+                        pricing_provider,
                     )
                     breakdown = _merge_cost_breakdowns(
                         breakdown,
                         _breakdown_for_estimate(
                             estimate,
                             usage_metadata=getattr(message, "usage_metadata", None),
-                            provider=_pricing_target(model_name, provider, fallback)[1],
+                            model=model,
+                            provider=pricing_provider,
                         ),
                     )
                     if estimate is not None:

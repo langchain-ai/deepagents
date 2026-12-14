@@ -80,10 +80,7 @@ def test_default_title_tracks_named_and_unnamed_threads(
     title.update(thread_name="Cache repair")
     title.update()
     assert terminal.getvalue() == (
-        "\x1b[22;0t"
-        "\x1b]0;dcode-dev\x07"
-        "\x1b]0;dcode-dev - Cache repair\x07"
-        "\x1b]0;dcode-dev\x07"
+        "\x1b[22;0t\x1b]0;dcode-dev\x07\x1b]0;Cache repair\x07\x1b]0;dcode-dev\x07"
     )
 
 
@@ -121,7 +118,7 @@ def test_invalid_template_uses_safe_default(
     title = TerminalTitle(template)
     title.start()
     title.update(thread_name="Cache repair")
-    assert terminal.getvalue() == "\x1b[22;0t\x1b]0;dcode-dev - Cache repair\x07"
+    assert terminal.getvalue() == "\x1b[22;0t\x1b]0;Cache repair\x07"
 
 
 @pytest.mark.parametrize("stdout_is_terminal", [False, True])

@@ -42,6 +42,30 @@ def test_skill_source_explanation_in_agent_and_context_doctor() -> None:
         assert "{skill_script_usage}" not in prompt
 
 
+def test_skill_script_guidance_follows_shell_access() -> None:
+    template = (
+        "{skills_locations}{skills_load_warnings}{skills_list}\n{skill_script_usage}"
+    )
+    request = ModelRequest(
+        model=GenericFakeChatModel(messages=iter([])),
+        messages=[],
+        state={"messages": []},
+    )
+    for can_execute in (True, False):
+        middleware = PluginSkillsMiddleware(
+            backend=FilesystemBackend(),
+            sources=[],
+            system_prompt=template,
+            can_execute_scripts=can_execute,
+        )
+        result = middleware.modify_request(request)
+        assert result.system_message is not None
+        assert (
+            "Run scripts with `execute`" in result.system_message.text
+        ) is can_execute
+        assert "{skill_script_usage}" not in result.system_message.text
+
+
 def test_format_memory_prompt_strips_html_comments() -> None:
     prompt = format_memory_prompt(
         [("AGENTS.md", "visible<!-- secret marker -->\ntext")],
@@ -78,6 +102,22 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
             status="error",
             error="connection [failed]",
         ),
+        *(
+            MCPServerInfo(
+                name=name,
+                transport="http",
+                status="disabled",
+                error="Disabled by user (F2 to re-enable).",
+            )
+            for name in ("notion", "slack")
+        ),
+        MCPServerInfo(
+            name="github",
+            transport="http",
+            status="disabled",
+            error="Reconnect to load tools.",
+            pending_reconnect=True,
+        ),
     ]
 
     report = build_context_doctor_report(
@@ -97,6 +137,16 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
     assert "MCP: docs (1 tool)" in rendered
     assert "MCP: broken*server" in rendered
     assert "connection [failed]" in rendered
+    disabled_row = next(
+        line
+        for line in rendered.splitlines()
+        if line.startswith("MCP: 2 disabled servers")
+    )
+    assert "~0" in disabled_row
+    assert "notion, slack" in disabled_row
+    assert rendered.count("F2 to re-enable") == 1
+    assert "MCP: github" in rendered
+    assert "Reconnect to load tools." in rendered
     assert "Provider-reported context" in rendered
 
 

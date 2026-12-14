@@ -343,7 +343,10 @@ def _backoff_delay(
     jitter: bool,
 ) -> float:
     """Return a capped exponential delay, with optional post-cap jitter."""
-    delay = min(initial * (factor**attempt), max_delay)
+    try:
+        delay = min(initial * (factor**attempt), max_delay)
+    except OverflowError:
+        delay = max_delay
     if jitter and delay > 0:
         jitter_amount = delay * _JITTER_FRACTION
         delay = max(0.0, delay + random.uniform(-jitter_amount, jitter_amount))  # noqa: S311  # backoff jitter, not security-sensitive

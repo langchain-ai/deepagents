@@ -205,19 +205,22 @@ def _target(request: ModelRequest, wanted: str | None) -> str | None:
     return default if isinstance(default, str) else None
 
 
-def _latest_saved_human(request: ModelRequest) -> HumanMessage | None:
-    """Return the latest `HumanMessage` that is saved in thread state.
+def _latest_saved_human(request: ModelRequest) -> tuple[HumanMessage, HumanMessage] | None:
+    """Return the latest `HumanMessage` saved in thread state, as (sent, stored) copies.
 
     Middleware may add messages to a request without saving them (context
-    envelopes, summaries). Saving a block on one of those would add it to the
-    history, so only a message already in state can carry the block.
+    envelopes, summaries), so only a message already in state can carry the
+    block. Middleware may also rewrite a saved message for one request only
+    (eviction previews, unsupported-content notices), so the block is saved on
+    the stored copy and sent on the request copy.
     """
-    stored = (request.state or {}).get("messages") or []
-    saved = {getattr(message, "id", None) for message in stored} - {None}
-    return next(
-        (m for m in reversed(request.messages) if isinstance(m, HumanMessage) and m.id in saved),
-        None,
-    )
+    stored = {
+        message.id: message for message in (request.state or {}).get("messages") or [] if isinstance(message, HumanMessage) and message.id is not None
+    }
+    for message in reversed(request.messages):
+        if isinstance(message, HumanMessage) and message.id is not None and message.id in stored:
+            return message, stored[message.id]
+    return None
 
 
 @dataclass
@@ -259,10 +262,11 @@ def _carry(request: ModelRequest, plan: _Plan, name: str, pinned: str | None, wa
         # Send the change at request level and keep it from now on.
         stripped = request.override(messages=without_configuration_updates(request.messages))
         return _Plan(_sending(stripped, wanted, wanted), {"_effort_pin": EffortPin(model=name, effort=wanted)})
-    updated = _with_block(latest, target)
-    messages = [updated if message.id == updated.id else message for message in request.messages]
+    sent, stored = latest
+    updated = _with_block(sent, target)
+    messages = [updated if message is sent else message for message in request.messages]
     plan.request = _sending(request.override(messages=messages), pinned, target)
-    plan.update["messages"] = [updated]
+    plan.update["messages"] = [_with_block(stored, target)]
     return plan
 
 

@@ -122,6 +122,17 @@ async def test_block_goes_on_a_saved_message() -> None:
     assert [m.id for m in result.command.update["messages"]] == ["h2"]
 
 
+async def test_block_is_saved_on_the_stored_copy() -> None:
+    """A request-only rewrite of a saved message (an eviction preview) never reaches state."""
+    stored = _history()
+    preview = HumanMessage("[preview of a large message]", id="h2")
+    sent, update = await _call(_gpt("high"), [*stored[:2], preview], state={"messages": stored, **_pin("medium")})
+
+    assert sent.messages[-1].content == [_block("high"), {"type": "text", "text": "[preview of a large message]"}]
+    assert update["messages"][0].content == [_block("high"), {"type": "text", "text": "second"}]
+    assert update["messages"][0].id == "h2"
+
+
 async def test_effort_in_call_settings_rides_a_block() -> None:
     sent, update = await _call(_gpt(), _history(), state=_pin("medium"), settings={"reasoning_effort": "high"})
 

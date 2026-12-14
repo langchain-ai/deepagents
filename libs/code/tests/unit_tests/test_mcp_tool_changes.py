@@ -16,6 +16,7 @@ from deepagents_code.mcp_tool_changes import (
     MCPToolChangesMiddleware,
     ToolChange,
     insert_tool_changes,
+    missing_tool_definitions,
     plan_tool_changes,
 )
 
@@ -181,6 +182,106 @@ def test_thread_withdraws_then_re_offers_without_editing_earlier_turns() -> None
         isinstance(message, SystemMessage)
         for message in state.checkpoint["channel_values"]["messages"]
     )
+
+
+def _searched(name: str) -> list[AIMessage | HumanMessage]:
+    return [
+        HumanMessage("find it", id="h1"),
+        AIMessage(
+            [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "tool_search_tool_bm25",
+                    "input": {"query": name},
+                },
+                {
+                    "type": "tool_search_tool_result",
+                    "tool_use_id": "srvtoolu_1",
+                    "content": {
+                        "type": "tool_search_tool_search_result",
+                        "tool_references": [
+                            {"type": "tool_reference", "tool_name": name}
+                        ],
+                    },
+                },
+                {"type": "text", "text": "found it"},
+            ],
+            id="a1",
+        ),
+    ]
+
+
+class TestMissingToolDefinitions:
+    def test_a_tool_a_loaded_server_stopped_offering_is_declared(self) -> None:
+        live = _tool(stand_in=False)
+        live.name = "db_write"
+
+        assert missing_tool_definitions(_searched("db_read"), [live]) == [
+            {
+                "name": "db_read",
+                "description": "No longer available. Do not call this tool.",
+                "input_schema": {"type": "object"},
+                "defer_loading": True,
+            }
+        ]
+
+    def test_a_tool_still_offered_needs_nothing(self) -> None:
+        assert missing_tool_definitions(_searched("db_read"), [_tool()]) == []
+
+    def test_client_side_search_results_count(self) -> None:
+        messages = [
+            ToolMessage(
+                [{"type": "tool_reference", "tool_name": "db_read"}],
+                tool_call_id="c1",
+            )
+        ]
+
+        assert [tool["name"] for tool in missing_tool_definitions(messages, [])] == [
+            "db_read"
+        ]
+
+    def test_is_not_deferred_when_nothing_else_is_loaded(self) -> None:
+        """Anthropic rejects a request whose tools are all deferred."""
+        [definition] = missing_tool_definitions(_searched("db_read"), [])
+
+        assert "defer_loading" not in definition
+
+
+def test_a_tool_dropped_by_a_loaded_server_is_withdrawn_not_a_400() -> None:
+    """A healthy server that drops a searched tool leaves a dangling reference."""
+    payloads: list[httpx.Request] = []
+    live = _tool(stand_in=False)
+    live.name = "db_write"
+    graph = create_agent(
+        _anthropic("claude-sonnet-5-5", payloads),
+        [live],
+        middleware=[MCPToolChangesMiddleware()],
+    )
+
+    graph.invoke({"messages": [*_searched("db_read"), HumanMessage("again")]})
+
+    payload = json.loads(payloads[0].content)
+    assert [(tool["name"], tool.get("defer_loading")) for tool in payload["tools"]] == [
+        ("db_write", None),
+        ("db_read", True),
+    ]
+    assert _system_turns(payload) == [(3, [_REMOVAL])]
+
+
+def test_unsupported_model_still_declares_a_dropped_tool() -> None:
+    payloads: list[httpx.Request] = []
+    graph = create_agent(
+        _anthropic("claude-sonnet-5", payloads),
+        [_tool(stand_in=False, deferred=False)],
+        middleware=[MCPToolChangesMiddleware()],
+    )
+
+    graph.invoke({"messages": [*_searched("db_drop"), HumanMessage("again")]})
+
+    payload = json.loads(payloads[0].content)
+    assert [tool["name"] for tool in payload["tools"]] == ["db_read", "db_drop"]
+    assert _system_turns(payload) == []
 
 
 def test_unsupported_model_gets_no_tool_changes() -> None:

@@ -19,6 +19,10 @@
 * **code:** open local HTML, PDF, and image links from the TUI ([#8477](https://github.com/langchain-ai/deepagents/issues/8477)) ([b2da5e9](https://github.com/langchain-ai/deepagents/commit/b2da5e92872a621bb7d93e46f22635581ff31699))
 * **code:** prevent Anthropic 400 errors when MCP servers drop tools ([#8476](https://github.com/langchain-ai/deepagents/issues/8476)) ([a034066](https://github.com/langchain-ai/deepagents/commit/a034066b1181c1a3d4998429e3f494422a7708a2))
 
+### Dependencies
+
+- `deepagents`: `==0.7.49` → `==0.7.51`
+
 ## [0.2.25](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.24...deepagents-code==0.2.25) (2026-12-14)
 
 ### Bug Fixes

@@ -145,6 +145,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _OUTPUT_RESERVE_CAP_DIVISOR = 4
+"""Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
 
 _OUTPUT_LIMIT_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 """Model settings that limit the length of a reply, across providers."""
@@ -154,7 +155,6 @@ _INPUT_HEADROOM = 0.95
 
 _SUMMARY_REPLY_FLOOR = 8192
 """Least room, in tokens, the shared summary request must leave for its reply."""
-"""Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
 
 _AGENT_CALL: contextvars.ContextVar[tuple[ModelRequest, Callable[[ModelRequest], Any]] | None] = contextvars.ContextVar(
     "deepagents_summarized_agent_call", default=None
@@ -882,7 +882,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             request, handler = call
             try:
                 with _summary_call_config():
-                    summary = _summary_text(handler(request))
+                    summary = _summary_text(handler(request), _reply_limit(request))
             except GraphBubbleUp:
                 raise
             except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
@@ -898,7 +898,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
             request, handler = call
             try:
                 with _summary_call_config():
-                    summary = _summary_text(await handler(request))
+                    summary = _summary_text(await handler(request), _reply_limit(request))
             except GraphBubbleUp:
                 raise
             except Exception:  # noqa: BLE001  # the standalone summary below is the fallback
@@ -920,7 +920,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         if not self._reuse_agent_prompt or overflowed:
             yield
             return
-        token = _AGENT_CALL.set((self._as_previously_sent(request), handler))
+        token = _AGENT_CALL.set((request, handler))
         try:
             yield
         finally:
@@ -956,13 +956,12 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         request, handler = call
         if not request.messages or not _same_model(request.model, self.model) or _constrains_reply(request):
             return None
+        request = self._as_previously_sent(request)
         instructions = _AGENT_PROMPT_SUMMARY_PREFIX + self._lc_helper.summary_prompt.format(messages="Every message above this one.")
         summary_request = request.override(messages=[*request.messages, HumanMessage(content=instructions)])
         tokens = self._count_tokens(summary_request.messages, summary_request.system_message, summary_request.tools)
         summary_request = self._with_fitting_reply_limit(summary_request, tokens)
-        if summary_request is None or self._over_budget(summary_request, tokens):
-            return None
-        return summary_request, handler
+        return None if summary_request is None else (summary_request, handler)
 
     @staticmethod
     def _with_fitting_reply_limit(request: ModelRequest, tokens: int) -> ModelRequest | None:
@@ -971,7 +970,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         A model's default reply limit can reserve so much of the window that every
         request large enough to compact is over budget. A summary needs far less, so
         limits above the remaining room are lowered to it. A limit that already fits
-        is kept.
+        is kept. A reasoning budget is spent from the same limit, so it is added to
+        the room the reply needs.
 
         Args:
             request: The summary request.
@@ -979,16 +979,20 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
 
         Returns:
             The request to send, or `None` when fewer than `_SUMMARY_REPLY_FLOOR`
-                tokens remain for the reply.
+                tokens remain for the reply after any reasoning budget.
         """
         profile = request.model.profile
         limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
         if not isinstance(limit, int) or isinstance(limit, bool):
             return request
         room = int(limit * _INPUT_HEADROOM) - tokens
-        if room < _SUMMARY_REPLY_FLOOR:
-            return None
         settings = dict(request.model_settings)
+        thinking = settings.get("thinking", getattr(request.model, "thinking", None))
+        reasoning = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+        if not isinstance(reasoning, int) or isinstance(reasoning, bool):
+            reasoning = 0
+        if room < _SUMMARY_REPLY_FLOOR + reasoning:
+            return None
         for key in _OUTPUT_LIMIT_KEYS:
             value = settings.get(key, getattr(request.model, key, None))
             if isinstance(value, int) and not isinstance(value, bool) and value > room:
@@ -2129,12 +2133,25 @@ def _summary_call_config() -> Generator[None]:
         var_child_runnable_config.reset(token)
 
 
-def _summary_text(response: ModelResponse | ExtendedModelResponse) -> str | None:
-    """The reply's text, or `None` when it called a tool or wrote nothing."""
+def _reply_limit(request: ModelRequest) -> int | None:
+    """The smallest reply length limit the request carries, if any."""
+    values = (request.model_settings.get(key, getattr(request.model, key, None)) for key in _OUTPUT_LIMIT_KEYS)
+    return min((value for value in values if isinstance(value, int) and not isinstance(value, bool)), default=None)
+
+
+def _summary_text(response: ModelResponse | ExtendedModelResponse, reply_limit: int | None) -> str | None:
+    """The reply's text, or `None` when it called a tool, wrote nothing, or was cut off.
+
+    A reply whose reported output reaches `reply_limit` stopped at the limit, so its
+    text is not a whole summary.
+    """
     if isinstance(response, ExtendedModelResponse):
         response = response.model_response
     message = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
     if message is None or message.tool_calls:
+        return None
+    produced = (message.usage_metadata or {}).get("output_tokens", 0)
+    if reply_limit is not None and produced >= reply_limit:
         return None
     return message.text.strip() or None
 

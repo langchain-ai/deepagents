@@ -109,10 +109,24 @@ async def test_summary_falls_back_when_the_reply_is_not_a_summary(*, asynchronou
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize(
-    "case", ["summarizer", "other_model", "over_budget", "little_reply_room", "disabled", "response_format", "tool_choice", "dict_tool_choice"]
+    "case",
+    [
+        "summarizer",
+        "other_model",
+        "over_budget",
+        "little_reply_room",
+        "reasoning_budget",
+        "disabled",
+        "response_format",
+        "tool_choice",
+        "dict_tool_choice",
+    ],
 )
 async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, asynchronous: bool, case: str) -> None:
-    request = _request(limit=3000 if case == "over_budget" else 100000, words=9000 if case == "little_reply_room" else 200)
+    request = _request(limit=3000 if case == "over_budget" else 100000, words={"little_reply_room": 9000, "reasoning_budget": 5000}.get(case, 200))
+    if case == "reasoning_budget":
+        request.model.max_tokens = 64000
+        request.model.thinking = {"type": "enabled", "budget_tokens": 40000}
     kwargs: dict[str, object] = {}
     if case == "summarizer":
         kwargs["summarizer"] = lambda _messages: "custom summary"
@@ -160,6 +174,23 @@ async def test_summary_keeps_a_reply_limit_that_already_fits(*, asynchronous: bo
     await _invoke(_middleware(request), request, handler, asynchronous=asynchronous)
 
     assert "max_tokens" not in sent[0].model_settings
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_summary_falls_back_when_the_reply_used_its_whole_limit(*, asynchronous: bool) -> None:
+    request = _request(words=5000)
+    request.model.max_tokens = 64000
+
+    def handler(current: ModelRequest) -> ModelResponse:
+        limit = current.model_settings.get("max_tokens", 0)
+        usage = {"input_tokens": 1, "output_tokens": limit, "total_tokens": limit + 1}
+        return ModelResponse(result=[AIMessage(content="a summary that stops mid", usage_metadata=usage)])
+
+    middleware = _middleware(request, trim_tokens_to_summarize=None)
+    result = await _invoke(middleware, request, handler, asynchronous=asynchronous)
+
+    assert "standalone summary" in _summary(result)
+    assert "stops mid" not in _summary(result)
 
 
 def _write(index: int) -> list[AnyMessage]:

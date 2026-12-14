@@ -145,6 +145,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _OUTPUT_RESERVE_CAP_DIVISOR = 4
+
+_OUTPUT_LIMIT_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+"""Model settings that limit the length of a reply, across providers."""
+
+_INPUT_HEADROOM = 0.95
+"""Share of the advertised input limit a request may fill."""
+
+_SUMMARY_REPLY_FLOOR = 8192
+"""Least room, in tokens, the shared summary request must leave for its reply."""
 """Cap on the output reservation, as a fraction of the input limit, when output fills the whole budget."""
 
 _AGENT_CALL: contextvars.ContextVar[tuple[ModelRequest, Callable[[ModelRequest], Any]] | None] = contextvars.ContextVar(
@@ -950,7 +959,41 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         instructions = _AGENT_PROMPT_SUMMARY_PREFIX + self._lc_helper.summary_prompt.format(messages="Every message above this one.")
         summary_request = request.override(messages=[*request.messages, HumanMessage(content=instructions)])
         tokens = self._count_tokens(summary_request.messages, summary_request.system_message, summary_request.tools)
-        return None if self._over_budget(summary_request, tokens) else (summary_request, handler)
+        summary_request = self._with_fitting_reply_limit(summary_request, tokens)
+        if summary_request is None or self._over_budget(summary_request, tokens):
+            return None
+        return summary_request, handler
+
+    @staticmethod
+    def _with_fitting_reply_limit(request: ModelRequest, tokens: int) -> ModelRequest | None:
+        """Lower the summary request's reply limits to the room its input leaves.
+
+        A model's default reply limit can reserve so much of the window that every
+        request large enough to compact is over budget. A summary needs far less, so
+        limits above the remaining room are lowered to it. A limit that already fits
+        is kept.
+
+        Args:
+            request: The summary request.
+            tokens: Its input token count.
+
+        Returns:
+            The request to send, or `None` when fewer than `_SUMMARY_REPLY_FLOOR`
+                tokens remain for the reply.
+        """
+        profile = request.model.profile
+        limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            return request
+        room = int(limit * _INPUT_HEADROOM) - tokens
+        if room < _SUMMARY_REPLY_FLOOR:
+            return None
+        settings = dict(request.model_settings)
+        for key in _OUTPUT_LIMIT_KEYS:
+            value = settings.get(key, getattr(request.model, key, None))
+            if isinstance(value, int) and not isinstance(value, bool) and value > room:
+                settings[key] = room
+        return request.override(model_settings=settings)
 
     def _resolve_session_id(self, state: Mapping[str, Any]) -> tuple[str, bool]:
         """Resolve the history-file id and whether this call created it.
@@ -1689,11 +1732,11 @@ A condensed summary follows:
         if not isinstance(limit, int) or isinstance(limit, bool):
             return None
         output = 0
-        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+        for key in _OUTPUT_LIMIT_KEYS:
             value = request.model_settings.get(key, getattr(request.model, key, None))
             if isinstance(value, int) and not isinstance(value, bool):
                 output = max(output, value)
-        headroom = int(limit * 0.95)
+        headroom = int(limit * _INPUT_HEADROOM)
         reserved = output if output < headroom else min(output, limit // _OUTPUT_RESERVE_CAP_DIVISOR)
         return max(0, headroom - reserved)
 

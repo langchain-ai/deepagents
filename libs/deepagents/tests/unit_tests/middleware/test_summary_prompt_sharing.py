@@ -20,10 +20,10 @@ class Answer(BaseModel):
 TOOLS = [{"name": "search", "description": "Search the web.", "input_schema": {"type": "object"}}]
 
 
-def _request(*, limit: int = 100000) -> ModelRequest:
+def _request(*, limit: int = 100000, words: int = 200) -> ModelRequest:
     model = make_mock_model("standalone summary")
     model.profile = {"max_input_tokens": limit}
-    messages = [HumanMessage(content=f"turn {index} " + "word " * 200, id=f"m{index}") for index in range(8)]
+    messages = [HumanMessage(content=f"turn {index} " + "word " * words, id=f"m{index}") for index in range(8)]
     return ModelRequest(
         model=model,
         messages=messages,
@@ -108,9 +108,11 @@ async def test_summary_falls_back_when_the_reply_is_not_a_summary(*, asynchronou
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("case", ["summarizer", "other_model", "over_budget", "disabled", "response_format", "tool_choice", "dict_tool_choice"])
+@pytest.mark.parametrize(
+    "case", ["summarizer", "other_model", "over_budget", "little_reply_room", "disabled", "response_format", "tool_choice", "dict_tool_choice"]
+)
 async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, asynchronous: bool, case: str) -> None:
-    request = _request(limit=3000 if case == "over_budget" else 100000)
+    request = _request(limit=3000 if case == "over_budget" else 100000, words=9000 if case == "little_reply_room" else 200)
     kwargs: dict[str, object] = {}
     if case == "summarizer":
         kwargs["summarizer"] = lambda _messages: "custom summary"
@@ -131,6 +133,33 @@ async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, async
 
     assert len(sent) == 1
     assert "summary" in _summary(result)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_summary_lowers_a_reply_limit_that_leaves_no_input_budget(*, asynchronous: bool) -> None:
+    request = _request(words=5000)
+    request.model.max_tokens = 64000
+    sent, handler = _replying(AIMessage(content="shared summary"))
+
+    result = await _invoke(_middleware(request), request, handler, asynchronous=asynchronous)
+
+    summary_request, agent_request = sent
+    assert 8192 <= summary_request.model_settings["max_tokens"] < 64000
+    assert "max_tokens" not in agent_request.model_settings
+    assert "shared summary" in _summary(result)
+    request.model.ainvoke.assert_not_called()
+    request.model.invoke.assert_not_called()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_summary_keeps_a_reply_limit_that_already_fits(*, asynchronous: bool) -> None:
+    request = _request()
+    request.model.max_tokens = 1000
+    sent, handler = _replying(AIMessage(content="shared summary"))
+
+    await _invoke(_middleware(request), request, handler, asynchronous=asynchronous)
+
+    assert "max_tokens" not in sent[0].model_settings
 
 
 def _write(index: int) -> list[AnyMessage]:

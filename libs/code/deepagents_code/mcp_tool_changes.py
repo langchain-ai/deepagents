@@ -50,19 +50,14 @@ class MCPToolChangesState(AgentState):
 _CHANGES = TypeAdapter(list[ToolChange])
 
 
-def _seen_tool_names(messages: Sequence[AnyMessage]) -> set[str]:
-    """Return tools the model has called or had surfaced by tool search."""
-    names = _referenced_names(messages)
-    for message in messages:
-        if isinstance(message, AIMessage):
-            names.update(call["name"] for call in message.tool_calls)
-    return names
-
-
-def _referenced_names(messages: Sequence[AnyMessage]) -> set[str]:
-    """Return tools named by `tool_reference` blocks Anthropic will resolve."""
+def _seen_tool_names(
+    messages: Sequence[AnyMessage], *, include_calls: bool = True
+) -> set[str]:
+    """Return tool references and, optionally, tools the model has called."""
     names: set[str] = set()
     for message in messages:
+        if include_calls and isinstance(message, AIMessage):
+            names.update(call["name"] for call in message.tool_calls)
         if not isinstance(message, SystemMessage):
             _collect_tool_references(message.content, names)
     return names
@@ -106,24 +101,16 @@ def _declared_names(
     return declared
 
 
-def _is_deferred(tool: BaseTool | dict[str, Any]) -> bool:
-    extras = tool.extras if isinstance(tool, BaseTool) else tool
-    return bool((extras or {}).get("defer_loading"))
-
-
 def missing_tool_definitions(
     messages: Sequence[AnyMessage], tools: Sequence[BaseTool | dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Return definitions for referenced tools a healthy server stopped offering.
-
-    Anthropic rejects the whole request when history references a tool that
-    is not in `tools`.
-    """
-    referenced = _referenced_names(messages)
+    """Return placeholders Anthropic requires for missing tools in history."""
+    referenced = _seen_tool_names(messages, include_calls=False)
     if not referenced:
         return []
     missing = referenced - _declared_names(tools, referenced)
-    defer = any(not _is_deferred(tool) for tool in tools)
+    extras = (tool.extras if isinstance(tool, BaseTool) else tool for tool in tools)
+    defer = any(not (extra or {}).get("defer_loading") for extra in extras)
     return [
         {
             "name": name,
@@ -160,6 +147,7 @@ def plan_tool_changes(
     stored: Sequence[ToolChange],
     messages: Sequence[AnyMessage],
     tools: Sequence[BaseTool | dict[str, Any]],
+    *,
     unavailable: Collection[str] = (),
 ) -> list[ToolChange]:
     """Return changes to withdraw visible stand-ins and re-offer live tools."""
@@ -167,7 +155,8 @@ def plan_tool_changes(
         tool.name
         for tool in tools
         if isinstance(tool, BaseTool) and (tool.metadata or {}).get(_MCP_STAND_IN_KEY)
-    } | set(unavailable)
+    }
+    stand_ins.update(unavailable)
     if not stand_ins and not stored:
         return []
     named = {name for change in stored for name in change["removed"] + change["added"]}
@@ -179,9 +168,9 @@ def plan_tool_changes(
 
     removed = (stand_ins & declared) - withdrawn
     deferred = {
-        tool.name if isinstance(tool, BaseTool) else tool.get("name")
+        tool.name
         for tool in tools
-        if _is_deferred(tool)
+        if isinstance(tool, BaseTool) and (tool.extras or {}).get("defer_loading")
     }
     if removed & deferred:
         seen = _seen_tool_names(messages)

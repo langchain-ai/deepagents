@@ -2,6 +2,13 @@
 
 # Deep Agents Changelog
 
+## [0.7.51](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.50...deepagents==0.7.51) (2026-12-14)
+
+### Bug Fixes
+
+- Fixed automatic summaries to reuse the agent's cached prompt ([#8424](https://github.com/langchain-ai/deepagents/pull/8424)).
+- Corrected SDK guidance for supporting files and scripts ([#7829](https://github.com/langchain-ai/deepagents/pull/7829)).
+
 ## [0.7.50](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.49...deepagents==0.7.50) (2026-12-14)
 
 ### Features

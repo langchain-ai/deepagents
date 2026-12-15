@@ -157,6 +157,13 @@ MAX_BACKGROUND_TASKS_ENV_KEY = "DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS"
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
+_LOCAL_SHELL_PROMPT = (
+    "## Local shell\n\n"
+    "Always prefer `uv run` for Python commands, including `uv run python -c '...'` "
+    "for one-off scripts. Use `uvx` for standalone Python tools. "
+    "The shell searches system directories first, then the operator's resolved "
+    "`~/.local/bin` if it exists and is neither group- nor world-writable."
+)
 _SANDBOX_PROMPT = (
     "## Sandbox\n\n"
     "Your shell and file tools run in a remote Linux sandbox. Work under "
@@ -414,6 +421,7 @@ class DeepAgentRuntime:
         self.assistant_dir = assistant_dir
         self.cron_store = cron_store
         self.env = dict(os.environ if env is None else env)
+        self._uses_default_backend = backend is None
         self.backend = backend if backend is not None else _default_backend(self.env, assistant_dir)
         self.sandbox_working_dir = sandbox_working_dir
         self.skills = tuple(skills) if skills is not None else None
@@ -1414,6 +1422,8 @@ class DeepAgentRuntime:
         parts = [prompt, progress]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
+        elif self._uses_default_backend:
+            parts.append(_LOCAL_SHELL_PROMPT)
         return "\n\n".join(part for part in parts if part)
 
     def _base_system_prompt(self) -> str | None:

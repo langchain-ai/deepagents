@@ -29,6 +29,7 @@ from deepagents_talon.interfaces import (
     ToolApprovalRequest,
 )
 from deepagents_talon.runtime import (
+    _SAFE_BACKEND_PATH,
     DeepAgentRuntime,
     _is_retryable,
     _split_path_env,
@@ -274,6 +275,8 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
     assert isinstance(captured["backend"], CompositeBackend)
     assert captured["checkpointer"] is runtime.checkpointer
     assert captured["system_prompt"].startswith("assistant instructions\n\n")
+    assert "uv run python" in captured["system_prompt"]
+    assert "uvx" in captured["system_prompt"]
     assert captured["skills"] == [str(assistant_dir / "skills")]
     assert captured["memory"] == [str(assistant_dir / "memory" / "AGENTS.md")]
     assert (assistant_dir / "memory" / "AGENTS.md").is_file()
@@ -488,24 +491,36 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
     assert result.output == "<><><><><><><><><><><><>"
 
 
-@pytest.mark.parametrize("local_mode", [None, 0o755, 0o775, 0o757])
-def test_runtime_default_backend_hardens_shell_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_mode: int | None
+@pytest.mark.parametrize(("mode", "available"), [(0o755, True), (0o775, False), (0o757, False)])
+def test_default_backend_local_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int, *, available: bool
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     system_bin = tmp_path / "system-bin"
     system_bin.mkdir()
     monkeypatch.setattr("deepagents_talon.runtime._SAFE_BACKEND_PATH", str(system_bin))
     local_bin = tmp_path / "resolved-bin"
-    probe = system_bin / "talon-path-probe"
-    probe.touch(mode=0o755)
-    if local_mode is not None:
-        local_bin.mkdir()
-        (tmp_path / ".local").mkdir()
-        (tmp_path / ".local" / "bin").symlink_to(local_bin, target_is_directory=True)
-        (local_bin / "uv").touch(mode=0o755)
-        (local_bin / probe.name).touch(mode=0o755)
-        local_bin.chmod(local_mode)
+    local_bin.mkdir()
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local" / "bin").symlink_to(local_bin, target_is_directory=True)
+    for tool in (system_bin / "probe", local_bin / "probe", local_bin / "uv"):
+        tool.touch(mode=0o755)
+    local_bin.chmod(mode)
+    runtime = DeepAgentRuntime(model="test:model", assistant_dir=tmp_path, env={})
+    backend = cast("CompositeBackend", runtime.backend)
+
+    result = backend.execute("command -v probe; command -v uv")
+
+    assert result.output.splitlines()[0] == str(system_bin / "probe")
+    assert (result.exit_code == 0) is available
+    if available:
+        assert result.output.splitlines()[1] == str(local_bin / "uv")
+
+
+def test_runtime_default_backend_hardens_shell_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     runtime = DeepAgentRuntime(
         model="test:model",
         include_web_tools=False,
@@ -525,20 +540,17 @@ def test_runtime_default_backend_hardens_shell_env(
 
     result = backend.execute(
         'printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s" '
-        '"$PATH" "$LD_PRELOAD" "$PYTHONPATH" "$HOME" "$LANG" "$LC_ALL"; '
-        'printf "\\n%s\\n<%s>" "$(command -v talon-path-probe)" "$(command -v uv)"'
+        '"$PATH" "$LD_PRELOAD" "$PYTHONPATH" "$HOME" "$LANG" "$LC_ALL"'
     )
 
     assert result.exit_code == 0
     assert result.output.splitlines() == [
-        f"{system_bin}{os.pathsep}{local_bin}" if local_mode == 0o755 else str(system_bin),
+        _SAFE_BACKEND_PATH,
         "",
         "",
         str(tmp_path / "home"),
         "C.UTF-8",
         "C",
-        str(probe),
-        f"<{local_bin / 'uv'}>" if local_mode == 0o755 else "<>",
     ]
 
 

@@ -11,6 +11,7 @@ import contextvars
 import json
 import logging
 import os
+import stat
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -202,6 +203,13 @@ MCP_EAGER_TOOL_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"
 DEFAULT_EAGER_MCP_TOOL_LIMIT = 10
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
+_LOCAL_SHELL_PROMPT = (
+    "## Local shell\n\n"
+    "Always prefer `uv run` for Python commands, including `uv run python -c '...'` "
+    "for one-off scripts. Use `uvx` for standalone Python tools. "
+    "The shell searches system directories first, then the operator's resolved "
+    "`~/.local/bin` if it exists and is neither group- nor world-writable."
+)
 _SANDBOX_PROMPT = (
     "## Sandbox\n\n"
     "Your shell and file tools run in a remote Linux sandbox. Work under "
@@ -501,6 +509,7 @@ class DeepAgentRuntime:
         self.assistant_dir = assistant_dir
         self.cron_store = cron_store
         self.env = dict(os.environ if env is None else env)
+        self._uses_default_backend = backend is None
         self.backend = backend if backend is not None else _default_backend(self.env, assistant_dir)
         self.eager_mcp_tool_limit = _eager_mcp_tool_limit_from_env(self.env)
         self.sandbox_working_dir = sandbox_working_dir
@@ -2003,6 +2012,8 @@ class DeepAgentRuntime:
         parts = [prompt, progress]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
+        elif self._uses_default_backend:
+            parts.append(_LOCAL_SHELL_PROMPT)
         return "\n\n".join(part for part in parts if part)
 
     def _base_system_prompt(self) -> str | None:
@@ -2279,6 +2290,17 @@ def _backend_child_env(env: Mapping[str, str]) -> dict[str, str]:
         if _is_allowed_backend_env_key(key) and not _is_scrubbed_backend_env_key(key)
     }
     values["PATH"] = _SAFE_BACKEND_PATH
+    try:
+        local_bin = (Path.home() / ".local" / "bin").resolve(strict=True)
+        mode = local_bin.stat().st_mode
+    except OSError, RuntimeError:
+        return values
+    if (
+        stat.S_ISDIR(mode)
+        and not mode & (stat.S_IWGRP | stat.S_IWOTH)
+        and os.pathsep not in str(local_bin)
+    ):
+        values["PATH"] = f"{_SAFE_BACKEND_PATH}{os.pathsep}{local_bin}"
     return values
 
 

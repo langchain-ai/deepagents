@@ -3202,11 +3202,6 @@ def create_cli_agent(
     if restrictive_shell_allow_list is not None:
         agent_middleware.append(ShellAllowListMiddleware(restrictive_shell_allow_list))
 
-    if not interactive:
-        from deepagents_code.headless_time import HeadlessTimeMiddleware
-
-        agent_middleware.append(HeadlessTimeMiddleware())
-
     # Get or use custom system prompt
     if system_prompt is None:
         system_prompt = get_system_prompt(

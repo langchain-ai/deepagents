@@ -611,8 +611,6 @@ class TestModelSwap:
             "summarization_model": "openai:gpt-5.4-mini",
             "profile_overrides": {"context_window": 1000},
             "model_context_limit": 4096,
-            "headless_timeout_seconds": 300,
-            "headless_started_ns": 20_000_000_000,
             "classifier_model": "openai:gpt-5.1",
             "approval_mode": "yolo",
             "auto_approve": True,

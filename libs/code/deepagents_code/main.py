@@ -6821,7 +6821,6 @@ def cli_main() -> None:
                             interpreter_ptc=interpreter_ptc,
                             allow_fs_tools=allow_fs_tools,
                             max_turns=getattr(args, "max_turns", None),
-                            timeout_seconds=timeout,
                             rubric=rubric_text,
                             rubric_model=getattr(args, "rubric_model", None),
                             rubric_max_iterations=getattr(

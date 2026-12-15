@@ -31,8 +31,9 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
     if arm != "stock":
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
-        if arm in {"editable", "aligned"}:
-            assert ("Good context management" in prompt) == (arm == "aligned")
+        if arm == "editable":
+            assert "minimizing total token consumption and elapsed time" in prompt
+            assert "Cached input tokens still count" in prompt
             assert "/agent/context.json" in prompt
         else:
             assert prompt == runner.PROMPT

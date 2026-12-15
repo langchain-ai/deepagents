@@ -2355,6 +2355,16 @@ def build_parser() -> argparse.ArgumentParser:
         parents=help_parent(_lazy_help("show_help")),
     )
 
+    robin_parser = subparsers.add_parser(
+        "robin", help="Chat with Robin in the cloud (experimental)"
+    )
+    robin_parser.add_argument("backend", help="Trusted HTTPS Robin deployment URL")
+    robin_target = robin_parser.add_mutually_exclusive_group()
+    robin_target.add_argument("--repo", help="GitHub owner/repo for a new thread")
+    robin_target.add_argument(
+        "--thread", help="Resume an existing Robin thread by UUID"
+    )
+
     agents_parser = subparsers.add_parser(
         "agents",
         help="Manage agents",
@@ -5718,6 +5728,13 @@ def cli_main() -> None:
         # to see what is wrong. `help` and `completion` read no policy.
         if command != "help":
             _require_managed_config_or_exit()
+
+        if command == "robin":
+            from deepagents_code.client.commands.robin import run_robin_command
+
+            sys.exit(
+                run_robin_command(args.backend, thread=args.thread, repo=args.repo)
+            )
 
         if command == "tools":
             from deepagents_code.client.commands.tools import run_tools_command

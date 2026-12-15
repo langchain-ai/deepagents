@@ -897,9 +897,10 @@ class DeepAgentRuntime:
         ) -> dict[str, object]:
             """List Planner Workers, or inspect a named Worker and search its launchable tools.
 
-            Omit both inputs to list roles. Pass worker to see configured attachments
-            and add keyword query (+term is required) for up to 10 selectable matches.
-            Use exact matching names in task(tools=[...]); attached tools need not be added.
+            Omit both inputs to list roles and what each covers. Pass worker to see
+            configured attachments and add keyword query (+term is required) for up to
+            10 selectable matches. Use exact matching names in task(tools=[...]);
+            attached tools need not be added and do not show a role permits an action.
             Empty matches mean no hits; null means launch-time selection is unavailable.
             """
             if worker is None:
@@ -907,7 +908,8 @@ class DeepAgentRuntime:
                     return {"error": "Specify a worker name to search for tools."}
                 return {
                     "agents": [
-                        {"name": item["name"], "mode": item["mode"]} for item in attachments
+                        {key: item[key] for key in ("name", "mode", "description") if key in item}
+                        for item in attachments
                     ],
                     "current_turn_uses_previous_graph": attachments
                     is not self._planner_attachments,

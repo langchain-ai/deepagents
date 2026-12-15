@@ -565,7 +565,13 @@ async def test_planner_tool_discovery_searches_only_the_dispatchable_catalog(
         graph = runtime._create_planner_graph()
         discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
         roles = await discover.ainvoke({})
-        assert any(item["name"] == "researcher" for item in roles["agents"])
+        agents = {item["name"]: item for item in roles["agents"]}
+        assert agents["researcher"] == {
+            "name": "researcher",
+            "mode": "fresh",
+            "description": "Research tickets.",
+        }
+        assert "concrete delegated tasks" in agents["worker"]["description"]
         assert "ReadMe_ListIssues" not in json.dumps(roles)
         result = await discover.ainvoke({"worker": "researcher", "query": "+issues"})
         assert result == {

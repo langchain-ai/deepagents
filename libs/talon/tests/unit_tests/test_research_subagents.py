@@ -171,6 +171,7 @@ async def test_research_boundaries(tmp_path, monkeypatch, background, name, atta
         )
         inventory = await _inventory(runtime)
         agent = next(item for item in inventory["agents"] if item["name"] == name)
+        assert agent["description"] == "Research"
         if name == "prepared":
             assert "read_file" in agent["selectable_tools"]
             assert "task" not in agent["selectable_tools"]

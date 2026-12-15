@@ -118,6 +118,8 @@ from deepagents_talon.model_selection import (
     gateway_connection,
 )
 from deepagents_talon.observability import (
+    IDLE_COMPACTION_SHUTDOWN,
+    IDLE_COMPACTION_SUPERSEDED,
     AgentActivityCallback,
     UserInterruptionCallback,
     agent_activity_logging_enabled,
@@ -1213,6 +1215,7 @@ class DeepAgentRuntime:
             return False
         token = ACTIVE_MODEL.set(await self._turn_model(model))
         assistant_id = TalonConfig.from_env(self.env).assistant_id
+        cancellation = None
         try:
             with (
                 langsmith_trace_context(
@@ -1225,12 +1228,25 @@ class DeepAgentRuntime:
                     trace("talon_idle_compaction", run_type="chain")
                     if langsmith_tracing_enabled(self.env)
                     else contextlib.nullcontext()
-                ),
+                ) as run,
             ):
-                update = await summarization.acompact(values)
-                if update is None:
-                    return False
-                await update_state(getattr(snapshot, "config", None), update)
+                try:
+                    update = await summarization.acompact(values)
+                    if update is None:
+                        return False
+                    await update_state(getattr(snapshot, "config", None), update)
+                except asyncio.CancelledError as exc:
+                    if exc.args not in ((IDLE_COMPACTION_SUPERSEDED,), (IDLE_COMPACTION_SHUTDOWN,)):
+                        raise
+                    cancellation = exc
+                    if run is not None:
+                        (reason,) = exc.args
+                        run.add_metadata({"cancel_reason": reason})
+                        if reason == IDLE_COMPACTION_SUPERSEDED:
+                            run.add_tags(["talon:idle-compaction-superseded"])
+                        run.end(outputs={"compacted": False, "cancel_reason": reason})
+            if cancellation is not None:
+                raise cancellation
         finally:
             ACTIVE_MODEL.reset(token)
         return True

@@ -86,6 +86,8 @@ from deepagents_talon.media import (
     build_model_content,
 )
 from deepagents_talon.observability import (
+    IDLE_COMPACTION_SHUTDOWN,
+    IDLE_COMPACTION_SUPERSEDED,
     USER_INTERRUPTED,
     langsmith_trace_context,
     log_event,
@@ -747,7 +749,7 @@ class TalonHost:
             questions = None
         scope = (_channel_key(channel, provider), _history_chat(message, provider))
         # Restart the clock, cancelling any running compaction so this message never waits on it.
-        self._schedule_idle_compaction(conversation_root)
+        self._schedule_idle_compaction(conversation_root, cancel_reason=IDLE_COMPACTION_SUPERSEDED)
         async with self._history_lock(scope):
             self._history_roots[conversation_root] = scope
             async with self._conversation_lock(conversation_root):
@@ -1748,12 +1750,14 @@ class TalonHost:
         )
         return task
 
-    def _schedule_idle_compaction(self, conversation_root: str) -> None:
+    def _schedule_idle_compaction(
+        self, conversation_root: str, *, cancel_reason: str | None = None
+    ) -> None:
         """Restart the conversation's inactivity clock for automatic compaction."""
         compact = getattr(self.agent, "compact_idle_conversation", None)
         if not self._running or not callable(compact):
             return
-        self._cancel_idle_compaction(conversation_root)
+        self._cancel_idle_compaction(conversation_root, reason=cancel_reason)
         task = asyncio.create_task(
             self._compact_when_idle(conversation_root),
             name=f"talon:idle-compaction:{conversation_root}",
@@ -1767,14 +1771,16 @@ class TalonHost:
         if self._idle_compactions.get(conversation_root) is task:
             del self._idle_compactions[conversation_root]
 
-    def _cancel_idle_compaction(self, conversation_root: str) -> asyncio.Task[None] | None:
+    def _cancel_idle_compaction(
+        self, conversation_root: str, *, reason: str | None
+    ) -> asyncio.Task[None] | None:
         task = self._idle_compactions.pop(conversation_root, None)
         if task is not None and not task.done():
-            task.cancel()
+            task.cancel(reason)
         return task
 
     async def _stop_idle_compaction(self, conversation_root: str) -> None:
-        task = self._cancel_idle_compaction(conversation_root)
+        task = self._cancel_idle_compaction(conversation_root, reason=IDLE_COMPACTION_SHUTDOWN)
         if task is not None:
             await asyncio.wait({task}, timeout=_CANCEL_TIMEOUT_SECONDS)
 

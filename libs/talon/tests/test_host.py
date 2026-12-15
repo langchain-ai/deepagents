@@ -4,8 +4,9 @@ import asyncio
 import contextlib
 import json
 import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -2635,6 +2636,86 @@ async def test_activity_restarts_idle_compaction_clock(tmp_path: Path) -> None:
         await host.stop()
 
     assert len(agent.compactions) == 1
+
+
+@pytest.mark.parametrize(
+    ("shutdown", "reason"),
+    [(False, "talon:superseded-by-message"), (True, "talon:shutdown")],
+)
+async def test_idle_compaction_cancellation_closes_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, shutdown: bool, reason: str
+) -> None:
+    entered = asyncio.Event()
+
+    async def block() -> None:
+        entered.set()
+        await asyncio.Future[None]()
+
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        env={
+            "DEEPAGENTS_TALON_HOME": str(tmp_path),
+            "LANGSMITH_TRACING": "true",
+            "LANGSMITH_API_KEY": "key",
+        },
+    )
+    runtime._graph = SimpleNamespace(
+        aget_state=AsyncMock(return_value=SimpleNamespace(values={"messages": ["history"]})),
+    )
+
+    async def compact(*_args: object) -> dict[str, object]:
+        if not shutdown:
+            await block()
+        return {}
+
+    async def update(*_args: object) -> None:
+        await block()
+
+    runtime._summarization = Mock(acompact=compact)
+    runtime._graph.aupdate_state = update
+
+    class Agent(BlockingAgent):
+        compact_idle_conversation = staticmethod(runtime.compact_idle_conversation)
+
+    channel = RecordingChannel()
+    host = TalonHost(config=_config(tmp_path), agent=Agent(), channels=[channel])
+    host._idle_compact_seconds = 0.05
+    await host.start()
+    try:
+        await channel.receive("first")
+        await _wait_for_sent_count(channel, 1)
+        (task,) = host._idle_compactions.values()
+        await entered.wait()
+        if shutdown:
+            await host.stop()
+        else:
+            host._idle_compact_seconds = 3600
+            await channel.receive("second")
+            await _wait_for_sent_count(channel, 2)
+            assert channel.sent[-1] == ("chat", "reply:second")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if host._running:
+            await host.stop()
+
+    (root,) = [
+        call.kwargs
+        for call in client.create_run.call_args_list
+        if call.kwargs["name"] == "talon_idle_compaction"
+    ]
+    assert not root.get("parent_run_id")
+    (final,) = [
+        call.kwargs
+        for call in client.update_run.call_args_list
+        if call.kwargs["run_id"] == root["id"]
+    ]
+    assert not final.get("error")
+    assert final["outputs"] == {"compacted": False, "cancel_reason": reason}
+    assert final["extra"]["metadata"]["cancel_reason"] == reason
+    assert ("talon:idle-compaction-superseded" in final["tags"]) is not shutdown
 
 
 async def test_idle_compaction_skips_running_turn(tmp_path: Path) -> None:

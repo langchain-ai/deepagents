@@ -62,6 +62,8 @@ _ACTIVITY_PREVIEW_VALUES = 100
 _ACTIVITY_TRUNCATION_MARKER = "…[truncated]"
 
 
+IDLE_COMPACTION_SUPERSEDED = "talon:superseded-by-message"
+IDLE_COMPACTION_SHUTDOWN = "talon:shutdown"
 USER_INTERRUPTED = "talon:user-interrupted"
 
 

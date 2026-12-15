@@ -8,7 +8,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -25,7 +24,6 @@ from langchain_openai.chat_models.base import BaseChatOpenAI
 from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel
 from referencing import Registry
-from referencing.exceptions import Unresolvable
 
 from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
@@ -280,18 +278,13 @@ def _input_schema(entry: BaseTool) -> dict[str, object]:
 
 
 def _argument_error(entry: BaseTool, arguments: dict[str, object]) -> str | None:
-    schema = _input_schema(entry)
+    normalized = _normalize_mcp_arguments(arguments, entry.args_schema)
     try:
+        schema = _input_schema(entry)
         validator = validator_for(schema)(schema, registry=Registry())
-        error = next(
-            iter(validator.iter_errors(_normalize_mcp_arguments(arguments, entry.args_schema))),
-            None,
-        )
-    except SchemaError, Unresolvable:
-        return (
-            f"Cannot validate arguments for {entry.name!r}: "
-            "the MCP input schema is invalid or has an unresolved reference."
-        )
+        error = next(iter(validator.iter_errors(normalized)), None)
+    except Exception:  # noqa: BLE001  # Defer unsupported schemas to the MCP server.
+        return None
     if error is not None:
         return f"Invalid arguments for {entry.name!r} at {error.json_path}: {error.message}"
     return None

@@ -59,20 +59,20 @@ def dispatch(target: str, **arguments: object) -> AIMessage:
     return message
 
 
-def _mcp_env(setting: str | None) -> dict[str, str]:
-    """Exercise the default, explicit dispatch and explicit eager binding."""
-    if setting == "default-limit":
-        return {}
-    env = {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
-    if setting is not None:
-        env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
-    return env
-
-
-@pytest.mark.parametrize("activation", ["read", "pin", "none", "disabled", "eager"])
-@pytest.mark.parametrize("decision", ["approve", "reject"])
+@pytest.mark.parametrize(
+    ("activation", "decision"),
+    [
+        ("read", "approve"),
+        ("read", "reject"),
+        ("eager", "approve"),
+        ("eager", "reject"),
+        ("pin", None),
+        ("none", None),
+        ("disabled", None),
+    ],
+)
 async def test_disclosure_preserves_approval_and_authorization(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, activation: str, decision: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, activation: str, decision: str | None
 ) -> None:
     server = FastMCP("records")
     effects: list[str] = []
@@ -120,9 +120,7 @@ async def test_disclosure_preserves_approval_and_authorization(
         assistant_dir=tmp_path,
         tools=loaded.tools,
         middleware=(talon_mcp_middleware(),),
-        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"}
-        if activation == "eager"
-        else {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
+        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"} if activation == "eager" else {},
         skills=() if activation == "disabled" else None,
         include_web_tools=False,
         memory=(),
@@ -131,7 +129,8 @@ async def test_disclosure_preserves_approval_and_authorization(
     runtime.approval_store.update({"records_search": True}, policy.revision)
     approvals: list[str] = []
 
-    async def decide(request: object) -> str:
+    async def decide(request: ToolApprovalRequest) -> str:
+        assert decision is not None
         approvals.extend(action["name"] for action in request.action_requests)
         assert not effects
         return decision
@@ -160,10 +159,8 @@ async def test_disclosure_preserves_approval_and_authorization(
         assert json.loads(listing.content) == {"records": ["records_search"]}
     assert ("call_mcp_tool" in model.schemas[-1]) is discovery
     assert any("records_search" in names for names in model.schemas) is (activation == "eager")
-    assert effects == (
-        ["searched"] if activation in {"read", "eager"} and decision == "approve" else []
-    )
-    assert approvals == (["records_search"] if activation in {"read", "eager"} else [])
+    assert effects == (["searched"] if decision == "approve" else [])
+    assert approvals == (["records_search"] if decision else [])
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
@@ -260,6 +257,38 @@ async def test_mcp_dispatch_uses_target_approval(
     assert len({json.dumps(binding) for binding in model.bindings}) == 1
     assert approvals == [("records_search", {"query": "real", "optional": ""})]
     assert effects == ([("real", "default", "records_search")] if decision == "approve" else [])
+
+
+@pytest.mark.parametrize(
+    "schema", [{"pattern": r"^\p{L}+$"}, {"type": "any"}, {"$ref": "#/missing"}]
+)
+async def test_unsupported_schemas_still_dispatch_after_approval(
+    tmp_path: Path, schema: dict[str, str]
+) -> None:
+    events: list[str] = []
+
+    @tool(args_schema={"type": "object", "properties": {"query": schema}})
+    def lookup(query: str) -> str:
+        """Find records."""
+        events.append(query)
+        return query
+
+    lookup.metadata = {"_deepagents_talon_mcp": True}
+    model = ToolRecorder(responses=[dispatch("lookup", query="records"), AIMessage(content="done")])
+    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, tools=[lookup])
+    runtime.approval_store.update({"lookup": True}, runtime.approval_store.ensure().revision)
+
+    async def approve(request: ToolApprovalRequest) -> str:
+        events.extend(action["name"] for action in request.action_requests)
+        return "approve"
+
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("chat", "find records", approval_handler=approve))
+    finally:
+        await runtime.stop()
+
+    assert events == ["lookup", "records"]
 
 
 async def test_mixed_mcp_calls_only_prompt_for_valid_gated_targets(tmp_path: Path) -> None:
@@ -617,9 +646,9 @@ async def test_reload_reclassifies_tools_for_an_existing_conversation(
 
 
 @pytest.mark.parametrize("planner", [False, True])
-@pytest.mark.parametrize("setting", [None, "0", "default-limit"])
+@pytest.mark.parametrize("eager", [False, True])
 async def test_worker_catalog_uses_only_attached_tools(
-    tmp_path: Path, setting: str | None, *, planner: bool
+    tmp_path: Path, *, eager: bool, planner: bool
 ) -> None:
     @tool
     def worker_records() -> str:
@@ -641,7 +670,7 @@ async def test_worker_catalog_uses_only_attached_tools(
     hidden_records.metadata["_deepagents_talon_skill_only"] = True
 
     responses = [AIMessage(content="worker done")]
-    if setting != "0":
+    if not eager:
         responses[:0] = [
             call("list_mcp_tools"),
             call("describe_mcp_tools", names=["worker_records", "other_records", "hidden_records"]),
@@ -679,7 +708,7 @@ async def test_worker_catalog_uses_only_attached_tools(
                 "tool_names": ["read_file"],
             },
         ],
-        env=_mcp_env(setting),
+        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"} if eager else {},
         include_web_tools=False,
         memory=(),
         skills=(),
@@ -699,7 +728,7 @@ async def test_worker_catalog_uses_only_attached_tools(
     assert all(
         not {"other_records", "hidden_records"}.intersection(binding) for binding in second.schemas
     )
-    if setting == "0":
+    if eager:
         assert second.schemas == [["read_file", "worker_records"]]
     else:
         initial = {

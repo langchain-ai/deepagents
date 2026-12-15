@@ -300,7 +300,7 @@ async def test_local_subagents_retain_mcp_protections(
         parent,
         child,
         tools=[remote],
-        env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
+        env={},
     )
     if not background:
         monkeypatch.setattr(runtime.background, "configured", lambda _: AgentMiddleware())

@@ -83,16 +83,6 @@ def _graph(tools: list[BaseTool]) -> CompiledStateGraph:
     return builder.compile(checkpointer=InMemorySaver())
 
 
-def _mcp_env(setting: str | None) -> dict[str, str]:
-    """Exercise the default, explicit dispatch and explicit eager binding."""
-    if setting == "default-limit":
-        return {}
-    env = {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
-    if setting is not None:
-        env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
-    return env
-
-
 @pytest.mark.parametrize("fail", [False, True])
 async def test_real_adapter_invokes_prefixed_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fail: bool
@@ -282,13 +272,13 @@ async def test_mcp_binding_preserves_optional_nested_schema(
     ("provider", "responses"),
     [("openai", None), ("openai", True), ("openai", False), ("anthropic", None)],
 )
-@pytest.mark.parametrize("setting", [None, "1", "0", "default-limit"])
+@pytest.mark.parametrize("eager", [False, True])
 async def test_runtime_discovers_and_executes_mcp_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
-    setting: str | None,
     *,
+    eager: bool,
     responses: bool | None,
 ) -> None:
     server = FastMCP("records")
@@ -330,7 +320,6 @@ async def test_runtime_discovers_and_executes_mcp_tool(
         described = any(
             isinstance(msg, ToolMessage) and msg.tool_call_id == "describe" for msg in messages
         )
-        eager = setting == "0"
         assert discovery.intersection(functions) == (set() if eager else discovery)
         assert ("remote_search" in functions) is eager
         assert not any(fn.get("defer_loading") for fn in functions.values())
@@ -369,7 +358,7 @@ async def test_runtime_discovers_and_executes_mcp_tool(
     runtime = DeepAgentRuntime(
         model="test:model",
         assistant_dir=tmp_path,
-        env=_mcp_env(setting),
+        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"} if eager else {},
         tools=loaded.tools,
         middleware=(talon_mcp_middleware(),),
         include_web_tools=False,

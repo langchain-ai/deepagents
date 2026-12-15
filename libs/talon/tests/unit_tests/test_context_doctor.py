@@ -43,7 +43,7 @@ async def runtime(tmp_path, monkeypatch):
         backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=False),
         memory=[str(memory)],
         include_web_tools=False,
-        env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"},
+        env={},
     )
     await agent.start()
     try:

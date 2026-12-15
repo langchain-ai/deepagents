@@ -130,7 +130,6 @@ from deepagents_talon.observability import (
 from deepagents_talon.planner import (
     EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
-    PLANNER_GOALS_ANCHOR,
     PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_CHECK,
     PLANNER_HOME_ONLY_TOOLS,
@@ -1331,7 +1330,6 @@ class DeepAgentRuntime:
             with (
                 _track_consumed_results(request.conversation_id, pending),
                 _CRON_EVIDENCE.set(self._cron_evidence(request)),
-                PLANNER_GOALS_ANCHOR.set(str(uuid4())),
             ):
                 text = await self._run_main_turns(request, activity, pending)
         except BaseException as error:
@@ -1514,8 +1512,7 @@ class DeepAgentRuntime:
                 await self._recover_graph_interrupted(
                     graph, request.conversation_id, pending_only=True
                 )
-                with PLANNER_GOALS_ANCHOR.set(str(uuid4())):
-                    text = await self._run_planner_turn(request, activity)
+                text = await self._run_planner_turn(request, activity)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1782,7 +1779,6 @@ class DeepAgentRuntime:
         pinned_skills: Sequence[str] = (),
     ) -> object:
         conversation_id = request.conversation_id
-        opener_id = PLANNER_GOALS_ANCHOR.get() if opener_source is not None else None
         payload: dict[str, object] = {
             "messages": [
                 *[
@@ -1797,7 +1793,7 @@ class DeepAgentRuntime:
                 {
                     "role": "user",
                     "content": content,
-                    "id": opener_id or str(uuid4()),
+                    "id": str(uuid4()),
                     "additional_kwargs": {"talon_history_source": opener_source or "internal"},
                 },
             ]

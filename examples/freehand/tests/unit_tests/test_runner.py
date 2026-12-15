@@ -11,7 +11,7 @@ from langchain_openai import ChatOpenAI
 import runner
 
 
-@pytest.mark.parametrize("arm", ["stock", "minimal", "metered", "editable"])
+@pytest.mark.parametrize("arm", runner.ARMS)
 def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.delenv("FREEHAND_SESSION", raising=False)
@@ -31,7 +31,8 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
     if arm != "stock":
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
-        if arm == "editable":
+        if arm in {"editable", "aligned"}:
+            assert ("Good context management" in prompt) == (arm == "aligned")
             assert "/agent/context.json" in prompt
         else:
             assert prompt == runner.PROMPT

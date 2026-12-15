@@ -21,6 +21,7 @@ from deepagents import (
 from deepagents.backends.langsmith import LangSmithSandbox
 from deepagents.middleware.summarization import SummarizationMiddleware
 
+ARMS = ("stock", "minimal", "metered", "editable", "aligned")
 TASK = "Sum paid cents by store in /tmp/orders.csv. Reply only with a JSON object mapping store names to integer totals."
 ORDERS = "store,status,cents\neast,paid,37\nwest,void,12\neast,paid,19\nwest,paid,83\n"
 PROMPT = "You have a shell in a disposable Linux sandbox. The execute tool runs commands there."
@@ -32,6 +33,7 @@ def build_agent(
     *,
     minimal: bool,
     editable: bool = False,
+    aligned: bool = False,
     feedback: TrialUsage | None = None,
 ) -> CompiledStateGraph:
     """Use overflow recovery without routine summarization for editable trials."""
@@ -41,11 +43,23 @@ def build_agent(
         )
     prompt = PROMPT
     middleware = []
-    if editable:
+    if editable or aligned:
         if feedback is None:
             raise ValueError("Editable trials require usage feedback")
         context = EditableContext(backend, os.environ.get("FREEHAND_SESSION", "/agent"))
-        prompt += f" Your working history is in {context.path}. You can edit content or remove complete exchanges for your next turn without changing execution history."
+        if aligned:
+            prompt += (
+                " Your goal is to complete the task as accurately and efficiently as possible."
+                " How you approach the task and manage your context is up to you."
+                f" Your editable working context is stored in {context.path}."
+                " The framework writes it each turn. You can shorten content, remove complete"
+                " exchanges, or reorganize them within a user turn. Valid changes determine"
+                " what you see next without changing execution history."
+                " Good context management can reduce overhead and remove irrelevant"
+                " information so you can stay focused and do better work."
+            )
+        else:
+            prompt += f" Your working history is in {context.path}. You can edit content or remove complete exchanges for your next turn without changing execution history."
         middleware = [
             SummarizationMiddleware(model=model, backend=backend, trigger=None),
             context,
@@ -104,7 +118,8 @@ def run(
                 LangSmithSandbox(sandbox),
                 minimal=arm != "stock",
                 editable=arm == "editable",
-                feedback=usage if arm in {"metered", "editable"} else None,
+                aligned=arm == "aligned",
+                feedback=usage if arm in {"metered", "editable", "aligned"} else None,
             )
             start = perf_counter()
             result = agent.invoke(
@@ -132,7 +147,7 @@ def run(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=["stock", "minimal", "metered", "editable"])
+    parser.add_argument("arm", choices=ARMS)
     parser.add_argument("--model", required=True, help="provider:model")
     parser.add_argument(
         "--snapshot", required=True, help="LangSmith sandbox snapshot ID"

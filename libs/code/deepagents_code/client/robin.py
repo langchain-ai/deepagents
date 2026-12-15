@@ -234,7 +234,7 @@ class RobinClient:
             thread_id,
             assistant_id="agent",
             input={"messages": [{"type": "human", "content": prompt}]},
-            stream_mode=["messages", "updates"],
+            stream_mode=["messages-tuple", "updates"],
             on_disconnect="continue",
         )
         chunks = _reply_text(events)

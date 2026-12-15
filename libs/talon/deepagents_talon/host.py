@@ -1570,7 +1570,7 @@ class TalonHost:
                     partial(self._planner_binding_is_current, binding)
                 ),
                 langsmith_trace_context(
-                    self.config.env,
+                    self.config.tracing_env,
                     assistant_id=self.config.assistant_id,
                     conversation_id=thread_id,
                     metadata={"trigger": "planner"},
@@ -2381,7 +2381,7 @@ class TalonHost:
         }
         try:
             with langsmith_trace_context(
-                self.config.env,
+                self.config.tracing_env,
                 assistant_id=self.config.assistant_id,
                 conversation_id=conversation_id,
                 metadata=metadata,

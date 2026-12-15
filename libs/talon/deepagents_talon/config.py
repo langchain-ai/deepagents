@@ -31,6 +31,9 @@ _ENV_PREFIX = "DEEPAGENTS_TALON_"
 _RUNTIME_ENV_PREFIXES = (_ENV_PREFIX, "AGENT_", "LANGSMITH_", "OPENAI_", "SPEECH_", "TELEGRAM_")
 _RUNTIME_ENV_KEYS = frozenset(
     {
+        "LANGCHAIN_API_KEY",
+        "LANGCHAIN_TRACING",
+        "LANGCHAIN_TRACING_V2",
         "TELEGRAM_BOT_TOKEN",
         "VOYAGE_API_KEY",
         "OPENROUTER_API_KEY",
@@ -55,6 +58,13 @@ class TalonConfig:
     model: str | None = None
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
 
+    _process_env: bool = field(default=False, init=False, repr=False, compare=False)
+
+    @property
+    def tracing_env(self) -> Mapping[str, str] | None:
+        """Return explicit tracing settings, or let the SDK read the process environment."""
+        return None if self._process_env else self.env
+
     @classmethod
     def from_env(
         cls,
@@ -62,19 +72,7 @@ class TalonConfig:
         *,
         base_home: Path | None = None,
     ) -> TalonConfig:
-        """Build runtime configuration from environment variables.
-
-        Args:
-            env: Environment mapping to read. Defaults to `os.environ`.
-            base_home: Optional base directory for assistant state. Tests and
-                embedding hosts can supply this to avoid the user home directory.
-
-        Returns:
-            Runtime configuration with a validated assistant id and namespaced home.
-
-        Raises:
-            TalonConfigError: If the assistant id, verbosity, or history connection URI is invalid.
-        """
+        """Build runtime configuration from environment variables."""
         values = os.environ if env is None else env
         assistant_id = _first_present(
             values,
@@ -102,6 +100,7 @@ class TalonConfig:
             env={key: value for key, value in values.items() if _is_runtime_env(key)},
         )
 
+        object.__setattr__(config, "_process_env", env is None)
         _ = config.verbosity
         _ = config.history_reindex
         _ = config.history_vector_search

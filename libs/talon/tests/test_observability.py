@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+import pytest
 from langchain_core.messages import ToolMessage
 from langchain_core.outputs import LLMResult
 
@@ -78,12 +79,22 @@ class TraversalLimitedDict(dict[str, object]):
 def test_langsmith_tracing_requires_opt_in_and_api_key() -> None:
     assert langsmith_tracing_enabled({"LANGSMITH_TRACING": "true"}) is False
     assert langsmith_tracing_enabled({"LANGSMITH_API_KEY": "key"}) is False
+    assert not langsmith_tracing_enabled(
+        {
+            "LANGSMITH_TRACING_V2": "false",
+            "LANGCHAIN_TRACING_V2": "true",
+            "LANGCHAIN_API_KEY": "key",
+        }
+    )
     assert (
         langsmith_tracing_enabled({"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"}) is True
     )
 
 
-async def test_host_wraps_agent_run_in_langsmith_context(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("process_env", [False, True])
+async def test_host_wraps_agent_run_in_langsmith_context(
+    tmp_path, monkeypatch, process_env
+) -> None:
     contexts: list[dict[str, object]] = []
 
     @contextmanager
@@ -92,15 +103,19 @@ async def test_host_wraps_agent_run_in_langsmith_context(tmp_path, monkeypatch) 
         yield
 
     monkeypatch.setattr("langsmith.tracing_context", tracing_context)
-    config = TalonConfig.from_env(
-        {
-            "AGENT_ASSISTANT_ID": "assistant",
-            "LANGSMITH_TRACING": "true",
-            "LANGSMITH_API_KEY": "key",
-            "LANGSMITH_PROJECT": "talon-tests",
-        },
-        base_home=tmp_path,
-    )
+    env = {
+        "DEEPAGENTS_TALON_ASSISTANT_ID": "assistant",
+        "LANGCHAIN_TRACING_V2": "true",
+        "LANGCHAIN_API_KEY": "key",
+        "LANGSMITH_PROJECT": "talon-tests",
+    }
+    if process_env:
+        monkeypatch.delenv("LANGSMITH_TRACING_V2", raising=False)
+        monkeypatch.setenv("DEEPAGENTS_TALON_ASSISTANT_ID", "assistant")
+    config = TalonConfig.from_env(None if process_env else env, base_home=tmp_path)
+    if process_env:
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
     channel = RecordingChannel()
     host = TalonHost(config=config, agent=RecordingAgent(), channels=[channel])
 

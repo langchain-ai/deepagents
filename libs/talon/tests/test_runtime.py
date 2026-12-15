@@ -1506,9 +1506,30 @@ async def test_recovery_trace_has_named_root_and_conversation_metadata(monkeypat
     assert state.values["messages"][-1].content.startswith("[SYSTEM] Task interrupted")
 
 
-@pytest.mark.parametrize("tracing", [False, True])
+def _retry_trace_runtime(monkeypatch, settings: str) -> DeepAgentRuntime:
+    for name in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2"):
+        monkeypatch.delenv(name, raising=False)
+    if settings == "late_disable":
+        monkeypatch.setenv("LANGSMITH_TRACING", "true")
+        monkeypatch.setenv("LANGSMITH_API_KEY", "key")
+    env = {
+        "mapping": {"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"},
+        "legacy": {"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "key"},
+    }.get(settings)
+    runtime = DeepAgentRuntime(model="test:model", max_retries=3, env=env)
+    if settings == "late_enable":
+        monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+        monkeypatch.setenv("LANGCHAIN_API_KEY", "key")
+    elif settings == "late_disable":
+        monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    return runtime
+
+
+@pytest.mark.parametrize("settings", ["mapping", "legacy", "late_enable", "late_disable"])
 @pytest.mark.parametrize("failures", [0, 2, 3])
-async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing, failures) -> None:
+async def test_retry_traces_group_attempts_by_final_outcome(
+    monkeypatch, settings, failures
+) -> None:
     attempts = 0
     sleep = Mock()
 
@@ -1527,17 +1548,12 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
     builder.add_node("agent", respond)
     builder.add_edge(START, "agent")
     builder.add_edge("agent", END)
-    runtime = DeepAgentRuntime(
-        model="test:model",
-        max_retries=3,
-        env={"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"} if tracing else {},
-    )
+    runtime = _retry_trace_runtime(monkeypatch, settings)
     runtime._graph = builder.compile()
     client = Mock()
     monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
     monkeypatch.setattr("deepagents_talon.runtime.asyncio.sleep", backoff)
     with tracing_context(
-        enabled=tracing,
         client=client,
         tags=["deepagents-talon", "trigger:channel"],
         metadata={"conversation_id": "chat", "message_id": "message"},
@@ -1553,7 +1569,7 @@ async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing
     assert attempts == min(failures + 1, 3)
     assert [call.args[0] for call in sleep.call_args_list] == [1, 2][: attempts - 1]
     runs = [call.kwargs for call in client.create_run.call_args_list]
-    if not tracing:
+    if settings == "late_disable":
         assert not runs
         return
     roots = [run for run in runs if not run.get("parent_run_id")]

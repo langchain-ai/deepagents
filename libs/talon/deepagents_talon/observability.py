@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -19,6 +20,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import BaseMessage
+from langsmith import get_tracing_context
+from langsmith.utils import tracing_is_enabled
 
 from deepagents_talon._flags import parse_flag
 
@@ -31,6 +34,12 @@ if TYPE_CHECKING:
     from langsmith.run_trees import RunTree
 
 DEFAULT_LANGSMITH_PROJECT = "deepagents-talon"
+TRACING_FLAGS = (
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING_V2",
+    "LANGSMITH_TRACING",
+    "LANGCHAIN_TRACING",
+)
 REDACTED_LOG_VALUE = "[redacted]"
 _SECRET_KEY_MARKERS = (
     "api_key",
@@ -394,35 +403,30 @@ def _parse_json_value(value: object) -> object:
         return value
 
 
-def langsmith_tracing_enabled(env: Mapping[str, str]) -> bool:
-    """Return whether LangSmith tracing is configured for this process.
-
-    Args:
-        env: Environment values visible to the Talon runtime.
-
-    Returns:
-        `True` when tracing is explicitly enabled and an API key is present.
-    """
-    tracing = env.get("LANGSMITH_TRACING", "")
-    return parse_flag(tracing, strip=False) is True and bool(env.get("LANGSMITH_API_KEY"))
+def langsmith_tracing_enabled(env: Mapping[str, str] | None) -> bool:
+    """Resolve tracing against the SDK or an explicit environment mapping."""
+    if get_tracing_context()["enabled"] in (False, "local"):
+        return False
+    if env is not None:
+        for name in TRACING_FLAGS:
+            if (value := env.get(name, "")).strip():
+                key = (
+                    env.get("LANGSMITH_API_KEY", "").strip()
+                    or env.get("LANGCHAIN_API_KEY", "").strip()
+                )
+                return parse_flag(value, strip=False) is True and bool(key)
+    return tracing_is_enabled() is True
 
 
 @contextmanager
 def langsmith_trace_context(
-    env: Mapping[str, str],
+    env: Mapping[str, str] | None,
     *,
     assistant_id: str,
     conversation_id: str,
     metadata: Mapping[str, object],
 ) -> Generator[None]:
-    """Open a LangSmith tracing context for a single agent run when configured.
-
-    Args:
-        env: Environment values visible to the Talon runtime.
-        assistant_id: Assistant namespace for trace metadata.
-        conversation_id: Conversation or thread id for trace metadata.
-        metadata: Agent request metadata attached to the trace.
-    """
+    """Open a LangSmith tracing context for a single agent run when configured."""
     if not langsmith_tracing_enabled(env):
         yield
         return
@@ -447,7 +451,9 @@ def langsmith_trace_context(
         tags.append(f"trigger:{trigger}")
 
     with tracing_context(
-        project_name=env.get("LANGSMITH_PROJECT", DEFAULT_LANGSMITH_PROJECT),
+        project_name=(os.environ if env is None else env).get(
+            "LANGSMITH_PROJECT", DEFAULT_LANGSMITH_PROJECT
+        ),
         tags=tags,
         metadata=trace_metadata,
         enabled=True,

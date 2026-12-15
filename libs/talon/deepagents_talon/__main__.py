@@ -25,6 +25,7 @@ from deepagents_talon.host import TalonHost
 from deepagents_talon.maintenance import HostLockError, host_lock, reset_history
 from deepagents_talon.mcp import MCPToolProvider, login_mcp_server, print_mcp_config_paths
 from deepagents_talon.mcp_middleware import talon_mcp_middleware
+from deepagents_talon.observability import TRACING_FLAGS
 from deepagents_talon.pairing import (
     PAIRING_CHANNELS,
     PAIRING_FILENAME,
@@ -439,6 +440,10 @@ def _env_enabled(env: Mapping[str, str], key: str) -> bool:
 def _runtime_env(config: TalonConfig) -> dict[str, str]:
     values = dict(os.environ)
     values.update(config.env)
+    tracing_env = config.tracing_env or {}
+    for name in TRACING_FLAGS:
+        if name not in tracing_env:
+            values.pop(name, None)
     return values
 
 

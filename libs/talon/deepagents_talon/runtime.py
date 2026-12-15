@@ -512,6 +512,7 @@ class DeepAgentRuntime:
         self.assistant_dir = assistant_dir
         self.cron_store = cron_store
         self.env = dict(os.environ if env is None else env)
+        self._tracing_env = None if env is None else self.env
         self._uses_default_backend = backend is None
         self.backend = backend if backend is not None else _default_backend(self.env, assistant_dir)
         self.eager_mcp_tool_limit = _eager_mcp_tool_limit_from_env(self.env)
@@ -1219,14 +1220,14 @@ class DeepAgentRuntime:
         try:
             with (
                 langsmith_trace_context(
-                    self.env,
+                    self._tracing_env,
                     assistant_id=assistant_id,
                     conversation_id=conversation_id,
                     metadata={"trigger": "idle_compaction"},
                 ),
                 (
                     trace("talon_idle_compaction", run_type="chain")
-                    if langsmith_tracing_enabled(self.env)
+                    if langsmith_tracing_enabled(self._tracing_env)
                     else contextlib.nullcontext()
                 ),
             ):
@@ -1287,14 +1288,14 @@ class DeepAgentRuntime:
         }
         with (
             langsmith_trace_context(
-                self.env,
+                self._tracing_env,
                 assistant_id=assistant_id,
                 conversation_id=conversation_id,
                 metadata={},
             ),
             (
                 trace("talon_interrupt_recovery", tags=["talon:interrupt-recovery"])
-                if langsmith_tracing_enabled(self.env)
+                if langsmith_tracing_enabled(self._tracing_env)
                 else contextlib.nullcontext()
             ),
         ):
@@ -1864,21 +1865,18 @@ class DeepAgentRuntime:
             }
         if activity is not None:
             config["callbacks"] = [activity]
+        tracing_enabled = langsmith_tracing_enabled(self._tracing_env)
         tracing = get_tracing_context()
         tracing["enabled"] = True
         with (
-            (
-                tracing_context(**tracing)
-                if langsmith_tracing_enabled(self.env)
-                else contextlib.nullcontext()
-            ),
+            tracing_context(**tracing) if tracing_enabled else contextlib.nullcontext(),
             (
                 trace(
                     "talon_turn",
                     inputs={"input": payload},
                     metadata=cast("dict[str, object] | None", config.get("metadata")),
                 )
-                if langsmith_tracing_enabled(self.env)
+                if tracing_enabled
                 else contextlib.nullcontext()
             ) as turn,
         ):

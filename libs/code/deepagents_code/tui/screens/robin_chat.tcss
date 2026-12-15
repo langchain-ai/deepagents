@@ -1,0 +1,12 @@
+#transcript {
+    height: 1fr;
+}
+
+#reply {
+    max-height: 35%;
+    overflow-y: auto;
+}
+
+#status {
+    color: $text-muted;
+}

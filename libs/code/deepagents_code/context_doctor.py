@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from deepagents_code.mcp_tools import MCPServerInfo
+    from deepagents_code.provider_tool_search import ToolSearchSummary
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.tool_catalog import ToolEntry
 
@@ -162,7 +163,7 @@ def _skills_detail(skills: Sequence[ExtendedSkillMetadata]) -> str:
     return "largest: " + ", ".join(f"{name} ~{tokens}" for name, tokens in ranked)
 
 
-def _mcp_row(server: MCPServerInfo) -> ContextDoctorRow:
+def _mcp_row(server: MCPServerInfo, *, deferred: bool = False) -> ContextDoctorRow:
     if server.status != "ok":
         detail = _bounded(server.error or server.status.replace("_", " "))
         return ContextDoctorRow(_bounded(f"MCP: {server.name}"), 0, detail)
@@ -183,19 +184,23 @@ def _mcp_row(server: MCPServerInfo) -> ContextDoctorRow:
     )
     count = len(server.tools)
     noun = "tool" if count == 1 else "tools"
-    return ContextDoctorRow(
-        _bounded(f"MCP: {server.name} ({count} {noun})"), estimate_text_tokens(text)
-    )
+    label = _bounded(f"MCP: {server.name} ({count} {noun})")
+    tokens = estimate_text_tokens(text)
+    if deferred and count:
+        return ContextDoctorRow(label, 0, f"deferred; ~{tokens:,} if every tool loads")
+    return ContextDoctorRow(label, tokens)
 
 
-def _mcp_rows(servers: Sequence[MCPServerInfo]) -> list[ContextDoctorRow]:
+def _mcp_rows(
+    servers: Sequence[MCPServerInfo], *, deferred: bool = False
+) -> list[ContextDoctorRow]:
     rows: list[ContextDoctorRow] = []
     disabled: dict[str, list[MCPServerInfo]] = defaultdict(list)
     for server in servers:
         if server.status == "disabled" and not server.pending_reconnect:
             disabled[server.error or "disabled"].append(server)
         else:
-            rows.append(_mcp_row(server))
+            rows.append(_mcp_row(server, deferred=deferred))
     for reason, group in disabled.items():
         if len(group) == 1:
             rows.append(_mcp_row(group[0]))
@@ -222,8 +227,22 @@ def build_context_doctor_report(
     mcp_servers: Sequence[MCPServerInfo],
     conversation_tokens: int | None,
     provider_tokens: int | None,
+    tool_search: ToolSearchSummary | None = None,
 ) -> ContextDoctorReport:
     """Build a fresh-session audit and reconcile it with live usage when available.
+
+    Args:
+        system_prompt: Base system prompt, or `None` when unavailable.
+        memory_prompt: Formatted AGENTS.md memory, or `None` when unavailable.
+        memory_files: Number of memory files read.
+        skills_prompt: Formatted skills index, or `None` when unavailable.
+        skills: Loaded skills.
+        built_in_tools: Built-in tools, or `None` when they cannot be listed.
+        mcp_servers: MCP servers and their tools.
+        conversation_tokens: Estimated conversation tokens, if known.
+        provider_tokens: Provider-reported context tokens, if known.
+        tool_search: The latest request's tool split. When it deferred MCP
+            tools, their schemas are not counted as injected.
 
     Returns:
         The structured context audit.
@@ -265,7 +284,8 @@ def build_context_doctor_report(
                 detail,
             )
         )
-    rows.extend(_mcp_rows(mcp_servers))
+    deferred = tool_search is not None and tool_search["mode"] == "native"
+    rows.extend(_mcp_rows(mcp_servers, deferred=deferred))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(
         rows=tuple(rows),

@@ -1267,6 +1267,7 @@ if TYPE_CHECKING:
         PluginInstance,
         PluginManifest,
     )
+    from deepagents_code.provider_tool_search import ToolSearchSummary
     from deepagents_code.resume_state import GoalProposalKind, GoalStatus
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.thread_ownership import ThreadLease
@@ -15736,6 +15737,7 @@ class DeepAgentsApp(App):
         except Exception:
             logger.exception("Failed to format skills for /context-doctor")
         provider_tokens, conversation_tokens = await self._get_context_usage_counts()
+        tool_search = await self._get_tool_search_summary()
         report = build_context_doctor_report(
             system_prompt=system_prompt,
             memory_prompt=memory_prompt,
@@ -15746,6 +15748,7 @@ class DeepAgentsApp(App):
             mcp_servers=self._mcp_server_info_for_tools(),
             conversation_tokens=conversation_tokens,
             provider_tokens=provider_tokens,
+            tool_search=tool_search,
         )
         await self._mount_message(
             AppMessage(render_context_doctor_report(report), markdown=False)
@@ -19084,6 +19087,7 @@ class DeepAgentsApp(App):
                     context_limit=runtime_state.model_context_limit,
                     model_spec=self._effective_model_spec() or runtime_state.model_name,
                     approximate=approximate,
+                    tools_line=await self._get_tool_search_line(),
                 ),
                 lambda _result: self._focus_chat_input_after_refresh(),
             )
@@ -19126,6 +19130,9 @@ class DeepAgentsApp(App):
                         f"\n{get_glyphs().tree_last} Conversation: "
                         f"~{conv_str}{conv_unit}"
                     )
+
+                if tools_line := await self._get_tool_search_line():
+                    msg += f"\nTools: {tools_line}"
 
                 if self._displayed_cost_usd > 0:
                     msg += f"\n\n{self._format_cost_summary()}"
@@ -19886,6 +19893,35 @@ class DeepAgentsApp(App):
         except Exception:  # best-effort for context-usage displays
             logger.debug("Failed to retrieve context usage", exc_info=True)
             return None, None
+
+    async def _get_tool_search_summary(self) -> ToolSearchSummary | None:
+        """Read how the latest model request exposed tools.
+
+        Returns:
+            The recorded split, or `None` when no request has recorded one.
+        """
+        if not self._agent or not self._lc_thread_id:
+            return None
+        from deepagents_code.provider_tool_search import read_tool_search_summary
+
+        try:
+            values = await self._get_thread_state_values(self._lc_thread_id)
+        except Exception:  # best-effort for context-usage displays
+            logger.debug("Failed to retrieve tool search summary", exc_info=True)
+            return None
+        return read_tool_search_summary(values)
+
+    async def _get_tool_search_line(self) -> str | None:
+        """Describe how the latest model request exposed tools.
+
+        Returns:
+            One line such as "19 sent in full, 137 MCP deferred (native tool
+                search)", or `None` when no request has recorded a split.
+        """
+        from deepagents_code.provider_tool_search import format_tool_search_summary
+
+        summary = await self._get_tool_search_summary()
+        return None if summary is None else format_tool_search_summary(summary)
 
     async def _get_conversation_token_count(self) -> int | None:
         """Return the approximate conversation-only token count.

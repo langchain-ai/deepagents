@@ -161,3 +161,46 @@ def test_bounded_uses_length_aware_ascii_ellipsis(
 
     assert result == "abcd..."
     assert len(result) == 7
+
+
+def test_deferred_mcp_schemas_do_not_count_as_injected() -> None:
+    from deepagents_code.provider_tool_search import ToolSearchSummary
+
+    servers = [
+        MCPServerInfo(
+            name="docs",
+            transport="http",
+            tools=(
+                MCPToolInfo(
+                    name="search",
+                    description="Search docs",
+                    input_schema={"type": "object", "properties": {}},
+                ),
+            ),
+        )
+    ]
+
+    def report(summary: ToolSearchSummary | None) -> str:
+        return render_context_doctor_report(
+            build_context_doctor_report(
+                system_prompt="system",
+                memory_prompt="memory",
+                memory_files=1,
+                skills_prompt="skills",
+                skills=[],
+                built_in_tools=[],
+                mcp_servers=servers,
+                conversation_tokens=None,
+                provider_tokens=None,
+                tool_search=summary,
+            )
+        )
+
+    eager = report(ToolSearchSummary(mode="eager", sent=1, deferred=0))
+    native = report(ToolSearchSummary(mode="native", sent=1, deferred=1))
+    row = next(line for line in native.splitlines() if line.startswith("MCP: docs"))
+    assert "~0" in row
+    assert "deferred; ~" in row
+    assert "if every tool loads" in row
+    assert "deferred" not in eager
+    assert report(None) == eager

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
-from langchain.agents.middleware.types import ModelRequest
+from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
@@ -480,3 +480,115 @@ def test_profile_override_cannot_enable_chat_completions() -> None:
     assert MCPProviderToolSearchMiddleware([mcp_lookup])._prepare(request).tools == [
         mcp_lookup
     ]
+
+
+def _llm_run_metadata(client: MagicMock) -> list[dict]:
+    runs = [call.kwargs for call in client.create_run.call_args_list] + [
+        call.kwargs for call in client.update_run.call_args_list
+    ]
+    return [
+        (run.get("extra") or {}).get("metadata") or {}
+        for run in runs
+        if run.get("run_type") == "llm"
+    ]
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_records_tool_search_split_in_state_and_trace(*, use_async: bool) -> None:
+    from langchain_core.tracers.langchain import LangChainTracer
+
+    payloads: list[dict] = []
+    model = model_with_transport(payloads, [text_output(), text_output()])
+    graph = create_agent(
+        model,
+        tools=[core_read, mcp_lookup],
+        middleware=[MCPProviderToolSearchMiddleware([mcp_lookup])],
+        checkpointer=InMemorySaver(),
+    )
+    client = MagicMock()
+    tracer = LangChainTracer(client=client)
+    config: RunnableConfig = {
+        "configurable": {"thread_id": f"split-{use_async}"},
+        "callbacks": [tracer],
+    }
+    message = {"messages": [HumanMessage("hi")]}
+    if use_async:
+        await graph.ainvoke(message, config)
+    else:
+        graph.invoke(message, config)
+    tracer.wait_for_futures()
+
+    state = graph.get_state(config).values
+    assert state["_tool_search"] == {"mode": "native", "sent": 2, "deferred": 1}
+    metadata = _llm_run_metadata(client)
+    assert metadata
+    assert all(item["mcp_tool_search"] == "native" for item in metadata)
+    assert all(item["tools_sent"] == 2 for item in metadata)
+    assert all(item["mcp_tools_deferred"] == 1 for item in metadata)
+    assert all(item.get("thread_id") == f"split-{use_async}" for item in metadata)
+
+
+def test_records_eager_split_when_native_search_is_unavailable() -> None:
+    payloads: list[dict] = []
+    model = model_with_transport(
+        payloads, [text_output()], base_url="https://proxy.example.com/v1"
+    )
+    model.use_responses_api = True
+    graph = create_agent(
+        model,
+        tools=[core_read, mcp_lookup],
+        middleware=[MCPProviderToolSearchMiddleware([mcp_lookup])],
+        checkpointer=InMemorySaver(),
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "eager"}}
+    graph.invoke({"messages": [HumanMessage("hi")]}, config)
+    assert graph.get_state(config).values["_tool_search"] == {
+        "mode": "eager",
+        "sent": 2,
+        "deferred": 0,
+    }
+
+
+def test_skips_state_write_when_split_is_unchanged() -> None:
+    from deepagents_code.provider_tool_search import ToolSearchSummary, _respond
+
+    summary = ToolSearchSummary(mode="native", sent=2, deferred=1)
+    request = MagicMock(state={"_tool_search": dict(summary)})
+    response = MagicMock()
+    assert _respond(request, response, summary) is response
+    request.state = {}
+    wrapped = _respond(request, response, summary)
+    assert isinstance(wrapped, ExtendedModelResponse)
+    assert wrapped.command is not None
+    assert wrapped.command.update == {"_tool_search": summary}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            {"mode": "native", "sent": 19, "deferred": 137},
+            "19 sent in full, 137 MCP deferred (native tool search)",
+        ),
+        (
+            {"mode": "eager", "sent": 1, "deferred": 0},
+            "1 sent in full (no MCP tool search)",
+        ),
+        ({"mode": "other", "sent": 1, "deferred": 0}, None),
+        ({"mode": "native", "sent": -1, "deferred": 0}, None),
+        ({"mode": "native", "sent": True, "deferred": 0}, None),
+        (None, None),
+    ],
+)
+def test_reads_and_formats_summary(raw: object, expected: str | None) -> None:
+    from deepagents_code.provider_tool_search import (
+        format_tool_search_summary,
+        read_tool_search_summary,
+    )
+
+    summary = read_tool_search_summary({"_tool_search": raw})
+    if expected is None:
+        assert summary is None
+    else:
+        assert summary is not None
+        assert format_tool_search_summary(summary) == expected

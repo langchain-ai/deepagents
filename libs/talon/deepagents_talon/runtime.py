@@ -1745,13 +1745,7 @@ class DeepAgentRuntime:
             prompt or _request_model_content(request),
             request,
             activity,
-            opener_source=None
-            if prompt is not None
-            else "internal"
-            if request.metadata.get("trigger") == "cron"
-            or request.metadata.get("background_delivery")
-            or request.metadata.get("planner_delivery")
-            else "user",
+            opener_source=_opener_source(request, prompt),
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
@@ -2420,6 +2414,19 @@ def _cron_origin_from_request(request: AgentRequest) -> CronOrigin:
             else None
         ),
     )
+
+
+def _opener_source(request: AgentRequest, prompt: str | None) -> str | None:
+    """Return the opener's history source, or `None` for a follow-up with its own ID."""
+    if prompt is not None:
+        return None
+    if (
+        request.metadata.get("trigger") == "cron"
+        or request.metadata.get("background_delivery")
+        or request.metadata.get("planner_delivery")
+    ):
+        return "internal"
+    return "user"
 
 
 def _request_pinned_skills(request: AgentRequest) -> tuple[str, ...]:

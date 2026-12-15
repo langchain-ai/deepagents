@@ -15,16 +15,20 @@ import working
 
 def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("FREEHAND_SESSION", "/tmp/custom session")
+    path = "/tmp/custom session/context.json"
     sandbox = Mock()
 
     def execute(command: str, timeout: int) -> Mock:
         if command.startswith("test -f"):
+            assert f"'{path}'" in command
+            assert sandbox.write.call_args.args[0] == path
             output = sandbox.write.call_args.args[1].decode()
         elif "EDIT_MARKER" in command:
             rows = json.loads(sandbox.write.call_args.args[1])
             assert rows[-1]["content"].startswith("original")
             rows[-1]["content"] = "short"
-            sandbox.write(working.PATH, json.dumps(rows).encode())
+            sandbox.write(path, json.dumps(rows).encode())
             output = "done"
         else:
             output = "original"
@@ -55,7 +59,7 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
         result = agent.invoke({"messages": [("user", "task")]}, config)
         assert "working_context" not in result
         assert result["messages"][2].text.startswith("original")
-        sandbox.write(working.PATH, b"[]")
+        sandbox.write(path, b"[]")
         agent.invoke({"messages": [("user", "followup")]}, config)
     for call in model.invoke.call_args_list[2:]:
         history = call.args[0]

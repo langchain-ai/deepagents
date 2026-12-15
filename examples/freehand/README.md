@@ -4,9 +4,9 @@ This smoke test asks all four agents to total paid orders from the same CSV. Sto
 
 ### Editable working context
 
-The shell sees `/tmp/context.json`, a JSON array of earlier assistant and tool messages. Edit `content`, remove complete exchanges, or reorder them within a user turn. Preserve IDs, roles, and tool-call metadata. Invalid edits and files over 4 MiB are ignored. Edits can invalidate cached prefixes. System and user instructions stay outside the file.
+The runner creates `/agent` in the sandbox by default. To use another writable absolute sandbox directory, set `FREEHAND_SESSION` on the runner (for example, `export FREEHAND_SESSION=/tmp/agent`). The shell sees `/agent/context.json` by default, a JSON array of earlier assistant and tool messages. Edit `content`, remove complete exchanges, or reorder them within a user turn. Preserve IDs, roles, and tool-call metadata. Invalid edits and files over 4 MiB are ignored. Edits can invalidate cached prefixes. System and user instructions stay outside the file.
 
-Before inference, one middleware node reconciles edits and appends newly completed messages in graph order. A private `DeltaChannel` stores references and edited text, not a second copy of every tool result. The model request resolves those references without writing back to `messages`. Emergency summarization takes precedence over the projection. Use one fresh sandbox and graph per trial. The example uses an in-memory checkpointer for Editable only; it does not persist across processes or snapshot the sandbox. Account for that difference when comparing latency.
+Before inference, one middleware node reconciles edits and appends newly completed messages in graph order. A private `DeltaChannel` stores references and edited text, not a second copy of every tool result. The model request resolves those references without writing back to `messages`. Emergency summarization takes precedence over the projection. Use one fresh sandbox and graph per trial. Every arm uses a fresh `InMemorySaver` and thread ID per trial. This does not persist across processes or snapshot the sandbox. Editable rewrites the complete JSON file on each normal model call; unchanged history only appends new references to the delta channel.
 
 From the repository root, install the SDK development environment and run the offline checks:
 

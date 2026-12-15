@@ -14,19 +14,25 @@ import runner
 @pytest.mark.parametrize("arm", ["stock", "minimal", "metered", "editable"])
 def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.delenv("FREEHAND_SESSION", raising=False)
     model = Mock()
     model.invoke.return_value = AIMessage(content='{"west":83,"east":56}')
     with (
         patch.object(ChatOpenAI, "bind_tools", return_value=model) as bind,
-        patch.object(runner, "SandboxClient"),
+        patch.object(runner, "SandboxClient") as client,
+        patch.object(
+            runner, "create_deep_agent", wraps=runner.create_deep_agent
+        ) as create,
     ):
+        client.return_value.__enter__.return_value.create_sandbox.return_value.run.return_value.exit_code = 0
         result = runner.run(f"openai:fixture-{arm}", arm, "snapshot")
+    assert isinstance(create.call_args.kwargs["checkpointer"], runner.InMemorySaver)
     tools = {tool.name for tool in bind.call_args.args[0]}
     if arm != "stock":
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
         if arm == "editable":
-            assert "context.json" in prompt
+            assert "/agent/context.json" in prompt
         else:
             assert prompt == runner.PROMPT
     else:

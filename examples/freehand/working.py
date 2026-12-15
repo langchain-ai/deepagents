@@ -1,7 +1,9 @@
 """A request-only transcript backed by checkpointed message references."""
 
 import json
+import shlex
 from collections.abc import Callable, Sequence
+from pathlib import PurePosixPath
 from typing import Annotated, Any, NotRequired, cast
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
@@ -13,7 +15,6 @@ from langgraph.runtime import Runtime
 from deepagents import DeepAgentState
 from deepagents.backends.langsmith import LangSmithSandbox
 
-PATH = "/tmp/context.json"
 LIMIT = 4_194_304
 
 
@@ -136,8 +137,21 @@ class EditableContext(AgentMiddleware[Any]):
 
     state_schema = ContextState
 
-    def __init__(self, backend: LangSmithSandbox) -> None:
+    def __init__(self, backend: LangSmithSandbox, session_dir: str) -> None:
+        directory = PurePosixPath(session_dir)
+        if not directory.is_absolute() or ".." in directory.parts:
+            raise ValueError(
+                "Session directory must be an absolute sandbox path without .."
+            )
         self.backend = backend
+        self.path = str(directory / "context.json")
+        result = backend.execute(
+            f"mkdir -p -- {shlex.quote(str(directory))}", timeout=5
+        )
+        if result.exit_code != 0:
+            raise RuntimeError(
+                f"Cannot create {directory}; set FREEHAND_SESSION to a writable sandbox directory"
+            )
 
     def before_model(
         self, state: ContextState, runtime: Runtime
@@ -165,8 +179,9 @@ class EditableContext(AgentMiddleware[Any]):
         elif isinstance(messages[-1], ToolMessage):
             refs = context["refs"]
             previous = project(messages, refs)
+            path = shlex.quote(self.path)
             result = self.backend.execute(
-                f"test -f {PATH} && head -c {LIMIT + 1} {PATH}", timeout=5
+                f"test -f {path} && head -c {LIMIT + 1} {path}", timeout=5
             )
             if result.exit_code == 0 and not result.truncated:
                 replacement = revision(result.output.encode(), previous, refs)
@@ -182,6 +197,6 @@ class EditableContext(AgentMiddleware[Any]):
             return handler(request)
         messages = project(request.messages, state["working_context"]["refs"])
         raw = json.dumps(transcript(messages), ensure_ascii=False).encode()
-        if self.backend.upload_files([(PATH, raw)])[0].error:
+        if self.backend.upload_files([(self.path, raw)])[0].error:
             raise RuntimeError("Cannot materialize working context")
         return handler(request.override(messages=messages))

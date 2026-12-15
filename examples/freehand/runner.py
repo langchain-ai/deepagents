@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from time import perf_counter
 from uuid import uuid4
 
@@ -35,16 +36,19 @@ def build_agent(
 ) -> CompiledStateGraph:
     """Use overflow recovery without routine summarization for editable trials."""
     if not minimal:
-        return create_deep_agent(model=model, backend=backend)
+        return create_deep_agent(
+            model=model, backend=backend, checkpointer=InMemorySaver()
+        )
     prompt = PROMPT
     middleware = []
     if editable:
         if feedback is None:
             raise ValueError("Editable trials require usage feedback")
-        prompt += " Your working history is in /tmp/context.json. You can edit content or remove complete exchanges for your next turn without changing execution history."
+        context = EditableContext(backend, os.environ.get("FREEHAND_SESSION", "/agent"))
+        prompt += f" Your working history is in {context.path}. You can edit content or remove complete exchanges for your next turn without changing execution history."
         middleware = [
             SummarizationMiddleware(model=model, backend=backend, trigger=None),
-            EditableContext(backend),
+            context,
             meter(feedback),
         ]
     elif feedback:
@@ -64,7 +68,7 @@ def build_agent(
         model=model,
         backend=backend,
         middleware=middleware,
-        checkpointer=InMemorySaver() if editable else None,
+        checkpointer=InMemorySaver(),
     )
 
 
@@ -107,9 +111,7 @@ def run(
                 {"messages": [{"role": "user", "content": task}]},
                 config={
                     "callbacks": [usage],
-                    "configurable": {"thread_id": str(uuid4())}
-                    if arm == "editable"
-                    else {},
+                    "configurable": {"thread_id": str(uuid4())},
                     "recursion_limit": 40,
                     "run_name": f"freehand-{arm}",
                 },

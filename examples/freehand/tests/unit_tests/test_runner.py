@@ -32,8 +32,8 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
         if arm == "editable":
-            assert "minimizing total token consumption and elapsed time" in prompt
-            assert "Cached input tokens still count" in prompt
+            assert "Good context management" in prompt
+            assert "Cached input tokens still count" not in prompt
             assert "/agent/context.json" in prompt
         else:
             assert prompt == runner.PROMPT
@@ -149,3 +149,28 @@ def test_configured_meter_reports_capacity() -> None:
     )
     runner.meter(usage).wrap_model_call(request, Mock())
     assert "9/100 (9.0%)" in request.override.call_args.kwargs["messages"][0].text
+
+
+def test_freehand_footer():
+    usage = runner.TrialUsage(capacity=1000)
+    with patch("tokens.monotonic", side_effect=[10, 100]):
+        for inputs in (100000, 300000):
+            key = uuid4()
+            usage.on_chat_model_start({}, [[]], run_id=key)
+            reply = AIMessage(
+                content="ok",
+                response_metadata={"model_name": "openai/gpt-6.3-astra"},
+                usage_metadata={
+                    "input_tokens": inputs,
+                    "input_token_details": {"cache_read": 50000},
+                    "output_tokens": 100,
+                    "total_tokens": inputs + 100,
+                },
+            )
+            usage.on_llm_end(
+                LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=key
+            )
+        assert (
+            usage.status(400, freehand=True)
+            == "[harness] turn 2 | context 400/1000 (40.0%) tokens | total in 400000 (cached 100000) out 200 | $5.5700 | 1.50 min elapsed"
+        )

@@ -48,8 +48,6 @@ def build_agent(
         context = EditableContext(backend, os.environ.get("FREEHAND_SESSION", "/agent"))
         prompt += (
             " Your goal is to complete the task as accurately and efficiently as possible."
-            " Complete the task correctly while minimizing total token consumption and elapsed time."
-            " Cached input tokens still count toward total token consumption."
             " How you approach the task and manage your context is up to you."
             f" Your editable working context is stored in {context.path}."
             " The framework writes it each turn. You can shorten content, remove complete"
@@ -61,7 +59,7 @@ def build_agent(
         middleware = [
             SummarizationMiddleware(model=model, backend=backend, trigger=None),
             context,
-            meter(feedback),
+            meter(feedback, freehand=True),
         ]
     elif feedback:
         middleware = [meter(feedback)]

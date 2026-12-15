@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from threading import Lock
+from time import monotonic
 from typing import cast
 from uuid import UUID
 
@@ -39,6 +40,7 @@ class TrialUsage(UsageMetadataCallbackHandler):
         self.seen: set[str] = set()
         self.guard = Lock()
         self.last = "unknown"
+        self.started: float | None = None
 
     def on_chat_model_start(
         self,
@@ -52,6 +54,8 @@ class TrialUsage(UsageMetadataCallbackHandler):
         tools = params.get("tools", []) if isinstance(params, dict) else []
         batch = messages[0]
         with self.guard:
+            if self.started is None:
+                self.started = monotonic()
             observations = {"new_tool": 0, "replayed_tool": 0}
             for message in batch:
                 if isinstance(message, ToolMessage):
@@ -82,14 +86,33 @@ class TrialUsage(UsageMetadataCallbackHandler):
         message = getattr(response.generations[0][0], "message", None)
         usage = getattr(message, "usage_metadata", None)
         with self.guard:
-            self.calls.setdefault(str(run_id), {})["usage"] = usage
+            row = self.calls.setdefault(str(run_id), {})
+            row["usage"] = usage
+            if usage and message is not None:
+                details = usage.get("input_token_details", {})
+                cached = details.get("cache_read")
+                row["cached"] = cached
+                model = message.response_metadata.get("model_name", "")
+                if cached is not None and model in {
+                    "openai/gpt-6.3-astra",
+                    "gpt-6.3-astra",
+                }:
+                    inputs = usage["input_tokens"]
+                    write, read, output = (
+                        (20, 0.8, 60) if inputs > 272000 else (10, 0.4, 40)
+                    )
+                    row["cost"] = (
+                        (inputs - cached) * write
+                        + cached * read
+                        + usage["output_tokens"] * output
+                    ) / 1e6
             self.last = (
                 f"{usage['input_tokens']}/{usage['output_tokens']}"
                 if usage
                 else "unknown"
             )
 
-    def status(self, context: int) -> str:
+    def status(self, context: int, *, freehand: bool = False) -> str:
         with self.guard:
             values = [row.get("usage") for row in self.calls.values()]
             known = [cast(dict[str, int], u) for u in values if isinstance(u, dict)]
@@ -99,10 +122,33 @@ class TrialUsage(UsageMetadataCallbackHandler):
             size = str(context)
             if self.capacity:
                 size += f"/{self.capacity} ({context / self.capacity:.1%})"
+            if freehand:
+                rows = self.calls.values()
+                cached = [r.get("cached") for r in rows]
+                costs = [r.get("cost") for r in rows]
+                hits = (
+                    str(sum(cast(list[int], cached)))
+                    if None not in cached
+                    else "unknown"
+                )
+                price = (
+                    f"${sum(cast(list[float], costs)):.4f}"
+                    if None not in costs
+                    else "cost unknown"
+                )
+                elapsed = (
+                    (monotonic() - self.started) / 60 if self.started is not None else 0
+                )
+                counts = (
+                    f"{inputs} (cached {hits}) out {outputs}"
+                    if len(known) == len(values)
+                    else "unknown (cached unknown) out unknown"
+                )
+                return f"[harness] turn {len(values)} | context {size} tokens | total in {counts} | {price} | {elapsed:.2f} min elapsed"
             return f"Turn {len(values) + 1}; estimated message tokens: {size}; cumulative input/output: {total}; last call input/output: {self.last}."
 
 
-def meter(usage: TrialUsage) -> AgentMiddleware:
+def meter(usage: TrialUsage, *, freehand: bool = False) -> AgentMiddleware:
     """Override only the outgoing request, never the stored conversation."""
 
     reports: dict[str, str] = {}
@@ -114,12 +160,14 @@ def meter(usage: TrialUsage) -> AgentMiddleware:
         original = request.system_message
         outgoing = list(request.messages)
         messages = [original, *outgoing] if original else outgoing
-        status = usage.status(usage.counter(messages))
+        status = usage.status(usage.counter(messages), freehand=freehand)
         if outgoing and isinstance(outgoing[-1], ToolMessage):
             reports.setdefault(outgoing[-1].tool_call_id, status)
         for i, message in enumerate(outgoing):
             if isinstance(message, ToolMessage) and message.tool_call_id in reports:
-                suffix = "\n\n[Runtime usage] " + reports[message.tool_call_id]
+                suffix = ("\n\n" if freehand else "\n\n[Runtime usage] ") + reports[
+                    message.tool_call_id
+                ]
                 content = message.content
                 outgoing[i] = message.model_copy(
                     update={

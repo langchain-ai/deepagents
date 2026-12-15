@@ -589,7 +589,7 @@ class WelcomeBanner(Static):
                 (f"{self._mcp_tool_count} {label}", count_style),
             ]
             if self._mcp_tool_mode == "native":
-                mcp_row.append(("  deferred, loaded via tool search", "dim"))
+                mcp_row.append(("  all deferred, loaded via tool search", "dim"))
             elif self._mcp_tool_mode == "eager":
                 mcp_row.append(("  sent with every request", "dim"))
             rows.append(mcp_row)

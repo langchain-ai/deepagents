@@ -388,7 +388,7 @@ class TestMcpToolLine:
             widget.set_mcp_tool_mode("native")
         assert update.call_count == 1
         assert (
-            "141 tools  deferred, loaded via tool search"
+            "141 tools  all deferred, loaded via tool search"
             in widget._build_banner().plain
         )
         with patch.object(widget, "update"):

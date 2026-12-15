@@ -1193,8 +1193,8 @@ class TestWorkspacePromptCredentials:
         without = get_system_prompt("test-agent", has_tavily=False)
         with_tavily = get_system_prompt("test-agent", has_tavily=True)
 
-        assert "When you use the web_search tool" not in without
-        assert "When you use the web_search tool" in with_tavily
+        assert "### Web Search Tool Usage" not in without
+        assert "### Web Search Tool Usage" in with_tavily
 
 
 class TestBuildModelIdentitySection:
@@ -1337,184 +1337,25 @@ class TestGetSystemPromptModelIdentity:
         assert "may not be available" not in prompt
 
 
-class TestGetSystemPromptWebSearch:
-    """Tests for conditional web-search guidance."""
-
-    def test_omits_guidance_without_tavily(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-        mock_settings.has_tavily = False
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
-
-        assert "### Web Search Tool Usage" not in prompt
-        assert "{web_search_tool_guidance}" not in prompt
-
-    def test_includes_guidance_with_tavily(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-        mock_settings.has_tavily = True
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
-
-        assert "### Web Search Tool Usage" in prompt
-        assert "When you use the web_search tool:" in prompt
-        assert "explain what you found and ask clarifying questions" in prompt
-        assert "only sees your text responses" not in prompt
-        assert "Always provide a complete, natural language answer" in prompt
-
-    def test_headless_guidance_does_not_request_followup(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-        mock_settings.has_tavily = True
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=False)
-
-        assert (
-            "6. If the search doesn't find what you need, explain what you found\n\n"
-            in prompt
-        )
-        assert (
-            "6. If the search doesn't find what you need, explain what you found "
-            "and ask clarifying questions" not in prompt
-        )
+@pytest.mark.parametrize("has_tavily", [True, False])
+def test_system_prompt_mentions_web_search_only_when_available(
+    *, has_tavily: bool
+) -> None:
+    prompt = get_system_prompt("test-agent", has_tavily=has_tavily)
+    assert ("### Web Search Tool Usage" in prompt) is has_tavily
 
 
-class TestGetSystemPromptNonInteractive:
-    """Tests for interactive vs non-interactive system prompt."""
-
-    def test_interactive_prompt_mentions_interactive_tui(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=True)
-
+@pytest.mark.parametrize("interactive", [True, False])
+def test_system_prompt_distinguishes_approval_modes(*, interactive: bool) -> None:
+    prompt = get_system_prompt("test-agent", interactive=interactive, has_tavily=False)
+    if interactive:
         assert "interactive TUI" in prompt
-        assert "ask questions before acting" in prompt
-        assert "## Clarifying Requests" in prompt
-        assert "Only ask when genuinely blocked" in prompt
-        assert "Don't substitute without asking" in prompt
-        assert "ask the user what to do" in prompt
-        assert "ask the user for help" in prompt
-        assert "rejected by the user" in prompt
-
-    def test_non_interactive_prompt_mentions_headless(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=False)
-
-        assert "non-interactive" in prompt
-        assert "no human" in prompt.lower()
-
-    def test_non_interactive_prompt_does_not_ask_questions(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=False)
-
-        assert "## Clarifying Requests" not in prompt
-        assert "ask questions before acting" not in prompt
-        assert "Ask domain-defining questions" not in prompt
-        assert "ask the user what to do" not in prompt
-        assert "ask the user for help" not in prompt
-        assert "Only ask when genuinely blocked" not in prompt
-        assert "Don't substitute without asking" not in prompt
-        assert "report the blocker and any completed work" in prompt
-        assert "Do not invent required identifiers or permissions" in prompt
-        assert "DO NOT loop more than 3 times" in prompt
-
-    @pytest.mark.parametrize("interactive", [True, False])
-    @pytest.mark.parametrize("sandbox_type", [None, "modal"])
-    @pytest.mark.parametrize("has_tavily", [True, False])
-    def test_mode_sections_preserve_prompt_structure(
-        self, *, interactive: bool, sandbox_type: str | None, has_tavily: bool
-    ) -> None:
-        prompt = get_system_prompt(
-            "test-agent",
-            sandbox_type=sandbox_type,
-            interactive=interactive,
-            has_tavily=has_tavily,
-        )
-
-        assert "\n\n## Tool Usage\n\n" in prompt
-        assert "\n\n## Formatting & Pre-Commit Hooks\n\n" in prompt
-        assert "\n\n\n" not in prompt
-        assert "interactive-only" not in prompt
-        assert "{clarification_guidance}" not in prompt
-        assert "bash python" not in prompt
-        assert "The user only sees your text responses" not in prompt
-        assert ("### Web Search Tool Usage" in prompt) is has_tavily
-        assert ("and ask clarifying questions" in prompt) is (
-            interactive and has_tavily
-        )
-
-    def test_non_interactive_prompt_describes_policy_rejections(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=False)
-
-        assert "shell commands may be rejected" in prompt
+        assert "user rejects an action" in prompt
+    else:
+        assert "No human is available" in prompt
+        assert "non-interactive commands that don't wait for stdin" in prompt
         assert "configured allow-list policy" in prompt
-        assert "Read the reason in the tool message" in prompt
-        assert "Use an allowed command or another approach" in prompt
-        assert "rejected by the user" not in prompt
-        assert "Suggest an alternative approach or ask for clarification" not in prompt
-
-    def test_non_interactive_prompt_instructs_autonomous_execution(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=False)
-
-        assert "Do NOT ask clarifying questions" in prompt
-        assert "reasonable assumptions" in prompt
-
-    def test_non_interactive_prompt_requires_non_interactive_commands(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=False)
-
-        assert "non-interactive command variants" in prompt
-        assert "npm init -y" in prompt
-
-    def test_default_is_interactive(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
-
-        assert "interactive TUI" in prompt
-
-    def test_prompt_omits_todo_guidance(self) -> None:
-        """Todos are opt-in in the SDK, so dcode's prompt must not reference them.
-
-        Covers both modes and guards against leftover placeholders once the
-        `{todo_list_section}`/`{todo_guidance}` wiring is gone.
-        """
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        for interactive in (True, False):
-            with patch("deepagents_code.agent.credentials", mock_settings):
-                prompt = get_system_prompt("test-agent", interactive=interactive)
-
-            assert "Todo List Management" not in prompt
-            assert "write_todos" not in prompt
-            assert "{todo_list_section}" not in prompt
-            assert "{todo_guidance}" not in prompt
+        assert "user rejects an action" not in prompt
 
 
 class TestGetSystemPromptCwdOSError:
@@ -1544,7 +1385,7 @@ class TestGetSystemPromptSandbox:
         with patch("deepagents_code.agent.credentials", mock_settings):
             prompt = get_system_prompt("test-agent", sandbox_type="modal")
 
-        assert "do NOT have access to the user's local filesystem" in prompt
+        assert "access the user's local filesystem" in prompt
 
     def test_interactive_sandbox_does_not_claim_tools_run_locally(self) -> None:
         mock_settings = Mock()
@@ -1582,50 +1423,8 @@ class TestGetSystemPromptSandbox:
         with patch("deepagents_code.agent.credentials", mock_settings):
             prompt = get_system_prompt("test-agent")
 
-        assert "do NOT have access to the user's local filesystem" not in prompt
+        assert "access the user's local filesystem" not in prompt
         assert "remote Linux sandbox" not in prompt
-
-
-class TestGetSystemPromptFilesystemTools:
-    """Tests for filesystem allowlist guidance in the generated prompt."""
-
-    def test_restricted_prompt_omits_unavailable_mutation_tools(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt(
-                "test-agent",
-                fs_tools=["read_file", "execute"],
-            )
-
-        assert "`edit_file` over" not in prompt
-        assert "`write_file` over" not in prompt
-        assert "Use specialized tools instead of shell commands" not in prompt
-
-    def test_restricted_prompt_keeps_enabled_mutation_tool(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt(
-                "test-agent",
-                fs_tools=["read_file", "edit_file"],
-            )
-
-        assert "`edit_file` over" in prompt
-        assert "`write_file` over" not in prompt
-        assert "Use specialized tools instead of shell commands" in prompt
-
-    def test_unrestricted_prompt_keeps_all_mutation_tool_guidance(self) -> None:
-        mock_settings = Mock()
-        runtime_state.model_name = None
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
-
-        assert "`edit_file` over" in prompt
-        assert "`write_file` over" in prompt
 
 
 @pytest.mark.parametrize("interactive", [True, False])

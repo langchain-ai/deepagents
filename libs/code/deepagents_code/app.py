@@ -15663,7 +15663,6 @@ class DeepAgentsApp(App):
                     sandbox_type=self._sandbox_type,
                     interactive=True,
                     cwd=Path(self._cwd),
-                    fs_tools=self._server_kwargs.get("allow_fs_tools"),
                 )
             except Exception:
                 logger.exception("Failed to build base prompt for /context-doctor")

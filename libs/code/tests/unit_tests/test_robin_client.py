@@ -77,6 +77,7 @@ def _exchange_chat(request: httpx.Request) -> httpx.Response:
             path == f"/dashboard/api/threads/{_TEST_THREAD}/runs/stream"
         ):
             body = json.loads(request.content)
+            assert set(body["stream_mode"]) == {"messages-tuple", "updates"}
             assert "context" not in body
             assert body["input"] == {
                 "messages": [{"type": "human", "content": "Hello"}]

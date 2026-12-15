@@ -408,8 +408,8 @@ class WelcomeBanner(Static):
         """Show whether MCP tools are deferred behind native tool search.
 
         Args:
-            mode: `native` when MCP tools load on demand, `eager` when every
-                request sends them in full, or `None` to show the count alone.
+            mode: `native` labels the count as deferred; `eager` or `None`
+                shows the count alone.
         """
         if mode == self._mcp_tool_mode:
             return
@@ -589,9 +589,7 @@ class WelcomeBanner(Static):
                 (f"{self._mcp_tool_count} {label}", count_style),
             ]
             if self._mcp_tool_mode == "native":
-                mcp_row.append(("  all deferred, loaded via tool search", "dim"))
-            elif self._mcp_tool_mode == "eager":
-                mcp_row.append(("  sent with every request", "dim"))
+                mcp_row.append(("  deferred", "dim"))
             rows.append(mcp_row)
 
         for index, row in enumerate(rows):

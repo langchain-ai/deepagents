@@ -378,25 +378,19 @@ class TestThreadIdClickToCopy:
 class TestMcpToolLine:
     """Tests for the MCP tool count row."""
 
-    def test_labels_tool_search_mode(self) -> None:
-        """The MCP row says whether tools are deferred or sent in full."""
+    def test_labels_deferred_tools(self) -> None:
+        """The MCP row says when tools are deferred behind tool search."""
         widget = _make_banner(mcp_tool_count=141)
-        assert "141 tools" in widget._build_banner().plain
-        assert "deferred" not in widget._build_banner().plain
+        assert widget._build_banner().plain.rstrip().endswith("141 tools")
         with patch.object(widget, "update") as update:
             widget.set_mcp_tool_mode("native")
             widget.set_mcp_tool_mode("native")
         assert update.call_count == 1
-        assert (
-            "141 tools  all deferred, loaded via tool search"
-            in widget._build_banner().plain
-        )
-        with patch.object(widget, "update"):
-            widget.set_mcp_tool_mode("eager")
-        assert "141 tools  sent with every request" in widget._build_banner().plain
-        with patch.object(widget, "update"):
-            widget.set_mcp_tool_mode(None)
-        assert widget._build_banner().plain.rstrip().endswith("141 tools")
+        assert widget._build_banner().plain.rstrip().endswith("141 tools  deferred")
+        for mode in ("eager", None):
+            with patch.object(widget, "update"):
+                widget.set_mcp_tool_mode(mode)
+            assert widget._build_banner().plain.rstrip().endswith("141 tools")
 
 
 class TestMcpWarnings:

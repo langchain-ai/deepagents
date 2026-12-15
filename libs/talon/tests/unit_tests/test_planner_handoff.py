@@ -414,7 +414,7 @@ _RECEIPT_CALL = AIMessage(
             [_RECEIPT_CALL, AIMessage(content="")],
             PLANNER_MESSAGE_QUEUED,
             "",
-            id="background-receipt",
+            id="background-receipt-before-goals-snapshot",
         ),
         pytest.param(
             "background_delivery",
@@ -457,6 +457,10 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
         async def to_planner(text: str) -> str:
             attempts.append(text)
             assert planner_reply is not None
+            if planner_reply == PLANNER_MESSAGE_QUEUED:
+                goals = tmp_path / "planner" / "GOALS.md"
+                goals.parent.mkdir(exist_ok=True)
+                goals.write_text("Track release", encoding="utf-8")
             return planner_reply
 
         result = await runtime.invoke(
@@ -471,6 +475,11 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
         assert result.text == expected
         assert len(model.model_messages) == calls
         assert "No goals recorded" in model.model_messages[0][-1].text
+        if planner_reply == PLANNER_MESSAGE_QUEUED:
+            receipt, snapshot = model.model_messages[1][-2:]
+            assert isinstance(receipt, ToolMessage)
+            assert receipt.content == PLANNER_MESSAGE_QUEUED
+            assert "Track release" in snapshot.text
         for previous, current in zip(model.model_messages, model.model_messages[1:], strict=False):
             assert current[: len(previous)] == previous
         assert attempts == (["receipt"] if planner_reply is not None else [])

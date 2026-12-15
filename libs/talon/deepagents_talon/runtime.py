@@ -140,6 +140,7 @@ from deepagents_talon.planner import (
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
     PlannerModelTimeoutMiddleware,
+    _is_goals_snapshot,
     current_planner_history_scope,
     message_main_agent,
     message_planner,
@@ -2625,7 +2626,7 @@ def _sent_planner_receipt(state: object) -> bool:
     if not isinstance(messages, list):
         return False
     for message in reversed(messages):
-        if isinstance(message, HumanMessage):
+        if isinstance(message, HumanMessage) and not _is_goals_snapshot(message):
             return False
         if (
             isinstance(message, ToolMessage)

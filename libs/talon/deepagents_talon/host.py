@@ -42,6 +42,7 @@ from deepagents_talon.channels.base import (
 from deepagents_talon.channels.discord import DiscordChannel
 from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.config import TalonConfigError
+from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.cron.errors import CronJobError
 from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
@@ -1928,6 +1929,7 @@ class TalonHost:
             return await channel.send_message(message.conversation_id, text)
 
         async def message_handler(text: str) -> SendResult:
+            text = redact_credentials(text)
             return await send_with_retry(lambda: send_progress(text))
 
         breakout_handler = self._breakout_handler(route, turn, lambda: active and not unattended)
@@ -2240,7 +2242,7 @@ class TalonHost:
             with contextlib.suppress(Exception):
                 await self.agent.recover_interrupted(conversation_id)
             raise
-        return result.text
+        return redact_credentials(result.text)
 
     async def _scheduled_history(self, job: CronJob) -> dict[str, str]:
         """Return the origin chat's read-only history scope, or none when ambiguous."""
@@ -2313,6 +2315,7 @@ class TalonHost:
             logger.warning("No channel serves cron job %s; dropping its result", job.id)
             return
         target = _scheduled_target(channel, job)
+        text = redact_credentials(text)
         result = await send_with_retry(
             lambda: self._send_scheduled_result(channel, job.origin, target, text)
         )
@@ -3236,14 +3239,15 @@ class TalonHost:
     ) -> str | None:
         if not result.text:
             return None
+        text = redact_credentials(result.text)
 
         async def send() -> SendResult:
             if not self._turn_reaches_chat(turn, turn.conversation_id):
                 return SendResult(success=False)
-            return await channel.send_message(conversation_id, result.text)
+            return await channel.send_message(conversation_id, text)
 
         sent = await send_with_retry(send)
-        return result.text if sent.success else None
+        return text if sent.success else None
 
     def _track_conversation_task(
         self,
@@ -3506,6 +3510,7 @@ async def _send_question_message(
 ) -> SendResult:
     if not is_direct_message(message) and await _channel_provider(channel) in {"slack", "discord"}:
         text += "\n\nMention the bot in every reply, including `back` and `cancel`."
+    text = redact_credentials(text)
     return await send_with_retry(lambda: channel.send_message(message.conversation_id, text))
 
 

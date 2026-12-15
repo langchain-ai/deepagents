@@ -175,7 +175,7 @@ async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes
     role: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = RecordingToolModel(
-        profile={"max_input_tokens": 4096},
+        profile={"max_input_tokens": 4608},
         responses=[
             AIMessage(content=text)
             for text in ("old reply", "legacy summary", "first reply", "second reply")

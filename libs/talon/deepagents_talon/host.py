@@ -1901,9 +1901,10 @@ class TalonHost:
         async def send_progress(text: str) -> SendResult:
             if not (active and self._turn_reaches_chat(turn, agent_conversation_id)):
                 return SendResult(success=False)
-            return await channel.send_message(message.conversation_id, redact_credentials(text))
+            return await channel.send_message(message.conversation_id, text)
 
         async def message_handler(text: str) -> SendResult:
+            text = redact_credentials(text)
             return await send_with_retry(lambda: send_progress(text))
 
         breakout_handler = self._breakout_handler(route, turn, lambda: active and not unattended)

@@ -12,8 +12,6 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, override
 
-from deepagents_talon.credential_sinks import ProtectedMemoryBackend
-
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
     from pathlib import Path
@@ -117,6 +115,9 @@ def sandbox_backend(sandbox: SandboxBackendProtocol, assistant_dir: Path) -> Com
     from deepagents.backends import FilesystemBackend  # noqa: PLC0415  # keep CLI startup light
     from deepagents.backends.protocol import GlobResult, GrepResult  # noqa: PLC0415
 
+    from deepagents_talon.memory_backend import (  # noqa: PLC0415  # keep CLI startup light
+        ProtectedMemoryBackend,
+    )
     from deepagents_talon.planner import can_access_planner_workspace  # noqa: PLC0415
 
     class PlannerFilesystemBackend(FilesystemBackend):

@@ -66,7 +66,6 @@ from deepagents_talon.codex_sessions import (
 )
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
-from deepagents_talon.credential_sinks import ProtectedMemoryBackend
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
 from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
 from deepagents_talon.dcode_sessions import (
@@ -108,6 +107,7 @@ from deepagents_talon.mcp_middleware import (
     deferred_mcp_middleware,
 )
 from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
+from deepagents_talon.memory_backend import ProtectedMemoryBackend
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,

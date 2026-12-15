@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
+from langchain.agents.middleware import AgentMiddleware
 from langchain_openai import ChatOpenAI
 from langsmith.sandbox import SandboxClient
 from tokens import TrialUsage, meter
@@ -37,27 +38,27 @@ def build_agent(
     feedback: TrialUsage | None = None,
 ) -> CompiledStateGraph:
     """Use overflow recovery without routine summarization for editable trials."""
+    if not model.startswith("openai:"):
+        raise ValueError("All arms require an openai: Responses model")
+    responses = ChatOpenAI(
+        model=model.removeprefix("openai:"),
+        use_responses_api=True,
+        reasoning={"effort": "high"},
+        store=False,
+        include=["reasoning.encrypted_content"],
+        output_version="responses/v1",
+        model_kwargs={"prompt_cache_key": str(uuid4())},
+    )
     if not minimal:
         return create_deep_agent(
-            model=model, backend=backend, checkpointer=InMemorySaver()
+            model=responses, backend=backend, checkpointer=InMemorySaver()
         )
     prompt = PROMPT
-    middleware = []
+    middleware: list[AgentMiddleware] = []
     if editable:
         if feedback is None:
             raise ValueError("Editable trials require usage feedback")
         context = EditableContext(backend, os.environ.get("FREEHAND_SESSION", "/agent"))
-        if not model.startswith("openai:"):
-            raise ValueError("Editable requires an openai: Responses model")
-        responses = ChatOpenAI(
-            model=model.removeprefix("openai:"),
-            use_responses_api=True,
-            reasoning={"effort": "high"},
-            store=False,
-            include=["reasoning.encrypted_content"],
-            output_version="responses/v1",
-            model_kwargs={"prompt_cache_key": str(uuid4())},
-        )
         prompt = (
             "You are a coding agent in a disposable Linux sandbox. The framework sends you this"
             " conversation, runs your tool calls, and appends their results. Nothing else is decided for you."
@@ -73,10 +74,9 @@ def build_agent(
         middleware = [
             SummarizationMiddleware(model=responses, backend=backend, trigger=None),
             context,
-            meter(feedback, freehand=True),
         ]
-    elif feedback:
-        middleware = [meter(feedback)]
+    if feedback is not None:
+        middleware.append(meter(feedback, freehand=True))
     register_harness_profile(
         model,
         HarnessProfile(
@@ -89,7 +89,7 @@ def build_agent(
         ),
     )
     return create_deep_agent(
-        model=responses if editable else model,
+        model=responses,
         backend=backend,
         middleware=middleware,
         checkpointer=InMemorySaver(),

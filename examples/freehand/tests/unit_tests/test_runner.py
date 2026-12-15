@@ -27,16 +27,23 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
         client.return_value.__enter__.return_value.create_sandbox.return_value.run.return_value.exit_code = 0
         result = runner.run(f"openai:fixture-{arm}", arm, "snapshot")
     assert isinstance(create.call_args.kwargs["checkpointer"], runner.InMemorySaver)
+    responses = create.call_args.kwargs["model"]
+    assert responses.use_responses_api and responses.store is False
+    assert responses.reasoning == {"effort": "high"}
+    assert responses.include == ["reasoning.encrypted_content"]
+    assert responses.model_kwargs["prompt_cache_key"]
+    middleware = create.call_args.kwargs.get("middleware", [])
+    assert any(m.name == "token_meter" for m in middleware) == (
+        arm in {"metered", "editable"}
+    )
+    assert any(isinstance(m, runner.EditableContext) for m in middleware) == (
+        arm == "editable"
+    )
     tools = {tool.name for tool in bind.call_args.args[0]}
     if arm != "stock":
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
         if arm == "editable":
-            responses = create.call_args.kwargs["model"]
-            assert responses.use_responses_api and responses.store is False
-            assert responses.reasoning == {"effort": "high"}
-            assert responses.include == ["reasoning.encrypted_content"]
-            assert responses.model_kwargs["prompt_cache_key"]
             assert "Nothing else is decided for you" in prompt
             assert "Good context management" in prompt
             assert "Cached input tokens still count" not in prompt

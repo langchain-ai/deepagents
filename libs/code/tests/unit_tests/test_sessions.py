@@ -3053,3 +3053,24 @@ class TestInitialPromptFromMessages:
             ]
         )
         assert result == ""
+
+
+def _render_at(renderable: object, width: int) -> str:
+    from rich.console import Console
+
+    console = Console(width=width, record=True, legacy_windows=False)
+    console.print(renderable)
+    return console.export_text().strip()
+
+
+def test_tail_truncated_thread_id_keeps_distinguishing_suffix() -> None:
+    """Narrow tables elide the shared UUIDv7 time prefix, not the random tail."""
+    from deepagents_code.sessions import _TailTruncated
+
+    thread_id = "01a277f7-04d8-751b-b604-1d019b7eac64"
+    assert _render_at(_TailTruncated(thread_id), 40) == thread_id
+
+    narrow = _render_at(_TailTruncated(thread_id), 12)
+    assert len(narrow) <= 12
+    assert narrow.endswith("019b7eac64")
+    assert not narrow.startswith("01a2")

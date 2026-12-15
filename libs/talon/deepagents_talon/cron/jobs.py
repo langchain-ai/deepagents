@@ -973,7 +973,7 @@ class CronJobStore:
         pinned = pinned_skills(skills)
         with self._lock:
             current = _coerce_utc(now)
-            repeat = _edited_repeat(schedule, repeat_times)
+            repeat = _resolve_repeat(schedule, repeat_times)
             until = None if until is None else _coerce_utc(until)
             next_run_at = _first_run_at(schedule, current)
             _check_until(schedule, next_run_at, until, allow_one_shot=True)
@@ -1046,7 +1046,7 @@ class CronJobStore:
         """
         with self._lock:
             current = _coerce_utc(now)
-            repeat = _edited_repeat(schedule, repeat_times)
+            repeat = _resolve_repeat(schedule, repeat_times)
             until = None if until is None else _coerce_utc(until)
             next_run_at = _first_run_at(schedule, current)
             _check_planner_wake_spacing(schedule, current, next_run_at)
@@ -1320,7 +1320,7 @@ class CronJobStore:
                     _first_run_at(schedule, current) if schedule is not None else job.next_run_at
                 )
                 new_schedule = schedule or job.schedule
-                new_repeat = _edited_repeat(new_schedule, repeat_times, current=job.repeat)
+                new_repeat = _resolve_repeat(new_schedule, repeat_times, current=job.repeat)
                 new_until = _edited_until(job.until, until, clear=clear_until)
                 if enabled and new_schedule.kind == "one_shot" and next_run_at is None:
                     msg = "set a new schedule to enable a one-shot with no pending run"
@@ -1846,16 +1846,16 @@ def _edited_until(
     return current if replacement is None else _coerce_utc(replacement)
 
 
-def _edited_repeat(
+def _resolve_repeat(
     schedule: CronSchedule, repeat_times: int | None, *, current: CronRepeat | None = None
 ) -> CronRepeat:
-    if repeat_times is None:
-        return current if current is not None else CronRepeat()
     if schedule.kind == "one_shot":
-        if repeat_times == 1:
-            return CronRepeat()
-        msg = "repeat cap is only valid for recurring jobs"
-        raise CronJobError(msg)
+        if repeat_times not in (None, 1):
+            msg = "One-shot schedules run once. Omit repeat_times or set it to 1."
+            raise CronJobError(msg)
+        return CronRepeat()
+    if repeat_times is None and current is not None:
+        return current
     return CronRepeat(times=repeat_times)
 
 
@@ -1877,7 +1877,7 @@ def _apply_planner_wake_edit(  # noqa: PLR0913  # applies optional editable wake
     new_schedule = schedule or job.schedule
     if schedule is not None and next_run_at is not None:
         _check_planner_wake_spacing(new_schedule, current, next_run_at)
-    new_repeat = _edited_repeat(new_schedule, repeat_times, current=job.repeat)
+    new_repeat = _resolve_repeat(new_schedule, repeat_times, current=job.repeat)
     new_until = _edited_until(job.until, until, clear=clear_until)
     if next_run_at is not None:
         _check_until(new_schedule, next_run_at, new_until)

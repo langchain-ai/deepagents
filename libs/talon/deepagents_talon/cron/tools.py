@@ -25,7 +25,7 @@ _UPCOMING_COUNT = 3
 
 SCHEDULE_HELP = """Use `in 30m`, `every 6h`, `at YYYY-MM-DD HH:MM TZ`, `daily at HH:MM TZ`,
 or `cron <five fields or @macro> TZ`. Use an IANA timezone such as America/New_York for TZ.
-Omit repeat_times for one-shot schedules (`in ...` and `at ...`), which schedule one run.
+One-shot schedules (`in ...` and `at ...`) run once. Omit repeat_times for these schedules.
 When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 

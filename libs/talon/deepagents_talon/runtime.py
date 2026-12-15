@@ -134,6 +134,7 @@ from deepagents_talon.planner import (
     PLANNER_HOME_ONLY_TOOLS,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
+    PLANNER_MESSAGE_QUEUED,
     PLANNER_TURN_ACTIVE,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
@@ -2618,7 +2619,12 @@ def _sent_planner_receipt(state: object) -> bool:
     for message in reversed(messages):
         if isinstance(message, HumanMessage):
             return False
-        if isinstance(message, ToolMessage) and message.name == "message_planner":
+        if (
+            isinstance(message, ToolMessage)
+            and message.name == "message_planner"
+            and message.status == "success"
+            and message.content == PLANNER_MESSAGE_QUEUED
+        ):
             return True
     return False
 

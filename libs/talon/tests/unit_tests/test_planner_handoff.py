@@ -34,6 +34,7 @@ from deepagents_talon.planner import (
     PLANNER_HOME_CHECK,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
+    PLANNER_MESSAGE_QUEUED,
     PlannerEvent,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
@@ -558,18 +559,27 @@ _RECEIPT_CALL = AIMessage(
 
 
 @pytest.mark.parametrize(
-    ("delivery", "responses", "expected"),
+    ("delivery", "responses", "planner_reply", "expected"),
     [
-        pytest.param("planner_delivery", [AIMessage(content="")], "", id="planner-silent"),
+        pytest.param("planner_delivery", [AIMessage(content="")], None, "", id="planner-silent"),
         pytest.param(
             "background_delivery",
             [_RECEIPT_CALL, AIMessage(content="")],
+            PLANNER_MESSAGE_QUEUED,
             "",
             id="background-receipt",
         ),
         pytest.param(
             "background_delivery",
+            [_RECEIPT_CALL, AIMessage(content=""), AIMessage(content="status")],
+            "Planner runtime is unavailable.",
+            "status",
+            id="background-rejected-receipt",
+        ),
+        pytest.param(
+            "background_delivery",
             [AIMessage(content=""), AIMessage(content="status")],
+            None,
             "status",
             id="background-no-receipt",
         ),
@@ -579,6 +589,7 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
     tmp_path: Path,
     delivery: str,
     responses: list[AIMessage],
+    planner_reply: str | None,
     expected: str,
 ) -> None:
     calls = len(responses)
@@ -594,11 +605,12 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
     )
     await runtime.start()
     try:
-        queued: list[str] = []
+        attempts: list[str] = []
 
         async def to_planner(text: str) -> str:
-            queued.append(text)
-            return "queued"
+            attempts.append(text)
+            assert planner_reply is not None
+            return planner_reply
 
         result = await runtime.invoke(
             AgentRequest(
@@ -611,7 +623,7 @@ async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_sile
         )
         assert result.text == expected
         assert len(model.model_messages) == calls
-        assert queued == (["receipt"] if responses[0] is _RECEIPT_CALL else [])
+        assert attempts == (["receipt"] if planner_reply is not None else [])
     finally:
         await runtime.stop()
 

@@ -387,25 +387,37 @@ class ConcurrentAuthorizationAgent(BlockingAgent):
 
 
 class ReauthorizingAgent(BlockingAgent):
-    """Restart authorization in one invocation after its first grant was saved."""
+    """Request authorization again after the first grant was saved."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, server_name: str = "notion", invocation_id: str = "tool-call-1") -> None:
         super().__init__()
+        self.server_name = server_name
+        self.invocation_id = invocation_id
         self.errors: list[str] = []
         self.finished = asyncio.Event()
 
     async def invoke(self, request: AgentRequest) -> AgentResult:
         self.requests.append(request)
-        assert request.authorization_handler is not None
+        handler = request.authorization_handler
+        assert handler is not None
         redirect, callback = _channel_handlers("notion", "http://localhost:3000/callback")
 
         async def operation() -> None:
             await redirect("https://auth.example/authorize?step=1")
             await callback()
             _mark_authorization_complete()
-            await redirect("https://auth.example/authorize?step=2")
+            if (self.server_name, self.invocation_id) == ("notion", "tool-call-1"):
+                await redirect("https://auth.example/authorize?step=2")
+                await callback()
+                return
+            binding = AuthorizationBinding(
+                server_name=self.server_name,
+                invocation_id=self.invocation_id,
+                expires_at=asyncio.get_running_loop().time() + 30,
+            )
+            await handler(AuthorizationURL(binding=binding, url="https://auth.example/other"))
 
-        token = set_authorization_handler(request.authorization_handler)
+        token = set_authorization_handler(handler)
         try:
             await _run_authorized("tool-call-1", operation)
         except MCPAuthorizationError as exc:
@@ -738,32 +750,68 @@ async def test_follow_up_preserves_pending_device_authorization(tmp_path: Path) 
     await host.stop()
 
 
-async def test_reauthorization_completion_clears_flow_without_notice(tmp_path: Path) -> None:
+async def test_same_invocation_can_authorize_again_after_callback(tmp_path: Path) -> None:
     channel = RecordingChannel(provider="telegram")
     agent = ReauthorizingAgent()
     host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
     await host.start()
+    callback = "http://localhost:3000/callback?code=example-code&state=example-state"
 
     await host.receive_message(
-        channel,
-        ChannelMessage(conversation_id="chat", text="login", sender_id="operator"),
+        channel, ChannelMessage(conversation_id="chat", text="login", sender_id="operator")
+    )
+    await _wait_for_sent_count(channel, 1)
+    await host.receive_message(
+        channel, ChannelMessage(conversation_id="chat", text=callback, sender_id="operator")
+    )
+    await _wait_for_sent_count(channel, 2)
+    assert "step=2" in channel.sent[1][1]
+    await host.receive_message(
+        channel, ChannelMessage(conversation_id="chat", text=callback, sender_id="operator")
+    )
+    async with asyncio.timeout(2):
+        await agent.finished.wait()
+    await _wait_for_sent_count(channel, 3)
+
+    assert agent.errors == []
+    assert channel.sent[2] == ("chat", "MCP server `notion` is authorized.")
+    assert "telegram:chat" not in host._authorization_flows
+    agent.released.set()
+    await host.stop()
+
+
+@pytest.mark.parametrize(
+    ("server_name", "invocation_id"),
+    [("notion", "tool-call-2"), ("linear", "tool-call-1")],
+)
+async def test_other_authorization_waits_for_completed_callback_exchange(
+    tmp_path: Path, server_name: str, invocation_id: str
+) -> None:
+    channel = RecordingChannel(provider="telegram")
+    agent = ReauthorizingAgent(server_name=server_name, invocation_id=invocation_id)
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+
+    await host.receive_message(
+        channel, ChannelMessage(conversation_id="chat", text="login", sender_id="operator")
     )
     await _wait_for_sent_count(channel, 1)
     await host.receive_message(
         channel,
         ChannelMessage(
             conversation_id="chat",
-            text="http://localhost:3000/callback?code=secret-code&state=secret-state",
+            text="http://localhost:3000/callback?code=example-code&state=example-state",
             sender_id="operator",
         ),
     )
     async with asyncio.timeout(2):
         await agent.finished.wait()
+    await _wait_for_sent_count(channel, 2)
 
     (error,) = agent.errors
     assert "`notion` is still pending" in error
+    assert channel.sent[1] == ("chat", "MCP server `notion` is authorized.")
     assert "telegram:chat" not in host._authorization_flows
-    assert len(channel.sent) == 1
     agent.released.set()
     await host.stop()
 

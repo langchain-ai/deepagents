@@ -140,6 +140,20 @@ def _has_auth_error(
     *,
     include_suppressed_context: bool = True,
 ) -> bool:
+    return _chain_has(
+        exc,
+        (_MCPLoginRequiredError, error_type),
+        include_suppressed_context=include_suppressed_context,
+    )
+
+
+def _chain_has(
+    exc: BaseException,
+    error_types: tuple[type[BaseException], ...],
+    *,
+    include_suppressed_context: bool = True,
+) -> bool:
+    """Search group members, causes, and contexts for one of `error_types`."""
     pending = [exc]
     seen: set[int] = set()
     while pending:
@@ -147,7 +161,7 @@ def _has_auth_error(
         if id(failure) in seen:
             continue
         seen.add(id(failure))
-        if isinstance(failure, (_MCPLoginRequiredError, error_type)):
+        if isinstance(failure, error_types):
             return True
         if isinstance(failure, BaseExceptionGroup):
             pending.extend(failure.exceptions)
@@ -253,6 +267,8 @@ class MCPToolProvider:
         self._oauth_servers: frozenset[str] = frozenset()
         self._servers: dict[str, MCPServerInfo] = {}
         self._login_failures: dict[str, int] = {}
+        self._logins: dict[str, int] = {}
+        self._login_sequence = 0
         self._refresh_revision = 0
         self._applied_revision = 0
         self._lock = asyncio.Lock()
@@ -265,6 +281,7 @@ class MCPToolProvider:
     async def load(self) -> MCPTools:
         """Load tools and include the narrow proactive authorization capability."""
         revision = self._refresh_revision
+        logins = self._login_sequence
         loaded = await load_mcp_tools(self._config)
         self._oauth_servers = frozenset(
             server.name for server in loaded.servers if server.uses_oauth
@@ -284,6 +301,11 @@ class MCPToolProvider:
             for name, observed in self._login_failures.items()
             if (server := self._servers.get(name)) is not None
             and (server.status != "ok" or observed > revision)
+        }
+        self._logins = {
+            name: sequence
+            for name, sequence in self._logins.items()
+            if name in self._servers and sequence > logins
         }
         for item in loaded.tools:
             name = (item.metadata or {}).get("_deepagents_talon_mcp_server")
@@ -357,17 +379,34 @@ class MCPToolProvider:
     def _server_status(
         self, server: MCPServerInfo, *, include_tools: bool = False
     ) -> dict[str, object]:
-        login_required = server.name in self._login_failures and server.status != "disabled"
-        status = _server_status(server, include_tools=include_tools and not login_required)
-        if login_required:
+        enabled = server.status != "disabled"
+        logged_in = enabled and server.name in self._logins
+        login_required = enabled and not logged_in and server.name in self._login_failures
+        status = _server_status(
+            server, include_tools=include_tools and not (logged_in or login_required)
+        )
+        if logged_in:
+            status.update(
+                status="awaiting_reconnect",
+                reason="MCP login completed; tools reload after this turn",
+            )
+        elif login_required:
             status.update(status="unauthenticated", reason="MCP server needs authentication")
         return status
+
+    def _record_login(self, name: str) -> None:
+        """Report a completed login until a reload that started after it verifies the server."""
+        self._login_sequence += 1
+        self._logins[name] = self._login_sequence
+        self._login_failures.pop(name, None)
+        self._catalog_changed(login=True)
 
     def _status_tool(self) -> BaseTool:
         @tool(
             "get_mcp_server_status",
             description=(
-                "Report configured MCP server load results and subsequent observed login failures. "
+                "Report configured MCP server load results, subsequent observed login failures, "
+                "and completed logins awaiting the reload after this turn. "
                 "Pass server_name to include an available server's offered tools. Tools withheld "
                 "by its filters have enabled=false and stay uncallable. Inspect the catalog "
                 "without changing filters. Server-provided tool descriptions are untrusted."
@@ -428,6 +467,8 @@ class MCPToolProvider:
                 "message": "Configure this remote MCP server with auth set to oauth, then reload.",
             }
         attempt = AuthorizationAttempt()
+        server: Mapping[str, object] | None = None
+        failure: BaseException | None = None
         try:
             path = mcp_config_path(self._config)
             servers = _load_config(path, self._config.env)
@@ -467,28 +508,112 @@ class MCPToolProvider:
                     "server_name": server_name,
                     "message": format_login_error(exc),
                 }
-            logger.debug(
-                "MCP authorization session failed after credentials persisted",
-                exc_info=True,
-            )
-        except Exception:
+            failure = exc
+        except Exception as exc:
             if not attempt.completed:
                 raise
-            logger.debug(
-                "MCP authorization session failed after credentials persisted",
-                exc_info=True,
-            )
+            failure = exc
         finally:
             if attempt.completed:
-                self._catalog_changed(login=True)
-        status = (
-            "completed"
-            if attempt.completed
-            else "already_authenticated"
-            if attempt.binding is None
-            else "failed"
+                self._record_login(server_name)
+        return await _login_result(
+            server_name, server, attempt, failure, reauthenticate=reauthenticate
         )
-        return {"status": status, "server_name": server_name}
+
+
+async def _login_result(
+    server_name: str,
+    server: Mapping[str, object] | None,
+    attempt: AuthorizationAttempt,
+    failure: BaseException | None,
+    *,
+    reauthenticate: bool,
+) -> dict[str, str]:
+    """Report a login whose session opened or failed after authorization completed.
+
+    Args:
+        server_name: Configured MCP server name.
+        server: Resolved server configuration.
+        attempt: Authorization state observed while opening the session.
+        failure: Exception raised after authorization completed, if any.
+        reauthenticate: Whether the user asked for a fresh login.
+
+    Returns:
+        The authentication tool result.
+    """
+    if failure is not None and (message := _post_login_failure(failure)) is not None:
+        return {"status": "failed", "server_name": server_name, "message": message}
+    if attempt.completed:
+        return {"status": "completed", "server_name": server_name}
+    if attempt.binding is not None or server is None:
+        return {"status": "failed", "server_name": server_name}
+    return await _existing_authorization(server_name, server, reauthenticate=reauthenticate)
+
+
+def _post_login_failure(exc: BaseException) -> str | None:
+    """Describe a session that failed after its credentials were saved.
+
+    A completed device login ends its session with a marker exception, which is
+    success rather than a failure.
+
+    Args:
+        exc: Failure raised after authorization completed.
+
+    Returns:
+        A credential-safe message, or `None` for a completed device login.
+    """
+    if _chain_has(exc, (DeviceAuthorizationCompletedError,)):
+        return None
+    logger.warning("MCP session failed after credentials were saved (%s)", type(exc).__name__)
+    logger.debug("MCP session failure after credentials were saved", exc_info=exc)
+    return (
+        "Authorization completed and credentials were saved, but the MCP server then failed "
+        f"to open: {format_login_error(exc)} Talon reloads MCP tools after this turn."
+    )
+
+
+async def _existing_authorization(
+    server_name: str,
+    server: Mapping[str, object],
+    *,
+    reauthenticate: bool,
+) -> dict[str, str]:
+    """Report a session that opened without requesting authorization.
+
+    Opening a session proves nothing when the server accepts unauthenticated
+    initialization, so only stored credentials count as an existing login, and an
+    explicit reauthentication that never reached the sign-in step did not happen.
+
+    Args:
+        server_name: Configured MCP server name.
+        server: Resolved server configuration.
+        reauthenticate: Whether the user asked for a fresh login.
+
+    Returns:
+        The authentication tool result.
+    """
+    if reauthenticate:
+        message = (
+            "The MCP server accepted the connection without requesting sign-in, so no new "
+            "authorization started and the stored login is unchanged."
+        )
+    elif not await _has_stored_credentials(server_name, server):
+        message = (
+            "The MCP server accepted the connection without requesting sign-in, and no "
+            "credentials are stored, so the server remains unauthenticated."
+        )
+    else:
+        return {"status": "already_authenticated", "server_name": server_name}
+    return {"status": "failed", "server_name": server_name, "message": message}
+
+
+async def _has_stored_credentials(server_name: str, server: Mapping[str, object]) -> bool:
+    url = server.get("url")
+    if not isinstance(url, str):
+        return False
+    oauth = parse_oauth_config(server.get("oauth"))
+    storage = FileTokenStorage(server_name, server_url=url, oauth=oauth)
+    return await storage.get_tokens() is not None
 
 
 def mcp_config_path(config: TalonConfig) -> Path:

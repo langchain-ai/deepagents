@@ -42,6 +42,15 @@ const MARKER_PREFIX = '<!-- release-notes-';
 // gate) rather than mis-applying — keep this in lockstep with the config.
 const PREVIEW_TERMINATOR = '\n_End release notes preview._';
 const PERMITTED_ROLES = new Set(['admin', 'maintain', 'write']);
+// Gate failures that a release-please rebuild of the release branch causes on its
+// own: it force-pushes generated changelog and PR-body text over the applied
+// commit. When these are the only failures, the reviewed draft is unchanged and
+// still covers the package, so re-applying it restores the gate with no new
+// maintainer decision. Keep in lockstep with the strings checkCuratedState pushes.
+const MISSING_FROM_CHANGELOG = 'the changelog does not contain the curated override';
+const MISSING_FROM_BODY = 'the release PR body does not mirror the curated changelog section';
+const APPLIED_NOT_ANCESTOR = 'the applied commit is not an ancestor of the current release PR head';
+const REBUILD_FAILURES = new Set([MISSING_FROM_CHANGELOG, MISSING_FROM_BODY, APPLIED_NOT_ANCESTOR]);
 // Who may receive a manual-command feedback reply. Gating replies on the comment's
 // author_association (a field already in the event payload, no API call) stops an
 // external drive-by `@release-bot` mention from amplifying into a bot comment
@@ -693,9 +702,23 @@ async function validateTrigger({ github, context, core, botLogin = null, botId =
   // unrelated PRs; manual replies go only to repo insiders (see below).
   let canNotify = false;
 
+  let expectedHead = null;
+
   if (event === 'pull_request_target' && context.payload.action === 'ready_for_review') {
     command = 'draft';
     number = context.payload.pull_request.number;
+    automatic = true;
+  } else if (event === 'workflow_dispatch') {
+    // Dispatched by the curated-notes check after a release-please rebuild
+    // dropped an applied draft. Dispatching needs write access, the same bar as
+    // a manual apply, and the head pin stops a run queued behind a newer rebuild
+    // from applying to a branch state the check never validated.
+    command = 'apply';
+    number = Number(context.payload.inputs?.pr_number);
+    expectedHead = context.payload.inputs?.head ?? '';
+    if (!Number.isSafeInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(expectedHead)) {
+      throw new Error('Re-apply dispatch needs a PR number and a full release PR head SHA');
+    }
     automatic = true;
   } else if (event === 'issue_comment' && context.payload.action === 'created') {
     const comment = context.payload.comment;
@@ -739,6 +762,11 @@ async function validateTrigger({ github, context, core, botLogin = null, botId =
         `\`${COMMAND_MENTION} ${command}\` only applies to a release-please release PR.`,
       );
     }
+    return { shouldRun: false };
+  }
+
+  if (expectedHead !== null && pr.head.sha !== expectedHead) {
+    core.info(`Release PR #${number} moved past ${expectedHead}; the next release-please sync re-validates it`);
     return { shouldRun: false };
   }
 
@@ -1557,7 +1585,7 @@ async function checkCuratedState({
   }
   if (appliedMetadata['changelog-fingerprint'] !== override.metadata['changelog-fingerprint']) failures.push('applied and override fingerprints differ');
   if (appliedMetadata['override-content-hash'] !== sha256(override.section)) failures.push('the curated override changed after apply');
-  if (currentSection !== expectedSection) failures.push('the changelog does not contain the curated override');
+  if (currentSection !== expectedSection) failures.push(MISSING_FROM_CHANGELOG);
 
   let preview = null;
   try {
@@ -1565,10 +1593,10 @@ async function checkCuratedState({
   } catch (error) {
     failures.push(error.message);
   }
-  if (preview !== null && preview !== expectedSection) failures.push('the release PR body does not mirror the curated changelog section');
+  if (preview !== null && preview !== expectedSection) failures.push(MISSING_FROM_BODY);
 
   if (!(await isDescendant(github, owner, repo, appliedMetadata['applied-head'], pr.head.sha))) {
-    failures.push('the applied commit is not an ancestor of the current release PR head');
+    failures.push(APPLIED_NOT_ANCESTOR);
   }
 
   await maybeWarnNewEntries();
@@ -1607,7 +1635,13 @@ async function checkCuratedState({
       ? `Run ${COMMAND_MENTION} draft and then ${COMMAND_MENTION} apply.`
       : `Run ${COMMAND_MENTION} apply.`;
     core.setFailed(`${target}: ${failures.join('; ')}. ${remediation}`);
-    return { status: 'failed', failures, component, version };
+    // Requiring the ancestry failure confines automatic re-apply to a branch
+    // rebuild. It also bounds the loop: a successful re-apply makes its own commit
+    // an ancestor of the head, so the refreshed check can't ask for another one.
+    const reapply = !draftRequired
+      && failures.includes(APPLIED_NOT_ANCESTOR)
+      && failures.every(failure => REBUILD_FAILURES.has(failure));
+    return { status: 'failed', failures, reapply, component, version };
   }
   core.info(`Curated release notes are current for ${component} ${version}`);
   return { status: 'passed', component, version };

@@ -123,16 +123,21 @@ class TrialUsage(UsageMetadataCallbackHandler):
             if self.capacity:
                 size += f"/{self.capacity} ({context / self.capacity:.1%})"
             if freehand:
+                size = (
+                    f"{known[-1]['input_tokens']:,}"
+                    if known and len(known) == len(values)
+                    else "unknown"
+                )
                 rows = self.calls.values()
                 cached = [r.get("cached") for r in rows]
                 costs = [r.get("cost") for r in rows]
                 hits = (
-                    str(sum(cast(list[int], cached)))
+                    f"{sum(cast(list[int], cached)):,}"
                     if None not in cached
                     else "unknown"
                 )
                 price = (
-                    f"${sum(cast(list[float], costs)):.4f}"
+                    f"${sum(cast(list[float], costs)):.2f}"
                     if None not in costs
                     else "cost unknown"
                 )
@@ -140,11 +145,11 @@ class TrialUsage(UsageMetadataCallbackHandler):
                     (monotonic() - self.started) / 60 if self.started is not None else 0
                 )
                 counts = (
-                    f"{inputs} (cached {hits}) out {outputs}"
+                    f"{inputs:,} (cached {hits}) out {outputs:,}"
                     if len(known) == len(values)
                     else "unknown (cached unknown) out unknown"
                 )
-                return f"[harness] turn {len(values)} | context {size} tokens | total in {counts} | {price} | {elapsed:.2f} min elapsed"
+                return f"[harness] turn {len(values)} | context {size} tokens | total in {counts} | {price} | {elapsed:.1f} min elapsed"
             return f"Turn {len(values) + 1}; estimated message tokens: {size}; cumulative input/output: {total}; last call input/output: {self.last}."
 
 
@@ -160,14 +165,24 @@ def meter(usage: TrialUsage, *, freehand: bool = False) -> AgentMiddleware:
         original = request.system_message
         outgoing = list(request.messages)
         messages = [original, *outgoing] if original else outgoing
-        status = usage.status(usage.counter(messages), freehand=freehand)
+        status = usage.status(
+            0 if freehand else usage.counter(messages), freehand=freehand
+        )
         if outgoing and isinstance(outgoing[-1], ToolMessage):
             reports.setdefault(outgoing[-1].tool_call_id, status)
-        for i, message in enumerate(outgoing):
+        for i, message in reversed(list(enumerate(outgoing))):
             if isinstance(message, ToolMessage) and message.tool_call_id in reports:
-                suffix = ("\n\n" if freehand else "\n\n[Runtime usage] ") + reports[
-                    message.tool_call_id
-                ]
+                report = reports[message.tool_call_id]
+                if freehand:
+                    outgoing.insert(
+                        i + 1,
+                        SystemMessage(
+                            content=report,
+                            additional_kwargs={"__openai_role__": "developer"},
+                        ),
+                    )
+                    continue
+                suffix = "\n\n[Runtime usage] " + report
                 content = message.content
                 outgoing[i] = message.model_copy(
                     update={

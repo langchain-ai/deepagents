@@ -26,8 +26,8 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
             output = sandbox.write.call_args.args[1].decode()
         elif "EDIT_MARKER" in command:
             rows = json.loads(sandbox.write.call_args.args[1])
-            assert rows[-1]["content"].startswith("original")
-            rows[-1]["content"] = "short"
+            assert rows[-1]["output"].startswith("original")
+            rows[-1]["output"] = "short"
             sandbox.write(path, json.dumps(rows).encode())
             output = "done"
         else:
@@ -64,7 +64,9 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     for call in model.invoke.call_args_list[2:]:
         history = call.args[0]
         assert history[1].text == "task"
-        assert history[3].text.startswith("short")
+        assert history[3].text == "short"
+        assert history[4].additional_kwargs["__openai_role__"] == "developer"
+        assert history[4].text.startswith("[harness] turn")
     assert agent.get_state(config).values["messages"][2].text.startswith("original")
 
 
@@ -135,3 +137,28 @@ def test_recovery_replacement_is_not_a_file_edit() -> None:
     ]
     update = context.before_model(state, Mock())
     assert update == {"working_context": {"append": [{"id": "b"}], "cursor": "b"}}
+
+
+def test_native_reasoning_survives_output_edit():
+    messages = [
+        AIMessage(
+            id="a",
+            content=[
+                {"type": "reasoning", "encrypted_content": "opaque", "summary": []}
+            ],
+            tool_calls=[{"id": "c", "name": "execute", "args": {}}],
+        ),
+        ToolMessage(id="b", tool_call_id="c", content="long"),
+    ]
+    rows = working.transcript(messages)
+    assert [x["type"] for x in rows] == [
+        "reasoning",
+        "function_call",
+        "function_call_output",
+    ]
+    rows[-1]["output"] = "short"
+    refs = [{"id": "a"}, {"id": "b"}]
+    edited = working.revision(json.dumps(rows).encode(), messages, refs)
+    assert edited and working.transcript(working.project(messages, edited)) == rows
+    rows[0]["encrypted_content"] = "changed"
+    assert working.revision(json.dumps(rows).encode(), messages, refs) is None

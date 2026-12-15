@@ -10,6 +10,7 @@ from typing import Annotated, Any, NotRequired, cast
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_openai.chat_models.base import _construct_responses_api_input
 from langgraph.channels import DeltaChannel
 from langgraph.runtime import Runtime
 
@@ -49,61 +50,66 @@ def project(messages: Sequence[AnyMessage], refs: list[dict]) -> list[AnyMessage
 
 
 def transcript(messages: Sequence[AnyMessage]) -> list[dict]:
-    """Expose only assistant and tool history, without runtime metadata."""
-    rows = []
-    for m in messages:
-        if isinstance(m, AIMessage):
-            rows.append(
-                {
-                    "id": m.id,
-                    "role": "assistant",
-                    "content": m.text,
-                    "tool_calls": m.tool_calls,
-                }
-            )
-        elif isinstance(m, ToolMessage):
-            rows.append(
-                {
-                    "id": m.id,
-                    "role": "tool",
-                    "content": m.text,
-                    "tool_call_id": m.tool_call_id,
-                }
-            )
-    return rows
+    """Use ChatOpenAI's stateless Responses serialization for editable items."""
+    return _construct_responses_api_input(
+        [m for m in messages if isinstance(m, (AIMessage, ToolMessage))], store=False
+    )
 
 
 def revision(
     raw: bytes, messages: Sequence[AnyMessage], refs: list[dict]
 ) -> list[dict] | None:
-    """Allow text edits and pruning of complete exchanges, never injected roles or calls."""
+    """Match whole assistant item groups and allow output edits without injecting calls."""
     if len(raw) > LIMIT:
         return None
     try:
         rows = json.loads(raw)
-        if not isinstance(rows, list):
+        if not isinstance(rows, list) or rows == transcript(messages):
             return None
-        original = transcript(messages)
-        if rows == original:
-            return None
-        by_id = {row["id"]: row for row in original}
+        by_id = {m.id: m for m in messages if isinstance(m, (AIMessage, ToolMessage))}
+        outputs = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
+        assistants = [
+            (m, transcript([m])) for m in messages if isinstance(m, AIMessage)
+        ]
         changed = {}
         pending = set()
-        for row in rows:
-            if not isinstance(row, dict) or not isinstance(row.get("content"), str):
+        i = 0
+        while i < len(rows):
+            row = rows[i]
+            if not isinstance(row, dict):
                 return None
-            row["content"].encode()
-            key = row["id"]
-            old = by_id[key]
-            if key in changed or row != {**old, "content": row["content"]}:
-                return None
-            if row["role"] == "assistant":
+            if row.get("type") == "function_call_output":
+                tool = outputs[row["call_id"]]
+                text = row["output"]
+                if (
+                    not isinstance(text, str)
+                    or tool.id in changed
+                    or row != {**transcript([tool])[0], "output": text}
+                ):
+                    return None
+                text.encode()
+                pending.remove(tool.tool_call_id)
+                changed[tool.id] = text
+                i += 1
+            else:
                 if pending:
                     return None
-                pending = {call["id"] for call in row["tool_calls"]}
-            else:
-                pending.remove(row["tool_call_id"])
-            changed[key] = row["content"]
+                match = next(
+                    (
+                        (m, items)
+                        for m, items in assistants
+                        if items
+                        and m.id not in changed
+                        and rows[i : i + len(items)] == items
+                    ),
+                    None,
+                )
+                if match is None:
+                    return None
+                assistant, items = match
+                pending = {call["id"] for call in assistant.tool_calls}
+                changed[assistant.id] = assistant.text
+                i += len(items)
         if pending:
             return None
     except (KeyError, TypeError, ValueError, RecursionError):
@@ -124,7 +130,7 @@ def revision(
                 return None
             kept.append(
                 refs_by_id[item]
-                if changed[item] == by_id[item]["content"]
+                if changed[item] == by_id[item].text
                 else {"id": item, "content": changed[item]}
             )
         group.clear()

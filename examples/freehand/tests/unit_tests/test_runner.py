@@ -32,6 +32,12 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
         assert tools == {"execute"}
         prompt = model.invoke.call_args.args[0][0].text.strip()
         if arm == "editable":
+            responses = create.call_args.kwargs["model"]
+            assert responses.use_responses_api and responses.store is False
+            assert responses.reasoning == {"effort": "high"}
+            assert responses.include == ["reasoning.encrypted_content"]
+            assert responses.model_kwargs["prompt_cache_key"]
+            assert "Nothing else is decided for you" in prompt
             assert "Good context management" in prompt
             assert "Cached input tokens still count" not in prompt
             assert "/agent/context.json" in prompt
@@ -172,5 +178,5 @@ def test_freehand_footer():
             )
         assert (
             usage.status(400, freehand=True)
-            == "[harness] turn 2 | context 400/1000 (40.0%) tokens | total in 400000 (cached 100000) out 200 | $5.5700 | 1.50 min elapsed"
+            == "[harness] turn 2 | context 300,000 tokens | total in 400,000 (cached 100,000) out 200 | $5.57 | 1.5 min elapsed"
         )

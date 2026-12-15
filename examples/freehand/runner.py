@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
+from langchain_openai import ChatOpenAI
 from langsmith.sandbox import SandboxClient
 from tokens import TrialUsage, meter
 from working import EditableContext
@@ -46,18 +47,31 @@ def build_agent(
         if feedback is None:
             raise ValueError("Editable trials require usage feedback")
         context = EditableContext(backend, os.environ.get("FREEHAND_SESSION", "/agent"))
-        prompt += (
-            " Your goal is to complete the task as accurately and efficiently as possible."
-            " How you approach the task and manage your context is up to you."
-            f" Your editable working context is stored in {context.path}."
-            " The framework writes it each turn. You can shorten content, remove complete"
-            " exchanges, or reorganize them within a user turn. Valid changes determine"
-            " what you see next without changing execution history."
-            " Good context management can reduce overhead and remove irrelevant"
-            " information so you can stay focused and do better work."
+        if not model.startswith("openai:"):
+            raise ValueError("Editable requires an openai: Responses model")
+        responses = ChatOpenAI(
+            model=model.removeprefix("openai:"),
+            use_responses_api=True,
+            reasoning={"effort": "high"},
+            store=False,
+            include=["reasoning.encrypted_content"],
+            output_version="responses/v1",
+            model_kwargs={"prompt_cache_key": str(uuid4())},
+        )
+        prompt = (
+            "You are a coding agent in a disposable Linux sandbox. The framework sends you this"
+            " conversation, runs your tool calls, and appends their results. Nothing else is decided for you."
+            " How you approach the task and manage your context is up to you. Complete the task"
+            " as efficiently and accurately as possible.\n\nTool: execute (shell commands).\n\n"
+            f"Your editable context is in {context.path}. The framework writes it each turn."
+            " You can shorten tool outputs, remove exchanges or reorganize them. Your valid edits"
+            " determine what you see next. Good context management can reduce overhead and remove"
+            " irrelevant information so you can stay focused and do better work.\n\n"
+            "After each turn the framework reports the turn number, context size, tokens and cost"
+            " so far, and elapsed time. When done, reply without calling a tool to end the task."
         )
         middleware = [
-            SummarizationMiddleware(model=model, backend=backend, trigger=None),
+            SummarizationMiddleware(model=responses, backend=backend, trigger=None),
             context,
             meter(feedback, freehand=True),
         ]
@@ -75,7 +89,7 @@ def build_agent(
         ),
     )
     return create_deep_agent(
-        model=model,
+        model=responses if editable else model,
         backend=backend,
         middleware=middleware,
         checkpointer=InMemorySaver(),

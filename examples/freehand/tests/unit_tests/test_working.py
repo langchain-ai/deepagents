@@ -112,3 +112,26 @@ def test_reorder_within_user_turn_only() -> None:
         is None
     )
     assert working.revision(b"[]", [user, first, second], refs) == [refs[0]]
+
+
+def test_recovery_replacement_is_not_a_file_edit() -> None:
+    backend = Mock()
+    backend.execute.return_value.exit_code = 0
+    backend.upload_files.return_value = [Mock(error=None)]
+    context = working.EditableContext(backend, "/agent")
+    original = AIMessage(id="a", content="original")
+    state: working.ContextState = {
+        "messages": [original],
+        "working_context": {"cursor": "a", "refs": [{"id": "a"}]},
+    }
+    context.wrap_model_call(Mock(state=state, messages=[original]), Mock())
+    raw = backend.upload_files.call_args.args[0][0][1]
+    backend.execute.return_value = Mock(
+        output=raw.decode(), exit_code=0, truncated=False
+    )
+    state["messages"] = [
+        AIMessage(id="a", content="recovered"),
+        ToolMessage(id="b", content="next", tool_call_id="next"),
+    ]
+    update = context.before_model(state, Mock())
+    assert update == {"working_context": {"append": [{"id": "b"}], "cursor": "b"}}

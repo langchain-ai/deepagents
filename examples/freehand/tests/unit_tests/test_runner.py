@@ -135,3 +135,15 @@ def test_reports_preserve_prefix() -> None:
     assert previous.text == first
     assert current.text.count("[Runtime usage]") == 1
     assert request.messages[0].text == "first"
+
+
+def test_configured_meter_reports_capacity() -> None:
+    usage = runner.TrialUsage(
+        counter=lambda messages: sum(len(m.text) for m in messages), capacity=100
+    )
+    request = Mock(
+        system_message=None,
+        messages=[ToolMessage(content="123456789", tool_call_id="a")],
+    )
+    runner.meter(usage).wrap_model_call(request, Mock())
+    assert "9/100 (9.0%)" in request.override.call_args.kwargs["messages"][0].text

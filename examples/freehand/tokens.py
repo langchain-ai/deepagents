@@ -1,6 +1,6 @@
 """Per-trial request estimates alongside native LangSmith model traces."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from threading import Lock
 from typing import cast
 from uuid import UUID
@@ -24,8 +24,17 @@ from langchain_core.outputs import LLMResult
 class TrialUsage(UsageMetadataCallbackHandler):
     """Join request composition to provider usage by LangSmith model run ID."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        counter: Callable[[Sequence[BaseMessage]], int] = estimate,
+        capacity: int | None = None,
+    ) -> None:
         super().__init__()
+        if capacity is not None and capacity <= 0:
+            raise ValueError("Capacity must be positive")
+        self.counter = counter
+        self.capacity = capacity
         self.calls: dict[str, dict[str, object]] = {}
         self.seen: set[str] = set()
         self.guard = Lock()
@@ -51,15 +60,17 @@ class TrialUsage(UsageMetadataCallbackHandler):
                         if message.tool_call_id in self.seen
                         else "new_tool"
                     )
-                    observations[key] += estimate([message])
+                    observations[key] += self.counter([message])
                     self.seen.add(message.tool_call_id)
             self.calls[str(run_id)] = {
-                "system": estimate(m for m in batch if isinstance(m, SystemMessage)),
+                "system": self.counter(
+                    [m for m in batch if isinstance(m, SystemMessage)]
+                ),
                 "schemas": estimate(
                     [],
                     tools=cast(list, tools) if isinstance(tools, list) else None,
                 ),
-                "messages": estimate(batch),
+                "messages": self.counter(batch),
                 **observations,
             }
 
@@ -85,7 +96,10 @@ class TrialUsage(UsageMetadataCallbackHandler):
             inputs = sum(u["input_tokens"] for u in known)
             outputs = sum(u["output_tokens"] for u in known)
             total = f"{inputs}/{outputs}" if len(known) == len(values) else "unknown"
-            return f"Turn {len(values) + 1}; estimated message tokens: {context}; cumulative input/output: {total}; last call input/output: {self.last}."
+            size = str(context)
+            if self.capacity:
+                size += f"/{self.capacity} ({context / self.capacity:.1%})"
+            return f"Turn {len(values) + 1}; estimated message tokens: {size}; cumulative input/output: {total}; last call input/output: {self.last}."
 
 
 def meter(usage: TrialUsage) -> AgentMiddleware:
@@ -100,7 +114,7 @@ def meter(usage: TrialUsage) -> AgentMiddleware:
         original = request.system_message
         outgoing = list(request.messages)
         messages = [original, *outgoing] if original else outgoing
-        status = usage.status(estimate(messages))
+        status = usage.status(usage.counter(messages))
         if outgoing and isinstance(outgoing[-1], ToolMessage):
             reports.setdefault(outgoing[-1].tool_call_id, status)
         for i, message in enumerate(outgoing):

@@ -3,6 +3,7 @@
 import json
 import shlex
 from collections.abc import Callable, Sequence
+from hashlib import sha256
 from pathlib import PurePosixPath
 from typing import Annotated, Any, NotRequired, cast
 
@@ -143,6 +144,7 @@ class EditableContext(AgentMiddleware[Any]):
             raise ValueError(
                 "Session directory must be an absolute sandbox path without .."
             )
+        self.digest: bytes | None = None
         self.backend = backend
         self.path = str(directory / "context.json")
         result = backend.execute(
@@ -178,13 +180,15 @@ class EditableContext(AgentMiddleware[Any]):
             write["replace"] = []
         elif isinstance(messages[-1], ToolMessage):
             refs = context["refs"]
-            previous = project(messages, refs)
             path = shlex.quote(self.path)
             result = self.backend.execute(
                 f"test -f {path} && head -c {LIMIT + 1} {path}", timeout=5
             )
             if result.exit_code == 0 and not result.truncated:
-                replacement = revision(result.output.encode(), previous, refs)
+                raw = result.output.encode()
+                if self.digest is None or sha256(raw).digest() == self.digest:
+                    return {"working_context": write}
+                replacement = revision(raw, project(messages, refs), refs)
                 if replacement is not None:
                     write["replace"] = replacement
         return {"working_context": write}
@@ -193,10 +197,12 @@ class EditableContext(AgentMiddleware[Any]):
         self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
     ) -> ModelResponse:
         state = cast(ContextState, request.state)
+        self.digest = None
         if state.get("_summarization_event") or request.messages != state["messages"]:
             return handler(request)
         messages = project(request.messages, state["working_context"]["refs"])
         raw = json.dumps(transcript(messages), ensure_ascii=False).encode()
         if self.backend.upload_files([(self.path, raw)])[0].error:
             raise RuntimeError("Cannot materialize working context")
+        self.digest = sha256(raw).digest()
         return handler(request.override(messages=messages))

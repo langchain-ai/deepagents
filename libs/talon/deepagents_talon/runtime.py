@@ -128,6 +128,7 @@ from deepagents_talon.observability import (
     stable_log_ref,
 )
 from deepagents_talon.planner import (
+    EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_CHECK,
@@ -2009,7 +2010,7 @@ class DeepAgentRuntime:
                 "direction, not routine narration. Give the final answer normally."
             ),
         }[self.verbosity]
-        parts = [prompt, progress]
+        parts = [prompt, progress, EXTERNAL_CODING_HANDOFF_INSTRUCTIONS]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         elif self._uses_default_backend:

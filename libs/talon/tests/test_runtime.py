@@ -254,7 +254,12 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
     graph = RecordingGraph()
     assistant_dir = tmp_path / "assistant"
     assistant_dir.mkdir()
-    (assistant_dir / "AGENTS.md").write_text("assistant instructions", encoding="utf-8")
+    instructions = assistant_dir / "AGENTS.md"
+    custom = (
+        "assistant instructions\n\n"
+        "Do not use shell tools to work around unavailable web or SaaS integrations."
+    )
+    instructions.write_text(custom, encoding="utf-8")
 
     def fake_create_deep_agent(**kwargs: Any) -> RecordingGraph:
         captured.update(kwargs)
@@ -276,7 +281,12 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
 
     assert isinstance(captured["backend"], CompositeBackend)
     assert captured["checkpointer"] is runtime.checkpointer
-    assert captured["system_prompt"].startswith("assistant instructions\n\n")
+    prompt = captured["system_prompt"]
+    assert prompt.startswith(f"{custom}\n\n")
+    assert "when they conflict with the assistant's base instructions" in prompt
+    assert "existing authenticated session within that scope" in prompt
+    assert "delegate separable research threads early" in prompt
+    assert instructions.read_text(encoding="utf-8") == custom
     assert "uv run python" in captured["system_prompt"]
     assert "uvx" in captured["system_prompt"]
     assert captured["skills"] == [str(assistant_dir / "skills")]

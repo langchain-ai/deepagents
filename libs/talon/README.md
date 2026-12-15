@@ -654,8 +654,13 @@ launch-time additions apply only to that task. Main retains filesystem, action t
 approval controls, chooses placement from the workflow, and mediates minimal
 internal-to-external context.
 
+At startup, Talon supplies the current packaged retrieval and early research
+delegation rules in the main system prompt. These rules take precedence over
+conflicting instructions in a customized `AGENTS.md`, including legacy blanket
+bans on shell retrieval. Talon preserves the file and its unrelated instructions.
+
 Existing files are unchanged; missing research definitions are installed automatically.
-Review the packaged `deepagents_talon/defaults/` files,
+For other prompt updates, review the packaged `deepagents_talon/defaults/` files,
 back up affected instructions, and merge the selected changes without replacing custom
 content. Call `reload_subagent_configuration` and inspect `get_agent_tools`; roll back
 by restoring those files and reloading. Include restored capabilities in the rollback

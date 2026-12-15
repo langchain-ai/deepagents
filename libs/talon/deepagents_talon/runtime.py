@@ -203,6 +203,8 @@ MCP_EAGER_TOOL_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"
 DEFAULT_EAGER_MCP_TOOL_LIMIT = 10
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
+_RESEARCH_RULES_HEADING = "## Talon retrieval and early research delegation rules"
+
 _LOCAL_SHELL_PROMPT = (
     "## Local shell\n\n"
     "Always prefer `uv run` for Python commands, including `uv run python -c '...'` "
@@ -1992,6 +1994,20 @@ class DeepAgentRuntime:
 
     def _resolve_system_prompt(self) -> str | None:
         prompt = self._base_system_prompt()
+        packaged = Path(__file__).with_name("defaults") / "AGENTS.md"
+        _, rules = packaged.read_text(encoding="utf-8").split(_RESEARCH_RULES_HEADING, 1)
+        rules = rules.strip()
+        managed = (
+            f"{_RESEARCH_RULES_HEADING}\n\n"
+            "Follow these rules when they conflict with the assistant's base instructions, "
+            "including older shell retrieval restrictions in AGENTS.md.\n\n"
+            f"{rules}"
+        )
+        if prompt:
+            duplicates = {*rules.split("\n\n"), _RESEARCH_RULES_HEADING}
+            prompt = "\n\n".join(
+                part for part in prompt.strip().split("\n\n") if part not in duplicates
+            )
         progress = {
             1: (
                 "Do not send interim progress updates or narrate tool calls; "
@@ -2009,7 +2025,7 @@ class DeepAgentRuntime:
                 "direction, not routine narration. Give the final answer normally."
             ),
         }[self.verbosity]
-        parts = [prompt, progress]
+        parts = [prompt, managed, progress]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         elif self._uses_default_backend:

@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from rich.console import Console, ConsoleOptions, RenderResult
+    from rich.measure import Measurement
 
     from deepagents_code.output import OutputFormat
 
@@ -2275,6 +2277,39 @@ def get_thread_limit() -> int:
         return DEFAULT_THREAD_LIMIT
 
 
+class _TailTruncated:
+    """Rich renderable that drops characters from the left when too narrow.
+
+    Thread IDs are UUIDv7, so the leading characters encode the creation time
+    and are shared by threads created close together. The random tail is what
+    tells rows apart, so a narrow table keeps it and elides the head instead.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __rich_measure__(  # noqa: PLW3201  # Rich renderable protocol
+        self, console: Console, options: ConsoleOptions
+    ) -> Measurement:
+        from rich.measure import Measurement
+
+        return Measurement(min(len(self.text), 4), len(self.text))
+
+    def __rich_console__(  # noqa: PLW3201  # Rich renderable protocol
+        self, console: Console, options: ConsoleOptions
+    ) -> RenderResult:
+        from rich.text import Text
+
+        from deepagents_code.config import get_glyphs
+
+        text = self.text
+        width = options.max_width
+        if len(text) > width:
+            ellipsis = get_glyphs().ellipsis
+            text = ellipsis + text[len(text) - max(width - len(ellipsis), 0) :]
+        yield Text(text[-width:] if width > 0 else "", no_wrap=True)
+
+
 async def list_threads_command(
     agent_name: str | None = None,
     limit: int | None = None,
@@ -2444,7 +2479,7 @@ async def list_threads_command(
             )
         # Cells hold stored user data (prompts, paths, branch names); `Text`
         # renders them literally so brackets can't be parsed as markup.
-        table.add_row(*(Text(cell) for cell in row))
+        table.add_row(_TailTruncated(row[0]), *(Text(cell) for cell in row[1:]))
 
     console.print()
     console.print(table)

@@ -357,6 +357,7 @@ async def _agent_runtime(
         tools=mcp.tools,
         refresh_tools=mcp_provider.refresh_if_needed,
         reload_tools=mcp_provider.reload,
+        mcp_server_statuses=mcp_provider.server_statuses,
         assistant_dir=config.manifest_dir,
         load_subagents=load_async_subagents,
         cron_store=cron_store,

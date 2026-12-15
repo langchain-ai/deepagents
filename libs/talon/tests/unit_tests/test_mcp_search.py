@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from langchain_core.tools import StructuredTool
 
-from deepagents_talon.mcp_middleware import DeferredMCPMiddleware
+from deepagents_talon.mcp_middleware import DeferredMCPMiddleware, deferred_mcp_middleware
 
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
@@ -121,3 +121,33 @@ def test_search_default_and_custom_limits() -> None:
     assert search.invoke({"query": "records", "limit": 2}) == default[:2]
     assert len(search.invoke({"query": "records", "limit": 7})) == 7
     assert search.invoke({"query": "records", "limit": 0}) == []
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_discovery_reports_unavailable_servers(*, loaded: bool) -> None:
+    crm = {"server_name": "crm", "status": "unauthenticated", "reason": "Needs sign-in"}
+    archive = {"server_name": "archive", "status": "error", "reason": "Failed to load"}
+    statuses = (crm, archive)
+    tools = [_catalog_tool("find", "Find records")] if loaded else []
+    assert deferred_mcp_middleware(tools, enabled=False, server_statuses=lambda: statuses) is None
+    middleware = deferred_mcp_middleware(
+        tools, enabled=True, eager_tool_limit=1, server_statuses=lambda: statuses
+    )
+    assert middleware is not None
+    discovery = {item.name: item for item in middleware.tools}
+    search = discovery["search_mcp_tools"]
+    listing = discovery["list_mcp_tools"]
+    crm_notice = {"type": "unavailable_server", **crm}
+    archive_notice = {"type": "unavailable_server", **archive}
+    assert search.invoke({"query": "unknown"}) == [crm_notice, archive_notice]
+    assert search.invoke({"query": "+CRM records", "limit": 1}) == (
+        [{"name": "find", "summary": "Find records"}, crm_notice]
+        if loaded
+        else [crm_notice, archive_notice]
+    )
+    assert listing.invoke({}) == {
+        "tools_by_server": {"crm": ["find"]} if loaded else {},
+        "unavailable_servers": [crm, archive],
+    }
+    statuses = ()
+    assert listing.invoke({}) == ({"crm": ["find"]} if loaded else {})

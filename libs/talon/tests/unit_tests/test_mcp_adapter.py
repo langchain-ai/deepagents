@@ -85,7 +85,7 @@ def _graph(tools: list[BaseTool]) -> CompiledStateGraph:
 
 def _mcp_env(setting: str | None) -> dict[str, str]:
     """Always defer MCP tools unless the setting selects the default eager limit."""
-    if setting == "default-limit":
+    if setting in {"default-limit", "unavailable"}:
         return {}
     env = {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "0"}
     if setting is not None:
@@ -282,7 +282,7 @@ async def test_mcp_binding_preserves_optional_nested_schema(
     ("provider", "responses"),
     [("openai", None), ("openai", True), ("openai", False), ("anthropic", None)],
 )
-@pytest.mark.parametrize("setting", [None, "1", "0", "default-limit"])
+@pytest.mark.parametrize("setting", [None, "1", "0", "default-limit", "unavailable"])
 async def test_runtime_discovers_and_executes_mcp_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -327,8 +327,11 @@ async def test_runtime_discovers_and_executes_mcp_tool(
         selected = any(
             isinstance(msg, ToolMessage) and msg.tool_call_id == "select" for msg in messages
         )
-        eager = setting in {"0", "default-limit"}
-        assert discovery.intersection(functions) == (set() if eager else discovery)
+        eager = setting in {"0", "default-limit", "unavailable"}
+        expected = discovery - {"select_mcp_tools"} if setting == "unavailable" else discovery
+        assert discovery.intersection(functions) == (
+            set() if eager and setting != "unavailable" else expected
+        )
         assert ("remote_search" in functions) is (eager or selected)
         assert not any(fn.get("defer_loading") for fn in functions.values())
         if "remote_search" in functions and responses is True:
@@ -361,6 +364,17 @@ async def test_runtime_discovers_and_executes_mcp_tool(
         assistant_dir=tmp_path,
         env=_mcp_env(setting),
         tools=loaded.tools,
+        mcp_server_statuses=lambda: (
+            (
+                {
+                    "server_name": "archive",
+                    "status": "unauthenticated",
+                    "reason": "MCP server needs authentication",
+                },
+            )
+            if setting == "unavailable"
+            else ()
+        ),
         middleware=(talon_mcp_middleware(),),
         include_web_tools=False,
         skills=(),

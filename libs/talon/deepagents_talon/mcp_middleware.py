@@ -72,14 +72,16 @@ def deferred_mcp_middleware(
     *,
     enabled: bool,
     eager_tool_limit: int = 0,
+    server_statuses: Callable[[], tuple[dict[str, object], ...]] | None = None,
 ) -> DeferredMCPMiddleware | None:
-    """Install local discovery only when the eligible catalog exceeds the eager limit."""
+    """Install local discovery for deferred tools or configured server status."""
     if not enabled:
         return None
     tools = list(tools)
-    if len(_ordinary_mcp_tools(tools)) <= eager_tool_limit:
+    defer = len(_ordinary_mcp_tools(tools)) > eager_tool_limit
+    if not defer and not (server_statuses and server_statuses()):
         return None
-    return DeferredMCPMiddleware(tools)
+    return DeferredMCPMiddleware(tools, server_statuses=server_statuses, defer=defer)
 
 
 def _merge_selections(current: dict[str, int] | list[str], added: dict[str, int]) -> dict[str, int]:
@@ -115,39 +117,65 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
 
     state_schema = _DeferredMCPState
 
-    def __init__(self, tools: Iterable[object]) -> None:
+    def __init__(
+        self,
+        tools: Iterable[object],
+        *,
+        server_statuses: Callable[[], tuple[dict[str, object], ...]] | None = None,
+        defer: bool = True,
+    ) -> None:
         super().__init__()
+        self._server_statuses = server_statuses
         self.catalog: dict[str, list[str]] = {}
+        self._catalog_names: set[str] = set()
         self.names: set[str] = set()
         self._read_carryover: set[str] = set()
         eligible = []
         for item in _ordinary_mcp_tools(tools):
             server = (item.metadata or {}).get("_deepagents_talon_mcp_server", "MCP")
             self.catalog.setdefault(server, []).append(item.name)
-            self.names.add(item.name)
-            if _eligible_for_read_carryover(item):
+            self._catalog_names.add(item.name)
+            if defer and _eligible_for_read_carryover(item):
                 self._read_carryover.add(item.name)
             eligible.append((item, server))
-        self.tools = (
-            [self._list_tool(), self._search_tool(eligible), self._select_tool()]
-            if eligible
-            else []
+        self.names = self._catalog_names.copy() if defer else set()
+        self._discovery_tools = (
+            [self._list_tool(), self._search_tool(eligible)] if eligible or server_statuses else []
         )
+        self.tools = (
+            [*self._discovery_tools, self._select_tool()] if self.names else self._discovery_tools
+        )
+
+    def _unavailable_servers(self) -> list[dict[str, object]]:
+        statuses = self._server_statuses() if self._server_statuses else ()
+        return [
+            {key: status[key] for key in ("server_name", "status", "reason")}
+            for status in statuses
+            if status["status"] != "ok"
+        ]
 
     def _visible_names(self) -> set[str] | frozenset[str]:
         turn = DEFERRED_MCP_TURN.get()
-        return turn.available if turn is not None and turn.available is not None else self.names
+        return (
+            turn.available
+            if turn is not None and turn.available is not None
+            else self._catalog_names
+        )
 
     def _list_tool(self) -> BaseTool:
         @tool
-        def list_mcp_tools() -> dict[str, list[str]]:
-            """List exact MCP tool names by server. Use select_mcp_tools before calling them."""
+        def list_mcp_tools() -> dict[str, object]:
+            """List MCP tools by server and include unavailable server notices."""
             visible = self._visible_names()
-            return {
+            catalog = {
                 server: matches
                 for server, names in self.catalog.items()
                 if (matches := [name for name in names if name in visible])
             }
+            unavailable = self._unavailable_servers()
+            if unavailable:
+                return {"tools_by_server": catalog, "unavailable_servers": unavailable}
+            return dict(catalog)
 
         return list_mcp_tools
 
@@ -155,14 +183,26 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         index = MCPKeywordIndex(eligible)
 
         @tool
-        def search_mcp_tools(query: str, limit: int = 5) -> list[dict[str, str]]:
-            """Find MCP tools by keyword (+term is required), then use select_mcp_tools."""
+        def search_mcp_tools(query: str, limit: int = 5) -> list[dict[str, object]]:
+            """Find MCP tools by keyword (+term required) and include unavailable server notices."""
             visible = self._visible_names()
-            if visible == self.names:
-                return index.search(query, limit)
-            return MCPKeywordIndex(
-                [(item, server) for item, server in eligible if item.name in visible]
-            ).search(query, limit)
+            scoped_index = (
+                index
+                if visible == self._catalog_names
+                else MCPKeywordIndex(
+                    [(item, server) for item, server in eligible if item.name in visible]
+                )
+            )
+            matches: list[dict[str, object]] = [
+                dict(match) for match in scoped_index.search(query, limit)
+            ]
+            terms = {word.removeprefix("+").casefold() for word in query.split()}
+            notices = [
+                {"type": "unavailable_server", **status}
+                for status in self._unavailable_servers()
+                if not matches or str(status["server_name"]).casefold() in terms
+            ]
+            return [*matches, *notices]
 
         return search_mcp_tools
 
@@ -272,11 +312,16 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
             selected = request.state.get("talon_mcp_selection", {})
             bindings = [deferred[name] for name in selected if name in deferred]
             if record:
-                turn.available = frozenset(deferred)
+                turn.available = frozenset(
+                    item.name
+                    for item in request.tools
+                    if isinstance(item, BaseTool) and item.name in self._catalog_names
+                )
                 turn.active = frozenset(item.name for item in bindings)
             tools.extend(bindings)
         if not deferred:
-            tools = [item for item in tools if item not in self.tools]
+            discovery = self._discovery_tools if self._unavailable_servers() else ()
+            tools = [item for item in tools if item not in self.tools or item in discovery]
         return request.override(tools=tools)
 
     async def awrap_model_call(

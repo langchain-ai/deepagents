@@ -363,6 +363,10 @@ class MCPToolProvider:
             status.update(status="unauthenticated", reason="MCP server needs authentication")
         return status
 
+    def server_statuses(self) -> tuple[dict[str, object], ...]:
+        """Return effective server statuses with sanitized reasons."""
+        return tuple(self._server_status(server) for server in self._servers.values())
+
     def _status_tool(self) -> BaseTool:
         @tool(
             "get_mcp_server_status",
@@ -377,7 +381,7 @@ class MCPToolProvider:
             *, server_name: str | None = None
         ) -> tuple[dict[str, object], ...] | dict[str, object]:
             if server_name is None:
-                return tuple(self._server_status(server) for server in self._servers.values())
+                return self.server_statuses()
             server = self._servers.get(server_name)
             if server is None:
                 return {"server_name": server_name, "status": "unknown"}

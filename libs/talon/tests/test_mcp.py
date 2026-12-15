@@ -52,6 +52,7 @@ from deepagents_talon.mcp_auth import (
     _no_authorization_channel_error,
     _present_device_code,
 )
+from deepagents_talon.mcp_middleware import DeferredMCPMiddleware
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -393,11 +394,27 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
         "reason": "MCP server needs authentication",
     }
 
+    discovery = {
+        tool.name: tool
+        for tool in DeferredMCPMiddleware(
+            tools.values(), server_statuses=provider.server_statuses
+        ).tools
+    }
+    search = discovery["search_mcp_tools"]
+    assert search.invoke({"query": "missing"}) == []
     assert status.invoke({}) == (ok,)
     with pytest.raises(RuntimeError, match="wrapped tool error containing private details"):
         await tools["remote_read"].ainvoke({})
     assert status.invoke({}) == (login_required,)
     assert status.invoke({"server_name": "remote"}) == login_required
+    assert search.invoke({"query": "missing"}) == [
+        {
+            "type": "unavailable_server",
+            "server_name": "remote",
+            "status": "unauthenticated",
+            "reason": "MCP server needs authentication",
+        }
+    ]
 
     available = False
     assert await provider.refresh_if_needed() is not None
@@ -406,6 +423,7 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     available = True
     await provider.reload()
     assert status.invoke({}) == (ok,)
+    assert search.invoke({"query": "missing"}) == []
 
 
 async def test_mcp_edits_refresh_once_at_turn_end(tmp_path: Path) -> None:

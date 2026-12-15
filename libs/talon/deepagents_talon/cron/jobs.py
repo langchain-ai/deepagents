@@ -30,7 +30,7 @@ from deepagents_talon.interfaces import normalize_goal
 from deepagents_talon.timezones import TimeZoneError, resolve_zone
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from zoneinfo import ZoneInfo
 
     from deepagents_talon.cron.expression import CronExpression
@@ -970,34 +970,17 @@ class CronJobStore:
             CronJobError: If the options do not fit the schedule, no run falls
                 before `until`, or a skill name is invalid.
         """
-        pinned = pinned_skills(skills)
-        with self._lock:
-            current = _coerce_utc(now)
-            repeat = _resolve_repeat(schedule, repeat_times)
-            until = None if until is None else _coerce_utc(until)
-            next_run_at = _first_run_at(schedule, current)
-            _check_until(schedule, next_run_at, until, allow_one_shot=True)
-            job = CronJob(
-                id=uuid.uuid4().hex[:12],
-                assistant_id=self.assistant_id,
-                name=name,
-                prompt=prompt,
-                schedule=schedule,
-                repeat=repeat,
-                enabled=True,
-                created_at=current,
-                next_run_at=next_run_at,
-                last_run_at=None,
-                last_status=None,
-                last_error=None,
-                origin=origin,
-                until=until,
-                deliver_to=deliver_to,
-                skills=pinned,
-            )
-            jobs = [*self.list_jobs(), job]
-            self._write_jobs(jobs)
-            return job
+        return self._create_job(
+            name=name,
+            prompt=prompt,
+            schedule=schedule,
+            origin=origin,
+            repeat_times=repeat_times,
+            until=until,
+            deliver_to=deliver_to,
+            skills=pinned_skills(skills),
+            now=now,
+        )
 
     def list_jobs(self, *, origin: CronOrigin | None = None) -> list[CronJob]:
         """List jobs, optionally scoped to an origin conversation.
@@ -1044,33 +1027,17 @@ class CronJobStore:
             CronJobError: If the schedule violates the 5-minute spacing floor or
                 options do not fit the schedule.
         """
-        with self._lock:
-            current = _coerce_utc(now)
-            repeat = _resolve_repeat(schedule, repeat_times)
-            until = None if until is None else _coerce_utc(until)
-            next_run_at = _first_run_at(schedule, current)
-            _check_planner_wake_spacing(schedule, current, next_run_at)
-            _check_until(schedule, next_run_at, until)
-            job = CronJob(
-                id=uuid.uuid4().hex[:12],
-                assistant_id=self.assistant_id,
-                name=name,
-                prompt=prompt,
-                schedule=schedule,
-                repeat=repeat,
-                enabled=True,
-                created_at=current,
-                next_run_at=next_run_at,
-                last_run_at=None,
-                last_status=None,
-                last_error=None,
-                origin=PLANNER_WAKE_ORIGIN,
-                until=until,
-                planner_wake=True,
-                goal=normalize_goal(goal),
-            )
-            self._write_jobs([*self.list_jobs(), job])
-            return job
+        return self._create_job(
+            name=name,
+            prompt=prompt,
+            schedule=schedule,
+            origin=PLANNER_WAKE_ORIGIN,
+            repeat_times=repeat_times,
+            until=until,
+            planner_wake=True,
+            goal=goal,
+            now=now,
+        )
 
     def list_planner_wakes(self, *, goal: str | None = None) -> list[CronJob]:
         """List stored Planner Wakes, optionally filtered by `goal` label.
@@ -1124,37 +1091,24 @@ class CronJobStore:
         Raises:
             CronJobError: If no Planner Wake matches or the schedule is invalid.
         """
-        with self._lock:
-            if until is not None and clear_until:
-                msg = "pass either until or clear_until, not both"
-                raise CronJobError(msg)
-            jobs = self.list_jobs()
-            current = _coerce_utc(now)
-            updated: CronJob | None = None
-            result: list[CronJob] = []
-            for job in jobs:
-                if job.id != job_id or not job.planner_wake:
-                    result.append(job)
-                    continue
-                updated = _apply_planner_wake_edit(
-                    job,
-                    current=current,
-                    prompt=prompt,
-                    schedule=schedule,
-                    goal=goal,
-                    clear_goal=clear_goal,
-                    name=name,
-                    enabled=enabled,
-                    repeat_times=repeat_times,
-                    until=until,
-                    clear_until=clear_until,
-                )
-                result.append(updated)
-            if updated is None:
-                msg = f"planner wake not found: {job_id}"
-                raise CronJobError(msg)
-            self._write_jobs(result)
-            return updated
+        _check_until_edit(until, clear_until=clear_until)
+        return self._mutate_job(
+            job_id,
+            planner_wake=True,
+            now=now,
+            edit=functools.partial(
+                _apply_job_edit,
+                name=name,
+                prompt=prompt,
+                schedule=schedule,
+                enabled=enabled,
+                repeat_times=repeat_times,
+                until=until,
+                clear_until=clear_until,
+                goal=goal,
+                clear_goal=clear_goal,
+            ),
+        )
 
     def remove_planner_wake(self, job_id: str) -> CronJob:
         """Remove a Planner Wake by identifier.
@@ -1168,20 +1122,7 @@ class CronJobStore:
         Raises:
             CronJobError: If no Planner Wake matches `job_id`.
         """
-        with self._lock:
-            jobs = self.list_jobs()
-            removed: CronJob | None = None
-            result: list[CronJob] = []
-            for job in jobs:
-                if job.id == job_id and job.planner_wake:
-                    removed = job
-                    continue
-                result.append(job)
-            if removed is None:
-                msg = f"planner wake not found: {job_id}"
-                raise CronJobError(msg)
-            self._write_jobs(result)
-            return removed
+        return self._mutate_job(job_id, planner_wake=True)
 
     def pause_planner_wakes(self) -> int:
         """Pause all active Planner Wakes for `/planner off`, leaving user crons untouched.
@@ -1300,55 +1241,24 @@ class CronJobStore:
                 before `until`, or a skill name is invalid.
         """
         pinned = None if skills is None else pinned_skills(skills)
-        with self._lock:
-            if until is not None and clear_until:
-                msg = "pass either until or clear_until, not both"
-                raise CronJobError(msg)
-            jobs = self.list_jobs()
-            updated: CronJob | None = None
-            current = _coerce_utc(now)
-            result: list[CronJob] = []
-            for job in jobs:
-                if (
-                    job.id != job_id
-                    or job.planner_wake
-                    or not _same_origin_scope(job.origin, origin)
-                ):
-                    result.append(job)
-                    continue
-                next_run_at = (
-                    _first_run_at(schedule, current) if schedule is not None else job.next_run_at
-                )
-                new_schedule = schedule or job.schedule
-                new_repeat = _resolve_repeat(new_schedule, repeat_times, current=job.repeat)
-                new_until = _edited_until(job.until, until, clear=clear_until)
-                if enabled and new_schedule.kind == "one_shot" and next_run_at is None:
-                    msg = "set a new schedule to enable a one-shot with no pending run"
-                    raise CronJobError(msg)
-                reset = schedule is not None or (enabled is False and job.claimed_at is not None)
-                if next_run_at is not None and (schedule is not None or not job.occurrence_id):
-                    _check_until(new_schedule, next_run_at, new_until, allow_one_shot=True)
-                updated = replace(
-                    job,
-                    name=job.name if name is None else name,
-                    prompt=job.prompt if prompt is None else prompt,
-                    schedule=new_schedule,
-                    repeat=new_repeat,
-                    enabled=job.enabled if enabled is None else enabled,
-                    next_run_at=next_run_at,
-                    claimed_at=None if reset and job.occurrence_id else job.claimed_at,
-                    occurrence_id=None if reset else job.occurrence_id,
-                    attempt=0 if reset else job.attempt,
-                    until=new_until,
-                    deliver_to=job.deliver_to if deliver_to is None else deliver_to,
-                    skills=job.skills if pinned is None else pinned,
-                )
-                result.append(updated)
-            if updated is None:
-                msg = f"cron job not found in current conversation: {job_id}"
-                raise CronJobError(msg)
-            self._write_jobs(result)
-            return updated
+        _check_until_edit(until, clear_until=clear_until)
+        return self._mutate_job(
+            job_id,
+            origin=origin,
+            now=now,
+            edit=functools.partial(
+                _apply_job_edit,
+                name=name,
+                prompt=prompt,
+                schedule=schedule,
+                enabled=enabled,
+                repeat_times=repeat_times,
+                until=until,
+                clear_until=clear_until,
+                deliver_to=deliver_to,
+                skills=pinned,
+            ),
+        )
 
     def remove_job(self, job_id: str, *, origin: CronOrigin) -> CronJob:
         """Remove a job within the current conversation scope.
@@ -1363,24 +1273,7 @@ class CronJobStore:
         Raises:
             CronJobError: If no scoped job matches.
         """
-        with self._lock:
-            jobs = self.list_jobs()
-            removed: CronJob | None = None
-            result: list[CronJob] = []
-            for job in jobs:
-                if (
-                    job.id == job_id
-                    and not job.planner_wake
-                    and _same_origin_scope(job.origin, origin)
-                ):
-                    removed = job
-                    continue
-                result.append(job)
-            if removed is None:
-                msg = f"cron job not found in current conversation: {job_id}"
-                raise CronJobError(msg)
-            self._write_jobs(result)
-            return removed
+        return self._mutate_job(job_id, origin=origin)
 
     def advance_next_run(self, job_id: str, *, now: datetime | None = None) -> CronJob | None:
         """Claim a due job; only ordinary cron advances before execution.
@@ -1684,6 +1577,88 @@ class CronJobStore:
                 self._write_jobs(kept)
             return removed
 
+    def _create_job(  # noqa: PLR0913  # initializes the shared persisted job fields
+        self,
+        *,
+        name: str,
+        prompt: str,
+        schedule: CronSchedule,
+        origin: CronOrigin,
+        repeat_times: int | None,
+        until: datetime | None,
+        now: datetime | None,
+        deliver_to: DeliverTo = "channel",
+        skills: tuple[str, ...] = (),
+        planner_wake: bool = False,
+        goal: str | None = None,
+    ) -> CronJob:
+        with self._lock:
+            current = _coerce_utc(now)
+            repeat = _resolve_repeat(schedule, repeat_times)
+            until = None if until is None else _coerce_utc(until)
+            next_run_at = _first_run_at(schedule, current)
+            if planner_wake:
+                _check_planner_wake_spacing(schedule, current, next_run_at)
+            _check_until(schedule, next_run_at, until, allow_one_shot=not planner_wake)
+            job = CronJob(
+                id=uuid.uuid4().hex[:12],
+                assistant_id=self.assistant_id,
+                name=name,
+                prompt=prompt,
+                schedule=schedule,
+                repeat=repeat,
+                enabled=True,
+                created_at=current,
+                next_run_at=next_run_at,
+                last_run_at=None,
+                last_status=None,
+                last_error=None,
+                origin=origin,
+                until=until,
+                deliver_to=deliver_to,
+                skills=skills,
+                planner_wake=planner_wake,
+                goal=normalize_goal(goal) if planner_wake else None,
+            )
+            self._write_jobs([*self.list_jobs(), job])
+            return job
+
+    def _mutate_job(
+        self,
+        job_id: str,
+        *,
+        origin: CronOrigin = PLANNER_WAKE_ORIGIN,
+        planner_wake: bool = False,
+        now: datetime | None = None,
+        edit: Callable[[datetime, CronJob], CronJob] | None = None,
+    ) -> CronJob:
+        """Edit or remove matching records in a single read-modify-write."""
+        with self._lock:
+            jobs = self.list_jobs()
+            apply = None if edit is None else functools.partial(edit, _coerce_utc(now))
+            changed: CronJob | None = None
+            result: list[CronJob] = []
+            for job in jobs:
+                if (
+                    job.id != job_id
+                    or job.planner_wake != planner_wake
+                    or (not planner_wake and not _same_origin_scope(job.origin, origin))
+                ):
+                    result.append(job)
+                    continue
+                changed = job if apply is None else apply(job)
+                if apply is not None:
+                    result.append(changed)
+            if changed is None:
+                msg = (
+                    f"planner wake not found: {job_id}"
+                    if planner_wake
+                    else f"cron job not found in current conversation: {job_id}"
+                )
+                raise CronJobError(msg)
+            self._write_jobs(result)
+            return changed
+
     def _read_jobs(self) -> list[CronJob]:
         """Return the stored jobs, reparsing only when the file changed.
 
@@ -1838,12 +1813,10 @@ def _is_expired(job: CronJob, now: datetime) -> bool:
     return job.until is not None and now - _UNTIL_GRACE > job.until
 
 
-def _edited_until(
-    current: datetime | None, replacement: datetime | None, *, clear: bool
-) -> datetime | None:
-    if clear:
-        return None
-    return current if replacement is None else _coerce_utc(replacement)
+def _check_until_edit(until: datetime | None, *, clear_until: bool) -> None:
+    if until is not None and clear_until:
+        msg = "pass either until or clear_until, not both"
+        raise CronJobError(msg)
 
 
 def _resolve_repeat(
@@ -1859,41 +1832,61 @@ def _resolve_repeat(
     return CronRepeat(times=repeat_times)
 
 
-def _apply_planner_wake_edit(  # noqa: PLR0913  # applies optional editable wake fields
+def _apply_job_edit(  # noqa: PLR0913  # applies the optional editable job fields
+    current: datetime,
     job: CronJob,
     *,
-    current: datetime,
+    name: str | None,
     prompt: str | None,
     schedule: CronSchedule | None,
-    goal: str | None,
-    clear_goal: bool,
-    name: str | None,
     enabled: bool | None,
     repeat_times: int | None,
     until: datetime | None,
     clear_until: bool,
+    goal: str | None = None,
+    clear_goal: bool = False,
+    deliver_to: DeliverTo | None = None,
+    skills: tuple[str, ...] | None = None,
 ) -> CronJob:
     next_run_at = _first_run_at(schedule, current) if schedule is not None else job.next_run_at
     new_schedule = schedule or job.schedule
-    if schedule is not None and next_run_at is not None:
+    if job.planner_wake and schedule is not None and next_run_at is not None:
         _check_planner_wake_spacing(new_schedule, current, next_run_at)
-    new_repeat = _resolve_repeat(new_schedule, repeat_times, current=job.repeat)
-    new_until = _edited_until(job.until, until, clear=clear_until)
-    if next_run_at is not None:
-        _check_until(new_schedule, next_run_at, new_until)
-    new_goal = None if clear_goal else (job.goal if goal is None else normalize_goal(goal))
+    repeat = _resolve_repeat(new_schedule, repeat_times, current=job.repeat)
+    new_until = None if clear_until else (job.until if until is None else _coerce_utc(until))
+    if job.planner_wake:
+        if next_run_at is not None:
+            _check_until(new_schedule, next_run_at, new_until)
+        new_goal = None if clear_goal else (job.goal if goal is None else normalize_goal(goal))
+        claimed_at = job.claimed_at if schedule is None else None
+        paused = job.paused_by_planner_off if enabled is None else False
+        reset_occurrence = False
+    else:
+        if enabled and new_schedule.kind == "one_shot" and next_run_at is None:
+            msg = "set a new schedule to enable a one-shot with no pending run"
+            raise CronJobError(msg)
+        reset_occurrence = schedule is not None or (enabled is False and job.claimed_at is not None)
+        if next_run_at is not None and (schedule is not None or not job.occurrence_id):
+            _check_until(new_schedule, next_run_at, new_until, allow_one_shot=True)
+        claimed_at = None if reset_occurrence and job.occurrence_id else job.claimed_at
+        new_goal = job.goal
+        paused = job.paused_by_planner_off
     return replace(
         job,
         name=job.name if name is None else name,
         prompt=job.prompt if prompt is None else prompt,
         schedule=new_schedule,
-        repeat=new_repeat,
+        repeat=repeat,
         enabled=job.enabled if enabled is None else enabled,
         next_run_at=next_run_at,
-        claimed_at=job.claimed_at if schedule is None else None,
+        claimed_at=claimed_at,
+        occurrence_id=None if reset_occurrence else job.occurrence_id,
+        attempt=0 if reset_occurrence else job.attempt,
         until=new_until,
+        deliver_to=job.deliver_to if deliver_to is None else deliver_to,
+        skills=job.skills if skills is None else skills,
         goal=new_goal,
-        paused_by_planner_off=False if enabled is not None else job.paused_by_planner_off,
+        paused_by_planner_off=paused,
     )
 
 

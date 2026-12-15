@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from textual.color import Color as TColor
 from textual.content import Content
@@ -244,6 +244,7 @@ class WelcomeBanner(Static):
         self._mcp_unauthenticated = mcp_unauthenticated
         self._mcp_errored = mcp_errored
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
+        self._mcp_tool_mode: Literal["native", "eager"] | None = None
         self._hide_langsmith_tracing = is_env_truthy(HIDE_LANGSMITH_TRACING)
         self._project_name: str | None = (
             None if self._hide_langsmith_tracing else get_langsmith_project_name()
@@ -401,6 +402,18 @@ class WelcomeBanner(Static):
         self._mcp_unauthenticated = mcp_unauthenticated
         self._mcp_errored = mcp_errored
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
+        self.update(self._build_banner())
+
+    def set_mcp_tool_mode(self, mode: Literal["native", "eager"] | None) -> None:
+        """Show whether MCP tools are deferred behind native tool search.
+
+        Args:
+            mode: `native` when MCP tools load on demand, `eager` when every
+                request sends them in full, or `None` to show the count alone.
+        """
+        if mode == self._mcp_tool_mode:
+            return
+        self._mcp_tool_mode = mode
         self.update(self._build_banner())
 
     async def on_click(self, event: Click) -> None:
@@ -571,12 +584,15 @@ class WelcomeBanner(Static):
                 bold=ansi,
                 underline=True,
             ) + TStyle.from_meta({_MCP_TOOL_COUNT_META: True})
-            rows.append(
-                [
-                    ("mcp:       ", "dim"),
-                    (f"{self._mcp_tool_count} {label}", count_style),
-                ]
-            )
+            mcp_row: list[tuple[str, str | TStyle]] = [
+                ("mcp:       ", "dim"),
+                (f"{self._mcp_tool_count} {label}", count_style),
+            ]
+            if self._mcp_tool_mode == "native":
+                mcp_row.append(("  deferred, loaded via tool search", "dim"))
+            elif self._mcp_tool_mode == "eager":
+                mcp_row.append(("  sent with every request", "dim"))
+            rows.append(mcp_row)
 
         for index, row in enumerate(rows):
             parts.append("\n\n" if index == 0 else "\n")

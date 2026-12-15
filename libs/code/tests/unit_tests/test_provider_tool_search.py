@@ -592,3 +592,97 @@ def test_reads_and_formats_summary(raw: object, expected: str | None) -> None:
     else:
         assert summary is not None
         assert format_tool_search_summary(summary) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "endpoint", "capability", "use_responses_api", "expected"),
+    [
+        ("openai", "gpt-6.2-sol", None, None, None, "openai"),
+        (
+            "openai",
+            "openai/gpt-6.2-sol",
+            "https://api.openai.com/v1",
+            None,
+            None,
+            "openai",
+        ),
+        ("openai", "gpt-6.2-sol", None, None, False, None),
+        ("openai", "gpt-4.1", None, None, None, None),
+        ("openai", "gpt-4.1", "https://proxy.example.com/v1", True, None, "openai"),
+        ("openai", "gpt-6.2-sol", "https://proxy.example.com/v1", None, None, None),
+        ("openai", "gpt-6.2-sol", None, False, None, None),
+        ("anthropic", "claude-opus-5-5", None, None, None, "anthropic"),
+        (
+            "anthropic",
+            "claude-opus-5-5",
+            "https://gateway.smith.langchain.com/anthropic",
+            None,
+            None,
+            "anthropic",
+        ),
+        ("anthropic", "claude-opus-4-1", None, None, None, None),
+        ("google_genai", "gemini-3.6-flash", None, True, None, None),
+    ],
+)
+def test_native_search_provider(
+    kind: str,
+    name: str,
+    endpoint: str | None,
+    capability: bool | None,
+    use_responses_api: bool | None,
+    expected: str | None,
+) -> None:
+    from deepagents_code.provider_tool_search import native_search_provider
+
+    assert (
+        native_search_provider(
+            kind,
+            name,
+            endpoint=endpoint,
+            capability=capability,
+            use_responses_api=use_responses_api,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "env", "expected"),
+    [
+        ("openai:gpt-6.2-sol", {}, "native"),
+        ("openai:gpt-4.1", {}, "eager"),
+        ("anthropic:claude-opus-5-5", {}, "native"),
+        (
+            "openai:gpt-6.2-sol",
+            {"OPENAI_BASE_URL": "https://proxy.example.com/v1"},
+            "eager",
+        ),
+        ("openai:gpt-6.2-sol", {"DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH": "0"}, "eager"),
+        ("openai:gpt-6.2-sol", {"DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH": "1"}, None),
+        ("google_genai:gemini-3.6-flash", {}, None),
+        ("gpt-6.2-sol", {}, None),
+        (None, {}, None),
+    ],
+)
+def test_predict_tool_search_mode(
+    spec: str | None,
+    env: dict[str, str],
+    expected: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from deepagents_code.model_config import ModelConfig
+    from deepagents_code.provider_tool_search import predict_tool_search_mode
+
+    for name in (
+        "OPENAI_BASE_URL",
+        "DEEPAGENTS_CODE_OPENAI_BASE_URL",
+        "ANTHROPIC_BASE_URL",
+        "DEEPAGENTS_CODE_ANTHROPIC_BASE_URL",
+        "DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH",
+        "DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(ModelConfig, "load", classmethod(lambda cls: cls()))
+    assert predict_tool_search_mode(spec) == expected

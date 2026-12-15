@@ -4114,6 +4114,8 @@ class DeepAgentsApp(App):
         """MCP servers with disable-state changes waiting for reconnect."""
 
         self._mcp_tool_count = sum(len(s.tools) for s in (mcp_server_info or []))
+        self._recorded_tool_search_spec: str | None = None
+        """Model spec whose recorded tool-search split the banner shows."""
         """Total tool count across MCP servers, displayed in the status bar."""
 
         self._mcp_unauthenticated = sum(
@@ -7064,6 +7066,8 @@ class DeepAgentsApp(App):
             logger.warning("Welcome banner not found during MCP state refresh")
         except ScreenStackError:
             logger.debug("Screen stack empty during MCP state refresh", exc_info=True)
+        if self._mcp_tool_count:
+            self.call_later(self._predict_banner_tool_mode)
         self._sync_status_connection()
         # While MCP is still loading, an open `/mcp` keeps its connecting
         # placeholder; it is refreshed once the server reports a final list.
@@ -11347,6 +11351,7 @@ class DeepAgentsApp(App):
                 logger.warning("Could not refresh thread activity", exc_info=True)
         if self._lc_thread_id != thread_id:
             return
+        self._sync_banner_tool_mode_from_state(state_values)
         if cost is not None:
             self._set_session_cost(
                 cost["total"],
@@ -11356,6 +11361,18 @@ class DeepAgentsApp(App):
         else:
             self._sync_session_cost_from_state(state_values)
         self._sync_cache_state_from_state(state_values)
+
+    def _sync_banner_tool_mode_from_state(
+        self, state_values: Mapping[str, Any]
+    ) -> None:
+        """Replace the banner's predicted MCP mode with the latest recorded split."""
+        from deepagents_code.provider_tool_search import read_tool_search_summary
+
+        summary = read_tool_search_summary(state_values)
+        if summary is None:
+            return
+        self._recorded_tool_search_spec = self._effective_model_spec()
+        self._set_banner_tool_mode(summary["mode"])
 
     async def _read_thread_usage(
         self, thread_id: str
@@ -19904,12 +19921,8 @@ class DeepAgentsApp(App):
             return None
         from deepagents_code.provider_tool_search import read_tool_search_summary
 
-        try:
-            values = await self._get_thread_state_values(self._lc_thread_id)
-        except Exception:  # best-effort for context-usage displays
-            logger.debug("Failed to retrieve tool search summary", exc_info=True)
-            return None
-        return read_tool_search_summary(values)
+        usage = await self._read_thread_usage(self._lc_thread_id)
+        return None if usage is None else read_tool_search_summary(usage[0])
 
     async def _get_tool_search_line(self) -> str | None:
         """Describe how the latest model request exposed tools.
@@ -20787,6 +20800,32 @@ class DeepAgentsApp(App):
 
         return runtime_state.model_provider or None
 
+    async def _predict_banner_tool_mode(self) -> None:
+        """Label the banner's MCP count from configuration until a turn records it.
+
+        The recorded split wins for the model spec it was observed with; a
+        prediction only fills the gap before the first request on that spec.
+        """
+        from deepagents_code.provider_tool_search import predict_tool_search_mode
+
+        spec = self._effective_model_spec()
+        if spec is not None and spec == self._recorded_tool_search_spec:
+            return
+        try:
+            mode = await asyncio.to_thread(predict_tool_search_mode, spec)
+        except Exception:
+            logger.debug("Could not predict MCP tool search mode", exc_info=True)
+            mode = None
+        if spec != self._effective_model_spec():
+            return
+        self._set_banner_tool_mode(mode)
+
+    def _set_banner_tool_mode(self, mode: Literal["native", "eager"] | None) -> None:
+        try:
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_tool_mode(mode)
+        except NoMatches, ScreenStackError:
+            logger.debug("Welcome banner unavailable for MCP tool mode")
+
     def _sync_status_model(self) -> None:
         """Update model displays and the `/effort` hint for the active model."""
         from deepagents_code.config import runtime_state
@@ -20815,6 +20854,9 @@ class DeepAgentsApp(App):
                     "Failed to refresh /effort argument hint during model sync",
                     exc_info=True,
                 )
+        if self._mcp_tool_count:
+            # Off the first frame: the prediction imports model config.
+            self.call_later(self._predict_banner_tool_mode)
         try:
             banner = self.query_one("#welcome-banner", WelcomeBanner)
             banner.update_model(provider=provider, model=model)

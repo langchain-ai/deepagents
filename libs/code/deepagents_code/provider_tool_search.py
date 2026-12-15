@@ -133,57 +133,157 @@ def _loaded_class(module: str, name: str) -> type | None:
     return getattr(sys.modules.get(module), name, None)
 
 
-def _supported_provider(request: ModelRequest) -> str | None:
-    """Return a supported provider on direct or LangSmith native-format routes."""
-    model = request.model
-    profile = model.profile or {}
-    capability = profile.get("provider_tool_search")
+_OPENAI_SEARCH_MODELS = frozenset(
+    {
+        "gpt-5.4",
+        "gpt-5.5",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    }
+)
+_ANTHROPIC_SEARCH_MODELS = re.compile(
+    r"claude-(?:sonnet-4[.-][56]|opus-4[.-][5-8]|haiku-4[.-]5|"
+    r"(?:sonnet|opus|haiku)-5(?:[.-]5)?|(?:fable|mythos)-5(?:[.-]1)?)"
+    r"(?:-\d{8})?"
+)
+
+
+def native_search_provider(
+    kind: str,
+    name: str,
+    *,
+    endpoint: object,
+    capability: object = None,
+    use_responses_api: object = None,
+) -> str | None:
+    """Return the provider whose native tool search this model can use.
+
+    Args:
+        kind: `openai` for `ChatOpenAI`, `anthropic` for `ChatAnthropic`.
+        name: Model name, optionally prefixed with `openai/` or `anthropic/`.
+        endpoint: Configured base URL, or `None` for the provider default.
+        capability: The profile's `provider_tool_search` value, which overrides
+            the model and endpoint checks when it is a bool.
+        use_responses_api: `False` when OpenAI requests use Chat Completions.
+
+    Returns:
+        `openai` or `anthropic`, or `None` when MCP tools are sent in full.
+    """
     if capability is False:
-        return None
-    name = getattr(model, "model_name", None) or getattr(model, "model", "")
-    if not isinstance(name, str):
         return None
     # Upstream profiles lack a native tool-search capability, and the middleware
     # validates providers only. Keep model gates until upstream exposes one;
     # profile.provider_tool_search overrides automatic detection in the meantime.
-    model_type = type(model)
-    if model_type is _loaded_class("langchain_openai", "ChatOpenAI"):
-        endpoint = getattr(model, "openai_api_base", None)
+    if kind == "openai":
         if capability is not True and not _supported_endpoint(endpoint, "openai"):
             return None
-        if (
-            getattr(model, "use_responses_api", None) is False
-            or request.model_settings.get("use_responses_api") is False
-        ):
+        if use_responses_api is False:
             return None
-        if name.startswith("openai/"):
-            name = name.removeprefix("openai/")
-        if capability is True or name in {
-            "gpt-5.4",
-            "gpt-5.5",
-            "gpt-6-astra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-6.1-sol",
-            "gpt-6.2-astra",
-            "gpt-6.2-sol",
-            "gpt-6.3-astra",
-        }:
+        name = name.removeprefix("openai/")
+        if capability is True or name in _OPENAI_SEARCH_MODELS:
             return "openai"
-    if model_type is _loaded_class("langchain_anthropic", "ChatAnthropic"):
-        endpoint = getattr(model, "anthropic_api_url", None)
+    if kind == "anthropic":
         if capability is not True and not _supported_endpoint(endpoint, "anthropic"):
             return None
-        if name.startswith("anthropic/"):
-            name = name.removeprefix("anthropic/")
-        if capability is True or re.fullmatch(
-            r"claude-(?:sonnet-4[.-][56]|opus-4[.-][5-8]|haiku-4[.-]5|"
-            r"(?:sonnet|opus|haiku)-5(?:[.-]5)?|(?:fable|mythos)-5(?:[.-]1)?)"
-            r"(?:-\d{8})?",
-            name,
-        ):
+        name = name.removeprefix("anthropic/")
+        if capability is True or _ANTHROPIC_SEARCH_MODELS.fullmatch(name):
             return "anthropic"
     return None
+
+
+def _supported_provider(request: ModelRequest) -> str | None:
+    """Return a supported provider on direct or LangSmith native-format routes."""
+    model = request.model
+    profile = model.profile or {}
+    name = getattr(model, "model_name", None) or getattr(model, "model", "")
+    if not isinstance(name, str):
+        return None
+    model_type = type(model)
+    if model_type is _loaded_class("langchain_openai", "ChatOpenAI"):
+        use_responses_api = getattr(model, "use_responses_api", None)
+        if request.model_settings.get("use_responses_api") is False:
+            use_responses_api = False
+        return native_search_provider(
+            "openai",
+            name,
+            endpoint=getattr(model, "openai_api_base", None),
+            capability=profile.get("provider_tool_search"),
+            use_responses_api=use_responses_api,
+        )
+    if model_type is _loaded_class("langchain_anthropic", "ChatAnthropic"):
+        return native_search_provider(
+            "anthropic",
+            name,
+            endpoint=getattr(model, "anthropic_api_url", None),
+            capability=profile.get("provider_tool_search"),
+        )
+    return None
+
+
+def predict_tool_search_mode(
+    model_spec: str | None,
+) -> Literal["native", "eager"] | None:
+    """Predict, before any request, how a `provider:model` spec will expose MCP tools.
+
+    Mirrors the middleware's gate from configuration alone, for displays shown
+    before a request records the real split. Performs blocking config reads, so
+    call it off the event loop.
+
+    Returns:
+        `native` or `eager`, or `None` when the spec's provider or the client-side
+            dispatch mode leaves the outcome to the first request.
+    """
+    from deepagents_code.config_manifest import get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
+    from deepagents_code.model_config import ModelConfig
+
+    def enabled(key: str) -> bool:
+        option = get_option(key)
+        return bool(
+            option
+            and get_config_resolver().resolve_options((option,))[option.key].value
+        )
+
+    if not model_spec or ":" not in model_spec:
+        return None
+    try:
+        if enabled("models.mcp_tool_search_dispatch"):
+            return None
+        if not enabled("models.provider_tool_search"):
+            return "eager"
+        raw_provider, _, name = model_spec.partition(":")
+        provider = raw_provider.strip().lower()
+        if provider not in {"openai", "anthropic"}:
+            return None
+        config = ModelConfig.load()
+        kwargs = config.get_effective_kwargs(provider, model_name=name)
+        endpoint = (
+            kwargs.get("base_url")
+            if isinstance(kwargs, dict)
+            else config.get_base_url(provider)
+        )
+        capability = config.get_profile_overrides(provider, model_name=name).get(
+            "provider_tool_search"
+        )
+        use_responses_api = (
+            kwargs.get("use_responses_api") if isinstance(kwargs, dict) else None
+        )
+    except Exception:
+        logger.debug("Could not predict tool search for %r", model_spec, exc_info=True)
+        return None
+    found = native_search_provider(
+        provider,
+        name,
+        endpoint=endpoint,
+        capability=capability,
+        use_responses_api=use_responses_api,
+    )
+    return "native" if found else "eager"
 
 
 def _is_search_block(block: dict, provider: str | None) -> bool:

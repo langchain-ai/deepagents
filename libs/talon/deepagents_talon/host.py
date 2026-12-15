@@ -103,6 +103,7 @@ from deepagents_talon.pairing import (
 from deepagents_talon.planner import (
     DEFAULT_PLANNER_DEBOUNCE_SECONDS,
     PLANNER_HISTORY_BINDING_CURRENT,
+    PLANNER_MESSAGE_QUEUED,
     HomeConversation,
     InFlightWorkerRecord,
     PlannerEvent,
@@ -1358,7 +1359,7 @@ class TalonHost:
             return "Planner is no longer available for this turn."
         if not self.enqueue_planner_event(PlannerEvent(source="main_agent", text=text)):
             return "Planner runtime is unavailable."
-        return "Queued message for Planner."
+        return PLANNER_MESSAGE_QUEUED
 
     def _planner_turn_handler(
         self, binding: _PlannerBinding | None, *, unattended: bool, is_active: Callable[[], bool]

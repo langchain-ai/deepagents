@@ -136,6 +136,7 @@ from deepagents_talon.planner import (
     PLANNER_HOME_ONLY_TOOLS,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
+    PLANNER_MESSAGE_QUEUED,
     PLANNER_TURN_ACTIVE,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
@@ -1765,7 +1766,7 @@ class DeepAgentRuntime:
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
-        if text:
+        if text or _silence_allowed(request, state):
             return text
 
         state = await self._invoke_until_unblocked(_EMPTY_REPLY_STATUS_PROMPT, request, activity)
@@ -2608,6 +2609,36 @@ def _is_retryable(exc: Exception) -> bool:
 
 def _contains_marker(text: str, markers: Sequence[str]) -> bool:
     return any(marker in text for marker in markers)
+
+
+def _silence_allowed(request: AgentRequest, state: object) -> bool:
+    """Return whether an empty reply is a silence the unattended turn's prompt allowed.
+
+    A Planner relay may end quietly, and a background delivery may answer the Planner
+    with a `message_planner` receipt instead of chat.
+    """
+    if request.metadata.get("planner_delivery") is True:
+        return True
+    return request.metadata.get("background_delivery") is True and _sent_planner_receipt(state)
+
+
+def _sent_planner_receipt(state: object) -> bool:
+    if not isinstance(state, Mapping):
+        return False
+    messages = cast("Mapping[str, object]", state).get("messages")
+    if not isinstance(messages, list):
+        return False
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return False
+        if (
+            isinstance(message, ToolMessage)
+            and message.name == "message_planner"
+            and message.status == "success"
+            and message.content == PLANNER_MESSAGE_QUEUED
+        ):
+            return True
+    return False
 
 
 def _last_text(state: object) -> str:

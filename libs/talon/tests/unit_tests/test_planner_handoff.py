@@ -35,6 +35,7 @@ from deepagents_talon.planner import (
     PLANNER_HOME_CHECK,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
+    PLANNER_MESSAGE_QUEUED,
     PlannerEvent,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
@@ -544,6 +545,82 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         assert model.model_messages[-1][-1].text == "next"
         assert not any("Secret owner goal" in msg.text for msg in model.model_messages[-1])
         await _assert_goals_not_checkpointed(runtime, "home:0")
+    finally:
+        await runtime.stop()
+
+
+_RECEIPT_CALL = AIMessage(
+    content="",
+    tool_calls=[{"id": "call-1", "name": "message_planner", "args": {"message": "receipt"}}],
+)
+
+
+@pytest.mark.parametrize(
+    ("delivery", "responses", "planner_reply", "expected"),
+    [
+        pytest.param("planner_delivery", [AIMessage(content="")], None, "", id="planner-silent"),
+        pytest.param(
+            "background_delivery",
+            [_RECEIPT_CALL, AIMessage(content="")],
+            PLANNER_MESSAGE_QUEUED,
+            "",
+            id="background-receipt",
+        ),
+        pytest.param(
+            "background_delivery",
+            [_RECEIPT_CALL, AIMessage(content=""), AIMessage(content="status")],
+            "Planner runtime is unavailable.",
+            "status",
+            id="background-rejected-receipt",
+        ),
+        pytest.param(
+            "background_delivery",
+            [AIMessage(content=""), AIMessage(content="status")],
+            None,
+            "status",
+            id="background-no-receipt",
+        ),
+    ],
+)
+async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_silence(
+    tmp_path: Path,
+    delivery: str,
+    responses: list[AIMessage],
+    planner_reply: str | None,
+    expected: str,
+) -> None:
+    calls = len(responses)
+    model = _ScriptedChatModel(responses=list(responses))
+    runtime = DeepAgentRuntime(
+        model=model,  # type: ignore[arg-type]
+        env={},
+        assistant_dir=tmp_path,
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        attempts: list[str] = []
+
+        async def to_planner(text: str) -> str:
+            attempts.append(text)
+            assert planner_reply is not None
+            return planner_reply
+
+        result = await runtime.invoke(
+            AgentRequest(
+                conversation_id="home:0",
+                text="Planner update",
+                metadata={delivery: True},
+                planner_home_check=lambda: True,
+                planner_message_handler=to_planner,
+            )
+        )
+        assert result.text == expected
+        assert len(model.model_messages) == calls
+        assert attempts == (["receipt"] if planner_reply is not None else [])
     finally:
         await runtime.stop()
 

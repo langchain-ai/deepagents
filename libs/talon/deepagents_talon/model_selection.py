@@ -440,7 +440,7 @@ class _PromptSharingSummarization(SummarizationMiddleware):
 def _summary_call() -> Generator[None]:
     """Tag the model call as an internal summary, so it is neither streamed nor kept.
 
-    Planner goals are left out, so the summary instructions stay the model's last input.
+    Do not append a fresh goals snapshot after the summary instructions.
     """
     extra: RunnableConfig = {
         "metadata": {"lc_source": "summarization"},

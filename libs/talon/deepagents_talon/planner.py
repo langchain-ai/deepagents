@@ -14,9 +14,10 @@ import os
 import tempfile
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+from uuid import uuid4
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -24,12 +25,13 @@ from langchain_core.tools import ToolException, tool
 
 from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
+from deepagents_talon.history.records import PLANNER_GOALS_SOURCE
 from deepagents_talon.pairing import is_direct_message
 
 if TYPE_CHECKING:
     from deepagents.backends.protocol import BackendProtocol
     from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
-    from langchain_core.messages import AnyMessage, ToolMessage
+    from langchain_core.messages import BaseMessage, ToolMessage
     from langchain_core.tools import BaseTool
     from langgraph.types import Command
 
@@ -749,7 +751,7 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "Use `search_conversations`, `read_conversation`, and "
     '`list_conversations` with source="planner" to inspect activity across `/planner reset`. '
     "Read per-goal markdown notes under `{planner_dir}` on demand. "
-    "The `planner_goals` block is the Planner's last-written snapshot of `GOALS.md` and "
+    "The latest `planner_goals` block is the Planner's last-written snapshot of `GOALS.md` and "
     "may be stale. "
     "When using a row to answer what is current or needs the Owner's attention, verify the "
     "relevant external state live first. Batch related read-only checks when practical. "
@@ -766,6 +768,7 @@ Your role:
 - Track all Owner-directed Goals and plan bounded self-directed work aligned with those Goals.
 - Keep `{goals_path}` as a concise index (slug, status, focus, next step, per-goal link); store
   detailed plans, evidence, and working notes under `{planner_dir}/<goal-slug>.md`.
+  Use the latest `planner_goals` block as the current snapshot; older blocks are historical.
   When the Owner rescinds a condition, update affected active goal notes and `GOALS.md` entries.
 - Orchestrate rather than running external tools directly; delegate research and authorized
   execution/write tasks to Workers via `task` with a `goal` label. Security comes from minimal
@@ -828,29 +831,37 @@ def _append_system_text(system_message: SystemMessage | None, text: str) -> Syst
     return SystemMessage(content_blocks=[*blocks, {"type": "text", "text": text}])
 
 
-PLANNER_GOALS_ANCHOR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "talon_planner_goals_anchor", default=None
-)
-"""ID of the current turn's opener, shared by its model calls."""
-
-
 SKIP_GOALS_MESSAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "talon_skip_goals_message", default=False
 )
 """Set while a request's own last message must stay last, such as a summary request."""
 
 
-def _insert_goals(
-    messages: list[AnyMessage], path: str, goals_text: str | None
-) -> list[AnyMessage]:
-    body = goals_text or "(No goals recorded yet.)"
-    goals = HumanMessage(content=f'<planner_goals path="{path}">\n{body}\n</planner_goals>')
-    opener_id = PLANNER_GOALS_ANCHOR.get()
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if isinstance(message, HumanMessage) and (opener_id is None or message.id == opener_id):
-            return [*messages[:index], goals, *messages[index:]]
-    return [goals, *messages]
+def _is_goals_snapshot(message: BaseMessage) -> bool:
+    return message.additional_kwargs.get("talon_history_source") == PLANNER_GOALS_SOURCE
+
+
+async def _call_with_goals_snapshot(
+    request: ModelRequest,
+    handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    backend: BackendProtocol,
+    path: str,
+) -> ModelResponse:
+    """Reuse the latest visible snapshot or append and checkpoint it before the reply."""
+    if SKIP_GOALS_MESSAGE.get():
+        return await handler(request)
+    body = await _aread_goals_text(backend, path) or "(No goals recorded yet.)"
+    content = f'<planner_goals path="{path}">\n{body}\n</planner_goals>'
+    latest = next((msg for msg in reversed(request.messages) if _is_goals_snapshot(msg)), None)
+    if latest is not None and latest.content == content:
+        return await handler(request)
+    snapshot = HumanMessage(
+        id=str(uuid4()),
+        content=content,
+        additional_kwargs={"talon_history_source": PLANNER_GOALS_SOURCE},
+    )
+    response = await handler(request.override(messages=[*request.messages, snapshot]))
+    return replace(response, result=[snapshot, *response.result])
 
 
 class PlannerHomeMiddleware(AgentMiddleware):
@@ -867,7 +878,7 @@ class PlannerHomeMiddleware(AgentMiddleware):
         """Configure Home Conversation scoping for Main Agent turns.
 
         Args:
-            backend: Backend used to freshly load `GOALS.md` per turn.
+            backend: Backend used to read `GOALS.md`.
             goals_path: Path to `GOALS.md` inside the planner directory.
             home_only_tools: Tool names hidden outside the Home Conversation.
             history_tools: Home variants of the registered conversation tools.
@@ -883,38 +894,25 @@ class PlannerHomeMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        """Filter Planner tools and inject fresh `GOALS.md` only in the Home Conversation."""
-        skip_goals = SKIP_GOALS_MESSAGE.get()
-        goals_text = (
-            await _aread_goals_text(self._backend, self._goals_path)
-            if _planner_home_is_active() and not skip_goals
-            else None
-        )
+        """Filter Planner tools and snapshots to the Home Conversation."""
         if not _planner_home_is_active():
             filtered = [
                 item
                 for item in request.tools
                 if getattr(item, "name", "") not in self.home_only_tools
             ]
-            return await handler(request.override(tools=filtered))
+            messages = [msg for msg in request.messages if not _is_goals_snapshot(msg)]
+            return await handler(request.override(tools=filtered, messages=messages))
 
         tools = [self._history.get(getattr(item, "name", ""), item) for item in request.tools]
         if PLANNER_MESSAGE_HANDLER.get() is None:
             tools = [item for item in tools if getattr(item, "name", "") != "message_planner"]
 
         guidance = _HOME_PLANNER_INSTRUCTIONS.format(planner_dir=self._planner_dir)
-        messages = (
-            request.messages
-            if skip_goals
-            else _insert_goals(request.messages, self._goals_path, goals_text)
+        request = request.override(
+            tools=tools, system_message=_append_system_text(request.system_message, guidance)
         )
-        return await handler(
-            request.override(
-                tools=tools,
-                system_message=_append_system_text(request.system_message, guidance),
-                messages=messages,
-            )
-        )
+        return await _call_with_goals_snapshot(request, handler, self._backend, self._goals_path)
 
     async def awrap_tool_call(
         self,
@@ -933,10 +931,10 @@ class PlannerHomeMiddleware(AgentMiddleware):
 
 
 class PlannerGoalsMiddleware(AgentMiddleware):
-    """Reload `GOALS.md` fresh before every Planner model step."""
+    """Checkpoint changes to `GOALS.md` in the Planner message history."""
 
     def __init__(self, *, backend: BackendProtocol, goals_path: str) -> None:
-        """Configure fresh `GOALS.md` injection for the Planner graph.
+        """Configure `GOALS.md` snapshots for the Planner graph.
 
         Args:
             backend: Backend used to read `GOALS.md`.
@@ -950,13 +948,8 @@ class PlannerGoalsMiddleware(AgentMiddleware):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        """Supply fresh goals before the latest conversation opener."""
-        if SKIP_GOALS_MESSAGE.get():
-            return await handler(request)
-        goals_text = await _aread_goals_text(self._backend, self._goals_path)
-        return await handler(
-            request.override(messages=_insert_goals(request.messages, self._goals_path, goals_text))
-        )
+        """Supply current goals without rewriting any earlier snapshots."""
+        return await _call_with_goals_snapshot(request, handler, self._backend, self._goals_path)
 
 
 class PlannerModelTimeoutMiddleware(AgentMiddleware):

@@ -88,16 +88,13 @@ def _converting_token_counter(messages: list[BaseMessage], **kwargs: Any) -> int
 
 
 def _make_middleware() -> SummarizationMiddleware:
-    """Build a middleware whose triggers never fire (common no-op path)."""
+    """Build a middleware whose summarization trigger never fires (common no-op path)."""
     return SummarizationMiddleware(
         model=make_mock_model(),
         backend=MockBackend(),
         trigger=("tokens", _NEVER),
         token_counter=_converting_token_counter,
-        truncate_args_settings={
-            "trigger": ("tokens", _NEVER),
-            "keep": ("messages", 2),
-        },
+        truncate_args_settings={"max_length": 2000},
     )
 
 

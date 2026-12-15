@@ -185,6 +185,15 @@ _BEDROCK_PROVIDERS = frozenset({"bedrock", "bedrock_converse"})
 _NATIVE_REASONING_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking", "reasoning_content"})
 """Reasoning block types in the Anthropic and Bedrock Converse native formats."""
 
+_FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file"})
+"""Tools whose large string arguments `TruncateArgsSettings` shortens."""
+
+_KEPT_WRITE_ARGS = frozenset({"file_path"})
+"""Write arguments never shortened, so the call still names the file it wrote."""
+
+_REMOVED_TRUNCATE_ARGS_KEYS = frozenset({"trigger", "keep"})
+"""`TruncateArgsSettings` keys that no longer exist."""
+
 
 class SummarizationEvent(TypedDict):
     """Represents a summarization event."""
@@ -229,27 +238,22 @@ class TriggerClause(TypedDict, total=False):
 
 
 class TruncateArgsSettings(TypedDict, total=False):
-    """Settings for truncating large tool-call arguments in older messages.
+    """Settings for shortening large file-write arguments once the write succeeds.
 
-    This is a lightweight, pre-summarization optimization that fires at a lower
-    token threshold than full conversation compaction. When triggered, only the
-    `args` values on `AIMessage.tool_calls` in messages *before* the keep window
-    are shortened — recent messages are left intact.
+    In the first model request after a `write_file` or `edit_file` call's
+    `ToolMessage` reports success, string arguments longer than `max_length` are
+    shortened, except `file_path`, and the shortened message is saved to state
+    under the same id. Every later request sends the same message, so a provider
+    prompt cache stays valid. A call whose result has `status="error"` keeps its
+    arguments so the model can retry. The written content is still in the file.
 
-    Typical large arguments include `write_file` content, `edit_file` patches,
-    and verbose `execute` outputs.
+    Only `tool_calls` is rewritten. Anything that reads `tool_calls` from state or
+    a checkpoint sees the shortened form. Provider content blocks and
+    `additional_kwargs` keep the full argument, so checkpoints do not shrink for
+    providers that store the call there, and a provider whose request is built
+    from its own content blocks, such as OpenAI on the Responses API, still sends
+    the full argument.
     """
-
-    trigger: ContextSize | None
-    """Token/message/fraction threshold that activates truncation.
-
-    Uses the same `ContextSize` format as the summarization trigger.
-
-    If `None`, truncation is disabled.
-    """
-
-    keep: ContextSize
-    """How many recent messages, tokens, or fraction of context to leave untouched."""
 
     max_length: int
     """Character limit per argument value before it is clipped."""
@@ -284,7 +288,7 @@ class SummarizationDefaults(TypedDict):
     """How much recent conversation context to leave untouched."""
 
     truncate_args_settings: TruncateArgsSettings
-    """Settings for shortening large older tool-call arguments before summarization."""
+    """Settings for shortening large file-write arguments once the write succeeds."""
 
 
 def _token_counter_accepts_tools(counter: TokenCounter) -> bool | None:
@@ -344,10 +348,7 @@ def compute_summarization_defaults(model: BaseChatModel) -> SummarizationDefault
         return {
             "trigger": ("fraction", 0.85),
             "keep": ("fraction", 0.10),
-            "truncate_args_settings": {
-                "trigger": ("fraction", 0.85),
-                "keep": ("fraction", 0.10),
-            },
+            "truncate_args_settings": {"max_length": 2000},
         }
 
     # Defaults for models without profile info are more conservative to avoid
@@ -355,10 +356,7 @@ def compute_summarization_defaults(model: BaseChatModel) -> SummarizationDefault
     return {
         "trigger": ("tokens", 170000),
         "keep": ("messages", 6),
-        "truncate_args_settings": {
-            "trigger": ("messages", 20),
-            "keep": ("messages", 20),
-        },
+        "truncate_args_settings": {"max_length": 2000},
     }
 
 
@@ -719,20 +717,18 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
                 Pass `None` to summarize all selected history without this
                 trimming. Unlike `create_summarization_middleware`, which
                 defaults to `None`, this constructor defaults to 4000.
-            truncate_args_settings: Settings for truncating large tool arguments in old messages.
+            truncate_args_settings: Settings for shortening large `write_file` and
+                `edit_file` arguments once the write succeeds.
 
                 Provide a [`TruncateArgsSettings`][deepagents.middleware.summarization.TruncateArgsSettings]
-                dictionary to configure when and how to truncate tool arguments. If `None`,
-                argument truncation is disabled.
+                dictionary to turn this on and set the length limit and replacement
+                text. If `None`, arguments are never shortened.
 
                 !!! example
 
                     ```python
-                    # Truncate when 50 messages is reached, ignoring the last 20 messages
-                    {"trigger": ("messages", 50), "keep": ("messages", 20), "max_length": 2000, "truncation_text": "...(truncated)"}
-
-                    # Truncate when 50% of context window reached, ignoring messages in last 10% of window
-                    {"trigger": ("fraction", 0.5), "keep": ("fraction", 0.1), "max_length": 2000, "truncation_text": "...(truncated)"}
+                    {"max_length": 2000, "truncation_text": "...(truncated)"}
+                    ```
 
             summarizer: Optional replacement for the summarization model call.
 
@@ -784,6 +780,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
 
         Raises:
             TypeError: If the removed `history_path_prefix` argument is provided.
+            TypeError: If `truncate_args_settings` sets the removed `trigger` or `keep` keys.
 
         Example:
             ```python
@@ -832,17 +829,17 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
 
         self._media_prefix = f"{self._history_path_prefix}/media"
 
-        # Parse truncate_args_settings
-        if truncate_args_settings is None:
-            self._truncate_args_trigger = None
-            self._truncate_args_keep: ContextSize = ("messages", 20)
-            self._max_arg_length = 2000
-            self._truncation_text = "...(argument truncated)"
-        else:
-            self._truncate_args_trigger = truncate_args_settings.get("trigger")
-            self._truncate_args_keep = truncate_args_settings.get("keep", ("messages", 20))
-            self._max_arg_length = truncate_args_settings.get("max_length", 2000)
-            self._truncation_text = truncate_args_settings.get("truncation_text", "...(argument truncated)")
+        removed = sorted(_REMOVED_TRUNCATE_ARGS_KEYS & (truncate_args_settings or {}).keys())
+        if removed:
+            names = " and ".join(f"`{key}`" for key in removed)
+            msg = (
+                f"`truncate_args_settings` no longer takes {names}. Large `write_file` and `edit_file` "
+                "arguments are shortened once, right after the write succeeds. Pass `None` to turn this off."
+            )
+            raise TypeError(msg)
+        self._truncate_written = truncate_args_settings is not None
+        self._max_arg_length = (truncate_args_settings or {}).get("max_length", 2000)
+        self._truncation_text = (truncate_args_settings or {}).get("truncation_text", "...(argument truncated)")
 
     # Delegated properties and methods from langchain helper
     @property
@@ -925,29 +922,6 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         finally:
             _AGENT_CALL.reset(token)
 
-    def _as_previously_sent(self, request: ModelRequest) -> ModelRequest:
-        """Return the request with its history as the previous model call sent it.
-
-        Argument truncation is recomputed on every call, and which messages count as
-        old moves as the conversation grows. The messages truncated for this call can
-        therefore differ from the ones the provider cached. Truncating only what the
-        previous call saw, with that call's token count, reproduces its request, and
-        the messages added since follow unchanged.
-
-        Args:
-            request: The model request, with messages not yet truncated.
-
-        Returns:
-            The request to continue with the summary instructions.
-        """
-        messages = request.messages
-        last_reply = next((index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], AIMessage)), None)
-        if last_reply is None:
-            return request
-        earlier = messages[:last_reply]
-        sent, _ = self._truncate_args(earlier, self._count_tokens(earlier, request.system_message, request.tools))
-        return request.override(messages=[*sent, *messages[last_reply:]])
-
     def _agent_prompt_summary_call(self) -> tuple[ModelRequest, Callable[[ModelRequest], Any]] | None:
         """Return the summary request that continues the agent's prompt, if it can be sent."""
         if (call := _AGENT_CALL.get()) is None:
@@ -955,7 +929,6 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         request, handler = call
         if not request.messages or not _same_model(request.model, self.model) or _constrains_reply(request):
             return None
-        request = self._as_previously_sent(request)
         instructions = _AGENT_PROMPT_SUMMARY_PREFIX + self._lc_helper.summary_prompt.format(messages="Every message above this one.")
         summary_request = request.override(messages=[*request.messages, HumanMessage(content=instructions)])
         tokens = self._count_tokens(summary_request.messages, summary_request.system_message, summary_request.tools)
@@ -1211,112 +1184,33 @@ A condensed summary follows:
             prior_cutoff = _resolve_cutoff_index(messages, event)
         return prior_cutoff + effective_cutoff - 1
 
-    def _should_truncate_args(self, messages: list[AnyMessage], total_tokens: int) -> bool:
-        """Check if argument truncation should be triggered.
-
-        Args:
-            messages: Current message history.
-            total_tokens: Total token count of messages.
-
-        Returns:
-            True if truncation should occur, False otherwise.
-        """
-        if self._truncate_args_trigger is None:
-            return False
-
-        trigger_type, trigger_value = self._truncate_args_trigger
-
-        if trigger_type == "messages":
-            return len(messages) >= trigger_value
-        if trigger_type == "tokens":
-            return total_tokens >= trigger_value
-        if trigger_type == "fraction":
-            max_input_tokens = self._get_profile_limits()
-            if max_input_tokens is None:
-                return False
-            threshold = int(max_input_tokens * trigger_value)
-            if threshold <= 0:
-                threshold = 1
-            return total_tokens >= threshold
-
-        return False
-
-    def _determine_truncate_cutoff_index(self, messages: list[AnyMessage]) -> int:  # noqa: PLR0911
-        """Determine the cutoff index for argument truncation based on keep policy.
-
-        Messages at index >= cutoff should be preserved without truncation.
-        Messages at index < cutoff can have their tool args truncated.
-
-        Args:
-            messages: Current message history.
-
-        Returns:
-            Index where truncation cutoff occurs. Messages before this index
-            should have args truncated, messages at/after should be preserved.
-        """
-        keep_type, keep_value = self._truncate_args_keep
-
-        if keep_type == "messages":
-            # Keep the most recent N messages
-            if len(messages) <= keep_value:
-                return len(messages)  # All messages are recent
-            return int(len(messages) - keep_value)
-
-        if keep_type in {"tokens", "fraction"}:
-            # Calculate target token count
-            if keep_type == "fraction":
-                max_input_tokens = self._get_profile_limits()
-                if max_input_tokens is None:
-                    # Fallback to message count if profile not available
-                    messages_to_keep = 20
-                    if len(messages) <= messages_to_keep:
-                        return len(messages)
-                    return len(messages) - messages_to_keep
-                target_token_count = int(max_input_tokens * keep_value)
-            else:
-                target_token_count = int(keep_value)
-
-            if target_token_count <= 0:
-                target_token_count = 1
-
-            # Keep recent messages up to token limit
-            tokens_kept = 0
-            for i in range(len(messages) - 1, -1, -1):
-                msg_tokens = self._lc_helper._partial_token_counter([messages[i]])
-                if tokens_kept + msg_tokens > target_token_count:
-                    return i + 1
-                tokens_kept += msg_tokens
-            return 0  # All messages are within token limit
-
-        return len(messages)
+    def _is_truncated_arg(self, value: str) -> bool:
+        """Return whether `value` has the form `_truncate_tool_call` produces."""
+        return value.endswith(self._truncation_text) and len(value) <= 20 + len(self._truncation_text)
 
     def _truncate_tool_call(self, tool_call: ToolCall) -> ToolCall:
-        """Truncate large arguments in a single tool call.
+        """Shorten the large string arguments of a file-write call.
+
+        `file_path` and arguments already in shortened form are left alone, so a
+        saved call stays the same when it is checked again.
 
         Args:
-            tool_call: The tool call dictionary to truncate.
+            tool_call: The tool call dictionary to shorten.
 
         Returns:
-            A copy of the tool call with large arguments truncated.
+            A copy of the tool call with large arguments shortened, or the call itself
+                when nothing changes.
         """
         args = tool_call.get("args", {})
-
-        truncated_args = {}
-        modified = False
-
-        for key, value in args.items():
-            if isinstance(value, str) and len(value) > self._max_arg_length:
-                truncated_args[key] = value[:20] + self._truncation_text
-                modified = True
-            else:
-                truncated_args[key] = value
-
-        if modified:
-            return {
-                **tool_call,
-                "args": truncated_args,
-            }
-        return tool_call
+        shortened = {
+            key: value[:20] + self._truncation_text
+            if isinstance(value, str) and key not in _KEPT_WRITE_ARGS and len(value) > self._max_arg_length and not self._is_truncated_arg(value)
+            else value
+            for key, value in args.items()
+        }
+        if shortened == args:
+            return tool_call
+        return {**tool_call, "args": shortened}
 
     def _count_tokens(
         self,
@@ -1358,62 +1252,58 @@ A condensed summary follows:
         except TypeError:
             return self.token_counter(counted_messages)
 
-    def _truncate_args(
-        self,
-        messages: list[AnyMessage],
-        total_tokens: int,
-    ) -> tuple[list[AnyMessage], bool]:
-        """Truncate large tool call arguments in old messages.
+    def _truncate_written_message(self, message: AnyMessage, statuses: Mapping[str, str]) -> AnyMessage:
+        """Shorten the large arguments of a message's successful file writes.
 
         Args:
-            messages: Messages to potentially truncate.
-            total_tokens: Precomputed token count for `messages` (plus system
-                message and tools). Counting tools is expensive (schema
-                conversion per tool), so the caller counts once and shares the
-                result across the truncation and summarization checks.
+            message: A message from state.
+            statuses: `ToolMessage` status by `tool_call_id` for the conversation.
 
         Returns:
-            Tuple of (truncated_messages, modified). If modified is False,
-            truncated_messages is the same as input messages.
+            A copy with the arguments shortened, or `message` itself when nothing
+                changes. A message is left alone until all of its tool calls have
+                results, so it is rewritten at most once, and when it has no id,
+                because it could not then be replaced in state.
         """
-        if not self._should_truncate_args(messages, total_tokens):
-            return messages, False
+        if not isinstance(message, AIMessage) or message.id is None or not message.tool_calls:
+            return message
+        tool_calls: list[ToolCall] = []
+        for call in message.tool_calls:
+            call_id = call["id"]
+            if call_id is None or call_id not in statuses:
+                return message
+            written = call["name"] in _FILE_WRITE_TOOLS and statuses[call_id] == "success"
+            tool_calls.append(self._truncate_tool_call(call) if written else call)
+        if tool_calls == message.tool_calls:
+            return message
+        shortened = message.model_copy()
+        shortened.tool_calls = tool_calls
+        return shortened
 
-        cutoff_index = self._determine_truncate_cutoff_index(messages)
-        if cutoff_index >= len(messages):
-            return messages, False
+    def _truncate_written_args(self, request: ModelRequest) -> tuple[ModelRequest, list[AnyMessage]]:
+        """Shorten the arguments of completed file writes when `truncate_args_settings` is set.
 
-        # Process messages before the cutoff
-        truncated_messages = []
-        modified = False
+        Runs before a summarization event is applied, and builds the saved copies
+        from the messages in state, so they differ from state only in the shortened
+        arguments even when the request holds edited copies of those messages.
 
-        for i, msg in enumerate(messages):
-            if i < cutoff_index and isinstance(msg, AIMessage) and msg.tool_calls:
-                # Check if this AIMessage has tool calls we need to truncate
-                truncated_tool_calls = []
-                msg_modified = False
+        Args:
+            request: The model request to shorten.
 
-                for tool_call in msg.tool_calls:
-                    if tool_call["name"] in {"write_file", "edit_file"}:
-                        truncated_call = self._truncate_tool_call(tool_call)
-                        if truncated_call != tool_call:
-                            msg_modified = True
-                        truncated_tool_calls.append(truncated_call)
-                    else:
-                        truncated_tool_calls.append(tool_call)
-
-                if msg_modified:
-                    # Create a new AIMessage with truncated tool calls
-                    truncated_msg = msg.model_copy()
-                    truncated_msg.tool_calls = truncated_tool_calls
-                    truncated_messages.append(truncated_msg)
-                    modified = True
-                else:
-                    truncated_messages.append(msg)
-            else:
-                truncated_messages.append(msg)
-
-        return truncated_messages, modified
+        Returns:
+            The request with the shortened messages, and the matching state
+                messages to persist. They keep their ids so the `add_messages`
+                reducer overwrites the originals.
+        """
+        if not self._truncate_written:
+            return request, []
+        statuses = {message.tool_call_id: message.status for message in request.messages if isinstance(message, ToolMessage)}
+        messages = [self._truncate_written_message(message, statuses) for message in request.messages]
+        shortened_ids = {new.id for new, old in zip(messages, request.messages, strict=True) if new is not old}
+        if not shortened_ids:
+            return request, []
+        saved = [self._truncate_written_message(message, statuses) for message in request.state.get("messages", []) if message.id in shortened_ids]
+        return request.override(messages=messages), saved
 
     def _offload_inline_media(
         self,
@@ -1835,14 +1725,14 @@ A condensed summary follows:
     ) -> ModelResponse | ExtendedModelResponse:
         """Process messages before model invocation, with history offloading and arg truncation.
 
-        First applies any previous summarization events to reconstruct the effective message list.
-        Then truncates large tool arguments in old messages if configured.
+        First shortens completed file writes if configured, then applies any previous
+        summarization events to reconstruct the effective message list.
         Finally offloads messages to backend before summarization if thresholds are met.
 
         Control flow details:
 
         - If thresholds say "do not summarize", we still attempt one normal
-            model call with the current effective/truncated messages.
+            model call with the current effective messages.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
@@ -1850,7 +1740,8 @@ A condensed summary follows:
             summarization. Irreducible input raises `ContextOverflowError`.
 
         History is condensed through a summary event rather than removing raw
-        messages. Offloaded tail results are persisted by message ID.
+        messages. Offloaded tail results and shortened
+        file-write calls are persisted by message ID.
 
         Args:
             request: The model request to process.
@@ -1858,48 +1749,39 @@ A condensed summary follows:
 
         Returns:
             A plain `ModelResponse` when no state updates are needed, or an
-                `ExtendedModelResponse` with the summary event and/or offloaded
-                tool result replacements.
+                `ExtendedModelResponse` with the summary event and/or message
+                replacements.
 
                 If `cutoff_index <= 0`, no compaction occurs and no
                 `_summarization_event` update is emitted.
         """
+        # Shorten completed writes first so this request already sends the saved form.
+        request, shortened = self._truncate_written_args(request)
+
         # Get effective messages based on previous summarization events
         effective_messages = self._get_effective_messages(request)
 
-        # Count once; tool-schema conversion makes each count expensive, so the
-        # count is shared between the truncation check and the summarize check.
         total_tokens = self._count_tokens(effective_messages, request.system_message, request.tools)
-
-        # Step 1: Truncate args if configured
-        truncated_messages, truncate_modified = self._truncate_args(
-            effective_messages,
-            total_tokens,
-        )
-
-        # Step 2: Check if summarization should happen
-        if truncate_modified:
-            total_tokens = self._count_tokens(truncated_messages, request.system_message, request.tools)
-        should_summarize = self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
+        should_summarize = self._should_summarize(effective_messages, total_tokens) or self._over_budget(request, total_tokens)
 
         # If no summarization needed, return with truncated messages
         overflow_error: Exception | None = None
         if not should_summarize:
             try:
-                return handler(request.override(messages=truncated_messages))
+                return self._with_replacements(handler(request.override(messages=effective_messages)), shortened)
             except Exception as exc:
                 if not _is_context_overflow(exc):
                     raise
                 overflow_error = exc
                 # Fallback to summarization on context overflow
 
-        # Step 3: Perform summarization
-        cutoff_index = self._determine_cutoff_index(truncated_messages)
+        # Perform summarization
+        cutoff_index = self._determine_cutoff_index(effective_messages)
         if cutoff_index <= 0:
-            response, replacements = self._call_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
-            return self._with_replacements(response, replacements)
+            response, replacements = self._call_with_budget(request.override(messages=effective_messages), handler, error=overflow_error)
+            return self._with_replacements(response, [*shortened, *replacements])
 
-        messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
+        messages_to_summarize, preserved_messages = self._partition_messages(effective_messages, cutoff_index)
 
         backend = self._backend
         # Upload inline media once so both offload and summary see path references.
@@ -1954,15 +1836,15 @@ A condensed summary follows:
             modified_request,
             handler,
             error=overflow_error,
-            rejected=request.override(messages=truncated_messages),
+            rejected=request.override(messages=effective_messages),
         )
 
         update: dict[str, Any] = {
             SUMMARIZATION_EVENT_KEY: new_event,
             SUMMARIZATION_SESSION_ID_KEY: session_id,
         }
-        if new_state_tail:
-            update["messages"] = list(new_state_tail)
+        if saved_messages := [*shortened, *new_state_tail]:
+            update["messages"] = saved_messages
 
         # Return ExtendedModelResponse with state update
         return ExtendedModelResponse(
@@ -1977,14 +1859,14 @@ A condensed summary follows:
     ) -> ModelResponse | ExtendedModelResponse:
         """Process messages before model invocation, with history offloading and arg truncation (async).
 
-        First applies any previous summarization events to reconstruct the effective message list.
-        Then truncates large tool arguments in old messages if configured.
+        First shortens completed file writes if configured, then applies any previous
+        summarization events to reconstruct the effective message list.
         Finally offloads messages to backend before summarization if thresholds are met.
 
         Control flow details:
 
         - If thresholds say "do not summarize", we still attempt one normal
-            model call with the current effective/truncated messages.
+            model call with the current effective messages.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
@@ -1992,7 +1874,8 @@ A condensed summary follows:
             summarization. Irreducible input raises `ContextOverflowError`.
 
         History is condensed through a summary event rather than removing raw
-        messages. Offloaded tail results are persisted by message ID.
+        messages. Offloaded tail results and shortened
+        file-write calls are persisted by message ID.
 
         Args:
             request: The model request to process.
@@ -2000,48 +1883,39 @@ A condensed summary follows:
 
         Returns:
             A plain `ModelResponse` when no state updates are needed, or an
-                `ExtendedModelResponse` with the summary event and/or offloaded
-                tool result replacements.
+                `ExtendedModelResponse` with the summary event and/or message
+                replacements.
 
                 If `cutoff_index <= 0`, no compaction occurs and no
                 `_summarization_event` update is emitted.
         """
+        # Shorten completed writes first so this request already sends the saved form.
+        request, shortened = self._truncate_written_args(request)
+
         # Get effective messages based on previous summarization events
         effective_messages = self._get_effective_messages(request)
 
-        # Count once; tool-schema conversion makes each count expensive, so the
-        # count is shared between the truncation check and the summarize check.
         total_tokens = self._count_tokens(effective_messages, request.system_message, request.tools)
-
-        # Step 1: Truncate args if configured
-        truncated_messages, truncate_modified = self._truncate_args(
-            effective_messages,
-            total_tokens,
-        )
-
-        # Step 2: Check if summarization should happen
-        if truncate_modified:
-            total_tokens = self._count_tokens(truncated_messages, request.system_message, request.tools)
-        should_summarize = self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
+        should_summarize = self._should_summarize(effective_messages, total_tokens) or self._over_budget(request, total_tokens)
 
         # If no summarization needed, return with truncated messages
         overflow_error: Exception | None = None
         if not should_summarize:
             try:
-                return await handler(request.override(messages=truncated_messages))
+                return self._with_replacements(await handler(request.override(messages=effective_messages)), shortened)
             except Exception as exc:
                 if not _is_context_overflow(exc):
                     raise
                 overflow_error = exc
                 # Fallback to summarization on context overflow
 
-        # Step 3: Perform summarization
-        cutoff_index = self._determine_cutoff_index(truncated_messages)
+        # Perform summarization
+        cutoff_index = self._determine_cutoff_index(effective_messages)
         if cutoff_index <= 0:
-            response, replacements = await self._acall_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
-            return self._with_replacements(response, replacements)
+            response, replacements = await self._acall_with_budget(request.override(messages=effective_messages), handler, error=overflow_error)
+            return self._with_replacements(response, [*shortened, *replacements])
 
-        messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
+        messages_to_summarize, preserved_messages = self._partition_messages(effective_messages, cutoff_index)
 
         backend = self._backend
         # Upload inline media once so both offload and summary see path references.
@@ -2097,15 +1971,15 @@ A condensed summary follows:
             modified_request,
             handler,
             error=overflow_error,
-            rejected=request.override(messages=truncated_messages),
+            rejected=request.override(messages=effective_messages),
         )
 
         update: dict[str, Any] = {
             SUMMARIZATION_EVENT_KEY: new_event,
             SUMMARIZATION_SESSION_ID_KEY: session_id,
         }
-        if new_state_tail:
-            update["messages"] = list(new_state_tail)
+        if saved_messages := [*shortened, *new_state_tail]:
+            update["messages"] = saved_messages
 
         # Return ExtendedModelResponse with state update
         return ExtendedModelResponse(
@@ -2192,10 +2066,11 @@ def create_summarization_middleware(
         summary embeds that path so the agent can re-open it via
         `read_file` when `FilesystemMiddleware` is registered. LangChain
         drops evicted messages with no recovery path.
-    - **Pre-summarization tool-arg truncation.** Large `write_file` /
-        `edit_file` arguments in older messages are clipped at a lower
-        threshold than full compaction, often reclaiming enough context
-        to skip summarizing. Configured via `truncate_args_settings`.
+    - **File-write argument shortening.** Large `write_file` /
+        `edit_file` arguments are shortened once the write succeeds and
+        saved that way, so they stop taking context without changing a
+        message a provider prompt cache already holds. Configured via
+        `truncate_args_settings`.
     - **`ContextOverflowError` fallback.** On a provider over-budget
         rejection the middleware summarizes and retries instead of
         bubbling the error up.

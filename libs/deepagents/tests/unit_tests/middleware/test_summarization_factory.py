@@ -6,10 +6,12 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, MessageLikeRepresentation
+from langchain.agents.middleware.types import AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, MessageLikeRepresentation, ToolMessage
 
 from deepagents.middleware.summarization import create_summarization_middleware
 from tests.unit_tests.chat_model import GenericFakeChatModel
+from tests.unit_tests.middleware.test_summarization_middleware import make_mock_runtime
 
 
 def _make_model(*, with_profile_limit: int | None) -> GenericFakeChatModel:
@@ -29,8 +31,6 @@ def test_factory_uses_profile_based_defaults() -> None:
 
     assert middleware._lc_helper.trigger == ("fraction", 0.85)
     assert middleware._lc_helper.keep == ("fraction", 0.10)
-    assert middleware._truncate_args_trigger == ("fraction", 0.85)
-    assert middleware._truncate_args_keep == ("fraction", 0.10)
 
 
 def test_factory_uses_fallback_defaults_without_profile() -> None:
@@ -40,8 +40,37 @@ def test_factory_uses_fallback_defaults_without_profile() -> None:
 
     assert middleware._lc_helper.trigger == ("tokens", 170000)
     assert middleware._lc_helper.keep == ("messages", 6)
-    assert middleware._truncate_args_trigger == ("messages", 20)
-    assert middleware._truncate_args_keep == ("messages", 20)
+
+
+@pytest.mark.parametrize("profile_limit", [200_000, None], ids=["profile", "no_profile"])
+def test_factory_shortens_a_completed_write_and_saves_it(profile_limit: int | None) -> None:
+    """A middleware built with the defaults shortens a successful write in the next request."""
+    model = _make_model(with_profile_limit=profile_limit)
+    middleware = create_summarization_middleware(model, cast("Any", MagicMock()))
+    write = {"id": "tc1", "name": "write_file", "args": {"file_path": "/app.py", "content": "x" * 5000}}
+    messages: list[AnyMessage] = [
+        HumanMessage(content="write the app", id="h1"),
+        AIMessage(content="", id="a1", tool_calls=[write]),
+        ToolMessage(content="Updated file /app.py", tool_call_id="tc1", id="t1"),
+    ]
+    sent: list[ModelRequest] = []
+
+    def handler(request: ModelRequest) -> ModelResponse:
+        sent.append(request)
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    state = cast("AgentState", {"messages": messages})
+    result = middleware.wrap_model_call(
+        ModelRequest(model=model, messages=messages, state=state, runtime=make_mock_runtime()),
+        handler,
+    )
+
+    shortened = sent[0].messages[1]
+    assert isinstance(shortened, AIMessage)
+    assert shortened.tool_calls[0]["args"] == {"file_path": "/app.py", "content": "x" * 20 + "...(argument truncated)"}
+    assert isinstance(result, ExtendedModelResponse)
+    assert result.command is not None
+    assert result.command.update["messages"] == [shortened]
 
 
 def test_factory_default_prompt_explains_media_references() -> None:

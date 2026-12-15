@@ -210,25 +210,15 @@ def _write(index: int) -> list[AnyMessage]:
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize(
-    ("summarize_at", "truncate_at", "first_call"),
-    [
-        (5, 5, [HumanMessage(content="write the app", id="h0"), *_write(0)]),
-        (7, 4, [HumanMessage(content="write the app", id="h0"), *_write(0), *_write(1)]),
-    ],
-    ids=["truncation_starts_on_the_summarizing_call", "truncation_reaches_a_newer_write"],
-)
-async def test_summary_request_extends_the_previous_request_when_arguments_are_truncated(
-    *, asynchronous: bool, summarize_at: int, truncate_at: int, first_call: list[AnyMessage]
-) -> None:
+async def test_summary_request_extends_the_previous_request_when_a_write_was_shortened(*, asynchronous: bool) -> None:
     model = make_mock_model("standalone summary")
     model.profile = {"max_input_tokens": 100000}
     middleware = SummarizationMiddleware(
         model=model,
         backend=MockBackend(),
-        trigger=("messages", summarize_at),
+        trigger=("messages", 5),
         keep=("messages", 2),
-        truncate_args_settings={"trigger": ("messages", truncate_at), "keep": ("messages", 2), "max_length": 50},
+        truncate_args_settings={"max_length": 50},
     )
     sent, handler = _replying(AIMessage(content="written", id="a0"), AIMessage(content="shared summary"))
 
@@ -243,15 +233,15 @@ async def test_summary_request_extends_the_previous_request_when_arguments_are_t
             runtime=make_mock_runtime(),
         )
 
-    if asynchronous:
-
-        async def async_handler(current: ModelRequest) -> ModelResponse:
-            return handler(current)
-
-        await middleware.awrap_model_call(request(first_call), async_handler)
-    else:
-        middleware.wrap_model_call(request(first_call), handler)
-    later = [*first_call, AIMessage(content="written", id="a0"), HumanMessage(content="now the tests", id="h1")]
+    first_call = [HumanMessage(content="write the app", id="h0"), *_write(0)]
+    first = await _invoke(middleware, request(first_call), handler, asynchronous=asynchronous)
+    assert first.command is not None
+    saved = {message.id: message for message in first.command.update["messages"]}
+    later = [
+        *(saved.get(message.id, message) for message in first_call),
+        AIMessage(content="written", id="a0"),
+        HumanMessage(content="now the tests", id="h1"),
+    ]
 
     await _invoke(middleware, request(later), handler, asynchronous=asynchronous)
 

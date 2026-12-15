@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import datetime
 import json
-import re
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from langsmith.utils import LangSmithError
 
 from deepagents_harbor.langsmith import (
     _dataset_ref,
@@ -19,7 +21,7 @@ from deepagents_harbor.langsmith import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import AsyncIterator, Awaitable
     from pathlib import Path
 
 
@@ -287,13 +289,6 @@ class TestExtractReward:
         assert isinstance(exc_info.value.__cause__, json.JSONDecodeError)
 
 
-class _FakeRun:
-    """Minimal stand-in for a LangSmith run object."""
-
-    def __init__(self, run_id: str) -> None:
-        self.id = run_id
-
-
 class _FakeFeedback:
     """Minimal stand-in for a LangSmith feedback object."""
 
@@ -304,24 +299,12 @@ class _FakeFeedback:
 class _FakeClient:
     """Offline fake for the LangSmith `Client` used by `_process_trial`.
 
-    `list_runs` returns `runs` (or raises it, if it is an exception) and
     `list_feedback` returns `feedback`. Every `create_feedback` call is recorded.
     """
 
-    def __init__(
-        self,
-        *,
-        runs: list[Any] | Exception,
-        feedback: list[Any] | None = None,
-    ) -> None:
-        self._runs = runs
+    def __init__(self, *, feedback: list[Any] | None = None) -> None:
         self._feedback = feedback or []
         self.created: list[dict[str, Any]] = []
-
-    def list_runs(self, *, project_name, filter, is_root):  # noqa: A002  # mirrors Client API
-        if isinstance(self._runs, Exception):
-            raise self._runs
-        return iter(self._runs)
 
     def list_feedback(self, *, run_ids):
         return iter(self._feedback)
@@ -335,9 +318,9 @@ class TestProcessTrial:
 
     def test_success(self, trial_dir: Path) -> None:
         _write_result(trial_dir, {"verifier_result": {"rewards": {"reward": 1.0}}})
-        client: Any = _FakeClient(runs=[_FakeRun("run-1")])
+        client: Any = _FakeClient()
 
-        result = _process_trial(client=client, trial_dir=trial_dir, project_name="proj")
+        result = _process_trial(client=client, trial_dir=trial_dir, run_ids=["run-1"])
 
         assert result["status"] == "success"
         assert len(client.created) == 1
@@ -346,83 +329,87 @@ class TestProcessTrial:
 
     def test_fallback_when_no_verifier_result(self, trial_dir: Path) -> None:
         _write_result(trial_dir, {"some_other_key": True})
-        client: Any = _FakeClient(runs=[_FakeRun("run-1")])
+        client: Any = _FakeClient()
 
-        result = _process_trial(client=client, trial_dir=trial_dir, project_name="proj")
+        result = _process_trial(client=client, trial_dir=trial_dir, run_ids=["run-1"])
 
         assert result["status"] == "fallback"
         assert client.created[0]["score"] == 0.0
 
     def test_skipped_when_feedback_exists(self, trial_dir: Path) -> None:
         _write_result(trial_dir, {"verifier_result": {"rewards": {"reward": 1.0}}})
-        client: Any = _FakeClient(
-            runs=[_FakeRun("run-1")], feedback=[_FakeFeedback("harbor_reward")]
-        )
+        client: Any = _FakeClient(feedback=[_FakeFeedback("harbor_reward")])
 
-        result = _process_trial(client=client, trial_dir=trial_dir, project_name="proj")
+        result = _process_trial(client=client, trial_dir=trial_dir, run_ids=["run-1"])
 
         assert result["status"] == "skipped"
         assert client.created == []
 
     def test_error_when_no_trace(self, trial_dir: Path) -> None:
-        client: Any = _FakeClient(runs=[])
+        client: Any = _FakeClient()
 
-        result = _process_trial(client=client, trial_dir=trial_dir, project_name="proj")
+        result = _process_trial(client=client, trial_dir=trial_dir, run_ids=[])
 
         assert result["status"] == "error"
         assert "No trace found" in result["message"]
 
     def test_error_when_multiple_traces(self, trial_dir: Path) -> None:
-        client: Any = _FakeClient(runs=[_FakeRun("run-1"), _FakeRun("run-2")])
+        client: Any = _FakeClient()
 
-        result = _process_trial(client=client, trial_dir=trial_dir, project_name="proj")
+        result = _process_trial(client=client, trial_dir=trial_dir, run_ids=["run-1", "run-2"])
 
         assert result["status"] == "error"
         assert "Multiple traces" in result["message"]
 
-    def test_error_when_fetch_fails(self, trial_dir: Path) -> None:
-        client: Any = _FakeClient(runs=ValueError("bad filter"))
-
-        result = _process_trial(client=client, trial_dir=trial_dir, project_name="proj")
-
-        assert result["status"] == "error"
-        assert "Failed to fetch trace" in result["message"]
-
     def test_dry_run_does_not_create_feedback(self, trial_dir: Path) -> None:
         _write_result(trial_dir, {"verifier_result": {"rewards": {"reward": 1.0}}})
-        client: Any = _FakeClient(runs=[_FakeRun("run-1")])
+        client: Any = _FakeClient()
 
-        result = _process_trial(
-            client=client, trial_dir=trial_dir, project_name="proj", dry_run=True
-        )
+        result = _process_trial(client=client, trial_dir=trial_dir, run_ids=["run-1"], dry_run=True)
 
         assert result["status"] == "success"
         assert "Would add" in result["message"]
         assert client.created == []
 
 
+class _FakeRuns:
+    """Fake async `client.runs` resource: `query` yields the given runs."""
+
+    def __init__(self, runs: list[Any] | Exception) -> None:
+        self._runs = runs
+        self.calls: list[dict[str, Any]] = []
+
+    async def query(self, **kwargs: Any) -> AsyncIterator[Any]:
+        self.calls.append(kwargs)
+        if isinstance(self._runs, Exception):
+            raise self._runs
+        for run in self._runs:
+            yield run
+
+
 class _RoutingClient:
-    """Fake `Client` that routes per trial by reading the trial name from the filter.
+    """Fake `Client` whose project holds one root run per trial not marked "none".
 
     Lets `add_feedback` run many trials concurrently while each resolves to a
     distinct, deterministic outcome, so we can assert results map back to the
     correct trial regardless of completion order.
     """
 
-    def __init__(self, statuses: dict[str, str]) -> None:
+    def __init__(self, statuses: dict[str, str], *, error: Exception | None = None) -> None:
         self._statuses = statuses
         self.created: list[dict[str, Any]] = []
+        self.runs = _FakeRuns(
+            error
+            or [
+                SimpleNamespace(id=f"run-{name}", metadata={"trial_name": name})
+                for name, status in statuses.items()
+                if status != "none"
+            ]
+        )
 
-    @staticmethod
-    def _trial_name(filter_query: str) -> str:
-        match = re.search(r'eq\(metadata_value, "([^"]+)"\)', filter_query)
-        return match.group(1) if match else ""
-
-    def list_runs(self, *, project_name, filter, is_root):  # noqa: A002  # mirrors Client API
-        name = self._trial_name(filter)
-        if self._statuses.get(name) == "none":
-            return iter([])
-        return iter([_FakeRun(f"run-{name}")])
+    def read_project(self, *, project_name: str) -> SimpleNamespace:
+        start = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
+        return SimpleNamespace(id="project-1", start_time=start)
 
     def list_feedback(self, *, run_ids):
         name = run_ids[0].removeprefix("run-")
@@ -459,3 +446,21 @@ class TestAddFeedbackOrdering:
         assert "Successfully updated: 1" in out
         assert "Skipped (already has feedback): 1" in out
         assert "Errors: 1" in out
+        # The lookup covers the whole project, not just the last day.
+        [call] = routing.runs.calls
+        assert call["project_ids"] == ["project-1"]
+        assert call["min_start_time"].day == 1
+
+    def test_lookup_failure_marks_every_trial(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        for name in ("a", "b"):
+            (tmp_path / name).mkdir()
+        routing = _RoutingClient({}, error=LangSmithError("gone"))
+        monkeypatch.setattr("deepagents_harbor.langsmith.Client", lambda: routing)
+
+        add_feedback(tmp_path, project_name="proj")
+
+        out = capsys.readouterr().out
+        assert out.count("Failed to fetch traces: gone") == 2
+        assert routing.created == []

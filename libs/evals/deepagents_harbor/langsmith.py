@@ -30,7 +30,7 @@ from harbor.models.dataset_item import DownloadedDatasetItem
 from harbor.registry.client import (
     RegistryClientFactory,
 )
-from langsmith import Client
+from langsmith import APIError, Client
 from langsmith.utils import LangSmithError, LangSmithNotFoundError
 
 LANGSMITH_API_URL = os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
@@ -562,41 +562,63 @@ def _extract_reward(trial_dir: Path) -> tuple[float, str | None]:
     return float(raw), None
 
 
+async def _query_root_runs(
+    client: Client, project_id: str, since: datetime.datetime
+) -> dict[str, list[str]]:
+    """Return the project's root run IDs since `since`, grouped by `trial_name` metadata."""
+    found: dict[str, list[str]] = {}
+    async for run in client.runs.query(
+        project_ids=[project_id],
+        is_root=True,
+        filter='eq(metadata_key, "trial_name")',
+        min_start_time=since,
+        selects=["ID", "METADATA"],
+        page_size=1000,
+    ):
+        name = (run.metadata or {}).get("trial_name")
+        if isinstance(name, str) and run.id:
+            found.setdefault(name, []).append(str(run.id))
+    return found
+
+
+def _root_runs_by_trial(client: Client, project_name: str) -> dict[str, list[str]]:
+    """Return the root run IDs of a LangSmith project, grouped by trial name.
+
+    One SmithDB `runs.query` for the whole job, from the project's start, since
+    the query defaults to the last day otherwise.
+    """
+    project = client.read_project(project_name=project_name)
+    return asyncio.run(_query_root_runs(client, str(project.id), project.start_time))
+
+
 def _process_trial(
     client: Client,
     trial_dir: Path,
-    project_name: str,
+    run_ids: list[str],
     dry_run: bool = False,
 ) -> dict[str, str]:
-    """Process a single trial and update its trace."""
+    """Process a single trial and update its trace.
+
+    Args:
+        client: LangSmith client.
+        trial_dir: The trial's Harbor output directory.
+        run_ids: Root run IDs whose `trial_name` metadata matches this trial.
+        dry_run: If True, report the feedback without writing it.
+    """
     trial_name = trial_dir.name
-
-    try:
-        filter_query = f'and(eq(metadata_key, "trial_name"), eq(metadata_value, "{trial_name}"))'
-        runs = list(
-            client.list_runs(
-                project_name=project_name,
-                filter=filter_query,
-                is_root=True,
-            )
-        )
-    except (LangSmithError, ValueError) as e:  # ValueError: SDK validation (e.g. bad filter)
-        return {"status": "error", "message": f"Failed to fetch trace: {e}"}
-
-    if not runs:
+    if not run_ids:
         return {
             "status": "error",
             "message": f"No trace found for trial_name {trial_name}",
         }
 
-    if len(runs) > 1:
+    if len(run_ids) > 1:
         return {
             "status": "error",
             "message": f"Multiple traces found for trial_name {trial_name}",
         }
 
-    run = runs[0]
-    run_id = str(run.id)
+    run_id = run_ids[0]
 
     try:
         feedback_list = list(client.list_feedback(run_ids=[run_id]))
@@ -660,25 +682,36 @@ def add_feedback(job_folder: Path, project_name: str, dry_run: bool = False) -> 
     results = {"success": 0, "fallback": 0, "skipped": 0, "error": 0}
     client = Client()
 
-    # Each trial issues up to three blocking, data-dependent LangSmith calls
-    # (list runs -> list feedback -> create feedback). The trials themselves are
-    # independent, so process them concurrently with a bounded thread pool instead
-    # of serializing them. Pre-fill with a valid-shaped sentinel so the consumer
-    # below never sees a slot missing the "status"/"message" keys.
-    max_workers = min(_FEEDBACK_MAX_WORKERS, len(trial_dirs)) or 1
+    # Pre-fill with a valid-shaped sentinel so the consumer below never sees a
+    # slot missing the "status"/"message" keys.
     processed: list[dict[str, str]] = [
         {"status": "error", "message": "Trial was not processed"} for _ in trial_dirs
     ]
+    try:
+        runs_by_trial = _root_runs_by_trial(client, project_name)
+    except (LangSmithError, APIError, ValueError) as exc:  # ValueError: SDK validation
+        runs_by_trial = {}
+        processed = [
+            {"status": "error", "message": f"Failed to fetch traces: {exc}"} for _ in trial_dirs
+        ]
+        trial_dirs_to_process: list[Path] = []
+    else:
+        trial_dirs_to_process = trial_dirs
+
+    # Each trial issues up to two blocking, data-dependent LangSmith calls
+    # (list feedback -> create feedback). The trials themselves are independent,
+    # so process them concurrently with a bounded thread pool.
+    max_workers = min(_FEEDBACK_MAX_WORKERS, len(trial_dirs)) or 1
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
             executor.submit(
                 _process_trial,
                 trial_dir=trial_dir,
-                project_name=project_name,
+                run_ids=runs_by_trial.get(trial_dir.name, []),
                 client=client,
                 dry_run=dry_run,
             ): idx
-            for idx, trial_dir in enumerate(trial_dirs)
+            for idx, trial_dir in enumerate(trial_dirs_to_process)
         }
         for future in as_completed(futures):
             idx = futures[future]

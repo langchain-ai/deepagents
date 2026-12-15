@@ -272,15 +272,16 @@ async def test_mcp_binding_preserves_optional_nested_schema(
     ("provider", "responses"),
     [("openai", None), ("openai", True), ("openai", False), ("anthropic", None)],
 )
-@pytest.mark.parametrize("eager", [False, True])
+@pytest.mark.parametrize("mode", ["deferred", "disabled", "eager"])
 async def test_runtime_discovers_and_executes_mcp_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
     *,
-    eager: bool,
+    mode: str,
     responses: bool | None,
 ) -> None:
+    eager = mode != "deferred"
     server = FastMCP("records")
     events: list[str] = []
 
@@ -320,7 +321,8 @@ async def test_runtime_discovers_and_executes_mcp_tool(
         described = any(
             isinstance(msg, ToolMessage) and msg.tool_call_id == "describe" for msg in messages
         )
-        assert discovery.intersection(functions) == (set() if eager else discovery)
+        expected = {"list_mcp_tools"} if mode == "eager" else set()
+        assert discovery.intersection(functions) == (expected if eager else discovery)
         assert ("remote_search" in functions) is eager
         assert not any(fn.get("defer_loading") for fn in functions.values())
         if responses is True:
@@ -358,8 +360,15 @@ async def test_runtime_discovers_and_executes_mcp_tool(
     runtime = DeepAgentRuntime(
         model="test:model",
         assistant_dir=tmp_path,
-        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"} if eager else {},
+        env={
+            "deferred": {},
+            "disabled": {"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"},
+            "eager": {"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": "1"},
+        }[mode],
         tools=loaded.tools,
+        mcp_server_statuses=lambda: (
+            {"server_name": "archive", "status": "error", "reason": "MCP server failed to load"},
+        ),
         middleware=(talon_mcp_middleware(),),
         include_web_tools=False,
         skills=(),

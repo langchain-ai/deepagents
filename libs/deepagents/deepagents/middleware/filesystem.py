@@ -3687,7 +3687,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
 
                 - processed_message: New `ToolMessage` with truncated content
                     and file reference
-                - evicted: Whether the content was evicted to the filesystem
+                - evicted: Whether the content was replaced by a preview stub;
+                    the stub points at the saved file only if the backend
+                    write succeeded
 
         !!! note
 
@@ -3713,8 +3715,6 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             resolved_backend,
             self._large_tool_results_prefix,
         )
-        if processed_message is None:
-            return message, False
         return processed_message, True
 
     async def _aprocess_large_message(
@@ -3743,8 +3743,6 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             resolved_backend,
             self._large_tool_results_prefix,
         )
-        if processed_message is None:
-            return message, False
         return processed_message, True
 
     def _check_eviction_needed(

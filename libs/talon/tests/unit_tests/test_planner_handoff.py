@@ -551,6 +551,71 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
         await runtime.stop()
 
 
+_RECEIPT_CALL = AIMessage(
+    content="",
+    tool_calls=[{"id": "call-1", "name": "message_planner", "args": {"message": "receipt"}}],
+)
+
+
+@pytest.mark.parametrize(
+    ("delivery", "responses", "expected"),
+    [
+        pytest.param("planner_delivery", [AIMessage(content="")], "", id="planner-silent"),
+        pytest.param(
+            "background_delivery",
+            [_RECEIPT_CALL, AIMessage(content="")],
+            "",
+            id="background-receipt",
+        ),
+        pytest.param(
+            "background_delivery",
+            [AIMessage(content=""), AIMessage(content="status")],
+            "status",
+            id="background-no-receipt",
+        ),
+    ],
+)
+async def test_runtime_empty_delivery_reply_follows_up_only_without_allowed_silence(
+    tmp_path: Path,
+    delivery: str,
+    responses: list[AIMessage],
+    expected: str,
+) -> None:
+    calls = len(responses)
+    model = _ScriptedChatModel(responses=list(responses))
+    runtime = DeepAgentRuntime(
+        model=model,  # type: ignore[arg-type]
+        env={},
+        assistant_dir=tmp_path,
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    await runtime.start()
+    try:
+        queued: list[str] = []
+
+        async def to_planner(text: str) -> str:
+            queued.append(text)
+            return "queued"
+
+        result = await runtime.invoke(
+            AgentRequest(
+                conversation_id="home:0",
+                text="Planner update",
+                metadata={delivery: True},
+                planner_home_check=lambda: True,
+                planner_message_handler=to_planner,
+            )
+        )
+        assert result.text == expected
+        assert len(model.model_messages) == calls
+        assert queued == (["receipt"] if responses[0] is _RECEIPT_CALL else [])
+    finally:
+        await runtime.stop()
+
+
 async def _assert_goals_not_checkpointed(runtime: DeepAgentRuntime, thread_id: str) -> None:
     graph, _ = await runtime._graph_snapshot(planner=thread_id.startswith("planner:"))
     config = {"configurable": {"thread_id": thread_id}}

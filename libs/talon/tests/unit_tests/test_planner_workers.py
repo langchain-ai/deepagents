@@ -223,14 +223,14 @@ async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes
 
         for question in ("first question", "second question"):
             result = await invoke({"messages": [{"role": "user", "content": question}]}, config)
-        assert [message.text for message in result["messages"]] == [
-            *old_messages,
-            "old reply",
-            "first question",
-            "first reply",
-            "second question",
-            "second reply",
-        ]
+        expected = [*old_messages, "old reply", "first question"]
+        if role == "planner":
+            goals_path = tmp_path / "planner" / "GOALS.md"
+            expected.append(
+                f'<planner_goals path="{goals_path}">\n(No goals recorded yet.)\n</planner_goals>'
+            )
+        expected.extend(["first reply", "second question", "second reply"])
+        assert [message.text for message in result["messages"]] == expected
         assert any("legacy summary" in message.text for message in model._seen_messages[-1])
         assert all(message.text not in old_messages for message in model._seen_messages[-1])
         checkpoints = [

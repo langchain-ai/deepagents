@@ -103,21 +103,6 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
             AIMessage(content="Deployment complete for prod-1."),
         ]
     )
-    if defer_mcp:
-        worker_model.responses.insert(
-            0,
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "select_mcp_tools", "id": "select", "args": {"names": ["deploy_fix"]}},
-                    {
-                        "name": "call_mcp_tool",
-                        "id": "premature",
-                        "args": {"name": "deploy_fix", "arguments": {"target": "must-not-run"}},
-                    },
-                ],
-            ),
-        )
     saver = InMemorySaver()
     interrupt_on = {"deploy_fix": True}
     specs = [
@@ -190,6 +175,7 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
     assert seen_requests[0].source_label is not None
     assert "worker" in seen_requests[0].source_label
     assert [a["args"] for a in seen_requests[0].action_requests] == [{"target": "prod-1"}]
+    assert [a["name"] for a in seen_requests[0].action_requests] == ["deploy_fix"]
     assert ("deploy_fix" in worker_model._bound_tools[0]) is not defer_mcp
 
     # Approve and verify Worker resumes, runs the tool, and reports completion.

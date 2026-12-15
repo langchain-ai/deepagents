@@ -203,7 +203,7 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
 _DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFER_MCP_TOOLS"
 MCP_EAGER_TOOL_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"
-DEFAULT_EAGER_MCP_TOOL_LIMIT = 10
+DEFAULT_EAGER_MCP_TOOL_LIMIT = 0
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
 _LOCAL_SHELL_PROMPT = (
@@ -606,6 +606,9 @@ class DeepAgentRuntime:
         ]
         snapshot = self._approval_snapshot(approvals)
         tools = self._build_tools(runtime_tools)
+        deferred = deferred_mcp_middleware(
+            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
+        )
         skill_tools = [
             item
             for item in tools
@@ -615,9 +618,6 @@ class DeepAgentRuntime:
         skill_tool_ids = {id(item) for item in skill_tools}
         tools = [item for item in tools if id(item) not in skill_tool_ids]
         tools.extend(self.approval_store.tools(snapshot))
-        deferred = deferred_mcp_middleware(
-            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
-        )
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
@@ -676,7 +676,7 @@ class DeepAgentRuntime:
         middleware.append(
             ServerHooksMiddleware(
                 cwd=Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
-                mcp_tools=[item for item in tools if isinstance(item, BaseTool)],
+                mcp_tools=[item for item in [*tools, *skill_tools] if isinstance(item, BaseTool)],
             )
         )
         task_tools = TaskTools(
@@ -693,7 +693,9 @@ class DeepAgentRuntime:
         middleware.append(task_tools)
         middleware.append(background)
         diagnostics = ContextDoctor(
-            deferred_mcp_names=frozenset(deferred.names) if deferred else frozenset(),
+            deferred_mcp_names=deferred.names.difference(item.name for item in skill_tools)
+            if deferred
+            else frozenset(),
             backend=self.backend,
             system_prompt=self._resolve_system_prompt(),
             skills=tuple(self._resolve_skills() or ()),
@@ -1680,12 +1682,6 @@ class DeepAgentRuntime:
         deferred: DeferredMCPMiddleware | None = None,
         approve_mcp_batch: bool = False,
     ) -> dict[str, bool | InterruptOnConfig]:
-        def approval_required(request: ToolCallRequest) -> bool:
-            name = request.tool_call["name"]
-            return (
-                deferred is None or not deferred.is_pending(name, request)
-            ) and hook_approval_required(request)
-
         policy = snapshot.interrupt_on
         if deferred is not None:
             for item in deferred.tools:
@@ -1706,8 +1702,12 @@ class DeepAgentRuntime:
                     if isinstance(config, dict)
                     else {"allowed_decisions": ["approve", "reject"]}
                 )
-                approval["when"] = approval_required
-                policy[name] = approval
+                approval["when"] = hook_approval_required
+                policy[name] = (
+                    deferred.guard_approval(config=approval)
+                    if deferred and name in deferred.names
+                    else approval
+                )
         return policy
 
     def _build_tools(

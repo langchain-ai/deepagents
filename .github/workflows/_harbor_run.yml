@@ -398,7 +398,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ startsWith(matrix.model, 'anthropic:') && secrets.ANTHROPIC_API_KEY || '' }}
           BASETEN_API_KEY: ${{ startsWith(matrix.model, 'baseten:') && secrets.BASETEN_API_KEY || '' }}
-          FIREWORKS_API_KEY: ${{ startsWith(matrix.model, 'fireworks:') && secrets.FIREWORKS_API_KEY || '' }}
+          FIREWORKS_API_KEY: ${{ (startsWith(matrix.model, 'fireworks:') || startsWith(inputs.judge_models, 'fireworks_ai/')) && secrets.FIREWORKS_API_KEY || '' }}
           GOOGLE_API_KEY: ${{ startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY || '' }}
           GROQ_API_KEY: ${{ startsWith(matrix.model, 'groq:') && secrets.GROQ_API_KEY || '' }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
@@ -506,6 +506,9 @@ jobs:
               exit 1
             fi
           fi
+          if [[ "$HARBOR_JUDGE_MODELS" == fireworks_ai/* ]]; then
+            [ -z "$FIREWORKS_API_KEY" ] && missing+=("FIREWORKS_API_KEY")
+          fi
 
           if [ ${#missing[@]} -gt 0 ]; then
             echo "::error::Missing required secrets for $HARBOR_SANDBOX_ENV/$HARBOR_MODEL: ${missing[*]}"
@@ -606,7 +609,7 @@ jobs:
         run: echo "HARBOR_LANGSMITH_DATASET_NAME=drbench-app" >> "$GITHUB_ENV"
 
       - name: "✂️ Prune agent provider deps to selected model"
-        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' }}
+        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && matrix.agent_impl != 'copilot-cli' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' && inputs.agent_impl != 'copilot-cli' }}
         # The agent loads its model via init_chat_model, which lazily imports
         # only the provider matching HARBOR_MODEL. langgraph.json ships every
         # provider (for local `langgraph dev`); a single job needs just one, so
@@ -698,7 +701,7 @@ jobs:
           # Harvey LAB verifiers judge with Claude regardless of the model under test.
           ANTHROPIC_API_KEY: ${{ (startsWith(matrix.model, 'anthropic:') || startsWith(matrix.dataset || inputs.dataset, 'harveyai/')) && secrets.ANTHROPIC_API_KEY || '' }}
           BASETEN_API_KEY: ${{ startsWith(matrix.model, 'baseten:') && secrets.BASETEN_API_KEY || '' }}
-          FIREWORKS_API_KEY: ${{ startsWith(matrix.model, 'fireworks:') && secrets.FIREWORKS_API_KEY || '' }}
+          FIREWORKS_API_KEY: ${{ (startsWith(matrix.model, 'fireworks:') || startsWith(inputs.judge_models, 'fireworks_ai/')) && secrets.FIREWORKS_API_KEY || '' }}
           GOOGLE_API_KEY: ${{ startsWith(matrix.model, 'google_genai:') && secrets.GOOGLE_API_KEY || '' }}
           GROQ_API_KEY: ${{ startsWith(matrix.model, 'groq:') && secrets.GROQ_API_KEY || '' }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
@@ -978,14 +981,14 @@ jobs:
           HARBOR_AGENT_GRAPH="$HARBOR_AGENT_IMPL"
           agent_args=()
           case "$HARBOR_AGENT_IMPL" in
-            codex|claude-code|pi)
+            codex|claude-code|pi|copilot-cli)
               if [ "$HARBOR_BRANCH" != current ]; then
                 echo "::error::$HARBOR_AGENT_IMPL does not support branch overlays"; exit 1
               fi
               model_provider="${HARBOR_MODEL%%:*}"
               case "$HARBOR_AGENT_IMPL:$model_provider" in
-                codex:openai|claude-code:anthropic|pi:openai|pi:anthropic) ;;
-                codex:fireworks|claude-code:fireworks|pi:fireworks) ;;
+                codex:openai|claude-code:anthropic|pi:openai|pi:anthropic|copilot-cli:openai|copilot-cli:anthropic) ;;
+                codex:fireworks|claude-code:fireworks|pi:fireworks|copilot-cli:fireworks) ;;
                 *) echo "::error::$HARBOR_AGENT_IMPL does not support $model_provider models"; exit 1 ;;
               esac
               agent_args=(--agent "$HARBOR_AGENT_IMPL")
@@ -993,9 +996,13 @@ jobs:
               reasoning_args=()
               case "$HARBOR_AGENT_IMPL:$HARBOR_REASONING_EFFORT" in
                 *:) ;;
-                claude-code:minimal) echo "::error::claude-code does not support reasoning_effort=minimal"; exit 1 ;;
+                claude-code:minimal|copilot-cli:minimal) echo "::error::$HARBOR_AGENT_IMPL does not support reasoning_effort=minimal"; exit 1 ;;
                 pi:*) reasoning_args=(--agent-kwarg "thinking=$HARBOR_REASONING_EFFORT") ;;
                 *) reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT") ;;
+              esac
+              # Copilot's custom OpenAI provider defaults to Chat Completions.
+              case "$HARBOR_AGENT_IMPL:$model_provider" in
+                copilot-cli:openai|copilot-cli:fireworks) agent_args+=(--api-format openai_responses) ;;
               esac
               ;;
             *)
@@ -1059,7 +1066,19 @@ jobs:
             --verifier-env "DRBENCH_JUDGE_MODEL=${HARBOR_DRBENCH_JUDGE_RESOLVED:-$HARBOR_DRBENCH_JUDGE}"
             --verifier-env 'JUDGE_REPEATS=1'
             --verifier-env 'JUDGE_CONCURRENCY=1'
+            # APEX-Agents graders read a LiteLLM model string from GRADING_MODEL and
+            # otherwise use each task's default judge (a Vercel AI Gateway model we
+            # hold no key for). Bare OpenAI names get the `openai/` route.
+            --verifier-env "GRADING_MODEL=$( [[ "$HARBOR_JUDGE_MODELS" == */* ]] && echo "$HARBOR_JUDGE_MODELS" || echo "openai/$HARBOR_JUDGE_MODELS" )"
           )
+          # A Fireworks judge (LiteLLM `fireworks_ai/...`) reads the Fireworks key
+          # under either name.
+          if [[ "$HARBOR_JUDGE_MODELS" == fireworks_ai/* ]]; then
+            verifier_env_args+=(
+              --verifier-env 'FIREWORKS_API_KEY=${FIREWORKS_API_KEY}'
+              --verifier-env 'FIREWORKS_AI_API_KEY=${FIREWORKS_API_KEY}'
+            )
+          fi
           # Harbor applies OPENAI_BASE_URL (forwarded or in its own env) to every
           # provider, and pi treats it as a custom endpoint, so only OpenAI models on
           # non-pi agents get it. Verifiers get it as a literal before the unset.
@@ -1099,11 +1118,11 @@ jobs:
 
           agent_model="$HARBOR_MODEL"
           case "$HARBOR_AGENT_IMPL" in
-            codex|claude-code|pi) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
+            codex|claude-code|pi|copilot-cli) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
           esac
           # Context windows for Fireworks models the CLIs don't recognize. Without
-          # them Pi assumes 128K, Codex 258K and Claude Code 200K, and each compacts
-          # early.
+          # them Pi and Copilot assume 128K, Codex 258K and Claude Code 200K, and each
+          # compacts early.
           fireworks_context_window=null
           case "$HARBOR_MODEL" in
             fireworks:accounts/fireworks/models/glm-5p3) fireworks_context_window=1048573 ;;
@@ -1122,7 +1141,7 @@ jobs:
           # Fireworks serves OpenAI Responses and Anthropic Messages, so each CLI
           # reaches it through its native protocol as a custom endpoint.
           case "$HARBOR_AGENT_IMPL:$model_provider" in
-            codex:fireworks|pi:fireworks)
+            codex:fireworks|pi:fireworks|copilot-cli:fireworks)
               agent_model="openai/${HARBOR_MODEL#*:}"
               agent_env_args+=(
                 --agent-env 'OPENAI_API_KEY=${FIREWORKS_API_KEY}'
@@ -1133,6 +1152,16 @@ jobs:
                 if [ "$fireworks_context_window" != null ]; then
                   agent_args+=(--agent-kwarg "context_window=$fireworks_context_window")
                 fi
+              elif [ "$HARBOR_AGENT_IMPL" = copilot-cli ]; then
+                # Copilot's limit covers the prompt alone, so reserve room for output.
+                copilot_max_output=65536
+                if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
+                  copilot_max_output=128000
+                fi
+                if [ "$fireworks_context_window" != null ]; then
+                  agent_env_args+=(--agent-env "COPILOT_PROVIDER_MAX_PROMPT_TOKENS=$((fireworks_context_window - copilot_max_output))")
+                fi
+                agent_env_args+=(--agent-env "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=$copilot_max_output")
               else
                 codex_config=$codex_fireworks_config
               fi
@@ -1153,6 +1182,15 @@ jobs:
               if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
                 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000
               fi
+              ;;
+          esac
+          # Copilot assumes a 128K prompt limit for models outside its catalog.
+          case "$HARBOR_AGENT_IMPL:$HARBOR_MODEL" in
+            copilot-cli:openai:gpt-6.1-sol)
+              agent_env_args+=(
+                --agent-env COPILOT_PROVIDER_MAX_PROMPT_TOKENS=922000
+                --agent-env COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=128000
+              )
               ;;
           esac
           # Headless CLIs can start their first turn before task MCP servers
@@ -1530,8 +1568,10 @@ jobs:
         if: ${{ always() && hashFiles('_shards/summary.json') != '' }}
         continue-on-error: true
         # One zip per category: the merged shard harbor data plus summary.json
-        # and per_task.jsonl. The single-dataset path (flat_matrix unset) keeps
-        # the plain unqualified name; a flat multi-category run qualifies it by
+        # and per_task.jsonl. The single-dataset path (flat_matrix unset) adds
+        # only the sanitized agent slug, so one workflow run can call this leaf
+        # for several harnesses of the same model (benchmarks.yml) without the
+        # uploads colliding; a flat multi-category run qualifies it by
         # the branch slug (inputs.branch can contain '/', which artifact names
         # reject) plus raw matrix.agent_impl / matrix.category, which are safe
         # because prep restricts agent_impl to the upstream enum and cat-slug
@@ -1539,7 +1579,7 @@ jobs:
         # Attribution is read from summary.json downstream, not this name.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.flat_matrix == '' && format('harbor-combined-{0}', steps.slug.outputs.slug) || format('harbor-combined-{0}-{1}-{2}-{3}', steps.branch-slug.outputs.slug, matrix.agent_impl, matrix.category, steps.slug.outputs.slug) }}
+          name: ${{ inputs.flat_matrix == '' && format('harbor-combined-{0}-{1}', steps.agent-slug.outputs.slug, steps.slug.outputs.slug) || format('harbor-combined-{0}-{1}-{2}-{3}', steps.branch-slug.outputs.slug, matrix.agent_impl, matrix.category, steps.slug.outputs.slug) }}
           path: _shards
           if-no-files-found: warn
 

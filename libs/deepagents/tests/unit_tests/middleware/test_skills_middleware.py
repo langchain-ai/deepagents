@@ -24,7 +24,9 @@ from langgraph.constants import CONF
 from langgraph.runtime import CONFIG_KEY_RUNTIME, Runtime, ServerInfo
 from langgraph.store.memory import InMemoryStore
 
+from deepagents.backends.composite import CompositeBackend
 from deepagents.backends.filesystem import FilesystemBackend
+from deepagents.backends.local_shell import LocalShellBackend
 from deepagents.backends.protocol import FileDownloadResponse, FileInfo, LsResult
 from deepagents.backends.state import StateBackend
 from deepagents.backends.store import StoreBackend
@@ -2377,6 +2379,29 @@ async def test_skills_middleware_with_store_backend_assistant_id_async() -> None
 # --- system_prompt override / suppression --------------------------------
 
 
+@pytest.mark.parametrize("executable", [False, True])
+@pytest.mark.parametrize("composite", [False, True])
+def test_skill_script_guidance_matches_backend(tmp_path: Path, *, executable: bool, composite: bool) -> None:
+    backend = LocalShellBackend(root_dir=tmp_path) if executable else FilesystemBackend(root_dir=tmp_path)
+    if composite:
+        backend = CompositeBackend(default=backend, routes={"/skills/": StateBackend()})
+    middleware = SkillsMiddleware(backend=backend, sources=["/skills/"])
+    request = ModelRequest(
+        model=GenericFakeChatModel(messages=iter([])),
+        messages=[],
+        state={"messages": []},
+    )
+    result = middleware.modify_request(request)
+    assert result.system_message is not None
+    prompt = result.system_message.text
+    assert ("You can read or execute scripts" in prompt) is executable
+    assert ("this backend does not support execution" in prompt) is not executable
+    assert "against the directory containing its SKILL.md" in prompt
+    assert 'Sources labeled "Deepagents"' not in prompt
+    if executable:
+        assert "Read backend-only virtual files with `read_file` instead" in prompt
+
+
 def test_init_rejects_non_str_system_prompt() -> None:
     """`system_prompt` must be str or None."""
     with pytest.raises(TypeError, match="must be str or None"):
@@ -2432,3 +2457,72 @@ def test_modify_request_uses_custom_template() -> None:
     assert "WARN:" in appended
     assert "LIST:" in appended
     assert "## Skills System" not in appended  # default template marker absent
+
+
+def _render_skills_section(middleware: SkillsMiddleware, skills: list[SkillMetadata]) -> str:
+    request = ModelRequest(
+        model=GenericFakeChatModel(messages=iter([])),  # ty: ignore[unresolved-reference]
+        messages=[HumanMessage(content="hi")],
+        system_message=SystemMessage(content="base"),
+        state={"messages": [], "skills_metadata": skills},  # type: ignore[typeddict-unknown-key]
+    )
+    result = middleware.modify_request(request)
+    return list(result.system_message.content_blocks)[-1].get("text", "").strip()  # type: ignore[union-attr]
+
+
+_LISTED_SKILL = SkillMetadata(
+    path="/skills/web-research/SKILL.md",
+    name="web-research",
+    description="Research a topic on the web.",
+    license=None,
+    compatibility=None,
+    metadata={},
+    allowed_tools=[],
+)
+
+
+def test_public_format_hooks_replace_skills_listing() -> None:
+    """Subclasses can replace the listing through the public format hooks."""
+
+    class CompactSkillsMiddleware(SkillsMiddleware):
+        def format_skills_locations(self) -> str:
+            return f"Read `{self.sources[0]}<name>/SKILL.md`."
+
+        def format_skills_list(self, skills: list[SkillMetadata]) -> str:
+            return "\n".join(f"- {skill['name']}" for skill in skills)
+
+    middleware = CompactSkillsMiddleware(
+        backend=StateBackend(),
+        sources=["/skills/"],
+        system_prompt="LOC:{skills_locations}{skills_load_warnings}|LIST:{skills_list}",
+    )
+
+    assert _render_skills_section(middleware, [_LISTED_SKILL]) == "LOC:Read `/skills/<name>/SKILL.md`.|LIST:- web-research"
+
+
+def test_overriding_private_format_methods_still_changes_listing() -> None:
+    """Subclasses written against the private method names keep working."""
+
+    class LegacySkillsMiddleware(SkillsMiddleware):
+        def _format_skills_locations(self) -> str:
+            return "legacy locations"
+
+        def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
+            return f"legacy list of {len(skills)}"
+
+    middleware = LegacySkillsMiddleware(
+        backend=StateBackend(),
+        sources=["/skills/"],
+        system_prompt="LOC:{skills_locations}{skills_load_warnings}|LIST:{skills_list}",
+    )
+
+    assert _render_skills_section(middleware, [_LISTED_SKILL]) == "LOC:legacy locations|LIST:legacy list of 1"
+
+
+def test_default_format_hooks_match_private_names() -> None:
+    """The public hooks render the same default listing as the private names."""
+    middleware = SkillsMiddleware(backend=StateBackend(), sources=["/skills/"])
+
+    assert middleware.format_skills_locations() == middleware._format_skills_locations()
+    assert middleware.format_skills_list([_LISTED_SKILL]) == middleware._format_skills_list([_LISTED_SKILL])
+    assert "Read `/skills/web-research/SKILL.md` for full instructions" in middleware.format_skills_list([_LISTED_SKILL])

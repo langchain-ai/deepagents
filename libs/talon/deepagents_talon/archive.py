@@ -3,7 +3,6 @@
 from deepagents_talon.history.archive import (
     ACTIVE_ARCHIVE_SCOPE,
     conversation_tools,
-    planner_history_tools,
 )
 from deepagents_talon.history.records import (
     CHUNK_SIZE,
@@ -41,5 +40,4 @@ __all__ = [
     "conversation_tools",
     "indexing_status",
     "overlaps",
-    "planner_history_tools",
 ]

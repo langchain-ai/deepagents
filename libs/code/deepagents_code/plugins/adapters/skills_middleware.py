@@ -421,6 +421,44 @@ async def aload_namespaced_skills(
     return skills
 
 
+_SOURCE_LABELS_EXPLANATION = (
+    'Sources labeled "Deepagents" are specific to this agent tool; sources labeled '
+    '"Agents" are shared across all agent tools on this machine.'
+)
+SKILLS_SYSTEM_PROMPT = sdk_skills.SKILLS_SYSTEM_PROMPT.replace(
+    _SOURCE_LABELS_EXPLANATION + "\n\n", ""
+).replace(
+    "**Available Skills:**", _SOURCE_LABELS_EXPLANATION + "\n\n**Available Skills:**"
+)
+_SKILL_SCRIPTS_EXECUTABLE = (
+    "Run scripts with `execute` using their absolute paths, or read them with "
+    "`read_file`."
+)
+_SKILL_SCRIPTS_READ_ONLY = (
+    "Read scripts with `read_file`; they can't be executed in this session."
+)
+
+
+def fill_skill_script_usage(template: str, *, can_execute_scripts: bool) -> str:
+    """Fill the SDK skills prompt's `{skill_script_usage}` slot, if it has one.
+
+    dcode loads skills through its own `FilesystemBackend`, so the SDK cannot
+    tell from that backend whether the agent's shell can run skill scripts.
+
+    Args:
+        template: Skills prompt template.
+        can_execute_scripts: Whether the agent's shell can run files at the
+            skill paths, i.e. a local session with shell enabled.
+
+    Returns:
+        `template` with the slot filled; unchanged when it has no slot.
+    """
+    usage = (
+        _SKILL_SCRIPTS_EXECUTABLE if can_execute_scripts else _SKILL_SCRIPTS_READ_ONLY
+    )
+    return template.replace("{skill_script_usage}", usage)
+
+
 class PluginSkillsMiddleware(SkillsMiddleware):
     """Load namespaced plugin skills without extending the SDK source API.
 
@@ -439,9 +477,10 @@ class PluginSkillsMiddleware(SkillsMiddleware):
         *,
         backend: BackendProtocol,
         sources: Sequence[CodeSkillSource],
-        system_prompt: str | None = sdk_skills.SKILLS_SYSTEM_PROMPT,
+        system_prompt: str | None = SKILLS_SYSTEM_PROMPT,
         path_base: Path | None = None,
         tools: Sequence[BaseTool] = (),
+        can_execute_scripts: bool = False,
     ) -> None:
         """Initialize the middleware with Code-local plugin source tuples.
 
@@ -454,10 +493,16 @@ class PluginSkillsMiddleware(SkillsMiddleware):
                 entries resolve against. If `None`, the process working
                 directory is used.
             tools: Tools disclosed only after their skill is read or pinned.
+            can_execute_scripts: Whether the agent's shell can run files at the
+                skill paths; selects the prompt's skill-script guidance.
         """
         self._allowed_roots = tuple(Path(source[0]).resolve() for source in sources)
         self._path_base = path_base
         sdk_sources = [(source[0], source[1]) for source in sources]
+        if system_prompt is not None:
+            system_prompt = fill_skill_script_usage(
+                system_prompt, can_execute_scripts=can_execute_scripts
+            )
         super().__init__(
             backend=backend,
             sources=sdk_sources,

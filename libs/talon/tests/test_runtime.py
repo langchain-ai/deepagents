@@ -14,12 +14,14 @@ import httpx
 import pytest
 from deepagents.backends import CompositeBackend
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage, ToolMessage
+from langchain_core.outputs import ChatResult
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langsmith import tracing_context
+from pydantic import Field
 
 from deepagents_talon.authorization import AuthorizationEvent, current_authorization_handler
 from deepagents_talon.cron import CronJobStore
@@ -36,6 +38,7 @@ from deepagents_talon.runtime import (
     _split_path_env,
     _status_code,
 )
+from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -274,6 +277,8 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
     assert isinstance(captured["backend"], CompositeBackend)
     assert captured["checkpointer"] is runtime.checkpointer
     assert captured["system_prompt"].startswith("assistant instructions\n\n")
+    assert "uv run python" in captured["system_prompt"]
+    assert "uvx" in captured["system_prompt"]
     assert captured["skills"] == [str(assistant_dir / "skills")]
     assert captured["memory"] == [str(assistant_dir / "memory" / "AGENTS.md")]
     assert (assistant_dir / "memory" / "AGENTS.md").is_file()
@@ -488,7 +493,36 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
     assert result.output == "<><><><><><><><><><><><>"
 
 
-def test_runtime_default_backend_hardens_shell_env(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("mode", "available"), [(0o755, True), (0o775, False), (0o757, False)])
+def test_default_backend_local_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int, *, available: bool
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    system_bin = tmp_path / "system-bin"
+    system_bin.mkdir()
+    monkeypatch.setattr("deepagents_talon.runtime._SAFE_BACKEND_PATH", str(system_bin))
+    local_bin = tmp_path / "resolved-bin"
+    local_bin.mkdir()
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local" / "bin").symlink_to(local_bin, target_is_directory=True)
+    for tool in (system_bin / "probe", local_bin / "probe", local_bin / "uv"):
+        tool.touch(mode=0o755)
+    local_bin.chmod(mode)
+    runtime = DeepAgentRuntime(model="test:model", assistant_dir=tmp_path, env={})
+    backend = cast("CompositeBackend", runtime.backend)
+
+    result = backend.execute("command -v probe; command -v uv")
+
+    assert result.output.splitlines()[0] == str(system_bin / "probe")
+    assert (result.exit_code == 0) is available
+    if available:
+        assert result.output.splitlines()[1] == str(local_bin / "uv")
+
+
+def test_runtime_default_backend_hardens_shell_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     runtime = DeepAgentRuntime(
         model="test:model",
         include_web_tools=False,
@@ -603,6 +637,82 @@ async def test_runtime_applies_context_size_without_exposing_compact_tool(
     assert "compact_conversation" not in main["tools"]
 
 
+class _RecordingToolModel(FakeListChatModel):
+    seen: list[list[BaseMessage]] = Field(default_factory=list)
+
+    def bind_tools(self, tools: object, **kwargs: object) -> _RecordingToolModel:  # noqa: ARG002
+        return self
+
+    async def _agenerate(
+        self, messages: list[BaseMessage], *args: Any, **kwargs: Any
+    ) -> ChatResult:
+        self.seen.append(list(messages))
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("request_text", "responses", "expected"),
+    [
+        ("What did you start?", ["", "The worker started."], "The worker started."),
+        ("Run this without sending an update.", ["", ""], ""),
+    ],
+)
+async def test_runtime_allows_at_most_one_status_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    request_text: str,
+    responses: list[str],
+    expected: str,
+) -> None:
+    model = _RecordingToolModel(responses=responses)
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        assistant_dir=tmp_path,
+        env={"DEEPAGENTS_TALON_CONTEXT_SIZE": "30000"},
+    )
+    await runtime.start()
+
+    result = await runtime.invoke(AgentRequest(conversation_id="chat", text=request_text))
+
+    assert result.text == expected
+    assert len(model.seen) == 2
+
+
+async def test_compact_idle_conversation_summarizes_history_outside_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = _RecordingToolModel(responses=["reply " * 200])
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        assistant_dir=tmp_path,
+        env={"DEEPAGENTS_TALON_HOME": str(tmp_path), "DEEPAGENTS_TALON_CONTEXT_SIZE": "30000"},
+    )
+    await runtime.start()
+    for index in range(3):
+        await runtime.invoke(
+            AgentRequest(conversation_id="chat", text=f"question {index} " + "word " * 1500)
+        )
+
+    assert await runtime.compact_idle_conversation("chat") is True
+    await runtime.invoke(AgentRequest(conversation_id="chat", text="after"))
+    # Everything older now sits inside the retention window, so a second pass is a no-op.
+    assert await runtime.compact_idle_conversation("chat") is False
+
+    first = next(m for m in model.seen[-1] if m.type == "human")
+    assert "conversation that has been summarized" in first.text
+    assert "question 0" not in "".join(m.text for m in model.seen[-1])
+
+
 async def test_runtime_rejects_invalid_context_size() -> None:
     runtime = DeepAgentRuntime(
         model="test:model",
@@ -630,7 +740,7 @@ async def test_runtime_recursion_limit_defaults_when_env_unset(
     await runtime.start()
 
     result = await runtime.invoke(AgentRequest(conversation_id="chat", text="hi"))
-    assert graph.calls[0][1]["recursion_limit"] == 500
+    assert graph.calls[0][1]["recursion_limit"] == DEFAULT_RECURSION_LIMIT
     assert "callbacks" not in graph.calls[0][1]
     assert result.text == "seen:1"
 
@@ -1544,7 +1654,8 @@ async def test_retry_preserves_checkpointed_user_message_and_completed_tool() ->
     runtime._graph = graph
 
     with tracing_context(enabled=False):
-        result = await runtime._invoke_with_retries("perform action", "chat", None)
+        request = AgentRequest(conversation_id="chat", text="perform action")
+        result = await runtime._invoke_until_unblocked(request.text, request, None)
         state = await graph.aget_state({"configurable": {"thread_id": "chat"}})
 
     assert isinstance(result, dict)

@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.memory import InMemorySaver
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from deepagents_talon import mcp
@@ -372,7 +373,7 @@ async def test_keyword_mcp_search_does_not_load_schemas(
 def mcp_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     server = FastMCP("records")
 
-    @server.tool
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False))
     async def lookup(query: str) -> str:
         return query
 

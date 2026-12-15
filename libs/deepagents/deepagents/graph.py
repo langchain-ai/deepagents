@@ -377,8 +377,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             `system_prompt_suffix`. Parts are separated by blank lines.
 
             With `system_prompt=None` and no profile `base_system_prompt` or
-            `system_prompt_suffix`, the model receives an empty authored system
-            prompt.
+            `system_prompt_suffix`, the model receives no system message.
 
             Passing a `SystemMessage` preserves any `cache_control` markers
             on its existing content blocks — useful for explicit Anthropic
@@ -733,8 +732,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     _bind_backend(middleware or (), backend)
 
     base_prompt = _apply_profile_prompt(_profile, "")
+    final_system_prompt: str | SystemMessage | None
     if system_prompt is None:
-        final_system_prompt: str | SystemMessage = base_prompt
+        final_system_prompt = base_prompt
     elif isinstance(system_prompt, SystemMessage):
         if base_prompt:
             final_system_prompt = SystemMessage(content_blocks=[*system_prompt.content_blocks, {"type": "text", "text": f"\n\n{base_prompt}"}])
@@ -742,6 +742,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             final_system_prompt = system_prompt
     else:
         final_system_prompt = system_prompt + (f"\n\n{base_prompt}" if base_prompt else "")
+    if final_system_prompt == "":
+        # Some OpenAI-compatible hosts reject a system message with no content.
+        final_system_prompt = None
 
     # The built-in tool-usage guidance prose duplicates the tools' own schema
     # descriptions, so the deepagents-owned middleware (filesystem / subagent /

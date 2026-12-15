@@ -137,7 +137,7 @@ def test_recording_ui_satisfies_protocol() -> None:
 class TestLoginWithoutStdio:
     """`login()` runs end-to-end with a programmable UI implementation."""
 
-    @pytest.mark.usefixtures("fake_home")
+    @pytest.mark.usefixtures("fake_home", "no_browser")
     async def test_paste_back_login_with_recording_ui(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -147,7 +147,6 @@ class TestLoginWithoutStdio:
         from deepagents_code.mcp_auth import login
 
         monkeypatch.delenv(DEBUG, raising=False)
-        monkeypatch.setattr("webbrowser.open", lambda _url: False)
 
         captured: list[str] = []
 
@@ -292,7 +291,7 @@ class TestLoginWithoutStdio:
         ]
         assert ui.successes, "device-flow login must report success via the UI"
 
-    @pytest.mark.usefixtures("fake_home")
+    @pytest.mark.usefixtures("fake_home", "no_browser")
     async def test_ui_success_message_never_contains_token_material(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -300,8 +299,6 @@ class TestLoginWithoutStdio:
         from mcp.shared.auth import OAuthToken
 
         from deepagents_code.mcp_auth import login
-
-        monkeypatch.setattr("webbrowser.open", lambda _url: False)
 
         secret = "super-secret-access-token"
 

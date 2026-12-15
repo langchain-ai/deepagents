@@ -2879,7 +2879,7 @@ class TestCompactConversationTool:
         compact_msgs = [m for m in tool_messages if m.tool_call_id == "call_compact"]
         assert len(compact_msgs) == 1
         assert "compacted" in compact_msgs[0].content.lower() or "summarized" in compact_msgs[0].content.lower()
-        assert "conversation that has been summarized" in agent_model.call_history[1]["messages"][1].content
+        assert "conversation that has been summarized" in agent_model.call_history[1]["messages"][0].content
 
 
 class TestStateBackendConfigKeys:
@@ -3330,7 +3330,8 @@ class TestFilesystemRoutingPrompt:
         capturing = SystemMessageCapturingMiddleware()
         agent = create_deep_agent(model=model, backend=backend, middleware=[capturing], **create_kwargs)
         agent.invoke({"messages": [HumanMessage(content="hi")]})
-        return str(capturing.captured_system_messages[0].content)
+        captured = capturing.captured_system_messages
+        return str(captured[0].content) if captured else ""
 
     def _routed_backend(self) -> CompositeBackend:
         # LocalShellBackend default + FilesystemBackend route => the routing

@@ -50,6 +50,7 @@ from deepagents_code.hooks.models.config import (
     MatcherGroup,
 )
 from deepagents_code.hooks.models.domain import HookDiagnostic, HookEvent
+from deepagents_code.hooks.trust import project_hooks_path as project_hooks_path
 from deepagents_code.model_config import DEFAULT_CONFIG_DIR
 
 if TYPE_CHECKING:
@@ -148,18 +149,6 @@ class LoadedHooksConfig:
 
     project_source_fingerprint: str | None = None
     """SHA-256 fingerprint of the exact project source bytes that were loaded."""
-
-
-def project_hooks_path(project_root: Path) -> Path:
-    """Return the project-scoped hooks configuration path.
-
-    Args:
-        project_root: Project root directory.
-
-    Returns:
-        `{project_root}/.deepagents/hooks.json`.
-    """
-    return project_root / ".deepagents" / "hooks.json"
 
 
 def user_hooks_path(config_dir: Path | None = None) -> Path:

@@ -11,11 +11,11 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.archive import planner_history_tools
+from deepagents_talon.archive import ScanLimitError, conversation_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
@@ -476,8 +476,10 @@ async def test_runtime_planner_graph_is_orchestrator_only_and_persists_thread(
         await runtime.stop()
 
 
+@pytest.mark.parametrize("delivery", ["planner_delivery", "background_delivery"])
 async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
     tmp_path: Path,
+    delivery: str,
 ) -> None:
     planner_dir = tmp_path / "planner"
     planner_dir.mkdir()
@@ -534,10 +536,12 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             AgentRequest(
                 conversation_id="home:0",
                 text="next",
+                metadata={delivery: True},
                 planner_home_check=lambda: True,
                 planner_message_handler=to_planner,
             )
         )
+        assert "message_planner" in model.bound_tool_names[-1]
         assert model.system_prompts[-1] == before_edit
         assert "Updated owner goal" in model.model_messages[-1][-2].text
         assert model.model_messages[-1][-1].text == "next"
@@ -628,17 +632,32 @@ class _PlannerCapableAgent:
         self.recovered_planner.append(conversation_id)
 
 
+@pytest.mark.parametrize("work_request", [False, True])
 async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
     tmp_path: Path,
+    *,
+    work_request: bool,
 ) -> None:
     config = TalonConfig.from_env({}, base_home=tmp_path)
     channel = _operator_channel("owner-1")
     agent = _PlannerCapableAgent()
+    receipt = asyncio.Event()
 
     async def handle_main(request: AgentRequest) -> AgentResult:
         if request.metadata.get("planner_delivery"):
             agent.delivery_done.set()
-            return AgentResult(text="Owner update: goal tracked.")
+            if not work_request:
+                assert "do not echo updates or acknowledgments back to Planner" in request.text
+                return AgentResult(text="Owner update: goal tracked.")
+            with _planner_home_scope(request):
+                assert await asyncio.gather(
+                    message_planner.ainvoke({"message": "Audit verified."}),
+                    message_planner.ainvoke({"message": "Duplicate receipt."}),
+                ) == [
+                    "Queued message for Planner.",
+                    "Only one Planner receipt is allowed per delivery turn.",
+                ]
+            return AgentResult(text="")
         assert request.planner_home_check is not None
         assert request.planner_message_handler is not None
         await request.planner_message_handler("Track quarterly audit")
@@ -646,13 +665,18 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
 
     async def handle_planner(request: AgentRequest) -> AgentResult:
         assert request.planner_main_agent_handler is not None
-        await request.planner_main_agent_handler("Audit goal recorded in GOALS.md")
+        if "Audit verified." in request.text:
+            receipt.set()
+        else:
+            await request.planner_main_agent_handler(
+                "Main, verify the audit." if work_request else "Audit goal recorded in GOALS.md"
+            )
         return AgentResult(text="")
 
     agent.on_main = handle_main
     agent.on_planner = handle_planner
 
-    host = TalonHost(config=config, agent=agent, channels=[channel])
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
     await host.start()
     try:
         await host.receive_message(channel, _dm("owner-1", "/model anthropic:claude-opus-4-6"))
@@ -661,9 +685,12 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
 
         await host.receive_message(channel, _dm("owner-1", "Please track the audit", "dm-home"))
         await asyncio.wait_for(agent.delivery_done.wait(), timeout=2)
-        await asyncio.sleep(0.05)
+        if work_request:
+            await asyncio.wait_for(receipt.wait(), timeout=2)
+        assert host._planner_delivery_task is not None
+        await asyncio.wait_for(host._planner_delivery_task, timeout=2)
 
-        assert len(agent.planner_requests) == 1
+        assert len(agent.planner_requests) == (2 if work_request else 1)
         planner_req = agent.planner_requests[0]
         assert planner_req.conversation_id == "planner:0"
         assert "Track quarterly audit" in planner_req.text
@@ -672,10 +699,11 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
 
         delivery_reqs = [r for r in agent.main_requests if r.metadata.get("planner_delivery")]
         assert len(delivery_reqs) == 1
-        assert delivery_reqs[0].planner_home_check is not None
-        assert delivery_reqs[0].planner_message_handler is None
-        assert "Audit goal recorded in GOALS.md" in delivery_reqs[0].text
-        assert ("dm-home", "Owner update: goal tracked.") in channel.sent
+        if work_request:
+            assert "Duplicate receipt." not in agent.planner_requests[-1].text
+            assert not any("Audit verified." in text for _, text in channel.sent)
+        else:
+            assert ("dm-home", "Owner update: goal tracked.") in channel.sent
     finally:
         await host.stop()
 
@@ -996,6 +1024,58 @@ async def test_main_background_result_reaches_home_after_planner_delivery(
         await host.stop()
 
 
+@pytest.mark.parametrize("chat", ["dm-home", "dm-other"])
+async def test_background_delivery_receipts_require_bound_home(tmp_path: Path, chat: str) -> None:
+    channel = _operator_channel("owner-1")
+
+    class Agent(_PlannerCapableAgent):
+        background = BackgroundSubagents()
+
+    agent = Agent()
+    reply: list[str] = []
+    received = asyncio.Event()
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if request.metadata.get("background_delivery"):
+            results = agent.background.results(request.conversation_id)
+            agent.background.acknowledge(results)
+            with _planner_home_scope(request):
+                reply.append(await message_planner.ainvoke({"message": "Audit worker finished."}))
+        return AgentResult(text="")
+
+    async def handle_planner(request: AgentRequest) -> AgentResult:
+        assert "Audit worker finished." in request.text
+        received.set()
+        return AgentResult(text="")
+
+    agent.on_main = handle_main
+    agent.on_planner = handle_planner
+    host = TalonHost(
+        config=TalonConfig.from_env({}, base_home=tmp_path),
+        agent=agent,
+        channels=[channel],
+        planner_debounce_seconds=0,
+    )
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        await host.receive_message(channel, _dm("owner-1", "Start worker", chat))
+        await asyncio.wait_for(asyncio.gather(*host._tasks.values()), timeout=2)
+        owner = agent.main_requests[0].conversation_id
+        assert agent.background.deliver(owner, "worker", "Audit worker finished.")
+        await host._dispatch_background_results()
+        await asyncio.wait_for(host._tasks[owner], timeout=2)
+        if chat == "dm-home":
+            assert reply == ["Queued message for Planner."]
+            await asyncio.wait_for(received.wait(), timeout=2)
+        else:
+            assert reply == ["Planner is unavailable in this conversation."]
+            assert not agent.planner_requests
+        assert not any("Audit worker finished." in text for _, text in channel.sent)
+    finally:
+        await host.stop()
+
+
 @pytest.mark.parametrize("finish_before_retry", [False, True])
 async def test_planner_off_retry_recovers_timed_out_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, finish_before_retry: bool
@@ -1064,8 +1144,9 @@ async def test_planner_off_retry_recovers_timed_out_delivery(
         await host.stop()
 
 
+@pytest.mark.parametrize("scoped_error", [False, True], ids=["results", "scoped-error"])
 async def test_old_home_loses_planner_history_access_during_rebind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scoped_error: bool
 ) -> None:
     channel = _operator_channel("owner-1")
     agent = _PlannerCapableAgent()
@@ -1073,19 +1154,19 @@ async def test_old_home_loses_planner_history_access_during_rebind(
     release_search = asyncio.Event()
     denied: list[str] = []
     calls = {
-        "search_planner_history": {"query": "private update"},
-        "read_planner_history": {"session_id": "planner:0"},
-        "list_planner_history": {},
+        "search_conversations": {"source": "planner", "query": "private update"},
+        "read_conversation": {"source": "planner", "session_id": "planner:0"},
+        "list_conversations": {"source": "planner"},
     }
     config = TalonConfig.from_env({}, base_home=tmp_path)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     async with open_archive(tmp_path / "history.sqlite") as archive:
         tools = {
             item.name: item
-            for item in planner_history_tools(archive, current_planner_history_scope)
+            for item in conversation_tools(
+                archive, current_planner_history_scope, planner_scope=current_planner_history_scope
+            )
         }
-        for item in tools.values():
-            item.handle_tool_error = False
         search_page = archive.search_page
 
         async def paused_search(
@@ -1093,6 +1174,9 @@ async def test_old_home_loses_planner_history_access_during_rebind(
         ) -> SearchPage:
             captured_search.set()
             await release_search.wait()
+            if scoped_error:
+                msg = "private scan position"
+                raise ScanLimitError(msg, resume=42)
             return await search_page(scope, query=query, after=after, limit=limit)
 
         monkeypatch.setattr(archive, "search_page", paused_search)
@@ -1103,13 +1187,11 @@ async def test_old_home_loses_planner_history_access_during_rebind(
                 await request.planner_message_handler("Record a private update")
             else:
                 with _planner_home_scope(request):
-                    search = tools["search_planner_history"]
-                    with pytest.raises(ToolException, match="Home Conversation"):
-                        await search.ainvoke(calls[search.name])
+                    search = tools["search_conversations"]
+                    assert "Home Conversation" in await search.ainvoke(calls[search.name])
                     denied.append("in-flight search")
                     for name, arguments in calls.items():
-                        with pytest.raises(ToolException, match="Home Conversation"):
-                            await tools[name].ainvoke(arguments)
+                        assert "Home Conversation" in await tools[name].ainvoke(arguments)
                         denied.append(name)
             return AgentResult(text="done")
 

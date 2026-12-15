@@ -27,7 +27,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from deepagents_code._constants import (
     FIREWORKS_PROVIDER_ID_PREFIX,
@@ -2558,6 +2557,10 @@ def _resolve_editable_info() -> tuple[bool, str | None]:
             if editable:
                 url = data.get("url", "")
                 if url.startswith("file://"):
+                    # Deferred: `urllib.request` imports `http.client`, and
+                    # only an editable install reaches this line.
+                    from urllib.request import url2pathname
+
                     path = _contract_editable_path(url2pathname(urlparse(url).path))
     except PackageNotFoundError, FileNotFoundError, json.JSONDecodeError, TypeError:
         logger.debug(
@@ -3214,14 +3217,11 @@ execution (`execute`), and file writes (`write_file`, `edit_file`, MCP
 write tools) are deliberately excluded — they are HITL-gated outside the
 REPL, and PTC bypasses `interrupt_on`, so including them would silently
 escalate privileges. Users who need network or subagent access from inside
-the REPL must list those tools explicitly (which signals intent at config
-time) or use `interpreter_ptc="all"` with the unsafe acknowledgement.
+the REPL must list those tools explicitly (which signals intent at config time).
 """
 
 INTERPRETER_PTC_ALL_SENTINEL = "all"
-"""Sentinel string for `interpreter_ptc="all"` — resolved at agent-build time
-from the live tool list. Requires `interpreter_ptc_acknowledge_unsafe=True`
-when `auto_approve` is `False`."""
+"""Deprecated agent-build-time preset; use an explicit allowlist instead."""
 
 INTERPRETER_PTC_SAFE_SENTINEL = "safe"
 """Sentinel string for `interpreter_ptc="safe"` — expanded from
@@ -3266,6 +3266,8 @@ def _parse_interpreter_ptc(
     if isinstance(raw, list):
         if not raw:
             return False
+        from deepagents_code._ptc_selectors import parse_mcp_selector
+
         names: list[str] = []
         for entry in raw:
             if not isinstance(entry, str) or not entry.strip():
@@ -3282,6 +3284,7 @@ def _parse_interpreter_ptc(
                     "(optionally with the 'safe' preset)."
                 )
                 raise ValueError(msg)
+            parse_mcp_selector(cleaned)
             names.append(cleaned)
         return names
     msg = (
@@ -5009,7 +5012,7 @@ _DEFAULT_AUTO_CLASSIFIER_MODELS = {
     "anthropic": "anthropic:claude-sonnet-5-5",
     "google_genai": "google_genai:gemini-3.8-flash",
     "google_vertexai": "google_vertexai:gemini-3.8-flash",
-    "openai": "openai:gpt-5.6-luna",
+    "openai": "openai:gpt-6-luna",
     "openai_codex": "openai_codex:gpt-6-luna",
 }
 
@@ -7705,6 +7708,25 @@ class _LazyProxy:
     def __delattr__(self, name: str) -> None:
         """Forward patch cleanup to the initialized singleton."""
         delattr(self._factory(), name)
+
+    # Implicit dunder lookup bypasses `__getattr__`, so `with proxy:` needs
+    # explicit forwarding. Rich's `FileProxy` (installed on stdout/stderr by
+    # `Live`) does `with console:` on every write.
+    def __enter__(self) -> object:
+        """Forward context-manager entry to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__enter__` returns.
+        """
+        return self._factory().__enter__()  # ty: ignore[unresolved-attribute]
+
+    def __exit__(self, *exc_info: object) -> object:
+        """Forward context-manager exit to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__exit__` returns.
+        """
+        return self._factory().__exit__(*exc_info)  # ty: ignore[unresolved-attribute]
 
 
 credentials = cast("Credentials", _LazyProxy(_get_credentials))

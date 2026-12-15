@@ -34,6 +34,7 @@ from deepagents_talon.subagent_control import _MAX_EVENTS, ACTIVE_CONTROL, Subag
 from deepagents_talon.tool_approvals import (
     ACTIVE_SUBAGENT_APPROVAL,
     APPROVAL_OPERATOR,
+    DEFAULT_RECURSION_LIMIT,
     SubagentApprovalContext,
 )
 
@@ -56,11 +57,34 @@ _CONSUMED_RESULTS: contextvars.ContextVar[tuple[str, dict[str, str]] | None] = (
 )
 
 
+type _InspectionSnapshot = tuple[
+    str, bool, int, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]
+]
+
+
 @dataclass
 class _ListingState:
     owner: str
     snapshot: tuple[tuple[str, str], ...] | None = None
     returned: set[str] = field(default_factory=set)
+    inspected: dict[str, tuple[_InspectionSnapshot, int]] = field(default_factory=dict)
+
+    def unchanged_inspection(self, task_id: str, job: _Job, limit: int) -> bool:
+        """Suppress a repeat unless the task changed or more events are visible."""
+        events = job.control.events
+        snapshot: _InspectionSnapshot = (
+            job.status,
+            job.result is not None,
+            len(events),
+            tuple(events[-1].items()) if events else (),
+            tuple((receipt["message_id"], receipt["status"]) for receipt in job.control.messages),
+        )
+        visible = min(limit, len(events))
+        previous = self.inspected.get(task_id)
+        if previous is not None and previous[0] == snapshot and previous[1] >= visible:
+            return True
+        self.inspected[task_id] = (snapshot, visible)
+        return False
 
 
 _LISTING_STATE: contextvars.ContextVar[_ListingState | None] = contextvars.ContextVar(
@@ -114,16 +138,18 @@ _UNDELIVERED_RESULT = (
     f"The conversation failed to process this result {_MAX_DELIVERIES} times, "
     "so it was dropped and never reached the user."
 )
+_WAIT_GUIDANCE = (
+    "Results arrive automatically. If no independent work remains, end your turn. "
+    "Don't poll, sleep, check the clock, or redo delegated work while waiting."
+)
 _INSTRUCTIONS = (
     "Delegating to a subagent starts it in the background and returns a task ID. "
     "Delegate distinct work; do not repeat delegated searches or reads unless a specific "
-    "gap or contradiction requires verification. Continue with independent work while they run. "
-    "Use list_subagents to inspect progress and "
+    "gap or contradiction requires verification. Use list_subagents to inspect progress and "
     "inspect_subagent for recent activity and message receipts, message_subagent to queue "
     "local-worker guidance for its next model step, and cancel_subagent to stop work. "
     "Queued messages do not interrupt running model or tool calls. Activity is metadata only, "
-    "not reasoning or tool output. Completed results will arrive as subagent data for you to "
-    "process; do not repeatedly poll or wait for them. Report only material new findings; "
+    f"not reasoning or tool output. {_WAIT_GUIDANCE} Report only material new findings; "
     "do not repeat an earlier answer just to say a subagent validated it."
 )
 # Every clause of _INSTRUCTIONS is false on a scheduled run, and believing it loses work: a
@@ -365,10 +391,7 @@ class BackgroundSubagents(AgentMiddleware):
             snapshot = tuple((key, status) for key, _, status in jobs)
             if state is not None:
                 if state.snapshot == snapshot:
-                    return (
-                        "No subagent status changed. Results arrive automatically. "
-                        "Continue independent work or end your turn."
-                    )
+                    return f"No subagent status changed. {_WAIT_GUIDANCE}"
                 state.snapshot = snapshot
             consumed = _CONSUMED_RESULTS.get()
             if consumed is not None and consumed[0] == owner and not _IN_SUBAGENT.get():
@@ -420,6 +443,17 @@ class BackgroundSubagents(AgentMiddleware):
                 return {"error": "Unknown subagent for this conversation."}
             if not 1 <= limit <= _MAX_EVENTS:
                 return {"error": "Limit must be between 1 and 50."}
+            state = _LISTING_STATE.get() if not _IN_SUBAGENT.get() else None
+            if (
+                state is not None
+                and state.owner == owner
+                and state.unchanged_inspection(task_id, job, limit)
+            ):
+                return {
+                    "task_id": task_id,
+                    "status": job.status,
+                    "message": f"No subagent activity changed. {_WAIT_GUIDANCE}",
+                }
             return {
                 "task_id": task_id,
                 "status": job.status,
@@ -780,7 +814,10 @@ class BackgroundSubagents(AgentMiddleware):
         return SubagentApprovalContext(request_approval=request_approval)
 
     async def _run(self, job: _Job, request: ToolCallRequest, task_id: str) -> None:
-        config: RunnableConfig = {"configurable": {"thread_id": task_id}, "recursion_limit": 500}
+        config: RunnableConfig = {
+            "configurable": {"thread_id": task_id},
+            "recursion_limit": DEFAULT_RECURSION_LIMIT,
+        }
         runtime = replace(request.runtime, config=config, state=dict(request.runtime.state))
         call = {**request.tool_call, "args": {**request.tool_call["args"], "runtime": runtime}}
         timeout = asyncio.timeout(

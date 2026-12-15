@@ -64,7 +64,8 @@ from deepagents.backends.protocol import (
     SandboxBackendProtocol,
     WriteResult,
     _apply_grep_max_count,
-    _method_accepts_max_count,
+    _grep_call_kwargs,
+    _method_accepts_ignore_case,
     _supports_delete,
     execute_accepts_timeout,
 )
@@ -866,12 +867,12 @@ def _grep_backend(
     path: str | None,
     glob: str | None,
     max_count: int | None,
+    *,
+    ignore_case: bool,
 ) -> GrepResult:
     """Call `grep` without breaking backends that use the previous signature."""
-    if _method_accepts_max_count(type(backend), "grep"):
-        result = backend.grep(pattern, path=path, glob=glob, max_count=max_count)
-    else:
-        result = backend.grep(pattern, path=path, glob=glob)
+    kwargs = _grep_call_kwargs(type(backend), "grep", max_count=max_count, ignore_case=ignore_case)
+    result = backend.grep(pattern, path=path, glob=glob, **kwargs)
     return _apply_grep_max_count(result, max_count)
 
 
@@ -881,12 +882,12 @@ async def _agrep_backend(
     path: str | None,
     glob: str | None,
     max_count: int | None,
+    *,
+    ignore_case: bool,
 ) -> GrepResult:
     """Call `agrep` without breaking backends that use the previous signature."""
-    if _method_accepts_max_count(type(backend), "agrep"):
-        result = await backend.agrep(pattern, path=path, glob=glob, max_count=max_count)
-    else:
-        result = await backend.agrep(pattern, path=path, glob=glob)
+    kwargs = _grep_call_kwargs(type(backend), "agrep", max_count=max_count, ignore_case=ignore_case)
+    result = await backend.agrep(pattern, path=path, glob=glob, **kwargs)
     return _apply_grep_max_count(result, max_count)
 
 
@@ -898,7 +899,7 @@ match instead, so one hit can't return the whole line.
 """
 
 
-def _clip_grep_line(text: str, pattern: str) -> str:
+def _clip_grep_line(text: str, pattern: str, *, ignore_case: bool = False) -> str:
     """Clip `text` to a `GREP_LINE_CHAR_LIMIT` window centered on `pattern`.
 
     Falls back to the head of the line when `pattern` isn't found in it, as for
@@ -906,7 +907,8 @@ def _clip_grep_line(text: str, pattern: str) -> str:
     """
     if len(text) <= GREP_LINE_CHAR_LIMIT:
         return text
-    center = max(text.find(pattern), 0) + len(pattern) // 2
+    position = text.lower().find(pattern.lower()) if ignore_case else text.find(pattern)
+    center = max(position, 0) + len(pattern) // 2
     start = min(max(center - GREP_LINE_CHAR_LIMIT // 2, 0), len(text) - GREP_LINE_CHAR_LIMIT)
     end = start + GREP_LINE_CHAR_LIMIT
     before = f"[{start} chars clipped] " if start else ""
@@ -914,13 +916,13 @@ def _clip_grep_line(text: str, pattern: str) -> str:
     return f"{before}{text[start:end]}{after}"
 
 
-def _clip_grep_match(match: GrepMatch, pattern: str) -> GrepMatch:
+def _clip_grep_match(match: GrepMatch, pattern: str, *, ignore_case: bool = False) -> GrepMatch:
     """Return `match` with its line and context lines clipped by `_clip_grep_line`."""
-    clipped: GrepMatch = {**match, "text": _clip_grep_line(match["text"], pattern)}
+    clipped: GrepMatch = {**match, "text": _clip_grep_line(match["text"], pattern, ignore_case=ignore_case)}
     if "context_before" in match:
-        clipped["context_before"] = [{**c, "text": _clip_grep_line(c["text"], pattern)} for c in match["context_before"]]
+        clipped["context_before"] = [{**c, "text": _clip_grep_line(c["text"], pattern, ignore_case=ignore_case)} for c in match["context_before"]]
     if "context_after" in match:
-        clipped["context_after"] = [{**c, "text": _clip_grep_line(c["text"], pattern)} for c in match["context_after"]]
+        clipped["context_after"] = [{**c, "text": _clip_grep_line(c["text"], pattern, ignore_case=ignore_case)} for c in match["context_after"]]
     return clipped
 
 
@@ -930,6 +932,7 @@ def _format_grep_tool_result(
     pattern: str,
     *,
     backend_had_matches: bool,
+    ignore_case: bool = False,
 ) -> tuple[str, Literal["success", "error"]]:
     """Format a backend grep result for the tool boundary.
 
@@ -943,7 +946,7 @@ def _format_grep_tool_result(
     not when matches existed but were all redacted by read permissions (a
     redaction miss has nothing to do with regex syntax).
     """
-    matches = [_clip_grep_match(match, pattern) for match in result.matches or []]
+    matches = [_clip_grep_match(match, pattern, ignore_case=ignore_case) for match in result.matches or []]
     if result.error and not matches:
         return result.error, "error"
 
@@ -1557,8 +1560,8 @@ class GlobSchema(BaseModel):
     path: str | None = Field(default=None, description="Base directory to search from. Defaults to the backend's default root.")
 
 
-class GrepSchema(BaseModel):
-    """Input schema for the `grep` tool."""
+class _CaseSensitiveGrepSchema(BaseModel):
+    """Input schema for the `grep` tool on backends without `ignore_case` support."""
 
     pattern: str = Field(description="Text pattern to search for (literal string, not regex).")
 
@@ -1578,6 +1581,18 @@ class GrepSchema(BaseModel):
             "Optional cap on the total number of matches returned across all files. "
             "Leave unset to use the configured default. When the cap is hit, results "
             "are truncated and a note says so; narrow the pattern or path to see the rest."
+        ),
+    )
+
+
+class GrepSchema(_CaseSensitiveGrepSchema):
+    """Input schema for the `grep` tool."""
+
+    ignore_case: bool = Field(
+        default=False,
+        description=(
+            "Match the pattern case-insensitively. Use it when you don't know how the text "
+            "is capitalized, such as terms in prose or documents you haven't read."
         ),
     )
 
@@ -2947,6 +2962,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             glob: str | None = None,
             output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
             max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
         ) -> ToolMessage:
             """Synchronous wrapper for grep tool."""
             if path is not None:
@@ -2968,7 +2985,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count)
+            grep_result = _grep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -2977,6 +2994,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 output_mode,
                 pattern,
                 backend_had_matches=bool(matches),
+                ignore_case=ignore_case,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside
@@ -2994,6 +3012,8 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             glob: str | None = None,
             output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches",
             max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
         ) -> ToolMessage:
             """Asynchronous wrapper for grep tool."""
             if path is not None:
@@ -3015,7 +3035,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     )
             resolved_backend = self.backend
             effective_max_count = max_count if max_count is not None else self._grep_max_count
-            grep_result = await _agrep_backend(resolved_backend, pattern, path, glob, effective_max_count)
+            grep_result = await _agrep_backend(resolved_backend, pattern, path, glob, effective_max_count, ignore_case=ignore_case)
             matches = grep_result.matches or []
             scope = _bulk_scope(self._permissions, self.backend, path or "/")
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read", backend=self.backend, scope=scope)
@@ -3024,6 +3044,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 output_mode,
                 pattern,
                 backend_had_matches=bool(matches),
+                ignore_case=ignore_case,
             )
             return ToolMessage(
                 # `formatted` is already size-truncated inside
@@ -3040,7 +3061,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             func=sync_grep,
             coroutine=async_grep,
             infer_schema=False,
-            args_schema=GrepSchema,
+            args_schema=GrepSchema if _method_accepts_ignore_case(type(self.backend), "grep") else _CaseSensitiveGrepSchema,
         )
 
     def _grep_tool_description(self, *, include_execution: bool) -> str:

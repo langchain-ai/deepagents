@@ -502,7 +502,7 @@ class TestModelSwitchErrorHandling:
     async def test_switch_notice_discloses_inherited_classifier(
         self, monkeypatch: pytest.MonkeyPatch, classifier: str | None, persist: bool
     ) -> None:
-        """Only an inherited classifier follows a successful main-model switch."""
+        """A user-named classifier stays put; only an inherited one follows."""
         app = DeepAgentsApp(server_kwargs={"auto_classifier_model": classifier})
         app._agent = _make_remote_agent()
         mount = AsyncMock()
@@ -514,12 +514,129 @@ class TestModelSwitchErrorHandling:
 
         message = mount.call_args.args[0]
         assert isinstance(message, AppMessage)
-        suffix = (
-            ". Auto-mode classifier model also switched."
-            if not classifier or classifier == INHERIT_CLASSIFIER_MODEL
-            else ""
-        )
+        if not classifier or classifier == INHERIT_CLASSIFIER_MODEL:
+            suffix = ". Auto-mode classifier model also switched."
+        elif classifier.startswith("anthropic:"):
+            suffix = ""
+        else:
+            suffix = (
+                f". Auto still reviews with {classifier} (`/auto model` to change)."
+            )
         assert message._content == f"Switched to anthropic:claude-sonnet-4-5{suffix}"
+        assert app._auto_classifier_model == classifier
+
+    @pytest.mark.parametrize(
+        ("new_model", "expected_classifier", "expected_suffix"),
+        [
+            (
+                "openai:gpt-6-astra",
+                "openai:gpt-6-luna",
+                ". Auto classifier switched to openai:gpt-6-luna.",
+            ),
+            (
+                "ollama:qwen3",
+                INHERIT_CLASSIFIER_MODEL,
+                ". Auto-mode classifier model also switched.",
+            ),
+            ("openai_codex:gpt-6.1-sol", "openai_codex:gpt-6-luna", ""),
+        ],
+    )
+    async def test_provider_default_classifier_follows_switch(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        new_model: str,
+        expected_classifier: str,
+        expected_suffix: str,
+    ) -> None:
+        """A classifier nobody chose is re-derived for the new main provider.
+
+        Keeping the old provider's default would keep reviewing on credentials
+        the user just switched away from (e.g. a rate-limited subscription).
+        """
+        app = DeepAgentsApp(
+            server_kwargs={"auto_classifier_model": "openai_codex:gpt-6-luna"},
+            auto_classifier_model_is_provider_default=True,
+        )
+        app._agent = _make_remote_agent()
+        mount = AsyncMock()
+        monkeypatch.setattr(app, "_mount_message", mount)
+        monkeypatch.setattr(
+            "deepagents_code.config.resolve_auto_classifier_model_with_problem",
+            lambda: (None, None),
+        )
+        runtime_state.model_name = "gpt-6-astra"
+        runtime_state.model_provider = "openai_codex"
+
+        await app._switch_model(new_model, persist=False)
+
+        message = mount.call_args.args[0]
+        assert isinstance(message, AppMessage)
+        assert message._content == f"Switched to {new_model}{expected_suffix}"
+        assert app._auto_classifier_model == expected_classifier
+        assert app._server_kwargs is not None
+        assert app._server_kwargs["auto_classifier_model"] == expected_classifier
+        # The server keeps its startup classifier (the old default), so the
+        # run context must carry the new one, including an explicit inherit.
+        assert app._auto_classifier_context_value() == expected_classifier
+        assert app._auto_classifier_model_is_provider_default is True
+
+    async def test_provider_default_follows_back_after_no_default_provider(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Passing through a provider without a default does not pin inherit."""
+        app = DeepAgentsApp(
+            server_kwargs={"auto_classifier_model": "openai_codex:gpt-6-luna"},
+            auto_classifier_model_is_provider_default=True,
+        )
+        app._agent = _make_remote_agent()
+        monkeypatch.setattr(app, "_mount_message", AsyncMock())
+        monkeypatch.setattr(
+            "deepagents_code.config.resolve_auto_classifier_model_with_problem",
+            lambda: (None, None),
+        )
+        runtime_state.model_name = "gpt-6-astra"
+        runtime_state.model_provider = "openai_codex"
+
+        await app._switch_model("ollama:qwen3", persist=False)
+        await app._switch_model("anthropic:claude-opus-5", persist=False)
+
+        assert app._auto_classifier_model == "anthropic:claude-sonnet-5-5"
+
+    @pytest.mark.parametrize("chosen", ["anthropic:claude-sonnet-4-5", None])
+    async def test_auto_model_command_stops_classifier_following(
+        self, monkeypatch: pytest.MonkeyPatch, chosen: str | None
+    ) -> None:
+        """`/auto model <spec>` and `/auto model clear` are user choices."""
+        app = DeepAgentsApp(
+            server_kwargs={"auto_classifier_model": "openai_codex:gpt-6-luna"},
+            auto_classifier_model_is_provider_default=True,
+        )
+        app._agent = _make_remote_agent()
+        monkeypatch.setattr(app, "_mount_message", AsyncMock())
+        monkeypatch.setattr(
+            app,
+            "_resolve_auxiliary_model",
+            AsyncMock(
+                return_value=Mock(
+                    provider="anthropic",
+                    model_name="claude-sonnet-4-5",
+                    structured_output=True,
+                )
+            ),
+        )
+        runtime_state.model_name = "gpt-6-astra"
+        runtime_state.model_provider = "openai_codex"
+
+        app._connecting = False
+
+        await app._set_auto_classifier_model(chosen)
+        await app._switch_model("openai:gpt-6-astra", persist=False)
+
+        assert app._auto_classifier_model_is_provider_default is False
+        assert app._auto_classifier_model == chosen
+        assert app._auto_classifier_context_value() == (
+            chosen or INHERIT_CLASSIFIER_MODEL
+        )
 
     async def test_switched_to_message_echoes_params(self) -> None:
         """The 'Switched to' confirmation should echo `--model-params`."""

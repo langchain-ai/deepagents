@@ -666,3 +666,59 @@ test('drafting rejects a Responses-API-only model before reading input or fetchi
   assert.equal(fetched, false);
   assert.equal(fs.existsSync(path.join(os.tmpdir(), 'release-notes-unwritten.md')), false);
 });
+
+test('the default request helper returns a fetch-shaped response over node:http', async () => {
+  const http = require('node:http');
+  let received;
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      received = { method: request.method, header: request.headers['x-test'], body };
+      response.writeHead(request.url === '/fail' ? 503 : 200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ echoed: body }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const ok = await draft.requestJson(`${base}/ok`, {
+      method: 'POST',
+      headers: { 'x-test': 'yes' },
+      body: '{"a":1}',
+      signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { echoed: '{"a":1}' });
+    assert.deepEqual(received, { method: 'POST', header: 'yes', body: '{"a":1}' });
+
+    const failed = await draft.requestJson(`${base}/fail`, { method: 'POST', headers: {}, body: '' });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.status, 503);
+    assert.match(await failed.text(), /echoed/);
+  } finally {
+    server.close();
+  }
+});
+
+test('the default request helper honours only the caller deadline and reports it as a timeout', async () => {
+  const http = require('node:http');
+  // Never sends headers, like a non-streaming model request still generating.
+  const server = http.createServer(request => { request.resume(); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    await assert.rejects(
+      draft.requestJson(`http://127.0.0.1:${server.address().port}/`, {
+        method: 'POST',
+        headers: {},
+        body: '{}',
+        signal: AbortSignal.timeout(200),
+      }),
+      error => error.name === 'TimeoutError',
+    );
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

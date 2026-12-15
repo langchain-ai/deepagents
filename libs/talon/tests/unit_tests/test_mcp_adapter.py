@@ -26,6 +26,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.types import Command
 from mcp.client.session import ClientSession
 from mcp.types import (
     ElicitRequest,
@@ -560,7 +561,7 @@ async def test_real_elicitation_cancels_and_resumes(
         AgentRequest(conversation_id="test", text="test", approval_handler=unexpected_approval),
         state["__interrupt__"],
     )
-    result = await graph.ainvoke(resume, config)
+    result = await graph.ainvoke(Command(resume=resume), config)
 
     assert not result.get("__interrupt__")
     assert result["messages"][-1].content[0]["text"] == "cancelled"

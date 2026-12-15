@@ -10,8 +10,6 @@ import contextlib
 import logging
 import mimetypes
 import re
-import urllib.error
-import urllib.request
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -21,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import discord
 from discord import app_commands
+from httpx import URL, AsyncClient, InvalidURL
 
 from deepagents_talon._flags import parse_flag
 from deepagents_talon.channels.base import (
@@ -28,9 +27,12 @@ from deepagents_talon.channels.base import (
     ChannelExposureEnv,
     ChannelMediaError,
     ExposureMode,
+    admits_operator_reaction,
     channel_exposure_from_env,
     chunk_text,
     dispatch_message,
+    download_bounded_media,
+    inbound_media_dir_from_config,
     max_media_bytes_from_env,
     message_with_media_paths,
     parse_float,
@@ -39,7 +41,6 @@ from deepagents_talon.channels.base import (
     split_csv,
     validate_media,
     with_media_error,
-    write_capped_attachment,
 )
 from deepagents_talon.commands import COMMANDS_BY_NAME, ChatCommand, visible_commands
 from deepagents_talon.interfaces import (
@@ -159,12 +160,6 @@ class DiscordChannelConfig:
         if not token:
             msg = "Discord bot token is required (DEEPAGENTS_TALON_DISCORD_BOT_TOKEN)"
             raise ValueError(msg)
-        inbound_media_dir = Path(
-            env.get(
-                "DEEPAGENTS_TALON_DISCORD_MEDIA_DIR",
-                str(config.inbound_media_dir / "discord"),
-            ),
-        )
         exposure = channel_exposure_from_env(
             env,
             ChannelExposureEnv(
@@ -176,7 +171,7 @@ class DiscordChannelConfig:
         )
         return cls(
             bot_token=token,
-            inbound_media_dir=inbound_media_dir,
+            inbound_media_dir=inbound_media_dir_from_config(config, provider="discord"),
             outbound_media_dir=config.outbound_media_dir,
             exposure=exposure,
             allowed_user_ids=frozenset(
@@ -1171,10 +1166,8 @@ class DiscordChannel:
             sender_id=inbound.sender_id,
             metadata={"provider": "discord"},
         )
-        if not _allows_discord_reaction(
-            self._exposure, self.config.allowed_user_ids, reaction
-        ) and not (
-            self.config.pairing is not None and self.config.pairing.admits_reaction(reaction)
+        if not admits_operator_reaction(
+            reaction, self._exposure, self.config.allowed_user_ids, self.config.pairing
         ):
             log_debug_event(
                 logger,
@@ -1217,20 +1210,26 @@ class DiscordChannel:
             return message
         downloaded: list[tuple[_DiscordAttachment, Path]] = []
         errors: list[str] = []
-        for attachment in attachments:
-            try:
-                destination = await self._download_capped(attachment, message.message_id)
-            except (ChannelMediaError, OSError, urllib.error.URLError, TimeoutError) as error:
-                logger.warning("Skipping Discord inbound media after download failure")
-                errors.append(str(error))
-                continue
-            downloaded.append((attachment, destination))
+        async with AsyncClient(
+            timeout=self.config.request_timeout_seconds,
+            follow_redirects=False,
+        ) as client:
+            for attachment in attachments:
+                try:
+                    destination = await self._download_attachment(
+                        client, attachment, message.message_id
+                    )
+                except (ChannelMediaError, OSError) as error:
+                    logger.warning("Skipping Discord inbound media after download failure")
+                    errors.append(str(error))
+                    continue
+                downloaded.append((attachment, destination))
         if errors:
             message = with_media_error(message, "; ".join(errors))
         return _with_downloaded_media(message, downloaded)
 
-    async def _download_capped(
-        self, attachment: _DiscordAttachment, message_id: str | None
+    async def _download_attachment(
+        self, client: AsyncClient, attachment: _DiscordAttachment, message_id: str | None
     ) -> Path:
         if attachment.size > self.config.max_media_bytes:
             msg = (
@@ -1238,14 +1237,6 @@ class DiscordChannel:
                 f"exceeds {self.config.max_media_bytes}"
             )
             raise ChannelMediaError(msg)
-        return await self._download_attachment(attachment, message_id=message_id)
-
-    async def _download_attachment(
-        self,
-        attachment: _DiscordAttachment,
-        *,
-        message_id: str | None,
-    ) -> Path:
         if self.config.inbound_media_dir is None:
             msg = "Discord inbound media directory is not configured"
             raise ChannelMediaError(msg)
@@ -1255,12 +1246,9 @@ class DiscordChannel:
             attachment_url=attachment.url,
             suffix=suffix,
         )
-        await asyncio.to_thread(
-            _download_attachment_file,
-            attachment.url,
-            destination,
-            self.config.request_timeout_seconds,
-            self.config.max_media_bytes,
+        url = _attachment_cdn_url(attachment.url)
+        await download_bounded_media(
+            client, url, destination, max_bytes=self.config.max_media_bytes
         )
         return destination
 
@@ -1652,23 +1640,24 @@ def _contains_oauth_callback(text: str) -> bool:
     )
 
 
-def _allows_discord_reaction(
-    exposure: ChannelExposure,
-    allowed_user_ids: frozenset[str],
-    reaction: ChannelReaction,
-) -> bool:
-    if reaction.sender_id is None:
-        return False
-    return reaction.sender_id in exposure.operator_ids or reaction.sender_id in allowed_user_ids
-
-
 def _inbound_media_filename(*, message_id: str | None, attachment_url: str, suffix: str) -> str:
     message = safe_filename_part(message_id or "message")
     token = safe_filename_part(attachment_url)[-24:] or "file"
     return f"{message}_{token}{suffix}"
 
 
-def _download_attachment_file(url: str, destination: Path, timeout: float, max_bytes: int) -> None:
-    request = urllib.request.Request(url)  # noqa: S310  # Discord attachment CDN URL
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-        write_capped_attachment(response, destination, max_bytes=max_bytes)
+def _attachment_cdn_url(value: str) -> URL:
+    try:
+        url = URL(value)
+    except InvalidURL:
+        msg = "invalid Discord attachment URL"
+        raise ChannelMediaError(msg) from None
+    if (
+        url.scheme != "https"
+        or url.host not in {"cdn.discordapp.com", "media.discordapp.net"}
+        or url.userinfo
+        or url.port is not None
+    ):
+        msg = "refusing to download a Discord attachment from an unexpected host"
+        raise ChannelMediaError(msg)
+    return url

@@ -25,12 +25,12 @@ _UPCOMING_COUNT = 3
 
 SCHEDULE_HELP = """Use `in 30m`, `every 6h`, `at YYYY-MM-DD HH:MM TZ`, `daily at HH:MM TZ`,
 or `cron <five fields or @macro> TZ`. Use an IANA timezone such as America/New_York for TZ.
+Omit repeat_times for one-shot schedules (`in ...` and `at ...`), which schedule one run.
 When cron restricts both day-of-month and day-of-week, either can match.
 For first Tuesday or last Friday, use `*` for day-of-month and `2#1` or `5L` for day-of-week."""
 
-UNTIL_HELP = """Omit repeat_times for one-shot schedules (`in ...` and `at ...`), which run once.
-For recurring jobs, repeat_times caps runs and until sets an inclusive deadline
-(`YYYY-MM-DD HH:MM TZ`). After the deadline the job expires and missed runs are dropped."""
+UNTIL_HELP = """For recurring jobs, repeat_times caps runs. For Main jobs, until sets an inclusive
+deadline (`YYYY-MM-DD HH:MM TZ`), including for one-shot retries."""
 
 DELIVER_TO_HELP = """In Slack channel threads and public Discord threads, prefer channel delivery
 for later days and thread delivery for short follow-ups."""
@@ -268,11 +268,13 @@ def build_cron_tools(cron: CronTools) -> list[BaseTool]:
     return [create_job, list_jobs, edit_job, remove_job]
 
 
+_WAKE_UNTIL_HELP = "For recurring wakes, repeat_times caps runs and until sets a deadline."
+
 _WAKE_SCHEDULE_DESCRIPTION = f"""Schedule a direct Planner Wake to resume the Planner thread later.
 Does not run a separate cron LLM turn or post directly to chat.
 Minimum spacing floor: 5 minutes.
 {SCHEDULE_HELP}
-{UNTIL_HELP}
+{_WAKE_UNTIL_HELP}
 Tag wakes with a `goal` label so `/planner` groups them by Goal."""
 
 _WAKE_EDIT_DESCRIPTION = f"""Edit a wake by ID from schedule_wake or the `wakes` in list_wakes.
@@ -280,7 +282,7 @@ Supply only changes. Set enabled to false to pause a Goal's wake or true to resu
 Clear goal or until with an empty string.
 Minimum spacing floor: 5 minutes.
 {SCHEDULE_HELP}
-{UNTIL_HELP}"""
+{_WAKE_UNTIL_HELP}"""
 
 
 class PlannerWakeTools:
@@ -463,6 +465,11 @@ def _tool_job(job: CronJob, *, upcoming: bool = False) -> dict[str, Any]:
         "until": data["until"],
         "deliver_to": data["deliver_to"],
         "skills": data["skills"],
+        **(
+            {"occurrence_id": job.occurrence_id, "attempt": job.attempt}
+            if job.occurrence_id
+            else {}
+        ),
     }
     if upcoming:
         payload["upcoming"] = [run.isoformat() for run in job.upcoming(_UPCOMING_COUNT)]

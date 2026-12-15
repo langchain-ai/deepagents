@@ -9,7 +9,7 @@ An `eval` tool is available. It runs JavaScript in a fresh sandboxed REPL for ea
 - The REPL has no access to host tools, files, or the network: it is pure computation. Return values to communicate results.
 - Timeout: 5.0s per call. Memory: 64 MB total.
 - `console.log` output is captured and returned alongside the result.
-- The returned value and the console output are each cut at 4,000 characters, ending in a `[truncated N chars]` marker. Return or print only what you need: slice, summarize, or select fields in JS.
+- The returned value and the console output are each cut at 40,000 characters, ending in a `[truncated N chars]` marker. Return or print only what you need: slice, summarize, or select fields in JS.
 
 ### Dispatching Subagents with `task`
 

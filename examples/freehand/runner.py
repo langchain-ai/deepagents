@@ -3,10 +3,13 @@
 import argparse
 import json
 from time import perf_counter
+from uuid import uuid4
 
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langsmith.sandbox import SandboxClient
 from tokens import TrialUsage, meter
+from working import EditableContext
 
 from deepagents import (
     GeneralPurposeSubagentProfile,
@@ -38,24 +41,11 @@ def build_agent(
     if editable:
         if feedback is None:
             raise ValueError("Editable trials require usage feedback")
-        path = "/tmp/context-edits.json"
-        prompt += f' You can replace earlier shell observations in your working context by writing a JSON object to {path}, mapping observation numbers to replacement text (e.g. {{"1":"summary","2":""}}). Omit a key to restore the original. Edits apply on the next turn.'
-        if backend.upload_files([(path, b"{}")])[0].error:
-            raise RuntimeError("Cannot initialize context edits")
-
-        def read_edits() -> bytes:
-            result = backend.execute(
-                f"test -f {path} && head -c 65537 {path}", timeout=5
-            )
-            return (
-                result.output.encode()
-                if result.exit_code == 0 and not result.truncated
-                else b"{}"
-            )
-
+        prompt += " Your working history is in /tmp/context.json. You can edit content or remove complete exchanges for your next turn without changing execution history."
         middleware = [
             SummarizationMiddleware(model=model, backend=backend, trigger=None),
-            meter(feedback, read_edits),
+            EditableContext(backend),
+            meter(feedback),
         ]
     elif feedback:
         middleware = [meter(feedback)]
@@ -70,7 +60,12 @@ def build_agent(
             general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
         ),
     )
-    return create_deep_agent(model=model, backend=backend, middleware=middleware)
+    return create_deep_agent(
+        model=model,
+        backend=backend,
+        middleware=middleware,
+        checkpointer=InMemorySaver() if editable else None,
+    )
 
 
 def passed(answer: str, expected: dict[str, int]) -> bool:
@@ -112,6 +107,9 @@ def run(
                 {"messages": [{"role": "user", "content": task}]},
                 config={
                     "callbacks": [usage],
+                    "configurable": {"thread_id": str(uuid4())}
+                    if arm == "editable"
+                    else {},
                     "recursion_limit": 40,
                     "run_name": f"freehand-{arm}",
                 },

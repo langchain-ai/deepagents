@@ -1,0 +1,110 @@
+"""Exercise transcript edits through a real graph and checkpoint saver."""
+
+import json
+from unittest.mock import Mock, patch
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_openai import ChatOpenAI
+from langgraph.channels import DeltaChannel
+
+import runner
+import working
+
+
+def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    sandbox = Mock()
+
+    def execute(command: str, timeout: int) -> Mock:
+        if command.startswith("test -f"):
+            output = sandbox.write.call_args.args[1].decode()
+        elif "EDIT_MARKER" in command:
+            rows = json.loads(sandbox.write.call_args.args[1])
+            assert rows[-1]["content"].startswith("original")
+            rows[-1]["content"] = "short"
+            sandbox.write(working.PATH, json.dumps(rows).encode())
+            output = "done"
+        else:
+            output = "original"
+        return Mock(stdout=output, stderr="", exit_code=0)
+
+    sandbox.run.side_effect = execute
+    model = Mock()
+    model.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "execute", "args": {"command": cmd}, "id": cmd}],
+        )
+        for cmd in ("read", "EDIT_MARKER")
+    ] + [AIMessage(content="ok"), AIMessage(content="again")]
+    agent = runner.build_agent(
+        "openai:fixture-history",
+        runner.LangSmithSandbox(sandbox),
+        minimal=True,
+        editable=True,
+        feedback=runner.TrialUsage(),
+    )
+    assert all(
+        isinstance(agent.channels[k], DeltaChannel)
+        for k in ("messages", "working_context")
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "trial"}}
+    with patch.object(ChatOpenAI, "bind_tools", return_value=model):
+        result = agent.invoke({"messages": [("user", "task")]}, config)
+        assert "working_context" not in result
+        assert result["messages"][2].text.startswith("original")
+        sandbox.write(working.PATH, b"[]")
+        agent.invoke({"messages": [("user", "followup")]}, config)
+    for call in model.invoke.call_args_list[2:]:
+        history = call.args[0]
+        assert history[1].text == "task"
+        assert history[3].text.startswith("short")
+    assert agent.get_state(config).values["messages"][2].text.startswith("original")
+
+
+def test_replay() -> None:
+    a = {"cursor": "a", "append": [{"id": "a"}]}
+    b = {"cursor": "b", "replace": [], "append": [{"id": "b"}]}
+    assert (
+        working.reduce_context({}, [a, b])
+        == working.reduce_context(working.reduce_context({}, [a]), [b])
+        == {"cursor": "b", "refs": [{"id": "b"}]}
+    )
+
+
+def test_revision() -> None:
+    messages = [
+        AIMessage(
+            id="a", content="", tool_calls=[{"id": "c", "name": "execute", "args": {}}]
+        ),
+        ToolMessage(id="b", tool_call_id="c", content="data"),
+    ]
+    rows = working.transcript(messages)
+    refs = [{"id": "a"}, {"id": "b"}]
+    assert working.revision(b"[]", messages, refs) == []
+    for invalid in [
+        b"{",
+        json.dumps(rows[:1]).encode(),
+        json.dumps([{**rows[0], "role": "system"}, rows[1]]).encode(),
+    ]:
+        assert working.revision(invalid, messages, refs) is None
+
+
+def test_reorder_within_user_turn_only() -> None:
+    first = AIMessage(id="a", content="first")
+    second = AIMessage(id="b", content="second")
+    user = HumanMessage(id="u", content="protected")
+    raw = json.dumps(working.transcript([second, first])).encode()
+    refs = [{"id": "u"}, {"id": "a"}, {"id": "b"}]
+    assert working.revision(raw, [user, first, second], refs) == [
+        refs[0],
+        refs[2],
+        refs[1],
+    ]
+    assert (
+        working.revision(raw, [first, user, second], [refs[1], refs[0], refs[2]])
+        is None
+    )
+    assert working.revision(b"[]", [user, first, second], refs) == [refs[0]]

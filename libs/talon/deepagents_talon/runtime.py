@@ -130,6 +130,7 @@ from deepagents_talon.observability import (
 from deepagents_talon.planner import (
     EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
+    PLANNER_GOALS_ANCHOR,
     PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_CHECK,
     PLANNER_HOME_ONLY_TOOLS,
@@ -1329,6 +1330,7 @@ class DeepAgentRuntime:
             with (
                 _track_consumed_results(request.conversation_id, pending),
                 _CRON_EVIDENCE.set(self._cron_evidence(request)),
+                PLANNER_GOALS_ANCHOR.set(str(uuid4())),
             ):
                 text = await self._run_main_turns(request, activity, pending)
         except BaseException as error:
@@ -1477,7 +1479,7 @@ class DeepAgentRuntime:
         activity: AgentActivityCallback | None,
     ) -> str:
         state = await self._invoke_until_unblocked(
-            _request_model_content(request), request, activity, source="planner"
+            _request_model_content(request), request, activity, opener_source="planner"
         )
         text = _last_text(state)
         if isinstance(self.checkpointer, ConversationSaver) and text:
@@ -1511,7 +1513,8 @@ class DeepAgentRuntime:
                 await self._recover_graph_interrupted(
                     graph, request.conversation_id, pending_only=True
                 )
-                text = await self._run_planner_turn(request, activity)
+                with PLANNER_GOALS_ANCHOR.set(str(uuid4())):
+                    text = await self._run_planner_turn(request, activity)
         except BaseException as error:
             if activity is not None:
                 activity.run_failed(error)
@@ -1758,12 +1761,7 @@ class DeepAgentRuntime:
             prompt or _request_model_content(request),
             request,
             activity,
-            source="internal"
-            if prompt is not None
-            or request.metadata.get("trigger") == "cron"
-            or request.metadata.get("background_delivery")
-            or request.metadata.get("planner_delivery")
-            else "user",
+            opener_source=_opener_source(request, prompt),
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
@@ -1779,10 +1777,11 @@ class DeepAgentRuntime:
         request: AgentRequest,
         activity: AgentActivityCallback | None,
         *,
-        source: str = "internal",
+        opener_source: str | None = None,
         pinned_skills: Sequence[str] = (),
     ) -> object:
         conversation_id = request.conversation_id
+        opener_id = PLANNER_GOALS_ANCHOR.get() if opener_source is not None else None
         payload: dict[str, object] = {
             "messages": [
                 *[
@@ -1797,8 +1796,8 @@ class DeepAgentRuntime:
                 {
                     "role": "user",
                     "content": content,
-                    "id": str(uuid4()),
-                    "additional_kwargs": {"talon_history_source": source},
+                    "id": opener_id or str(uuid4()),
+                    "additional_kwargs": {"talon_history_source": opener_source or "internal"},
                 },
             ]
         }
@@ -2444,6 +2443,19 @@ def _cron_origin_from_request(request: AgentRequest) -> CronOrigin:
             else None
         ),
     )
+
+
+def _opener_source(request: AgentRequest, prompt: str | None) -> str | None:
+    """Return the opener's history source, or `None` for a follow-up with its own ID."""
+    if prompt is not None:
+        return None
+    if (
+        request.metadata.get("trigger") == "cron"
+        or request.metadata.get("background_delivery")
+        or request.metadata.get("planner_delivery")
+    ):
+        return "internal"
+    return "user"
 
 
 def _request_pinned_skills(request: AgentRequest) -> tuple[str, ...]:

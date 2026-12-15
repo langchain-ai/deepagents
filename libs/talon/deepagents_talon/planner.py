@@ -827,6 +827,12 @@ def _append_system_text(system_message: SystemMessage | None, text: str) -> Syst
     return SystemMessage(content_blocks=[*blocks, {"type": "text", "text": text}])
 
 
+PLANNER_GOALS_ANCHOR: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "talon_planner_goals_anchor", default=None
+)
+"""ID of the current turn's opener, shared by its model calls."""
+
+
 SKIP_GOALS_MESSAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "talon_skip_goals_message", default=False
 )
@@ -838,9 +844,10 @@ def _insert_goals(
 ) -> list[AnyMessage]:
     body = goals_text or "(No goals recorded yet.)"
     goals = HumanMessage(content=f'<planner_goals path="{path}">\n{body}\n</planner_goals>')
+    opener_id = PLANNER_GOALS_ANCHOR.get()
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
-        if isinstance(message, HumanMessage) and not message.text.startswith("<planner_goals "):
+        if isinstance(message, HumanMessage) and (opener_id is None or message.id == opener_id):
             return [*messages[:index], goals, *messages[index:]]
     return [goals, *messages]
 

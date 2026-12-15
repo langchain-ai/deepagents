@@ -1,48 +1,65 @@
-from unittest.mock import AsyncMock, Mock
+from __future__ import annotations
 
-import pytest
-from langchain.agents.middleware.types import ModelRequest, ModelResponse
-from langchain_core.messages import AIMessage, HumanMessage
+from typing import TYPE_CHECKING
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.runtime import Runtime
 
 from deepagents_code import headless_time
 from deepagents_code._cli_context import CLIContextSchema
 from deepagents_code.headless_time import HeadlessTimeMiddleware
 
+if TYPE_CHECKING:
+    import pytest
+    from langchain.agents.middleware.types import AgentState
 
-@pytest.mark.parametrize(("started", "expected"), [(8, 7), (1, 0)])
-async def test_headless_timeout_notice(
-    monkeypatch: pytest.MonkeyPatch, started: int, expected: int
+
+async def test_headless_timeout_keeps_cacheable_history(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(headless_time.time, "monotonic_ns", lambda: 11_000_000_000)
-    original = HumanMessage("Implement the fix")
-    request = ModelRequest(
-        model=Mock(),
-        messages=[original],
-        runtime=Runtime(
-            context=CLIContextSchema(
-                headless_timeout_seconds=10,
-                headless_started_ns=started * 1_000_000_000,
-            )
-        ),
+    now = 11_000_000_000
+    monkeypatch.setattr(headless_time.time, "monotonic_ns", lambda: now)
+    runtime = Runtime(
+        context=CLIContextSchema(
+            headless_timeout_seconds=10,
+            headless_started_ns=10_000_000_000,
+        )
+    )
+    middleware = HeadlessTimeMiddleware()
+    state: AgentState = {"messages": [HumanMessage("Implement the fix")]}
+    first = await middleware.abefore_model(state, runtime)
+    assert first is not None
+    initial_notice = first["messages"][0]
+    assert "about 9s remaining" in initial_notice.text
+    assert "Deadline (UTC):" in initial_notice.text
+    state["messages"].extend(first["messages"])
+    first_prefix = list(state["messages"])
+    state["messages"].extend(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "inspect", "args": {}, "id": "call_1"}],
+            ),
+            ToolMessage("inspected", tool_call_id="call_1"),
+        ]
     )
 
-    handler = AsyncMock(return_value=ModelResponse(result=[AIMessage("done")]))
-    await HeadlessTimeMiddleware().awrap_model_call(request, handler)
+    now = 12_000_000_000
+    assert await middleware.abefore_model(state, runtime) is None
+    now = 15_000_000_000
+    halfway = await middleware.abefore_model(state, runtime)
+    assert halfway is not None
+    assert "about 5s remaining" in halfway["messages"][0].text
+    assert halfway["messages"][0].id != initial_notice.id
+    state["messages"].extend(halfway["messages"])
+    assert state["messages"][: len(first_prefix)] == first_prefix
 
-    assert handler.await_args is not None
-    forwarded = handler.await_args.args[0]
-    assert forwarded.messages[0] == original
-    assert f"about {expected}s remaining" in forwarded.messages[-1].text
-    assert request.messages == [original]
+    now = 21_000_000_000
+    final_notice = await middleware.abefore_model(state, runtime)
+    assert final_notice is not None
+    assert "about 0s remaining" in final_notice["messages"][0].text
 
 
-def test_no_headless_timeout_passes_request_through() -> None:
-    request = ModelRequest(
-        model=Mock(), messages=[], runtime=Runtime(context=CLIContextSchema())
-    )
-    response = ModelResponse(result=[AIMessage("done")])
-    handler = Mock(return_value=response)
-
-    assert HeadlessTimeMiddleware().wrap_model_call(request, handler) is response
-    handler.assert_called_once_with(request)
+def test_no_headless_timeout_leaves_history_unchanged() -> None:
+    runtime = Runtime(context=CLIContextSchema())
+    assert HeadlessTimeMiddleware().before_model({"messages": []}, runtime) is None

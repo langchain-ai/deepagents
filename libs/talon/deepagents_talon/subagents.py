@@ -525,7 +525,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             for key, value in approvals.items()
         }
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
-        talon_mcp_middleware(),
         SubagentControlMiddleware(),
     ]
     if approvals:
@@ -555,22 +554,24 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             fresh_middleware.append(_worker_effort(settings))
         if available and not isinstance(storage, StateBackend):
             fresh_middleware.append(ToolResultPaging(storage, has_reader="read_file" in available))
-        if deferred:
-            fresh_middleware.append(deferred)
-        fresh_middleware.append(_summarization_middleware(effective_model, storage))
+
         effective_checkpointer: Checkpointer = (
             checkpointer if checkpointer is not None else (InMemorySaver() if hooks else False)
         )
+        layers: list[AgentMiddleware[Any, Any, Any]] = [
+            *fresh_middleware,
+            *middleware,
+            *hook_middleware,
+            *([deferred] if deferred else []),
+            _summarization_middleware(effective_model, storage),
+            talon_mcp_middleware(),
+            UnsupportedContentMiddleware(),
+        ]
         graph = create_agent(
             model=effective_model,
             tools=spec.get("tools", []),
             system_prompt=contract + "\n\n" + spec.get("system_prompt", ""),
-            middleware=[
-                *fresh_middleware,
-                *middleware,
-                *hook_middleware,
-                UnsupportedContentMiddleware(),
-            ],
+            middleware=layers,
             state_schema=_FreshAgentState,
             checkpointer=effective_checkpointer,
         )

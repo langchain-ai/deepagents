@@ -482,7 +482,7 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         startup: Returns the startup model the default summarizer sizes against.
             Called on first use, so building the graph builds no model.
         backend: Backend the summarizer offloads evicted history to.
-        deferred: Main-agent tool selection used to estimate request size.
+        deferred: Main-agent MCP tool filtering used to estimate request size.
     """
 
     state_schema = SummarizationState
@@ -535,7 +535,7 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         if self._deferred is None or _IN_SUBAGENT.get():
             return await summarizer.awrap_model_call(request, handler)
 
-        # Downstream middleware can narrow the catalog before discovery binds it.
+        # Downstream middleware can narrow the catalog before discovery exposes it.
         return await summarizer.awrap_model_call(
             self._deferred.bind_request(request, record=False),
             lambda compacted: handler(compacted.override(tools=request.tools)),

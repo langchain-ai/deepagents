@@ -90,7 +90,15 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[{"name": "deploy_fix", "args": {"target": "prod-1"}, "id": "call-1"}],
+                tool_calls=[
+                    {
+                        "name": "call_mcp_tool" if defer_mcp else "deploy_fix",
+                        "args": {"name": "deploy_fix", "arguments": {"target": "prod-1"}}
+                        if defer_mcp
+                        else {"target": "prod-1"},
+                        "id": "call-1",
+                    }
+                ],
             ),
             AIMessage(content="Deployment complete for prod-1."),
         ]
@@ -102,7 +110,11 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
                 content="",
                 tool_calls=[
                     {"name": "select_mcp_tools", "id": "select", "args": {"names": ["deploy_fix"]}},
-                    {"name": "deploy_fix", "id": "premature", "args": {"target": "must-not-run"}},
+                    {
+                        "name": "call_mcp_tool",
+                        "id": "premature",
+                        "args": {"name": "deploy_fix", "arguments": {"target": "must-not-run"}},
+                    },
                 ],
             ),
         )

@@ -1682,9 +1682,9 @@ class DeepAgentRuntime:
     ) -> dict[str, bool | InterruptOnConfig]:
         def approval_required(request: ToolCallRequest) -> bool:
             name = request.tool_call["name"]
-            return (deferred is None or not deferred.is_pending(name)) and hook_approval_required(
-                request
-            )
+            return (
+                deferred is None or not deferred.is_pending(name, request)
+            ) and hook_approval_required(request)
 
         policy = snapshot.interrupt_on
         if deferred is not None:

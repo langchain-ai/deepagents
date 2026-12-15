@@ -11,7 +11,6 @@ from deepagents.backends import StateBackend
 from deepagents.middleware import SummarizationMiddleware, SummarizationToolMiddleware
 from fastmcp import FastMCP
 from fastmcp.client.transports import FastMCPTransport
-from langchain_core.exceptions import ContextOverflowError
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import tool
@@ -51,8 +50,14 @@ class ToolRecorder(FakeMessagesListChatModel):
         return super()._generate(messages, *args, **kwargs)
 
 
-def call(name: str, **args: object) -> AIMessage:
+def call(name: str, /, **args: object) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "id": name, "args": args}])
+
+
+def dispatch(target: str, **arguments: object) -> AIMessage:
+    message = call("call_mcp_tool", name=target, arguments=arguments)
+    message.tool_calls[0]["id"] = target
+    return message
 
 
 def _mcp_env(setting: str | None) -> dict[str, str]:
@@ -63,34 +68,6 @@ def _mcp_env(setting: str | None) -> dict[str, str]:
     if setting is not None:
         env["DEEPAGENTS_TALON_DEFER_MCP_TOOLS"] = setting
     return env
-
-
-async def test_context_budget_counts_mcp_tool_only_after_selection(tmp_path: Path) -> None:
-    @tool(description="x" * 160_000)
-    def lookup() -> str:
-        return "found"
-
-    lookup.metadata = {"_deepagents_talon_mcp": True}
-    model = ToolRecorder(
-        profile={"max_input_tokens": 32_000},
-        responses=[AIMessage(content="ready"), call("select_mcp_tools", names=["lookup"])],
-    )
-    runtime = DeepAgentRuntime(
-        model=model,
-        assistant_dir=tmp_path,
-        tools=[lookup],
-        env=_mcp_env(None),
-        include_web_tools=False,
-        memory=(),
-        skills=(),
-    )
-    await runtime.start()
-    try:
-        assert (await runtime.invoke(AgentRequest("chat", "hello"))).text == "ready"
-        with pytest.raises(ContextOverflowError):
-            await runtime.invoke(AgentRequest("chat", "select lookup"))
-    finally:
-        await runtime.stop()
 
 
 @pytest.mark.parametrize("activation", ["read", "pin", "none", "disabled", "eager"])
@@ -192,7 +169,10 @@ async def test_disclosure_preserves_approval_and_authorization(
         assert outputs == {
             "list_mcp_tools": {"MCP": ["ordinary"]},
             "search_mcp_tools": [{"name": "ordinary", "summary": ordinary.description}],
-            "select_mcp_tools": {"records_search": "unavailable"},
+            "select_mcp_tools": {
+                "call_with": "call_mcp_tool",
+                "tools": {"records_search": {"status": "unavailable"}},
+            },
         }
         assert "records_search" in model.schemas[-2]
     elif activation != "eager":
@@ -239,7 +219,7 @@ async def test_exact_mcp_selection(
     config = TalonConfig.from_env({"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}, base_home=tmp_path)
     loaded = await mcp.load_mcp_tools(config)
     first_selection = call("select_mcp_tools", names=["records_search"])
-    premature = call("records_search", query="premature").tool_calls[0]
+    premature = dispatch("records_search", query="premature").tool_calls[0]
     first_selection.tool_calls.append({**premature, "id": "premature"})
     second_selection = call(
         "select_mcp_tools",
@@ -257,7 +237,7 @@ async def test_exact_mcp_selection(
             call("list_mcp_tools"),
             first_selection,
             second_selection,
-            call("records_search", query="real", optional=""),
+            dispatch("records_search", query="real", optional=""),
             AIMessage(content="done"),
         ]
     )
@@ -297,21 +277,16 @@ async def test_exact_mcp_selection(
         "records": ["records_search"],
     }
     assert "select_mcp_tools" in messages["premature"].content
-    assert json.loads(messages["second_selection"].content) == {
-        "records_archive_search": "selected",
-        "records_search": "already selected",
-        "hidden_search": "unavailable",
-        "unknown": "unavailable",
-    }
-    assert all("read_file" in names for names in model.schemas)
-    mcp_names = {item.name for item in loaded.tools}
-    assert [[name for name in names if name in mcp_names] for names in model.schemas] == [
-        [],
-        [],
-        ["records_search"],
-        ["records_search", "records_archive_search"],
-        ["records_search", "records_archive_search"],
-    ]
+    selected = json.loads(messages["second_selection"].content)
+    assert selected["call_with"] == "call_mcp_tool"
+    for name in ("records_archive_search", "records_search"):
+        assert selected["tools"][name]["input_schema"]["properties"]["query"]["type"] == "string"
+    for name in ("hidden_search", "unknown"):
+        assert selected["tools"][name] == {"status": "unavailable"}
+    assert "read_file" in model.schemas[0]
+    assert "call_mcp_tool" in model.schemas[0]
+    assert not {item.name for item in loaded.tools}.intersection(model.schemas[0])
+    assert len({json.dumps(binding) for binding in model.bindings}) == 1
     assert approvals == [{"query": "real", "optional": ""}]
     assert effects == ([("real", "default", "records_search")] if decision == "approve" else [])
 
@@ -366,7 +341,7 @@ async def test_keyword_mcp_search_does_not_load_schemas(
     before, after_search, after_selection = model.bindings
     assert not {"find_records", "export_records"}.intersection(model.schemas[0])
     assert before == after_search
-    assert after_selection == [*before, convert_to_openai_tool(find_records)]
+    assert after_selection == before
 
 
 @pytest.fixture
@@ -403,7 +378,6 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
     )
     tools = (await mcp.load_mcp_tools(config)).tools
     selected = ["second_lookup", "first_lookup"]
-    schemas = {item.name: convert_to_openai_tool(item) for item in tools}
     compact = SummarizationToolMiddleware(
         SummarizationMiddleware(
             FakeMessagesListChatModel(responses=[AIMessage(content="Summary of prior turns")]),
@@ -442,13 +416,13 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
             {"name": "select_mcp_tools", "id": name, "args": {"names": [name]}} for name in selected
         ],
     )
-    expired_call = call("first_lookup", query="expired")
+    expired_call = dispatch("first_lookup", query="expired")
     expired_call.tool_calls[0]["id"] = "expired_call"
     model = ToolRecorder(
         responses=[
             selection,
             AIMessage(content="selected"),
-            call("second_lookup", query="refresh"),
+            dispatch("second_lookup", query="refresh"),
             AIMessage(content="continued"),
             call("compact_conversation"),
             AIMessage(content="compacted"),
@@ -489,31 +463,16 @@ async def test_deferred_selection_expires_across_checkpoint_and_compaction(
         for msg in state.values["messages"]
         if isinstance(msg, ToolMessage) and msg.tool_call_id == "compact_conversation"
     )
-    actual = [
-        [schema for schema in binding if schema["function"]["name"] in schemas]
-        for binding in model.bindings
-    ]
-    expected = [schemas[name] for name in selected]
-    assert actual == [
-        [],
-        expected,
-        expected,
-        expected,
-        expected,
-        expected,
-        expected[:1],
-        expected[:1],
-        expected,
-        expected[1:],
-        [],
-        expected,
-    ]
+    assert len({json.dumps(binding) for binding in model.bindings}) == 1
+    assert "call_mcp_tool" in model.schemas[0]
+    assert not {item.name for item in tools}.intersection(model.schemas[0])
     expired = next(
         msg
         for msg in state.values["messages"]
         if isinstance(msg, ToolMessage) and msg.tool_call_id == "expired_call"
     )
-    assert expired.content == "Select first_lookup with select_mcp_tools before calling it."
+    assert expired.status == "error"
+    assert "select_mcp_tools" in expired.content
 
 
 async def test_deferred_selection_prunes_tools_after_mcp_reload(
@@ -575,15 +534,11 @@ async def test_deferred_selection_prunes_tools_after_mcp_reload(
         for msg in state.values["messages"]
         if isinstance(msg, ToolMessage) and msg.tool_call_id == "reselect"
     )
-    assert json.loads(response.content) == dict.fromkeys(unavailable, "unavailable")
-    eligible = ["second_lookup", "first_lookup"]
-    assert [[name for name in binding if name in names] for binding in model.schemas] == [
-        [],
-        names,
-        eligible,
-        eligible,
-        eligible,
-    ]
+    assert json.loads(response.content)["tools"] == {
+        name: {"status": "unavailable"} for name in unavailable
+    }
+    assert state.values["talon_mcp_selection"].keys() == {"second_lookup", "first_lookup"}
+    assert len({json.dumps(binding) for binding in model.bindings}) == 1
 
 
 @pytest.mark.parametrize("value", ["true", 1, None, []])
@@ -787,24 +742,26 @@ async def test_worker_catalog_uses_only_attached_tools(
     if setting in {"0", "default-limit"}:
         assert second.schemas == [["read_file", "worker_records"]]
     else:
-        initial = {"read_file", "list_mcp_tools", "search_mcp_tools", "select_mcp_tools"}
-        assert [set(binding) for binding in second.schemas] == [initial] * 3 + [
-            initial | {"worker_records"}
-        ]
+        initial = {
+            "read_file",
+            "list_mcp_tools",
+            "search_mcp_tools",
+            "select_mcp_tools",
+            "call_mcp_tool",
+        }
+        assert [set(binding) for binding in second.schemas] == [initial] * 4
         outputs = {
             msg.tool_call_id: json.loads(msg.content)
             for msg in second.seen[-1]
             if isinstance(msg, ToolMessage)
         }
-        assert outputs == {
-            "list_mcp_tools": {"crm": ["worker_records"]},
-            "search_mcp_tools": [{"name": "worker_records", "summary": worker_records.description}],
-            "select_mcp_tools": {
-                "worker_records": "selected",
-                "other_records": "unavailable",
-                "hidden_records": "unavailable",
-            },
-        }
+        assert outputs["list_mcp_tools"] == {"crm": ["worker_records"]}
+        assert outputs["search_mcp_tools"] == [
+            {"name": "worker_records", "summary": worker_records.description}
+        ]
+        selected = outputs["select_mcp_tools"]["tools"]
+        assert selected["worker_records"]["input_schema"]["type"] == "object"
+        assert selected["other_records"] == selected["hidden_records"] == {"status": "unavailable"}
     if planner:
         assert all(
             "current_time" in binding and "search_mcp_tools" not in binding

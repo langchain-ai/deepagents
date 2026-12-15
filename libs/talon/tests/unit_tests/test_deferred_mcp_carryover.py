@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -14,6 +15,7 @@ from langchain_core._api import suppress_langchain_beta_warning
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.channels.binop import BinaryOperatorAggregate
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
@@ -43,8 +45,8 @@ with suppress_langchain_beta_warning():
 class BindingHarness:
     def __init__(self, annotations: dict[str, object] | None) -> None:
         @tool(description="Synthetic catalog entry; its body must not be called.")
-        def entry() -> str:
-            raise AssertionError
+        def entry(query: str) -> str:
+            raise AssertionError(query)
 
         entry.metadata = {MCP_TOOL_METADATA_KEY: True}
         if annotations is not None:
@@ -55,6 +57,7 @@ class BindingHarness:
         self.selection = BinaryOperatorAggregate(dict, _merge_selections)
         self.runtime = Runtime()
         self.invocations: Counter[str] = Counter()
+        self.bindings: str | None = None
 
     def apply_selection(self, update: Mapping[str, object]) -> None:
         if "talon_mcp_selection" in update:
@@ -107,9 +110,12 @@ class BindingHarness:
             }
         )
         assert isinstance(result, Command)
+        descriptor = json.loads(result.update["messages"][0].content)["tools"][self.entry.name]
+        assert descriptor["description"] == self.entry.description
+        assert descriptor["input_schema"]["properties"]["query"]["type"] == "string"
         self.apply_selection(result.update)
 
-    async def bind(self) -> bool:
+    async def prepare(self) -> bool:
         update = await self.middleware.abefore_model(self.state, self.runtime)
         if update:
             self.apply_selection(update)
@@ -119,15 +125,38 @@ class BindingHarness:
             tools=[self.entry, *self.middleware.tools],
             state=self.state,
         )
-        return self.entry in self.middleware.bind_request(request).tools
+        tools = self.middleware.bind_request(request).tools
+        assert self.entry not in tools
+        serialized = json.dumps([convert_to_openai_tool(item) for item in tools])
+        if self.bindings is None:
+            self.bindings = serialized
+        assert self.bindings == serialized
+        return self.entry.name in self.state.get("talon_mcp_selection", {})
 
-    async def invoke(self) -> ToolMessage | Command:
-        async def count(request: ToolCallRequest) -> ToolMessage:
-            name = request.tool_call["name"]
-            self.invocations[name] += 1
-            return ToolMessage(content="synthetic result", name=name, tool_call_id="synthetic-id")
+    async def invoke(self, query: object = "expected") -> ToolMessage | Command:
+        dispatch = next(item for item in self.middleware.tools if item.name == "call_mcp_tool")
+        call = {
+            "name": dispatch.name,
+            "id": "synthetic-id",
+            "args": {"name": self.entry.name, "arguments": {"query": query}},
+        }
+        message = AIMessage(content="", tool_calls=[call])
+        self.state["messages"].append(message)
+        if update := await self.middleware.aafter_model(self.state, self.runtime):
+            message = update["messages"][0]
+            self.state["messages"][-1] = message
+        request = self.request(
+            self.entry if message.tool_calls[0]["name"] == self.entry.name else dispatch
+        )
+        return await self.middleware.awrap_tool_call(
+            request.override(tool_call=message.tool_calls[0]), self.count
+        )
 
-        return await self.middleware.awrap_tool_call(self.request(self.entry), count)
+    async def count(self, request: ToolCallRequest) -> ToolMessage:
+        name = request.tool_call["name"]
+        self.invocations[name] += 1
+        assert request.tool_call["args"] == {"query": "expected"}
+        return ToolMessage(content="synthetic result", name=name, tool_call_id="synthetic-id")
 
 
 @pytest.mark.parametrize(
@@ -145,18 +174,18 @@ async def test_non_read_selection_stops_at_new_operator_turn(
     harness = BindingHarness(annotations)
     with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
         await harness.enter("first")
-        assert not await harness.bind()
+        assert not await harness.prepare()
         await harness.select()
-        assert await harness.bind()
+        assert await harness.prepare()
         await harness.enter("first")
-        assert await harness.bind()
+        assert await harness.prepare()
         await harness.enter("internal", source="internal")
-        assert await harness.bind()
+        assert await harness.prepare()
         assert not harness.invocations
         assert isinstance(await harness.invoke(), Command)
     with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
         await harness.enter("second")
-        visible = await harness.bind()
+        visible = await harness.prepare()
         result = await harness.invoke()
         assert (visible, harness.invocations[harness.entry.name]) == (False, 1)
         assert isinstance(result, ToolMessage)
@@ -167,17 +196,17 @@ async def test_eligible_read_carries_until_idle_expiry() -> None:
     harness = BindingHarness({"read_only_hint": True, "destructive_hint": False})
     with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
         await harness.enter("first")
-        assert not await harness.bind()
+        assert not await harness.prepare()
         await harness.select()
-        assert await harness.bind()
+        assert await harness.prepare()
     for message_id in ("second", "third"):
         with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
             await harness.enter(message_id)
-            assert await harness.bind()
+            assert await harness.prepare()
             assert not harness.invocations
     with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
         await harness.enter("fourth")
-        assert not await harness.bind()
+        assert not await harness.prepare()
         result = await harness.invoke()
         assert isinstance(result, ToolMessage)
         assert result.status == "error"
@@ -190,30 +219,30 @@ async def test_legacy_selection_list_at_operator_boundary(*, is_read: bool) -> N
     harness.apply_selection({"talon_mcp_selection": Overwrite([harness.entry.name])})
     with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
         await harness.enter("first")
-        assert await harness.bind() is is_read
+        assert await harness.prepare() is is_read
         await harness.invoke()
         assert harness.invocations[harness.entry.name] == int(is_read)
 
 
-async def test_explicit_reselection_requires_a_new_model_binding() -> None:
+async def test_dispatcher_rejects_direct_unselected_and_invalid_calls() -> None:
     harness = BindingHarness({"read_only_hint": False})
     with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
         await harness.enter("first")
-        assert not await harness.bind()
+        assert not await harness.prepare()
+        rejected = await harness.invoke()
+        assert isinstance(rejected, ToolMessage)
+        assert rejected.status == "error"
+        assert "select_mcp_tools" in rejected.content
         await harness.select()
-        assert await harness.bind()
-    requires_approval = harness.middleware.guard_approval(config=True)["when"]
-    with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
-        await harness.enter("second")
-        assert not await harness.bind()
-        await harness.select()
-        assert not requires_approval(harness.request(harness.entry))
-        blocked = await harness.invoke()
-        assert isinstance(blocked, ToolMessage)
-        assert blocked.status == "error"
-        assert not harness.invocations
-        assert await harness.bind()
-        assert requires_approval(harness.request(harness.entry))
+        direct = await harness.middleware.awrap_tool_call(
+            harness.request(harness.entry), harness.count
+        )
+        assert isinstance(direct, ToolMessage)
+        assert direct.status == "error"
+        invalid = await harness.invoke(query=42)
+        assert isinstance(invalid, ToolMessage)
+        assert invalid.status == "error"
+        assert "$.query" in invalid.content
         assert not harness.invocations
         assert isinstance(await harness.invoke(), Command)
         assert harness.invocations[harness.entry.name] == 1
@@ -262,7 +291,7 @@ def _checkpoint(state: _DeferredMCPState) -> _DeferredMCPState:
     return cast("_DeferredMCPState", restored["channel_values"])
 
 
-async def _binding_after_catalog_rebuild(
+async def _selection_after_catalog_rebuild(
     state: _DeferredMCPState, tools: list[BaseTool], *, source: str
 ) -> set[str]:
     middleware = deferred_mcp_middleware(tools, enabled=True)
@@ -288,17 +317,7 @@ async def _binding_after_catalog_rebuild(
             state["talon_mcp_operator_message"] = message_id
             _apply_checkpoint_selection(channel, state, update)
         _apply_checkpoint_selection(channel, state, await middleware.abefore_model(state, runtime))
-        request = ModelRequest(
-            model=FakeMessagesListChatModel(responses=[]),
-            messages=state["messages"],
-            tools=[*tools],
-            state=state,
-        )
-        return {
-            item.name
-            for item in middleware.bind_request(request).tools
-            if isinstance(item, BaseTool)
-        }
+        return set(state["talon_mcp_selection"])
 
 
 def _apply_checkpoint_selection(
@@ -314,13 +333,13 @@ def _apply_checkpoint_selection(
 @pytest.mark.parametrize("read", [False, True])
 async def test_adapter_schema_after_catalog_rebuild(*, read: bool) -> None:
     initial = _compacted_checkpoint("target")
-    assert "target" in await _binding_after_catalog_rebuild(
+    assert "target" in await _selection_after_catalog_rebuild(
         _checkpoint(initial), [await _adapter_schema("target", read=True)], source="internal"
     )
     replacement = await _adapter_schema("target", read=read)
     for source in ("internal", "user"):
         resumed = _checkpoint(initial)
-        visible = await _binding_after_catalog_rebuild(resumed, [replacement], source=source)
+        visible = await _selection_after_catalog_rebuild(resumed, [replacement], source=source)
         assert ("target" in visible) is (read or source == "internal")
         assert resumed["talon_mcp_operator_turn"] == (2 if source == "user" else 1)
 
@@ -332,11 +351,13 @@ async def test_unannotated_schema_remove_and_readd_after_internal_refresh(
     state = _compacted_checkpoint("target")
     target = await _adapter_schema("target")
     remaining = [await _adapter_schema("other")] if keep_deferred_middleware else []
-    assert "target" in await _binding_after_catalog_rebuild(
+    assert "target" in await _selection_after_catalog_rebuild(
         state, [target, *remaining], source="internal"
     )
-    assert "target" not in await _binding_after_catalog_rebuild(state, remaining, source="internal")
-    rebound = await _binding_after_catalog_rebuild(
+    assert "target" not in await _selection_after_catalog_rebuild(
+        state, remaining, source="internal"
+    )
+    rebound = await _selection_after_catalog_rebuild(
         _checkpoint(state), [await _adapter_schema("target"), *remaining], source="internal"
     )
     assert ("target" in rebound) is (not keep_deferred_middleware)

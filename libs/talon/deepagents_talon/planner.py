@@ -642,8 +642,10 @@ class PlannerRunner:
 
     def _start_drain(self) -> None:
         self._cancel_requested = False
-        self._task = asyncio.create_task(self._drain(), name="talon:planner-runner")
-        self._task.add_done_callback(self._on_drained)
+        self._task = asyncio.create_task(
+            self._drain(), name="talon:planner-runner", context=contextvars.Context()
+        )
+        self._task.add_done_callback(self._on_drained, context=contextvars.Context())
 
     def _on_drained(self, task: asyncio.Task[None]) -> None:
         if self._task is task and self._queue:

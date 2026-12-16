@@ -1019,15 +1019,15 @@ jobs:
               fi
               # Freehand reads its API, endpoint and key variable from agent kwargs,
               # not from OPENAI_BASE_URL. OpenAI and Fireworks serve the Responses
-              # API and the rest Chat Completions. Anthropic goes through its
-              # OpenAI-compatible endpoint too: Freehand's Messages provider needs
-              # the `anthropic` SDK, which task containers don't have.
+              # API, Anthropic its Messages API (the provider that marks prompt-cache
+              # breakpoints; `deepagents_harbor.freehand` installs its SDK), and the
+              # rest Chat Completions.
               model_provider="${HARBOR_MODEL%%:*}"
               freehand_api=openai-chat
               case "$model_provider" in
                 openai) freehand_api=openai-responses; freehand_base="$OPENAI_BASE_URL"; freehand_key_env=OPENAI_API_KEY ;;
                 fireworks) freehand_api=openai-responses; freehand_base="$FIREWORKS_BASE_URL/v1"; freehand_key_env=FIREWORKS_API_KEY ;;
-                anthropic) freehand_base=https://api.anthropic.com/v1; freehand_key_env=ANTHROPIC_API_KEY ;;
+                anthropic) freehand_api=anthropic; freehand_base=https://api.anthropic.com; freehand_key_env=ANTHROPIC_API_KEY ;;
                 google_genai) freehand_base=https://generativelanguage.googleapis.com/v1beta/openai; freehand_key_env=GOOGLE_API_KEY ;;
                 openrouter) freehand_base=https://openrouter.ai/api/v1; freehand_key_env=OPENROUTER_API_KEY ;;
                 baseten) freehand_base=https://inference.baseten.co/v1; freehand_key_env=BASETEN_API_KEY ;;

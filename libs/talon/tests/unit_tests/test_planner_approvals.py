@@ -36,7 +36,6 @@ from deepagents_talon.mcp_middleware import MCP_TOOL_METADATA_KEY
 from deepagents_talon.planner import PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
-    PLANNER_DELEGATION_CONTRACT,
     TaskTools,
     planner_subagent_contract,
     prepare_subagents,
@@ -111,7 +110,6 @@ async def test_planner_worker_pauses_for_approval_before_selected_mcp_call(
         worker_model,
         interrupt_on,
         checkpointer=saver,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
     )
     task_tools = TaskTools(
         worker_model,
@@ -120,8 +118,7 @@ async def test_planner_worker_pauses_for_approval_before_selected_mcp_call(
         prepared=prepared,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
+        delegation_contract=planner_subagent_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
@@ -209,7 +206,6 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         worker_model,
         interrupt_on,
         checkpointer=saver,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
     )
     task_tools = TaskTools(
         worker_model,
@@ -218,8 +214,7 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         prepared=prepared,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
+        delegation_contract=planner_subagent_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
@@ -270,7 +265,6 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         expiry_model,
         interrupt_on,
         checkpointer=saver,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
     )
     task_tools2 = TaskTools(
         expiry_model,
@@ -279,8 +273,7 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         prepared=prepared2,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
+        delegation_contract=planner_subagent_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools2.bind({"deploy_fix": deploy_fix}, task_tool=task_tools2.tools[0])

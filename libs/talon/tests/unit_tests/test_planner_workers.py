@@ -24,6 +24,7 @@ from pydantic import PrivateAttr
 from deepagents_talon.authorization import current_authorization_handler
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo, BackgroundSubagents, _Job
 from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.clock import current_time
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import StoreConversationArchive
@@ -36,7 +37,7 @@ from deepagents_talon.interfaces import (
     PlannerWorkerHandlers,
     PlannerWorkerRuntime,
 )
-from deepagents_talon.model_selection import ACTIVE_MODEL
+from deepagents_talon.model_selection import ACTIVE_MODEL, ModelSelection
 from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
@@ -84,6 +85,80 @@ class RecordingToolModel(FakeMessagesListChatModel):
         self._seen_messages.append(list(messages))
         self._seen_kwargs.append(dict(kwargs))
         return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("planner", [False, True])
+@pytest.mark.parametrize("configured", [False, True])
+async def test_parent_can_dispatch_a_fresh_worker_with_or_without_a_name(
+    tmp_path: Path, *, planner: bool, configured: bool
+) -> None:
+    (tmp_path / "AGENTS.md").write_text("Owner instructions.")
+
+    @tool
+    def task() -> str:
+        """Delegate another task."""
+        return "Delegated"
+
+    pinned = RecordingToolModel(responses=[AIMessage(content="Pinned result")])
+    custom = {
+        "name": "worker",
+        "description": "Domain expert",
+        "system_prompt": "Check the date.",
+        "tools": [current_time, task],
+        "model": pinned,
+    }
+    responses = []
+    for assignment, extra in [
+        ("Check A", {}),
+        ("Check B", {"subagent_type": "worker", "tools": ["current_time"]}),
+    ]:
+        call = {"name": "task", "id": assignment, "args": {"description": assignment, **extra}}
+        responses.append(AIMessage(content="", tool_calls=[call]))
+        responses.extend(AIMessage(content="Done") for _ in range(1 if configured else 2))
+    model = RecordingToolModel(responses=responses)
+    runtime = DeepAgentRuntime(
+        model=RecordingToolModel(responses=[AIMessage(content="Wrong model")]),
+        assistant_dir=tmp_path,
+        system_prompt="Explicit instructions." if configured else None,
+        subagents=[custom] if configured else None,
+        env={},
+    )
+    runtime.models = ModelSelection(
+        "test:default", build=lambda _: model, discover=lambda: {"openai": ["gpt-6-sol"]}
+    )
+    completed: asyncio.Queue[BackgroundJobInfo] = asyncio.Queue()
+    pool = runtime.planner_background if planner else runtime.background
+    pool.set_completion_handler(completed.put_nowait)
+    invoke = runtime.invoke_planner if planner else runtime.invoke
+    await runtime.start()
+    try:
+        for assignment in ("Check A", "Check B"):
+            await invoke(
+                AgentRequest("parent", "Private context", model="openai:gpt-6-sol", effort="high")
+            )
+            result = await asyncio.wait_for(completed.get(), timeout=2)
+            assert result.name == "worker"
+            assert result.result == ("Pinned result" if configured else "Done")
+            worker = pinned if configured else model
+            messages, settings = next(
+                (turn, kwargs)
+                for turn, kwargs in zip(worker._seen_messages, worker._seen_kwargs, strict=True)
+                if turn[-1].text == assignment
+            )
+            assert settings.get("reasoning_effort") == (None if configured else "high")
+            base = (
+                "Explicit instructions.\n\nCheck the date." if configured else "Owner instructions."
+            )
+            assert [msg.text for msg in messages] == [
+                f"{base}\n\nComplete the assigned task using the attached tools. "
+                "Return concise results, supporting evidence, and any blockers "
+                "to the agent that assigned it.",
+                assignment,
+            ]
+            if configured:
+                assert pinned._seen_tools[-1] == ["current_time"]
+    finally:
+        await runtime.stop()
 
 
 def _make_task_request(
@@ -286,7 +361,6 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
         default_model,
         interrupt_on={},
         checkpointer=checkpointer,
-        subagent_contract=contract,
         inherit_model_selection=True,
     )
 
@@ -321,15 +395,13 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
         msg for msg in selected_model._seen_messages[0] if isinstance(msg, SystemMessage)
     ]
     assert system_messages
-    assert str(planner_dir) in system_messages[0].text
+    assert str(planner_dir) not in system_messages[0].text
 
     checkpoint = await checkpointer.aget_tuple({"configurable": {"thread_id": "worker-task-42"}})
     assert checkpoint is not None
 
 
-async def test_planner_worker_persists_interrupt_checkpoint_under_task_id(
-    tmp_path: Path,
-) -> None:
+async def test_planner_worker_persists_interrupt_checkpoint_under_task_id() -> None:
     """When a gated tool interrupts, the Worker checkpoint is persisted under task_id."""
 
     @tool
@@ -360,7 +432,6 @@ async def test_planner_worker_persists_interrupt_checkpoint_under_task_id(
         worker_model,
         interrupt_on={"gated_write": True},
         checkpointer=checkpointer,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         inherit_model_selection=True,
     )
 
@@ -400,7 +471,6 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
         worker_model,
         interrupt_on={},
         checkpointer=checkpointer,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         inherit_model_selection=True,
     )
     task_tools = TaskTools(
@@ -411,7 +481,6 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
         backend=FilesystemBackend(root_dir=tmp_path),
         checkpointer=checkpointer,
         delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         inherit_model_selection=True,
         support_goal=True,
     )

@@ -336,20 +336,18 @@ async def test_no_implicit_general_purpose_agent(tmp_path, monkeypatch, configur
     runtime = _runtime(tmp_path, monkeypatch, parent, child)
     await runtime.start()
     try:
-        tools = runtime._graph.nodes["tools"].bound.tools_by_name
-        assert ("task" in tools) == configured
-        assert {agent["name"] for agent in (await _inventory(runtime))["agents"]} == (
-            {"main", "researcher"} if configured else {"main"}
-        )
-        if configured:
-            assert "general-purpose" not in tools["task"].description
+        agents = {agent["name"] for agent in (await _inventory(runtime))["agents"]}
+        assert agents == ({"main", "researcher", "worker"} if configured else {"main", "worker"})
         await runtime.invoke(AgentRequest("chat", "Work"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert not child._seen
         if path is not None:
             path.unlink()
             await runtime.reload_subagent_configuration()
-            assert "task" not in runtime._graph.nodes["tools"].bound.tools_by_name
+            assert {agent["name"] for agent in (await _inventory(runtime))["agents"]} == {
+                "main",
+                "worker",
+            }
     finally:
         await runtime.stop()
 

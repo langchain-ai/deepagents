@@ -230,6 +230,9 @@ def _reply(turn: object, marker: str) -> tuple[bool, str] | None:
     if not any(_is_request(item, marker) for item in items):
         return None
     status = turn.get("status")
+    # A separate app server can report a still-running turn as interrupted.
+    if status == "interrupted" and turn.get("completedAt") is None:
+        return (False, "")
     if status not in {"completed", "failed", "interrupted"}:
         return (False, "")
     answers = [

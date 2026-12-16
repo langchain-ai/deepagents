@@ -129,16 +129,82 @@ def test_comment_compares_each_run_and_says_how_to_publish(
 
     comment = out.read_text()
     assert (
-        "| harvey;claude-opus-5-5;bare | **61.2%** 🟢 +3.2 | 58.0% "
+        "| harvey;claude-opus-5-5;bare | **61.2%** 🟢 +3.2 | 58.0% | — "
         "| $12.35 | $11.00 | 40 (1) |" in comment
     )
     assert (
-        "| harvey;claude-opus-5-5;claude-code | **61.2%** 🆕 | — | — | — | 40 (1) |"
-        in comment
+        "| harvey;claude-opus-5-5;claude-code | **61.2%** 🆕 | — | — | — | — "
+        "| 40 (1) |" in comment
     )
     assert "run [42](https://github.com/o/r/actions/runs/42)" in comment
     assert "/publish-evals 42" in comment
     assert "`abcdef1` on `me/evals/x`" in comment
+
+
+def _trial(task: str, reward: float | str | None, error: str | None = None) -> dict:
+    return {"task": task, "reward": reward, "error_type": error}
+
+
+def test_baseline_carries_the_published_trials_of_its_run(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    published = [_published(run_id="7", run_attempt="2")]
+    trials = [
+        {"run_id": run_id, "run_attempt": attempt, **_trial(task, reward)}
+        for run_id, attempt, task, reward in (
+            ("7", "2", "a", "1"),
+            ("7", "1", "a", "0"),  # an earlier attempt of the same run
+            ("8", "2", "b", "0"),
+        )
+    ]
+    (tmp_path / "run.jsonl").write_text(json.dumps(_run()) + "\n")
+    (tmp_path / "published.json").write_text(json.dumps(published))
+    (tmp_path / "trials.json").write_text(json.dumps(trials))
+    out = tmp_path / "baseline.json"
+
+    mod.main(
+        [
+            "baseline",
+            "--run",
+            str(tmp_path / "run.jsonl"),
+            "--published",
+            str(tmp_path / "published.json"),
+            "--published-trials",
+            str(tmp_path / "trials.json"),
+            "--out",
+            str(out),
+        ]
+    )
+
+    assert json.loads(out.read_text())["trials"] == [
+        {"task": "a", "reward": "1", "error_type": None}
+    ]
+
+
+def test_same_tasks_scores_only_tasks_both_runs_finished(mod: ModuleType) -> None:
+    trials = [
+        _trial("a", 1.0),
+        _trial("a", 0.0),  # a: 0.5
+        _trial("b", 1.0),
+        _trial("c", None, "AgentTimeoutError"),  # c: only errored here
+        _trial("d", 1.0),  # d: not in the baseline
+    ]
+    base_trials = [
+        _trial("a", "1"),  # `bq head` prints numbers as strings
+        _trial("b", "0"),
+        _trial("b", "1", "NonZeroAgentExitCodeError"),  # errored, dropped
+        _trial("c", "1"),
+    ]
+
+    assert mod.same_task_scores(trials, base_trials) == (0.75, 0.5, 2)
+    row = mod.table_row(_run(), {**_published(), "trials": base_trials}, trials)
+    assert "| **75.0%** 🟢 +25.0 vs 50.0% <sub>2 tasks</sub> |" in row
+
+
+def test_same_tasks_is_blank_without_baseline_trials(mod: ModuleType) -> None:
+    assert mod.same_task_scores([_trial("a", 1.0)], []) is None
+    row = mod.table_row(_run(), _published(), [_trial("a", 1.0)])
+    assert "| 58.0% | — |" in row
 
 
 def test_comment_without_runs_fails(mod: ModuleType, tmp_path: Path) -> None:

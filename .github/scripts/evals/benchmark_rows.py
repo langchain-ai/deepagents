@@ -9,9 +9,9 @@ list prices from `libs/evals/benchmarks/suite.toml`, and writes to `--out-dir`:
 - `trials.jsonl`: one row per trial. Harbor deletes an attempt it retries, so
   only the attempt it kept has a `result.json`.
 - `run.jsonl`: one row describing the run (GitHub run, commit, branch,
-  settings, LangSmith experiment) with a summary of its trials. With
-  `LANGSMITH_API_KEY` set, the experiment's ids and URL are looked up so the PR
-  comment can link LangSmith's comparison view.
+  settings) with a summary of its trials. With `LANGSMITH_API_KEY` set, the
+  LangSmith experiment's ids and URL are looked up so the PR comment can link
+  LangSmith's comparison view.
 
 The workflow uploads them as a `benchmark-rows-*` artifact. The PR comment
 compares the run row with the published results, and `benchmark_publish.py`
@@ -32,7 +32,7 @@ import sys
 import tomllib
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -59,11 +59,8 @@ RUN_SCHEMA: Schema = (
     ("benchmark", "STRING", "REQUIRED"),
     ("model", "STRING", "REQUIRED"),
     ("harness", "STRING", "REQUIRED"),
-    ("workflow", "STRING", "NULLABLE"),
-    ("actor", "STRING", "NULLABLE"),
     ("commit_sha", "STRING", "NULLABLE"),
     ("branch", "STRING", "NULLABLE"),
-    ("langsmith_experiment", "STRING", "NULLABLE"),
     ("langsmith_experiment_id", "STRING", "NULLABLE"),
     ("langsmith_dataset_id", "STRING", "NULLABLE"),
     ("langsmith_url", "STRING", "NULLABLE"),
@@ -77,9 +74,6 @@ RUN_SCHEMA: Schema = (
     ("input_tokens", "INTEGER", "NULLABLE"),
     ("cached_tokens", "INTEGER", "NULLABLE"),
     ("output_tokens", "INTEGER", "NULLABLE"),
-    ("started_at", "TIMESTAMP", "NULLABLE"),
-    ("finished_at", "TIMESTAMP", "NULLABLE"),
-    ("scored_at", "TIMESTAMP", "REQUIRED"),
 )
 
 TRIAL_SCHEMA: Schema = (
@@ -96,12 +90,9 @@ TRIAL_SCHEMA: Schema = (
     ("cached_tokens", "INTEGER", "NULLABLE"),
     ("output_tokens", "INTEGER", "NULLABLE"),
     ("cost_usd", "FLOAT", "NULLABLE"),
-    ("harbor_cost_usd", "FLOAT", "NULLABLE"),
     ("started_at", "TIMESTAMP", "NULLABLE"),
     ("finished_at", "TIMESTAMP", "NULLABLE"),
-    ("duration_s", "FLOAT", "NULLABLE"),
     ("agent_duration_s", "FLOAT", "NULLABLE"),
-    ("scored_at", "TIMESTAMP", "REQUIRED"),
 )
 
 
@@ -218,10 +209,8 @@ def trial_row(
         "cached_tokens": tokens[1],
         "output_tokens": tokens[2],
         "cost_usd": trial_cost(prices, *tokens),
-        "harbor_cost_usd": agent.get("cost_usd"),
         "started_at": result.get("started_at"),
         "finished_at": result.get("finished_at"),
-        "duration_s": _seconds(result.get("started_at"), result.get("finished_at")),
         "agent_duration_s": _seconds(
             execution.get("started_at"), execution.get("finished_at")
         ),
@@ -258,12 +247,8 @@ def build_rows(
     root: Path, run: dict[str, Any], prices: dict[str, float] | None
 ) -> list[dict[str, Any]]:
     """Return one trial row per trial under `root`, keyed to the run."""
-    scored_at = datetime.now(UTC).isoformat()
     return [
-        _columns(
-            TRIAL_SCHEMA,
-            {**run, **trial_row(result, trial_dir, prices), "scored_at": scored_at},
-        )
+        _columns(TRIAL_SCHEMA, {**run, **trial_row(result, trial_dir, prices)})
         for result, trial_dir in trial_results(root)
     ]
 
@@ -277,18 +262,11 @@ def _total(trials: list[dict[str, Any]], column: str) -> int | float | None:
 def run_row(run: dict[str, Any], trials: list[dict[str, Any]]) -> dict[str, Any]:
     """Return the run's row: its columns plus a summary of its trials."""
     rewards = [t["reward"] for t in trials]
-    starts = [t["started_at"] for t in trials if t["started_at"]]
-    ends = [t["finished_at"] for t in trials if t["finished_at"]]
     summary = {
         "n_trials": len(trials),
         "n_scored": sum(r is not None for r in rewards),
         "n_errors": sum(t["error_type"] is not None for t in trials),
         "score": sum(r or 0 for r in rewards) / len(trials) if trials else None,
-        "started_at": min(starts, default=None),
-        "finished_at": max(ends, default=None),
-        "scored_at": trials[0]["scored_at"]
-        if trials
-        else datetime.now(UTC).isoformat(),
     }
     for column in ("cost_usd", "input_tokens", "cached_tokens", "output_tokens"):
         summary[column] = _total(trials, column)
@@ -346,8 +324,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.add_argument(f"--{name}", default="")
     parser.add_argument("--run-attempt", type=int, default=1)
     for name in (
-        "workflow",
-        "actor",
         "commit-sha",
         "branch",
         "langsmith-experiment",
@@ -362,11 +338,8 @@ def _run_columns(args: argparse.Namespace) -> dict[str, Any]:
     """Return the columns shared by every row of this run (empty strings → null)."""
     names = (
         "run_id",
-        "workflow",
-        "actor",
         "commit_sha",
         "branch",
-        "langsmith_experiment",
         "benchmark",
         "dataset",
         "model",

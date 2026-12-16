@@ -114,8 +114,7 @@ def test_graded_trial_row_carries_run_reward_rubric_and_cost(
     assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
     # 200k uncached at $5, 800k cached at $0.20, 10k output at $20 per 1M tokens.
     assert row["cost_usd"] == pytest.approx(1.0 + 0.16 + 0.2)
-    assert row["harbor_cost_usd"] == 3.0
-    assert (row["duration_s"], row["agent_duration_s"]) == (600.0, 480.0)
+    assert row["agent_duration_s"] == 480.0
     assert row["error_type"] is None
 
 
@@ -164,7 +163,6 @@ def test_model_outside_the_suite_is_left_unpriced(
 
     assert row["input_tokens"] == 10
     assert row["cost_usd"] is None
-    assert row["harbor_cost_usd"] == 0.1
 
 
 def test_rows_match_their_schemas(mod: ModuleType, tmp_path: Path) -> None:
@@ -197,16 +195,11 @@ def test_run_row_summarizes_its_trials(mod: ModuleType, tmp_path: Path) -> None:
     _rows(mod, root, out)
 
     [run] = _read(out / "run.jsonl")
-    assert (run["run_id"], run["langsmith_experiment"], run["harness"]) == (
-        "42",
-        "exp",
-        "bare",
-    )
+    assert (run["run_id"], run["harness"]) == ("42", "bare")
     assert (run["n_trials"], run["n_scored"], run["n_errors"]) == (3, 2, 1)
     # The errored trial counts as 0.
     assert run["score"] == pytest.approx(0.5)
     assert (run["input_tokens"], run["output_tokens"]) == (200, 20)
-    assert run["started_at"] == "2026-12-01T00:00:00Z"
 
 
 def test_run_without_trials_has_an_empty_summary(

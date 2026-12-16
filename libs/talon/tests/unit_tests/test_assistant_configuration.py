@@ -1,8 +1,7 @@
-"""Benign scripted application checks; these do not evaluate model judgment."""
+"""Assistant defaults and subagent configuration reloads."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -12,29 +11,21 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.unit_tests.test_research_subagents import ToolModel, _inventory, _runtime, _write_agent
 
-_FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "hardening_reviews.json").read_text())
 
-
-def test_skill_installation_and_discovery_preserve_user_changes(tmp_path: Path) -> None:
+def test_retired_skill_is_neither_installed_nor_removed(tmp_path: Path) -> None:
     config = TalonConfig("review", tmp_path / "assistant")
     config.ensure_home()
-    runtime = DeepAgentRuntime(model="test:parent", assistant_dir=config.home, env={})
-    sources = runtime._resolve_skills()
-    assert sources == [str(config.home / "skills")]
-    skill = Path(sources[0]) / "configuration-hardening"
-    files = [skill / "SKILL.md", skill / "references" / "hardening-model.md"]
-    for path in files:
-        assert path.is_file()
-        assert path.stat().st_mode & 0o777 == 0o600
-        path.write_text("Operator customization")
-    before = [path.stat().st_mtime_ns for path in files]
+    instructions = config.home / "AGENTS.md"
+    skill = config.home / "skills" / "configuration-hardening" / "SKILL.md"
+    assert not skill.exists()
+    assert "configuration-hardening" not in instructions.read_text()
+
+    skill.parent.mkdir(exist_ok=True)
+    skill.write_text("Operator customization")
+    instructions.write_text("Use configuration-hardening.")
     config.ensure_home()
-    assert [path.read_text() for path in files] == ["Operator customization"] * 2
-    assert [path.stat().st_mtime_ns for path in files] == before
-    files[1].unlink()
-    config.ensure_home()
-    assert files[1].is_file()
-    assert files[0].read_text() == "Operator customization"
+    assert skill.read_text() == "Operator customization"
+    assert instructions.read_text() == "Use configuration-hardening."
 
 
 def test_safety_skill_installed_without_overwriting_customization(tmp_path: Path) -> None:
@@ -50,8 +41,13 @@ def test_safety_skill_installed_without_overwriting_customization(tmp_path: Path
     assert skill.read_text() == "Operator customization"
 
 
-@pytest.mark.parametrize("fixture", _FIXTURES, ids=lambda item: item["name"])
-async def test_review_apply_verify_and_rollback(tmp_path, monkeypatch, fixture):
+@pytest.mark.parametrize(
+    ("tool", "status", "expected"),
+    [("current_time", "reloaded", ["current_time"]), ("unavailable_lookup", "failed", [])],
+)
+async def test_subagent_reload_and_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, status: str, expected: list[str]
+) -> None:
     config = TalonConfig("review", tmp_path / "assistant")
     config.ensure_home()
     model = ToolModel(responses=[AIMessage(content="Done")])
@@ -64,16 +60,16 @@ async def test_review_apply_verify_and_rollback(tmp_path, monkeypatch, fixture):
     try:
         before = await _inventory(runtime)
         old_inventory = runtime._graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
-        path.write_text(original.replace("tools: []", f"tools: {json.dumps(fixture['tools'])}"))
+        path.write_text(original.replace("tools: []", f"tools: [{tool}]"))
         assert (await _inventory(runtime))["saved_changes_inactive"]
         result = await runtime._subagent_reload_tool().ainvoke({})
-        assert result["status"] == fixture["status"]
+        assert result["status"] == status
         after = await _inventory(runtime)
         agents = {agent["name"]: agent["tools"] for agent in after["latest_agents"]}
-        assert agents["researcher"] == fixture["expected"]
-        assert after["saved_changes_inactive"] == (fixture["status"] == "failed")
+        assert agents["researcher"] == expected
+        assert after["saved_changes_inactive"] == (status == "failed")
         assert (await old_inventory.ainvoke({}))["current_turn_uses_previous_graph"] == (
-            fixture["status"] == "reloaded"
+            status == "reloaded"
         )
         assert not {"execute", "write_file", "task"} & set(agents["researcher"])
         assert "execute" in agents["main"]

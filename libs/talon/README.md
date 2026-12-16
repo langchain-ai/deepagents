@@ -630,15 +630,7 @@ optional.
 
 ## Assistant defaults
 
-Talon also installs the `configuration-hardening` skill and its reference under the
-assistant home's `skills/` directory, preserving existing files. Ask it to review
-tool separation or minimize tools; the default main instructions also trigger a
-placement review when tools or subagents change. The skill proposes scoped changes,
-uses existing confirmation controls, and verifies active attachments after reload.
-Sensitive-action and access reviews are advisory: it never edits HITL/Ask controls.
-Existing customized main instructions need a reviewed update to add this trigger.
-
-Talon also installs a `safety` skill under `skills/`, preserving existing customizations.
+Talon installs a `safety` skill under `skills/`, preserving existing customizations.
 Ask for a safety preflight, or use it when committing, pushing, building/publishing images,
 or adding dependencies. It provides contextual guidance, not enforced tool restrictions or
 automatic approvals; optional scanning tools are not installed automatically.
@@ -648,6 +640,9 @@ Agent can use `fetch_url` directly and select it for Workers. A nonblank
 `TAVILY_API_KEY` also enables `web_search`. Disabling web tools removes both.
 
 Existing assistants keep their local instructions and agent definitions.
+Talon no longer bundles `configuration-hardening`. To retire an existing copy,
+review any customizations, remove its trigger from the assistant home's
+`AGENTS.md`, and move `skills/configuration-hardening/` outside all skill directories.
 To adopt the new defaults, remove unused `internal-research` and
 `external-research` definitions and update any instructions that refer to them.
 Replace `web: true` with explicit entries in `tools` for persistent access to
@@ -671,9 +666,14 @@ configuration.
 The Main Agent can work directly or delegate based on complexity, parallelism,
 and context size. The Planner delegates execution. Both use `task`, which defaults
 to a general-purpose `worker` with no tools unless you configure one by that name.
-A Worker can research and perform authorized actions in the same task. For example,
-the Planner can assign one Worker to read release notes and run an authorized
-upgrade. Gated actions still require approval in the Home Conversation.
+
+Both parents consider what data could leave and what actions a source could
+influence. When researching a private ticket, they prefer to give a fresh Worker
+only a sanitized public question and the tools needed to answer it. A Worker can
+check release notes and install the exact version you requested in one task.
+If a source would determine the action or destination, the parent reviews the
+evidence first and handles the action separately. Gated actions still require
+approval in the Home Conversation.
 
 Local Workers start with fresh context and the Main Agent's base instructions.
 Include relevant context in `description`. Use `tools: [fetch_url]` in a custom

@@ -42,6 +42,12 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
     tools = {tool.name for tool in bind.call_args.args[0]}
     if arm != "stock":
         assert tools == {"execute"}
+        description = bind.call_args.args[0][0].description
+        if arm == "editable":
+            assert "read_file" not in description
+            assert "do not use newlines" not in description
+        else:
+            assert "do not use newlines" in description
         prompt = model.invoke.call_args.args[0][0].text.strip()
         if arm == "editable":
             assert "Nothing else is decided for you" in prompt

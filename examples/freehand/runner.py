@@ -81,6 +81,15 @@ def build_agent(
         model,
         HarnessProfile(
             base_system_prompt=prompt,
+            tool_description_overrides={
+                "execute": (
+                    "Run a shell command in the sandbox working directory. Returns combined "
+                    "stdout and stderr and the exit code. Use timeout to set a time limit in seconds. "
+                    "For a job that should keep running, start it detached and redirect its output to a file."
+                )
+            }
+            if editable
+            else {},
             excluded_tools=frozenset(
                 {"ls", "read_file", "write_file", "edit_file", "glob", "grep", "delete"}
             ),

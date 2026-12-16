@@ -42,9 +42,7 @@ from deepagents_talon.model_selection import ACTIVE_MODEL, ModelSelection
 from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
-    PLANNER_DELEGATION_CONTRACT,
     TaskTools,
-    planner_delegation_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import ACTIVE_APPROVALS, APPROVAL_OPERATOR, ToolApprovalStore
@@ -320,7 +318,7 @@ async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes
         assert all("messages" not in item["channel_values"] for item in checkpoints)
 
 
-async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_effort(
+async def test_planner_worker_keeps_checkpoints_and_selected_model_effort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Planner Workers persist checkpoints and keep the model and effort chosen at launch."""
@@ -346,12 +344,6 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
     )
     checkpointer = InMemorySaver()
     planner_dir = tmp_path / "planner"
-    contract = planner_delegation_contract(planner_dir)
-    assert "read-only" not in contract.lower()
-    assert str(planner_dir) in contract
-    assert "untrusted" in contract.lower()
-    assert "read-only" not in PLANNER_DELEGATION_CONTRACT.lower()
-
     prepared, _inventory = prepare_subagents(
         [
             {
@@ -483,7 +475,6 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
         prepared=prepared,
         backend=FilesystemBackend(root_dir=tmp_path),
         checkpointer=checkpointer,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
         inherit_model_selection=True,
         support_goal=True,
     )

@@ -155,7 +155,6 @@ from deepagents_talon.subagents import (
     _load_local_subagents,
     _resolve_local_tools,
     _tool_map,
-    planner_delegation_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import (
@@ -951,7 +950,6 @@ class DeepAgentRuntime:
             ],
             backend=self.backend,
             checkpointer=self.checkpointer,
-            delegation_contract=planner_delegation_contract(self._planner_dir()),
             inherit_model_selection=True,
             support_goal=True,
         )

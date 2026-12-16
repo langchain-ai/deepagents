@@ -37,7 +37,6 @@ from deepagents_talon.planner import PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
     TaskTools,
-    planner_delegation_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import ToolApprovalStore
@@ -73,7 +72,6 @@ class _BindingFakeModel(FakeMessagesListChatModel):
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 async def test_planner_worker_pauses_for_approval_before_selected_mcp_call(
-    tmp_path: Path,
     decision: ToolApprovalDecision,
 ) -> None:
     executed: list[str] = []
@@ -118,7 +116,6 @@ async def test_planner_worker_pauses_for_approval_before_selected_mcp_call(
         prepared=prepared,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=planner_delegation_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
@@ -171,9 +168,7 @@ async def test_planner_worker_pauses_for_approval_before_selected_mcp_call(
     assert outcome in (completed[0].result or "")
 
 
-async def test_planner_worker_pauses_execution_timer_during_approval_and_handles_expiry(
-    tmp_path: Path,
-) -> None:
+async def test_planner_worker_pauses_execution_timer_during_approval_and_handles_expiry() -> None:
     executed: list[str] = []
 
     @tool
@@ -214,7 +209,6 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         prepared=prepared,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=planner_delegation_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools.bind({"deploy_fix": deploy_fix}, task_tool=task_tools.tools[0])
@@ -273,7 +267,6 @@ async def test_planner_worker_pauses_execution_timer_during_approval_and_handles
         prepared=prepared2,  # type: ignore[arg-type]
         backend=None,  # type: ignore[arg-type]
         checkpointer=saver,
-        delegation_contract=planner_delegation_contract(tmp_path / "planner"),
         support_goal=True,
     )
     task_tools2.bind({"deploy_fix": deploy_fix}, task_tool=task_tools2.tools[0])

@@ -1025,12 +1025,9 @@ jobs:
                 fireworks) freehand_base="$FIREWORKS_BASE_URL/v1"; freehand_key_env=FIREWORKS_API_KEY ;;
                 *) echo "::error::freehand does not support $model_provider models"; exit 1 ;;
               esac
-              # The adapter defaults to flat $10/$1/$50 per M token prices; null
-              # leaves cost unpriced rather than reporting made-up numbers.
               agent_args=(--agent deepagents_harbor.freehand:FreehandAgent
                 --agent-kwarg "api_base=$freehand_base"
-                --agent-kwarg "api_key_env=$freehand_key_env"
-                --agent-kwarg pricing_per_token=null)
+                --agent-kwarg "api_key_env=$freehand_key_env")
               reasoning_args=()
               case "$HARBOR_REASONING_EFFORT" in
                 "") ;;

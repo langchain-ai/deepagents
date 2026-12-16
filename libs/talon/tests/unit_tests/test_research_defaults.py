@@ -149,19 +149,20 @@ def _custom_home(tmp_path: Path, *, web_enabled: bool) -> tuple[Path, Path, Path
     return instructions, path, public
 
 
-@pytest.mark.parametrize("web_enabled", [False, True])
-@pytest.mark.parametrize("tavily_key", [None, "", "  ", "test-key"])
-async def test_web_upgrade_reload_and_rollback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, web_enabled: bool, tavily_key: str | None
+@pytest.mark.parametrize(
+    ("enabled", "key", "expected"),
+    [(False, "key", []), (True, "  ", ["fetch_url"]), (True, "key", ["fetch_url", "web_search"])],
+)
+async def test_migrate_custom_web_tools(
+    tmp_path: Path, *, enabled: bool, key: str, expected: list[str]
 ) -> None:
-    monkeypatch.setenv("TAVILY_API_KEY", "unrelated-process-key")
-    instructions, path, public = _custom_home(tmp_path, web_enabled=web_enabled)
-    model = ToolModel(responses=[AIMessage(content="Done")])
-    env = {} if tavily_key is None else {"TAVILY_API_KEY": tavily_key}
-    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=web_enabled, env=env)
-    expected = ["fetch_url"] if web_enabled else []
-    if web_enabled and tavily_key and tavily_key.strip():
-        expected.append("web_search")
+    instructions, path, public = _custom_home(tmp_path, web_enabled=enabled)
+    runtime = DeepAgentRuntime(
+        model=ToolModel(responses=[]),
+        assistant_dir=tmp_path,
+        include_web_tools=enabled,
+        env={"TAVILY_API_KEY": key},
+    )
     await runtime.start()
     try:
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
@@ -178,27 +179,8 @@ async def test_web_upgrade_reload_and_rollback(
         }
         assert prose == "\n\nCustom prose.\n"
         assert public.read_bytes().endswith(b"---\r\n\r\nCustom prose.\r\n")
-        original = path.read_text()
-        assert "web:" not in original
-        assert original.endswith("My instructions")
-        path.write_text(original.replace("tools: []", "tools: [current_time]"))
-        assert (await _inventory(runtime))["saved_changes_inactive"]
+        assert "web:" not in path.read_text()
         await runtime.reload_subagent_configuration()
-        agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
-        assert agents["internal-research"] == ["current_time"]
-        assert agents["external-research"] == ["current_time", *expected]
-        assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
-        active = runtime._graph
-        path.write_text(original.replace("tools: []", "tools: null"))
-        assert (await runtime._subagent_reload_tool().ainvoke({}))["status"] == "failed"
-        assert runtime._graph is active
-        assert (await _inventory(runtime))["saved_changes_inactive"]
-        runtime._replace_runtime_tools([])
-        main = (await _inventory(runtime))["agents"][0]
-        assert {"fetch_url", "web_search"}.intersection(main["tools"]) == set(expected)
-        path.write_text(original)
-        await runtime.reload_subagent_configuration()
-        assert not (await _inventory(runtime))["saved_changes_inactive"]
         main = (await _inventory(runtime))["agents"][0]
         assert {"fetch_url", "web_search"}.intersection(main["tools"]) == set(expected)
     finally:

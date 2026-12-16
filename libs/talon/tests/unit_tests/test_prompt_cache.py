@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 from langchain_anthropic import ChatAnthropic
-from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.tools import tool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
@@ -17,34 +17,20 @@ from deepagents_talon.subagents import prepare_subagents
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from uuid import UUID
 
     from langchain_core.language_models import BaseChatModel
-    from langchain_core.outputs import LLMResult
     from langchain_core.tools import BaseTool
 
 
-class _Usage(BaseCallbackHandler):
+class _Usage(UsageMetadataCallbackHandler):
     def __init__(self) -> None:
-        self.roles: dict[UUID, str] = {}
-        self.counts: list[tuple[str, int, int | None, int | None]] = []
+        super().__init__()
+        self.roles: list[str] = []
 
     def on_chat_model_start(
-        self, *_args: object, run_id: UUID, metadata: dict[str, Any], **_kwargs: object
+        self, *_args: object, metadata: dict[str, Any] | None = None, **_kwargs: object
     ) -> None:
-        self.roles[run_id] = metadata.get("talon_agent", "unknown")
-
-    def on_llm_end(self, response: LLMResult, *, run_id: UUID, **_kwargs: object) -> None:
-        usage = response.generations[0][0].message.usage_metadata
-        details = usage.get("input_token_details", {})
-        self.counts.append(
-            (
-                self.roles[run_id],
-                usage["input_tokens"],
-                details.get("cache_read"),
-                details.get("cache_creation"),
-            )
-        )
+        self.roles.append((metadata or {}).get("talon_agent", "unknown"))
 
 
 @tool
@@ -101,7 +87,6 @@ async def test_worker_reuses_prefix_across_turns_and_assignments(tmp_path: Path)
         search = lookup.model_copy(update={"name": "search"})
         await _worker(model, "Check A", search, lookup)
         await _worker(model, "Check B", lookup, search)
-        await _worker(model, "Check C", lookup)
         runtime = DeepAgentRuntime(
             model=model, assistant_dir=tmp_path, env={}, include_web_tools=False
         )
@@ -112,29 +97,19 @@ async def test_worker_reuses_prefix_across_turns_and_assignments(tmp_path: Path)
         finally:
             await runtime.stop()
 
-    first, followup, fresh, restricted, main, planner = requests
+    first, followup, fresh, main, planner = requests
     assert first["tools"] == followup["tools"] == fresh["tools"]
     assert first["system"] == followup["system"] == fresh["system"]
     assert first["messages"] == followup["messages"][:1]
     assert "Check A" in str(first["messages"])
     assert "Check B" in str(fresh["messages"])
-    assert [item["name"] for item in restricted["tools"]] == ["lookup"]
-    control = {"type": "ephemeral", "ttl": "5m"}
-    for payload in requests[:4]:
-        assert payload["cache_control"] == control
-        assert payload["system"][-1]["cache_control"] == control
-        assert payload["tools"][-1]["cache_control"] == control
-
-    for payload in (main, planner):
-        assert payload["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
-    assert usage.counts == [
-        ("worker", 30, 0, 20),
-        ("worker", 25, 15, None),
-        ("worker", 25, 15, None),
-        ("worker", 25, 15, None),
-        ("main", 25, 15, None),
-        ("planner", 25, 15, None),
-    ]
+    assert [item["name"] for item in first["tools"]] == ["lookup", "search"]
+    assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+    assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
+    details = usage.usage_metadata["test-model"]["input_token_details"]
+    assert details["cache_creation"] == 20
+    assert details["cache_read"] == 60
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])

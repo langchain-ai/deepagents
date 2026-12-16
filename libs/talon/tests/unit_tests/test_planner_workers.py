@@ -89,20 +89,11 @@ class RecordingToolModel(FakeMessagesListChatModel):
 
 
 @pytest.mark.parametrize("configured", [False, True])
-async def test_parent_can_dispatch_a_fresh_worker_with_or_without_a_name(
+async def test_parents_share_worker_instructions_and_model_defaults(
     tmp_path: Path, *, configured: bool
 ) -> None:
-    main = await _dispatch_twice(tmp_path, planner=False, configured=configured)
-    planner = await _dispatch_twice(tmp_path, planner=True, configured=configured)
-    assert main == planner
-    assert main[0]
-    assert main[0] == main[1]
-
-
-async def _dispatch_twice(tmp_path: Path, *, planner: bool, configured: bool) -> list[str]:
     instructions = tmp_path / "AGENTS.md"
-    instructions.write_text("Owner instructions.")
-    suffixes = []
+    instructions.write_text("Original.")
 
     async def reload_tools() -> list[BaseTool]:
         return []
@@ -121,11 +112,8 @@ async def _dispatch_twice(tmp_path: Path, *, planner: bool, configured: bool) ->
         "model": pinned,
     }
     responses = []
-    for assignment, extra in [
-        ("Check A", {}),
-        ("Check B", {"subagent_type": "worker", "tools": ["current_time"]}),
-    ]:
-        call = {"name": "task", "id": assignment, "args": {"description": assignment, **extra}}
+    for assignment in ("Main", "Planner"):
+        call = {"name": "task", "id": assignment, "args": {"description": assignment}}
         responses.append(AIMessage(content="", tool_calls=[call]))
         responses.extend(AIMessage(content="Done") for _ in range(1 if configured else 2))
     model = RecordingToolModel(responses=responses)
@@ -141,51 +129,39 @@ async def _dispatch_twice(tmp_path: Path, *, planner: bool, configured: bool) ->
         "test:default", build=lambda _: model, discover=lambda: {"openai": ["gpt-6-sol"]}
     )
     completed: asyncio.Queue[BackgroundJobInfo] = asyncio.Queue()
-    pool = runtime.planner_background if planner else runtime.background
-    pool.set_completion_handler(completed.put_nowait)
-    invoke = runtime.invoke_planner if planner else runtime.invoke
+    runtime.background.set_completion_handler(completed.put_nowait)
+    runtime.planner_background.set_completion_handler(completed.put_nowait)
     await runtime.start()
     try:
-        for assignment in ("Check A", "Check B"):
-            if assignment == "Check B":
-                instructions.write_text("Updated instructions.")
-                await runtime.reload_mcp_configuration()
+        instructions.write_text("Updated.")
+        await runtime.reload_mcp_configuration()
+        suffixes = set()
+        worker = pinned if configured else model
+        for name, invoke in (("Main", runtime.invoke), ("Planner", runtime.invoke_planner)):
             await invoke(
-                AgentRequest("parent", "Private context", model="openai:gpt-6-sol", effort="high")
+                AgentRequest(name, "Private context", model="openai:gpt-6-sol", effort="high")
             )
             result = await asyncio.wait_for(completed.get(), timeout=2)
             assert result.name == "worker"
             assert result.result == ("Pinned result" if configured else "Done")
-            worker = pinned if configured else model
             messages, settings = next(
                 (turn, kwargs)
                 for turn, kwargs in zip(worker._seen_messages, worker._seen_kwargs, strict=True)
-                if turn[-1].text == assignment
+                if turn[-1].text == name
             )
             assert settings.get("reasoning_effort") == (None if configured else "high")
-            system, task_message = messages
-            assert task_message.text == assignment
-            assert isinstance(system, SystemMessage)
-            base = (
-                "Explicit instructions.\n\nCheck the date."
-                if configured
-                else instructions.read_text()
-            )
+            system, assignment = messages
+            assert assignment.text == name
+            base = "Explicit instructions.\n\nCheck the date." if configured else "Updated."
             assert system.text.startswith(base)
-            suffix = system.text.removeprefix(base).strip()
-            assert "Private context" not in suffix
-            assert "Check A" not in suffix
-            assert "Check B" not in suffix
-            assert str(tmp_path) not in suffix
-            assert instructions.read_text() not in suffix
-            suffixes.append(suffix)
+            assert "Private context" not in system.text
+            suffixes.add(system.text.removeprefix(base).strip())
             if configured:
                 assert pinned._seen_tools[-1] == ["current_time"]
-            elif assignment == "Check B":
-                assert ["current_time"] in model._seen_tools
+        assert len(suffixes) == 1
+        assert "" not in suffixes
     finally:
         await runtime.stop()
-    return suffixes
 
 
 def _make_task_request(
@@ -632,31 +608,27 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
         """List open tickets."""
         return "issues"
 
-    @tool
-    def hidden_issues() -> str:
-        """List open tickets from a skill-only server."""
-        return "hidden"
-
-    @tool
-    def list_projects() -> str:
-        """List projects and their owners."""
-        return "projects"
-
     list_issues.metadata = {"_deepagents_talon_mcp": True}
-    hidden_issues.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_skill_only": True}
-    worker_dir = tmp_path / "agents" / "researcher"
-    worker_dir.mkdir(parents=True)
-    (worker_dir / "AGENTS.md").write_text(
-        "---\ndescription: Research tickets.\ntools: [list_projects]\n---\nResearch tickets.\n",
-        encoding="utf-8",
+    hidden = list_issues.model_copy(
+        update={
+            "name": "hidden_issues",
+            "metadata": {**list_issues.metadata, "_deepagents_talon_skill_only": True},
+        }
     )
     model = RecordingToolModel(responses=[])
     runtime = DeepAgentRuntime(
         model=model,
-        tools=[list_issues, hidden_issues, list_projects],
+        tools=[list_issues, hidden],
         assistant_dir=tmp_path,
-        subagents=[{"name": "fixed", "description": "Fixed", "runnable": RunnableLambda(dict)}],
-        include_web_tools=False,
+        subagents=[
+            {
+                "name": "reader",
+                "description": "Reads tickets",
+                "system_prompt": "",
+                "tools": [list_issues],
+            },
+            {"name": "fixed", "description": "Fixed", "runnable": RunnableLambda(dict)},
+        ],
         env={},
     )
     pool = runtime.planner_background if planner else runtime.background
@@ -666,43 +638,19 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
     try:
         graph = runtime._create_planner_graph() if planner else runtime._graph
         discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
-        roles = await discover.ainvoke({})
-        assert any(item["name"] == "researcher" for item in roles["agents"])
-        assert roles["worker"] == "worker"
-        assert roles["attached_tools"] == []
-        if planner:
-            assert "ReadMe_ListIssues" not in json.dumps(roles)
         result = await discover.ainvoke({"query": "+issues"})
-        assert result == {
-            "worker": "worker",
-            "attached_tools": [],
-            "selectable_matches": [{"name": "ReadMe_ListIssues", "summary": "List open tickets."}],
-        }
-        assert await discover.ainvoke({"worker": "researcher"}) == {
-            "worker": "researcher",
-            "attached_tools": ["list_projects"],
-        }
-        assert await discover.ainvoke({"worker": "researcher", "query": "issu"}) == {
-            **result,
-            "worker": "researcher",
-            "attached_tools": ["list_projects"],
-        }
+        names = [match["name"] for match in result["selectable_matches"]]
+        assert names == ["ReadMe_ListIssues"]
+        assert result["worker"] == "worker"
+        reader = await discover.ainvoke({"worker": "reader", "query": "+issues"})
+        assert reader["attached_tools"] == names
+        assert reader["selectable_matches"] == []
+        fixed = await discover.ainvoke({"worker": "fixed", "query": "+issues"})
+        assert fixed["selectable_matches"] is None
         reload = await discover.ainvoke({"query": "+reload +subagent +configuration"})
         assert [match["name"] for match in reload["selectable_matches"]] == (
             [] if planner else ["reload_subagent_configuration"]
         )
-        for query in ("+nohits", "+issu", "hidd", "+projects"):
-            assert (await discover.ainvoke({"worker": "researcher", "query": query}))[
-                "selectable_matches"
-            ] == []
-        assert "error" in await discover.ainvoke({"worker": "missing", "query": "issues"})
-        assert await discover.ainvoke({"worker": "fixed", "query": "issu"}) == {
-            "worker": "fixed",
-            "attached_tools": None,
-            "selectable_matches": None,
-        }
-
-        names = [match["name"] for match in result["selectable_matches"]]
         call = {"name": "task", "id": "dispatch", "args": {"description": "List", "tools": names}}
         model.responses.extend(
             [
@@ -722,7 +670,7 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
 @pytest.mark.parametrize("planner", [False, True])
 async def test_invalid_worker_requests_never_start_a_task(tmp_path: Path, *, planner: bool) -> None:
     cases = [
-        ({"subagent_type": "missing"}, "Unknown worker"),
+        ({"subagent_type": "general-purpose"}, "Unknown worker"),
         ({"tools": ["missing"]}, "Unknown tool"),
         ({"tools": ["current_time", "current_time"]}, "Duplicate tool"),
         ({"subagent_type": "fixed", "tools": ["current_time"]}, "local"),

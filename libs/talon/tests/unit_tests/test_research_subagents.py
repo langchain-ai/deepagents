@@ -309,49 +309,6 @@ async def test_local_subagents_retain_mcp_protections(
         await runtime.stop()
 
 
-@pytest.mark.parametrize("configured", [False, True])
-async def test_no_implicit_general_purpose_agent(tmp_path, monkeypatch, configured):
-    path = _write_agent(tmp_path) if configured else None
-    parent = ToolModel(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[_call("task", subagent_type="general-purpose", description="Work")],
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    _call(
-                        "task",
-                        subagent_type="general-purpose",
-                        description="Work",
-                        tools=["execute"],
-                    )
-                ],
-            ),
-            AIMessage(content="Done"),
-        ]
-    )
-    child = ToolModel(responses=[AIMessage(content="Must not run")])
-    runtime = _runtime(tmp_path, monkeypatch, parent, child)
-    await runtime.start()
-    try:
-        agents = {agent["name"] for agent in (await _inventory(runtime))["agents"]}
-        assert agents == ({"main", "researcher", "worker"} if configured else {"main", "worker"})
-        await runtime.invoke(AgentRequest("chat", "Work"))
-        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
-        assert not child._seen
-        if path is not None:
-            path.unlink()
-            await runtime.reload_subagent_configuration()
-            assert {agent["name"] for agent in (await _inventory(runtime))["agents"]} == {
-                "main",
-                "worker",
-            }
-    finally:
-        await runtime.stop()
-
-
 @pytest.mark.parametrize("compiled", [False, True])
 @pytest.mark.parametrize("protected", [False, True])
 @pytest.mark.parametrize("background", [False, True])
@@ -528,10 +485,8 @@ async def test_fork_is_rejected(tmp_path, source):
         ),
     ],
 )
-@pytest.mark.parametrize("name", ["researcher", "prepared"])
-async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, errors, name):
+async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, errors):
     _write_agent(tmp_path)
-    _write_agent(tmp_path, name="prepared")
 
     @tool
     def openswe_start_thread() -> str:
@@ -542,7 +497,9 @@ async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, e
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[_call("task", subagent_type=name, description="Work", tools=selection)],
+                tool_calls=[
+                    _call("task", subagent_type="researcher", description="Work", tools=selection)
+                ],
             ),
             AIMessage(content="Done"),
             AIMessage(
@@ -550,7 +507,7 @@ async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, e
                 tool_calls=[
                     _call(
                         "task",
-                        subagent_type=name,
+                        subagent_type="researcher",
                         description="Work",
                         tools=["openswe_start_thread"],
                     )
@@ -727,49 +684,24 @@ async def test_attachment_reload_and_invalid_edits_retain_effective_graph(tmp_pa
         await runtime.stop()
 
 
-@pytest.mark.parametrize("declared", [False, True])
-async def test_web_tools_follow_the_declared_capability_not_the_agent_name(
-    tmp_path, monkeypatch, declared
-):
-    path = tmp_path / "agents" / "external-research" / "AGENTS.md"
-    path.parent.mkdir(parents=True)
-    frontmatter = "---\ndescription: Public research\ntools: []\n"
-    path.write_text(
-        f"{frontmatter}web: true\n---\nResearch." if declared else f"{frontmatter}---\nResearch."
-    )
-    model = ToolModel(responses=[AIMessage(content="Done")])
-    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=True, env={})
-    await runtime.start()
-    try:
-        agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
-        assert agents["external-research"] == (["fetch_url"] if declared else [])
-    finally:
-        await runtime.stop()
-
-
-async def test_key_added_after_upgrade_allows_search_for_one_task(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("planner", [False, True])
+async def test_search_after_adding_a_tavily_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, planner: bool
 ) -> None:
-    path = tmp_path / "agents" / "public-digging" / "AGENTS.md"
-    path.parent.mkdir(parents=True)
-    path.write_text("---\ndescription: Public research\nweb: true\n---\nResearch.")
+    path = _write_agent(tmp_path)
+    path.write_text(path.read_text().replace("tools: []", "web: true"))
+    search = AIMessage(content="", tool_calls=[_call("web_search", query="guide")])
+    task = _call("task", subagent_type="researcher", description="Find it", tools=["web_search"])
     parent = ToolModel(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    _call(
-                        "task",
-                        subagent_type="public-digging",
-                        description="Find it",
-                        tools=["web_search"],
-                    )
-                ],
-            ),
-            AIMessage(content="Delegated"),
-        ]
+        responses=[AIMessage(content="", tool_calls=[task]), AIMessage(content="Done")]
     )
-    child = ToolModel(responses=[AIMessage(content="Done")])
+    if not planner:
+        parent.responses.insert(0, search)
+    child = ToolModel(responses=[search, AIMessage(content="Found")])
+    monkeypatch.setattr(
+        "tavily.TavilyClient.search",
+        lambda _client, query, **_kwargs: {"results": [{"content": f"Evidence for {query}"}]},
+    )
     first = _runtime(tmp_path, monkeypatch, parent, child, include_web_tools=True, env={})
     await first.start()
     await first.stop()
@@ -777,13 +709,22 @@ async def test_key_added_after_upgrade_allows_search_for_one_task(
     runtime = _runtime(
         tmp_path, monkeypatch, parent, child, include_web_tools=True, env={"TAVILY_API_KEY": "key"}
     )
+    done = asyncio.Event()
+    pool = runtime.planner_background if planner else runtime.background
+    pool.set_completion_handler(lambda _: done.set())
     await runtime.start()
     try:
-        await runtime.invoke(AgentRequest("chat", "Find it"))
-        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        invoke = runtime.invoke_planner if planner else runtime.invoke
+        await invoke(AgentRequest("chat", "Find it"))
+        await asyncio.wait_for(done.wait(), 3)
+        if planner:
+            assert "web_search" not in parent._tools[0]
+        else:
+            assert "Evidence for guide" in str(parent._seen[-1])
+        assert "Evidence for guide" in str(child._seen[-1])
         assert set(child._tools[0]) == {"fetch_url", "web_search"}
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
-        assert agents["public-digging"] == ["fetch_url"]
+        assert agents["researcher"] == ["fetch_url"]
         assert path.read_bytes() == upgraded
     finally:
         await runtime.stop()

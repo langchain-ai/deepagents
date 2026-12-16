@@ -368,6 +368,7 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     login: bool,
 ) -> None:
     async def read(**_arguments: object) -> str:
+        await provider.reload()
         detail = "transport failure"
         failure = ExceptionGroup(detail, [_no_authorization_channel_error("remote")])
         msg = "wrapped tool error containing private details"

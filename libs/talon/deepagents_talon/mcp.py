@@ -362,14 +362,13 @@ class MCPToolProvider:
     ) -> Callable[..., Awaitable[Result]]:
         @wraps(operation)
         async def invoke(**arguments: object) -> Result:
-            server = self._servers.get(name)
             try:
                 return await operation(**arguments)
             except Exception as exc:
+                server = self._servers.get(name)
                 if (
                     server is not None
-                    and self._servers.get(name) is server
-                    and server.status != "disabled"
+                    and server.status not in {"disabled", "awaiting_reconnect"}
                     and _has_error(exc, _MCPLoginRequiredError, MCPLoginRequiredError)
                 ):
                     self.request_refresh()

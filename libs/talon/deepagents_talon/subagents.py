@@ -37,6 +37,7 @@ from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
 from deepagents_talon.mcp_middleware import DEFERRED_MCP_TURN, talon_mcp_middleware
 from deepagents_talon.model_selection import ACTIVE_MODEL, _summarization_middleware, _with_effort
+from deepagents_talon.planner import PLANNER_HOME_ONLY_TOOLS
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
 from deepagents_talon.tool_approvals import (
@@ -105,7 +106,21 @@ _WORKER_INSTRUCTIONS = (
 )
 
 
-_DELEGATION_TOOLS = frozenset(
+_MAIN_ONLY_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
+    {
+        "ask_user",
+        "breakout",
+        "send_file",
+        "update_tool_approvals",
+        "list_claude_sessions",
+        "message_claude_session",
+        "list_codex_sessions",
+        "message_codex_session",
+        "list_dcode_sessions",
+        "message_dcode_session",
+    }
+)
+_WORKER_EXCLUDED_TOOLS = _MAIN_ONLY_TOOLS | frozenset(
     {
         "task",
         "start_async_task",
@@ -123,7 +138,7 @@ _DELEGATION_TOOLS = frozenset(
 
 def _worker_tools(spec: LocalSubAgent) -> dict[str, BaseTool]:
     tools = _tool_map(spec.get("tools", []))
-    return {name: item for name, item in tools.items() if name not in _DELEGATION_TOOLS}
+    return {name: item for name, item in tools.items() if name not in _WORKER_EXCLUDED_TOOLS}
 
 
 def _tool_selection_error(tools: object, available: Mapping[str, BaseTool]) -> str | None:
@@ -133,7 +148,9 @@ def _tool_selection_error(tools: object, available: Mapping[str, BaseTool]) -> s
         return "Specify tools as a list of unique names from get_agent_tools."
     errors = []
     for name, count in Counter(tools).items():
-        if name not in available:
+        if name in _MAIN_ONLY_TOOLS:
+            errors.append(f"Tool {name!r} is unavailable to workers. Omit it from tools.")
+        elif name not in available:
             matches = get_close_matches(name, available, n=3, cutoff=0.6)
             suggestion = f" Did you mean {', '.join(matches)}?" if matches else ""
             errors.append(f"Unknown tool {name!r}.{suggestion}")
@@ -209,9 +226,9 @@ class TaskTools(AgentMiddleware):
             excluded_tools: Additional tool names disallowed from selection.
 
         Returns:
-            Names available for explicit attachment, excluding delegation.
+            Names available for explicit attachment to a worker.
         """
-        blocked = _DELEGATION_TOOLS | excluded_tools
+        blocked = _WORKER_EXCLUDED_TOOLS | excluded_tools
         available = {name: item for name, item in catalog.items() if name not in blocked}
         original = task_tool if task_tool is not None else catalog["task"]
         description = f"{original.description}\n\n{_TASK_INSTRUCTIONS}"

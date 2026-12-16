@@ -219,8 +219,78 @@ async def test_explicit_shell_access(tmp_path, monkeypatch, name):
         await runtime.stop()
 
 
-async def _inventory(runtime):
-    return await runtime._graph.nodes["tools"].bound.tools_by_name["get_agent_tools"].ainvoke({})
+async def _inventory(runtime, **args: str):
+    return await runtime._graph.nodes["tools"].bound.tools_by_name["get_agent_tools"].ainvoke(args)
+
+
+async def test_worker_discovery_excludes_main_only_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_agent(tmp_path, "[read_file, message_planner]")
+    sessions = ("claude", "codex", "dcode")
+    main_only = {
+        "message_planner",
+        "ask_user",
+        "breakout",
+        "send_file",
+        "update_tool_approvals",
+        *(f"list_{name}_sessions" for name in sessions),
+        *(f"message_{name}_session" for name in sessions),
+    }
+    model = ToolModel(responses=[])
+    env = {f"DEEPAGENTS_TALON_{name.upper()}_SESSIONS": "1" for name in sessions}
+    runtime = _runtime(tmp_path, monkeypatch, model, model, env=env)
+    runtime.include_breakout = True
+    await runtime.start()
+    try:
+        agents = {item["name"]: item for item in (await _inventory(runtime))["agents"]}
+        assert main_only.issubset(agents["main"]["tools"])
+        assert main_only.isdisjoint(agents["worker"]["selectable_tools"])
+        assert agents["researcher"]["tools"] == ["read_file"]
+        result = await _inventory(runtime, query="+planner")
+        assert "message_planner" not in {item["name"] for item in result["selectable_matches"]}
+    finally:
+        await runtime.stop()
+
+
+async def test_planner_handoff_rejected_for_cron_worker_but_available_at_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def handoff(message: str) -> str:
+        return f"queued: {message}"
+
+    task = _call("task", description="Report CI", tools=["message_planner"])
+    parent = ToolModel(
+        responses=[
+            AIMessage(content="", tool_calls=[task]),
+            AIMessage(content="Blocked"),
+            AIMessage(content="", tool_calls=[_call("message_planner", message="CI passed")]),
+            AIMessage(content="Reported"),
+        ]
+    )
+    child = ToolModel(responses=[AIMessage(content="Unexpected worker")])
+    runtime = _runtime(tmp_path, monkeypatch, parent, child)
+    await runtime.start()
+    try:
+        await runtime.invoke(AgentRequest("cron", "Report CI", metadata={"trigger": "cron"}))
+        error = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
+        assert error.status == "error"
+        assert "'message_planner' is unavailable to workers" in error.text
+        assert "Omit it" in error.text
+        assert not child._seen
+
+        await runtime.invoke(
+            AgentRequest(
+                "home",
+                "Report CI",
+                planner_home_check=lambda: True,
+                planner_message_handler=handoff,
+            )
+        )
+        assert "message_planner" in parent._tools[-1]
+        assert any(m.text == "queued: CI passed" for m in parent._seen[-1])
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.parametrize("dynamic", [False, True])

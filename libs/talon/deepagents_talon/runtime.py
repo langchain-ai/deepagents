@@ -133,7 +133,6 @@ from deepagents_talon.planner import (
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_CHECK,
-    PLANNER_HOME_ONLY_TOOLS,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
     PLANNER_MESSAGE_QUEUED,
@@ -149,6 +148,7 @@ from deepagents_talon.planner import (
 )
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
+    _MAIN_ONLY_TOOLS,
     Attachment,
     LocalSubAgent,
     TaskTools,
@@ -189,12 +189,10 @@ RECURSION_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_RECURSION_LIMIT"
 INLINE_SUBAGENT_TIMEOUT_ENV_KEY = "DEEPAGENTS_TALON_INLINE_SUBAGENT_TIMEOUT"
 MAX_BACKGROUND_TASKS_ENV_KEY = "DEEPAGENTS_TALON_MAX_BACKGROUND_TASKS"
 MAX_PLANNER_WORKERS_ENV_KEY = "DEEPAGENTS_TALON_MAX_PLANNER_WORKERS"
-_PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
+_PLANNER_WORKER_EXCLUDED_TOOLS = _MAIN_ONLY_TOOLS | frozenset(
     {
         "delete_conversations",
         "message_main_agent",
-        "breakout",
-        "ask_user",
         "get_agent_tools",
         "reload_subagent_configuration",
     }

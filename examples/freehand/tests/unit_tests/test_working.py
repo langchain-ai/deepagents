@@ -221,6 +221,8 @@ def test_edit_after_recovery() -> None:
     backend.execute.return_value = Mock(
         exit_code=0, truncated=False, output=json.dumps(rows)
     )
+    state["materialized"] = context.after_model(state, Mock())["materialized"]
+    context = working.EditableContext(backend, "/agent")
     new = exchange("edit")
     state["messages"] = history + new
     request.state = {

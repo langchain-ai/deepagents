@@ -31,6 +31,7 @@ def reduce_context(state: dict, writes: Sequence[dict]) -> dict:
 class ContextState(DeepAgentState):
     """Keep context references out of graph inputs and outputs."""
 
+    materialized: Annotated[NotRequired[dict], PrivateStateAttr]
     working_context: Annotated[
         NotRequired[dict],
         DeltaChannel(reduce_context, snapshot_frequency=50),
@@ -187,7 +188,6 @@ class EditableContext(AgentMiddleware[Any]):
                 "Session directory must be an absolute sandbox path without .."
             )
         self.digest: bytes | None = None
-        self.visible: list[AnyMessage] = []
         self.visible_refs: list[dict] = []
         self.backend = backend
         self.path = str(directory / "context.json")
@@ -198,6 +198,15 @@ class EditableContext(AgentMiddleware[Any]):
             raise RuntimeError(
                 f"Cannot create {directory}; set FREEHAND_SESSION to a writable sandbox directory"
             )
+
+    def after_model(self, state: ContextState, runtime: Runtime) -> dict[str, Any]:
+        """Checkpoint the last sandbox projection before tools can edit it."""
+        return {
+            "materialized": {
+                "digest": self.digest.hex() if self.digest else None,
+                "ids": [ref["id"] for ref in self.visible_refs],
+            }
+        }
 
     def before_model(
         self, state: ContextState, runtime: Runtime
@@ -229,10 +238,14 @@ class EditableContext(AgentMiddleware[Any]):
             )
             if result.exit_code == 0 and not result.truncated:
                 raw = result.output.encode()
-                if self.digest is None or sha256(raw).digest() == self.digest:
+                snapshot = state.get("materialized", {})
+                digest = snapshot.get("digest")
+                if not digest or sha256(raw).hexdigest() == digest:
                     return {"working_context": write}
+                ids = set(snapshot["ids"])
+                refs = [ref for ref in context["refs"] if ref["id"] in ids]
                 replacement = revision(
-                    raw, self.visible, self.visible_refs, anthropic=self.anthropic
+                    raw, project(messages[:start], refs), refs, anthropic=self.anthropic
                 )
                 if replacement is not None:
                     write["replace"] = replacement
@@ -259,12 +272,10 @@ class EditableContext(AgentMiddleware[Any]):
         self.visible_refs = [
             ref for ref in state["working_context"]["refs"] if ref["id"] in ids
         ]
-        self.visible = project(tail, self.visible_refs)
-        messages = [*prefix, *self.visible]
+        visible = project(tail, self.visible_refs)
+        messages = [*prefix, *visible]
         raw = json.dumps(
-            anthropic_items(self.visible)
-            if self.anthropic
-            else transcript(self.visible),
+            anthropic_items(visible) if self.anthropic else transcript(visible),
             ensure_ascii=False,
         ).encode()
         if self.backend.upload_files([(self.path, raw)])[0].error:

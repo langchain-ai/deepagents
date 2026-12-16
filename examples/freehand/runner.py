@@ -26,6 +26,7 @@ from langchain.agents.middleware import (
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langsmith.sandbox import SandboxClient
@@ -139,6 +140,47 @@ def trial_model(model: str) -> BaseChatModel:
     )
 
 
+def create_freehand_agent(
+    model: str,
+    backend: LangSmithSandbox,
+    *,
+    session_dir: str = "/agent",
+    checkpointer: BaseCheckpointSaver | None = None,
+    usage: TrialUsage | None = None,
+) -> CompiledStateGraph:
+    """Build one synchronous session per sandbox directory and usage collector.
+
+    Args:
+        model: Provider-qualified chat model.
+        backend: Shell sandbox retained across resumes.
+        session_dir: Isolated writable directory for this thread.
+        checkpointer: Reuse with the same thread ID to resume.
+        usage: Reuse to retain cumulative resource counters across invocations.
+
+    Returns:
+        A shell-only agent with editable context and overflow recovery.
+    """
+    llm = trial_model(model)
+    collector = usage if usage is not None else TrialUsage()
+    context = EditableContext(
+        backend, session_dir, anthropic=model.startswith("anthropic:")
+    )
+    register_harness_profile(
+        model, shell_profile(context, responses=model.startswith("openai:"))
+    )
+    agent = create_deep_agent(
+        model=llm,
+        backend=backend,
+        middleware=[
+            SummarizationMiddleware(model=llm, backend=backend, trigger=None),
+            context,
+            meter(collector, freehand=True),
+        ],
+        checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
+    )
+    return agent.with_config(callbacks=[collector])
+
+
 def build_agent(
     model: str,
     backend: LangSmithSandbox,
@@ -148,28 +190,21 @@ def build_agent(
     feedback: TrialUsage | None = None,
 ) -> CompiledStateGraph:
     """Use overflow recovery without routine summarization for editable trials."""
+    if editable:
+        if not minimal:
+            raise ValueError("Editable context requires the shell profile")
+        return create_freehand_agent(
+            model,
+            backend,
+            session_dir=os.environ.get("FREEHAND_SESSION", "/agent"),
+            usage=feedback,
+        )
     llm = trial_model(model)
     middleware: list[AgentMiddleware] = []
-    context = None
-    if editable:
-        if not minimal or feedback is None:
-            raise ValueError(
-                "Editable trials require the shell profile and usage feedback"
-            )
-        context = EditableContext(
-            backend,
-            os.environ.get("FREEHAND_SESSION", "/agent"),
-            anthropic=model.startswith("anthropic:"),
-        )
-        middleware.extend(
-            [SummarizationMiddleware(model=llm, backend=backend, trigger=None), context]
-        )
     if feedback is not None:
         middleware.append(meter(feedback, freehand=True))
     if minimal:
-        register_harness_profile(
-            model, shell_profile(context, responses=model.startswith("openai:"))
-        )
+        register_harness_profile(model, shell_profile())
     return create_deep_agent(
         model=llm, backend=backend, middleware=middleware, checkpointer=InMemorySaver()
     )
@@ -213,7 +248,7 @@ def run(
             result = agent.invoke(
                 {"messages": [{"role": "user", "content": task}]},
                 config={
-                    "callbacks": [usage],
+                    "callbacks": [] if arm == "editable" else [usage],
                     "configurable": {"thread_id": str(uuid4())},
                     "recursion_limit": 40,
                     "run_name": f"freehand-{arm}",

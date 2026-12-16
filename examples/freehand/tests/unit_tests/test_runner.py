@@ -43,6 +43,10 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
     if arm != "stock":
         assert tools == {"execute"}
         description = bind.call_args.args[0][0].description
+        required = (
+            bind.call_args.args[0][0].get_input_schema().model_json_schema()["required"]
+        )
+        assert ("description" in required) == (arm == "editable")
         if arm == "editable":
             assert "read_file" not in description
             assert "do not use newlines" not in description
@@ -139,6 +143,10 @@ def test_replay_and_usage() -> None:
     assert second["new_tool"] == first["replayed_tool"] == 0
     assert "20/4; last call input/output: 10/2" in usage.status(10)
     assert usage.usage_metadata["fixture"]["total_tokens"] == 24
+    usage.on_chat_model_start({}, [[observation]], run_id=uuid4())
+    report = usage.status(0, freehand=True)
+    assert "context 10 tokens" in report
+    assert "total in 20 (cached unknown) out 4 (reported calls only)" in report
 
 
 def test_reports_preserve_prefix() -> None:

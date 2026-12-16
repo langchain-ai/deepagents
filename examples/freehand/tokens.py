@@ -123,12 +123,8 @@ class TrialUsage(UsageMetadataCallbackHandler):
             if self.capacity:
                 size += f"/{self.capacity} ({context / self.capacity:.1%})"
             if freehand:
-                size = (
-                    f"{known[-1]['input_tokens']:,}"
-                    if known and len(known) == len(values)
-                    else "unknown"
-                )
-                rows = self.calls.values()
+                rows = [row for row in self.calls.values() if row.get("usage")]
+                size = f"{known[-1]['input_tokens']:,}" if known else "unknown"
                 cached = [r.get("cached") for r in rows]
                 costs = [r.get("cost") for r in rows]
                 hits = (
@@ -144,11 +140,9 @@ class TrialUsage(UsageMetadataCallbackHandler):
                 elapsed = (
                     (monotonic() - self.started) / 60 if self.started is not None else 0
                 )
-                counts = (
-                    f"{inputs:,} (cached {hits}) out {outputs:,}"
-                    if len(known) == len(values)
-                    else "unknown (cached unknown) out unknown"
-                )
+                counts = f"{inputs:,} (cached {hits}) out {outputs:,}"
+                if len(known) != len(values):
+                    counts += " (reported calls only)"
                 return f"[harness] turn {len(values)} | context {size} tokens | total in {counts} | {price} | {elapsed:.1f} min elapsed"
             return f"Turn {len(values) + 1}; estimated message tokens: {size}; cumulative input/output: {total}; last call input/output: {self.last}."
 

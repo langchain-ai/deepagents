@@ -3,16 +3,9 @@
 import argparse
 import json
 import os
+from collections.abc import Callable
 from time import perf_counter
 from uuid import uuid4
-
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.graph.state import CompiledStateGraph
-from langchain.agents.middleware import AgentMiddleware
-from langchain_openai import ChatOpenAI
-from langsmith.sandbox import SandboxClient
-from tokens import TrialUsage, meter
-from working import EditableContext
 
 from deepagents import (
     GeneralPurposeSubagentProfile,
@@ -21,12 +14,54 @@ from deepagents import (
     register_harness_profile,
 )
 from deepagents.backends.langsmith import LangSmithSandbox
+from deepagents.middleware.filesystem import ExecuteSchema
 from deepagents.middleware.summarization import SummarizationMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelRequest,
+    ModelResponse,
+    wrap_model_call,
+)
+from langchain_core.tools import BaseTool
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph.state import CompiledStateGraph
+from langsmith.sandbox import SandboxClient
+from pydantic import Field
+
+from tokens import TrialUsage, meter
+from working import EditableContext
 
 ARMS = ("stock", "minimal", "metered", "editable")
 TASK = "Sum paid cents by store in /tmp/orders.csv. Reply only with a JSON object mapping store names to integer totals."
 ORDERS = "store,status,cents\neast,paid,37\nwest,void,12\neast,paid,19\nwest,paid,83\n"
 PROMPT = "You have a shell in a disposable Linux sandbox. The execute tool runs commands there."
+
+
+class DescribedCommand(ExecuteSchema):
+    description: str = Field(
+        description=(
+            "Required: describe what the command does in plain, active language in the user’s language. "
+            "Describe the action, not internal reasoning. Do not repeat the command, flags or paths. "
+            "The reader may see only this description. For simple commands use about 5–10 words, "
+            "such as ‘Show working tree status’ for git status. Explain the purpose of pipelines "
+            "and unfamiliar options in enough detail to understand their effect."
+        )
+    )
+
+
+@wrap_model_call
+def describe_commands(
+    request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
+) -> ModelResponse:
+    """Require descriptions on the wire without changing the sandbox command."""
+    tools = [
+        tool.model_copy(update={"args_schema": DescribedCommand})
+        if isinstance(tool, BaseTool) and tool.name == "execute"
+        else tool
+        for tool in request.tools
+    ]
+    return handler(request.override(tools=tools))
 
 
 def build_agent(
@@ -60,20 +95,20 @@ def build_agent(
             raise ValueError("Editable trials require usage feedback")
         context = EditableContext(backend, os.environ.get("FREEHAND_SESSION", "/agent"))
         prompt = (
-            "You are a coding agent in a disposable Linux sandbox. The framework sends you this"
-            " conversation, runs your tool calls, and appends their results. Nothing else is decided for you."
-            " How you approach the task and manage your context is up to you. Complete the task"
-            " as efficiently and accurately as possible.\n\nTool: execute (shell commands).\n\n"
-            f"Your editable context is in {context.path}. The framework writes it each turn."
-            " You can shorten tool outputs, remove exchanges or reorganize them. Your valid edits"
-            " determine what you see next. Good context management can reduce overhead and remove"
-            " irrelevant information so you can stay focused and do better work.\n\n"
-            "After each turn the framework reports the turn number, context size, tokens and cost"
-            " so far, and elapsed time. When done, reply without calling a tool to end the task."
+            "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, "
+            "executes the tools you call, and appends their results. Nothing else is decided for you. "
+            "How you approach the task, how you use your context, and so on are all yours to manage. "
+            "We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n\nTool: execute.\n\n"
+            f"Your editable context is stored in {context.path}. The framework writes it after every turn. "
+            "You can edit it to remove or reorganize exchanges or shorten tool outputs; if the file changes, your valid version is what gets sent next. "
+            "Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.\n\n"
+            "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. "
+            "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."
         )
         middleware = [
             SummarizationMiddleware(model=responses, backend=backend, trigger=None),
             context,
+            describe_commands,
         ]
     if feedback is not None:
         middleware.append(meter(feedback, freehand=True))
@@ -83,9 +118,9 @@ def build_agent(
             base_system_prompt=prompt,
             tool_description_overrides={
                 "execute": (
-                    "Run a shell command in the sandbox working directory. Returns combined "
-                    "stdout and stderr and the exit code. Use timeout to set a time limit in seconds. "
-                    "For a job that should keep running, start it detached and redirect its output to a file."
+                    "Run a shell command in the sandbox working directory. Returns combined stdout+stderr "
+                    "and the exit code. Use timeout to set the limit in seconds. "
+                    "For a job that should keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later."
                 )
             }
             if editable

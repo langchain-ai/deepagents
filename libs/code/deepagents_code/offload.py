@@ -10,8 +10,12 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePath
+from typing import TYPE_CHECKING
 
 from deepagents_code._paths import get_deepagents_home
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -411,13 +415,38 @@ def _delete_handoff_archives(archive_dir: Path, thread_id: str) -> bool:
     return deleted
 
 
-def delete_offloaded_history(thread_id: str) -> bool:
-    """Remove a thread's compaction archive and handoff recovery snapshots.
+def _archive_named(archive_dir: Path, archive_id: str) -> Path | None:
+    """Locate the archive an id names, refusing ids that leave `archive_dir`.
 
-    Deletes the per-thread markdown file written by the local-mode
-    `conversation_history` backend (`{root}/conversation_history/{thread_id}.md`),
-    resolving `root` with `_offload_fallback_root` so the persistent
-    `~/.deepagents` location and any temporary fallback are both covered.
+    Thread and summarization session ids are system-generated, so a rejection
+    means either a crafted input or a bug emitting malformed ids -- both worth a
+    trace, and both distinct from the benign "no archive exists" case.
+
+    Returns:
+        The archive path, or `None` when the id resolves outside `archive_dir`.
+    """
+    archive_path = archive_dir / f"{archive_id}.md"
+    if archive_path.parent != archive_dir:
+        logger.warning(
+            "Refusing to delete offloaded history for suspicious id %r", archive_id
+        )
+        return None
+    return archive_path
+
+
+def delete_offloaded_history(
+    thread_id: str, *, session_ids: Iterable[str] = ()
+) -> bool:
+    """Remove a thread's compaction archives and handoff recovery snapshots.
+
+    Deletes the markdown files written by the local-mode `conversation_history`
+    backend, resolving `root` with `_offload_fallback_root` so the persistent
+    `~/.deepagents` location and any temporary fallback are both covered. The
+    SDK names an archive after the summarization session that wrote it
+    (`{root}/conversation_history/{session_id}.md`), not after the thread, so
+    the caller supplies the session ids recorded in the thread's state. An
+    archive named `{thread_id}.md`, as older SDK versions wrote it, is removed
+    as well.
     Handoff snapshots encode their source thread's ownership in their filenames
     and are removed with that source, including snapshots from failed handoffs.
     A child summary's recovery link lasts only as long as its source archive.
@@ -434,6 +463,8 @@ def delete_offloaded_history(thread_id: str) -> bool:
 
     Args:
         thread_id: Thread whose offloaded history should be removed.
+        session_ids: Summarization session ids from the thread's state, each
+            naming one compaction archive. A rejected id is skipped.
 
     Returns:
         `True` if at least one archive file was removed. `False` otherwise:
@@ -451,16 +482,12 @@ def delete_offloaded_history(thread_id: str) -> bool:
             exc_info=True,
         )
         return False
-    archive_path = archive_dir / f"{thread_id}.md"
-    # Guard against a crafted thread id escaping the archive directory. Thread
-    # ids are system-generated UUID7 strings, so a rejection here means either a
-    # crafted input or a bug emitting malformed ids -- both worth a trace, and
-    # both distinct from the benign "no archive exists" path below.
-    if archive_path.parent != archive_dir:
-        logger.warning(
-            "Refusing to delete offloaded history for suspicious thread id %r",
-            thread_id,
-        )
+    thread_archive = _archive_named(archive_dir, thread_id)
+    if thread_archive is None:
         return False
-    deleted = _delete_archive(archive_path)
+    deleted = _delete_archive(thread_archive)
+    for session_id in session_ids:
+        session_archive = _archive_named(archive_dir, session_id)
+        if session_archive is not None:
+            deleted = _delete_archive(session_archive) or deleted
     return _delete_handoff_archives(archive_dir, thread_id) or deleted

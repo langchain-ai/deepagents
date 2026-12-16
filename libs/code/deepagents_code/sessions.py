@@ -2069,11 +2069,136 @@ async def rename_thread(
     return True
 
 
+_SUMMARIZATION_SESSION_ID_KEY = "_summarization_session_id"
+"""State channel in which the SDK keeps the id that names a compaction archive.
+
+Mirrors the SDK's `SUMMARIZATION_SESSION_ID_KEY`, spelled out so that deleting a
+thread does not import the SDK. The compaction regression test catches drift.
+"""
+
+_LATEST_CHECKPOINT_PER_NAMESPACE_QUERY = """
+    SELECT c.type, c.checkpoint
+    FROM checkpoints AS c
+    JOIN (
+        SELECT rowid AS rid,
+               ROW_NUMBER() OVER (
+                   PARTITION BY checkpoint_ns ORDER BY checkpoint_id DESC
+               ) AS rn
+        FROM checkpoints
+        WHERE thread_id = ?
+    ) AS ranked ON c.rowid = ranked.rid
+    WHERE ranked.rn = 1
+"""
+
+
+def _summarization_session_id(checkpoint: object) -> str | None:
+    """Return the compaction archive id held in a decoded checkpoint, if any."""
+    if not isinstance(checkpoint, dict):
+        return None
+
+    channel_values = cast("dict[str, object]", checkpoint).get("channel_values")
+    if not isinstance(channel_values, dict):
+        return None
+
+    session_id = cast("dict[str, object]", channel_values).get(
+        _SUMMARIZATION_SESSION_ID_KEY
+    )
+    return session_id if isinstance(session_id, str) and session_id else None
+
+
+async def _latest_checkpoints_per_namespace(
+    conn: aiosqlite.Connection, thread_id: str
+) -> list[sqlite3.Row]:
+    """Fetch the newest checkpoint row of every namespace in a thread.
+
+    Returns:
+        `(type, checkpoint)` rows; empty when the table is missing or unreadable.
+    """
+    if not await _table_exists(conn, "checkpoints"):
+        return []
+    try:
+        async with conn.execute(
+            _LATEST_CHECKPOINT_PER_NAMESPACE_QUERY, (thread_id,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+    except sqlite3.Error:
+        logger.warning(
+            "Could not read checkpoints of thread %s; its compaction archives "
+            "may be left behind",
+            thread_id,
+            exc_info=True,
+        )
+        return []
+    return list(rows)
+
+
+async def _decode_checkpoint_row(
+    serde: JsonPlusSerializer, row: sqlite3.Row, thread_id: str
+) -> object | None:
+    """Decode a `(type, checkpoint)` row from the checkpoints table.
+
+    Returns:
+        The decoded checkpoint, or `None` when the row is empty or unreadable.
+    """
+    type_str, checkpoint_blob = row
+    if not type_str or not checkpoint_blob:
+        return None
+    loop = asyncio.get_running_loop()
+    try:
+        checkpoint = await loop.run_in_executor(
+            None, serde.loads_typed, (type_str, checkpoint_blob)
+        )
+    except Exception:
+        logger.warning(
+            "Failed to deserialize a checkpoint of thread %s; its compaction "
+            "archive may be left behind",
+            thread_id,
+            exc_info=True,
+        )
+        return None
+    return checkpoint
+
+
+async def _load_summarization_session_ids(
+    conn: aiosqlite.Connection, thread_id: str
+) -> set[str]:
+    """Collect the ids that name the compaction archives a thread owns.
+
+    The SDK names an archive after a summarization session id kept in graph
+    state, not after the thread, so the ids can only be read while the
+    checkpoints still exist. A committed id stays in state, so the latest
+    checkpoint is enough. Every namespace is read because a subagent that
+    compacts writes an archive of its own.
+
+    The SDK writes the archive before the compaction step commits the id. When
+    that step never commits (the turn is cancelled, or the model call after
+    compaction fails), no checkpoint names the archive, so it is left to
+    `sweep_offloaded_history`.
+
+    Best-effort, like the cleanup it feeds: an unreadable checkpoint is logged
+    and skipped, so it can strand an archive but never block thread deletion.
+
+    Returns:
+        The session ids found; empty when the thread never compacted.
+    """
+    rows = await _latest_checkpoints_per_namespace(conn, thread_id)
+    if not rows:
+        return set()
+    serde = await _get_jsonplus_serializer()
+    session_ids: set[str] = set()
+    for row in rows:
+        checkpoint = await _decode_checkpoint_row(serde, row, thread_id)
+        session_id = _summarization_session_id(checkpoint)
+        if session_id is not None:
+            session_ids.add(session_id)
+    return session_ids
+
+
 async def delete_thread(thread_id: str) -> bool:
     """Delete thread checkpoints, side-question costs, and offloaded history.
 
     Removes the thread's checkpoint/write rows, then makes a best-effort attempt
-    to remove the per-thread compaction archive and handoff snapshots under
+    to remove its compaction archives and handoff snapshots under
     `~/.deepagents` (local mode) so deletion does not leave orphaned history
     behind. History cleanup failures are logged, not raised, and do not affect
     the return value, which reflects only whether checkpoint rows were removed.
@@ -2100,6 +2225,8 @@ async def delete_thread(thread_id: str) -> bool:
     async def remove() -> bool:
         deleted = False
         async with _connect() as conn:
+            # Read before the rows go: only checkpoint state names the archives.
+            session_ids = await _load_summarization_session_ids(conn, thread_id)
             await delete_cost(conn, thread_id)
             for table in (
                 "dcode_btw_prompts",
@@ -2131,7 +2258,7 @@ async def delete_thread(thread_id: str) -> bool:
 
         from deepagents_code.offload import delete_offloaded_history
 
-        delete_offloaded_history(thread_id)
+        delete_offloaded_history(thread_id, session_ids=session_ids)
         return deleted
 
     try:

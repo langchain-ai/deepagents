@@ -175,7 +175,7 @@ async def test_delete_rejects_reserved_history(monkeypatch: pytest.MonkeyPatch) 
     assert await sessions.thread_exists("busy")
     lease.release()
     assert await sessions.delete_thread("busy")
-    cleanup.assert_called_once_with("busy")
+    cleanup.assert_called_once_with("busy", session_ids=set())
     assert not await sessions.thread_exists("busy")
     assert try_acquire("busy") is not None
 
@@ -193,7 +193,7 @@ async def test_cancelled_delete_holds_reservation_until_cleanup(
         entered.set()
         await proceed.wait()
 
-    cleanup = MagicMock(side_effect=lambda _thread: assert_reserved())
+    cleanup = MagicMock(side_effect=lambda _thread, **_kwargs: assert_reserved())
 
     def assert_reserved() -> None:
         assert try_acquire("target") is None
@@ -209,7 +209,7 @@ async def test_cancelled_delete_holds_reservation_until_cleanup(
     proceed.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    cleanup.assert_called_once_with("target")
+    cleanup.assert_called_once_with("target", session_ids=set())
     assert try_acquire("target") is not None
 
 

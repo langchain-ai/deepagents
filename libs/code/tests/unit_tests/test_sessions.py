@@ -165,6 +165,72 @@ async def test_thread_name_survives_checkpoints_and_manual_rename(
     assert not await sessions.rename_thread("named", "Late auto", only_if_unnamed=True)
 
 
+def _archive_names(profile_root: Path) -> set[str]:
+    """Return the names of the conversation archives under a profile root."""
+    return {
+        archive.name for archive in (profile_root / "conversation_history").glob("*.md")
+    }
+
+
+async def _run_compacted_thread(thread_id: str, profile_root: Path) -> None:
+    """Run a thread long enough for the SDK to compact it into an archive."""
+    from deepagents.backends import FilesystemBackend
+    from deepagents.middleware.summarization import SummarizationMiddleware
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+    from langchain_core.messages import HumanMessage
+
+    from deepagents_code.thread_ownership import OWNER_KEY, ensure_owned
+
+    model = FakeListChatModel(responses=["Reply"])
+    compaction = SummarizationMiddleware(
+        model,
+        backend=FilesystemBackend(root_dir=profile_root, virtual_mode=True),
+        trigger=("messages", 3),
+        keep=("messages", 1),
+    )
+    lease = ensure_owned(thread_id)
+    try:
+        async with sessions.get_checkpointer() as checkpointer:
+            graph = create_agent(
+                model, middleware=[compaction], checkpointer=checkpointer
+            )
+            config: RunnableConfig = {
+                "configurable": {"thread_id": thread_id, OWNER_KEY: lease.token}
+            }
+            for turn in range(2):
+                await graph.ainvoke(
+                    {"messages": [HumanMessage(f"Question {turn}")]}, config
+                )
+    finally:
+        lease.release()
+
+
+async def test_delete_thread_removes_archive_written_by_compaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleting a compacted thread removes the archive the SDK wrote for it.
+
+    The archive is produced by the SDK's own middleware rather than created by
+    hand, so the test fails if its naming and the cleanup drift apart again.
+    """
+    profile_root = tmp_path / ".deepagents"
+    monkeypatch.setattr(sessions, "get_db_path", lambda: tmp_path / "sessions.db")
+    monkeypatch.setattr(
+        "deepagents_code.offload.get_deepagents_home", lambda: profile_root
+    )
+    await _run_compacted_thread("deleted", profile_root)
+    deleted_archives = _archive_names(profile_root)
+    await _run_compacted_thread("kept", profile_root)
+    kept_archives = _archive_names(profile_root) - deleted_archives
+    assert len(deleted_archives) == 1
+    assert len(kept_archives) == 1
+
+    assert await sessions.delete_thread("deleted")
+
+    assert _archive_names(profile_root) == kept_archives
+
+
 async def test_concurrent_generated_names_have_one_winner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -538,6 +604,74 @@ class TestThreadFunctions:
         assert result is False
         # ...but its stranded archive is removed regardless.
         assert not archive.exists()
+
+    @staticmethod
+    def _add_checkpoint(
+        db_path: Path, checkpoint_ns: str, checkpoint_id: str, session_id: str
+    ) -> None:
+        """Give `thread1` a checkpoint whose state names a compaction archive."""
+        type_str, checkpoint_blob = JsonPlusSerializer().dumps_typed(
+            {"channel_values": {"_summarization_session_id": session_id}}
+        )
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            conn.execute(
+                "INSERT INTO checkpoints "
+                "(thread_id, checkpoint_ns, checkpoint_id, type, checkpoint) "
+                "VALUES ('thread1', ?, ?, ?, ?)",
+                (checkpoint_ns, checkpoint_id, type_str, checkpoint_blob),
+            )
+            conn.commit()
+
+    def test_delete_thread_removes_subagent_archives(
+        self, temp_db, monkeypatch, tmp_path
+    ):
+        """A subagent that compacted has its own archive, removed with the thread."""
+        monkeypatch.setattr(
+            "deepagents_code.offload.get_deepagents_home",
+            lambda: tmp_path / ".deepagents",
+        )
+        archive_dir = tmp_path / ".deepagents" / "conversation_history"
+        archive_dir.mkdir(parents=True)
+        owned = [archive_dir / "session_main.md", archive_dir / "session_subagent.md"]
+        other_thread = archive_dir / "session_other.md"
+        for archive in [*owned, other_thread]:
+            archive.write_text("history")
+        self._add_checkpoint(temp_db, "", "zz_latest", "session_main")
+        self._add_checkpoint(temp_db, "tools:call-1", "cp_1", "session_subagent")
+
+        with patch.object(sessions, "get_db_path", return_value=temp_db):
+            assert asyncio.run(sessions.delete_thread("thread1")) is True
+
+        assert all(not archive.exists() for archive in owned)
+        assert other_thread.exists()
+
+    def test_delete_thread_succeeds_when_checkpoint_is_unreadable(
+        self, temp_db, monkeypatch, tmp_path
+    ):
+        """An undecodable checkpoint costs its archive, not the thread deletion."""
+        monkeypatch.setattr(
+            "deepagents_code.offload.get_deepagents_home",
+            lambda: tmp_path / ".deepagents",
+        )
+        archive_dir = tmp_path / ".deepagents" / "conversation_history"
+        archive_dir.mkdir(parents=True)
+        readable = archive_dir / "session_subagent.md"
+        readable.write_text("history")
+        self._add_checkpoint(temp_db, "tools:call-1", "cp_1", "session_subagent")
+        with closing(sqlite3.connect(str(temp_db))) as conn:
+            conn.execute(
+                "INSERT INTO checkpoints "
+                "(thread_id, checkpoint_ns, checkpoint_id, type, checkpoint) "
+                "VALUES ('thread1', '', 'zz_latest', 'msgpack', ?)",
+                (b"\xc1 not msgpack",),
+            )
+            conn.commit()
+
+        with patch.object(sessions, "get_db_path", return_value=temp_db):
+            assert asyncio.run(sessions.delete_thread("thread1")) is True
+            assert asyncio.run(sessions.thread_exists("thread1")) is False
+
+        assert not readable.exists()
 
 
 class TestFormatTimestamp:

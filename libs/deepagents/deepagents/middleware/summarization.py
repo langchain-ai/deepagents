@@ -1280,21 +1280,6 @@ A condensed summary follows:
         shortened.tool_calls = tool_calls
         return shortened
 
-    def _truncate_args(self, messages: list[AnyMessage], total_tokens: int) -> tuple[list[AnyMessage], bool]:  # noqa: ARG002  # deepagents-code passes a token count
-        """Return `messages` unchanged, since completed file writes are already shortened in state.
-
-        Kept for `deepagents-code`, which calls it until its `deepagents` pin includes
-        shortening after the write; remove it with that pin bump.
-
-        Args:
-            messages: Messages from the request.
-            total_tokens: Unused.
-
-        Returns:
-            `messages`, and `False` for nothing changed.
-        """
-        return messages, False
-
     def _truncate_written_args(self, request: ModelRequest) -> tuple[ModelRequest, list[AnyMessage]]:
         """Shorten the arguments of completed file writes when `truncate_args_settings` is set.
 

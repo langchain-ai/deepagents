@@ -138,6 +138,7 @@ from deepagents_talon.planner import (
     PLANNER_MESSAGE_HANDLER,
     PLANNER_MESSAGE_QUEUED,
     PLANNER_TURN_ACTIVE,
+    SOURCE_INSTRUCTIONS,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
     PlannerModelTimeoutMiddleware,
@@ -2020,6 +2021,7 @@ class DeepAgentRuntime:
             "Make routine implementation decisions yourself. Deliver promised results, including "
             "verified links, without waiting for unrelated checks. Distinguish what is delivered "
             "from what remains pending.",
+            SOURCE_INSTRUCTIONS,
             progress,
             EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
         ]

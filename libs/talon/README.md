@@ -648,11 +648,8 @@ To adopt the new defaults, remove unused `internal-research` and
 Replace `web: true` with explicit entries in `tools` for persistent access to
 `fetch_url` and `web_search`. Configured web tools stay inactive while unavailable.
 
-Prompts are not a sandbox: main filesystem/shell access, injected results, classification
-mistakes, shared runtime/credentials, and retrieval of private destinations remain
-operator-managed risks. The benign fixtures in `tests/unit_tests/fixtures/research_injections.json`
-exercise missing capabilities and approval gates with scripted calls, not model refusal
-or guaranteed public-only retrieval. Evaluate prompt behavior separately with your model.
+Workers share the runtime and may share credentials. Prompt guidance cannot
+enforce isolation or guarantee that a lookup reaches only public destinations.
 
 ## Background Subagents
 

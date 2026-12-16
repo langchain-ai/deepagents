@@ -39,7 +39,7 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL, ModelSelection
-from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, PlannerEvent
+from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, SOURCE_INSTRUCTIONS, PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
     TaskTools,
@@ -157,7 +157,9 @@ async def test_parents_share_worker_instructions_and_model_defaults(
             if configured:
                 assert pinned._seen_tools[-1] == ["current_time"]
         assert len(suffixes) == 1
-        assert "" not in suffixes
+        for participant in (model, pinned):
+            for turn in participant._seen_messages:
+                assert turn[0].text.count(SOURCE_INSTRUCTIONS) == 1
     finally:
         await runtime.stop()
 

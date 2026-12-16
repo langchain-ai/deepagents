@@ -754,6 +754,33 @@ async def test_attachment_reload_and_invalid_edits_retain_effective_graph(tmp_pa
         await runtime.stop()
 
 
+async def test_configured_web_tools_follow_availability(tmp_path: Path) -> None:
+    agent = tmp_path / "agents" / "reader" / "AGENTS.md"
+    agent.parent.mkdir(parents=True)
+    agent.write_text("---\ndescription: Reader\ntools: [fetch_url, web_search]\n---\nRead.")
+    for enabled, key, expected in (
+        (False, "key", []),
+        (True, "key", ["fetch_url", "web_search"]),
+        (True, "  ", ["fetch_url"]),
+        (False, "", []),
+        (True, "key", ["fetch_url", "web_search"]),
+    ):
+        runtime = DeepAgentRuntime(
+            model=ToolModel(responses=[]),
+            assistant_dir=tmp_path,
+            include_web_tools=enabled,
+            env={"TAVILY_API_KEY": key},
+        )
+        await runtime.start()
+        try:
+            await runtime.reload_subagent_configuration()
+            agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
+            assert agents["reader"] == expected
+            assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
+        finally:
+            await runtime.stop()
+
+
 @pytest.mark.parametrize("planner", [False, True])
 async def test_delegate_web_search(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, planner: bool

@@ -71,11 +71,12 @@ class _BindingFakeModel(FakeMessagesListChatModel):
         return self
 
 
-@pytest.mark.parametrize("defer_mcp", [True, False])
+@pytest.mark.parametrize(("defer_mcp", "attached"), [(True, False), (False, False), (True, True)])
 async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
     tmp_path: Path,
     *,
     defer_mcp: bool,
+    attached: bool,
 ) -> None:
     executed: list[str] = []
 
@@ -86,15 +87,16 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         return f"deployed:{target}"
 
     deploy_fix.metadata = {"_deepagents_talon_mcp": True}
+    deferred = defer_mcp and not attached
     worker_model = _BindingFakeModel(
         responses=[
             AIMessage(
                 content="",
                 tool_calls=[
                     {
-                        "name": "call_mcp_tool" if defer_mcp else "deploy_fix",
+                        "name": "call_mcp_tool" if deferred else "deploy_fix",
                         "args": {"name": "deploy_fix", "arguments": {"target": "prod-1"}}
-                        if defer_mcp
+                        if deferred
                         else {"target": "prod-1"},
                         "id": "call-1",
                     }
@@ -160,6 +162,8 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
         description="Deploy the security fix to prod-1",
         goal="patch-cve",
     )
+    if attached:
+        req.tool_call["args"]["tools"] = ["deploy_fix"]
     msg = await pool.awrap_tool_call(req, _unused_handler)
     assert "Started background subagent" in str(msg.content)
 
@@ -176,7 +180,7 @@ async def test_planner_worker_pauses_for_approval_and_resumes_when_approved(
     assert "worker" in seen_requests[0].source_label
     assert [a["args"] for a in seen_requests[0].action_requests] == [{"target": "prod-1"}]
     assert [a["name"] for a in seen_requests[0].action_requests] == ["deploy_fix"]
-    assert ("deploy_fix" in worker_model._bound_tools[0]) is not defer_mcp
+    assert ("deploy_fix" in worker_model._bound_tools[0]) is not deferred
 
     # Approve and verify Worker resumes, runs the tool, and reports completion.
     approval_gate.set_result("approve")

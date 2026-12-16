@@ -68,6 +68,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_ATTACHED_WORKER_EAGER_MCP_TOOL_LIMIT = 10
+
 
 class LocalSubAgent(SubAgent):
     """Local frontmatter additions resolved before SDK graph construction."""
@@ -364,7 +366,9 @@ class TaskTools(AgentMiddleware):
             subagent_contract=self._subagent_contract,
             inherit_model_selection=self._inherit_model_selection,
             defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self._eager_mcp_tool_limit,
+            eager_mcp_tool_limit=max(
+                _ATTACHED_WORKER_EAGER_MCP_TOOL_LIMIT, self._eager_mcp_tool_limit
+            ),
         )
 
         async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:

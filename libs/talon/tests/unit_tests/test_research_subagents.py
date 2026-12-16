@@ -261,8 +261,11 @@ async def test_local_subagents_retain_mcp_protections(
             "required": ["query"],
         },
     )
-    child = ToolModel(
-        responses=[
+    arguments = {"query": "", "optional": ""}
+    calls = (
+        [AIMessage(content="", tool_calls=[_call("remote_search", **arguments)])]
+        if dynamic
+        else [
             AIMessage(
                 content="", tool_calls=[_call("describe_mcp_tools", names=["remote_search"])]
             ),
@@ -272,16 +275,13 @@ async def test_local_subagents_retain_mcp_protections(
                     {
                         "name": "call_mcp_tool",
                         "id": "remote_search",
-                        "args": {
-                            "name": "remote_search",
-                            "arguments": {"query": "", "optional": ""},
-                        },
+                        "args": {"name": "remote_search", "arguments": arguments},
                     }
                 ],
             ),
-            AIMessage(content="Research complete"),
         ]
     )
+    child = ToolModel(responses=[*calls, AIMessage(content="Research complete")])
     launch = {"tools": ["remote_search"]} if dynamic else {}
     parent = ToolModel(
         responses=[

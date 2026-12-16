@@ -646,9 +646,11 @@ async def test_reload_reclassifies_tools_for_an_existing_conversation(
 
 
 @pytest.mark.parametrize("planner", [False, True])
-@pytest.mark.parametrize("eager", [False, True])
+@pytest.mark.parametrize(
+    ("size", "limit", "eager"), [(10, 0, True), (11, 0, False), (11, 11, True)]
+)
 async def test_worker_catalog_uses_only_attached_tools(
-    tmp_path: Path, *, eager: bool, planner: bool
+    tmp_path: Path, *, size: int, limit: int, eager: bool, planner: bool
 ) -> None:
     @tool
     def worker_records() -> str:
@@ -669,6 +671,11 @@ async def test_worker_catalog_uses_only_attached_tools(
         item.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_mcp_server": "crm"}
     hidden_records.metadata["_deepagents_talon_skill_only"] = True
 
+    extra = [
+        worker_records.model_copy(update={"name": f"worker_records_{index}"})
+        for index in range(size - 1)
+    ]
+    names = ["worker_records", *(item.name for item in extra)]
     responses = [AIMessage(content="worker done")]
     if not eager:
         responses[:0] = [
@@ -684,7 +691,7 @@ async def test_worker_catalog_uses_only_attached_tools(
                 "task",
                 subagent_type="second",
                 description="Use the attached tool",
-                tools=["worker_records"],
+                tools=[names[0], *names[2:]],
             ),
             AIMessage(content="finished"),
         ]
@@ -693,7 +700,7 @@ async def test_worker_catalog_uses_only_attached_tools(
     runtime = DeepAgentRuntime(
         model=parent,
         assistant_dir=tmp_path,
-        tools=[worker_records, other_records, hidden_records],
+        tools=[worker_records, other_records, hidden_records, *extra],
         subagents=[
             {
                 "name": "first",
@@ -705,10 +712,10 @@ async def test_worker_catalog_uses_only_attached_tools(
                 "name": "second",
                 "description": "Task-specific Worker",
                 "model": second,
-                "tool_names": ["read_file"],
+                "tool_names": ["read_file", *names[:2]],
             },
         ],
-        env={"DEEPAGENTS_TALON_DEFER_MCP_TOOLS": "0"} if eager else {},
+        env={"DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT": str(limit)},
         include_web_tools=False,
         memory=(),
         skills=(),
@@ -729,7 +736,9 @@ async def test_worker_catalog_uses_only_attached_tools(
         not {"other_records", "hidden_records"}.intersection(binding) for binding in second.schemas
     )
     if eager:
-        assert second.schemas == [["read_file", "worker_records"]]
+        assert [set(binding) for binding in second.schemas] == [{"read_file", *names}]
+        expected = convert_to_openai_tool(worker_records)
+        assert expected in second.bindings[0]
     else:
         initial = {
             "read_file",
@@ -743,7 +752,7 @@ async def test_worker_catalog_uses_only_attached_tools(
             for msg in second.seen[-1]
             if isinstance(msg, ToolMessage)
         }
-        assert outputs["list_mcp_tools"] == {"crm": ["worker_records"]}
+        assert outputs["list_mcp_tools"] == {"crm": names}
         described = outputs["describe_mcp_tools"]["tools"]
         assert described["worker_records"]["input_schema"]["type"] == "object"
         assert (

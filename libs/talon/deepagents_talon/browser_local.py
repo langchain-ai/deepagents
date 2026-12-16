@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -34,7 +35,18 @@ if TYPE_CHECKING:
 
 _PORT_FILE_LINES = 2
 _MAX_PORT = 65535
-_STAGEHAND_ORIGIN = "chrome-extension://mmhckpipdciaipmcijibljmefhefkhpf"
+
+
+def _stagehand_origin() -> str:
+    from stagehand.extension_assets import extension_directory  # noqa: PLC0415 — optional SDK
+
+    path = extension_directory().resolve(strict=True)
+    extension_id = (
+        hashlib.sha256(os.fsencode(path))
+        .hexdigest()[:32]
+        .translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+    )
+    return f"chrome-extension://{extension_id}"
 
 
 class LocalBrowserError(RuntimeError):
@@ -171,7 +183,7 @@ class LocalBrowserLease:
             "--remote-debugging-address=127.0.0.1",
             "--remote-debugging-port=0",
             "--enable-unsafe-extension-debugging",
-            f"--remote-allow-origins={_STAGEHAND_ORIGIN}",
+            f"--remote-allow-origins={_stagehand_origin()}",
             "--disable-background-networking",
             "--disable-component-update",
             "--disable-sync",

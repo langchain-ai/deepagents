@@ -15,14 +15,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from deepagents.backends.protocol import FileDownloadResponse, WriteResult
-from deepagents.middleware.summarization import create_summarization_middleware
+from deepagents.middleware.summarization import (
+    SummarizationMiddleware,
+    create_summarization_middleware,
+)
 from langchain.agents.middleware.types import (
     ExtendedModelResponse,
     ModelRequest,
     ModelResponse,
 )
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph.runtime import Runtime
 
 from deepagents_code._cli_context import CLIContextSchema
@@ -242,6 +245,69 @@ async def test_auto_compaction_uses_selected_model_budget(
     assert (resolved.messages != messages) is compact
     assert request.model is startup
     assert request.model_settings["max_tokens"] == 16_000
+
+
+@pytest.mark.skipif(
+    not hasattr(SummarizationMiddleware, "_truncate_args"),
+    reason="This SDK saves file-write arguments already shortened.",
+)
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    ("filler_chars", "compacts"), [(27_000, False), (36_000, True)]
+)
+async def test_pre_compact_runs_only_when_shortened_history_still_compacts(
+    asynchronous: bool, filler_chars: int, *, compacts: bool, tmp_path: Path
+) -> None:
+    """`PreCompact` follows the SDK, which shortens old file writes before deciding."""
+    from deepagents.backends import FilesystemBackend
+
+    model = _BudgetChatModel(
+        model_name="main", responses=["Summary"], profile={"max_input_tokens": 10_000}
+    )
+    middleware = CLICompactionMiddleware(
+        create_summarization_middleware(
+            model, FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+        )
+    )
+    write = {"file_path": "/a.py", "content": "x" * 8_000}
+    messages: list[AnyMessage] = [
+        HumanMessage("Write the file"),
+        AIMessage("", tool_calls=[{"name": "write_file", "args": write, "id": "w"}]),
+        ToolMessage("Saved", tool_call_id="w"),
+        HumanMessage("y" * filler_chars),
+        AIMessage("done"),
+        HumanMessage("next"),
+    ]
+    request: ModelRequest[Any] = ModelRequest(
+        model=model,
+        messages=messages,
+        tools=[],
+        state={"messages": messages},
+        runtime=Runtime(
+            context=CLIContextSchema(
+                hooks_snapshot_id="snapshot",
+                hooks_server_events=[HookEvent.PRE_COMPACT.value],
+            )
+        ),
+    )
+
+    reply = ModelResponse(result=[AIMessage("ok")])
+
+    with patch(
+        "deepagents_code.offload_middleware._invoke_hook",
+        return_value=PreCompactDecision(event=HookEvent.PRE_COMPACT),
+    ) as invoke_hook:
+        response = (
+            await middleware.awrap_model_call(request, AsyncMock(return_value=reply))
+            if asynchronous
+            else middleware.wrap_model_call(request, MagicMock(return_value=reply))
+        )
+
+    update = (
+        response.command.update if isinstance(response, ExtendedModelResponse) else None
+    )
+    assert (isinstance(update, dict) and "_summarization_event" in update) is compacts
+    assert invoke_hook.called is compacts
 
 
 class TestCLICompactionMiddleware:

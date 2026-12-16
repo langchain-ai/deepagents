@@ -405,14 +405,22 @@ def _fit_context(
 def _prepare_messages(request: ModelRequest) -> list[BaseMessage]:
     """Reuse SDK compaction policies without running summaries or backend writes.
 
+    An SDK that shortens old file-write arguments per request shortens them
+    here too. An SDK without `_truncate_args` saves them shortened in state.
+
     Returns:
         A tool-free transcript sized for the resolved model and output settings.
     """
     request = UnsupportedContentMiddleware()._filter_request(request)
     compaction = create_summarization_middleware(request.model, StateBackend())
+    messages = request.messages
+    truncate_args = getattr(compaction, "_truncate_args", None)
+    if truncate_args is not None:
+        messages, _ = truncate_args(
+            messages, compaction._count_tokens(messages, request.system_message, [])
+        )
     return _fit_context(
-        request.override(messages=_tool_free_transcript(request.messages)),
-        compaction,
+        request.override(messages=_tool_free_transcript(messages)), compaction
     )
 
 

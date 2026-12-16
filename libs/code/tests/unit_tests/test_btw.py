@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from deepagents.middleware.summarization import SummarizationMiddleware
 from httpx import (
     ASGITransport,
     AsyncClient,
@@ -341,15 +342,33 @@ async def test_side_context_filters_for_selected_model_before_budgeting(
         ("edit_file", True, 8000),
     ],
 )
-async def test_side_context_shows_file_arguments_as_the_thread_holds_them(
-    tool: str, context_limit: int | None, invoke: AsyncMock, *, summarized: bool
+@pytest.mark.parametrize(
+    "old_content",
+    [
+        pytest.param(
+            "old file contents\n" * 4000,
+            id="held_in_full",
+            marks=pytest.mark.skipif(
+                not hasattr(SummarizationMiddleware, "_truncate_args"),
+                reason="This SDK saves file-write arguments already shortened.",
+            ),
+        ),
+        pytest.param("old file co...(argument truncated)", id="held_shortened"),
+    ],
+)
+async def test_side_context_shortens_old_file_arguments(
+    tool: str,
+    context_limit: int | None,
+    old_content: str,
+    invoke: AsyncMock,
+    *,
+    summarized: bool,
 ) -> None:
     model = FakeMessagesListChatModel(
         responses=[],
         profile={"max_input_tokens": context_limit} if context_limit else None,
     )
     operation = BtwOperation(model, "Main instructions", None)
-    old_content = "old file co...(argument truncated)"
     recent_content = "recent file contents\n" * 101
     argument = "content" if tool == "write_file" else "new_string"
     state: dict[str, object] = {
@@ -391,7 +410,8 @@ async def test_side_context_shows_file_arguments_as_the_thread_holds_them(
     assert await operation.answer("thread", state, "Why?") == "The answer"
     messages = invoke.call_args.args[0]
     transcript = "\n".join(message.text for message in messages)
-    assert json.dumps(old_content) in transcript
+    assert "...(argument truncated)" in transcript
+    assert json.dumps("old file contents\n" * 4000) not in transcript
     assert json.dumps(recent_content) in transcript
     assert ("Earlier summary" if summarized else "Archived request") in transcript
     assert all(not isinstance(message, ToolMessage) for message in messages)

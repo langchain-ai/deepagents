@@ -1105,6 +1105,10 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
     ) -> ModelRequest | None:
         """Return the prepared request when threshold compaction will run.
 
+        An SDK that shortens old file-write arguments per request decides on
+        the shortened messages, so this does too. An SDK without
+        `_truncate_args` saves them shortened, so state already matches.
+
         Args:
             request: The pending model request.
             summarization: Request-local summarizer for this runtime. Passed in
@@ -1120,6 +1124,13 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         tokens = summarization._count_tokens(
             messages, request.system_message, request.tools
         )
+        truncate_args = getattr(summarization, "_truncate_args", None)
+        if truncate_args is not None:
+            messages, modified = truncate_args(messages, tokens)
+            if modified:
+                tokens = summarization._count_tokens(
+                    messages, request.system_message, request.tools
+                )
         if (
             not summarization._should_summarize(messages, tokens)
             or summarization._determine_cutoff_index(messages) <= 0

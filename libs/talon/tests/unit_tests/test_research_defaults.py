@@ -42,9 +42,13 @@ def test_install_defaults_preserves_existing_files(tmp_path: Path) -> None:
     assert not list(existing.agents_dir.glob("*/AGENTS.md"))
 
 
-async def test_upgrade_retires_unchanged_defaults_only(tmp_path: Path) -> None:
+@pytest.mark.parametrize("crlf", [False, True])
+async def test_upgrade_retires_unchanged_defaults_only(tmp_path: Path, *, crlf: bool) -> None:
     home = tmp_path / "assistant"
     shutil.copytree(Path(__file__).parent / "fixtures" / "legacy_home", home)
+    if crlf:
+        for path in home.rglob("*.md"):
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
     config = TalonConfig("assistant", home)
     fresh = TalonConfig("fresh", tmp_path / "fresh").ensure_home()
     model = ToolModel(responses=[AIMessage(content="Done")])
@@ -53,7 +57,8 @@ async def test_upgrade_retires_unchanged_defaults_only(tmp_path: Path) -> None:
         runtime = DeepAgentRuntime(model=model, assistant_dir=home, env={})
         await runtime.start()
         try:
-            assert (home / "AGENTS.md").read_bytes() == (fresh / "AGENTS.md").read_bytes()
+            for default in fresh.rglob("*.md"):
+                assert (home / default.relative_to(fresh)).read_bytes() == default.read_bytes()
             assert not list(config.agents_dir.glob("*/AGENTS.md"))
             assert {agent["name"] for agent in (await _inventory(runtime))["agents"]} == {
                 "main",
@@ -61,6 +66,50 @@ async def test_upgrade_retires_unchanged_defaults_only(tmp_path: Path) -> None:
             }
         finally:
             await runtime.stop()
+
+
+async def test_upgrade_preserves_concurrent_owner_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "assistant"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "legacy_home", home)
+    custom = home / "agents/editor/AGENTS.md"
+    custom.parent.mkdir()
+    custom.write_text("---\ndescription: Editor\nweb: true\n---\nEdit.")
+    edits = {
+        home / "AGENTS.md",
+        home / "agents/internal-research/AGENTS.md",
+        home / "skills/configuration-hardening/SKILL.md",
+        custom,
+    }
+    changed = b"---\ndescription: Updated\n---\nOwner instructions."
+    read = Path.read_bytes
+
+    def read_during_edit(path: Path) -> bytes:
+        original = read(path)
+        if path in edits and original != changed:
+            path.write_bytes(changed)
+        return original
+
+    monkeypatch.setattr(Path, "read_bytes", read_during_edit)
+    runtime = DeepAgentRuntime(model=ToolModel(responses=[]), assistant_dir=home, env={})
+    await runtime.start()
+    try:
+        for path in edits:
+            assert read(path) == changed
+    finally:
+        await runtime.stop()
+
+
+async def test_upgrade_rejects_partial_delimiters_without_rewriting(tmp_path: Path) -> None:
+    definition = tmp_path / "agents/editor/AGENTS.md"
+    definition.parent.mkdir(parents=True)
+    original = b"---\ndescription: Editor\nweb: true\n--- trailing text\nEdit."
+    definition.write_bytes(original)
+    runtime = DeepAgentRuntime(model=ToolModel(responses=[]), assistant_dir=tmp_path, env={})
+    with pytest.raises(ValueError, match="Invalid or duplicate local subagent definition"):
+        await runtime.start()
+    assert definition.read_bytes() == original
 
 
 def test_interrupted_install_does_not_publish_partial_home(tmp_path, monkeypatch):
@@ -93,9 +142,9 @@ def _custom_home(tmp_path: Path, *, web_enabled: bool) -> tuple[Path, Path, Path
     public = config.agents_dir / "external-research" / "AGENTS.md"
     public.parent.mkdir()
     persistent = ["current_time", "fetch_url"] if web_enabled else ["current_time"]
-    public.write_text(
-        f"---\ndescription: Public\ntools: {persistent}\nweb: true"
-        "\nextra: 1\n---\n\nCustom prose.\n"
+    public.write_bytes(
+        f"---\r\ndescription: Public\r\ntools: {persistent}\r\nweb: true"
+        "\r\nextra: 1\r\n---\r\n\r\nCustom prose.\r\n".encode()
     )
     return instructions, path, public
 
@@ -128,6 +177,7 @@ async def test_web_upgrade_reload_and_rollback(
             "extra": 1,
         }
         assert prose == "\n\nCustom prose.\n"
+        assert public.read_bytes().endswith(b"---\r\n\r\nCustom prose.\r\n")
         original = path.read_text()
         assert "web:" not in original
         assert original.endswith("My instructions")

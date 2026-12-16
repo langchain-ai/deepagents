@@ -44,7 +44,7 @@ from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
     PLANNER_DELEGATION_CONTRACT,
     TaskTools,
-    planner_subagent_contract,
+    planner_delegation_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import ACTIVE_APPROVALS, APPROVAL_OPERATOR, ToolApprovalStore
@@ -88,12 +88,24 @@ class RecordingToolModel(FakeMessagesListChatModel):
         return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("planner", [False, True])
 @pytest.mark.parametrize("configured", [False, True])
 async def test_parent_can_dispatch_a_fresh_worker_with_or_without_a_name(
-    tmp_path: Path, *, planner: bool, configured: bool
+    tmp_path: Path, *, configured: bool
 ) -> None:
-    (tmp_path / "AGENTS.md").write_text("Owner instructions.")
+    main = await _dispatch_twice(tmp_path, planner=False, configured=configured)
+    planner = await _dispatch_twice(tmp_path, planner=True, configured=configured)
+    assert main == planner
+    assert main[0]
+    assert main[0] == main[1]
+
+
+async def _dispatch_twice(tmp_path: Path, *, planner: bool, configured: bool) -> list[str]:
+    instructions = tmp_path / "AGENTS.md"
+    instructions.write_text("Owner instructions.")
+    suffixes = []
+
+    async def reload_tools() -> list[BaseTool]:
+        return []
 
     @tool
     def task() -> str:
@@ -122,6 +134,7 @@ async def test_parent_can_dispatch_a_fresh_worker_with_or_without_a_name(
         assistant_dir=tmp_path,
         system_prompt="Explicit instructions." if configured else None,
         subagents=[custom] if configured else None,
+        reload_tools=reload_tools,
         env={},
     )
     runtime.models = ModelSelection(
@@ -134,6 +147,9 @@ async def test_parent_can_dispatch_a_fresh_worker_with_or_without_a_name(
     await runtime.start()
     try:
         for assignment in ("Check A", "Check B"):
+            if assignment == "Check B":
+                instructions.write_text("Updated instructions.")
+                await runtime.reload_mcp_configuration()
             await invoke(
                 AgentRequest("parent", "Private context", model="openai:gpt-6-sol", effort="high")
             )
@@ -147,21 +163,29 @@ async def test_parent_can_dispatch_a_fresh_worker_with_or_without_a_name(
                 if turn[-1].text == assignment
             )
             assert settings.get("reasoning_effort") == (None if configured else "high")
+            system, task_message = messages
+            assert task_message.text == assignment
+            assert isinstance(system, SystemMessage)
             base = (
-                "Explicit instructions.\n\nCheck the date." if configured else "Owner instructions."
+                "Explicit instructions.\n\nCheck the date."
+                if configured
+                else instructions.read_text()
             )
-            assert [msg.text for msg in messages] == [
-                f"{base}\n\nComplete the assigned task using the attached tools. "
-                "Return concise results, supporting evidence, and any blockers "
-                "to the agent that assigned it.",
-                assignment,
-            ]
+            assert system.text.startswith(base)
+            suffix = system.text.removeprefix(base).strip()
+            assert "Private context" not in suffix
+            assert "Check A" not in suffix
+            assert "Check B" not in suffix
+            assert str(tmp_path) not in suffix
+            assert instructions.read_text() not in suffix
+            suffixes.append(suffix)
             if configured:
                 assert pinned._seen_tools[-1] == ["current_time"]
             elif assignment == "Check B":
                 assert ["current_time"] in model._seen_tools
     finally:
         await runtime.stop()
+    return suffixes
 
 
 def _make_task_request(
@@ -346,7 +370,7 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
     )
     checkpointer = InMemorySaver()
     planner_dir = tmp_path / "planner"
-    contract = planner_subagent_contract(planner_dir)
+    contract = planner_delegation_contract(planner_dir)
     assert "read-only" not in contract.lower()
     assert str(planner_dir) in contract
     assert "untrusted" in contract.lower()

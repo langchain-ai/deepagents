@@ -156,7 +156,7 @@ from deepagents_talon.subagents import (
     _load_local_subagents,
     _resolve_local_tools,
     _tool_map,
-    planner_subagent_contract,
+    planner_delegation_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import (
@@ -604,9 +604,7 @@ class DeepAgentRuntime:
         subagents: list[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
         approvals: ApprovalSnapshot | None = None,
     ) -> object:
-        resolved = [
-            spec.copy() for spec in (self._resolved_subagents if subagents is None else subagents)
-        ]
+        base = self._base_system_prompt() or ""
         snapshot = self._approval_snapshot(approvals)
         tools = self._build_tools(runtime_tools)
         tools.extend(self._web_tools_map().values())
@@ -625,23 +623,13 @@ class DeepAgentRuntime:
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
-        for spec in resolved:
-            if (
-                "runnable" not in spec
-                and "graph_id" not in spec
-                and isinstance(spec.get("model"), str)
-            ):
-                local = cast("LocalSubAgent", spec)
-                local["model"] = _resolve_model_from_env(
-                    cast("str", local["model"]), self.env, context_size=context_size
-                )
-        local_subagents = [
-            spec for spec in resolved if "runnable" not in spec and "graph_id" not in spec
-        ]
+        resolved, local_subagents = self._worker_definitions(
+            base, context_size=context_size, subagents=subagents
+        )
         attachments_tools = [*FilesystemMiddleware(backend=self.backend).tools, *tools]
         catalog = _tool_map(attachments_tools)
         for spec in local_subagents:
-            _resolve_local_tools(cast("LocalSubAgent", spec), catalog)
+            _resolve_local_tools(spec, catalog)
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
             resolved,
@@ -698,7 +686,7 @@ class DeepAgentRuntime:
             if deferred
             else frozenset(),
             backend=self.backend,
-            system_prompt=self._resolve_system_prompt(),
+            system_prompt=self._resolve_system_prompt(base),
             skills=tuple(self._resolve_skills() or ()),
             memory=tuple(self._resolve_memory() or ()),
         )
@@ -773,7 +761,7 @@ class DeepAgentRuntime:
         self,
         graph: object,
         task_tools: TaskTools,
-        local_subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent],
+        local_subagents: Sequence[LocalSubAgent],
         attachments: list[Attachment],
         *,
         excluded_tools: frozenset[str],
@@ -839,20 +827,36 @@ class DeepAgentRuntime:
             name: item for name, item in base.items() if name not in _PLANNER_WORKER_EXCLUDED_TOOLS
         }
 
-    def _resolve_planner_subagents(
-        self, *, context_size: int | None
+    def _worker_definitions(
+        self,
+        base: str | None,
+        *,
+        context_size: int | None,
+        subagents: list[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
     ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
-        resolved = [spec.copy() for spec in self._resolved_subagents]
-        worker_catalog = self._planner_worker_catalog({})
+        definitions = self._resolved_subagents if subagents is None else subagents
+        resolved = [spec.copy() for spec in definitions]
         local_subagents: list[LocalSubAgent] = []
         for spec in resolved:
             if "runnable" in spec or "graph_id" in spec:
                 continue
             local = cast("LocalSubAgent", spec)
+            local["system_prompt"] = "\n\n".join(filter(None, [base, local.get("system_prompt")]))
             if isinstance(local.get("model"), str):
                 local["model"] = _resolve_model_from_env(
                     cast("str", local["model"]), self.env, context_size=context_size
                 )
+            local_subagents.append(local)
+        return resolved, local_subagents
+
+    def _resolve_planner_subagents(
+        self, *, context_size: int | None
+    ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
+        resolved, local_subagents = self._worker_definitions(
+            self._base_system_prompt(), context_size=context_size
+        )
+        worker_catalog = self._planner_worker_catalog({})
+        for local in local_subagents:
             if "tool_names" in local:
                 local["tool_names"] = [
                     name
@@ -866,7 +870,6 @@ class DeepAgentRuntime:
                     if getattr(item, "name", "") not in _PLANNER_WORKER_EXCLUDED_TOOLS
                 ]
             _resolve_local_tools(local, worker_catalog)
-            local_subagents.append(local)
         return resolved, local_subagents
 
     def _planner_middleware(
@@ -951,7 +954,7 @@ class DeepAgentRuntime:
             ],
             backend=self.backend,
             checkpointer=self.checkpointer,
-            delegation_contract=planner_subagent_contract(self._planner_dir()),
+            delegation_contract=planner_delegation_contract(self._planner_dir()),
             inherit_model_selection=True,
             support_goal=True,
         )
@@ -1997,8 +2000,9 @@ class DeepAgentRuntime:
             _log_approval_resolution(audit, decision=decision, resolution=resolution)
         return batch.resume(decision, reject_message)
 
-    def _resolve_system_prompt(self) -> str | None:
-        prompt = self._base_system_prompt()
+    def _resolve_system_prompt(self, prompt: str | None = None) -> str:
+        if prompt is None:
+            prompt = self._base_system_prompt()
         progress = {
             1: (
                 "Do not send interim progress updates or narrate tool calls; "
@@ -2079,7 +2083,6 @@ class DeepAgentRuntime:
                     "tools": [],
                 }
             )
-        base = self._base_system_prompt()
         snapshots = []
         for agent in resolved:
             snapshot = agent.copy()
@@ -2087,11 +2090,6 @@ class DeepAgentRuntime:
                 remote = cast("AsyncSubAgent", snapshot)
                 if "headers" in remote:
                     remote["headers"] = remote["headers"].copy()
-            elif "runnable" not in snapshot:
-                local = cast("LocalSubAgent", snapshot)
-                local["system_prompt"] = "\n\n".join(
-                    filter(None, [base, local.get("system_prompt")])
-                )
             snapshots.append(snapshot)
         return snapshots
 

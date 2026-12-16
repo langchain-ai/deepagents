@@ -24,6 +24,8 @@ from harbor.agents.capabilities import AgentCapabilities
 from harbor.environments.base import BaseEnvironment
 
 _GET_PIP = "https://bootstrap.pypa.io/get-pip.py"
+# The range Freehand itself declares: SDK 2.x changes how the API key is sent.
+_ANTHROPIC_SPEC = shlex.quote("anthropic>=1.13,<2")
 
 
 def _install_anthropic(deps: str) -> str:
@@ -44,7 +46,7 @@ if ! python3 -m pip --version >/dev/null 2>&1; then
   python3 {get_pip} --quiet --target {pip_dir}
   export PYTHONPATH={pip_dir}
 fi
-python3 -m pip install --quiet --target {target} anthropic
+python3 -m pip install --quiet --target {target} {_ANTHROPIC_SPEC}
 """
 
 

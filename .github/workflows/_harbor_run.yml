@@ -1017,23 +1017,35 @@ jobs:
               if [ "$HARBOR_BRANCH" != current ]; then
                 echo "::error::freehand does not support branch overlays"; exit 1
               fi
-              # Freehand speaks the OpenAI Responses API and reads its endpoint and
-              # key variable from agent kwargs, not from OPENAI_BASE_URL.
+              # Freehand reads its API, endpoint and key variable from agent kwargs,
+              # not from OPENAI_BASE_URL. OpenAI and Fireworks serve the Responses
+              # API and the rest Chat Completions. Anthropic goes through its
+              # OpenAI-compatible endpoint too: Freehand's Messages provider needs
+              # the `anthropic` SDK, which task containers don't have.
               model_provider="${HARBOR_MODEL%%:*}"
+              freehand_api=openai-chat
               case "$model_provider" in
-                openai) freehand_base="$OPENAI_BASE_URL"; freehand_key_env=OPENAI_API_KEY ;;
-                fireworks) freehand_base="$FIREWORKS_BASE_URL/v1"; freehand_key_env=FIREWORKS_API_KEY ;;
-                *) echo "::error::freehand does not support $model_provider models"; exit 1 ;;
+                openai) freehand_api=openai-responses; freehand_base="$OPENAI_BASE_URL"; freehand_key_env=OPENAI_API_KEY ;;
+                fireworks) freehand_api=openai-responses; freehand_base="$FIREWORKS_BASE_URL/v1"; freehand_key_env=FIREWORKS_API_KEY ;;
+                anthropic) freehand_base=https://api.anthropic.com/v1; freehand_key_env=ANTHROPIC_API_KEY ;;
+                google_genai) freehand_base=https://generativelanguage.googleapis.com/v1beta/openai; freehand_key_env=GOOGLE_API_KEY ;;
+                openrouter) freehand_base=https://openrouter.ai/api/v1; freehand_key_env=OPENROUTER_API_KEY ;;
+                baseten) freehand_base=https://inference.baseten.co/v1; freehand_key_env=BASETEN_API_KEY ;;
+                groq) freehand_base=https://api.groq.com/openai/v1; freehand_key_env=GROQ_API_KEY ;;
+                xai) freehand_base=https://api.x.ai/v1; freehand_key_env=XAI_API_KEY ;;
+                nvidia) freehand_base=https://integrate.api.nvidia.com/v1; freehand_key_env=NVIDIA_API_KEY ;;
+                ollama) freehand_base="$OLLAMA_HOST/v1"; freehand_key_env=OLLAMA_API_KEY ;;
               esac
               agent_args=(--agent deepagents_harbor.freehand:FreehandAgent
+                --agent-kwarg "provider=$freehand_api"
                 --agent-kwarg "api_base=$freehand_base"
                 --agent-kwarg "api_key_env=$freehand_key_env")
+              # Freehand documents low, medium and high; other values go through
+              # so the API decides.
               reasoning_args=()
-              case "$HARBOR_REASONING_EFFORT" in
-                "") ;;
-                low|medium|high) reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT") ;;
-                *) echo "::error::freehand supports reasoning_effort low, medium or high, not $HARBOR_REASONING_EFFORT"; exit 1 ;;
-              esac
+              if [ -n "$HARBOR_REASONING_EFFORT" ]; then
+                reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT")
+              fi
               ;;
             *)
               AGENT_IMPL="$HARBOR_AGENT_IMPL" python3 \

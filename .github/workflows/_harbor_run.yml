@@ -609,7 +609,7 @@ jobs:
         run: echo "HARBOR_LANGSMITH_DATASET_NAME=drbench-app" >> "$GITHUB_ENV"
 
       - name: "✂️ Prune agent provider deps to selected model"
-        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && matrix.agent_impl != 'copilot-cli' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' && inputs.agent_impl != 'copilot-cli' }}
+        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && matrix.agent_impl != 'copilot-cli' && matrix.agent_impl != 'opencode' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' && inputs.agent_impl != 'copilot-cli' && inputs.agent_impl != 'opencode' }}
         # The agent loads its model via init_chat_model, which lazily imports
         # only the provider matching HARBOR_MODEL. langgraph.json ships every
         # provider (for local `langgraph dev`); a single job needs just one, so
@@ -981,14 +981,14 @@ jobs:
           HARBOR_AGENT_GRAPH="$HARBOR_AGENT_IMPL"
           agent_args=()
           case "$HARBOR_AGENT_IMPL" in
-            codex|claude-code|pi|copilot-cli)
+            codex|claude-code|pi|copilot-cli|opencode)
               if [ "$HARBOR_BRANCH" != current ]; then
                 echo "::error::$HARBOR_AGENT_IMPL does not support branch overlays"; exit 1
               fi
               model_provider="${HARBOR_MODEL%%:*}"
               case "$HARBOR_AGENT_IMPL:$model_provider" in
-                codex:openai|claude-code:anthropic|pi:openai|pi:anthropic|copilot-cli:openai|copilot-cli:anthropic) ;;
-                codex:fireworks|claude-code:fireworks|pi:fireworks|copilot-cli:fireworks) ;;
+                codex:openai|claude-code:anthropic|pi:openai|pi:anthropic|copilot-cli:openai|copilot-cli:anthropic|opencode:openai|opencode:anthropic) ;;
+                codex:fireworks|claude-code:fireworks|pi:fireworks|copilot-cli:fireworks|opencode:fireworks) ;;
                 *) echo "::error::$HARBOR_AGENT_IMPL does not support $model_provider models"; exit 1 ;;
               esac
               agent_args=(--agent "$HARBOR_AGENT_IMPL")
@@ -997,6 +997,9 @@ jobs:
               case "$HARBOR_AGENT_IMPL:$HARBOR_REASONING_EFFORT" in
                 *:) ;;
                 claude-code:minimal|copilot-cli:minimal) echo "::error::$HARBOR_AGENT_IMPL does not support reasoning_effort=minimal"; exit 1 ;;
+                # OpenCode maps effort to a model variant; the Fireworks provider
+                # below defines low, medium and high.
+                opencode:minimal|opencode:xhigh) echo "::error::opencode supports reasoning_effort low, medium or high"; exit 1 ;;
                 pi:*) reasoning_args=(--agent-kwarg "thinking=$HARBOR_REASONING_EFFORT") ;;
                 *) reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT") ;;
               esac
@@ -1118,7 +1121,7 @@ jobs:
 
           agent_model="$HARBOR_MODEL"
           case "$HARBOR_AGENT_IMPL" in
-            codex|claude-code|pi|copilot-cli) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
+            codex|claude-code|pi|copilot-cli|opencode) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
           esac
           # Context windows for Fireworks models the CLIs don't recognize. Without
           # them Pi and Copilot assume 128K, Codex 258K and Claude Code 200K, and each
@@ -1184,6 +1187,32 @@ jobs:
               fi
               ;;
           esac
+          # OpenCode only knows models in its catalog, so register the Fireworks
+          # model under a custom OpenAI-compatible provider named `fireworks`,
+          # with its limits and one variant per reasoning effort.
+          if [ "$HARBOR_AGENT_IMPL:$model_provider" = opencode:fireworks ]; then
+            opencode_max_output=65536
+            if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
+              opencode_max_output=128000
+            fi
+            opencode_config=$(jq -cn --arg url "$FIREWORKS_BASE_URL/v1" \
+              --arg model "${HARBOR_MODEL#*:}" \
+              --argjson window "$fireworks_context_window" \
+              --argjson output "$opencode_max_output" '{
+              provider: {fireworks: {
+                npm: "@ai-sdk/openai-compatible", name: "Fireworks",
+                options: {baseURL: $url, apiKey: "{env:FIREWORKS_API_KEY}"},
+                models: {($model): ({
+                  variants: {
+                    low: {reasoningEffort: "low"},
+                    medium: {reasoningEffort: "medium"},
+                    high: {reasoningEffort: "high"}
+                  }
+                } + (if $window then {limit: {context: $window, output: $output}} else {} end))}
+              }}
+            }')
+            agent_args+=(--agent-kwarg "opencode_config=$opencode_config")
+          fi
           # Copilot assumes a 128K prompt limit for models outside its catalog.
           case "$HARBOR_AGENT_IMPL:$HARBOR_MODEL" in
             copilot-cli:openai:gpt-6.1-sol)

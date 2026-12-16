@@ -743,7 +743,6 @@ class DeepAgentRuntime:
         self._bind_main_delegation(
             graph,
             task_tools,
-            local_subagents,
             attachments,
             excluded_tools=frozenset(item.name for item in deferred.tools)
             if deferred
@@ -757,7 +756,6 @@ class DeepAgentRuntime:
         self,
         graph: object,
         task_tools: TaskTools,
-        local_subagents: Sequence[LocalSubAgent],
         attachments: list[Attachment],
         *,
         excluded_tools: frozenset[str],
@@ -777,11 +775,7 @@ class DeepAgentRuntime:
                 if name not in excluded_tools
             }
             if "task" in self._full_tool_catalog:
-                selectable = task_tools.bind(self._full_tool_catalog)
-                local_names = {spec["name"] for spec in local_subagents}
-                for attachment in attachments:
-                    if attachment["name"] in local_names:
-                        attachment["selectable_tools"] = selectable
+                task_tools.bind(self._full_tool_catalog)
             else:
                 logger.warning("Delegation is unavailable; per-task tool selection is disabled")
         attachments.insert(
@@ -903,25 +897,15 @@ class DeepAgentRuntime:
         )
         return middleware
 
-    def _bind_planner_task_tools(
-        self,
-        graph: object,
-        planner_task_tools: TaskTools,
-        local_subagents: Sequence[LocalSubAgent],
-        attachments: list[Attachment],
-    ) -> None:
+    def _bind_planner_task_tools(self, graph: object, planner_task_tools: TaskTools) -> None:
         node = getattr(getattr(graph, "nodes", {}).get("tools"), "bound", None)
         if not isinstance(node, ToolNode) or "task" not in node.tools_by_name:
             return
-        selectable = planner_task_tools.bind(
+        planner_task_tools.bind(
             self._planner_worker_catalog(node.tools_by_name),
             task_tool=node.tools_by_name["task"],
             excluded_tools=_PLANNER_WORKER_EXCLUDED_TOOLS,
         )
-        local_names = {spec["name"] for spec in local_subagents}
-        for attachment in attachments:
-            if attachment["name"] in local_names:
-                attachment["selectable_tools"] = selectable
 
     def _create_planner_graph(self, *, approvals: ApprovalSnapshot | None = None) -> object:
         snapshot = self._approval_snapshot(approvals)
@@ -971,7 +955,7 @@ class DeepAgentRuntime:
             state_schema=DeepAgentState,
             checkpointer=self.checkpointer,
         )
-        self._bind_planner_task_tools(graph, planner_task_tools, local_subagents, attachments)
+        self._bind_planner_task_tools(graph, planner_task_tools)
         self._planner_attachments = attachments
         return graph
 
@@ -1600,7 +1584,7 @@ class DeepAgentRuntime:
                         for match in task_tools.search_selectable_tools(query, 10 + len(attached))
                         if match["name"] not in attached
                     ][:10]
-                    if "selectable_tools" in attachment
+                    if task_tools.can_select_tools(name)
                     else None
                 )
             return result

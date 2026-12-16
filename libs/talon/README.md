@@ -682,8 +682,10 @@ get_agent_tools(query="search")
 task(description="Find the latest release notes", tools=["web_search"])
 ```
 
-Use `get_agent_tools(worker="editor")` to inspect a configured agent. The Main
-Agent can also check inactive edits. `list_subagents` shows launch-time additions.
+Use `get_agent_tools(worker="editor")` to inspect attached tools. The inventory
+no longer repeats `selectable_tools` for each Worker. Pass `query` to search for
+additions in `selectable_matches`. The Main Agent can also check inactive edits.
+`list_subagents` shows launch-time additions.
 
 `task` launches local subagents and `start_async_task` launches remote subagents.
 In a chat conversation both return immediately. The user can continue chatting while

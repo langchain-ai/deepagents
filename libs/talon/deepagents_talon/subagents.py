@@ -78,7 +78,6 @@ class Attachment(TypedDict):
     name: str
     mode: str
     tools: list[str] | None
-    selectable_tools: NotRequired[list[str]]
 
 
 class _FreshAgentState(FilesystemState, DeepAgentState):
@@ -275,6 +274,10 @@ class TaskTools(AgentMiddleware):
         self._selection_index = None
         self._task = task
         return sorted(available)
+
+    def can_select_tools(self, worker: str) -> bool:
+        """Return whether the Worker can receive additional tools at dispatch."""
+        return self._task is not None and worker in self._locals
 
     def search_selectable_tools(self, query: str, limit: int) -> list[dict[str, str]]:
         """Rank tools from the catalog bound for explicit per-task selection."""

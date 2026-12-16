@@ -173,11 +173,7 @@ async def test_worker_boundaries(tmp_path, monkeypatch, background, name, attach
         )
         inventory = await _inventory(runtime)
         agent = next(item for item in inventory["agents"] if item["name"] == name)
-        if name == "prepared":
-            assert "read_file" in agent["selectable_tools"]
-            assert "task" not in agent["selectable_tools"]
-        else:
-            assert agent["tools"] == (["lookup"] if attached else [])
+        assert agent["tools"] == (["lookup"] if name == "researcher" and attached else [])
         assert private not in json.dumps(inventory)
     finally:
         await runtime.stop()
@@ -245,10 +241,10 @@ async def test_worker_discovery_excludes_main_only_tools(
     try:
         agents = {item["name"]: item for item in (await _inventory(runtime))["agents"]}
         assert main_only.issubset(agents["main"]["tools"])
-        assert main_only.isdisjoint(agents["worker"]["selectable_tools"])
         assert agents["researcher"]["tools"] == ["read_file"]
-        result = await _inventory(runtime, query="+planner")
-        assert "message_planner" not in {item["name"] for item in result["selectable_matches"]}
+        for name in main_only | {"task"}:
+            result = await _inventory(runtime, query=f"+{name}")
+            assert name not in {item["name"] for item in result["selectable_matches"]}
     finally:
         await runtime.stop()
 

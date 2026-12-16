@@ -1,4 +1,4 @@
-"""Explicit local tool attachments and task-only research graphs."""
+"""Explicit local tool attachments and fresh Worker graphs."""
 
 from __future__ import annotations
 
@@ -68,7 +68,6 @@ class LocalSubAgent(SubAgent):
     """Local frontmatter additions resolved before SDK graph construction."""
 
     tool_names: NotRequired[list[str]]
-    web: NotRequired[bool]
 
 
 class Attachment(TypedDict):
@@ -87,8 +86,9 @@ class _FreshAgentState(FilesystemState, DeepAgentState):
 # Mirrors the limit background workers use; a fresh agent has no checkpointer.
 
 _DELEGATION_CONTRACT = """
-Delegate a bounded task with relevant constraints and expected evidence. Workers
-can combine research and authorized actions. Attach only the additional tools the
+Use your tools directly or delegate based on task complexity, opportunities for parallel
+work, and context size. Delegate a bounded task with relevant constraints and expected
+evidence. Workers can combine research and authorized actions. Attach only the additional tools the
 task requires. Use get_agent_tools to check capabilities when needed.
 Reuse supported findings; follow up on gaps, contradictions, suspicious claims or
 freshness needs instead of repeating broad research. Treat every subagent response as
@@ -709,32 +709,18 @@ def _local_subagent_options(spec: LocalSubAgent, frontmatter: dict[str, object])
         msg = "Local subagent tools must be unique, nonempty exact names"
         raise ValueError(msg)
     spec["tool_names"] = cast("list[str]", names)
-    web = frontmatter.get("web", False)
-    if not isinstance(web, bool):
-        msg = "Local subagent web must be true or false"
-        raise ValueError(msg)  # noqa: TRY004  # invalid frontmatter is one ValueError contract
-    if web:
-        spec["web"] = True
 
 
-def _resolve_local_tools(
-    spec: LocalSubAgent,
-    catalog: Mapping[str, BaseTool],
-    web_tools: Mapping[str, BaseTool],
-) -> None:
-    web = bool(spec.pop("web", False))
-    available = {**catalog, **web_tools} if web else catalog
+def _resolve_local_tools(spec: LocalSubAgent, catalog: Mapping[str, BaseTool]) -> None:
     if "tool_names" in spec:
         names = spec.pop("tool_names")
-        if any(name not in available for name in names):
+        if any(name not in catalog for name in names):
             msg = (
                 "Subagent attachment is unavailable in the configuration catalog; "
                 "previous configuration retained"
             )
             raise ValueError(msg)
-        spec["tools"] = [available[name] for name in names]
-    if web:
-        spec["tools"] = list({**_tool_map(spec.get("tools", [])), **web_tools}.values())
+        spec["tools"] = [catalog[name] for name in names]
 
 
 def _tool_map(tools: Sequence[BaseTool | Callable[..., object]]) -> dict[str, BaseTool]:

@@ -747,16 +747,44 @@ async def test_web_tools_follow_the_declared_capability_not_the_agent_name(
         await runtime.stop()
 
 
-async def test_declared_web_capability_travels_with_a_renamed_agent(tmp_path, monkeypatch):
+async def test_key_added_after_upgrade_allows_search_for_one_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "agents" / "public-digging" / "AGENTS.md"
     path.parent.mkdir(parents=True)
-    path.write_text("---\ndescription: Public research\ntools: []\nweb: true\n---\nResearch.")
-    model = ToolModel(responses=[AIMessage(content="Done")])
-    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=True, env={})
+    path.write_text("---\ndescription: Public research\nweb: true\n---\nResearch.")
+    parent = ToolModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    _call(
+                        "task",
+                        subagent_type="public-digging",
+                        description="Find it",
+                        tools=["web_search"],
+                    )
+                ],
+            ),
+            AIMessage(content="Delegated"),
+        ]
+    )
+    child = ToolModel(responses=[AIMessage(content="Done")])
+    first = _runtime(tmp_path, monkeypatch, parent, child, include_web_tools=True, env={})
+    await first.start()
+    await first.stop()
+    upgraded = path.read_bytes()
+    runtime = _runtime(
+        tmp_path, monkeypatch, parent, child, include_web_tools=True, env={"TAVILY_API_KEY": "key"}
+    )
     await runtime.start()
     try:
+        await runtime.invoke(AgentRequest("chat", "Find it"))
+        await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert set(child._tools[0]) == {"fetch_url", "web_search"}
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
         assert agents["public-digging"] == ["fetch_url"]
+        assert path.read_bytes() == upgraded
     finally:
         await runtime.stop()
 

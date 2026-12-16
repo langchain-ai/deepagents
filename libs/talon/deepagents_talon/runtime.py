@@ -42,6 +42,7 @@ from langsmith import get_current_run_tree, get_tracing_context, trace, tracing_
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
 from deepagents_talon._files import ensure_private_directory
+from deepagents_talon._worker_migration import migrate_worker_defaults
 from deepagents_talon.attachments import stage_documents
 from deepagents_talon.authorization import set_authorization_handler
 from deepagents_talon.background import (
@@ -589,6 +590,8 @@ class DeepAgentRuntime:
 
     async def start(self) -> None:
         """Construct the Deep Agents graph."""
+        if self.assistant_dir is not None:
+            migrate_worker_defaults(self.assistant_dir, self._web_tools_map().keys())
         self._resolved_subagents = self._resolve_subagents()
         snapshot = self.approval_store.ensure()
         self._graph = self._create_graph(approvals=snapshot)
@@ -606,8 +609,7 @@ class DeepAgentRuntime:
         ]
         snapshot = self._approval_snapshot(approvals)
         tools = self._build_tools(runtime_tools)
-        web_tools = self._web_tools_map()
-        tools.extend(web_tools.values())
+        tools.extend(self._web_tools_map().values())
         deferred = deferred_mcp_middleware(
             tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
         )
@@ -639,7 +641,7 @@ class DeepAgentRuntime:
         attachments_tools = [*FilesystemMiddleware(backend=self.backend).tools, *tools]
         catalog = _tool_map(attachments_tools)
         for spec in local_subagents:
-            _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
+            _resolve_local_tools(cast("LocalSubAgent", spec), catalog)
         background = self.background.configured(resolved)
         resolved, attachments = prepare_subagents(
             resolved,
@@ -841,7 +843,6 @@ class DeepAgentRuntime:
         self, *, context_size: int | None
     ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
         resolved = [spec.copy() for spec in self._resolved_subagents]
-        web_tools = self._web_tools_map()
         worker_catalog = self._planner_worker_catalog({})
         local_subagents: list[LocalSubAgent] = []
         for spec in resolved:
@@ -864,7 +865,7 @@ class DeepAgentRuntime:
                     for item in local["tools"]
                     if getattr(item, "name", "") not in _PLANNER_WORKER_EXCLUDED_TOOLS
                 ]
-            _resolve_local_tools(local, worker_catalog, web_tools)
+            _resolve_local_tools(local, worker_catalog)
             local_subagents.append(local)
         return resolved, local_subagents
 

@@ -917,13 +917,19 @@ async def test_restart_does_not_wake_planner_when_disabled_or_after_normal_compl
         await host2.stop()
 
 
-async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
+async def test_planner_worker_checks_release_notes_then_waits_for_home_approval_to_upgrade(
     tmp_path: Path,
 ) -> None:
     executed: list[str] = []
 
     @tool
-    def deploy_fix(target: str) -> str:
+    def release_notes() -> str:
+        """Read the latest release notes."""
+        executed.append("notes")
+        return "Version 1.2.3 fixes the synchronization bug."
+
+    @tool
+    def upgrade(target: str) -> str:
         """Apply a gated deployment fix."""
         executed.append(target)
         return f"deployed:{target}"
@@ -933,7 +939,7 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
     approval_store = ToolApprovalStore(assistant_dir / "tools.json")
     approval_store.ensure()
     snapshot = approval_store.read()
-    approval_store.update({"deploy_fix": True}, snapshot.revision)
+    approval_store.update({"upgrade": True}, snapshot.revision)
 
     planner_model = _BindingFakeModel(
         responses=[
@@ -943,9 +949,8 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
                     {
                         "name": "task",
                         "args": {
-                            "description": "Deploy patch to prod-e2e",
-                            "subagent_type": "worker",
-                            "tools": ["deploy_fix"],
+                            "description": "Check release notes and install the approved patch",
+                            "tools": ["release_notes", "upgrade"],
                             "goal": "patch-e2e",
                         },
                         "id": "call-task-1",
@@ -953,23 +958,25 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
                 ],
             ),
             AIMessage(content="Delegated patch-e2e to worker."),
-            AIMessage(content="Planner recorded prod-e2e completion."),
+            AIMessage(content="Planner recorded 1.2.3 completion."),
         ]
     )
     worker_model = _BindingFakeModel(
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[
-                    {"name": "deploy_fix", "args": {"target": "prod-e2e"}, "id": "call-d1"}
-                ],
+                tool_calls=[{"name": "release_notes", "args": {}, "id": "call-notes"}],
             ),
-            AIMessage(content="Worker deployed prod-e2e successfully."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "upgrade", "args": {"target": "1.2.3"}, "id": "call-d1"}],
+            ),
+            AIMessage(content="Worker deployed 1.2.3 successfully."),
         ]
     )
     runtime = DeepAgentRuntime(
         model=planner_model,
-        tools=[deploy_fix],
+        tools=[release_notes, upgrade],
         subagents=[
             {
                 "name": "worker",
@@ -1008,22 +1015,27 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
         channel.next_message_id = "e2e-prompt"
 
         assert host.enqueue_planner_event(
-            PlannerEvent(source="main_agent", text="Deploy patch to prod-e2e", goal="patch-e2e")
+            PlannerEvent(
+                source="main_agent",
+                text="Check release notes and install the approved patch",
+                goal="patch-e2e",
+            )
         )
 
         # Wait for the Worker's labeled approval prompt in Home Conversation.
         for _ in range(200):
-            if any("deploy_fix" in text for _, text in channel.sent):
+            if any("upgrade" in text for _, text in channel.sent):
                 break
             await asyncio.sleep(0.01)
 
-        prompts = [text for chat, text in channel.sent if chat == "D_HOME" and "deploy_fix" in text]
+        prompts = [text for chat, text in channel.sent if chat == "D_HOME" and "upgrade" in text]
         assert len(prompts) == 1
         assert "patch-e2e" in prompts[0]
-        assert executed == []
+        assert executed == ["notes"]
+        assert len(host.planner_state.in_flight_workers) == 1
         # Persisted state recorded the awaiting_approval Worker before approval.
         assert any(
-            rec.status == "awaiting_approval" and "deploy_fix" in rec.pending_tools
+            rec.status == "awaiting_approval" and "upgrade" in rec.pending_tools
             for rec in host.planner_state.in_flight_workers
         )
 
@@ -1040,13 +1052,13 @@ async def test_end_to_end_host_runtime_planner_worker_approval_and_resume(
             ),
         )
 
-        # Wait until Worker executes deploy_fix and clears in-flight state.
+        # Wait until Worker executes upgrade and clears in-flight state.
         for _ in range(200):
-            if executed and host.planner_state.in_flight_workers == ():
+            if len(executed) == 2 and host.planner_state.in_flight_workers == ():
                 break
             await asyncio.sleep(0.01)
 
-        assert executed == ["prod-e2e"]
+        assert executed == ["notes", "1.2.3"]
         assert host.planner_state.in_flight_workers == ()
     finally:
         await host.stop()

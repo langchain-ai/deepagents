@@ -1,5 +1,6 @@
 """Run one arm per process because harness profiles are process-wide."""
 
+from dataclasses import replace
 import argparse
 import json
 import os
@@ -65,13 +66,68 @@ def describe_commands(
     return handler(request.override(tools=tools))
 
 
-def trial_model(model: str, instructions: str | None = None) -> BaseChatModel:
+@wrap_model_call
+def responses_instructions(
+    request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
+) -> ModelResponse:
+    """Send the assembled text once, outside the Responses input history."""
+    if request.system_message is None:
+        return handler(request)
+    return handler(
+        request.override(
+            system_message=None,
+            model_settings={
+                **request.model_settings,
+                "instructions": request.system_message.text,
+            },
+        )
+    )
+
+
+def shell_profile(
+    context: EditableContext | None = None, *, responses: bool = False
+) -> HarnessProfile:
+    """Editable extends the shell profile with its own prompt and command schema."""
+    profile = HarnessProfile(
+        base_system_prompt=PROMPT,
+        excluded_tools=frozenset(
+            {"ls", "read_file", "write_file", "edit_file", "glob", "grep", "delete"}
+        ),
+        system_prompt_suffix="",
+        general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
+    )
+    if context is None:
+        return profile
+    return replace(
+        profile,
+        base_system_prompt=(
+            "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, "
+            "executes the tools you call, and appends their results. Nothing else is decided for you. "
+            "How you approach the task, how you use your context, and so on are all yours to manage. "
+            "We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n\nTool: execute.\n\n"
+            f"Your editable context is stored in {context.path}. The framework writes it after every turn. "
+            "You can edit it to remove or reorganize exchanges or shorten tool outputs; if the file changes, your valid version is what gets sent next. "
+            "Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.\n\n"
+            "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. "
+            "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."
+        ),
+        extra_middleware=(describe_commands, responses_instructions)
+        if responses
+        else (describe_commands,),
+        tool_description_overrides={
+            "execute": (
+                "Run a shell command in the sandbox working directory. Returns combined stdout+stderr "
+                "and the exit code. Use timeout to set the limit in seconds. "
+                "For a job that should keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later."
+            )
+        },
+    )
+
+
+def trial_model(model: str) -> BaseChatModel:
     """Keep Responses-specific options off other providers' requests."""
     if not model.startswith("openai:"):
         return init_chat_model(model)
-    options = {"prompt_cache_key": str(uuid4())}
-    if instructions:
-        options["instructions"] = instructions
     return init_chat_model(
         model,
         use_responses_api=True,
@@ -79,7 +135,7 @@ def trial_model(model: str, instructions: str | None = None) -> BaseChatModel:
         store=False,
         include=["reasoning.encrypted_content"],
         output_version="responses/v1",
-        model_kwargs=options,
+        model_kwargs={"prompt_cache_key": str(uuid4())},
     )
 
 
@@ -92,64 +148,30 @@ def build_agent(
     feedback: TrialUsage | None = None,
 ) -> CompiledStateGraph:
     """Use overflow recovery without routine summarization for editable trials."""
-    if not minimal:
-        return create_deep_agent(
-            model=trial_model(model), backend=backend, checkpointer=InMemorySaver()
-        )
-    instructions = None
-    prompt = PROMPT
+    llm = trial_model(model)
     middleware: list[AgentMiddleware] = []
+    context = None
     if editable:
-        if feedback is None:
-            raise ValueError("Editable trials require usage feedback")
-        context = EditableContext(backend, os.environ.get("FREEHAND_SESSION", "/agent"))
-        prompt = (
-            "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, "
-            "executes the tools you call, and appends their results. Nothing else is decided for you. "
-            "How you approach the task, how you use your context, and so on are all yours to manage. "
-            "We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n\nTool: execute.\n\n"
-            f"Your editable context is stored in {context.path}. The framework writes it after every turn. "
-            "You can edit it to remove or reorganize exchanges or shorten tool outputs; if the file changes, your valid version is what gets sent next. "
-            "Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.\n\n"
-            "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. "
-            "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."
+        if not minimal or feedback is None:
+            raise ValueError(
+                "Editable trials require the shell profile and usage feedback"
+            )
+        context = EditableContext(
+            backend,
+            os.environ.get("FREEHAND_SESSION", "/agent"),
+            anthropic=model.startswith("anthropic:"),
         )
-        if model.startswith("openai:"):
-            instructions, prompt = prompt + "\n\n", ""
-        middleware = [
-            SummarizationMiddleware(
-                model=trial_model(model), backend=backend, trigger=None
-            ),
-            context,
-            describe_commands,
-        ]
+        middleware.extend(
+            [SummarizationMiddleware(model=llm, backend=backend, trigger=None), context]
+        )
     if feedback is not None:
         middleware.append(meter(feedback, freehand=True))
-    register_harness_profile(
-        model,
-        HarnessProfile(
-            base_system_prompt=prompt,
-            tool_description_overrides={
-                "execute": (
-                    "Run a shell command in the sandbox working directory. Returns combined stdout+stderr "
-                    "and the exit code. Use timeout to set the limit in seconds. "
-                    "For a job that should keep running, start it detached and log to a file: nohup CMD > LOG 2>&1 &  then read LOG later."
-                )
-            }
-            if editable
-            else {},
-            excluded_tools=frozenset(
-                {"ls", "read_file", "write_file", "edit_file", "glob", "grep", "delete"}
-            ),
-            system_prompt_suffix="",
-            general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
-        ),
-    )
+    if minimal:
+        register_harness_profile(
+            model, shell_profile(context, responses=model.startswith("openai:"))
+        )
     return create_deep_agent(
-        model=trial_model(model, instructions),
-        backend=backend,
-        middleware=middleware,
-        checkpointer=InMemorySaver(),
+        model=llm, backend=backend, middleware=middleware, checkpointer=InMemorySaver()
     )
 
 

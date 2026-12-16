@@ -54,8 +54,9 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
             assert "do not use newlines" in description
         prompt = model.invoke.call_args.args[0][0].text.strip()
         if arm == "editable":
-            assert not prompt
-            prompt = responses.model_kwargs["instructions"]
+            assert model.invoke.call_args.args[0][0].type == "human"
+            assert "instructions" not in responses.model_kwargs
+            prompt = bind.call_args.kwargs["instructions"]
             assert "Nothing else is decided for you" in prompt
             assert "Good context management" in prompt
             assert "Cached input tokens still count" not in prompt

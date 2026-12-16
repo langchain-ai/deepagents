@@ -63,10 +63,10 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
         agent.invoke({"messages": [("user", "followup")]}, config)
     for call in model.invoke.call_args_list[2:]:
         history = call.args[0]
-        assert history[1].text == "task"
-        assert history[3].text == "short"
-        assert history[4].additional_kwargs["__openai_role__"] == "developer"
-        assert history[4].text.startswith("[harness] turn")
+        assert history[0].text == "task"
+        assert history[2].text == "short"
+        assert history[3].additional_kwargs["__openai_role__"] == "developer"
+        assert history[3].text.startswith("[harness] turn")
     assert agent.get_state(config).values["messages"][2].text.startswith("original")
 
 
@@ -162,3 +162,25 @@ def test_native_reasoning_survives_output_edit():
     assert edited and working.transcript(working.project(messages, edited)) == rows
     rows[0]["encrypted_content"] = "changed"
     assert working.revision(json.dumps(rows).encode(), messages, refs) is None
+
+
+def test_anthropic_edit_preserves_signed_history() -> None:
+    assistant = AIMessage(
+        id="a",
+        content=[{"type": "thinking", "thinking": "private", "signature": "opaque"}],
+        tool_calls=[{"id": "c", "name": "execute", "args": {}}],
+    )
+    messages = [assistant, ToolMessage(id="b", tool_call_id="c", content="long result")]
+    refs = [{"id": "a"}, {"id": "b"}]
+    rows = working.anthropic_items(messages)
+    assert "opaque" not in json.dumps(rows)
+    rows[1]["content"] = "short"
+    edited = working.revision(json.dumps(rows).encode(), messages, refs, anthropic=True)
+    assert edited
+    replay = working.project(messages, edited)
+    assert replay[0] is assistant and replay[1].text == "short"
+    rows[0]["input"] = {"command": "changed"}
+    assert (
+        working.revision(json.dumps(rows).encode(), messages, refs, anthropic=True)
+        is None
+    )

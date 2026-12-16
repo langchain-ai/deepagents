@@ -56,21 +56,54 @@ def transcript(messages: Sequence[AnyMessage]) -> list[dict]:
     )
 
 
+def anthropic_items(messages: Sequence[AnyMessage]) -> list[dict]:
+    """Expose tool exchanges without putting signed thinking blocks in the sandbox."""
+    rows: list[dict] = []
+    for message in messages:
+        if isinstance(message, AIMessage):
+            rows.extend(
+                dict(
+                    type="tool_use",
+                    id=call["id"],
+                    name=call["name"],
+                    input=call["args"],
+                )
+                for call in message.tool_calls
+            )
+        elif isinstance(message, ToolMessage):
+            rows.append(
+                dict(
+                    type="tool_result",
+                    tool_use_id=message.tool_call_id,
+                    content=message.content,
+                )
+            )
+    return rows
+
+
 def revision(
-    raw: bytes, messages: Sequence[AnyMessage], refs: list[dict]
+    raw: bytes,
+    messages: Sequence[AnyMessage],
+    refs: list[dict],
+    *,
+    anthropic: bool = False,
 ) -> list[dict] | None:
     """Match whole assistant item groups and allow output edits without injecting calls."""
+    render = anthropic_items if anthropic else transcript
+    result_type, call_key, text_key = (
+        ("tool_result", "tool_use_id", "content")
+        if anthropic
+        else ("function_call_output", "call_id", "output")
+    )
     if len(raw) > LIMIT:
         return None
     try:
         rows = json.loads(raw)
-        if not isinstance(rows, list) or rows == transcript(messages):
+        if not isinstance(rows, list) or rows == render(messages):
             return None
         by_id = {m.id: m for m in messages if isinstance(m, (AIMessage, ToolMessage))}
         outputs = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
-        assistants = [
-            (m, transcript([m])) for m in messages if isinstance(m, AIMessage)
-        ]
+        assistants = [(m, render([m])) for m in messages if isinstance(m, AIMessage)]
         changed = {}
         pending = set()
         i = 0
@@ -78,13 +111,13 @@ def revision(
             row = rows[i]
             if not isinstance(row, dict):
                 return None
-            if row.get("type") == "function_call_output":
-                tool = outputs[row["call_id"]]
-                text = row["output"]
+            if row.get("type") == result_type:
+                tool = outputs[row[call_key]]
+                text = row[text_key]
                 if (
                     not isinstance(text, str)
                     or tool.id in changed
-                    or row != {**transcript([tool])[0], "output": text}
+                    or row != {**render([tool])[0], text_key: text}
                 ):
                     return None
                 text.encode()
@@ -144,7 +177,10 @@ class EditableContext(AgentMiddleware[Any]):
 
     state_schema = ContextState
 
-    def __init__(self, backend: LangSmithSandbox, session_dir: str) -> None:
+    def __init__(
+        self, backend: LangSmithSandbox, session_dir: str, *, anthropic: bool = False
+    ) -> None:
+        self.anthropic = anthropic
         directory = PurePosixPath(session_dir)
         if not directory.is_absolute() or ".." in directory.parts:
             raise ValueError(
@@ -194,7 +230,9 @@ class EditableContext(AgentMiddleware[Any]):
                 raw = result.output.encode()
                 if self.digest is None or sha256(raw).digest() == self.digest:
                     return {"working_context": write}
-                replacement = revision(raw, project(messages, refs), refs)
+                replacement = revision(
+                    raw, project(messages, refs), refs, anthropic=self.anthropic
+                )
                 if replacement is not None:
                     write["replace"] = replacement
         return {"working_context": write}
@@ -207,7 +245,10 @@ class EditableContext(AgentMiddleware[Any]):
         if state.get("_summarization_event") or request.messages != state["messages"]:
             return handler(request)
         messages = project(request.messages, state["working_context"]["refs"])
-        raw = json.dumps(transcript(messages), ensure_ascii=False).encode()
+        raw = json.dumps(
+            anthropic_items(messages) if self.anthropic else transcript(messages),
+            ensure_ascii=False,
+        ).encode()
         if self.backend.upload_files([(self.path, raw)])[0].error:
             raise RuntimeError("Cannot materialize working context")
         self.digest = sha256(raw).digest()

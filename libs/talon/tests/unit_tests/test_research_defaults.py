@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
@@ -41,41 +40,6 @@ def test_install_defaults_preserves_existing_files(tmp_path: Path) -> None:
     assert not list(existing.agents_dir.glob("*/AGENTS.md"))
 
 
-async def test_upgrade_preserves_concurrent_owner_edits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    custom = tmp_path / "agents/editor/AGENTS.md"
-    custom.parent.mkdir(parents=True)
-    custom.write_text("---\ndescription: Editor\nweb: true\n---\nEdit.")
-    changed = b"---\ndescription: Updated\n---\nOwner instructions."
-    read = Path.read_bytes
-
-    def read_during_edit(path: Path) -> bytes:
-        original = read(path)
-        if path == custom and original != changed:
-            path.write_bytes(changed)
-        return original
-
-    monkeypatch.setattr(Path, "read_bytes", read_during_edit)
-    runtime = DeepAgentRuntime(model=ToolModel(responses=[]), assistant_dir=tmp_path, env={})
-    await runtime.start()
-    try:
-        assert read(custom) == changed
-    finally:
-        await runtime.stop()
-
-
-async def test_upgrade_rejects_partial_delimiters_without_rewriting(tmp_path: Path) -> None:
-    definition = tmp_path / "agents/editor/AGENTS.md"
-    definition.parent.mkdir(parents=True)
-    original = b"---\ndescription: Editor\nweb: true\n--- trailing text\nEdit."
-    definition.write_bytes(original)
-    runtime = DeepAgentRuntime(model=ToolModel(responses=[]), assistant_dir=tmp_path, env={})
-    with pytest.raises(ValueError, match="Invalid or duplicate local subagent definition"):
-        await runtime.start()
-    assert definition.read_bytes() == original
-
-
 def test_interrupted_install_does_not_publish_partial_home(tmp_path, monkeypatch):
     config = TalonConfig("fresh", tmp_path / "fresh")
 
@@ -95,25 +59,10 @@ def test_interrupted_install_does_not_publish_partial_home(tmp_path, monkeypatch
     assert not list(config.agents_dir.glob("*/AGENTS.md"))
 
 
-def _custom_home(tmp_path: Path) -> tuple[Path, Path, Path]:
-    config = TalonConfig("assistant", tmp_path)
-    config.ensure_home()
-    instructions = tmp_path / "AGENTS.md"
-    instructions.write_text("Keep external-research in this example.")
-    path = config.agents_dir / "internal-research" / "AGENTS.md"
-    path.parent.mkdir()
-    path.write_text("---\ndescription: Custom\ntools: []\nweb: false\n---\nMy instructions")
-    public = config.agents_dir / "external-research" / "AGENTS.md"
-    public.parent.mkdir()
-    public.write_bytes(
-        b"---\r\ndescription: Public\r\ntools: [current_time, fetch_url]\r\nweb: true"
-        b"\r\nextra: 1\r\n---\r\n\r\nCustom prose.\r\n"
-    )
-    return instructions, path, public
-
-
-async def test_migrate_custom_web_tools_across_restarts(tmp_path: Path) -> None:
-    instructions, path, public = _custom_home(tmp_path)
+async def test_configured_web_tools_follow_availability(tmp_path: Path) -> None:
+    agent = tmp_path / "agents" / "reader" / "AGENTS.md"
+    agent.parent.mkdir(parents=True)
+    agent.write_text("---\ndescription: Reader\ntools: [fetch_url, web_search]\n---\nRead.")
     for enabled, key, expected in (
         (False, "key", []),
         (True, "key", ["fetch_url", "web_search"]),
@@ -131,20 +80,10 @@ async def test_migrate_custom_web_tools_across_restarts(tmp_path: Path) -> None:
         try:
             await runtime.reload_subagent_configuration()
             agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
-            assert agents["internal-research"] == []
-            assert agents["external-research"] == ["current_time", *expected]
+            assert agents["reader"] == expected
             assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
         finally:
             await runtime.stop()
-
-    assert instructions.read_text() == "Keep external-research in this example."
-    assert "web:" not in path.read_text()
-    assert yaml.safe_load(public.read_text().split("---")[1]) == {
-        "description": "Public",
-        "tools": ["current_time", "fetch_url", "web_search"],
-        "extra": 1,
-    }
-    assert public.read_bytes().endswith(b"---\r\n\r\nCustom prose.\r\n")
 
 
 @pytest.mark.parametrize("fixture", _FIXTURES[:4], ids=lambda item: item["surface"])

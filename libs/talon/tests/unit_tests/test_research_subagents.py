@@ -685,11 +685,10 @@ async def test_attachment_reload_and_invalid_edits_retain_effective_graph(tmp_pa
 
 
 @pytest.mark.parametrize("planner", [False, True])
-async def test_search_after_adding_a_tavily_key(
+async def test_delegate_web_search(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, planner: bool
 ) -> None:
-    path = _write_agent(tmp_path)
-    path.write_text(path.read_text().replace("tools: []", "web: true"))
+    _write_agent(tmp_path, "[fetch_url]")
     search = AIMessage(content="", tool_calls=[_call("web_search", query="guide")])
     task = _call("task", subagent_type="researcher", description="Find it", tools=["web_search"])
     parent = ToolModel(
@@ -702,10 +701,6 @@ async def test_search_after_adding_a_tavily_key(
         "tavily.TavilyClient.search",
         lambda _client, query, **_kwargs: {"results": [{"content": f"Evidence for {query}"}]},
     )
-    first = _runtime(tmp_path, monkeypatch, parent, child, include_web_tools=True, env={})
-    await first.start()
-    await first.stop()
-    upgraded = path.read_bytes()
     runtime = _runtime(
         tmp_path, monkeypatch, parent, child, include_web_tools=True, env={"TAVILY_API_KEY": "key"}
     )
@@ -725,7 +720,6 @@ async def test_search_after_adding_a_tavily_key(
         assert set(child._tools[0]) == {"fetch_url", "web_search"}
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
         assert agents["researcher"] == ["fetch_url"]
-        assert path.read_bytes() == upgraded
     finally:
         await runtime.stop()
 

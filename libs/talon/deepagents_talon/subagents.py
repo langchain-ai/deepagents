@@ -658,30 +658,24 @@ def _parse_local_subagent(path: Path, *, fallback_name: str) -> SubAgent | None:
     except (OSError, UnicodeDecodeError) as exc:
         logger.warning("Skipping Talon subagent %s: could not read file (%s)", path, exc)
         return None
-    parsed = _parse_frontmatter(content)
-    if parsed is None:
-        logger.warning("Skipping Talon subagent %s: missing or invalid YAML frontmatter", path)
-        return None
-    frontmatter, prompt = parsed
-    return _subagent_from_frontmatter(path, frontmatter, prompt, fallback_name)
-
-
-def _parse_frontmatter(content: str) -> tuple[dict[str, object], str] | None:
-    match = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---(?=[ \t]*(?:\r?\n|$))", content, re.DOTALL)
+    match = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", content, re.DOTALL)
     if match is None:
+        logger.warning("Skipping Talon subagent %s: missing YAML frontmatter", path)
         return None
     try:
-        settings = yaml.safe_load(match[1])
+        frontmatter = yaml.safe_load(match.group(1))
     except yaml.YAMLError:
+        logger.warning("Skipping Talon subagent %s: invalid YAML frontmatter", path)
         return None
-    if not isinstance(settings, dict):
-        return None
-    return settings, content[match.end() :]
+    return _subagent_from_frontmatter(path, frontmatter, match.group(2), fallback_name)
 
 
 def _subagent_from_frontmatter(
-    path: Path, frontmatter: dict[str, object], prompt: str, fallback_name: str
+    path: Path, frontmatter: object, prompt: str, fallback_name: str
 ) -> SubAgent | None:
+    if not isinstance(frontmatter, dict):
+        logger.warning("Skipping Talon subagent %s: frontmatter must be a mapping", path)
+        return None
     name, description, model = (
         frontmatter.get("name", fallback_name),
         frontmatter.get("description"),
@@ -703,7 +697,7 @@ def _subagent_from_frontmatter(
     }
     if model:
         subagent["model"] = model
-    _local_subagent_options(cast("LocalSubAgent", subagent), frontmatter)
+    _local_subagent_options(cast("LocalSubAgent", subagent), cast("dict[str, object]", frontmatter))
     return subagent
 
 

@@ -42,7 +42,6 @@ from langsmith import get_current_run_tree, get_tracing_context, trace, tracing_
 from deepagents_code.hooks.server_middleware import ServerHooksMiddleware
 from deepagents_code.tools import create_web_search_tool, fetch_url
 from deepagents_talon._files import ensure_private_directory
-from deepagents_talon._worker_migration import migrate_worker_defaults
 from deepagents_talon.attachments import stage_documents
 from deepagents_talon.authorization import set_authorization_handler
 from deepagents_talon.background import (
@@ -590,8 +589,6 @@ class DeepAgentRuntime:
 
     async def start(self) -> None:
         """Construct the Deep Agents graph."""
-        if self.assistant_dir is not None:
-            migrate_worker_defaults(self.assistant_dir, self._web_tools_map().keys())
         self._resolved_subagents = self._resolve_subagents()
         snapshot = self.approval_store.ensure()
         self._graph = self._create_graph(approvals=snapshot)

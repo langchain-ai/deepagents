@@ -647,14 +647,11 @@ Talon installs a default Main Agent `AGENTS.md`. With web tools enabled, the Mai
 Agent can use `fetch_url` directly and select it for Workers. A nonblank
 `TAVILY_API_KEY` also enables `web_search`. Disabling web tools removes both.
 
-On upgrade, Talon refreshes the Main Agent prompt and removes the bundled
-`internal-research` and `external-research` definitions only when each file
-matches a shipped version. Review any references to these roles in customized
-instructions yourself. Talon preserves custom prose and converts legacy
-`web: true` to the tools available on the first start with web access enabled.
-It drops `web: false`. Configured web tools stay inactive while unavailable
-and return when reenabled. Adding a key after migration makes search selectable
-without changing persistent attachments.
+Existing assistants keep their local instructions and agent definitions.
+To adopt the new defaults, remove unused `internal-research` and
+`external-research` definitions and update any instructions that refer to them.
+Replace `web: true` with explicit entries in `tools` for persistent access to
+`fetch_url` and `web_search`. Configured web tools stay inactive while unavailable.
 
 Prompts are not a sandbox: main filesystem/shell access, injected results, classification
 mistakes, shared runtime/credentials, and retrieval of private destinations remain

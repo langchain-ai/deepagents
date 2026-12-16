@@ -1122,24 +1122,24 @@ jobs:
           case "$HARBOR_AGENT_IMPL" in
             codex|claude-code|pi|copilot-cli) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
           esac
-          # Context windows for Fireworks models the CLIs don't recognize. Without
-          # them Pi and Copilot assume 128K, Codex 258K and Claude Code 200K, and each
-          # compacts early.
-          fireworks_context_window=null
-          case "$HARBOR_MODEL" in
-            fireworks:accounts/fireworks/models/glm-5p3) fireworks_context_window=1048573 ;;
-            fireworks:accounts/fireworks/models/kimi-k3p1-pro) fireworks_context_window=1048576 ;;
-          esac
+          # Context window and output limit from the model's LangChain profile,
+          # shared by every harness. Without them Pi and Copilot assume 128K,
+          # Codex 258K and Claude Code 200K for models they don't recognize, and
+          # each compacts early.
+          read -r context_window max_output < <(
+            uv run python "$GITHUB_WORKSPACE/.github/scripts/evals/model_limits.py" "$HARBOR_MODEL"
+          )
+          context_window=${context_window:-null} max_output=${max_output:-null}
+          echo "Model limits: context window $context_window, max output $max_output"
           # Codex defaults the `openai` provider to remote compaction, which
           # Fireworks lacks; a custom provider compacts locally instead.
-          codex_fireworks_config=$(jq -cn --arg url "$FIREWORKS_BASE_URL/v1" \
-            --argjson window "$fireworks_context_window" '{
+          codex_fireworks_config=$(jq -cn --arg url "$FIREWORKS_BASE_URL/v1" '{
             model_provider: "fireworks",
             model_providers: {fireworks: {
               name: "Fireworks", base_url: $url, env_key: "OPENAI_API_KEY",
               wire_api: "responses", capabilities: {remote_compaction: "unsupported"}
             }}
-          } + (if $window then {model_context_window: $window} else {} end)')
+          }')
           # Fireworks serves OpenAI Responses and Anthropic Messages, so each CLI
           # reaches it through its native protocol as a custom endpoint.
           case "$HARBOR_AGENT_IMPL:$model_provider" in
@@ -1150,21 +1150,8 @@ jobs:
                 --agent-env "OPENAI_BASE_URL=$FIREWORKS_BASE_URL/v1"
               )
               if [ "$HARBOR_AGENT_IMPL" = pi ]; then
-                agent_args+=(--agent-kwarg model_api=openai-responses --agent-kwarg max_output_tokens=262144)
-                if [ "$fireworks_context_window" != null ]; then
-                  agent_args+=(--agent-kwarg "context_window=$fireworks_context_window")
-                fi
-              elif [ "$HARBOR_AGENT_IMPL" = copilot-cli ]; then
-                # Copilot's limit covers the prompt alone, so reserve room for output.
-                copilot_max_output=65536
-                if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
-                  copilot_max_output=128000
-                fi
-                if [ "$fireworks_context_window" != null ]; then
-                  agent_env_args+=(--agent-env "COPILOT_PROVIDER_MAX_PROMPT_TOKENS=$((fireworks_context_window - copilot_max_output))")
-                fi
-                agent_env_args+=(--agent-env "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=$copilot_max_output")
-              else
+                agent_args+=(--agent-kwarg model_api=openai-responses)
+              elif [ "$HARBOR_AGENT_IMPL" = codex ]; then
                 codex_config=$codex_fireworks_config
               fi
               ;;
@@ -1176,23 +1163,35 @@ jobs:
                 --agent-env "ANTHROPIC_BASE_URL=$FIREWORKS_BASE_URL"
                 --agent-env CLAUDE_CODE_ALWAYS_ENABLE_EFFORT=1
               )
-              # Harbor forwards this from the host env; the CLI default is 32000.
-              export CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536
-              if [ "$fireworks_context_window" != null ]; then
-                agent_env_args+=(--agent-env "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$fireworks_context_window")
-              fi
-              if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
-                export CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000
-              fi
               ;;
           esac
-          # Copilot assumes a 128K prompt limit for models outside its catalog.
-          case "$HARBOR_AGENT_IMPL:$HARBOR_MODEL" in
-            copilot-cli:openai:gpt-6.1-sol)
-              agent_env_args+=(
-                --agent-env COPILOT_PROVIDER_MAX_PROMPT_TOKENS=922000
-                --agent-env COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=128000
-              )
+          # Each harness takes the profile limits under its own setting.
+          case "$HARBOR_AGENT_IMPL" in
+            codex)
+              if [ "$context_window" != null ]; then
+                [ -n "${codex_config:-}" ] || codex_config='{}'
+                codex_config=$(jq -c --argjson window "$context_window" \
+                  '. + {model_context_window: $window}' <<<"$codex_config")
+              fi
+              ;;
+            pi)
+              # Pi applies these to custom endpoints; built-in models keep its catalog.
+              [ "$context_window" = null ] || agent_args+=(--agent-kwarg "context_window=$context_window")
+              [ "$max_output" = null ] || agent_args+=(--agent-kwarg "max_output_tokens=$max_output")
+              ;;
+            claude-code)
+              [ "$context_window" = null ] || agent_env_args+=(--agent-env "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$context_window")
+              # Harbor forwards this from the host env; the CLI default is 32000.
+              [ "$max_output" = null ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS="$max_output"
+              ;;
+            copilot-cli)
+              # Copilot's limit covers the prompt alone, so reserve room for output.
+              if [ "$context_window" != null ] && [ "$max_output" != null ]; then
+                agent_env_args+=(
+                  --agent-env "COPILOT_PROVIDER_MAX_PROMPT_TOKENS=$((context_window - max_output))"
+                  --agent-env "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=$max_output"
+                )
+              fi
               ;;
           esac
           # Headless CLIs can start their first turn before task MCP servers

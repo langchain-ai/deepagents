@@ -42,7 +42,7 @@ def _run_row(run_id: str, harness: str = "bare", **overrides: Any) -> dict[str, 
         "harness": harness,
         "score": 0.6,
         "n_trials": 40,
-        "workflow": "📊 Evals - Harbor",
+        "branch": "me/evals/x",
         **overrides,
     }
 
@@ -168,7 +168,7 @@ def test_approved_run_is_published_with_who_approved_it(
     assert row["pr_number"] == 7
     assert row["published_at"]
     assert row["score"] == 0.6
-    assert row["workflow"] == "📊 Evals - Harbor"
+    assert row["branch"] == "me/evals/x"
     trials = [
         json.loads(line)
         for line in (tmp_path / "trials.jsonl").read_text().splitlines()

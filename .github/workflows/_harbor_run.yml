@@ -1027,7 +1027,7 @@ jobs:
               esac
               # The adapter defaults to flat $10/$1/$50 per M token prices; null
               # leaves cost unpriced rather than reporting made-up numbers.
-              agent_args=(--agent freehand.integrations.harbor:FreehandAgent
+              agent_args=(--agent deepagents_harbor.freehand:FreehandAgent
                 --agent-kwarg "api_base=$freehand_base"
                 --agent-kwarg "api_key_env=$freehand_key_env"
                 --agent-kwarg pricing_per_token=null)

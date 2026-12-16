@@ -646,8 +646,6 @@ class DeepAgentRuntime:
             model,
             interrupt_on,
             backend=self.backend,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
         )
         tools.append(self._attachment_tool(attachments))
         # The summarizer replacement lands in the Deep Agents summarizer's slot; the
@@ -684,8 +682,6 @@ class DeepAgentRuntime:
             model,
             interrupt_on,
             subagents=local_subagents,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in resolved if "graph_id" not in spec
             ],
@@ -1005,15 +1001,11 @@ class DeepAgentRuntime:
             checkpointer=self.checkpointer,
             subagent_contract=worker_contract,
             inherit_model_selection=True,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
         )
         planner_task_tools = TaskTools(
             model,
             interrupt_on,
             subagents=local_subagents,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self.eager_mcp_tool_limit,
             prepared=[
                 cast("CompiledSubAgent", spec) for spec in prepared if "graph_id" not in spec
             ],

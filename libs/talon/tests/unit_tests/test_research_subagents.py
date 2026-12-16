@@ -43,9 +43,11 @@ if TYPE_CHECKING:
 class ToolModel(FakeMessagesListChatModel):
     _seen: list = PrivateAttr(default_factory=list)
     _tools: list = PrivateAttr(default_factory=list)
+    _schemas: list[dict[str, object]] = PrivateAttr(default_factory=list)
 
     def bind_tools(self, tools, **_kwargs: object):
         self._tools.append([item.name for item in tools])
+        self._schemas.append({item.name: item.args_schema for item in tools})
         return self
 
     def _generate(self, messages, *args: object, **kwargs: object):
@@ -263,22 +265,7 @@ async def test_local_subagents_retain_mcp_protections(
     )
     child = ToolModel(
         responses=[
-            AIMessage(
-                content="", tool_calls=[_call("describe_mcp_tools", names=["remote_search"])]
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "call_mcp_tool",
-                        "id": "remote_search",
-                        "args": {
-                            "name": "remote_search",
-                            "arguments": {"query": "", "optional": ""},
-                        },
-                    }
-                ],
-            ),
+            AIMessage(content="", tool_calls=[_call("remote_search", query="", optional="")]),
             AIMessage(content="Research complete"),
         ]
     )
@@ -308,6 +295,9 @@ async def test_local_subagents_retain_mcp_protections(
     try:
         await runtime.invoke(AgentRequest("chat", "Research", authorization_handler=authorize))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
+        assert "remote_search" not in parent._tools[0]
+        assert "call_mcp_tool" in parent._tools[0]
+        assert child._schemas[0] == {"remote_search": remote.args_schema}
         assert received == [("", "default")]
         message = child._seen[-1][-1]
         assert message.status == ("error" if fail else "success")
@@ -608,7 +598,9 @@ async def test_task_requires_valid_selection(tmp_path, monkeypatch, selection, e
 
 
 @pytest.mark.parametrize("protected", [False, True])
-async def test_named_task_adds_tools_without_changing_defaults(tmp_path, monkeypatch, protected):
+async def test_named_task_adds_mcp_tools_for_one_invocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, protected: bool
+) -> None:
     path = _write_agent(tmp_path, "[first]")
     original = path.read_text()
     effects = []
@@ -625,6 +617,9 @@ async def test_named_task_adds_tools_without_changing_defaults(tmp_path, monkeyp
         effects.append("second")
         return "Source: additional"
 
+    first.metadata = {MCP_TOOL_METADATA_KEY: True}
+    second.metadata = {MCP_TOOL_METADATA_KEY: True}
+    unselected = second.model_copy(update={"name": "unselected"})
     child = ToolModel(
         responses=[
             AIMessage(content="", tool_calls=[_call("first")]),
@@ -663,7 +658,8 @@ async def test_named_task_adds_tools_without_changing_defaults(tmp_path, monkeyp
         monkeypatch,
         parent,
         child,
-        tools=[first, second],
+        tools=[first, second, unselected],
+        env={},
         approval_store=store,
     )
     await runtime.start()
@@ -671,15 +667,19 @@ async def test_named_task_adds_tools_without_changing_defaults(tmp_path, monkeyp
         await runtime.invoke(AgentRequest("chat", "Research"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert effects == (["first"] if protected else ["first", "second"])
-        assert set(child._tools[0]) == {"first", "second"}
+        assert "call_mcp_tool" in parent._tools[0]
+        assert {"first", "second", "unselected"}.isdisjoint(parent._tools[0])
+        assert {tuple(sorted(names)) for names in child._tools} == {("first", "second")}
         assert "Answer the delegated question." in str(child._seen[0][0])
         if protected:
             assert "needs tool approval" in str(runtime.background.results("chat"))
         child.i = 0
+        child._tools.clear()
         await runtime.invoke(AgentRequest("chat", "Research again"))
         await asyncio.gather(*(job.worker for job in runtime.background._jobs.values()))
         assert effects == (["first", "first"] if protected else ["first", "second", "first"])
-        assert child._tools[-1] == ["first"]
+        assert {tuple(names) for names in child._tools} == {("first",)}
+        assert child._seen[-1][-1].status == "error"
         assert path.read_text() == original
         assert next(
             item for item in (await _inventory(runtime))["agents"] if item["name"] == "researcher"

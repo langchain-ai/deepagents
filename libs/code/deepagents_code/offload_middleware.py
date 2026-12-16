@@ -1120,11 +1120,6 @@ class CLICompactionMiddleware(SummarizationToolMiddleware):
         tokens = summarization._count_tokens(
             messages, request.system_message, request.tools
         )
-        messages, modified = summarization._truncate_args(messages, tokens)
-        if modified:
-            tokens = summarization._count_tokens(
-                messages, request.system_message, request.tools
-            )
         if (
             not summarization._should_summarize(messages, tokens)
             or summarization._determine_cutoff_index(messages) <= 0

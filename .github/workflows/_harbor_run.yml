@@ -609,7 +609,7 @@ jobs:
         run: echo "HARBOR_LANGSMITH_DATASET_NAME=drbench-app" >> "$GITHUB_ENV"
 
       - name: "✂️ Prune agent provider deps to selected model"
-        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && matrix.agent_impl != 'copilot-cli' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' && inputs.agent_impl != 'copilot-cli' }}
+        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && matrix.agent_impl != 'copilot-cli' && matrix.agent_impl != 'antigravity' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' && inputs.agent_impl != 'copilot-cli' && inputs.agent_impl != 'antigravity' }}
         # The agent loads its model via init_chat_model, which lazily imports
         # only the provider matching HARBOR_MODEL. langgraph.json ships every
         # provider (for local `langgraph dev`); a single job needs just one, so
@@ -1007,6 +1007,34 @@ jobs:
                 copilot-cli:openai|copilot-cli:fireworks) agent_args+=(--api-format openai_responses) ;;
               esac
               ;;
+            antigravity)
+              if [ "$HARBOR_BRANCH" != current ]; then
+                echo "::error::$HARBOR_AGENT_IMPL does not support branch overlays"; exit 1
+              fi
+              model_provider="${HARBOR_MODEL%%:*}"
+              agent_args=(--agent antigravity-cli)
+              reasoning_args=()
+              if [ -n "$HARBOR_REASONING_EFFORT" ]; then
+                reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT")
+              fi
+              # agy speaks Gemini natively. Other providers go through its gateway
+              # mode over Chat Completions; agy appends /v1/chat/completions to the
+              # gateway URL, so these are the hosts without /v1.
+              agy_gateway=""
+              case "$model_provider" in
+                google_genai) ;;
+                openai)     agy_gateway="${OPENAI_BASE_URL%/v1}" ;;
+                fireworks)  agy_gateway="$FIREWORKS_BASE_URL" ;;
+                anthropic)  agy_gateway="https://api.anthropic.com" ;;
+                openrouter) agy_gateway="https://openrouter.ai/api" ;;
+                baseten)    agy_gateway="https://inference.baseten.co" ;;
+                groq)       agy_gateway="https://api.groq.com/openai" ;;
+                xai)        agy_gateway="https://api.x.ai" ;;
+                nvidia)     agy_gateway="https://integrate.api.nvidia.com" ;;
+                ollama)     agy_gateway="$OLLAMA_HOST" ;;
+                *) echo "::warning::$HARBOR_AGENT_IMPL has no endpoint for $model_provider models; this run may fail" ;;
+              esac
+              ;;
             *)
               AGENT_IMPL="$HARBOR_AGENT_IMPL" python3 \
                 "$GITHUB_WORKSPACE/.github/scripts/evals/validate_agent_graph.py" \
@@ -1121,6 +1149,22 @@ jobs:
           agent_model="$HARBOR_MODEL"
           case "$HARBOR_AGENT_IMPL" in
             codex|claude-code|pi|copilot-cli) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
+            antigravity)
+              if [ -z "$agy_gateway" ]; then
+                agent_model="gemini/${HARBOR_MODEL#*:}"
+              else
+                # Harbor splits only some provider prefixes off (not fireworks or
+                # nvidia); `openai/` always splits and leaves the full model ID.
+                agent_model="openai/${HARBOR_MODEL#*:}"
+                # The provider's own key, under the name agy's gateway reads.
+                provider_key="$(tr '[:lower:]' '[:upper:]' <<<"$model_provider")_API_KEY"
+                agent_env_args+=(
+                  --agent-env "AGY_LLM_GATEWAY_URL=$agy_gateway"
+                  --agent-env AGY_LLM_GATEWAY_WIRE_PROTOCOL=openai
+                  --agent-env "AGY_LLM_GATEWAY_API_KEY=\${$provider_key}"
+                )
+              fi
+              ;;
           esac
           # Context windows for Fireworks models the CLIs don't recognize. Without
           # them Pi and Copilot assume 128K, Codex 258K and Claude Code 200K, and each

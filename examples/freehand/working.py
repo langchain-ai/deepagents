@@ -187,6 +187,8 @@ class EditableContext(AgentMiddleware[Any]):
                 "Session directory must be an absolute sandbox path without .."
             )
         self.digest: bytes | None = None
+        self.visible: list[AnyMessage] = []
+        self.visible_refs: list[dict] = []
         self.backend = backend
         self.path = str(directory / "context.json")
         result = backend.execute(
@@ -221,7 +223,6 @@ class EditableContext(AgentMiddleware[Any]):
         if not start:
             write["replace"] = []
         elif isinstance(messages[-1], ToolMessage):
-            refs = context["refs"]
             path = shlex.quote(self.path)
             result = self.backend.execute(
                 f"test -f {path} && head -c {LIMIT + 1} {path}", timeout=5
@@ -231,7 +232,7 @@ class EditableContext(AgentMiddleware[Any]):
                 if self.digest is None or sha256(raw).digest() == self.digest:
                     return {"working_context": write}
                 replacement = revision(
-                    raw, project(messages, refs), refs, anthropic=self.anthropic
+                    raw, self.visible, self.visible_refs, anthropic=self.anthropic
                 )
                 if replacement is not None:
                     write["replace"] = replacement
@@ -242,11 +243,28 @@ class EditableContext(AgentMiddleware[Any]):
     ) -> ModelResponse:
         state = cast(ContextState, request.state)
         self.digest = None
-        if state.get("_summarization_event") or request.messages != state["messages"]:
-            return handler(request)
-        messages = project(request.messages, state["working_context"]["refs"])
+        canonical = {m.id for m in state["messages"]}
+        split = next(
+            (
+                i
+                for i, m in enumerate(request.messages)
+                if m.id is not None and m.id in canonical
+            ),
+            len(request.messages),
+        )
+        prefix, tail = request.messages[:split], request.messages[split:]
+        ids = {m.id for m in tail}
+        if None in ids or not ids <= canonical:
+            raise ValueError("Cannot reconcile the effective message history")
+        self.visible_refs = [
+            ref for ref in state["working_context"]["refs"] if ref["id"] in ids
+        ]
+        self.visible = project(tail, self.visible_refs)
+        messages = [*prefix, *self.visible]
         raw = json.dumps(
-            anthropic_items(messages) if self.anthropic else transcript(messages),
+            anthropic_items(self.visible)
+            if self.anthropic
+            else transcript(self.visible),
             ensure_ascii=False,
         ).encode()
         if self.backend.upload_files([(self.path, raw)])[0].error:

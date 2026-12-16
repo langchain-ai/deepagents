@@ -184,3 +184,57 @@ def test_anthropic_edit_preserves_signed_history() -> None:
         working.revision(json.dumps(rows).encode(), messages, refs, anthropic=True)
         is None
     )
+
+
+def test_edit_after_recovery() -> None:
+    backend = Mock()
+    backend.execute.return_value = Mock(exit_code=0)
+    backend.upload_files.return_value = [Mock(error=None)]
+    context = working.EditableContext(backend, "/agent")
+
+    def exchange(key: str) -> list:
+        return [
+            AIMessage(
+                id=key,
+                content="",
+                tool_calls=[{"id": key, "name": "execute", "args": {}}],
+            ),
+            ToolMessage(id=key + "-out", tool_call_id=key, content=key),
+        ]
+
+    old = exchange("old")
+    kept = exchange("kept")
+    summary = HumanMessage(content="protected summary")
+    history = old + kept
+    state: working.ContextState = {
+        "messages": history,
+        "working_context": {
+            "cursor": "kept-out",
+            "refs": [{"id": m.id} for m in history],
+        },
+    }
+    request = Mock(state=state, messages=[summary, *kept])
+    context.wrap_model_call(request, Mock())
+    rows = json.loads(backend.upload_files.call_args.args[0][0][1])
+    assert len(rows) == 2 and rows[-1]["output"] == "kept"
+    rows[-1]["output"] = "short"
+    backend.execute.return_value = Mock(
+        exit_code=0, truncated=False, output=json.dumps(rows)
+    )
+    new = exchange("edit")
+    state["messages"] = history + new
+    request.state = {
+        **state,
+        "_summarization_event": {"summary_message": summary, "cutoff_index": 2},
+    }
+    write = context.before_model(state, Mock())
+    assert write is not None
+    state["working_context"] = working.reduce_context(
+        state["working_context"], [write["working_context"]]
+    )
+    request.state["working_context"] = state["working_context"]
+    request.messages = [summary, *kept, *new]
+    context.wrap_model_call(request, Mock())
+    sent = request.override.call_args.kwargs["messages"]
+    assert [m.text for m in sent] == ["protected summary", "", "short", "", "edit"]
+    assert history[-1].text == "kept"

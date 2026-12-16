@@ -303,9 +303,8 @@ async def test_pre_compact_runs_only_when_shortened_history_still_compacts(
             else middleware.wrap_model_call(request, MagicMock(return_value=reply))
         )
 
-    update = (
-        response.command.update if isinstance(response, ExtendedModelResponse) else None
-    )
+    command = response.command if isinstance(response, ExtendedModelResponse) else None
+    update = command.update if command is not None else None
     assert (isinstance(update, dict) and "_summarization_event" in update) is compacts
     assert invoke_hook.called is compacts
 

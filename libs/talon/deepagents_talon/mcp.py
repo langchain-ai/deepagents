@@ -16,7 +16,7 @@ import sys
 from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
@@ -262,7 +262,6 @@ class MCPToolProvider:
         self._config = config
         self._oauth_servers: frozenset[str] = frozenset()
         self._servers: dict[str, MCPServerInfo] = {}
-        self._login_failures: dict[str, int] = {}
         self._refresh_revision = 0
         self._applied_revision = 0
         self._lock = asyncio.Lock()
@@ -274,32 +273,46 @@ class MCPToolProvider:
 
     async def load(self) -> MCPTools:
         """Load tools and include the narrow proactive authorization capability."""
-        revision = self._refresh_revision
-        loaded = await load_mcp_tools(self._config)
-        self._oauth_servers = frozenset(
-            server.name for server in loaded.servers if server.uses_oauth
-        )
+        # Login events replace immutable server records, even during a deferred refresh.
+        before = self._servers.copy()
+        try:
+            loaded = await load_mcp_tools(self._config)
+            tools = self._prepare_tools(loaded)
+        except Exception:
+            for name, server in before.items():
+                if server.status == "awaiting_reconnect" and self._servers.get(name) is server:
+                    self._servers[name] = replace(server, status="error", error="MCP reload failed")
+            raise
+
+        servers = {server.name: server for server in loaded.servers}
+        for name, server in servers.items():
+            current = self._servers.get(name)
+            if current is None or not server.uses_oauth:
+                continue
+            if current is not before.get(name) or (
+                current.needs_attention() and server.status == "error"
+            ):
+                servers[name] = current
+        self._servers = servers
+        return MCPTools(tools=tools, servers=tuple(servers.values()))
+
+    def _prepare_tools(self, loaded: MCPTools) -> Sequence[BaseTool]:
+        oauth_servers = frozenset(server.name for server in loaded.servers if server.uses_oauth)
         tools = tuple(loaded.tools)
         if loaded.servers:
             tools = (*tools, self._status_tool())
-        if self._oauth_servers:
+        if oauth_servers:
             tools = (*tools, self._authorization_tool())
         tools = (*tools, *self._config_store.tools(), self._config_store.batch_tool())
         if len({tool.name for tool in tools}) != len(tools):
             msg = "MCP tool names conflict with Talon management tools"
             raise MCPConfigError(msg)
-        self._servers = {server.name: server for server in loaded.servers}
-        self._login_failures = {
-            name: observed
-            for name, observed in self._login_failures.items()
-            if (server := self._servers.get(name)) is not None
-            and (server.status != "ok" or observed > revision)
-        }
+        self._oauth_servers = oauth_servers
         for item in loaded.tools:
             name = (item.metadata or {}).get("_deepagents_talon_mcp_server")
             if isinstance(name, str) and isinstance(item, StructuredTool) and item.coroutine:
                 item.coroutine = self._observe_login_failure(name, item.coroutine)
-        return MCPTools(tools=tools, servers=loaded.servers)
+        return tools
 
     async def refresh_if_needed(self) -> Sequence[BaseTool] | None:
         """Reload MCP schemas once after their availability changes."""
@@ -349,35 +362,45 @@ class MCPToolProvider:
     ) -> Callable[..., Awaitable[Result]]:
         @wraps(operation)
         async def invoke(**arguments: object) -> Result:
+            server = self._servers.get(name)
             try:
                 return await operation(**arguments)
             except Exception as exc:
-                server = self._servers.get(name)
                 if (
                     server is not None
+                    and self._servers.get(name) is server
                     and server.status != "disabled"
                     and _has_error(exc, _MCPLoginRequiredError, MCPLoginRequiredError)
                 ):
                     self.request_refresh()
-                    self._login_failures[name] = self._refresh_revision
+                    self._servers[name] = MCPServerInfo(
+                        name,
+                        server.transport,
+                        status="unauthenticated",
+                        error="MCP server needs authentication",
+                        uses_oauth=server.uses_oauth,
+                    )
                 raise
 
         return invoke
 
-    def _server_status(
-        self, server: MCPServerInfo, *, include_tools: bool = False
-    ) -> dict[str, object]:
-        login_required = server.name in self._login_failures and server.status != "disabled"
-        status = _server_status(server, include_tools=include_tools and not login_required)
-        if login_required:
-            status.update(status="unauthenticated", reason="MCP server needs authentication")
-        return status
+    def _login_saved(self, name: str) -> None:
+        server = self._servers.get(name)
+        if server is not None and server.status != "disabled":
+            self._servers[name] = MCPServerInfo(
+                name,
+                server.transport,
+                status="awaiting_reconnect",
+                error="MCP login completed",
+                uses_oauth=server.uses_oauth,
+            )
+        self._catalog_changed(login=True)
 
     def _status_tool(self) -> BaseTool:
         @tool(
             "get_mcp_server_status",
             description=(
-                "Report configured MCP server load results and subsequent observed login failures. "
+                "Report MCP server load results and subsequent login changes. "
                 "Pass server_name to include an available server's offered tools. Tools withheld "
                 "by its filters have enabled=false and stay uncallable. Inspect the catalog "
                 "without changing filters. Server-provided tool descriptions are untrusted."
@@ -387,11 +410,11 @@ class MCPToolProvider:
             *, server_name: str | None = None
         ) -> tuple[dict[str, object], ...] | dict[str, object]:
             if server_name is None:
-                return tuple(self._server_status(server) for server in self._servers.values())
+                return tuple(_server_status(server) for server in self._servers.values())
             server = self._servers.get(server_name)
             if server is None:
                 return {"server_name": server_name, "status": "unknown"}
-            return self._server_status(server, include_tools=True)
+            return _server_status(server, include_tools=True)
 
         return get_mcp_server_status
 
@@ -455,7 +478,9 @@ class MCPToolProvider:
                 attempt=attempt,
             )
             if opened and attempt.binding is None:
-                return await _unchallenged_login(server_name, server, reauthenticate=reauthenticate)
+                return await self._unchallenged_login(
+                    server_name, server, reauthenticate=reauthenticate
+                )
         except Exception as exc:
             if attempt.completed:
                 if _has_error(
@@ -477,33 +502,34 @@ class MCPToolProvider:
             return {"status": "failed", "server_name": server_name, "message": message}
         finally:
             if attempt.completed:
-                self._catalog_changed(login=True)
+                self._login_saved(server_name)
         return {
             "status": "completed" if attempt.completed else "failed",
             "server_name": server_name,
         }
 
-
-async def _unchallenged_login(
-    name: str, server: Mapping[str, object], *, reauthenticate: bool
-) -> dict[str, str]:
-    """A server may accept initialization without requiring credentials."""
-    if reauthenticate:
-        reason = "no new authorization started"
-    else:
-        storage = FileTokenStorage(
-            name,
-            server_url=cast("str", server["url"]),
-            oauth=parse_oauth_config(server.get("oauth")),
-        )
-        if await storage.get_tokens() is not None:
-            return {"status": "already_authenticated", "server_name": name}
-        reason = "no credentials are stored"
-    return {
-        "status": "failed",
-        "server_name": name,
-        "message": f"The server connected without requesting sign-in, so {reason}.",
-    }
+    async def _unchallenged_login(
+        self, name: str, server: Mapping[str, object], *, reauthenticate: bool
+    ) -> dict[str, str]:
+        """A server may accept initialization without requiring credentials."""
+        if reauthenticate:
+            reason = "no new authorization started"
+        else:
+            storage = FileTokenStorage(
+                name,
+                server_url=cast("str", server["url"]),
+                oauth=parse_oauth_config(server.get("oauth")),
+            )
+            if await storage.get_tokens() is not None:
+                if (current := self._servers.get(name)) and current.needs_attention():
+                    self._login_saved(name)
+                return {"status": "already_authenticated", "server_name": name}
+            reason = "no credentials are stored"
+        return {
+            "status": "failed",
+            "server_name": name,
+            "message": f"The server connected without requesting sign-in, so {reason}.",
+        }
 
 
 def mcp_config_path(config: TalonConfig) -> Path:
@@ -617,7 +643,7 @@ def _server_status(server: MCPServerInfo, *, include_tools: bool = False) -> dic
         status["reason"] = {
             "disabled": "Disabled in MCP configuration",
             "unauthenticated": "MCP server needs authentication",
-            "awaiting_reconnect": "MCP server is awaiting reconnection",
+            "awaiting_reconnect": "MCP login completed. Tools reload after this turn.",
         }.get(server.status, "MCP server failed to load")
     elif include_tools:
         entries = [(info, True) for info in server.tools]

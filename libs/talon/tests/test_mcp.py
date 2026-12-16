@@ -360,9 +360,12 @@ async def test_mcp_status_schema_is_stable_across_status_changes(
     assert schemas[0] == schemas[1]
 
 
+@pytest.mark.parametrize("login", [False, True])
 async def test_mcp_status_tracks_background_login_failure_until_successful_reload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    login: bool,
 ) -> None:
     async def read(**_arguments: object) -> str:
         detail = "transport failure"
@@ -403,9 +406,70 @@ async def test_mcp_status_tracks_background_login_failure_until_successful_reloa
     assert await provider.refresh_if_needed() is not None
     assert status.invoke({}) == (login_required,)
 
+    if login:
+
+        async def open_session(_client: object) -> None:
+            pass
+
+        monkeypatch.setattr(mcp, "_open_mcp_session", open_session)
+        result = await provider._authenticate("remote", "call")
+        assert result["status"] == "already_authenticated"
+        assert status.invoke({})[0]["status"] == "awaiting_reconnect"
+
     available = True
     await provider.reload()
     assert status.invoke({}) == (ok,)
+
+
+@pytest.mark.parametrize("reload_fails", [False, True])
+async def test_login_waits_for_reload_started_after_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, reload_fails: bool
+) -> None:
+    path = tmp_path / "oauth.mcp.json"
+    _write_config(path, {"notion": {"url": "https://mcp.example", "auth": "oauth"}})
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}))
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _no_tokens())
+    status = next(t for t in (await provider.load()).tools if t.name == "get_mcp_server_status")
+    assert status.invoke({})[0]["status"] == "unauthenticated"
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stale_tokens(_storage: FileTokenStorage) -> None:
+        started.set()
+        await release.wait()
+
+    async def login(_client: object) -> None:
+        attempt = current_authorization_attempt()
+        assert attempt is not None
+        attempt.binding = AuthorizationBinding(
+            "notion", "call", asyncio.get_running_loop().time() + 30
+        )
+        attempt.completed = True
+        monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _stored_tokens())
+
+    monkeypatch.setattr(mcp, "_open_mcp_session", login)
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", stale_tokens)
+    with track_mcp_changes(interactive=True):
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(provider.reload())
+            await started.wait()
+            try:
+                result = await provider._authenticate("notion", "call")
+                assert result["status"] == "completed"
+                assert status.invoke({})[0]["status"] == "awaiting_reconnect"
+            finally:
+                release.set()
+        assert status.invoke({})[0]["status"] == "awaiting_reconnect"
+
+    if reload_fails:
+        path.write_text("{", encoding="utf-8")
+        with pytest.raises(MCPConfigError):
+            await provider.refresh_if_needed()
+        assert status.invoke({})[0]["status"] == "error"
+    else:
+        assert await provider.refresh_if_needed() is not None
+        assert status.invoke({})[0]["status"] == "ok"
 
 
 async def test_mcp_edits_refresh_once_at_turn_end(tmp_path: Path) -> None:

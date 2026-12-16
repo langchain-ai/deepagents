@@ -54,6 +54,8 @@ def test_model_request_and_grading(arm: str, monkeypatch: pytest.MonkeyPatch) ->
             assert "do not use newlines" in description
         prompt = model.invoke.call_args.args[0][0].text.strip()
         if arm == "editable":
+            assert not prompt
+            prompt = responses.model_kwargs["instructions"]
             assert "Nothing else is decided for you" in prompt
             assert "Good context management" in prompt
             assert "Cached input tokens still count" not in prompt
@@ -201,3 +203,9 @@ def test_freehand_footer():
             usage.status(400, freehand=True)
             == "[harness] turn 2 | context 300,000 tokens | total in 400,000 (cached 100,000) out 200 | $5.57 | 1.5 min elapsed"
         )
+
+
+def test_other_provider_uses_native_defaults() -> None:
+    with patch.object(runner, "init_chat_model") as init:
+        runner.trial_model("anthropic:fixture")
+    init.assert_called_once_with("anthropic:fixture")

@@ -22,8 +22,9 @@ from langchain.agents.middleware import (
     ModelResponse,
     wrap_model_call,
 )
+from langchain.chat_models import init_chat_model
+from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
-from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langsmith.sandbox import SandboxClient
@@ -64,6 +65,24 @@ def describe_commands(
     return handler(request.override(tools=tools))
 
 
+def trial_model(model: str, instructions: str | None = None) -> BaseChatModel:
+    """Keep Responses-specific options off other providers' requests."""
+    if not model.startswith("openai:"):
+        return init_chat_model(model)
+    options = {"prompt_cache_key": str(uuid4())}
+    if instructions:
+        options["instructions"] = instructions
+    return init_chat_model(
+        model,
+        use_responses_api=True,
+        reasoning={"effort": "high"},
+        store=False,
+        include=["reasoning.encrypted_content"],
+        output_version="responses/v1",
+        model_kwargs=options,
+    )
+
+
 def build_agent(
     model: str,
     backend: LangSmithSandbox,
@@ -73,21 +92,11 @@ def build_agent(
     feedback: TrialUsage | None = None,
 ) -> CompiledStateGraph:
     """Use overflow recovery without routine summarization for editable trials."""
-    if not model.startswith("openai:"):
-        raise ValueError("All arms require an openai: Responses model")
-    responses = ChatOpenAI(
-        model=model.removeprefix("openai:"),
-        use_responses_api=True,
-        reasoning={"effort": "high"},
-        store=False,
-        include=["reasoning.encrypted_content"],
-        output_version="responses/v1",
-        model_kwargs={"prompt_cache_key": str(uuid4())},
-    )
     if not minimal:
         return create_deep_agent(
-            model=responses, backend=backend, checkpointer=InMemorySaver()
+            model=trial_model(model), backend=backend, checkpointer=InMemorySaver()
         )
+    instructions = None
     prompt = PROMPT
     middleware: list[AgentMiddleware] = []
     if editable:
@@ -105,8 +114,12 @@ def build_agent(
             "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. "
             "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."
         )
+        if model.startswith("openai:"):
+            instructions, prompt = prompt + "\n\n", ""
         middleware = [
-            SummarizationMiddleware(model=responses, backend=backend, trigger=None),
+            SummarizationMiddleware(
+                model=trial_model(model), backend=backend, trigger=None
+            ),
             context,
             describe_commands,
         ]
@@ -133,7 +146,7 @@ def build_agent(
         ),
     )
     return create_deep_agent(
-        model=responses,
+        model=trial_model(model, instructions),
         backend=backend,
         middleware=middleware,
         checkpointer=InMemorySaver(),

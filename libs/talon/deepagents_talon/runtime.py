@@ -648,7 +648,6 @@ class DeepAgentRuntime:
             backend=self.backend,
             inherit_model_selection=True,
         )
-        tools.append(self._attachment_tool(attachments))
         # The summarizer replacement lands in the Deep Agents summarizer's slot; the
         # selection middleware still swaps the model for everything after it.
         default_model = (
@@ -689,6 +688,7 @@ class DeepAgentRuntime:
             ],
             backend=self.backend,
         )
+        tools.append(self._attachment_tool(attachments, task_tools))
         middleware.append(task_tools)
         middleware.append(background)
         diagnostics = ContextDoctor(
@@ -868,49 +868,6 @@ class DeepAgentRuntime:
             local_subagents.append(local)
         return resolved, local_subagents
 
-    def _planner_attachment_tool(
-        self, attachments: list[Attachment], task_tools: TaskTools
-    ) -> BaseTool:
-        @tool
-        async def get_agent_tools(
-            worker: str | None = None, query: str | None = None
-        ) -> dict[str, object]:
-            """List Planner Workers, or inspect a named Worker and search its launchable tools.
-
-            Omit both inputs to list roles. Pass worker to see configured attachments
-            and add keyword query (+term is required) for up to 10 selectable matches.
-            Use exact matching names in task(tools=[...]); attached tools need not be added.
-            Empty matches mean no hits; null means launch-time selection is unavailable.
-            """
-            if worker is None:
-                if query is not None:
-                    return {"error": "Specify a worker name to search for tools."}
-                return {
-                    "agents": [
-                        {"name": item["name"], "mode": item["mode"]} for item in attachments
-                    ],
-                    "current_turn_uses_previous_graph": attachments
-                    is not self._planner_attachments,
-                }
-            attachment = next((item for item in attachments if item["name"] == worker), None)
-            if attachment is None:
-                return {"error": "Unknown worker. Omit inputs to list available workers."}
-            result: dict[str, object] = {"worker": worker, "attached_tools": attachment["tools"]}
-            if query is not None:
-                if not query.strip():
-                    return {"error": "Provide a non-empty keyword query."}
-                result["selectable_matches"] = (
-                    [
-                        {**match, "summary": _catalog_description(match["summary"])}
-                        for match in task_tools.search_selectable_tools(query, 10)
-                    ]
-                    if "selectable_tools" in attachment
-                    else None
-                )
-            return result
-
-        return get_agent_tools
-
     def _planner_middleware(
         self,
         *,
@@ -999,7 +956,7 @@ class DeepAgentRuntime:
         )
         tools = [
             *self._build_planner_tools(),
-            self._planner_attachment_tool(attachments, planner_task_tools),
+            self._attachment_tool(attachments, planner_task_tools, planner=True),
         ]
         middleware = self._planner_middleware(
             default_model=default_model,
@@ -1611,33 +1568,67 @@ class DeepAgentRuntime:
             self._resolved_subagents = replacement
             self._graph = graph
 
-    def _attachment_tool(self, attachments: list[Attachment]) -> BaseTool:
-        @tool
-        async def get_agent_tools() -> dict[str, object]:
-            """Inspect active tool attachments without credentials or prompt contents.
+    def _attachment_tool(
+        self, attachments: list[Attachment], task_tools: TaskTools, *, planner: bool = False
+    ) -> BaseTool:
+        workers = {item["name"]: item for item in attachments if item["mode"] != "conversation"}
 
-            Each agent's `tools` are what its configuration attached; only the names in
-            its `selectable_tools` can be passed to task(tools=[...]). The two lists come
-            from different catalogs, so a name in one may be absent from the other.
-            Null tools mean an opaque compiled/remote agent has not been inspected.
-            Saved edits require reload. Running turns and tasks retain old capabilities;
-            use list_subagents and cancel_subagent before claiming revocation is complete.
+        @tool
+        async def get_agent_tools(
+            worker: str | None = None, query: str | None = None
+        ) -> dict[str, object]:
+            """Inspect configured Worker tools or search for additions to task(tools=[...]).
+
+            Defaults to worker. Omit both inputs for agent and graph status. Use a
+            keyword query (+term is required) for up to 10 selectable matches.
+            Empty matches mean no hits. Null means selection is unavailable.
+            Known names can be passed directly to task without searching first.
             """
-            try:
-                resolved = await asyncio.to_thread(self._resolve_subagents)
-            except Exception:  # noqa: BLE001  # never return configuration contents
-                changed = True
-            else:
-                changed = resolved != self._resolved_subagents
-            return {
-                "agents": attachments,
-                "latest_agents": self._attachments,
-                "saved_changes_inactive": changed or self._mcp_reload_failed,
-                "current_turn_uses_previous_graph": attachments is not self._attachments,
-                "running_tasks": "Running turns and tasks retain their original capabilities.",
-            }
+            name = "worker" if worker is None else worker
+            attachment = workers.get(name)
+            if attachment is None:
+                return {"error": "Unknown worker. Omit inputs to list available workers."}
+            result: dict[str, object] = {"worker": name, "attached_tools": attachment["tools"]}
+            if worker is None and query is None:
+                result.update(await self._attachment_status(attachments, planner=planner))
+            if query is not None:
+                if not query.strip():
+                    return {"error": "Provide a non-empty keyword query."}
+                attached = set(attachment["tools"] or ())
+                result["selectable_matches"] = (
+                    [
+                        {**match, "summary": _catalog_description(match["summary"])}
+                        for match in task_tools.search_selectable_tools(query, 10 + len(attached))
+                        if match["name"] not in attached
+                    ][:10]
+                    if "selectable_tools" in attachment
+                    else None
+                )
+            return result
 
         return get_agent_tools
+
+    async def _attachment_status(
+        self, attachments: list[Attachment], *, planner: bool
+    ) -> dict[str, object]:
+        if planner:
+            return {
+                "agents": [{"name": item["name"], "mode": item["mode"]} for item in attachments],
+                "current_turn_uses_previous_graph": attachments is not self._planner_attachments,
+            }
+        try:
+            resolved = await asyncio.to_thread(self._resolve_subagents)
+        except Exception:  # noqa: BLE001  # never return configuration contents
+            changed = True
+        else:
+            changed = resolved != self._resolved_subagents
+        return {
+            "agents": attachments,
+            "latest_agents": self._attachments,
+            "saved_changes_inactive": changed or self._mcp_reload_failed,
+            "current_turn_uses_previous_graph": attachments is not self._attachments,
+            "running_tasks": "Running turns and tasks retain their original capabilities.",
+        }
 
     def _subagent_reload_tool(self) -> BaseTool:
         @tool(

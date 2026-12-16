@@ -63,7 +63,7 @@ async def test_review_apply_verify_and_rollback(tmp_path, monkeypatch, fixture):
     await runtime.start()
     try:
         before = await _inventory(runtime)
-        old_inventory = runtime._attachment_tool(runtime._attachments)
+        old_inventory = runtime._graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
         path.write_text(original.replace("tools: []", f"tools: {json.dumps(fixture['tools'])}"))
         assert (await _inventory(runtime))["saved_changes_inactive"]
         result = await runtime._subagent_reload_tool().ainvoke({})

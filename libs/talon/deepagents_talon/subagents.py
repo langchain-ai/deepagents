@@ -215,6 +215,7 @@ class TaskTools(AgentMiddleware):
             if prepared
             else []
         )
+        self._workers = {spec["name"] for spec in prepared}
         self._locals = {spec["name"]: cast("LocalSubAgent", spec.copy()) for spec in subagents}
         self._task: BaseTool | None = None
         self._available: dict[str, BaseTool] = {}
@@ -266,7 +267,7 @@ class TaskTools(AgentMiddleware):
             ) -> str | Command | ToolMessage:
                 del goal  # Captured by BackgroundSubagents on the tool call args.
                 return await self._invoke_delegate(
-                    description, subagent_type, runtime, tools, original, available
+                    description, subagent_type, runtime, tools, original
                 )
 
         else:
@@ -279,7 +280,7 @@ class TaskTools(AgentMiddleware):
                 tools: list[str] | None = None,
             ) -> str | Command | ToolMessage:
                 return await self._invoke_delegate(
-                    description, subagent_type, runtime, tools, original, available
+                    description, subagent_type, runtime, tools, original
                 )
 
         self._available = available
@@ -298,16 +299,22 @@ class TaskTools(AgentMiddleware):
             )
         return self._selection_index.search(query, limit)
 
-    async def _invoke_delegate(  # noqa: PLR0913  # mirrors task tool inputs and bound catalogs
+    def _selection_error(self, worker: object, tools: object) -> str | None:
+        if not isinstance(worker, str) or worker not in self._workers:
+            return "Unknown worker. Call get_agent_tools() to list available workers."
+        if tools and worker not in self._locals:
+            return "Additional tools require a local worker. Omit tools or choose a local worker."
+        return _tool_selection_error(tools, self._available)
+
+    async def _invoke_delegate(
         self,
         description: str,
         subagent_type: str,
         runtime: ToolRuntime[dict[str, object]],
         tools: list[str] | None,
         original: BaseTool,
-        available: Mapping[str, BaseTool],
     ) -> str | Command | ToolMessage:
-        if error := _tool_selection_error(tools, available):
+        if error := self._selection_error(subagent_type, tools):
             if runtime.tool_call_id is None:
                 return error
             return ToolMessage(error, tool_call_id=runtime.tool_call_id, status="error")
@@ -319,12 +326,10 @@ class TaskTools(AgentMiddleware):
                     "runtime": replace(runtime, context=None),
                 }
             )
-        if subagent_type not in self._locals:
-            return "Additional tools require a named local subagent."
         spec = self._locals[subagent_type].copy()
         configured = _tool_map(spec.get("tools", []))
         spec["tools"] = list(configured.values()) + [
-            available[name] for name in tools if name not in configured
+            self._available[name] for name in tools if name not in configured
         ]
         compiled = _compile_fresh(
             spec,
@@ -388,11 +393,9 @@ class TaskTools(AgentMiddleware):
                 return ToolMessage(
                     "Delegate from the main agent.", tool_call_id=request.tool_call["id"]
                 )
-            if error := _tool_selection_error(
-                request.tool_call["args"].get("tools"), self._available
-            ):
-                return ToolMessage(error, tool_call_id=request.tool_call["id"], status="error")
             args = {"subagent_type": "worker", **request.tool_call["args"]}
+            if error := self._selection_error(args["subagent_type"], args.get("tools")):
+                return ToolMessage(error, tool_call_id=request.tool_call["id"], status="error")
             request = request.override(
                 tool=self._task, tool_call={**request.tool_call, "args": args}
             )

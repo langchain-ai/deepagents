@@ -1202,7 +1202,11 @@ class DeepAgentRuntime:
         return False
 
     async def compact_idle_conversation(
-        self, conversation_id: str, *, model: str | None = None
+        self,
+        conversation_id: str,
+        *,
+        model: str | None = None,
+        archive_scope: ArchiveScope | None = None,
     ) -> bool:
         """Summarize idle thread history outside its retention window and report success."""
         summarization = self._summarization
@@ -1211,7 +1215,8 @@ class DeepAgentRuntime:
         if summarization is None or not callable(get_state) or not callable(update_state):
             msg = "DeepAgentRuntime must be started before compaction"
             raise RuntimeError(msg)
-        snapshot = await get_state({"configurable": {"thread_id": conversation_id}})
+        config = {"configurable": {"thread_id": conversation_id}}
+        snapshot = await get_state(config)
         values = cast("Mapping[str, object]", getattr(snapshot, "values", {}))
         if getattr(snapshot, "next", ()) or getattr(snapshot, "interrupts", ()) or not values:
             return False
@@ -1234,7 +1239,17 @@ class DeepAgentRuntime:
                 update = await summarization.acompact(values)
                 if update is None:
                     return False
-                await update_state(getattr(snapshot, "config", None), update)
+                checkpoint_config = getattr(snapshot, "config", None) or config
+                await update_state(
+                    {
+                        **checkpoint_config,
+                        "metadata": {
+                            **checkpoint_config.get("metadata", {}),
+                            **_checkpoint_archive_metadata(archive_scope),
+                        },
+                    },
+                    update,
+                )
         finally:
             ACTIVE_MODEL.reset(token)
         return True
@@ -1249,10 +1264,17 @@ class DeepAgentRuntime:
     async def recover_planner_interrupted(self, conversation_id: str) -> None:
         """Append an interruption marker after the Planner's latest checkpoint."""
         planner_graph, _ = await self._graph_snapshot(planner=True)
-        await self._recover_graph_interrupted(planner_graph, conversation_id)
+        await self._recover_graph_interrupted(
+            planner_graph, conversation_id, archive_scope=PLANNER_ARCHIVE_SCOPE
+        )
 
     async def _recover_graph_interrupted(
-        self, graph: object, conversation_id: str, *, pending_only: bool = False
+        self,
+        graph: object,
+        conversation_id: str,
+        *,
+        pending_only: bool = False,
+        archive_scope: ArchiveScope | None = None,
     ) -> None:
         config = {"configurable": {"thread_id": conversation_id}}
         get_state = getattr(graph, "aget_state", None)
@@ -1283,6 +1305,7 @@ class DeepAgentRuntime:
             ],
             "metadata": {
                 **checkpoint_config.get("metadata", {}),
+                **_checkpoint_archive_metadata(archive_scope),
                 "conversation_id": conversation_id,
             },
         }
@@ -1514,7 +1537,10 @@ class DeepAgentRuntime:
         try:
             async with self._turn_scope(request, graph, snapshot, planner=True):
                 await self._recover_graph_interrupted(
-                    graph, request.conversation_id, pending_only=True
+                    graph,
+                    request.conversation_id,
+                    pending_only=True,
+                    archive_scope=PLANNER_ARCHIVE_SCOPE,
                 )
                 text = await self._run_planner_turn(request, activity)
         except BaseException as error:
@@ -2702,6 +2728,13 @@ def _history_context(request: AgentRequest) -> Generator[None]:
         _HISTORY_SCOPE.reset(history)
         ACTIVE_ARCHIVE_SCOPE.reset(archive)
         _HISTORY_SESSION.reset(session)
+
+
+def _checkpoint_archive_metadata(scope: ArchiveScope | None) -> dict[str, str | None]:
+    return {
+        "talon_history_channel": scope["talon_history_channel"] if scope else None,
+        "talon_history_chat": scope["talon_history_chat"] if scope else None,
+    }
 
 
 def _history_scope(request: AgentRequest) -> ArchiveScope | None:

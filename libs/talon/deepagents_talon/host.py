@@ -14,7 +14,7 @@ import signal
 from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -48,6 +48,7 @@ from deepagents_talon.cron.jobs import CronJobStore
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
@@ -1746,7 +1747,8 @@ class TalonHost:
         )
         self._track_conversation_task(conversation_id, task)
         task.add_done_callback(
-            lambda _done, root=route.conversation_root: self._schedule_idle_compaction(root)
+            lambda _done, root=route.conversation_root: self._schedule_idle_compaction(root),
+            context=Context(),
         )
         return task
 
@@ -1759,6 +1761,7 @@ class TalonHost:
         task = asyncio.create_task(
             self._compact_when_idle(conversation_root),
             name=f"talon:idle-compaction:{conversation_root}",
+            context=Context(),
         )
         self._idle_compactions[conversation_root] = task
         task.add_done_callback(
@@ -1792,8 +1795,16 @@ class TalonHost:
             ):
                 return
             model, _ = self._turn_model_selection()
+            scope = self._history_roots.get(conversation_root)
+            archive_scope = (
+                ArchiveScope(talon_history_channel=scope[0], talon_history_chat=scope[1])
+                if scope is not None
+                else None
+            )
             try:
-                compacted = await self.agent.compact_idle_conversation(owner, model=model)  # ty: ignore[unresolved-attribute]
+                compacted = await self.agent.compact_idle_conversation(  # ty: ignore[unresolved-attribute]
+                    owner, model=model, archive_scope=archive_scope
+                )
             except Exception:  # noqa: BLE001  # Compaction is best-effort; the next turn retries.
                 logger.warning(
                     "Idle compaction failed for conversation %s",

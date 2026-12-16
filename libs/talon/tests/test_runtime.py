@@ -16,21 +16,27 @@ from deepagents.backends import CompositeBackend
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage, ToolMessage
 from langchain_core.outputs import ChatResult
+from langchain_core.runnables.config import set_config_context
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.store.memory import InMemoryStore
 from langsmith import tracing_context
 from pydantic import Field
 
 from deepagents_talon.authorization import AuthorizationEvent, current_authorization_handler
 from deepagents_talon.cron import CronJobStore
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.checkpoints import ConversationSaver
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.interfaces import (
     AgentRequest,
     ToolApprovalDecision,
     ToolApprovalRequest,
 )
 from deepagents_talon.observability import USER_INTERRUPTED
+from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
 from deepagents_talon.runtime import (
     _SAFE_BACKEND_PATH,
     DeepAgentRuntime,
@@ -688,9 +694,11 @@ async def test_compact_idle_conversation_summarizes_history_outside_retention(
 ) -> None:
     model = _RecordingToolModel(responses=["reply " * 200])
     monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("test",))
+    scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
     runtime = DeepAgentRuntime(
         model="test:model",
-        checkpointer=InMemorySaver(),
+        checkpointer=ConversationSaver(InMemorySaver(), archive=archive),
         include_web_tools=False,
         skills=(),
         memory=(),
@@ -700,7 +708,11 @@ async def test_compact_idle_conversation_summarizes_history_outside_retention(
     await runtime.start()
     for index in range(3):
         await runtime.invoke(
-            AgentRequest(conversation_id="chat", text=f"question {index} " + "word " * 1500)
+            AgentRequest(
+                conversation_id="chat",
+                text=f"question {index} " + "word " * 1500,
+                metadata={"history_channel": "slack", "history_chat": "DHOME"},
+            )
         )
 
     client = Mock()
@@ -709,8 +721,11 @@ async def test_compact_idle_conversation_summarizes_history_outside_retention(
         tracing.setitem(runtime.env, "LANGSMITH_TRACING", "true")
         tracing.setitem(runtime.env, "LANGSMITH_API_KEY", "key")
         tracing.setitem(runtime.env, "AGENT_ASSISTANT_ID", "assistant")
-        with tracing_context(client=client):
-            assert await runtime.compact_idle_conversation("chat") is True
+        with (
+            tracing_context(client=client),
+            set_config_context({"metadata": {**PLANNER_ARCHIVE_SCOPE}}),
+        ):
+            assert await runtime.compact_idle_conversation("chat", archive_scope=scope) is True
 
     await asyncio.to_thread(wait_for_all_tracers)
     runs = [call.kwargs for call in client.create_run.call_args_list]

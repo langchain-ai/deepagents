@@ -575,7 +575,9 @@ arrives as that command's own response; see [Discord](#discord) below.
 
 ## MCP Tools
 
-When an agent has more than 10 ordinary MCP tools, the Main Agent and its Workers discover them through Talon's local catalog and load tool schemas after selection, regardless of model provider; smaller sets are bound on the first request. Set `DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT` to change that threshold (`0` always defers). Set `DEEPAGENTS_TALON_DEFER_MCP_TOOLS=0` before starting Talon to bind ordinary MCP tools eagerly across agents. Skill-only tools remain outside this catalog.
+By default, the Main Agent and Workers use three tools for MCP servers of any size. `list_mcp_tools` lists names by server or searches by keyword. `describe_mcp_tools` returns descriptions and input schemas. `call_mcp_tool` accepts an exact name and arguments without a prior lookup. Hooks and approvals apply to the underlying tool. Skill-only tools become available when the skill is active.
+
+Schemas stay in conversation history until compaction. To bind small catalogs directly, set `DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT` to the largest catalog size to bind (default `0`). Set `DEEPAGENTS_TALON_DEFER_MCP_TOOLS=0` to bind all available MCP tools directly.
 
 Talon loads MCP servers from `~/.deepagents/.mcp.json`. Set `DEEPAGENTS_TALON_MCP_CONFIG` to use a different path. For user-level MCP servers, edit the standard file:
 

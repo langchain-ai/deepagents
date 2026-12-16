@@ -34,8 +34,8 @@ def isolated_talon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("DEEPAGENTS_TALON_HOME", str(tmp_path / "talon-home"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     isolate_langsmith(monkeypatch)
-    # Most tests exercise MCP discovery with a few tools; opt into eager binding per test.
-    monkeypatch.setenv("DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT", "0")
+    monkeypatch.delenv("DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT", raising=False)
+    monkeypatch.delenv("DEEPAGENTS_TALON_DEFER_MCP_TOOLS", raising=False)
 
 
 class RecordingChannel:

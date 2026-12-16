@@ -108,6 +108,7 @@ from deepagents_talon.mcp_middleware import (
     deferred_mcp_middleware,
 )
 from deepagents_talon.memory import PROMPT_CACHE_TTL, TalonMemoryMiddleware
+from deepagents_talon.memory_backend import ProtectedMemoryBackend
 from deepagents_talon.messaging import ProgressMessages, progress_messages, send_message
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
@@ -135,10 +136,12 @@ from deepagents_talon.planner import (
     PLANNER_HOME_ONLY_TOOLS,
     PLANNER_MAIN_AGENT_HANDLER,
     PLANNER_MESSAGE_HANDLER,
+    PLANNER_MESSAGE_QUEUED,
     PLANNER_TURN_ACTIVE,
     PlannerGoalsMiddleware,
     PlannerHomeMiddleware,
     PlannerModelTimeoutMiddleware,
+    _is_goals_snapshot,
     current_planner_history_scope,
     message_main_agent,
     message_planner,
@@ -201,7 +204,7 @@ _PLANNER_WORKER_EXCLUDED_TOOLS = PLANNER_HOME_ONLY_TOOLS | frozenset(
 _WORKSPACE_ENV = "DEEPAGENTS_TALON_WORKSPACE"
 _DEFERRED_MCP_ENV = "DEEPAGENTS_TALON_DEFER_MCP_TOOLS"
 MCP_EAGER_TOOL_LIMIT_ENV_KEY = "DEEPAGENTS_TALON_MCP_EAGER_TOOL_LIMIT"
-DEFAULT_EAGER_MCP_TOOL_LIMIT = 10
+DEFAULT_EAGER_MCP_TOOL_LIMIT = 0
 _SKILL_SCAN_LIMIT = 500
 _SKILLS_SEEN_LIMIT = 1024
 _LOCAL_SHELL_PROMPT = (
@@ -604,6 +607,9 @@ class DeepAgentRuntime:
         ]
         snapshot = self._approval_snapshot(approvals)
         tools = self._build_tools(runtime_tools)
+        deferred = deferred_mcp_middleware(
+            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
+        )
         skill_tools = [
             item
             for item in tools
@@ -613,9 +619,6 @@ class DeepAgentRuntime:
         skill_tool_ids = {id(item) for item in skill_tools}
         tools = [item for item in tools if id(item) not in skill_tool_ids]
         tools.extend(self.approval_store.tools(snapshot))
-        deferred = deferred_mcp_middleware(
-            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
-        )
         interrupt_on = self._interrupt_on(snapshot)
         context_size = _positive_int_from_env(self.env, CONTEXT_SIZE_ENV_KEY)
         model = _resolve_model_from_env(self.model, self.env, context_size=context_size)
@@ -674,7 +677,7 @@ class DeepAgentRuntime:
         middleware.append(
             ServerHooksMiddleware(
                 cwd=Path(self.env.get(_WORKSPACE_ENV) or Path.cwd()),
-                mcp_tools=[item for item in tools if isinstance(item, BaseTool)],
+                mcp_tools=[item for item in [*tools, *skill_tools] if isinstance(item, BaseTool)],
             )
         )
         task_tools = TaskTools(
@@ -691,7 +694,9 @@ class DeepAgentRuntime:
         middleware.append(task_tools)
         middleware.append(background)
         diagnostics = ContextDoctor(
-            deferred_mcp_names=frozenset(deferred.names) if deferred else frozenset(),
+            deferred_mcp_names=deferred.names.difference(item.name for item in skill_tools)
+            if deferred
+            else frozenset(),
             backend=self.backend,
             system_prompt=self._resolve_system_prompt(),
             skills=tuple(self._resolve_skills() or ()),
@@ -1477,7 +1482,7 @@ class DeepAgentRuntime:
         activity: AgentActivityCallback | None,
     ) -> str:
         state = await self._invoke_until_unblocked(
-            _request_model_content(request), request, activity, source="planner"
+            _request_model_content(request), request, activity, opener_source="planner"
         )
         text = _last_text(state)
         if isinstance(self.checkpointer, ConversationSaver) and text:
@@ -1676,12 +1681,6 @@ class DeepAgentRuntime:
         deferred: DeferredMCPMiddleware | None = None,
         approve_mcp_batch: bool = False,
     ) -> dict[str, bool | InterruptOnConfig]:
-        def approval_required(request: ToolCallRequest) -> bool:
-            name = request.tool_call["name"]
-            return (deferred is None or not deferred.is_pending(name)) and hook_approval_required(
-                request
-            )
-
         policy = snapshot.interrupt_on
         if deferred is not None:
             for item in deferred.tools:
@@ -1702,8 +1701,12 @@ class DeepAgentRuntime:
                     if isinstance(config, dict)
                     else {"allowed_decisions": ["approve", "reject"]}
                 )
-                approval["when"] = approval_required
-                policy[name] = approval
+                approval["when"] = hook_approval_required
+                policy[name] = (
+                    deferred.guard_approval(config=approval)
+                    if deferred and name in deferred.names
+                    else approval
+                )
         return policy
 
     def _build_tools(
@@ -1758,16 +1761,11 @@ class DeepAgentRuntime:
             prompt or _request_model_content(request),
             request,
             activity,
-            source="internal"
-            if prompt is not None
-            or request.metadata.get("trigger") == "cron"
-            or request.metadata.get("background_delivery")
-            or request.metadata.get("planner_delivery")
-            else "user",
+            opener_source=_opener_source(request, prompt),
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
-        if text:
+        if text or _silence_allowed(request, state):
             return text
 
         state = await self._invoke_until_unblocked(_EMPTY_REPLY_STATUS_PROMPT, request, activity)
@@ -1779,7 +1777,7 @@ class DeepAgentRuntime:
         request: AgentRequest,
         activity: AgentActivityCallback | None,
         *,
-        source: str = "internal",
+        opener_source: str | None = None,
         pinned_skills: Sequence[str] = (),
     ) -> object:
         conversation_id = request.conversation_id
@@ -1798,7 +1796,7 @@ class DeepAgentRuntime:
                     "role": "user",
                     "content": content,
                     "id": str(uuid4()),
-                    "additional_kwargs": {"talon_history_source": source},
+                    "additional_kwargs": {"talon_history_source": opener_source or "internal"},
                 },
             ]
         }
@@ -2274,7 +2272,13 @@ def _default_backend(env: Mapping[str, str] | None, assistant_dir: Path | None) 
         env=_backend_child_env(values),
         inherit_env=False,
     )
-    return CompositeBackend(default=local, routes={}, artifacts_root=artifacts)
+    return ProtectedMemoryBackend(
+        assistant_dir=home.expanduser(),
+        default=local,
+        routes={},
+        artifacts_root=artifacts,
+        local_root=local.cwd,
+    )
 
 
 def _prepare_artifacts(home: Path) -> str:
@@ -2446,6 +2450,19 @@ def _cron_origin_from_request(request: AgentRequest) -> CronOrigin:
     )
 
 
+def _opener_source(request: AgentRequest, prompt: str | None) -> str | None:
+    """Return the opener's history source, or `None` for a follow-up with its own ID."""
+    if prompt is not None:
+        return None
+    if (
+        request.metadata.get("trigger") == "cron"
+        or request.metadata.get("background_delivery")
+        or request.metadata.get("planner_delivery")
+    ):
+        return "internal"
+    return "user"
+
+
 def _request_pinned_skills(request: AgentRequest) -> tuple[str, ...]:
     """Skills a scheduled job pins; channel turns cannot pin through metadata."""
     if request.metadata.get("trigger") != "cron":
@@ -2596,6 +2613,36 @@ def _is_retryable(exc: Exception) -> bool:
 
 def _contains_marker(text: str, markers: Sequence[str]) -> bool:
     return any(marker in text for marker in markers)
+
+
+def _silence_allowed(request: AgentRequest, state: object) -> bool:
+    """Return whether an empty reply is a silence the unattended turn's prompt allowed.
+
+    A Planner relay may end quietly, and a background delivery may answer the Planner
+    with a `message_planner` receipt instead of chat.
+    """
+    if request.metadata.get("planner_delivery") is True:
+        return True
+    return request.metadata.get("background_delivery") is True and _sent_planner_receipt(state)
+
+
+def _sent_planner_receipt(state: object) -> bool:
+    if not isinstance(state, Mapping):
+        return False
+    messages = cast("Mapping[str, object]", state).get("messages")
+    if not isinstance(messages, list):
+        return False
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage) and not _is_goals_snapshot(message):
+            return False
+        if (
+            isinstance(message, ToolMessage)
+            and message.name == "message_planner"
+            and message.status == "success"
+            and message.content == PLANNER_MESSAGE_QUEUED
+        ):
+            return True
+    return False
 
 
 def _last_text(state: object) -> str:

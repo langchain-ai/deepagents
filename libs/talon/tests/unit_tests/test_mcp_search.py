@@ -5,11 +5,19 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from langchain.agents.middleware.types import ModelRequest
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.tools import StructuredTool
 
-from deepagents_talon.mcp_middleware import DeferredMCPMiddleware
+from deepagents_talon.mcp_middleware import (
+    DEFERRED_MCP_TURN,
+    DeferredMCPTurn,
+    deferred_mcp_middleware,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from langchain_core.tools import BaseTool
 
 
@@ -36,9 +44,23 @@ def _catalog_tool(
     )
 
 
+@pytest.fixture(autouse=True)
+def _turn() -> Iterator[None]:
+    with DEFERRED_MCP_TURN.set(DeferredMCPTurn()):
+        yield
+
+
 def _search(*tools: BaseTool) -> BaseTool:
+    middleware = deferred_mcp_middleware(tools, enabled=True)
+    assert middleware is not None
+    visible = [item for item in tools if not item.metadata["_deepagents_talon_skill_only"]]
+    request = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]),
+        messages=[],
+        tools=[*visible, *middleware.tools],
+    )
     return next(
-        tool for tool in DeferredMCPMiddleware(tools).tools if tool.name == "search_mcp_tools"
+        item for item in middleware.bind_request(request).tools if item.name == "list_mcp_tools"
     )
 
 

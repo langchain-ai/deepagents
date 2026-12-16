@@ -701,7 +701,7 @@ def slice_read_response(
     # Normalize line endings to LF, but only across the requested window.
     # State/Store backends may carry CRLF or CR content as written;
     # downstream tooling (edit match, grep, format) assumes LF.
-    sliced = "".join(lines[start_idx:end_idx]).replace("\r\n", "\n").replace("\r", "\n")
+    sliced = _normalize_newlines("".join(lines[start_idx:end_idx]))
     next_offset = end_idx if end_idx < total_lines else None
     return ReadResult(
         file_data=_copy_file_data_with_content(file_data, sliced),
@@ -712,6 +712,17 @@ def slice_read_response(
     )
 
 
+def _normalize_newlines(text: str) -> str:
+    """Collapse CRLF and bare CR line breaks to LF, as text reads do."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _is_crlf_only(content: str) -> bool:
+    """Return whether `content` has line breaks and every one of them is CRLF."""
+    crlf = content.count("\r\n")
+    return crlf > 0 and crlf == content.count("\n") == content.count("\r")
+
+
 def perform_string_replacement(
     content: str,
     old_string: str,
@@ -719,6 +730,11 @@ def perform_string_replacement(
     replace_all: bool = False,  # noqa: FBT001, FBT002
 ) -> tuple[str, int] | str:
     """Perform string replacement with occurrence validation.
+
+    Matching runs against the LF-normalized text that read tools return, so an
+    `old_string` copied from a read matches files with CRLF or CR line breaks.
+    A file whose every line break is CRLF keeps CRLF; any other file is
+    returned with LF line breaks.
 
     Args:
         content: Original content
@@ -732,6 +748,26 @@ def perform_string_replacement(
     if not old_string:
         return EMPTY_OLD_STRING_ERROR
 
+    result = _replace_exact(
+        _normalize_newlines(content),
+        _normalize_newlines(old_string),
+        _normalize_newlines(new_string),
+        replace_all=replace_all,
+    )
+    if isinstance(result, str) or not _is_crlf_only(content):
+        return result
+    new_content, occurrences = result
+    return new_content.replace("\n", "\r\n"), occurrences
+
+
+def _replace_exact(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool,
+) -> tuple[str, int] | str:
+    """Replace `old_string` in `content` exactly, validating occurrences."""
     occurrences = content.count(old_string)
 
     if occurrences == 0:
@@ -1148,7 +1184,7 @@ def grep_matches_from_files(
     for file_path, file_data in filtered.items():
         if file_data.get("encoding") == "base64":
             continue
-        content_str = _normalize_content(file_data)
+        content_str = _normalize_newlines(_normalize_content(file_data))
         for line_num, line in enumerate(content_str.split("\n"), 1):
             if needle in (line.casefold() if ignore_case else line):  # Literal substring match
                 if max_count is not None and len(matches) >= max_count:

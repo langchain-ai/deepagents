@@ -528,6 +528,20 @@ class TestPerformStringReplacement:
         assert "not found" in result
         assert "old_string ends with a newline" not in result
 
+    def test_crlf_content_matches_lf_old_string_and_keeps_crlf(self) -> None:
+        """`old_string` copied from an LF-normalized read edits a CRLF file in place."""
+        result = perform_string_replacement("a\r\nb\r\nc\r\n", "a\nb\n", "a\nB\nnew\n")
+        assert result == ("a\r\nB\r\nnew\r\nc\r\n", 1)
+
+    def test_mixed_line_endings_match_and_become_lf(self) -> None:
+        result = perform_string_replacement("a\r\nb\nc\rd", "b\nc\n", "X\n")
+        assert result == ("a\nX\nd", 1)
+
+    def test_crlf_duplicates_count_as_ambiguous(self) -> None:
+        result = perform_string_replacement("x\r\ny\r\nx\r\ny\r\n", "x\ny", "z")
+        assert isinstance(result, str)
+        assert "appears 2 times" in result
+
 
 class TestSliceReadResponse:
     """`slice_read_response` must round-trip the file's trailing-newline state.

@@ -21,6 +21,7 @@ from langchain.agents.middleware import HumanInTheLoopMiddleware, wrap_model_cal
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain.chat_models import init_chat_model
 from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
+from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool, tool
@@ -542,17 +543,18 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             *middleware,
             *hook_middleware,
             _summarization_middleware(effective_model, storage),
+            AnthropicPromptCachingMiddleware(ttl="5m", unsupported_model_behavior="ignore"),
             talon_mcp_middleware(),
             UnsupportedContentMiddleware(),
         ]
         graph = create_agent(
             model=effective_model,
-            tools=spec.get("tools", []),
+            tools=[available[name] for name in sorted(available)],
             system_prompt=contract + "\n\n" + spec.get("system_prompt", ""),
             middleware=layers,
             state_schema=_FreshAgentState,
             checkpointer=effective_checkpointer,
-        )
+        ).with_config(metadata={"talon_agent": "worker"})
         worker_thread_id = _extract_thread_id(config)
         with DEFERRED_MCP_TURN.set(None):
             return await _invoke_fresh_graph(

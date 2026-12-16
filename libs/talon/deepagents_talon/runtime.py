@@ -1875,17 +1875,12 @@ class DeepAgentRuntime:
         planner = PLANNER_TURN_ACTIVE.get()
         if planner:
             config["configurable"] = {"thread_id": conversation_id, "checkpoint_ns": ""}
-        archive_scope = ACTIVE_ARCHIVE_SCOPE.get()
-        if archive_scope is not None:
-            config["metadata"] = {
-                **archive_scope,
-                "talon_history_read_only": False,
-            }
+        metadata: dict[str, object] = {"talon_agent": "planner" if planner else "main"}
+        if (archive_scope := ACTIVE_ARCHIVE_SCOPE.get()) is not None:
+            metadata.update(archive_scope, talon_history_read_only=False)
         elif (scope := _HISTORY_SCOPE.get()) is not None:
-            config["metadata"] = {
-                **scope,
-                "talon_history_read_only": True,
-            }
+            metadata.update(scope, talon_history_read_only=True)
+        config["metadata"] = metadata
         if activity is not None:
             config["callbacks"] = [activity]
         if planner:

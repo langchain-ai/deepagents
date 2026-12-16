@@ -25,6 +25,7 @@ from deepagents.backends.protocol import (
 )
 from deepagents.backends.utils import (
     InvalidGlobPatternError,
+    _encode_upload,
     _get_backend_read_file_type,
     _glob_search_files,
     create_file_data,
@@ -85,27 +86,6 @@ def _validate_namespace(namespace: tuple[str, ...]) -> tuple[str, ...]:
             raise ValueError(msg)
 
     return namespace
-
-
-def _encode_upload(content: bytes) -> tuple[str, str]:
-    """Encode uploaded bytes as a `(content, encoding)` pair for storage.
-
-    Content is stored as text only if it is valid UTF-8 and contains no NUL
-    bytes; NUL marks content as binary and can't be stored in a Postgres
-    JSONB-backed store.
-
-    Args:
-        content: Raw uploaded bytes.
-
-    Returns:
-        The stored string and its encoding (`"utf-8"` or `"base64"`).
-    """
-    if b"\x00" not in content:
-        try:
-            return content.decode("utf-8"), "utf-8"
-        except UnicodeDecodeError:
-            pass
-    return base64.standard_b64encode(content).decode("ascii"), "base64"
 
 
 class StoreBackend(BackendProtocol):

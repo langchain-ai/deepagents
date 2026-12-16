@@ -24,6 +24,7 @@ from deepagents.backends.protocol import (
 from deepagents.backends.utils import (
     InvalidGlobPatternError,
     _copy_file_data_with_content,
+    _encode_upload,
     _get_backend_read_file_type,
     _glob_search_files,
     create_file_data,
@@ -337,12 +338,7 @@ class StateBackend(BackendProtocol):
         responses: list[FileUploadResponse] = []
         update: dict[str, Any] = {}
         for path, content in files:
-            try:
-                text = content.decode("utf-8")
-                encoding = "utf-8"
-            except UnicodeDecodeError:
-                text = base64.b64encode(content).decode("ascii")
-                encoding = "base64"
+            text, encoding = _encode_upload(content)
 
             created_at = (existing.get(path) or {}).get("created_at")
             update[path] = {**create_file_data(text, created_at=created_at, encoding=encoding)}

@@ -27,6 +27,7 @@ def test_upload_files_raises_outside_graph_context():
         (None, b"\x89PNG\r\n\x1a\n\x00", "base64"),
         (b"hello", b"\x89PNG\r\n\x1a\n\x00", "base64"),
         (b"\x89PNG\r\n\x1a\n\x00", b"hello", "utf-8"),
+        (None, "hi".encode("utf-16-le"), "base64"),
     ],
 )
 def test_upload_download_round_trip(monkeypatch: pytest.MonkeyPatch, initial: bytes | None, uploaded: bytes, encoding: str) -> None:
@@ -46,6 +47,21 @@ def test_upload_download_round_trip(monkeypatch: pytest.MonkeyPatch, initial: by
         assert files["/file.bin"]["created_at"] == created_at
     [response] = backend.download_files(["/file.bin"])
     assert response.content == uploaded
+
+
+def test_edit_rejects_utf16le_upload_without_bom(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NUL bytes classify an upload as binary so text edits cannot corrupt it."""
+    backend = StateBackend()
+    files: dict[str, Any] = {}
+    monkeypatch.setattr(backend, "_read_files", lambda: files)
+    monkeypatch.setattr(backend, "_send_files_update", files.update)
+    data = "ID=42".encode("utf-16-le")
+
+    backend.upload_files([("/inventory.txt", data)])
+    result = backend.edit("/inventory.txt", "4", "10")
+
+    assert result.error == "Error: Cannot edit binary files with text replacements."
+    assert backend.download_files(["/inventory.txt"])[0].content == data
 
 
 @pytest.mark.parametrize("use_async", [False, True])

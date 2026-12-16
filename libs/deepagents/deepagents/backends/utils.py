@@ -5,6 +5,7 @@ helpers used by backends and the composite router. Structured helpers
 enable composition without fragile string parsing.
 """
 
+import base64
 import functools
 import logging
 import os
@@ -523,6 +524,26 @@ def _encodable_text(content: str) -> str:
     except UnicodeEncodeError:
         return content.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     return content
+
+
+def _encode_upload(content: bytes) -> tuple[str, str]:
+    """Encode uploaded bytes as a `(content, encoding)` pair for storage.
+
+    Content is stored as text only if it is valid UTF-8 and contains no NUL
+    bytes; NUL marks content as binary.
+
+    Args:
+        content: Raw uploaded bytes.
+
+    Returns:
+        The stored string and its encoding (`"utf-8"` or `"base64"`).
+    """
+    if b"\x00" not in content:
+        try:
+            return content.decode("utf-8"), "utf-8"
+        except UnicodeDecodeError:
+            pass
+    return base64.standard_b64encode(content).decode("ascii"), "base64"
 
 
 def create_file_data(

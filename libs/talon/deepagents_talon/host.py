@@ -2869,8 +2869,6 @@ class TalonHost:
 
         The operator can complete only one callback per conversation, so the
         error tells the agent how to sequence its logins instead of failing opaquely.
-        An invocation with no callback pending may authorize again, for example for a
-        scope step-up after its first callback arrived, and replaces its own flow.
 
         Raises:
             MCPAuthorizationError: Another authorization is already pending.
@@ -2878,11 +2876,7 @@ class TalonHost:
         flow = self._authorization_flows.get(agent_conversation_id)
         pending = self._pending_authorizations.get(agent_conversation_id)
         active = flow.binding if flow is not None else pending.binding if pending else None
-        if active is None or (
-            pending is None
-            and (active.server_name, active.invocation_id)
-            == (binding.server_name, binding.invocation_id)
-        ):
+        if active is None:
             return
         msg = (
             f"Authorization for MCP server `{active.server_name}` is still pending in this "

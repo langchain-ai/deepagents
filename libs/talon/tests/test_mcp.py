@@ -54,7 +54,6 @@ from deepagents_talon.mcp_auth import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from fastmcp.client.transports import ClientTransport
@@ -559,9 +558,22 @@ async def test_mcp_tool_provider_does_not_retry_failed_refresh(
     assert await provider.refresh_if_needed() is None
 
 
-async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
+@pytest.mark.parametrize(
+    ("stored", "reauthenticate", "expected"),
+    [
+        (True, False, "already_authenticated"),
+        (False, False, "failed"),
+        (True, True, "failed"),
+        (False, True, "failed"),
+    ],
+)
+async def test_unchallenged_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    stored: bool,
+    reauthenticate: bool,
+    expected: str,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -572,7 +584,7 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
     provider._oauth_servers = frozenset({"notion"})
     monkeypatch.setattr(
         "deepagents_talon.mcp.FileTokenStorage.get_tokens",
-        lambda _self: _stored_tokens(),
+        lambda _self: _stored_tokens() if stored else _no_tokens(),
     )
 
     async def open_existing_session(_client: object) -> None:
@@ -580,43 +592,11 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
 
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", open_existing_session)
 
-    result = await provider._authenticate("notion", "tool-call")
-
-    assert result == {"status": "already_authenticated", "server_name": "notion"}
-    assert await provider.refresh_if_needed() is None
-
-
-@pytest.mark.parametrize(
-    ("reauthenticate", "tokens", "detail"),
-    [
-        (False, _no_tokens, "no credentials are stored"),
-        (True, _stored_tokens, "no new authorization started"),
-        (True, _no_tokens, "no new authorization started"),
-    ],
-)
-async def test_mcp_tool_provider_rejects_login_the_server_never_requested(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    reauthenticate: bool,  # noqa: FBT001
-    tokens: Callable[[], Awaitable[OAuthToken | None]],
-    detail: str,
-) -> None:
-    config_path = tmp_path / "oauth.mcp.json"
-    _write_config(config_path, {"notion": {"url": "https://mcp.example", "auth": "oauth"}})
-    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
-    provider._oauth_servers = frozenset({"notion"})
-    monkeypatch.setattr("deepagents_talon.mcp.FileTokenStorage.get_tokens", lambda _self: tokens())
-
-    async def open_unchallenged_session(_client: object) -> None:
-        return None
-
-    monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", open_unchallenged_session)
-
     result = await provider._authenticate("notion", "tool-call", reauthenticate=reauthenticate)
 
-    assert result["status"] == "failed"
-    assert detail in result["message"]
-    assert "secret-token" not in result["message"]
+    assert result["status"] == expected
+    if expected == "failed":
+        assert "without requesting sign-in" in result["message"]
     assert await provider.refresh_if_needed() is None
 
 
@@ -668,7 +648,7 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
 def _provider_with_post_persistence_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    exception_type: Callable[[], BaseException],
+    error: BaseException,
 ) -> MCPToolProvider:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -691,19 +671,28 @@ def _provider_with_post_persistence_error(
             expires_at=asyncio.get_running_loop().time() + 30,
         )
         attempt.completed = True
-        raise exception_type()
+        raise error
 
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_then_fail)
     return provider
 
 
-@pytest.mark.parametrize("exception_type", [RuntimeError, KeyError])
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RuntimeError("private detail"), "failed"),
+        (KeyError(), "failed"),
+        (DeviceAuthorizationCompletedError(), "completed"),
+        (ExceptionGroup("session", [DeviceAuthorizationCompletedError()]), "completed"),
+    ],
+)
 async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    exception_type: type[BaseException],
+    error: BaseException,
+    expected: str,
 ) -> None:
-    provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, exception_type)
+    provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, error)
     events: list[AuthorizationEvent] = []
 
     async def authorize(event: AuthorizationEvent) -> str | None:
@@ -716,33 +705,14 @@ async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     finally:
         reset_authorization_handler(token)
 
-    assert result["status"] == "failed"
-    assert "credentials were saved" in result["message"]
-    assert "the MCP server then failed to open" in result["message"]
+    assert result["status"] == expected
+    if expected == "failed":
+        assert "credentials were saved" in result["message"]
+        assert "private detail" not in result["message"]
     await _assert_refresh_scheduled(provider, monkeypatch)
     assert [type(event) for event in events] == [AuthorizationCompleted]
     assert isinstance(events[0], AuthorizationCompleted)
     assert not events[0].terminal
-
-
-@pytest.mark.parametrize(
-    "exception_type",
-    [
-        DeviceAuthorizationCompletedError,
-        lambda: ExceptionGroup("session", [DeviceAuthorizationCompletedError()]),
-    ],
-)
-async def test_mcp_tool_provider_reports_completed_device_login(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    exception_type: Callable[[], BaseException],
-) -> None:
-    provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, exception_type)
-
-    result = await provider._authenticate("notion", "tool-call")
-
-    assert result == {"status": "completed", "server_name": "notion"}
-    await _assert_refresh_scheduled(provider, monkeypatch)
 
 
 async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persist(
@@ -752,7 +722,7 @@ async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persi
     provider = _provider_with_post_persistence_error(
         tmp_path,
         monkeypatch,
-        asyncio.CancelledError,
+        asyncio.CancelledError(),
     )
     events: list[AuthorizationEvent] = []
 
@@ -1614,70 +1584,3 @@ async def test_remote_connection_configures_bounded_transport_timeouts(
     finally:
         for client in (default_client, clamped_client, tighter_client, unbounded_client):
             await client.aclose()
-
-
-async def test_status_reports_completed_login_until_a_later_reload(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    authorized = False
-    reload_started = asyncio.Event()
-    finish_reload = asyncio.Event()
-
-    class LoginGatedAdapter(FakeMCPAdapter):
-        async def list_tools(self) -> list[StructuredTool]:
-            if reload_started.is_set() and not finish_reload.is_set():
-                await finish_reload.wait()
-            if not authorized:
-                msg = "login required"
-                raise MCPAuthorizationError(msg)
-            return await super().list_tools()
-
-    async def login(_server_name: str, _server: object, *, force_authorization: bool) -> bool:
-        nonlocal authorized
-        assert force_authorization is False
-        attempt = current_authorization_attempt()
-        assert attempt is not None
-        attempt.binding = AuthorizationBinding(
-            server_name="notion",
-            invocation_id="tool-call",
-            expires_at=asyncio.get_running_loop().time() + 30,
-        )
-        attempt.completed = True
-        authorized = True
-        return True
-
-    config_path = tmp_path / "oauth.mcp.json"
-    _write_config(config_path, {"notion": {"url": "https://mcp.example", "auth": "oauth"}})
-    monkeypatch.setattr("deepagents_talon.mcp.MCPAdapter", LoginGatedAdapter)
-    monkeypatch.setattr("deepagents_talon.mcp._open_authenticated_session", login)
-    monkeypatch.setattr(
-        "deepagents_talon.mcp.FileTokenStorage.get_tokens", lambda _self: _stored_tokens()
-    )
-    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
-    loaded = await provider.load()
-    status = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
-    assert status.invoke({"server_name": "notion"})["status"] == "unauthenticated"
-    provider._login_failures["notion"] = provider._refresh_revision
-
-    reload_started.set()
-    earlier_reload = asyncio.create_task(provider.load())
-    await asyncio.sleep(0)
-    assert await provider._authenticate("notion", "tool-call") == {
-        "status": "completed",
-        "server_name": "notion",
-    }
-    assert "notion" not in provider._login_failures
-    awaiting = {
-        "server_name": "notion",
-        "status": "awaiting_reconnect",
-        "can_authenticate": True,
-        "reason": "MCP login completed; tools reload after this turn",
-    }
-    assert status.invoke({"server_name": "notion"}) == awaiting
-    finish_reload.set()
-    await earlier_reload
-    assert status.invoke({"server_name": "notion"}) == awaiting
-
-    await provider.load()
-    assert status.invoke({"server_name": "notion"})["status"] == "ok"

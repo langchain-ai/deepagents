@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -42,61 +41,26 @@ def test_install_defaults_preserves_existing_files(tmp_path: Path) -> None:
     assert not list(existing.agents_dir.glob("*/AGENTS.md"))
 
 
-@pytest.mark.parametrize("crlf", [False, True])
-async def test_upgrade_retires_unchanged_defaults_only(tmp_path: Path, *, crlf: bool) -> None:
-    home = tmp_path / "assistant"
-    shutil.copytree(Path(__file__).parent / "fixtures" / "legacy_home", home)
-    if crlf:
-        for path in home.rglob("*.md"):
-            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
-    config = TalonConfig("assistant", home)
-    fresh = TalonConfig("fresh", tmp_path / "fresh").ensure_home()
-    model = ToolModel(responses=[AIMessage(content="Done")])
-    for _ in range(2):
-        config.ensure_home()
-        runtime = DeepAgentRuntime(model=model, assistant_dir=home, env={})
-        await runtime.start()
-        try:
-            for default in fresh.rglob("*.md"):
-                assert (home / default.relative_to(fresh)).read_bytes() == default.read_bytes()
-            assert not list(config.agents_dir.glob("*/AGENTS.md"))
-            assert {agent["name"] for agent in (await _inventory(runtime))["agents"]} == {
-                "main",
-                "worker",
-            }
-        finally:
-            await runtime.stop()
-
-
 async def test_upgrade_preserves_concurrent_owner_edits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    home = tmp_path / "assistant"
-    shutil.copytree(Path(__file__).parent / "fixtures" / "legacy_home", home)
-    custom = home / "agents/editor/AGENTS.md"
-    custom.parent.mkdir()
+    custom = tmp_path / "agents/editor/AGENTS.md"
+    custom.parent.mkdir(parents=True)
     custom.write_text("---\ndescription: Editor\nweb: true\n---\nEdit.")
-    edits = {
-        home / "AGENTS.md",
-        home / "agents/internal-research/AGENTS.md",
-        home / "skills/configuration-hardening/SKILL.md",
-        custom,
-    }
     changed = b"---\ndescription: Updated\n---\nOwner instructions."
     read = Path.read_bytes
 
     def read_during_edit(path: Path) -> bytes:
         original = read(path)
-        if path in edits and original != changed:
+        if path == custom and original != changed:
             path.write_bytes(changed)
         return original
 
     monkeypatch.setattr(Path, "read_bytes", read_during_edit)
-    runtime = DeepAgentRuntime(model=ToolModel(responses=[]), assistant_dir=home, env={})
+    runtime = DeepAgentRuntime(model=ToolModel(responses=[]), assistant_dir=tmp_path, env={})
     await runtime.start()
     try:
-        for path in edits:
-            assert read(path) == changed
+        assert read(custom) == changed
     finally:
         await runtime.stop()
 

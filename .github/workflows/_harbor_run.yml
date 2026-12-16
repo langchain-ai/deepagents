@@ -556,6 +556,14 @@ jobs:
           printf '  - %s\n' "${specs[@]}"
           uv pip install --reinstall --refresh "${specs[@]}"
 
+      - name: "📦 Install Freehand"
+        if: ${{ (matrix.agent_impl || inputs.agent_impl) == 'freehand' }}
+        # Freehand ships its Harbor adapter in its own package rather than in
+        # Harbor. Its in-container runtime is stdlib-only and the adapter imports
+        # only Harbor, so skip its CLI dependencies (they would pin `anthropic`
+        # below what the evals env uses). Pinned to a commit for reproducible runs.
+        run: uv pip install --no-deps "freehand-ai @ git+https://github.com/microsoft/FreeHand@5f69ac95d79d240df9461400c0311749f21e3982"
+
       - name: "🔇 Suppress Harbor first-run tips"
         run: |
           mkdir -p ~/.cache/harbor
@@ -609,7 +617,7 @@ jobs:
         run: echo "HARBOR_LANGSMITH_DATASET_NAME=drbench-app" >> "$GITHUB_ENV"
 
       - name: "✂️ Prune agent provider deps to selected model"
-        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && matrix.agent_impl != 'copilot-cli' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' && inputs.agent_impl != 'copilot-cli' }}
+        if: ${{ matrix.agent_impl != 'codex' && matrix.agent_impl != 'claude-code' && matrix.agent_impl != 'pi' && matrix.agent_impl != 'copilot-cli' && matrix.agent_impl != 'freehand' && inputs.agent_impl != 'codex' && inputs.agent_impl != 'claude-code' && inputs.agent_impl != 'pi' && inputs.agent_impl != 'copilot-cli' && inputs.agent_impl != 'freehand' }}
         # The agent loads its model via init_chat_model, which lazily imports
         # only the provider matching HARBOR_MODEL. langgraph.json ships every
         # provider (for local `langgraph dev`); a single job needs just one, so
@@ -1005,6 +1013,40 @@ jobs:
                 copilot-cli:openai|copilot-cli:fireworks) agent_args+=(--api-format openai_responses) ;;
               esac
               ;;
+            freehand)
+              if [ "$HARBOR_BRANCH" != current ]; then
+                echo "::error::freehand does not support branch overlays"; exit 1
+              fi
+              # Freehand reads its API, endpoint and key variable from agent kwargs,
+              # not from OPENAI_BASE_URL. OpenAI and Fireworks serve the Responses
+              # API and the rest Chat Completions. Anthropic goes through its
+              # OpenAI-compatible endpoint too: Freehand's Messages provider needs
+              # the `anthropic` SDK, which task containers don't have.
+              model_provider="${HARBOR_MODEL%%:*}"
+              freehand_api=openai-chat
+              case "$model_provider" in
+                openai) freehand_api=openai-responses; freehand_base="$OPENAI_BASE_URL"; freehand_key_env=OPENAI_API_KEY ;;
+                fireworks) freehand_api=openai-responses; freehand_base="$FIREWORKS_BASE_URL/v1"; freehand_key_env=FIREWORKS_API_KEY ;;
+                anthropic) freehand_base=https://api.anthropic.com/v1; freehand_key_env=ANTHROPIC_API_KEY ;;
+                google_genai) freehand_base=https://generativelanguage.googleapis.com/v1beta/openai; freehand_key_env=GOOGLE_API_KEY ;;
+                openrouter) freehand_base=https://openrouter.ai/api/v1; freehand_key_env=OPENROUTER_API_KEY ;;
+                baseten) freehand_base=https://inference.baseten.co/v1; freehand_key_env=BASETEN_API_KEY ;;
+                groq) freehand_base=https://api.groq.com/openai/v1; freehand_key_env=GROQ_API_KEY ;;
+                xai) freehand_base=https://api.x.ai/v1; freehand_key_env=XAI_API_KEY ;;
+                nvidia) freehand_base=https://integrate.api.nvidia.com/v1; freehand_key_env=NVIDIA_API_KEY ;;
+                ollama) freehand_base="$OLLAMA_HOST/v1"; freehand_key_env=OLLAMA_API_KEY ;;
+              esac
+              agent_args=(--agent deepagents_harbor.freehand:FreehandAgent
+                --agent-kwarg "provider=$freehand_api"
+                --agent-kwarg "api_base=$freehand_base"
+                --agent-kwarg "api_key_env=$freehand_key_env")
+              # Freehand documents low, medium and high; other values go through
+              # so the API decides.
+              reasoning_args=()
+              if [ -n "$HARBOR_REASONING_EFFORT" ]; then
+                reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT")
+              fi
+              ;;
             *)
               AGENT_IMPL="$HARBOR_AGENT_IMPL" python3 \
                 "$GITHUB_WORKSPACE/.github/scripts/evals/validate_agent_graph.py" \
@@ -1118,7 +1160,7 @@ jobs:
 
           agent_model="$HARBOR_MODEL"
           case "$HARBOR_AGENT_IMPL" in
-            codex|claude-code|pi|copilot-cli) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
+            codex|claude-code|pi|copilot-cli|freehand) agent_model="${HARBOR_MODEL%%:*}/${HARBOR_MODEL#*:}" ;;
           esac
           # Context windows for Fireworks models the CLIs don't recognize. Without
           # them Pi and Copilot assume 128K, Codex 258K and Claude Code 200K, and each
@@ -1128,6 +1170,9 @@ jobs:
             fireworks:accounts/fireworks/models/glm-5p3) fireworks_context_window=1048573 ;;
             fireworks:accounts/fireworks/models/kimi-k3p1-pro) fireworks_context_window=1048576 ;;
           esac
+          if [ "$HARBOR_AGENT_IMPL" = freehand ] && [ "$fireworks_context_window" != null ]; then
+            agent_args+=(--agent-kwarg "context_window=$fireworks_context_window")
+          fi
           # Codex defaults the `openai` provider to remote compaction, which
           # Fireworks lacks; a custom provider compacts locally instead.
           codex_fireworks_config=$(jq -cn --arg url "$FIREWORKS_BASE_URL/v1" \

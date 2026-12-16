@@ -9,6 +9,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables.config import ensure_config, set_config_context
 from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -31,11 +32,14 @@ from deepagents_talon.interfaces import (
     SendResult,
     ToolApprovalRequest,
 )
+from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.conftest import RecordingChannel
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from deepagents_talon.history.records import ArchiveScope
 
 import pytest
 
@@ -2594,10 +2598,17 @@ class CompactingAgent(BlockingAgent):
         super().__init__()
         self.compactions: list[tuple[str, str | None]] = []
         self.compacted = asyncio.Event()
+        self.archive_scope: ArchiveScope | None = None
 
     async def compact_idle_conversation(
-        self, conversation_id: str, *, model: str | None = None
+        self,
+        conversation_id: str,
+        *,
+        model: str | None = None,
+        archive_scope: ArchiveScope | None = None,
     ) -> bool:
+        assert "talon_history_channel" not in ensure_config()["metadata"]
+        self.archive_scope = archive_scope
         self.compactions.append((conversation_id, model))
         self.compacted.set()
         return True
@@ -2610,13 +2621,18 @@ async def test_idle_main_thread_compacts_after_inactivity(tmp_path: Path) -> Non
     host._idle_compact_seconds = 0.05
     await host.start()
     try:
-        await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
+        with set_config_context({"metadata": {**PLANNER_ARCHIVE_SCOPE}}):
+            await host.receive_message(channel, ChannelMessage(conversation_id="chat", text="hi"))
         await asyncio.wait_for(agent.compacted.wait(), timeout=2)
     finally:
         await host.stop()
 
     assert len(agent.compactions) == 1
     assert agent.compactions[0][0].endswith("chat")
+    assert agent.archive_scope == {
+        "talon_history_channel": "test",
+        "talon_history_chat": "chat",
+    }
 
 
 async def test_activity_restarts_idle_compaction_clock(tmp_path: Path) -> None:

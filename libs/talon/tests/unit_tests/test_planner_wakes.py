@@ -6,13 +6,18 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.runnables.config import set_config_context
+from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.types import interrupt
+from langsmith import trace, tracing_context
 
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.cron.errors import CronJobError
@@ -21,6 +26,7 @@ from deepagents_talon.cron.scheduler import PersistentCronScheduler
 from deepagents_talon.cron.tools import CronTools, PlannerWakeTools
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest
+from deepagents_talon.mcp import ELICITATION_INTERRUPT_TYPE
 from deepagents_talon.pairing import sender_jobs
 from deepagents_talon.planner import (
     PlannerEvent,
@@ -42,6 +48,7 @@ if TYPE_CHECKING:
 
     from langchain_core.messages import BaseMessage
     from langchain_core.outputs import ChatResult
+    from langchain_core.runnables import RunnableConfig
 
 
 def _store(tmp_path: Path) -> CronJobStore:
@@ -389,6 +396,96 @@ async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) 
         assert "list_wakes" not in main_tools
     finally:
         await runtime.stop()
+
+
+async def test_traced_wake_runs_planner_in_its_own_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {
+        "LANGSMITH_TRACING": "true",
+        "LANGSMITH_API_KEY": "key",
+        "LANGSMITH_PROJECT": "planner-test",
+    }
+    config = TalonConfig.from_env(env, base_home=tmp_path)
+    store = _store(tmp_path)
+    checkpointer = InMemorySaver()
+
+    async def respond(_state: MessagesState, config: RunnableConfig) -> dict[str, object]:
+        assert config["configurable"]["thread_id"] == "planner:0"
+        assert "chat_marker" not in config["configurable"]
+        interrupt({"type": ELICITATION_INTERRUPT_TYPE, "requests": [{"key": "input"}]})
+        return {"messages": [AIMessage(content="done")]}
+
+    graph = StateGraph(MessagesState).add_node("respond", respond).set_entry_point("respond")
+    compiled = graph.compile(checkpointer=checkpointer)
+    monkeypatch.setattr(
+        DeepAgentRuntime, "_create_planner_graph", lambda *_args, **_kwargs: compiled
+    )
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    runtime = DeepAgentRuntime(
+        model=_ScriptedChatModel(responses=[]),
+        env=env,
+        assistant_dir=tmp_path,
+        checkpointer=checkpointer,
+        cron_store=store,
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    channel = _operator_channel("owner-1")
+    host = TalonHost(config=config, agent=runtime, channels=[channel])
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    store.create_planner_wake(prompt="Check status", now=now, schedule=CronSchedule.parse("in 10m"))
+
+    await host.start()
+    scheduler = PersistentCronScheduler(
+        store=store,
+        run_job=host.run_scheduled_job,
+        deliver_result=lambda job, text: host.deliver_scheduled_result(None, job, text),
+        now=lambda: now + timedelta(minutes=11),
+    )
+    host.scheduler = scheduler
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
+        with (
+            set_config_context(
+                {
+                    "configurable": {
+                        "thread_id": "chat",
+                        "checkpoint_ns": "tools:chat",
+                        "chat_marker": True,
+                    }
+                }
+            ),
+            tracing_context(enabled=True, client=client),
+            trace("wake_dispatch", metadata={"revision_id": "test-revision"}) as source,
+        ):
+            await scheduler.tick_once()
+        task = host.planner_runner._task
+        assert task is not None
+        await asyncio.wait_for(task, timeout=2)
+        snapshot = await compiled.aget_state(
+            {"configurable": {"thread_id": "planner:0", "checkpoint_ns": ""}}
+        )
+        assert snapshot.values["messages"][-1].content == "done"
+    finally:
+        await host.stop()
+
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = [call.kwargs for call in client.create_run.call_args_list]
+    (root,) = [run for run in runs if run["name"] == "talon_turn"]
+    assert root.get("parent_run_id") is None
+    assert root["session_name"] == "planner-test"
+    metadata = root["extra"]["metadata"]
+    assert metadata["trigger"] == "planner"
+    assert metadata["conversation_id"] == "planner:0"
+    assert metadata["revision_id"] == "test-revision"
+    assert metadata["planner_source_run_ids"] == [str(source.id)]
+    assert [run.get("parent_run_id") for run in runs if run["name"] == "LangGraph"] == [
+        root["id"],
+        root["id"],
+    ]
 
 
 async def test_planner_runner_coalesces_events_during_fixed_window() -> None:

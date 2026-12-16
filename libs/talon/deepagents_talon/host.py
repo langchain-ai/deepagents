@@ -14,7 +14,7 @@ import signal
 from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -22,6 +22,8 @@ from functools import partial
 from types import FrameType
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
+
+from langsmith import get_current_run_tree, get_tracing_context
 
 from deepagents_talon import commands as chat_commands
 from deepagents_talon._files import atomic_write_private_json
@@ -48,6 +50,7 @@ from deepagents_talon.cron.jobs import CronJobStore, CronOrigin
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.interfaces import (
     AgentRequest,
     AgentResult,
@@ -593,7 +596,18 @@ class TalonHost:
         """
         if not self._planner_accepts_work() or not isinstance(self.agent, PlannerRuntime):
             return False
-        self._planner_runner.enqueue(event)
+        parent = get_current_run_tree()
+        metadata = get_tracing_context().get("metadata") or {}
+        revision_id = (parent.metadata if parent is not None else {}).get(
+            "revision_id", metadata.get("revision_id")
+        )
+        self._planner_runner.enqueue(
+            replace(
+                event,
+                source_run_id=str(parent.id) if parent is not None else event.source_run_id,
+                revision_id=str(revision_id) if revision_id is not None else event.revision_id,
+            )
+        )
         return True
 
     async def start(self) -> None:
@@ -1647,7 +1661,13 @@ class TalonHost:
             elif store is not None and (
                 wake := store.pending_planner_wake(event.wake, now=current)
             ):
-                resolved.append(self._planner_wake_event(wake))
+                resolved.append(
+                    replace(
+                        self._planner_wake_event(wake),
+                        source_run_id=event.source_run_id,
+                        revision_id=event.revision_id,
+                    )
+                )
         return resolved
 
     async def _run_planner_turn(self, events: Sequence[PlannerEvent]) -> None:
@@ -1662,6 +1682,14 @@ class TalonHost:
         binding = self._planner_binding()
         home = binding.home
         planner_metadata: dict[str, object] = {"trigger": "planner"}
+        source_run_ids = list(
+            dict.fromkeys(event.source_run_id for event in events if event.source_run_id)
+        )
+        if source_run_ids:
+            planner_metadata["planner_source_run_ids"] = source_run_ids
+        revisions = {event.revision_id for event in events if event.revision_id is not None}
+        if len(revisions) == 1:
+            planner_metadata["revision_id"] = revisions.pop()
         if home is not None:
             planner_metadata["history_channel"] = home.channel
             planner_metadata["history_chat"] = home.archive_chat
@@ -1676,7 +1704,7 @@ class TalonHost:
                     self.config.env,
                     assistant_id=self.config.assistant_id,
                     conversation_id=thread_id,
-                    metadata={"trigger": "planner"},
+                    metadata=planner_metadata,
                 ),
             ):
                 await self.agent.invoke_planner(
@@ -1848,7 +1876,8 @@ class TalonHost:
         )
         self._track_conversation_task(conversation_id, task)
         task.add_done_callback(
-            lambda _done, root=route.conversation_root: self._schedule_idle_compaction(root)
+            lambda _done, root=route.conversation_root: self._schedule_idle_compaction(root),
+            context=Context(),
         )
         return task
 
@@ -1861,6 +1890,7 @@ class TalonHost:
         task = asyncio.create_task(
             self._compact_when_idle(conversation_root),
             name=f"talon:idle-compaction:{conversation_root}",
+            context=Context(),
         )
         self._idle_compactions[conversation_root] = task
         task.add_done_callback(
@@ -1894,8 +1924,16 @@ class TalonHost:
             ):
                 return
             model, _ = self._turn_model_selection()
+            scope = self._history_roots.get(conversation_root)
+            archive_scope = (
+                ArchiveScope(talon_history_channel=scope[0], talon_history_chat=scope[1])
+                if scope is not None
+                else None
+            )
             try:
-                compacted = await self.agent.compact_idle_conversation(owner, model=model)  # ty: ignore[unresolved-attribute]
+                compacted = await self.agent.compact_idle_conversation(  # ty: ignore[unresolved-attribute]
+                    owner, model=model, archive_scope=archive_scope
+                )
             except Exception:  # noqa: BLE001  # Compaction is best-effort; the next turn retries.
                 logger.warning(
                     "Idle compaction failed for conversation %s",

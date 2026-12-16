@@ -533,12 +533,16 @@ class PlannerEvent:
         text: Event payload delivered to the Planner.
         goal: Optional Goal label associated with this event.
         wake: Persisted wake claim, if this event requires acknowledgment.
+        source_run_id: LangSmith run that queued this event, if available.
+        revision_id: Revision metadata from the enqueueing trace, if available.
     """
 
     source: PlannerEventSource
     text: str
     goal: str | None = None
     wake: CronJob | None = None
+    source_run_id: str | None = None
+    revision_id: str | None = None
 
 
 def format_planner_events(events: Sequence[PlannerEvent]) -> str:
@@ -642,8 +646,10 @@ class PlannerRunner:
 
     def _start_drain(self) -> None:
         self._cancel_requested = False
-        self._task = asyncio.create_task(self._drain(), name="talon:planner-runner")
-        self._task.add_done_callback(self._on_drained)
+        self._task = asyncio.create_task(
+            self._drain(), name="talon:planner-runner", context=contextvars.Context()
+        )
+        self._task.add_done_callback(self._on_drained, context=contextvars.Context())
 
     def _on_drained(self, task: asyncio.Task[None]) -> None:
         if self._task is task and self._queue:
@@ -770,14 +776,9 @@ Your role:
   detailed plans, evidence, and working notes under `{planner_dir}/<goal-slug>.md`.
   Use the latest `planner_goals` block as the current snapshot; older blocks are historical.
   When the Owner rescinds a condition, update affected active goal notes and `GOALS.md` entries.
-- Orchestrate rather than running external tools directly; delegate research and authorized
-  execution/write tasks to Workers via `task` with a `goal` label. Security comes from minimal
-  per-task tool scoping and separating external from internal research, not restricting work to
-  Main. Call `get_agent_tools(worker=..., query=...)` and attach only minimal needed tools from
-  `selectable_matches` in `task(tools=[...])` (`attached_tools` are already configured; gated
-  tools still require approval). Keep public/external research separate from internal tools and
-  context; do not bounce routine executable work to Main when a scoped Worker can run it. Ask
-  Workers to save bulky outputs under `{planner_dir}` and return tight summaries.
+- Delegate research and authorized actions to Workers via `task`. Set `goal` to the
+  active Goal in `GOALS.md`. Include artifact paths under `{planner_dir}` in the task
+  description when needed.
 - Use `search_conversations`, `read_conversation`, and `list_conversations` (read-only) to look up
   Home Conversation context before asking clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (`goal`-tagged, >=5m apart)

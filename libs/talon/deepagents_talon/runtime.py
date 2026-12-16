@@ -149,7 +149,6 @@ from deepagents_talon.planner import (
 )
 from deepagents_talon.questions import ask_user, question_scope
 from deepagents_talon.subagents import (
-    PLANNER_DELEGATION_CONTRACT,
     Attachment,
     LocalSubAgent,
     TaskTools,
@@ -646,6 +645,7 @@ class DeepAgentRuntime:
             model,
             interrupt_on,
             backend=self.backend,
+            inherit_model_selection=True,
             defer_mcp=self._defer_mcp,
             eager_mcp_tool_limit=self.eager_mcp_tool_limit,
         )
@@ -684,6 +684,7 @@ class DeepAgentRuntime:
             model,
             interrupt_on,
             subagents=local_subagents,
+            inherit_model_selection=True,
             defer_mcp=self._defer_mcp,
             eager_mcp_tool_limit=self.eager_mcp_tool_limit,
             prepared=[
@@ -826,22 +827,6 @@ class DeepAgentRuntime:
             tools.extend(PlannerWakeTools(store=self.cron_store).as_langchain_tools())
         return tools
 
-    def _default_planner_worker_spec(self) -> LocalSubAgent:
-        planner_dir = self._planner_dir()
-        return {
-            "name": "worker",
-            "description": (
-                "General-purpose Planner Worker for executing concrete delegated tasks "
-                "with tools selected from the assistant catalog."
-            ),
-            "system_prompt": (
-                "Execute the delegated task using the attached tools. Write bulky logs, "
-                f"command output, or raw artifacts to files under `{planner_dir}` and "
-                "return a concise summary with key results, file paths, and blockers."
-            ),
-            "tools": [],
-        }
-
     def _web_tools_map(self) -> dict[str, BaseTool]:
         web_tools = _tool_map([fetch_url]) if self.include_web_tools else {}
         tavily_key = self.env.get("TAVILY_API_KEY", "").strip()
@@ -859,8 +844,6 @@ class DeepAgentRuntime:
         self, *, context_size: int | None
     ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
         resolved = [spec.copy() for spec in self._resolved_subagents]
-        if not any(spec.get("name") == "worker" for spec in resolved):
-            resolved.insert(0, self._default_planner_worker_spec())
         web_tools = self._web_tools_map()
         worker_catalog = self._planner_worker_catalog({})
         local_subagents: list[LocalSubAgent] = []
@@ -995,7 +978,6 @@ class DeepAgentRuntime:
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
         resolved, local_subagents = self._resolve_planner_subagents(context_size=context_size)
-        worker_contract = planner_subagent_contract(self._planner_dir())
         planner_background = self.planner_background.configured(resolved)
         prepared, attachments = prepare_subagents(
             resolved,
@@ -1003,7 +985,6 @@ class DeepAgentRuntime:
             interrupt_on,
             backend=self.backend,
             checkpointer=self.checkpointer,
-            subagent_contract=worker_contract,
             inherit_model_selection=True,
             defer_mcp=self._defer_mcp,
             eager_mcp_tool_limit=self.eager_mcp_tool_limit,
@@ -1019,8 +1000,7 @@ class DeepAgentRuntime:
             ],
             backend=self.backend,
             checkpointer=self.checkpointer,
-            delegation_contract=PLANNER_DELEGATION_CONTRACT,
-            subagent_contract=worker_contract,
+            delegation_contract=planner_subagent_contract(self._planner_dir()),
             inherit_model_selection=True,
             support_goal=True,
         )
@@ -2110,6 +2090,16 @@ class DeepAgentRuntime:
         if len(names) != len(set(names)):
             msg = "Subagent names must be unique across local and remote definitions"
             raise ValueError(msg)
+        if "worker" not in names:
+            resolved.append(
+                {
+                    "name": "worker",
+                    "description": "Complete a bounded task using the tools selected at dispatch.",
+                    "system_prompt": "",
+                    "tools": [],
+                }
+            )
+        base = self._base_system_prompt()
         snapshots = []
         for agent in resolved:
             snapshot = agent.copy()
@@ -2117,6 +2107,11 @@ class DeepAgentRuntime:
                 remote = cast("AsyncSubAgent", snapshot)
                 if "headers" in remote:
                     remote["headers"] = remote["headers"].copy()
+            elif "runnable" not in snapshot:
+                local = cast("LocalSubAgent", snapshot)
+                local["system_prompt"] = "\n\n".join(
+                    filter(None, [base, local.get("system_prompt")])
+                )
             snapshots.append(snapshot)
         return snapshots
 

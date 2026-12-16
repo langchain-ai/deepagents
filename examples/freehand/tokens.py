@@ -162,8 +162,11 @@ def meter(usage: TrialUsage, *, freehand: bool = False) -> AgentMiddleware:
         status = usage.status(
             0 if freehand else usage.counter(messages), freehand=freehand
         )
-        if outgoing and isinstance(outgoing[-1], ToolMessage):
-            reports.setdefault(outgoing[-1].tool_call_id, status)
+        latest = next(
+            (m for m in reversed(outgoing) if not isinstance(m, SystemMessage)), None
+        )
+        if isinstance(latest, ToolMessage):
+            reports.setdefault(latest.tool_call_id, status)
         for i, message in reversed(list(enumerate(outgoing))):
             if isinstance(message, ToolMessage) and message.tool_call_id in reports:
                 report = reports[message.tool_call_id]

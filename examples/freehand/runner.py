@@ -107,7 +107,7 @@ def shell_profile(
             "How you approach the task, how you use your context, and so on are all yours to manage. "
             "We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n\nTool: execute.\n\n"
             f"Your editable context is stored in {context.path}. The framework writes it after every turn. "
-            "You can edit it to remove or reorganize exchanges or shorten tool outputs; if the file changes, your valid version is what gets sent next. "
+            "You can remove, shorten or reorganize your working history. Keep tool exchanges intact and preserve reasoning and call metadata. The framework loads your edits before the next turn and reports the result. "
             "Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.\n\n"
             "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. "
             "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."

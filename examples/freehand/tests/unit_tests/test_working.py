@@ -13,7 +13,8 @@ import runner
 import working
 
 
-def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("invalid", [False, True])
+def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch, invalid: bool) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.setenv("FREEHAND_SESSION", "/tmp/custom session")
     path = "/tmp/custom session/context.json"
@@ -28,7 +29,7 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
             rows = json.loads(sandbox.write.call_args.args[1])
             assert rows[-1]["output"].startswith("original")
             rows[-1]["output"] = "short"
-            sandbox.write(path, json.dumps(rows).encode())
+            sandbox.write(path, b"{" if invalid else json.dumps(rows).encode())
             output = "done"
         else:
             output = "original"
@@ -64,7 +65,12 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     for call in model.invoke.call_args_list[2:]:
         history = call.args[0]
         assert history[0].text == "task"
-        assert history[2].text == "short"
+        if invalid:
+            assert history[2].text.startswith("original")
+        else:
+            assert history[2].text == "short"
+        notice = "Context edit not applied" if invalid else "Loaded your edited"
+        assert sum(m.text.startswith(f"[harness] {notice}") for m in history) == 1
         assert history[3].additional_kwargs["__openai_role__"] == "developer"
         assert history[3].text.startswith("[harness] turn")
     assert agent.get_state(config).values["messages"][2].text.startswith("original")
@@ -238,5 +244,16 @@ def test_edit_after_recovery() -> None:
     request.messages = [summary, *kept, *new]
     context.wrap_model_call(request, Mock())
     sent = request.override.call_args.kwargs["messages"]
-    assert [m.text for m in sent] == ["protected summary", "", "short", "", "edit"]
+    assert sent[-1].text == "[harness] Loaded your edited context.json."
+    assert sent[-1].additional_kwargs["__openai_role__"] == "developer"
+    assert [m.text for m in sent[:-1]] == ["protected summary", "", "short", "", "edit"]
     assert history[-1].text == "kept"
+
+
+def test_shorten_assistant_text() -> None:
+    original = AIMessage(id="a", content="long text")
+    raw = json.dumps(working.transcript([AIMessage(content="short")])).encode()
+    assert working.revision(raw, [original], [{"id": "a"}]) == [
+        {"id": "a", "content": "short"}
+    ]
+    assert original.text == "long text"

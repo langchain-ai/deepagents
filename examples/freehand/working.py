@@ -9,7 +9,7 @@ from typing import Annotated, Any, NotRequired, cast
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import PrivateStateAttr
-from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 from langchain_openai.chat_models.base import _construct_responses_api_input
 from langgraph.channels import DeltaChannel
 from langgraph.runtime import Runtime
@@ -139,14 +139,37 @@ def revision(
                     None,
                 )
                 if match is None:
-                    return None
+                    candidates = [
+                        m
+                        for m, items in assistants
+                        if m.id not in changed
+                        and isinstance(m.content, str)
+                        and not m.tool_calls
+                        and len(items) == 1
+                        and items[0].get("type") == "message"
+                    ]
+                    if len(candidates) != 1:
+                        return None
+                    original = candidates[0]
+                    text = row["content"][0]["text"]
+                    if (
+                        not isinstance(text, str)
+                        or len(text) > len(original.text)
+                        or render([original.model_copy(update={"content": text})])
+                        != [row]
+                    ):
+                        return None
+                    text.encode()
+                    changed[original.id] = text
+                    i += 1
+                    continue
                 assistant, items = match
                 pending = {call["id"] for call in assistant.tool_calls}
                 changed[assistant.id] = assistant.text
                 i += len(items)
         if pending:
             return None
-    except (KeyError, TypeError, ValueError, RecursionError):
+    except (IndexError, KeyError, TypeError, ValueError, RecursionError):
         return None
     refs_by_id = {ref["id"]: ref for ref in refs}
     kept = []
@@ -236,7 +259,12 @@ class EditableContext(AgentMiddleware[Any]):
             result = self.backend.execute(
                 f"test -f {path} && head -c {LIMIT + 1} {path}", timeout=5
             )
-            if result.exit_code == 0 and not result.truncated:
+            appended = write["append"]
+            if result.exit_code != 0 or result.truncated:
+                appended[-1]["notice"] = (
+                    "Could not read context.json. Previous context preserved."
+                )
+            else:
                 raw = result.output.encode()
                 snapshot = state.get("materialized", {})
                 digest = snapshot.get("digest")
@@ -249,6 +277,11 @@ class EditableContext(AgentMiddleware[Any]):
                 )
                 if replacement is not None:
                     write["replace"] = replacement
+                    appended[-1]["notice"] = "Loaded your edited context.json."
+                else:
+                    appended[-1]["notice"] = (
+                        "Context edit not applied. Previous context preserved."
+                    )
         return {"working_context": write}
 
     def wrap_model_call(
@@ -273,7 +306,16 @@ class EditableContext(AgentMiddleware[Any]):
             ref for ref in state["working_context"]["refs"] if ref["id"] in ids
         ]
         visible = project(tail, self.visible_refs)
-        messages = [*prefix, *visible]
+        messages = list(prefix)
+        for message, ref in zip(visible, self.visible_refs, strict=True):
+            messages.append(message)
+            if notice := ref.get("notice"):
+                messages.append(
+                    SystemMessage(
+                        content=f"[harness] {notice}",
+                        additional_kwargs={"__openai_role__": "developer"},
+                    )
+                )
         raw = json.dumps(
             anthropic_items(visible) if self.anthropic else transcript(visible),
             ensure_ascii=False,

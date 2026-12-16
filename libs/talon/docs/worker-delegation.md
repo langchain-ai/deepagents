@@ -120,3 +120,35 @@ migration before validating the assistant's tool configuration.
   without receiving the parent conversation or the ability to delegate.
 - Upgrading twice preserves custom instructions, leaves obsolete defaults
   removed, and adds each available web tool at most once.
+
+## Measuring prompt cache reuse
+
+Anthropic caches Main Agent and Planner prefixes for one hour and local
+Worker prefixes for five minutes. OpenAI and Gemini use automatic caching.
+A provider may skip short prefixes or evict entries early.
+
+Use a LangChain callback to match `on_chat_model_start` and `on_llm_end`
+by `run_id`. Read `metadata["talon_agent"]` (`main`, `planner`, or `worker`)
+and the response's `AIMessage.usage_metadata`. Keep only the role, model,
+run identifier, and counts. Discard messages, tool arguments, and results.
+
+- `input_tokens` includes cached input.
+- `input_token_details.cache_read` counts hits in tokens.
+- `input_token_details.cache_creation` counts writes. When Anthropic
+  reports writes by lifetime, use `ephemeral_5m_input_tokens` and
+  `ephemeral_1h_input_tokens` instead. Price each at its own write rate.
+
+Record missing counts as unavailable and retain reported zeros. Some adapters
+normalize missing values to zero, so check provider reporting before treating
+a zero as a measured miss.
+
+1. Use a fixed model, effort, and sufficiently long base prompt. Compare the
+   first call with the next call after a tool result in the same run.
+2. Within five minutes, start a fresh Worker with the same tools in reverse
+   order and a different assignment. Compare first calls across Workers.
+3. Repeat with one tool removed. The shorter selection can still share part
+   of the prefix. Never add access for measurement.
+
+Report cache-read tokens and their share of total input separately from
+cache-write tokens and cost. Offline tests verify requests and accounting.
+Only provider measurements establish actual hits.

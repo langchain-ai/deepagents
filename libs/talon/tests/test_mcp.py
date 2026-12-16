@@ -665,9 +665,12 @@ async def test_unchallenged_session(
     assert await provider.refresh_if_needed() is None
 
 
+@pytest.mark.parametrize("step_up_timeout", [False, True])
 async def test_mcp_tool_provider_forces_explicit_reauthentication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    step_up_timeout: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -699,6 +702,11 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
             expires_at=asyncio.get_running_loop().time() + 30,
         )
         attempt.completed = True
+        if step_up_timeout:
+            attempt.bind(
+                AuthorizationBinding("notion", "tool-call", asyncio.get_running_loop().time() + 60)
+            )
+            raise TimeoutError
 
     monkeypatch.setattr("deepagents_talon.mcp._connection", connection)
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_authorization)
@@ -706,7 +714,7 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
     result = await provider._authenticate("notion", "tool-call", reauthenticate=True)
 
     assert forced == [True]
-    assert result == {"status": "completed", "server_name": "notion"}
+    assert result["status"] == ("failed" if step_up_timeout else "completed")
     await _assert_refresh_scheduled(provider, monkeypatch)
 
 

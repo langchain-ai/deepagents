@@ -2876,7 +2876,13 @@ class TalonHost:
         flow = self._authorization_flows.get(agent_conversation_id)
         pending = self._pending_authorizations.get(agent_conversation_id)
         active = flow.binding if flow is not None else pending.binding if pending else None
-        if active is None:
+        # After the callback, the same invocation may request additional scopes.
+        if active is None or (
+            pending is None
+            and active.redirect_uri is not None
+            and active.server_name == binding.server_name
+            and active.invocation_id == binding.invocation_id
+        ):
             return
         msg = (
             f"Authorization for MCP server `{active.server_name}` is still pending in this "

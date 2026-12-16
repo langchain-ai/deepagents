@@ -502,6 +502,8 @@ class MCPToolProvider:
         finally:
             if attempt.completed:
                 self._login_saved(server_name)
+            elif attempt.previous_grant_saved:
+                self.request_refresh()
         return {
             "status": "completed" if attempt.completed else "failed",
             "server_name": server_name,

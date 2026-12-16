@@ -725,13 +725,14 @@ def _local_subagent_options(spec: LocalSubAgent, frontmatter: dict[str, object])
 def _resolve_local_tools(spec: LocalSubAgent, catalog: Mapping[str, BaseTool]) -> None:
     if "tool_names" in spec:
         names = spec.pop("tool_names")
-        if any(name not in catalog for name in names):
+        # Web attachments can outlast the Tavily key or the web setting.
+        if set(names).difference(catalog, {"fetch_url", "web_search"}):
             msg = (
                 "Subagent attachment is unavailable in the configuration catalog; "
                 "previous configuration retained"
             )
             raise ValueError(msg)
-        spec["tools"] = [catalog[name] for name in names]
+        spec["tools"] = [catalog[name] for name in names if name in catalog]
 
 
 def _tool_map(tools: Sequence[BaseTool | Callable[..., object]]) -> dict[str, BaseTool]:

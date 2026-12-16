@@ -33,4 +33,4 @@ An isolated subagent that the **Main Agent** or **Planner** assigns a bounded ta
 _Avoid_: Runner, executor, cron worker
 
 **Deferred tool**:
-An MCP tool available to an agent whose name the model can discover before it requests the tool’s full description and parameters.
+An MCP tool available to an agent whose name the model can discover before it requests the tool's full description and parameters.

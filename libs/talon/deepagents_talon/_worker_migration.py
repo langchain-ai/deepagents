@@ -110,7 +110,9 @@ def _migrate_web(path: Path, content: bytes, web_tools: Collection[str]) -> None
     settings, prose = parsed
     if not isinstance(settings.get("web"), bool):
         return
-    if settings.pop("web") and web_tools:
+    if settings.pop("web"):
+        if not web_tools:
+            return  # Migrate on the first start with web access enabled.
         names = settings.setdefault("tools", [])
         if not isinstance(names, list):
             return

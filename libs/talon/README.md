@@ -651,8 +651,10 @@ On upgrade, Talon refreshes the Main Agent prompt and removes the bundled
 `internal-research` and `external-research` definitions only when each file
 matches a shipped version. Review any references to these roles in customized
 instructions yourself. Talon preserves custom prose and converts legacy
-`web: true` to the web tools available at upgrade time. It drops `web: false`.
-Adding a key later makes search selectable without changing persistent attachments.
+`web: true` to the tools available on the first start with web access enabled.
+It drops `web: false`. Configured web tools stay inactive while unavailable
+and return when reenabled. Adding a key after migration makes search selectable
+without changing persistent attachments.
 
 Prompts are not a sandbox: main filesystem/shell access, injected results, classification
 mistakes, shared runtime/credentials, and retrieval of private destinations remain

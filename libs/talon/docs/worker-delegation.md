@@ -96,9 +96,10 @@ migration before validating the assistant's tool configuration.
    `AGENTS.md` only if that file matches a known shipped version. Leave
    customized prose untouched, even if it mentions a retired role.
 2. In remaining agent definitions, replace `web: true` with the web tools
-   available at migration time. Merge names into `tools` without duplicates.
+   available on the first start with web enabled. Merge names into `tools` without duplicates.
    Remove `web: false` without adding tools. Preserve other settings.
-3. Use ordinary tool resolution thereafter. For example, an assistant with
+3. Skip unavailable built-in web tools without removing their names from
+   the configuration. Other missing tools still fail validation. An assistant with
    web enabled and no Tavily key gains only `fetch_url`. If the Owner later
    adds a key, the parent can select `web_search` at dispatch.
 

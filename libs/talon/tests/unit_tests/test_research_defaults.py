@@ -131,7 +131,7 @@ def test_interrupted_install_does_not_publish_partial_home(tmp_path, monkeypatch
     assert not list(config.agents_dir.glob("*/AGENTS.md"))
 
 
-def _custom_home(tmp_path: Path, *, web_enabled: bool) -> tuple[Path, Path, Path]:
+def _custom_home(tmp_path: Path) -> tuple[Path, Path, Path]:
     config = TalonConfig("assistant", tmp_path)
     config.ensure_home()
     instructions = tmp_path / "AGENTS.md"
@@ -141,50 +141,46 @@ def _custom_home(tmp_path: Path, *, web_enabled: bool) -> tuple[Path, Path, Path
     path.write_text("---\ndescription: Custom\ntools: []\nweb: false\n---\nMy instructions")
     public = config.agents_dir / "external-research" / "AGENTS.md"
     public.parent.mkdir()
-    persistent = ["current_time", "fetch_url"] if web_enabled else ["current_time"]
     public.write_bytes(
-        f"---\r\ndescription: Public\r\ntools: {persistent}\r\nweb: true"
-        "\r\nextra: 1\r\n---\r\n\r\nCustom prose.\r\n".encode()
+        b"---\r\ndescription: Public\r\ntools: [current_time, fetch_url]\r\nweb: true"
+        b"\r\nextra: 1\r\n---\r\n\r\nCustom prose.\r\n"
     )
     return instructions, path, public
 
 
-@pytest.mark.parametrize(
-    ("enabled", "key", "expected"),
-    [(False, "key", []), (True, "  ", ["fetch_url"]), (True, "key", ["fetch_url", "web_search"])],
-)
-async def test_migrate_custom_web_tools(
-    tmp_path: Path, *, enabled: bool, key: str, expected: list[str]
-) -> None:
-    instructions, path, public = _custom_home(tmp_path, web_enabled=enabled)
-    runtime = DeepAgentRuntime(
-        model=ToolModel(responses=[]),
-        assistant_dir=tmp_path,
-        include_web_tools=enabled,
-        env={"TAVILY_API_KEY": key},
-    )
-    await runtime.start()
-    try:
-        agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
-        assert agents["internal-research"] == []
-        assert agents["external-research"] == ["current_time", *expected]
-        assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
-        assert {"read_file", "write_file", "execute"} <= set(agents["main"])
-        assert instructions.read_text() == "Keep external-research in this example."
-        _, settings, prose = public.read_text().split("---")
-        assert yaml.safe_load(settings) == {
-            "description": "Public",
-            "tools": ["current_time", *expected],
-            "extra": 1,
-        }
-        assert prose == "\n\nCustom prose.\n"
-        assert public.read_bytes().endswith(b"---\r\n\r\nCustom prose.\r\n")
-        assert "web:" not in path.read_text()
-        await runtime.reload_subagent_configuration()
-        main = (await _inventory(runtime))["agents"][0]
-        assert {"fetch_url", "web_search"}.intersection(main["tools"]) == set(expected)
-    finally:
-        await runtime.stop()
+async def test_migrate_custom_web_tools_across_restarts(tmp_path: Path) -> None:
+    instructions, path, public = _custom_home(tmp_path)
+    for enabled, key, expected in (
+        (False, "key", []),
+        (True, "key", ["fetch_url", "web_search"]),
+        (True, "  ", ["fetch_url"]),
+        (False, "", []),
+        (True, "key", ["fetch_url", "web_search"]),
+    ):
+        runtime = DeepAgentRuntime(
+            model=ToolModel(responses=[]),
+            assistant_dir=tmp_path,
+            include_web_tools=enabled,
+            env={"TAVILY_API_KEY": key},
+        )
+        await runtime.start()
+        try:
+            await runtime.reload_subagent_configuration()
+            agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
+            assert agents["internal-research"] == []
+            assert agents["external-research"] == ["current_time", *expected]
+            assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
+        finally:
+            await runtime.stop()
+
+    assert instructions.read_text() == "Keep external-research in this example."
+    assert "web:" not in path.read_text()
+    assert yaml.safe_load(public.read_text().split("---")[1]) == {
+        "description": "Public",
+        "tools": ["current_time", "fetch_url", "web_search"],
+        "extra": 1,
+    }
+    assert public.read_bytes().endswith(b"---\r\n\r\nCustom prose.\r\n")
 
 
 @pytest.mark.parametrize("fixture", _FIXTURES[:4], ids=lambda item: item["surface"])

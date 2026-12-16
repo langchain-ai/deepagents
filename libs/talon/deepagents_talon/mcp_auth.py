@@ -574,7 +574,7 @@ async def _present_device_code(
         invocation_id=invocation_id,
         expires_at=deadline,
     )
-    attempt.binding = binding
+    attempt.bind(binding)
     await handler(
         DeviceCode(
             binding=binding,
@@ -1085,7 +1085,7 @@ def _channel_handlers(
             expires_at=asyncio.get_running_loop().time() + _AUTHORIZATION_TIMEOUT_SECONDS,
             redirect_uri=redirect_uri,
         )
-        attempt.binding = binding
+        attempt.bind(binding)
         await handler(AuthorizationURL(binding=binding, url=url))
 
     async def callback() -> AuthorizationCodeResult:

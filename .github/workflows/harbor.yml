@@ -77,7 +77,7 @@ on:
           - docker
           - langsmith
       agent_impl:
-        description: "Harness: a Deep Agents graph run through Harbor's LangGraph agent (dcode, bare, tau3), or Harbor's built-in codex, claude-code, pi, or copilot-cli."
+        description: "Harness: a Deep Agents graph run through Harbor's LangGraph agent (dcode, bare, tau3), or Harbor's built-in codex, claude-code, pi, or copilot-cli. Built-in harnesses can't run every model: codex runs OpenAI and Fireworks models (not Anthropic), claude-code runs Anthropic and Fireworks models (not OpenAI), and pi and copilot-cli run OpenAI, Anthropic and Fireworks models. Other pairings still run, with a warning, and will likely fail."
         required: true
         default: "dcode"
         type: choice

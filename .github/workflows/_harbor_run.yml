@@ -989,7 +989,9 @@ jobs:
               case "$HARBOR_AGENT_IMPL:$model_provider" in
                 codex:openai|claude-code:anthropic|pi:openai|pi:anthropic|copilot-cli:openai|copilot-cli:anthropic) ;;
                 codex:fireworks|claude-code:fireworks|pi:fireworks|copilot-cli:fireworks) ;;
-                *) echo "::error::$HARBOR_AGENT_IMPL does not support $model_provider models"; exit 1 ;;
+                # Run other pairings anyway: the model input is free text, and the
+                # warning says why a run that fails here likely failed.
+                *) echo "::warning::$HARBOR_AGENT_IMPL is not known to run $model_provider models; this run may fail" ;;
               esac
               agent_args=(--agent "$HARBOR_AGENT_IMPL")
               # Each CLI names its effort knob differently; values are allowlisted above.

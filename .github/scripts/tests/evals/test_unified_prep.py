@@ -128,7 +128,7 @@ def test_derive_impl_sets_new_graph_is_selectable():
     assert "foo" in code
     assert "tau3" not in code
 
-def test_native_harbor_impls_accept_all_categories_and_match_provider(tmp_path, monkeypatch):
+def test_native_harbor_impls_accept_all_categories_and_warn_on_provider(tmp_path, monkeypatch, capsys):
     import pytest
 
     monkeypatch.setenv("UNIFIED_PROFILE", "lite")
@@ -139,8 +139,9 @@ def test_native_harbor_impls_accept_all_categories_and_match_provider(tmp_path, 
         monkeypatch.setenv("UNIFIED_MODELS", model)
         assert up.main() == 0
         monkeypatch.setenv("UNIFIED_MODELS", "google_genai:gemini-2.5-pro")
-        with pytest.raises(SystemExit, match="requires an .* model"):
-            up.main()
+        capsys.readouterr()
+        assert up.main() == 0
+        assert f"::warning::{impl} is known to run" in capsys.readouterr().out
         monkeypatch.setenv("UNIFIED_MODELS", model)
         monkeypatch.setenv("UNIFIED_CATEGORIES", "autonomous,conversation,context,research")
         assert up.main() == 0

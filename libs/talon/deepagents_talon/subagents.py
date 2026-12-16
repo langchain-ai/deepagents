@@ -34,12 +34,7 @@ from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import ACTIVE_ARCHIVE_SCOPE
 from deepagents_talon.hooks import ACTIVE_HOOKS, hook_approval_required
 from deepagents_talon.mcp_config import MCP_CONFIG_BATCH_TOOL
-from deepagents_talon.mcp_middleware import (
-    DEFERRED_MCP_TURN,
-    DeferredMCPTurn,
-    deferred_mcp_middleware,
-    talon_mcp_middleware,
-)
+from deepagents_talon.mcp_middleware import DEFERRED_MCP_TURN, talon_mcp_middleware
 from deepagents_talon.model_selection import ACTIVE_MODEL, _summarization_middleware, _with_effort
 from deepagents_talon.result_paging import ToolResultPaging
 from deepagents_talon.subagent_control import SubagentControlMiddleware
@@ -219,8 +214,6 @@ class TaskTools(AgentMiddleware):
         subagent_contract: str | None = None,
         inherit_model_selection: bool = False,
         support_goal: bool = False,
-        defer_mcp: bool = True,
-        eager_mcp_tool_limit: int = 0,
     ) -> None:
         """Retain this graph's model, checkpointer, and operator approval policy."""
         self._model = model
@@ -233,8 +226,6 @@ class TaskTools(AgentMiddleware):
         self._subagent_contract = subagent_contract
         self._inherit_model_selection = inherit_model_selection
         self._support_goal = support_goal
-        self._defer_mcp = defer_mcp
-        self._eager_mcp_tool_limit = eager_mcp_tool_limit
         self.tools = (
             SubAgentMiddleware(
                 backend=backend,
@@ -363,8 +354,6 @@ class TaskTools(AgentMiddleware):
             checkpointer=self._checkpointer,
             subagent_contract=self._subagent_contract,
             inherit_model_selection=self._inherit_model_selection,
-            defer_mcp=self._defer_mcp,
-            eager_mcp_tool_limit=self._eager_mcp_tool_limit,
         )
 
         async def run(state: dict[str, object], config: RunnableConfig) -> dict[str, object]:
@@ -504,8 +493,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
     checkpointer: Checkpointer | None = None,
     subagent_contract: str | None = None,
     inherit_model_selection: bool = False,
-    defer_mcp: bool = True,
-    eager_mcp_tool_limit: int = 0,
 ) -> CompiledSubAgent:
     available = _tool_map(spec.get("tools", []))
     approvals = {
@@ -515,14 +502,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
         approvals[MCP_CONFIG_BATCH_TOOL] = {
             "allowed_decisions": ["approve", "reject"],
             "when": hook_approval_required,
-        }
-    deferred = deferred_mcp_middleware(
-        available.values(), enabled=defer_mcp, eager_tool_limit=eager_mcp_tool_limit
-    )
-    if deferred:
-        approvals = {
-            key: deferred.guard_approval(config=value) if key in deferred.names else value
-            for key, value in approvals.items()
         }
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
         SubagentControlMiddleware(),
@@ -562,7 +541,6 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             *fresh_middleware,
             *middleware,
             *hook_middleware,
-            *([deferred] if deferred else []),
             _summarization_middleware(effective_model, storage),
             talon_mcp_middleware(),
             UnsupportedContentMiddleware(),
@@ -576,7 +554,7 @@ def _compile_fresh(  # noqa: PLR0913  # keyword-only knobs keep Worker checkpoin
             checkpointer=effective_checkpointer,
         )
         worker_thread_id = _extract_thread_id(config)
-        with DEFERRED_MCP_TURN.set(DeferredMCPTurn() if deferred else None):
+        with DEFERRED_MCP_TURN.set(None):
             return await _invoke_fresh_graph(
                 graph,
                 state,
@@ -601,8 +579,6 @@ def prepare_subagents(  # noqa: PLR0913  # keyword-only knobs keep Worker wiring
     checkpointer: Checkpointer | None = None,
     subagent_contract: str | None = None,
     inherit_model_selection: bool = False,
-    defer_mcp: bool = True,
-    eager_mcp_tool_limit: int = 0,
 ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[Attachment]]:
     """Resolve exact attachments, compiling fresh roles without inherited middleware.
 
@@ -618,8 +594,6 @@ def prepare_subagents(  # noqa: PLR0913  # keyword-only knobs keep Worker wiring
         subagent_contract: Optional override for the default worker instructions.
         inherit_model_selection: Whether local subagents without a pinned model
             inherit the turn's active `/model` and `/effort` selections.
-        defer_mcp: Whether Workers discover MCP tools locally before binding them.
-        eager_mcp_tool_limit: Largest MCP tool set a Worker binds without discovery.
 
     Returns:
         SDK definitions and a safe inventory; opaque agents have unknown tools.
@@ -667,8 +641,6 @@ def prepare_subagents(  # noqa: PLR0913  # keyword-only knobs keep Worker wiring
                     model,
                     interrupt_on,
                     backend,
-                    defer_mcp=defer_mcp,
-                    eager_mcp_tool_limit=eager_mcp_tool_limit,
                     **fresh_kwargs,
                 )
             )

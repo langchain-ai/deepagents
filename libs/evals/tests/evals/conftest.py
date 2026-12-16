@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
@@ -14,7 +15,12 @@ if TYPE_CHECKING:
 import deepagents
 from deepagents import __version__ as deepagents_version
 
-from tests.evals.harnesses import DEFAULT_HARNESS, HARNESSES, make_agent_factory
+from tests.evals.harnesses import (
+    DEFAULT_HARNESS,
+    HARNESS_SUBSETS,
+    HARNESSES,
+    make_agent_factory,
+)
 
 pytest_plugins = ["tests.evals.pytest_reporter"]
 
@@ -93,6 +99,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=(
             "Middleware harness layered on every `create_deep_agent` call made by the evals. "
             "Defined in tests/evals/harnesses.py. E.g. --agent-factory early-return."
+        ),
+    )
+    parser.addoption(
+        "--harness-subset",
+        action="store",
+        choices=tuple(HARNESS_SUBSETS),
+        default=None,
+        help=(
+            "Run only the tests relevant to this harness (see HARNESS_SUBSETS in "
+            "tests/evals/harnesses.py). Pass the same value for every --agent-factory "
+            "being compared, `default` included. E.g. --harness-subset early-return."
         ),
     )
     parser.addoption(
@@ -203,7 +220,42 @@ def _filter_by_marker(
     config.hook.pytest_deselected(items=deselected)
 
 
+def _subset_key(item: pytest.Item) -> str:
+    """Identify a test as `<module file>::<test function>`, parametrization dropped."""
+    name = getattr(item, "originalname", None) or item.name
+    return f"{item.path.name}::{name}"
+
+
+def _filter_by_harness_subset(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep only the tests of the `--harness-subset` selection.
+
+    Exits with returncode 1 if an `include` pattern matches no test of a
+    collected module, so a renamed test cannot silently drop out of the
+    comparison. Patterns for modules left out of the run are not checked.
+    """
+    name = config.getoption("--harness-subset")
+    if name is None:
+        return
+    subset = HARNESS_SUBSETS[name]
+    keys = [_subset_key(item) for item in items]
+    modules = {key.split("::")[0] for key in keys}
+    stale = [
+        pattern
+        for pattern in subset.include
+        if any(fnmatchcase(module, pattern.split("::")[0]) for module in modules)
+        and not any(fnmatchcase(key, pattern) for key in keys)
+    ]
+    if stale:
+        msg = f"--harness-subset {name}: include patterns match no collected test: {stale}"
+        pytest.exit(msg, returncode=1)
+    selected = [item for item, key in zip(items, keys, strict=True) if subset.matches(key)]
+    deselected = [item for item, key in zip(items, keys, strict=True) if not subset.matches(key)]
+    items[:] = selected
+    config.hook.pytest_deselected(items=deselected)
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    _filter_by_harness_subset(config, items)
     _filter_by_marker(
         config,
         items,
@@ -277,6 +329,7 @@ def langsmith_experiment_metadata(request: pytest.FixtureRequest) -> dict[str, A
     return {
         "model": request.config.getoption("--model"),
         "agent_factory": request.config.getoption("--agent-factory"),
+        "harness_subset": request.config.getoption("--harness-subset"),
         "date": datetime.now(tz=UTC).strftime("%Y-%m-%d"),
         "deepagents_version": deepagents_version,
     }

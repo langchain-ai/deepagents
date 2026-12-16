@@ -33,3 +33,24 @@ for f in default early-return; do
      -q --model openrouter:deepseek/deepseek-v4-flash --agent-factory "$f"
 done
 ```
+
+### Quick runs on a harness subset
+
+The full local suite is large (~170 tests) and many tests are unrelated to a given middleware.
+`HARNESS_SUBSETS` in `harnesses.py` maps a harness to the tests worth running for it: the cases
+the middleware targets, plus a few damage-control cases where it should stay out of the way.
+`--harness-subset` keeps only those tests; pass the same value to both runs, `default` included,
+so the comparison is on the same tests. External benchmarks are outside every subset, so the
+`--ignore` flags are not needed.
+
+```sh
+for f in default early-return; do
+  LANGSMITH_TRACING=true LANGSMITH_PROJECT=deep-agents uv run --group test python -m pytest tests/evals \
+     -q --model openrouter:deepseek/deepseek-v4-flash --agent-factory "$f" --harness-subset early-return
+done
+```
+
+The `early-return` subset (~75 tests) targets file operations, tool selection, and short
+lookup chains, where a tool's output can be the final answer. For damage control it adds
+follow-up questions, multi-answer synthesis, and a few memory, todo, and subagent tests.
+An `include` pattern that no longer matches a test in a collected module aborts the run.

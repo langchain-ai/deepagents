@@ -537,6 +537,15 @@ class TestPerformStringReplacement:
         result = perform_string_replacement("a\r\nb\nc\rd", "b\nc\n", "X\n")
         assert result == ("a\nX\nd", 1)
 
+    def test_exact_match_keeps_mixed_line_endings(self) -> None:
+        """An edit that matches the raw text leaves untouched lines as they were."""
+        result = perform_string_replacement("a\r\nb\nc\rd\n", "d", "D")
+        assert result == ("a\r\nb\nc\rD\n", 1)
+
+    def test_exact_match_in_crlf_file_inserts_crlf(self) -> None:
+        result = perform_string_replacement("a\r\nb\r\n", "b", "b\nc")
+        assert result == ("a\r\nb\r\nc\r\n", 1)
+
     def test_crlf_duplicates_count_as_ambiguous(self) -> None:
         result = perform_string_replacement("x\r\ny\r\nx\r\ny\r\n", "x\ny", "z")
         assert isinstance(result, str)

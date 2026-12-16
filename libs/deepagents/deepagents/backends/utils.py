@@ -731,10 +731,11 @@ def perform_string_replacement(
 ) -> tuple[str, int] | str:
     """Perform string replacement with occurrence validation.
 
-    Matching runs against the LF-normalized text that read tools return, so an
-    `old_string` copied from a read matches files with CRLF or CR line breaks.
-    A file whose every line break is CRLF keeps CRLF; any other file is
-    returned with LF line breaks.
+    `old_string` is matched exactly first. If it is absent and either side has
+    CR line breaks, matching retries against the LF-normalized text that read
+    tools return. In a file whose every line break is CRLF, line breaks the
+    edit inserts are written as CRLF; a normalized match in any other file
+    returns LF line breaks.
 
     Args:
         content: Original content
@@ -748,13 +749,19 @@ def perform_string_replacement(
     if not old_string:
         return EMPTY_OLD_STRING_ERROR
 
+    crlf = _is_crlf_only(content)
+    if old_string in content or ("\r" not in content and "\r" not in old_string):
+        if crlf:
+            new_string = _normalize_newlines(new_string).replace("\n", "\r\n")
+        return _replace_exact(content, old_string, new_string, replace_all=replace_all)
+
     result = _replace_exact(
         _normalize_newlines(content),
         _normalize_newlines(old_string),
         _normalize_newlines(new_string),
         replace_all=replace_all,
     )
-    if isinstance(result, str) or not _is_crlf_only(content):
+    if isinstance(result, str) or not crlf:
         return result
     new_content, occurrences = result
     return new_content.replace("\n", "\r\n"), occurrences

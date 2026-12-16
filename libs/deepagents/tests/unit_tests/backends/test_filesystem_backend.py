@@ -2547,16 +2547,6 @@ class TestEditCrlfNormalization:
         assert result.occurrences == 1
         assert (tmp_path / "test.txt").read_text() == "replaced\nline3\n"
 
-    def test_edit_normalizes_crlf_in_new_string(self, tmp_path: Path):
-        """edit() should normalize CRLF in new_string too."""
-        be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
-        be.write("/test.txt", "hello world\n")
-
-        result = be.edit("/test.txt", "hello", "goodbye\r\n")
-        assert result.error is None
-        raw = (tmp_path / "test.txt").read_bytes()
-        assert b"\r" not in raw
-
     def test_edit_crlf_with_replace_all(self, tmp_path: Path):
         """edit() should normalize CRLF when replace_all=True."""
         be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)

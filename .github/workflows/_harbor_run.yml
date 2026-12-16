@@ -981,14 +981,14 @@ jobs:
           HARBOR_AGENT_GRAPH="$HARBOR_AGENT_IMPL"
           agent_args=()
           case "$HARBOR_AGENT_IMPL" in
-            codex|claude-code|pi|copilot-cli|opencode)
+            codex|claude-code|pi|copilot-cli)
               if [ "$HARBOR_BRANCH" != current ]; then
                 echo "::error::$HARBOR_AGENT_IMPL does not support branch overlays"; exit 1
               fi
               model_provider="${HARBOR_MODEL%%:*}"
               case "$HARBOR_AGENT_IMPL:$model_provider" in
-                codex:openai|claude-code:anthropic|pi:openai|pi:anthropic|copilot-cli:openai|copilot-cli:anthropic|opencode:openai|opencode:anthropic) ;;
-                codex:fireworks|claude-code:fireworks|pi:fireworks|copilot-cli:fireworks|opencode:fireworks) ;;
+                codex:openai|claude-code:anthropic|pi:openai|pi:anthropic|copilot-cli:openai|copilot-cli:anthropic) ;;
+                codex:fireworks|claude-code:fireworks|pi:fireworks|copilot-cli:fireworks) ;;
                 *) echo "::error::$HARBOR_AGENT_IMPL does not support $model_provider models"; exit 1 ;;
               esac
               agent_args=(--agent "$HARBOR_AGENT_IMPL")
@@ -997,9 +997,6 @@ jobs:
               case "$HARBOR_AGENT_IMPL:$HARBOR_REASONING_EFFORT" in
                 *:) ;;
                 claude-code:minimal|copilot-cli:minimal) echo "::error::$HARBOR_AGENT_IMPL does not support reasoning_effort=minimal"; exit 1 ;;
-                # OpenCode maps effort to a model variant; the Fireworks provider
-                # below defines low, medium and high.
-                opencode:minimal|opencode:xhigh) echo "::error::opencode supports reasoning_effort low, medium or high"; exit 1 ;;
                 pi:*) reasoning_args=(--agent-kwarg "thinking=$HARBOR_REASONING_EFFORT") ;;
                 *) reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT") ;;
               esac
@@ -1007,6 +1004,31 @@ jobs:
               case "$HARBOR_AGENT_IMPL:$model_provider" in
                 copilot-cli:openai|copilot-cli:fireworks) agent_args+=(--api-format openai_responses) ;;
               esac
+              ;;
+            opencode)
+              if [ "$HARBOR_BRANCH" != current ]; then
+                echo "::error::opencode does not support branch overlays"; exit 1
+              fi
+              # OpenAI and Anthropic models use OpenCode's own providers. Every
+              # other provider is registered below as an OpenAI-compatible one.
+              model_provider="${HARBOR_MODEL%%:*}"
+              opencode_base=""
+              case "$model_provider" in
+                fireworks) opencode_base="$FIREWORKS_BASE_URL/v1"; opencode_key_env=FIREWORKS_API_KEY ;;
+                google_genai) opencode_base=https://generativelanguage.googleapis.com/v1beta/openai; opencode_key_env=GOOGLE_API_KEY ;;
+                openrouter) opencode_base=https://openrouter.ai/api/v1; opencode_key_env=OPENROUTER_API_KEY ;;
+                baseten) opencode_base=https://inference.baseten.co/v1; opencode_key_env=BASETEN_API_KEY ;;
+                groq) opencode_base=https://api.groq.com/openai/v1; opencode_key_env=GROQ_API_KEY ;;
+                xai) opencode_base=https://api.x.ai/v1; opencode_key_env=XAI_API_KEY ;;
+                nvidia) opencode_base=https://integrate.api.nvidia.com/v1; opencode_key_env=NVIDIA_API_KEY ;;
+                ollama) opencode_base="$OLLAMA_HOST/v1"; opencode_key_env=OLLAMA_API_KEY ;;
+              esac
+              agent_args=(--agent opencode)
+              # Harbor passes effort as OpenCode's `--variant`.
+              reasoning_args=()
+              if [ -n "$HARBOR_REASONING_EFFORT" ]; then
+                reasoning_args=(--agent-kwarg "reasoning_effort=$HARBOR_REASONING_EFFORT")
+              fi
               ;;
             *)
               AGENT_IMPL="$HARBOR_AGENT_IMPL" python3 \
@@ -1187,28 +1209,26 @@ jobs:
               fi
               ;;
           esac
-          # OpenCode only knows models in its catalog, so register the Fireworks
-          # model under a custom OpenAI-compatible provider named `fireworks`,
-          # with its limits and one variant per reasoning effort.
-          if [ "$HARBOR_AGENT_IMPL:$model_provider" = opencode:fireworks ]; then
+          # OpenCode only knows models in its catalog and its own providers, so
+          # register the model under a custom OpenAI-compatible provider named
+          # after the workflow's, with a variant for the requested effort and,
+          # where known, its limits.
+          if [ "$HARBOR_AGENT_IMPL" = opencode ] && [ -n "$opencode_base" ]; then
             opencode_max_output=65536
             if [ "$HARBOR_MODEL" = fireworks:accounts/fireworks/models/glm-5p3 ]; then
               opencode_max_output=128000
             fi
-            opencode_config=$(jq -cn --arg url "$FIREWORKS_BASE_URL/v1" \
-              --arg model "${HARBOR_MODEL#*:}" \
+            opencode_config=$(jq -cn --arg provider "$model_provider" --arg url "$opencode_base" \
+              --arg key "{env:$opencode_key_env}" --arg model "${HARBOR_MODEL#*:}" \
+              --arg effort "$HARBOR_REASONING_EFFORT" \
               --argjson window "$fireworks_context_window" \
               --argjson output "$opencode_max_output" '{
-              provider: {fireworks: {
-                npm: "@ai-sdk/openai-compatible", name: "Fireworks",
-                options: {baseURL: $url, apiKey: "{env:FIREWORKS_API_KEY}"},
-                models: {($model): ({
-                  variants: {
-                    low: {reasoningEffort: "low"},
-                    medium: {reasoningEffort: "medium"},
-                    high: {reasoningEffort: "high"}
-                  }
-                } + (if $window then {limit: {context: $window, output: $output}} else {} end))}
+              provider: {($provider): {
+                npm: "@ai-sdk/openai-compatible", name: $provider,
+                options: {baseURL: $url, apiKey: $key},
+                models: {($model): ({}
+                  + (if $effort != "" then {variants: {($effort): {reasoningEffort: $effort}}} else {} end)
+                  + (if $window then {limit: {context: $window, output: $output}} else {} end))}
               }}
             }')
             agent_args+=(--agent-kwarg "opencode_config=$opencode_config")

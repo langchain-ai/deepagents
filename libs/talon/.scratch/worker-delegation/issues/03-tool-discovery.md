@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Unify Main Agent and Planner Workers
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Both parents expose the same `get_agent_tools` inputs. Omitted `worker` targets the default Worker. A named agent returns its configured attachments.
-- [ ] Keyword search distinguishes available additions from existing attachments and respects each parent’s catalog restrictions. Distinguish no matches from an unavailable inventory.
-- [ ] Dispatch accepts eligible exact names without a prior lookup. Unknown Workers and invalid tool selections return actionable errors before work starts.
-- [ ] Network-free tests exercise search followed by dispatch, direct dispatch, inspection of a named custom agent, and invalid selections for both parents.
+- [x] Both parents expose the same `get_agent_tools` inputs. Omitted `worker` targets the default Worker. A named agent returns its configured attachments.
+- [x] Keyword search distinguishes available additions from existing attachments and respects each parent’s catalog restrictions. Distinguish no matches from an unavailable inventory.
+- [x] Dispatch accepts eligible exact names without a prior lookup. Unknown Workers and invalid tool selections return actionable errors before work starts.
+- [x] Network-free tests exercise search followed by dispatch, direct dispatch, inspection of a named custom agent, and invalid selections for both parents.

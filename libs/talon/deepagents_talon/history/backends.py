@@ -29,8 +29,9 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from langchain_core.embeddings import Embeddings
-    from langgraph.store.base import IndexConfig, Op, Result
+    from langgraph.store.base import IndexConfig, Op, Result, TTLConfig
     from langgraph.store.postgres.aio import AsyncPostgresStore
+    from langgraph.store.sqlite.base import SqliteIndexConfig
     from psycopg import sql
 
     from deepagents_talon.config import TalonConfig
@@ -418,6 +419,36 @@ async def _plugin_vectors(
 
 
 class _HistorySqliteStore(AsyncSqliteStore):
+    def __init__(
+        self,
+        conn: aiosqlite.Connection,
+        *,
+        index: SqliteIndexConfig | None = None,
+        ttl: TTLConfig | None = None,
+    ) -> None:
+        super().__init__(conn, index=index, ttl=ttl)
+        self._batch_lock = asyncio.Lock()
+
+    async def abatch(self, ops: Iterable[Op]) -> list[Result]:
+        """Keep connection ownership until a cancelled transaction is cleaned up."""
+        operations = list(ops)
+        async with self._batch_lock:
+            try:
+                return await self._batch_with_recovery(operations)
+            except asyncio.CancelledError:
+                # Rollback must queue behind any BEGIN the SQLite worker still has to run.
+                await finish(self.conn.rollback())
+                raise
+
+    async def _batch_with_recovery(self, operations: list[Op]) -> list[Result]:
+        try:
+            return await super().abatch(operations)
+        except aiosqlite.OperationalError as exc:
+            if str(exc) != "cannot start a transaction within a transaction":
+                raise
+            await self.conn.rollback()
+        return await super().abatch(operations)
+
     async def _batch_search_ops(
         self,
         search_ops: Sequence[tuple[int, SearchOp]],

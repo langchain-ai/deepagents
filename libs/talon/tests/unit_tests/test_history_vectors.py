@@ -477,6 +477,7 @@ async def test_default_store_adds_qwen_instruction_only_to_queries(tmp_path):
     ) as store:
         try:
             await store.setup()
+            await store.conn.execute("BEGIN")
             await store.abatch([PutOp(("test",), "1", {"text": "car"}, index=["text"])])
             await store.abatch([SearchOp(("test",), query="automobile")])
             assert embed.texts == ["car", QUERY_PROMPT + "automobile"]
@@ -658,6 +659,43 @@ async def test_timed_out_search_reports_fallback_and_can_retry(tmp_path, monkeyp
         assert retry["semantic_status"] == "completed"
         assert not retry["indexing_pending"]
         assert retry["results"][0]["text"] == "car"
+
+
+@pytest.mark.parametrize("statement", ["BEGIN", "WITH scored"])
+async def test_sqlite_search_timeout_allows_subsequent_indexing(tmp_path, monkeypatch, statement):
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    config.ensure_home()
+    profile = EmbeddingProfile(dims=2, embed=Embedding())
+    started = threading.Event()
+    release = threading.Event()
+
+    def pause_search(sql):
+        if sql.lstrip().startswith(statement) and not started.is_set():
+            started.set()
+            release.wait(timeout=3)
+
+    async with (
+        sqlite_store(config, profile=profile) as store,
+        open_vector_archive(str(tmp_path / "archive.sqlite"), store=store) as archive,
+    ):
+        await append(archive, "car")
+        await settled(archive)
+        await store.conn.set_trace_callback(pause_search)
+        with monkeypatch.context() as patch:
+            patch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.15)
+            try:
+                page = await asyncio.wait_for(archive.search_page(SCOPE, query="car"), 1)
+                assert started.is_set()
+                assert page["semantic_status"] == "timeout"
+                assert page["results"][0]["text"] == "car"
+                await append(archive, "car after timeout", session="new")
+            finally:
+                release.set()
+        await settled(archive)
+        retry = await archive.search_page(SCOPE, query="automobile")
+        assert retry["semantic_status"] == "completed"
+        assert not retry["indexing_pending"]
+        assert {item["text"] for item in retry["results"]} == {"car", "car after timeout"}
 
 
 async def test_search_tool_pages_preserve_status_and_report_expired_cursors(tmp_path):

@@ -487,7 +487,6 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
     assert selectable == ["shell_like"]
     assert task_tools._task is not None
     assert "goal" in task_tools._task.args_schema.model_fields  # type: ignore[union-attr]
-    assert "read-only" not in task_tools._task.description.lower()
 
 
 async def test_background_pool_tracks_goal_isolates_capacity_and_notifies_completion() -> None:

@@ -97,7 +97,7 @@ def _runtime(root, monkeypatch, parent, child, **kwargs: object):
         ("prepared", True),
     ],
 )
-async def test_research_boundaries(tmp_path, monkeypatch, background, name, attached):
+async def test_worker_boundaries(tmp_path, monkeypatch, background, name, attached):
     _write_agent(tmp_path, "[lookup]" if attached else "[]")
     _write_agent(tmp_path, name="prepared")
     private = "PRIVATE-PARENT-MARKER"

@@ -26,6 +26,10 @@ def test_install_defaults_preserves_customizations(tmp_path: Path, *, existing: 
         path.write_text("User instructions")
     config.ensure_home()
     assert instructions.read_text() == safety.read_text() == "User instructions"
+    safety.unlink()
+    config.ensure_home()
+    assert safety.read_text().startswith("---\nname: safety\n")
+    assert instructions.read_text() == "User instructions"
 
 
 def test_interrupted_install_does_not_publish_partial_home(

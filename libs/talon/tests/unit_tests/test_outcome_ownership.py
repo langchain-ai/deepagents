@@ -1,4 +1,4 @@
-"""Check prompt composition, not model behavior (see tests/ownership-scenarios.md)."""
+"""Check how Main and Planner compose outcome ownership instructions."""
 
 from __future__ import annotations
 

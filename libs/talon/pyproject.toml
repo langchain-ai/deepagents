@@ -158,12 +158,14 @@ torchaudio = [{ index = "pytorch-cpu", extra = "media-cpu", marker = "sys_platfo
 extra-paths = ["../deepagents", "../code"]
 
 [tool.ty.analysis]
-# Optional PostgreSQL and Voyage imports are absent from minimal CI installs.
+# Optional PostgreSQL, Voyage, and Stagehand imports are absent from minimal CI installs.
 allowed-unresolved-imports = [
     "psycopg",
     "langgraph.store.postgres.aio",
     "voyageai",
     "langchain_voyageai",
+    "stagehand",
+    "stagehand.extension_assets",
 ]
 
 [tool.ty.rules]

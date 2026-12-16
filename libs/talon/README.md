@@ -607,7 +607,7 @@ work during an active turn, without interrupting it:
 
 | Command | Exact chat phrase | Effect |
 | --- | --- | --- |
-| `/browser status` | `browser status` | Report provider, availability, Main controller, live instance counts, this chat’s Main window and idle time, and pending job handoffs. |
+| `/browser status` | `browser status` | Report provider, availability, Main controller, live instance counts, this chat's Main window and idle time, and pending job handoffs. |
 | `/browser show` | `show the browser` | Present this chat's existing Main window without transferring control. |
 | `/browser pause` | `pause the browser` or `take over the browser` | Stop admitting Talon commands across Main and drain commands already dispatched. |
 | `/browser resume` | `resume the browser` or `give control back to Talon` | Return control from the same operator and handoff window after verification. |

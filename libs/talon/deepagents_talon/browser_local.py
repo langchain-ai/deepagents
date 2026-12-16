@@ -24,6 +24,10 @@ from deepagents_talon.browser_downloads import (
     main_downloads,
     main_root,
 )
+from deepagents_talon.browser_sessions import (
+    BrowserLaunchCleanCancellation,
+    BrowserLaunchCleanError,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -107,8 +111,29 @@ class LocalBrowserProvider:
 
     async def start(self, *, persistent: bool) -> LocalBrowserLease:
         """Start a local child with an ephemeral loopback endpoint and sandbox enabled."""
-        import fcntl  # noqa: PLC0415
+        try:
+            executable, lease = self._prepare_lease(persistent=persistent)
+        except Exception as exc:
+            msg = "Local Chrome launch could not be prepared."
+            raise BrowserLaunchCleanError(msg) from exc
+        try:
+            await self._start_lease(lease, executable)
+        except BaseException as exc:
+            try:
+                await lease.stop()
+            except BaseException as cleanup:
+                if isinstance(exc, asyncio.CancelledError):
+                    raise exc from cleanup
+                raise
+            if isinstance(exc, asyncio.CancelledError):
+                raise BrowserLaunchCleanCancellation(*exc.args) from exc
+            if isinstance(exc, Exception):
+                msg = "Local Chrome launch failed and was cleaned up."
+                raise BrowserLaunchCleanError(msg) from exc
+            raise
+        return lease
 
+    def _prepare_lease(self, *, persistent: bool) -> tuple[str, LocalBrowserLease]:
         executable = self._executable or _chrome_executable()
         if not executable or not self.available() or self._home.resolve() != self._home:
             msg = "Local headed browser unavailable."
@@ -118,21 +143,22 @@ class LocalBrowserProvider:
         profile = (
             root / "main" if persistent else Path(tempfile.mkdtemp(prefix="public-", dir=root))
         )
-        _private_directory(profile)
-        lease = LocalBrowserLease(profile, persistent=persistent)
-        try:
-            if persistent:
-                lease.lock = os.open(
-                    root / "main.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDWR, 0o600
-                )
-                fcntl.flock(lease.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if (volume := self._download_volume) is not None and bounded_volume(volume):
-                lease.configure_downloads(volume)
-            await lease.start(executable)
-        except BaseException:
-            await lease.stop()
-            raise
-        return lease
+        return executable, LocalBrowserLease(profile, persistent=persistent)
+
+    async def _start_lease(self, lease: LocalBrowserLease, executable: str) -> None:
+        import fcntl  # noqa: PLC0415
+
+        _private_directory(lease.profile)
+        if lease.persistent:
+            lease.lock = os.open(
+                lease.profile.parent / "main.lock",
+                os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_RDWR,
+                0o600,
+            )
+            fcntl.flock(lease.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if (volume := self._download_volume) is not None and bounded_volume(volume):
+            lease.configure_downloads(volume)
+        await lease.start(executable)
 
 
 class LocalBrowserLease:
@@ -144,6 +170,8 @@ class LocalBrowserLease:
         self.persistent = persistent
         self.lock: int | None = None
         self.process: asyncio.subprocess.Process | None = None
+        self._spawn_unconfirmed = False
+        self._stopping = False
         self.browser: StagehandBrowser | None = None
         self._endpoint = ""
         self._windows: dict[str, _LocalPage] = {}
@@ -171,34 +199,7 @@ class LocalBrowserLease:
 
         endpoint_file = self.profile / "DevToolsActivePort"
         endpoint_file.unlink(missing_ok=True)
-        env = {
-            key: os.environ[key]
-            for key in ("PATH", "DISPLAY", "XAUTHORITY", "LANG", "LC_ALL")
-            if key in os.environ
-        }
-        env.update(HOME=str(self.profile), XDG_CONFIG_HOME=str(self.profile / "config"))
-        self.process = await asyncio.create_subprocess_exec(
-            executable,
-            f"--user-data-dir={self.profile}",
-            "--remote-debugging-address=127.0.0.1",
-            "--remote-debugging-port=0",
-            "--enable-unsafe-extension-debugging",
-            f"--remote-allow-origins={_stagehand_origin()}",
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-sync",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-session-crashed-bubble",
-            "--hide-crash-restore-bubble",
-            "--no-startup-window",
-            "--password-store=basic",
-            "--use-mock-keychain",
-            env=env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        self.process = await self._spawn(executable)
         while self.process.returncode is None:
             with contextlib.suppress(FileNotFoundError):
                 lines = endpoint_file.read_text().splitlines()
@@ -214,14 +215,52 @@ class LocalBrowserLease:
         if not self._endpoint:
             msg = "Owned Chrome exited during launch."
             raise LocalBrowserError(msg)
-        await self._command("Browser.setDownloadBehavior", {"behavior": "deny"})
-        self.browser = await local_browser.connect(cdp_url=self._endpoint)
-        await Stagehand.create(browser=self.browser, logging={"level": "off"})
         self._watcher = asyncio.create_task(self._watch())
         await self._watch_ready.wait()
         if self._watcher.done():
             msg = "Could not watch Chrome target lifetime."
             raise LocalBrowserError(msg)
+        self.browser = await local_browser.connect(cdp_url=self._endpoint)
+        await Stagehand.create(browser=self.browser, logging={"level": "off"})
+
+    async def _spawn(self, executable: str) -> asyncio.subprocess.Process:
+        env = {
+            key: os.environ[key]
+            for key in ("PATH", "DISPLAY", "XAUTHORITY", "LANG", "LC_ALL")
+            if key in os.environ
+        }
+        env.update(HOME=str(self.profile), XDG_CONFIG_HOME=str(self.profile / "config"))
+        origin = _stagehand_origin()
+        self._spawn_unconfirmed = True
+        try:
+            process = await asyncio.create_subprocess_exec(
+                executable,
+                f"--user-data-dir={self.profile}",
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
+                "--enable-unsafe-extension-debugging",
+                f"--remote-allow-origins={origin}",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-session-crashed-bubble",
+                "--hide-crash-restore-bubble",
+                "--no-startup-window",
+                "--password-store=basic",
+                "--use-mock-keychain",
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except (FileNotFoundError, PermissionError) as exc:
+            if exc.filename == executable:
+                self._spawn_unconfirmed = False
+            raise
+        self._spawn_unconfirmed = False
+        return process
 
     async def _command(
         self, method: str, params: dict[str, object] | None = None
@@ -247,22 +286,16 @@ class LocalBrowserLease:
                 await socket.send(
                     '{"id":1,"method":"Target.setDiscoverTargets","params":{"discover":true}}'
                 )
-                expected = {1}
-                if self._downloads is not None:
-                    expected.add(2)
-                    await socket.send(
-                        json.dumps(
-                            {
-                                "id": 2,
-                                "method": "Browser.setDownloadBehavior",
-                                "params": {
-                                    "behavior": "allowAndName",
-                                    "downloadPath": str(self._downloads.incoming),
-                                    "eventsEnabled": True,
-                                },
-                            }
-                        )
+                expected = {1, 2}
+                await socket.send(
+                    json.dumps(
+                        {
+                            "id": 2,
+                            "method": "Browser.setDownloadBehavior",
+                            "params": self._download_policy(),
+                        }
                     )
+                )
                 async for message in socket:
                     reply = json.loads(message)
                     if reply.get("id") in expected:
@@ -276,11 +309,20 @@ class LocalBrowserLease:
             return
         finally:
             self._lost.update(self._windows)
-            if self._downloads is not None:
-                with contextlib.suppress(Exception):
-                    async with asyncio.timeout(0.5):
-                        await self._command("Browser.setDownloadBehavior", {"behavior": "deny"})
+            process = self.process
+            if not self._stopping and process is not None and process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.terminate()
             self._watch_ready.set()
+
+    def _download_policy(self) -> dict[str, object]:
+        if self._downloads is None:
+            return {"behavior": "deny"}
+        return {
+            "behavior": "allowAndName",
+            "downloadPath": str(self._downloads.incoming),
+            "eventsEnabled": True,
+        }
 
     async def _watch_event(self, reply: dict[str, Any]) -> None:
         method = reply.get("method")
@@ -405,34 +447,44 @@ class LocalBrowserLease:
 
     async def stop(self) -> None:
         """Stop the child before deleting any disposable profile."""
+        self._stopping = True
         try:
-            if self._watcher is not None:
-                self._watcher.cancel()
-                await asyncio.gather(self._watcher, return_exceptions=True)
-        finally:
             try:
                 if self.browser is not None:
                     with contextlib.suppress(Exception):
                         async with asyncio.timeout(1):
                             await self.browser.disconnect()
-                if self.process is not None and self.process.returncode is None:
-                    try:
-                        async with asyncio.timeout(1.5):
-                            if self._endpoint:
-                                with contextlib.suppress(Exception):
-                                    await self._command("Browser.close")
-                            else:
-                                self.process.terminate()
-                            await self.process.wait()
-                    except TimeoutError:
-                        with contextlib.suppress(ProcessLookupError):
-                            self.process.kill()
-                        await self.process.wait()
-                if self._stage is not None:
-                    await asyncio.to_thread(shutil.rmtree, self._stage)
-                if not self.persistent:
-                    await asyncio.to_thread(shutil.rmtree, self.profile)
+                await self._stop_child()
             finally:
-                if self.lock is not None:
-                    os.close(self.lock)
-                    self.lock = None
+                self._stopping = False
+                if self._watcher is not None:
+                    self._watcher.cancel()
+                    await asyncio.gather(self._watcher, return_exceptions=True)
+            if self._spawn_unconfirmed:
+                msg = "Chrome process creation could not be confirmed."
+                raise LocalBrowserError(msg)
+            if self._stage is not None:
+                await asyncio.to_thread(shutil.rmtree, self._stage)
+            if not self.persistent:
+                await asyncio.to_thread(shutil.rmtree, self.profile)
+        finally:
+            if self.lock is not None:
+                os.close(self.lock)
+                self.lock = None
+
+    async def _stop_child(self) -> None:
+        if (process := self.process) is None or process.returncode is not None:
+            return
+        try:
+            async with asyncio.timeout(1.5):
+                if self._endpoint:
+                    with contextlib.suppress(Exception):
+                        await self._command("Browser.close")
+                else:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.terminate()
+                await process.wait()
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()

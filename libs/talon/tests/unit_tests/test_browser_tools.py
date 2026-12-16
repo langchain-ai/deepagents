@@ -400,8 +400,7 @@ async def test_t02_unrelated_agents_never_receive_browser_tools_or_handle(setup,
     if role == "planner":
         parent = child
     elif role == "general-purpose":
-        _write_agent(tmp_path, name="other")
-        parent = model(turn(call("task", subagent_type=role, description="synthetic")))
+        parent = model(turn(call("task", description="synthetic", tools=["inspect_scope"])))
     else:
         _write_agent(tmp_path, "[inspect_scope]", name=role)
         parent = model(turn(call("task", subagent_type=role, description="synthetic")))
@@ -410,18 +409,9 @@ async def test_t02_unrelated_agents_never_receive_browser_tools_or_handle(setup,
         await runtime.invoke_planner(owner_request("planner"))
     else:
         await runtime.invoke(owner_request())
-        if role == "general-purpose":
-            assert not seen
-            assert any(
-                "because it does not exist" in str(msg.content)
-                for msg in parent._seen[-1]
-                if isinstance(msg, ToolMessage)
-            )
-        else:
-            assert seen == [None]
-    if role != "general-purpose":
-        assert child._tools
-        assert all(BROWSER_NAMES.isdisjoint(names) for names in child._tools)
+        assert seen == [None]
+    assert child._tools
+    assert all(BROWSER_NAMES.isdisjoint(names) for names in child._tools)
     assert provider.checks == 0
     assert provider.leases == []
 
@@ -486,7 +476,8 @@ async def test_t03_disposes_public_lease_without_an_open_binding(setup, monkeypa
     assert public.stop_calls == 1
 
 
-async def test_t04_integration_approval_reject_stops_fallback(setup):
+@pytest.mark.parametrize("mixed_batch", [False, True])
+async def test_t04_integration_approval_reject_stops_fallback(setup, mixed_batch):
     start, _, provider, _ = setup
 
     @tool
@@ -494,8 +485,11 @@ async def test_t04_integration_approval_reject_stops_fallback(setup):
         """Synthetic gated integration."""
         pytest.fail("Rejected integration ran")
 
+    calls = [call("integration_lookup")]
+    if mixed_batch:
+        calls.append(call("browser_run", actions=["click"]))
     runtime = await start(
-        model(turn(call("integration_lookup")), turn(call("browser_snapshot"))),
+        model(turn(*calls), turn(call("browser_snapshot"))),
         tools=[integration_lookup],
     )
     snapshot = runtime.approval_store.read()
@@ -507,8 +501,10 @@ async def test_t04_integration_approval_reject_stops_fallback(setup):
         assert provider.checks == 0
         return "reject"
 
-    await runtime.invoke(owner_request(approval_handler=reject))
-    assert requests == ["integration_lookup"]
+    assert (await runtime.invoke(owner_request(approval_handler=reject))).text == "done"
+    assert requests == (
+        ["integration_lookup", "browser_run"] if mixed_batch else ["integration_lookup"]
+    )
     assert provider.checks == 0
     assert provider.leases == []
 

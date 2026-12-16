@@ -185,7 +185,9 @@ class BrowserTrial:
             return "denied"
         if operation == "click" and window.observed_epoch != self._epoch:
             return "blocked"
-        return await self._submit(operation, self._run(window, operation, self._epoch))
+        return await self._submit(
+            operation, self._run(window, operation, self._epoch), read_only=operation in _READS
+        )
 
     async def run(
         self,
@@ -207,7 +209,9 @@ class BrowserTrial:
         ):
             return "denied"
         return await self._submit(
-            "run", self._run_many(window, actions, self._epoch, can_continue, observation)
+            "run",
+            self._run_many(window, actions, self._epoch, can_continue, observation),
+            read_only="click" not in actions,
         )
 
     async def _run_many(
@@ -258,12 +262,14 @@ class BrowserTrial:
         await page.locator(self._button).click()
         return None
 
-    async def _submit(self, tool: str, call: Coroutine[None, None, Outcome]) -> Outcome:
+    async def _submit(
+        self, tool: str, call: Coroutine[None, None, Outcome], *, read_only: bool = False
+    ) -> Outcome:
         start = monotonic()
         epoch = self._epoch
-        work = asyncio.create_task(self._private(call), context=Context())
+        work = asyncio.create_task(self._private(call, read_only=read_only), context=Context())
         self._pending.add(work)
-        work.add_done_callback(self._pending.discard, context=Context())
+        work.add_done_callback(self._work_finished, context=Context())
         outcome: Outcome = "cancelled"
         try:
             async with asyncio.timeout(self._timeout):
@@ -271,10 +277,10 @@ class BrowserTrial:
                 if epoch != self._epoch and outcome in {"ok", "oversize"}:
                     outcome = "blocked"
         except TimeoutError:
-            self._block()
+            self._block(read_only=read_only)
             outcome = "timeout"
         except asyncio.CancelledError:
-            self._block()
+            self._block(read_only=read_only)
             raise asyncio.CancelledError from None
         finally:
             _LOG.info(
@@ -288,25 +294,37 @@ class BrowserTrial:
                 _LOG.debug("browser gate phase=%s", self._state)
         return outcome
 
-    async def _private(self, call: Coroutine[None, None, Outcome]) -> Outcome:
+    async def _private(self, call: Coroutine[None, None, Outcome], *, read_only: bool) -> Outcome:
         with browser_provider_scope():
             try:
                 return await call
             except asyncio.CancelledError:
-                self._block()
+                self._block(read_only=read_only)
                 return "cancelled"
             except TimeoutError:
-                self._block()
+                self._block(read_only=read_only)
                 return "timeout"
             except Exception:  # noqa: BLE001 - never surface provider data in errors.
-                self._block()
+                self._block(read_only=read_only)
                 return "error"
 
-    def _block(self) -> None:
-        self._uncertain = True
-        if self._state not in {"draining", "retired"}:
+    def _block(self, *, read_only: bool = False) -> None:
+        if self._state in {"human", "retired"}:
+            return
+        if not read_only or self._state == "draining":
+            self._uncertain = True
+        if self._state != "draining":
             self._state = "unconfirmed"
         self._invalidate_observations()
+        self._recover_read_drain()
+
+    def _work_finished(self, work: asyncio.Task[Outcome]) -> None:
+        self._pending.discard(work)
+        self._recover_read_drain()
+
+    def _recover_read_drain(self) -> None:
+        if self._state == "unconfirmed" and not self._uncertain and not self._pending:
+            self._state = "agent"
 
     def _invalidate_observations(self) -> None:
         self._epoch += 1

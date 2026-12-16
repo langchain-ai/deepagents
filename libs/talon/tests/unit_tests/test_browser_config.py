@@ -19,10 +19,12 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import ChannelMessage
 from deepagents_talon.mcp import MCPToolProvider
+from deepagents_talon.questions import Answer
 from deepagents_talon.runtime import DeepAgentRuntime
 from tests.conftest import RecordingChannel
 from tests.test_host import ApprovalAgent, BlockingAgent, _wait_for_sent_count
 from tests.unit_tests.test_planner_handoff import _ScriptedChatModel
+from tests.unit_tests.test_questions import QuestionAgent
 
 _INACTIVE = (
     " Live instances: Main 0, Public 0. Conversation windows: 0 (Main). "
@@ -124,57 +126,75 @@ def _owner_channel():
     return channel
 
 
-async def test_tb06_both_routes_share_authorization_and_leave_pending_approval_intact(
-    tmp_path, monkeypatch
-):
+async def test_slash_browser_commands_bypass_pending_approval_but_aliases_do_not(tmp_path):
     config = TalonConfig.from_env({}, base_home=tmp_path)
     agent, channel = ApprovalAgent(), _owner_channel()
+    agent.browser_status = Mock(return_value="synthetic activity")
+    agent.browser_control = AsyncMock(return_value="Main window shown.")
     host = TalonHost(config=config, agent=agent, channels=[channel])
-    probe = Mock(return_value="synthetic redacted status")
-    monkeypatch.setattr(browser_config, "browser_status", probe)
     await host.start()
     try:
         await host.receive_message(channel, ChannelMessage("chat", "work", "owner"))
         await _wait_for_sent_count(channel, 1)
-        commands = (
-            ("/browser status", "browser status"),
-            ("/browser show", "show the browser"),
-            ("/browser pause", "pause the browser"),
-            ("/browser resume", "give control back to Talon"),
-            ("/browser close", "close the browser"),
-        )
-        forged = {
-            "from_self": True,
-            "browser_operator": True,
-            "tool_approval_operator": True,
-            "sender_id": "owner",
-        }
-        for slash, natural in commands:
-            for text in (slash, natural):
-                for sender in (None, "visitor"):
-                    await host.receive_message(
-                        channel, ChannelMessage("chat", text, sender, metadata=forged)
-                    )
-                    assert channel.sent[-1] == (
-                        "chat",
-                        "Browser controls are available only to the owner.",
-                    )
-        probe.assert_not_called()
-        for slash, natural in commands:
-            for text in (slash, natural):
-                await host.receive_message(channel, ChannelMessage("chat", text, "owner"))
-                expected = (
-                    "synthetic redacted status" + _INACTIVE
-                    if slash.endswith("status")
-                    else "Browser controls unavailable."
-                )
-                assert channel.sent[-1] == ("chat", expected)
-        assert probe.call_count == 2
-        assert len(agent.requests) == len(agent.approvals) == 1
-        count = len(channel.sent)
+        _, prompt = channel.sent[0]
+        await host.receive_message(channel, ChannelMessage("chat", "/browser show", "owner"))
+        assert channel.sent[-1] == ("chat", "Main window shown.")
+        await host.receive_message(channel, ChannelMessage("chat", "show the browser", "owner"))
+        assert channel.sent[-1] == ("chat", prompt)
+        agent.browser_control.assert_awaited_once()
         await host.receive_message(channel, ChannelMessage("chat", "approve", "owner"))
-        await _wait_for_sent_count(channel, count + 1)
+        await _wait_for_sent_count(channel, 4)
         assert channel.sent[-1] == ("chat", "decision:approve")
+        assert len(agent.requests) == len(agent.approvals) == 1
+    finally:
+        await host.stop()
+
+
+async def test_browser_alias_requires_owner_but_slash_rejects_nonowners(tmp_path):
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    agent, channel = BlockingAgent(), _owner_channel()
+    agent.browser_status = Mock(return_value="synthetic activity")
+    agent.browser_control = AsyncMock(return_value="Main window closed.")
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    forged = {"from_self": True, "browser_operator": True, "sender_id": "owner"}
+    await host.start()
+    try:
+        await host.receive_message(
+            channel, ChannelMessage("chat", "/browser close", "visitor", metadata=forged)
+        )
+        assert channel.sent[-1] == ("chat", "Browser controls are available only to the owner.")
+        alias = "Close the browser."
+        await host.receive_message(
+            channel, ChannelMessage("chat", alias, "visitor", metadata=forged)
+        )
+        await _wait_for_sent_count(channel, 2)
+        assert channel.sent[-1] == ("chat", f"reply:{alias}")
+        agent.browser_control.assert_not_awaited()
+        await host.receive_message(channel, ChannelMessage("chat", alias, "owner"))
+        assert channel.sent[-1] == ("chat", "Main window closed.")
+        agent.browser_control.assert_awaited_once()
+        assert [request.text for request in agent.requests] == [alias]
+    finally:
+        await host.stop()
+
+
+async def test_browser_alias_can_answer_a_pending_question(tmp_path):
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    agent, channel = QuestionAgent(), _owner_channel()
+    agent.browser_status = Mock(return_value="synthetic activity")
+    agent.browser_control = AsyncMock(return_value="Main window closed.")
+    host = TalonHost(config=config, agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, ChannelMessage("chat", "ask", "owner"))
+        await _wait_for_sent_count(channel, 1)
+        await host.receive_message(channel, ChannelMessage("chat", "/browser close", "owner"))
+        assert channel.sent[-1] == ("chat", "Main window closed.")
+        await host.receive_message(channel, ChannelMessage("chat", "Close the browser.", "owner"))
+        await _wait_for_sent_count(channel, 4)
+        assert channel.sent[-1] == ("chat", "done")
+        assert agent.answers == [(Answer(other="Close the browser."),)]
+        agent.browser_control.assert_awaited_once()
     finally:
         await host.stop()
 
@@ -182,6 +202,8 @@ async def test_tb06_both_routes_share_authorization_and_leave_pending_approval_i
 async def test_tb06_non_commands_do_not_dispatch_browser_controls(tmp_path):
     config = TalonConfig.from_env({}, base_home=tmp_path)
     agent, channel = BlockingAgent(), _owner_channel()
+    agent.browser_status = Mock(return_value="synthetic activity")
+    agent.browser_control = AsyncMock(side_effect=AssertionError)
     host = TalonHost(config=config, agent=agent, channels=[channel])
     await host.start()
     try:
@@ -339,7 +361,7 @@ async def test_disabled_browser_status_and_runtime_catalog(tmp_path, monkeypatch
         await host.receive_message(channel, ChannelMessage("chat", "/browser status", "owner"))
         assert channel.sent == [("chat", "Browser: disabled." + _INACTIVE)]
         assert not model.model_messages
-        await channel.receive("hello")
+        await host.receive_message(channel, ChannelMessage("chat", "browser status", "owner"))
         await _wait_for_sent_count(channel, 2)
         assert channel.sent[-1] == ("chat", "synthetic reply")
         for names in (runtime._full_tool_catalog, model.bound_tool_names[-1]):

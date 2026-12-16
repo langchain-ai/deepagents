@@ -60,8 +60,16 @@ class _DownloadProvider(Protocol):
     def retrieved_downloads(self, conversation: str) -> tuple[Path, ...]: ...
 
 
+class BrowserLaunchCleanError(RuntimeError):
+    """Launch failed before ownership began or after confirmed cleanup."""
+
+
+class BrowserLaunchCleanCancellation(asyncio.CancelledError):
+    """Launch was cancelled, but the provider confirmed cleanup."""
+
+
 class BrowserProvider(Protocol):
-    """Create isolated leases without restoring tabs."""
+    """Create isolated leases; only explicit clean launch failures allow a retry."""
 
     def available(self) -> bool:
         """Check prerequisites without allocating or launching anything."""
@@ -192,11 +200,17 @@ class BrowserSessionManager:
             with browser_provider_scope():
                 async with asyncio.timeout(12):
                     lease = await self._provider.start(persistent=scope is None)
+        except BrowserLaunchCleanCancellation:
+            raise
         except asyncio.CancelledError:
             self._uncertain.add(scope)
             raise
-        except Exception:  # noqa: BLE001 - provider details never cross the browser boundary.
-            self._uncertain.add(scope)
+        except Exception as exc:  # noqa: BLE001 - provider details never cross the boundary.
+            clean_timeout = isinstance(exc, TimeoutError) and isinstance(
+                exc.__cause__, BrowserLaunchCleanCancellation
+            )
+            if not isinstance(exc, BrowserLaunchCleanError) and not clean_timeout:
+                self._uncertain.add(scope)
             return None
         profile = _Profile(
             scope,

@@ -8,7 +8,11 @@ from dataclasses import dataclass, field
 import pytest
 
 from deepagents_talon.browser_config import BrowserConfig
-from deepagents_talon.browser_sessions import BrowserSessionManager
+from deepagents_talon.browser_sessions import (
+    BrowserLaunchCleanCancellation,
+    BrowserLaunchCleanError,
+    BrowserSessionManager,
+)
 from deepagents_talon.browser_trial import BrowserTrial
 
 
@@ -116,6 +120,48 @@ def sessions():
         config=BrowserConfig("local"), provider=provider, clock=clock, owner=owner
     )
     return manager, provider, clock, owner
+
+
+@pytest.mark.parametrize("scope", [None, "public"])
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("failure", ["error", "cancellation", "timeout"])
+async def test_launch_failure_only_blocks_retry_and_shutdown_if_unconfirmed(
+    sessions, monkeypatch, scope, confirmed, failure
+):
+    manager, provider, _, owner = sessions
+    started = asyncio.Event()
+
+    async def fail(*, persistent):
+        assert persistent is (scope is None)
+        started.set()
+        if failure == "error":
+            raise (BrowserLaunchCleanError if confirmed else OSError)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as exc:
+            if confirmed:
+                raise BrowserLaunchCleanCancellation from exc
+            raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider, "start", fail)
+        if failure == "timeout":
+            timeout = asyncio.timeout
+            with patch.context() as short:
+                short.setattr(asyncio, "timeout", lambda _: timeout(0))
+                assert await manager.acquire(conversation="A", public_task=scope) is None
+        elif failure == "cancellation":
+            task = asyncio.create_task(manager.acquire(conversation="A", public_task=scope))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await manager.acquire(conversation="A", public_task=scope) is None
+
+    assert (await manager.acquire(conversation="A", public_task=scope) is not None) is confirmed
+    assert await manager.acquire(conversation="A", public_task="separate") is not None
+    assert await manager.restart(owner) is confirmed
 
 
 async def test_t02_lazy_binding_show_and_independent_window_calls(sessions):

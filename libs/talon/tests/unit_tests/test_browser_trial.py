@@ -203,6 +203,56 @@ async def test_siblings_drain_and_same_window_queue_never_replays():
     assert await trial.call(b, "B", "text") == "blocked"
 
 
+@pytest.mark.parametrize("outcome", ["cancelled", "timeout", "error"])
+async def test_read_failure_drains_then_admits_fresh_work(outcome):
+    owner, task = object(), BrowserTask()
+    trial = BrowserTrial(owner=owner, button="#change", timeout=0.04)
+    page = _Page()
+    assert trial.bind(owner, "A", page, task)
+    assert await trial.call(task, "A", "text") == "ok"
+
+    page.outcome = "error" if outcome == "error" else "busy"
+    page.started.clear()
+    page.finished.clear()
+    read = asyncio.create_task(trial.run(task, "A", ("image",), can_continue=lambda: True))
+    if outcome == "cancelled":
+        await page.started.wait()
+        read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await read
+    else:
+        assert await read == outcome
+    if outcome != "error":
+        assert not trial.accepts_collection
+        assert await trial.call(task, "A", "text") == "blocked"
+        page.release.set()
+        await page.finished.wait()
+        await asyncio.sleep(0)
+
+    assert task.take_observation() is None
+    assert trial.accepts_collection
+    assert await trial.call(task, "A", "click") == "blocked"
+    page.outcome = "ok"
+    assert await trial.call(task, "A", "text") == "ok"
+    assert task.take_observation() == _MARKER
+
+
+async def test_read_drain_does_not_reopen_unconfirmed_takeover():
+    owner, task = object(), BrowserTask()
+    trial = BrowserTrial(owner=owner, button="#change")
+    page = _Page(outcome="busy")
+    assert trial.bind(owner, "A", page, task)
+    read = asyncio.create_task(trial.call(task, "A", "text"))
+    await page.started.wait()
+    assert not await trial.pause(owner, wait_seconds=0)
+    page.release.set()
+    assert await read == "blocked"
+    assert not await trial.pause(owner)
+    assert not trial.resume(owner)
+    assert not trial.accepts_collection
+    assert await trial.call(task, "A", "text") == "blocked"
+
+
 async def test_owner_handoff_after_acknowledged_commands():
     owner, task = object(), BrowserTask()
     trial = BrowserTrial(owner=owner, button="#change")

@@ -67,17 +67,24 @@ class BrowserInvocation:
 
     def permitted(self) -> bool:
         """Check the invocation is still live before provider admission."""
+        return not self.denial.is_set() and self.eligible_for_review()
+
+    def eligible_for_review(self) -> bool:
+        """Keep HITL batch membership stable when resolving a denial latches execution."""
         return (
             self.active
             and not self.handoff_requested
-            and not self.denial.is_set()
             and (self.scheduled is None or self.scheduled.can_continue())
             and (self.interactive is None or self.interactive())
         )
 
+    def is_main_operator(self) -> bool:
+        """Identify the interactive Main invocation, independent of admission."""
+        return self.interactive is not None and self.public_task is None
+
     def can_control(self) -> bool:
         """Only an active interactive owner may show, hand off or click in Main."""
-        return self.interactive is not None and self.public_task is None and self.permitted()
+        return self.is_main_operator() and self.permitted()
 
     async def binding(self) -> WindowSession | None:
         """Acquire no more than one binding, and never replace a stale binding."""
@@ -141,11 +148,15 @@ def browser_approval_policy(configured: set[str]) -> dict[str, InterruptOnConfig
     def eligible(request: ToolCallRequest) -> bool:
         access = BROWSER_INVOCATION.get()
         call = request.tool_call
-        if access is None or not access.permitted() or not hook_approval_required(request):
+        if (
+            access is None
+            or not access.eligible_for_review()
+            or not hook_approval_required(request)
+        ):
             return False
         actions = call["args"].get("actions")
         if call["name"] in BROWSER_CONTROLS or (isinstance(actions, list) and "click" in actions):
-            return access.can_control()
+            return access.is_main_operator()
         return True
 
     return {

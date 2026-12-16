@@ -748,16 +748,11 @@ class TalonHost:
             provider or type(channel).__name__,
             channel_conversation_id,
         )
-        alias = None
-        if command is None and not (
-            _is_voice_message(message)
-            or message.metadata.get("voice_transcribed")
-            or message.metadata.get("has_media")
-            or message.metadata.get("media_type")
-        ):
-            alias = chat_commands.BROWSER_ALIASES.get(
-                message.text.strip().lower().removesuffix(".")
-            )
+        alias = (
+            self._browser_alias(channel, message, conversation_root, provider)
+            if command is None
+            else None
+        )
         if command in {_HELP_COMMAND, chat_commands.BROWSER} or alias is not None:
             if command == _HELP_COMMAND:
                 reply = _HELP_MESSAGE
@@ -837,6 +832,35 @@ class TalonHost:
                     ),
                     user_interrupted=True,
                 )
+
+    def _browser_alias(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        conversation_root: str,
+        provider: str | None,
+    ) -> chat_commands.BrowserCommand | None:
+        alias = chat_commands.BROWSER_ALIASES.get(message.text.strip().lower().removesuffix("."))
+        if (
+            alias is None
+            or _is_voice_message(message)
+            or message.metadata.get("voice_transcribed")
+            or message.metadata.get("has_media")
+            or message.metadata.get("media_type")
+            or not self._running
+            or not message.sender_id
+            or not self._browser_operator(channel, message, provider)
+            or not isinstance(self.agent, BrowserControlRuntime)
+        ):
+            return None
+        conversation_id = self._agent_conversation_id(conversation_root)
+        questions = self._pending_questions.get(conversation_id)
+        approval = self._approval_broker.match(
+            conversation_id, conversation_root, message.metadata.get("quoted_message_id")
+        )
+        if (questions is not None and not questions.future.done()) or approval is not None:
+            return None
+        return alias if self.agent.browser_status(conversation_id) else None
 
     async def _browser_command(
         self,

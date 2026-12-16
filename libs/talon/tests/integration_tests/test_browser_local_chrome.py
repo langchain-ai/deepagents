@@ -103,8 +103,10 @@ class _HostControls:
         assert channel.sent[-1][0] == chat
         return channel.sent[-1][1]
 
-    async def assert_redacted_agent_status(self, chat, *redacted: str, public=0, idle="1s"):
-        for text in ("/browser status", "Browser status."):
+    async def assert_redacted_agent_status(
+        self, chat, *redacted: str, public=0, idle="1s", slash_only=False
+    ):
+        for text in ("/browser status",) if slash_only else ("/browser status", "Browser status."):
             reply = await self.send(chat, text)
             assert reply.endswith(
                 _activity(main=1, public=public, windows=1, idle=idle, controller="Talon")
@@ -270,7 +272,7 @@ async def test_tb06_t05_busy_owner_routes_are_redacted_bound_and_do_not_transfer
         async with host._conversation_lock(root), host._history_lock(host._history_roots[root]):
             async with asyncio.timeout(3):
                 await controls.assert_redacted_agent_status(
-                    "A", origin, str(tmp_path), page_a.page_id, thread
+                    "A", origin, str(tmp_path), page_a.page_id, thread, slash_only=True
                 )
                 assert manager._bindings[a].touched == before
                 assert (
@@ -282,10 +284,10 @@ async def test_tb06_t05_busy_owner_routes_are_redacted_bound_and_do_not_transfer
         assert page_b.page_id not in {item["targetId"] for item in targets}
         assert page_a.page_id in {item["targetId"] for item in targets}
         assert await manager.call(b, "text") == "blocked"
-        assert (await controls.send("A", "browser status")).endswith(
+        assert (await controls.send("A", "/browser status")).endswith(
             _activity(main=1, windows=1, idle="900s", controller="Talon")
         )
-        assert await controls.send("A", "resume the browser") == "Main browser control blocked."
+        assert await controls.send("A", "/browser resume") == "Main browser control blocked."
         assert (await controls.send("A", "/browser status", channel=_channel("other"))).endswith(
             _activity(main=1, controller="Talon")
         )
@@ -484,10 +486,9 @@ async def _assert_status_auth_denied(controls, manager, monkeypatch):
     with monkeypatch.context() as mp:
         read_status = Mock(side_effect=AssertionError("Unauthorized status reached the manager"))
         mp.setattr(manager, "status", read_status)
-        for text in ("/browser status", "browser status"):
-            assert await controls.send("A", text, sender="visitor") == (
-                "Browser controls are available only to the owner."
-            )
+        assert await controls.send("A", "/browser status", sender="visitor") == (
+            "Browser controls are available only to the owner."
+        )
         read_status.assert_not_called()
 
 
@@ -677,6 +678,45 @@ async def test_tb12_partial_disappears_before_stat_but_completion_is_observed(
     assert lease._download_event is handler
     before_cancel.assert_not_awaited()
     lease._cancel_download.assert_not_awaited()
+
+
+@pytest.mark.parametrize("public_task", [None, "public"])
+async def test_t11_production_denies_downloads_without_a_volume(tmp_path, public_task):
+    requested = asyncio.get_running_loop().create_future()
+
+    async def attachment(reader, writer):
+        if requested.done():
+            writer.close()
+            await writer.wait_closed()
+        else:
+            requested.set_result((reader, writer))
+
+    async with (
+        _fixture() as (origin, *_),
+        _manager(tmp_path) as (manager, _, _, _),
+        await asyncio.start_server(attachment, "127.0.0.1", 0) as server,
+    ):
+        _, page = await _open(manager, "chat:download", origin, public_task=public_task)
+        port = server.sockets[0].getsockname()[1]
+        await page.page.evaluate(
+            f"document.querySelector('#download').href = 'http://127.0.0.1:{port}/trial.txt'"
+        )
+        await page.page.locator("#download").click()
+        async with asyncio.timeout(5):
+            reader, writer = await requested
+            try:
+                assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"GET /trial.txt ")
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                    b"Content-Disposition: attachment; filename=trial.txt\r\n"
+                    b"Content-Length: 262144\r\n\r\n" + b"x" * 16384
+                )
+                await writer.drain()
+                assert await reader.read(1) == b""
+                assert not list(tmp_path.rglob("trial.txt*"))
+            finally:
+                writer.close()
+                await writer.wait_closed()
 
 
 async def test_t11_production_downloads_are_bounded_and_scoped(tmp_path, monkeypatch):

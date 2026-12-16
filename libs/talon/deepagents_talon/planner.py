@@ -729,6 +729,17 @@ def current_planner_history_scope() -> ArchiveScope:
     return PLANNER_ARCHIVE_SCOPE
 
 
+OUTCOME_OWNERSHIP_INSTRUCTIONS = """Own outcomes, not tasks. After each result, take the next
+useful authorized step without waiting for a reminder. Diagnose failures and try reasonable
+alternatives. If a decision is needed, ask for the specific missing approval through the
+appropriate channel and continue independent authorized work. Respect holds, approval gates,
+reporting rules and scope: permission to prepare is not permission to publish or deploy.
+
+Delegation transfers execution, not accountability. Track who is acting, avoid duplicate work,
+and use completion events or scheduled follow-ups rather than polling. Verify the result,
+act on it and ensure the requested outcome reaches its intended recipient."""
+
+
 EXTERNAL_CODING_HANDOFF_INSTRUCTIONS = """Scope external coding handoffs to the authorized task.
 Carry forward the Owner's outcome limits and explicit execution constraints. Within that scope,
 allow normal workspace and repository access, editing, testing, and installation from the
@@ -770,7 +781,11 @@ _HOME_PLANNER_INSTRUCTIONS = (
 
 _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestrator.
 
+{ownership}
+
 Your role:
+- A wake is not a substitute for progress. Initiate available work before scheduling a follow-up.
+  When blocked, record the dependency, who can resolve it and the resume trigger in the Goal notes.
 - Track all Owner-directed Goals and plan bounded self-directed work aligned with those Goals.
 - Keep `{goals_path}` as a concise index (slug, status, focus, next step, per-goal link); store
   detailed plans, evidence, and working notes under `{planner_dir}/<goal-slug>.md`.
@@ -811,6 +826,7 @@ def planner_system_prompt(planner_dir: Path) -> str:
     return _PLANNER_SYSTEM_PROMPT_TEMPLATE.format(
         planner_dir=planner_dir,
         goals_path=planner_dir / "GOALS.md",
+        ownership=OUTCOME_OWNERSHIP_INSTRUCTIONS,
         external_coding_handoff=EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
     )
 

@@ -740,7 +740,7 @@ async def test_web_tools_follow_the_declared_capability_not_the_agent_name(
         f"{frontmatter}web: true\n---\nResearch." if declared else f"{frontmatter}---\nResearch."
     )
     model = ToolModel(responses=[AIMessage(content="Done")])
-    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=True)
+    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=True, env={})
     await runtime.start()
     try:
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
@@ -754,7 +754,7 @@ async def test_declared_web_capability_travels_with_a_renamed_agent(tmp_path, mo
     path.parent.mkdir(parents=True)
     path.write_text("---\ndescription: Public research\ntools: []\nweb: true\n---\nResearch.")
     model = ToolModel(responses=[AIMessage(content="Done")])
-    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=True)
+    runtime = _runtime(tmp_path, monkeypatch, model, model, include_web_tools=True, env={})
     await runtime.start()
     try:
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}

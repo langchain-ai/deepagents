@@ -448,7 +448,7 @@ class DeepAgentRuntime:
             assistant-local memory file.
         checkpointer: Optional LangGraph checkpointer. Defaults to in-memory
             checkpointing so turns in the same conversation share chat history.
-        include_web_tools: Whether to attach built-in web tools to external research.
+        include_web_tools: Whether to enable built-in web tools for Main and Workers.
         recursion_limit: Per-invocation graph recursion limit.
         max_retries: Retries for transient provider, parse, context-limit, and
             transport errors.
@@ -607,6 +607,8 @@ class DeepAgentRuntime:
         ]
         snapshot = self._approval_snapshot(approvals)
         tools = self._build_tools(runtime_tools)
+        web_tools = self._web_tools_map()
+        tools.extend(web_tools.values())
         deferred = deferred_mcp_middleware(
             tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
         )
@@ -637,7 +639,6 @@ class DeepAgentRuntime:
         ]
         attachments_tools = [*FilesystemMiddleware(backend=self.backend).tools, *tools]
         catalog = _tool_map(attachments_tools)
-        web_tools = self._web_tools_map()
         for spec in local_subagents:
             _resolve_local_tools(cast("LocalSubAgent", spec), catalog, web_tools)
         background = self.background.configured(resolved)

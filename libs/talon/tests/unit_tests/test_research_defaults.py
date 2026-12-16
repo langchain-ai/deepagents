@@ -126,7 +126,7 @@ async def test_missing_tools_reload_and_rollback(tmp_path, monkeypatch, web_enab
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
         assert agents["internal-research"] == []
         assert agents["external-research"] == expected
-        assert not {"fetch_url", "web_search"} & set(agents["main"])
+        assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
         assert {"read_file", "write_file", "execute"} <= set(agents["main"])
         path = tmp_path / "agents" / "internal-research" / "AGENTS.md"
         original = path.read_text()
@@ -136,20 +136,20 @@ async def test_missing_tools_reload_and_rollback(tmp_path, monkeypatch, web_enab
         agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
         assert agents["internal-research"] == ["current_time"]
         assert agents["external-research"] == expected
-        assert not {"fetch_url", "web_search"} & set(agents["main"])
+        assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
         active = runtime._graph
         path.write_text(original.replace("tools: []", "tools: null"))
         assert (await runtime._subagent_reload_tool().ainvoke({}))["status"] == "failed"
         assert runtime._graph is active
         assert (await _inventory(runtime))["saved_changes_inactive"]
         runtime._replace_runtime_tools([])
-        assert "web_search" not in (await _inventory(runtime))["agents"][0]["tools"]
+        main = (await _inventory(runtime))["agents"][0]
+        assert {"fetch_url", "web_search"}.intersection(main["tools"]) == set(expected)
         path.write_text(original)
         await runtime.reload_subagent_configuration()
         assert not (await _inventory(runtime))["saved_changes_inactive"]
-        assert not {"fetch_url", "web_search"} & set(
-            (await _inventory(runtime))["agents"][0]["tools"]
-        )
+        main = (await _inventory(runtime))["agents"][0]
+        assert {"fetch_url", "web_search"}.intersection(main["tools"]) == set(expected)
     finally:
         await runtime.stop()
 

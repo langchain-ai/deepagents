@@ -274,6 +274,7 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
     runtime = DeepAgentRuntime(
         model="test:model",
         tools=[custom_tool],
+        env={"TAVILY_API_KEY": "test-key"},
         assistant_dir=assistant_dir,
         cron_store=CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron"),
     )
@@ -291,8 +292,9 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
     assert captured["backend"].default.cwd == tmp_path.resolve()
 
     tool_names = {_tool_name(tool) for tool in captured["tools"]}
-    assert not {"fetch_url", "web_search"} & tool_names
     assert {
+        "fetch_url",
+        "web_search",
         "current_time",
         "create_job",
         "list_jobs",
@@ -330,7 +332,8 @@ async def test_runtime_merges_local_and_async_subagents(
 
     resolved = runtime._resolve_subagents()
 
-    assert resolved == [
+    assert {agent["name"] for agent in resolved} == {"researcher", "remote_reviewer", "worker"}
+    assert [agent for agent in resolved if agent["name"] != "worker"] == [
         {
             "name": "researcher",
             "description": "Research tasks",
@@ -362,7 +365,7 @@ async def test_runtime_ignores_agents_outside_assistant_dir(
         env={},
     )
 
-    assert runtime._resolve_subagents() == []
+    assert [agent["name"] for agent in runtime._resolve_subagents()] == ["worker"]
 
 
 async def test_runtime_uses_user_defined_general_purpose_subagent(
@@ -386,14 +389,10 @@ async def test_runtime_uses_user_defined_general_purpose_subagent(
 
     resolved = runtime._resolve_subagents()
 
-    assert resolved == [
-        {
-            "name": "general-purpose",
-            "description": "Custom general agent",
-            "system_prompt": "Use custom instructions.",
-            "tool_names": [],
-        }
-    ]
+    by_name = {agent["name"]: agent for agent in resolved}
+    assert set(by_name) == {"general-purpose", "worker"}
+    assert by_name["general-purpose"]["system_prompt"] == "Use custom instructions."
+    assert by_name["general-purpose"]["description"] == "Custom general agent"
 
 
 async def test_runtime_rejects_invalid_local_subagent_definitions(
@@ -1380,21 +1379,26 @@ async def test_missing_tool_node_is_reported_instead_of_silently_disabling_task_
 async def test_agent_tools_inspection_does_not_block_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.create_deep_agent", lambda **_kwargs: RecordingGraph()
-    )
+    captured: dict[str, Any] = {}
+
+    def create(**kwargs: Any) -> RecordingGraph:
+        captured.update(kwargs)
+        return RecordingGraph()
+
+    def slow_resolve() -> list[Any]:
+        time.sleep(0.2)
+        return []
+
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", create)
     runtime = DeepAgentRuntime(
         model="test:model",
         include_web_tools=False,
+        load_subagents=slow_resolve,
         skills=(),
         memory=(),
     )
     await runtime.start()
     ticks = 0
-
-    def slow_resolve() -> list[Any]:
-        time.sleep(0.2)
-        return []
 
     async def ticker() -> None:
         nonlocal ticks
@@ -1402,10 +1406,10 @@ async def test_agent_tools_inspection_does_not_block_the_event_loop(
             await asyncio.sleep(0.01)
             ticks += 1
 
-    monkeypatch.setattr(runtime, "_resolve_subagents", slow_resolve)
+    inspect = next(t for t in captured["tools"] if _tool_name(t) == "get_agent_tools")
     beat = asyncio.create_task(ticker())
     try:
-        await runtime._attachment_tool([]).ainvoke({})
+        assert (await inspect.ainvoke({}))["worker"] == "worker"
     finally:
         beat.cancel()
         await asyncio.gather(beat, return_exceptions=True)

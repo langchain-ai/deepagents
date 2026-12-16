@@ -2,25 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 import pytest
-from anthropic import AsyncAnthropic
 from deepagents.backends import FilesystemBackend
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_anthropic import ChatAnthropic
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables.config import ensure_config
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from langgraph.constants import TAG_NOSTREAM
 from pydantic import Field
 
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.clock import current_time
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.model_selection import (
@@ -35,12 +38,15 @@ from deepagents_talon.planner import (
     PlannerHomeMiddleware,
 )
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
+from deepagents_talon.subagents import prepare_subagents
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config, _wait_for_request
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
+    from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import RunnableConfig
 
 
@@ -746,6 +752,59 @@ def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) 
     assert isinstance(request, _Request)
 
 
+@asynccontextmanager
+async def _cache_model(
+    provider: str, requests: list[dict[str, Any]], *, call_tool: bool = False
+) -> AsyncIterator[BaseChatModel]:
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if provider == "anthropic":
+            first = call_tool and len(requests) == 1
+            action = {"type": "tool_use", "id": "t", "name": "current_time", "input": {}}
+            body = {
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": "test-model",
+                "content": [action if first else {"type": "text", "text": "done"}],
+                "stop_reason": "tool_use" if first else "end_turn",
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 1,
+                    "cache_creation_input_tokens": 20 if first else 0,
+                    "cache_read_input_tokens": 0 if first else 15,
+                },
+            }
+        elif provider == "gemini":
+            content = {"role": "model", "parts": [{"text": "done"}]}
+            body = {"candidates": [{"content": content, "finishReason": "STOP"}]}
+        else:
+            message = {"role": "assistant", "content": "done"}
+            choice = {"index": 0, "message": message, "finish_reason": "stop"}
+            body = {"model": "test-model", "choices": [choice]}
+        return httpx.Response(200, json=body)
+
+    transport = httpx.MockTransport(respond)
+    async with httpx.AsyncClient(transport=transport) as client:
+        if provider == "anthropic":
+            yield ChatAnthropic(model="test-model", api_key="test", http_async_client=client)
+        elif provider == "gemini":
+            yield ChatGoogleGenerativeAI(
+                model="test-model",
+                api_key="test",
+                client_args={"transport": transport},
+                vertexai=False,
+            )
+        else:
+            yield ChatOpenAI(
+                model="test-model",
+                api_key="test",
+                http_async_client=client,
+                base_url=f"https://{provider}.example/v1",
+                use_responses_api=False,
+            )
+
+
 @pytest.mark.usefixtures("discovered")
 @pytest.mark.parametrize(
     "memory_text", [None, "Prefers short answers."], ids=["no-memory", "memory"]
@@ -755,48 +814,7 @@ async def test_selected_model_request_cache_lifetime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, memory_text: str | None
 ) -> None:
     requests: list[dict[str, Any]] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(json.loads(request.content))
-        if provider == "anthropic":
-            body = {
-                "id": "msg_test",
-                "type": "message",
-                "role": "assistant",
-                "model": "test-model",
-                "content": [{"type": "text", "text": "done"}],
-                "stop_reason": "end_turn",
-                "usage": {"input_tokens": 10, "output_tokens": 1},
-            }
-        else:
-            body = {
-                "id": "chat_test",
-                "model": "test-model",
-                "choices": [
-                    {
-                        "message": {"role": "assistant", "content": "done"},
-                        "finish_reason": "stop",
-                        "index": 0,
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
-            }
-        return httpx.Response(200, json=body)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        selected = (
-            ChatAnthropic(model="test-model", api_key="test")
-            if provider == "anthropic"
-            else ChatOpenAI(
-                model="test-model",
-                api_key="test",
-                http_async_client=client,
-                base_url=f"https://{provider}.example/v1",
-                use_responses_api=False,
-            )
-        )
-        if isinstance(selected, ChatAnthropic):
-            selected._async_client = AsyncAnthropic(api_key="test", http_client=client)
+    async with _cache_model(provider, requests) as selected:
         models = {
             "test:primary": ReplyModel(responses=[AIMessage(content="primary")]),
             "test:alt": selected,
@@ -836,6 +854,61 @@ async def test_selected_model_request_cache_lifetime(
             assert memory_text in json.dumps(payload["system"])
     else:
         assert "cache_control" not in json.dumps(payload)
+
+
+class _Usage(UsageMetadataCallbackHandler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.roles: list[str] = []
+
+    def on_chat_model_start(
+        self, *_args: object, metadata: dict[str, Any] | None = None, **_kwargs: object
+    ) -> None:
+        self.roles.append((metadata or {}).get("talon_agent", "unknown"))
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "gemini"])
+async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> None:
+    requests: list[dict[str, Any]] = []
+    usage = _Usage()
+    async with _cache_model(provider, requests, call_tool=True) as model:
+        model.callbacks = [usage]
+        clock = current_time.model_copy(update={"name": "clock"})
+        for assignment, tools in (
+            ("Check A", [current_time, clock]),
+            ("Check B", [clock, current_time]),
+        ):
+            spec = {
+                "name": "worker",
+                "description": "Check",
+                "system_prompt": "Help.",
+                "tools": tools,
+            }
+            prepared, _ = prepare_subagents([spec], model, interrupt_on={})
+            await prepared[0]["runnable"].ainvoke({"messages": [("user", assignment)]})
+        if provider != "anthropic":
+            assert len(requests) == 2
+            assert "cache_control" not in json.dumps(requests)
+            return
+        runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={})
+        await runtime.start()
+        try:
+            await runtime.invoke(AgentRequest("chat", "Hello"))
+            await runtime.invoke_planner(AgentRequest("planner", "Wake"))
+        finally:
+            await runtime.stop()
+
+    first, followup, fresh, main, planner = requests
+    assert first["tools"] == followup["tools"] == fresh["tools"]
+    assert first["system"] == followup["system"] == fresh["system"]
+    assert first["messages"] == followup["messages"][:1]
+    assert first["messages"] != fresh["messages"]
+    assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+    assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
+    details = usage.usage_metadata["test-model"]["input_token_details"]
+    assert details["cache_creation"] == 20
+    assert details["cache_read"] == 60
 
 
 async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path) -> None:

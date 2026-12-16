@@ -669,12 +669,7 @@ async def test_worker_catalog_uses_only_attached_tools(
         item.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_mcp_server": "crm"}
     hidden_records.metadata["_deepagents_talon_skill_only"] = True
 
-    responses = [AIMessage(content="worker done")]
-    if not eager:
-        responses[:0] = [
-            call("list_mcp_tools"),
-            call("describe_mcp_tools", names=["worker_records", "other_records", "hidden_records"]),
-        ]
+    responses = [call("worker_records"), AIMessage(content="worker done")]
     first = ToolRecorder(responses=[AIMessage(content="no MCP attachments")])
     second = ToolRecorder(responses=responses)
     parent = ToolRecorder(
@@ -724,31 +719,8 @@ async def test_worker_catalog_uses_only_attached_tools(
         await runtime.stop()
 
     assert first.schemas == [["read_file"]]
-    assert all("read_file" in binding for binding in second.schemas)
-    assert all(
-        not {"other_records", "hidden_records"}.intersection(binding) for binding in second.schemas
-    )
-    if eager:
-        assert second.schemas == [["read_file", "worker_records"]]
-    else:
-        initial = {
-            "read_file",
-            "list_mcp_tools",
-            "describe_mcp_tools",
-            "call_mcp_tool",
-        }
-        assert [set(binding) for binding in second.schemas] == [initial] * 3
-        outputs = {
-            msg.tool_call_id: json.loads(msg.content)
-            for msg in second.seen[-1]
-            if isinstance(msg, ToolMessage)
-        }
-        assert outputs["list_mcp_tools"] == {"crm": ["worker_records"]}
-        described = outputs["describe_mcp_tools"]["tools"]
-        assert described["worker_records"]["input_schema"]["type"] == "object"
-        assert (
-            described["other_records"] == described["hidden_records"] == {"status": "unavailable"}
-        )
+    assert second.schemas == [["read_file", "worker_records"]] * 2
+    assert any(isinstance(msg, ToolMessage) and msg.content == "worker" for msg in second.seen[-1])
     if planner:
         assert all(
             "current_time" in binding and "list_mcp_tools" not in binding

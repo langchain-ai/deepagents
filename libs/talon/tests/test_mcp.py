@@ -558,9 +558,22 @@ async def test_mcp_tool_provider_does_not_retry_failed_refresh(
     assert await provider.refresh_if_needed() is None
 
 
-async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
+@pytest.mark.parametrize(
+    ("stored", "reauthenticate", "expected"),
+    [
+        (True, False, "already_authenticated"),
+        (False, False, "failed"),
+        (True, True, "failed"),
+        (False, True, "failed"),
+    ],
+)
+async def test_unchallenged_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    stored: bool,
+    reauthenticate: bool,
+    expected: str,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -571,7 +584,7 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
     provider._oauth_servers = frozenset({"notion"})
     monkeypatch.setattr(
         "deepagents_talon.mcp.FileTokenStorage.get_tokens",
-        lambda _self: _stored_tokens(),
+        lambda _self: _stored_tokens() if stored else _no_tokens(),
     )
 
     async def open_existing_session(_client: object) -> None:
@@ -579,9 +592,11 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
 
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", open_existing_session)
 
-    result = await provider._authenticate("notion", "tool-call")
+    result = await provider._authenticate("notion", "tool-call", reauthenticate=reauthenticate)
 
-    assert result == {"status": "already_authenticated", "server_name": "notion"}
+    assert result["status"] == expected
+    if expected == "failed":
+        assert "without requesting sign-in" in result["message"]
     assert await provider.refresh_if_needed() is None
 
 
@@ -633,7 +648,7 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
 def _provider_with_post_persistence_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    exception_type: type[BaseException],
+    error: BaseException,
 ) -> MCPToolProvider:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -656,19 +671,28 @@ def _provider_with_post_persistence_error(
             expires_at=asyncio.get_running_loop().time() + 30,
         )
         attempt.completed = True
-        raise exception_type
+        raise error
 
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_then_fail)
     return provider
 
 
-@pytest.mark.parametrize("exception_type", [RuntimeError, KeyError])
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RuntimeError("private detail"), "failed"),
+        (KeyError(), "failed"),
+        (DeviceAuthorizationCompletedError(), "completed"),
+        (ExceptionGroup("session", [DeviceAuthorizationCompletedError()]), "completed"),
+    ],
+)
 async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    exception_type: type[BaseException],
+    error: BaseException,
+    expected: str,
 ) -> None:
-    provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, exception_type)
+    provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, error)
     events: list[AuthorizationEvent] = []
 
     async def authorize(event: AuthorizationEvent) -> str | None:
@@ -681,7 +705,10 @@ async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     finally:
         reset_authorization_handler(token)
 
-    assert result == {"status": "completed", "server_name": "notion"}
+    assert result["status"] == expected
+    if expected == "failed":
+        assert "credentials were saved" in result["message"]
+        assert "private detail" not in result["message"]
     await _assert_refresh_scheduled(provider, monkeypatch)
     assert [type(event) for event in events] == [AuthorizationCompleted]
     assert isinstance(events[0], AuthorizationCompleted)
@@ -695,7 +722,7 @@ async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persi
     provider = _provider_with_post_persistence_error(
         tmp_path,
         monkeypatch,
-        asyncio.CancelledError,
+        asyncio.CancelledError(),
     )
     events: list[AuthorizationEvent] = []
 

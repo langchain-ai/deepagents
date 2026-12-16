@@ -78,6 +78,17 @@ with suppress_langchain_beta_warning():
 
 logger = logging.getLogger(__name__)
 
+_LOGIN_ERRORS = (
+    ExceptionGroup,
+    HTTPError,
+    MCPHTTPError,
+    MCPError,
+    OAuthFlowError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+)
 _MCP_CONFIG_ENV = "DEEPAGENTS_TALON_MCP_CONFIG"
 _MCP_LOAD_TIMEOUT_SECONDS = 30
 _MCP_CONNECT_TIMEOUT_SECONDS = 15.0
@@ -131,13 +142,12 @@ def _exception_leaves(exc: BaseException) -> Iterator[BaseException]:
 
 def mcp_authorization_required(exc: BaseException) -> bool:
     """Check whether a wrapped MCP failure requires the owner's authorization."""
-    return _has_auth_error(exc, MCPAuthorizationError)
+    return _has_error(exc, _MCPLoginRequiredError, MCPAuthorizationError)
 
 
-def _has_auth_error(
+def _has_error(
     exc: BaseException,
-    error_type: type[MCPAuthorizationError],
-    *,
+    *error_types: type[BaseException],
     include_suppressed_context: bool = True,
 ) -> bool:
     pending = [exc]
@@ -147,7 +157,7 @@ def _has_auth_error(
         if id(failure) in seen:
             continue
         seen.add(id(failure))
-        if isinstance(failure, (_MCPLoginRequiredError, error_type)):
+        if isinstance(failure, error_types):
             return True
         if isinstance(failure, BaseExceptionGroup):
             pending.extend(failure.exceptions)
@@ -346,7 +356,7 @@ class MCPToolProvider:
                 if (
                     server is not None
                     and server.status != "disabled"
-                    and _has_auth_error(exc, MCPLoginRequiredError)
+                    and _has_error(exc, _MCPLoginRequiredError, MCPLoginRequiredError)
                 ):
                     self.request_refresh()
                     self._login_failures[name] = self._refresh_revision
@@ -444,51 +454,56 @@ class MCPToolProvider:
                 ),
                 attempt=attempt,
             )
-            if not opened:
-                return {"status": "failed", "server_name": server_name}
-        except (
-            ExceptionGroup,
-            HTTPError,
-            MCPHTTPError,
-            MCPError,
-            OAuthFlowError,
-            OSError,
-            RuntimeError,
-            TimeoutError,
-            TypeError,
-            ValueError,
-        ) as exc:
-            if not attempt.completed:
+            if opened and attempt.binding is None:
+                return await _unchallenged_login(server_name, server, reauthenticate=reauthenticate)
+        except Exception as exc:
+            if attempt.completed:
+                if _has_error(
+                    exc, DeviceAuthorizationCompletedError, include_suppressed_context=False
+                ):
+                    return {"status": "completed", "server_name": server_name}
+                logger.warning("MCP session failed after login (%s)", type(exc).__name__)
+                message = (
+                    "MCP credentials were saved, but the server failed to open. "
+                    "Tools reload after this turn."
+                )
+            elif isinstance(exc, _LOGIN_ERRORS):
                 logger.warning(
                     "MCP login failed before authorization completed (%s)", type(exc).__name__
                 )
-                return {
-                    "status": "failed",
-                    "server_name": server_name,
-                    "message": format_login_error(exc),
-                }
-            logger.debug(
-                "MCP authorization session failed after credentials persisted",
-                exc_info=True,
-            )
-        except Exception:
-            if not attempt.completed:
+                message = format_login_error(exc)
+            else:
                 raise
-            logger.debug(
-                "MCP authorization session failed after credentials persisted",
-                exc_info=True,
-            )
+            return {"status": "failed", "server_name": server_name, "message": message}
         finally:
             if attempt.completed:
                 self._catalog_changed(login=True)
-        status = (
-            "completed"
-            if attempt.completed
-            else "already_authenticated"
-            if attempt.binding is None
-            else "failed"
+        return {
+            "status": "completed" if attempt.completed else "failed",
+            "server_name": server_name,
+        }
+
+
+async def _unchallenged_login(
+    name: str, server: Mapping[str, object], *, reauthenticate: bool
+) -> dict[str, str]:
+    """A server may accept initialization without requiring credentials."""
+    if reauthenticate:
+        reason = "no new authorization started"
+    else:
+        storage = FileTokenStorage(
+            name,
+            server_url=cast("str", server["url"]),
+            oauth=parse_oauth_config(server.get("oauth")),
         )
-        return {"status": status, "server_name": server_name}
+        if await storage.get_tokens() is not None:
+            return {"status": "already_authenticated", "server_name": name}
+        reason = "no credentials are stored"
+    return {
+        "status": "failed",
+        "server_name": name,
+        "message": f"The server connected without requesting sign-in, so {reason}.",
+    }
 
 
 def mcp_config_path(config: TalonConfig) -> Path:
@@ -544,8 +559,8 @@ async def load_mcp_tools(config: TalonConfig) -> MCPTools:
             TimeoutError,
             ValueError,
         ) as exc:
-            authentication_required = _has_auth_error(
-                exc, MCPAuthorizationError, include_suppressed_context=False
+            authentication_required = _has_error(
+                exc, _MCPLoginRequiredError, MCPAuthorizationError, include_suppressed_context=False
             )
             error = (
                 f"MCP server {name!r} needs authentication"
@@ -678,17 +693,7 @@ async def login_mcp_server(
                 "MCP login session failed after credentials were saved: %s",
                 format_login_error(leaf),
             )
-    except (
-        HTTPError,
-        MCPHTTPError,
-        MCPError,
-        OAuthFlowError,
-        OSError,
-        RuntimeError,
-        TimeoutError,
-        TypeError,
-        ValueError,
-    ) as exc:
+    except _LOGIN_ERRORS as exc:
         print(f"MCP login failed: {format_login_error(exc)}", file=sys.stderr)  # noqa: T201
         return 1
     print(f"Logged in to MCP server {server_name!r}.")  # noqa: T201

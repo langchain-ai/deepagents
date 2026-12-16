@@ -410,9 +410,12 @@ def _prepare_messages(request: ModelRequest) -> list[BaseMessage]:
     """
     request = UnsupportedContentMiddleware()._filter_request(request)
     compaction = create_summarization_middleware(request.model, StateBackend())
+    messages, _ = compaction._truncate_args(
+        request.messages,
+        compaction._count_tokens(request.messages, request.system_message, []),
+    )
     return _fit_context(
-        request.override(messages=_tool_free_transcript(request.messages)),
-        compaction,
+        request.override(messages=_tool_free_transcript(messages)), compaction
     )
 
 

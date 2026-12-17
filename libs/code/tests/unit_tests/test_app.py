@@ -51,7 +51,7 @@ import pytest
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Container
+from textual.containers import Container, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
@@ -27981,6 +27981,53 @@ class TestThreadSwitchPaint:
 
         assert batch_depths["mount"] > 0
         assert batch_depths["set_content"] > 0
+
+    async def test_switch_spinner_shows_while_loading_and_clears_after_paint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The spinner is scrolled into view, then gone once history paints."""
+        app = DeepAgentsApp(thread_id="old-thread")
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=MagicMock())
+        )
+        monkeypatch.setattr(type(app._hooks), "on_session_end", AsyncMock())
+        monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+        monkeypatch.setattr(app, "_load_thread_history", AsyncMock())
+        monkeypatch.setattr(app, "_mount_previous_thread_hint", AsyncMock())
+        seen: dict[str, bool] = {}
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app._agent = MagicMock()
+            for index in range(40):
+                await app._mount_message(AppMessage(f"old row {index}"))
+            chat = app.query_one("#chat", VerticalScroll)
+            await pilot.pause()
+            chat.scroll_home(animate=False)
+            await pilot.pause()
+            assert chat.max_scroll_y > 0
+
+            async def resume_block(_thread_id: str) -> None:
+                for _ in range(20):
+                    await pilot.pause()
+                    if chat.scroll_y == chat.max_scroll_y:
+                        break
+                assert app._loading_widget is not None
+                seen["spinner_in_view"] = chat.scroll_y == chat.max_scroll_y
+
+            async def session_start(*_args: object) -> bool:  # noqa: RUF029
+                seen["spinner_during_hook"] = app._loading_widget is not None
+                return False
+
+            monkeypatch.setattr(app, "_thread_resume_block", resume_block)
+            monkeypatch.setattr(app, "_run_session_start_hook", session_start)
+
+            await app._resume_owned_thread("new-thread")
+
+        assert seen == {"spinner_in_view": True, "spinner_during_hook": False}
 
     async def test_switch_keeps_old_transcript_until_clear(
         self, monkeypatch: pytest.MonkeyPatch

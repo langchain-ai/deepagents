@@ -33392,6 +33392,11 @@ class DeepAgentsApp(App):
         try:
             self._update_status(f"Loading thread: {thread_id}")
             await self._set_spinner("Loading thread")
+            # The spinner mounts at the end of the outgoing transcript, which a
+            # resumed thread does not follow, so it would load off-screen and the
+            # old conversation would look frozen until the clear.
+            with suppress(NoMatches, ScreenStackError):
+                self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
             blocked = await self._thread_resume_block(thread_id)
             if blocked:
                 await self._mount_message(AppMessage(blocked))
@@ -33489,6 +33494,9 @@ class DeepAgentsApp(App):
                     preloaded_payload=prefetched_payload,
                     resolve_pending_goal=False,
                 )
+                # The transcript is on screen; the hint and session-start hook
+                # below are bookkeeping, so stop showing the thread as loading.
+                await self._set_spinner(None)
 
                 # The switch succeeded: record the thread we just left so a
                 # subsequent bare `/threads -r` steps back to it rather than

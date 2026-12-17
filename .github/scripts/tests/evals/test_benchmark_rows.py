@@ -53,7 +53,11 @@ def _read(path: Path) -> list[dict[str, Any]]:
 
 
 def _rows(
-    mod: ModuleType, root: Path, out: Path, model: str = MODEL
+    mod: ModuleType,
+    root: Path,
+    out: Path,
+    model: str = MODEL,
+    benchmark: str = "harvey",
 ) -> list[dict[str, Any]]:
     """Run the script and return its trial rows."""
     args = [
@@ -68,7 +72,7 @@ def _rows(
     ]
     args += [
         "--benchmark",
-        "harvey",
+        benchmark,
         "--model",
         model,
         "--harness",
@@ -112,6 +116,8 @@ def test_graded_trial_row_carries_run_reward_rubric_and_cost(
     assert row["reward"] == 0.0
     assert row["rewards"] == {"reward": 0.0}
     assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
+    # Harvey LAB scores the share of criteria met.
+    assert row["score"] == pytest.approx(2 / 3)
     # 200k uncached at $5, 800k cached at $0.20, 10k output at $20 per 1M tokens.
     assert row["cost_usd"] == pytest.approx(1.0 + 0.16 + 0.2)
     assert row["agent_duration_s"] == 480.0
@@ -123,9 +129,11 @@ def test_apex_criteria_come_from_ver_rewards(mod: ModuleType, tmp_path: Path) ->
     rewards = {"reward": 0.0, "ver_a": 1.0, "ver_b": 0.4, "ver_c": 1.0}
     _trial(root, "world__x", verifier_result={"rewards": rewards})
 
-    [row] = _rows(mod, root, tmp_path / "rows")
+    [row] = _rows(mod, root, tmp_path / "rows", benchmark="apex")
 
     assert (row["criteria_met"], row["criteria_total"]) == (2, 3)
+    # APEX-Agents passes a trial only if it meets every criterion.
+    assert row["score"] == 0.0
 
 
 def test_errored_trial_keeps_its_error_without_a_score(
@@ -143,6 +151,7 @@ def test_errored_trial_keeps_its_error_without_a_score(
     assert len(row["error_message"]) == mod.MAX_ERROR_CHARS
     assert row["reward"] is None
     assert row["rewards"] is None
+    assert row["score"] is None
     assert row["criteria_total"] is None
     assert row["cost_usd"] is None
 
@@ -183,23 +192,27 @@ def test_rows_match_their_schemas(mod: ModuleType, tmp_path: Path) -> None:
 def test_run_row_summarizes_its_trials(mod: ModuleType, tmp_path: Path) -> None:
     root = tmp_path / "shards"
     tokens = {"n_input_tokens": 100, "n_cache_tokens": 0, "n_output_tokens": 10}
-    _trial(
-        root, "a__1", verifier_result={"rewards": {"reward": 1.0}}, agent_result=tokens
-    )
-    _trial(
-        root, "b__1", verifier_result={"rewards": {"reward": 0.5}}, agent_result=tokens
-    )
-    _trial(root, "c__1", exception_info={"exception_type": "RuntimeError"})
+    for trial, reward in (("a__1", 1.0), ("a__2", 0.0), ("b__1", 1.0), ("c__1", 0.5)):
+        _trial(
+            root,
+            trial,
+            verifier_result={"rewards": {"reward": reward}},
+            agent_result=tokens,
+        )
+    graded_then_errored = {"rewards": {"reward": 1.0}}
+    error = {"exception_type": "RuntimeError"}
+    _trial(root, "c__2", verifier_result=graded_then_errored, exception_info=error)
     out = tmp_path / "rows"
 
-    _rows(mod, root, out)
+    _rows(mod, root, out, benchmark="tb4")
 
     [run] = _read(out / "run.jsonl")
     assert (run["run_id"], run["harness"]) == ("42", "bare")
-    assert (run["n_trials"], run["n_scored"], run["n_errors"]) == (3, 2, 1)
-    # The errored trial counts as 0.
+    assert (run["n_trials"], run["n_scored"], run["n_errors"]) == (5, 4, 1)
+    # Pass is reward >= 1, averaged per task (a 0.5, b 1, c 0), then across
+    # tasks; the errored trial is left out even though it was graded.
     assert run["score"] == pytest.approx(0.5)
-    assert (run["input_tokens"], run["output_tokens"]) == (200, 20)
+    assert (run["input_tokens"], run["output_tokens"]) == (400, 40)
 
 
 def test_run_without_trials_has_an_empty_summary(

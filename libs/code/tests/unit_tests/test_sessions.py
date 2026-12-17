@@ -417,6 +417,24 @@ class TestThreadFunctions:
 
         assert updated_at is None
 
+    def test_get_thread_agent_skips_checkpoints_without_agent(self, temp_db):
+        """Subgraph checkpoints without `agent_name` don't hide the owner."""
+        conn = sqlite3.connect(str(temp_db))
+        conn.executemany(
+            "INSERT INTO checkpoints "
+            "(thread_id, checkpoint_ns, checkpoint_id, metadata) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                ("mixed", "", "a_first", json.dumps({"source": "loop"})),
+                ("mixed", "", "b_root", json.dumps({"agent_name": "agent1"})),
+                ("mixed", "tools:x", "c_sub", json.dumps({"thread_id": "mixed"})),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        with patch.object(sessions, "get_db_path", return_value=temp_db):
+            assert asyncio.run(sessions.get_thread_agent("mixed")) == "agent1"
+
     def test_get_thread_cwd(self, temp_db):
         """Get thread cwd returns the stored working directory."""
         with patch.object(sessions, "get_db_path", return_value=temp_db):

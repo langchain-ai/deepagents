@@ -700,7 +700,7 @@ class PlannerRunner:
                     logger.exception("Failed to repair interrupted Planner turn")
 
 
-PLANNER_HOME_ONLY_TOOLS = frozenset({"message_planner"})
+PLANNER_HOME_ONLY_TOOLS = frozenset({"message_planner", "list_planner_wakes"})
 """Tool names exposed to the Main Agent only inside the bound Home Conversation."""
 
 

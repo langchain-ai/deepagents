@@ -664,6 +664,7 @@ async def test_invalid_worker_requests_never_start_a_task(tmp_path: Path, *, pla
         ({"subagent_type": "general-purpose"}, "Unknown worker"),
         ({"tools": ["missing"]}, "Unknown tool"),
         ({"tools": ["current_time", "message_planner"]}, "unavailable to workers"),
+        ({"tools": ["list_planner_wakes"]}, "Tool 'list_planner_wakes' is unavailable to workers"),
         ({"tools": ["current_time", "current_time"]}, "Duplicate tool"),
         ({"subagent_type": "fixed", "tools": ["current_time"]}, "local"),
     ]

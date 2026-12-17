@@ -359,9 +359,33 @@ async def test_empty_wakes_are_visible_in_tool_message(tmp_path: Path) -> None:
     }
 
 
-async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) -> None:
+async def test_main_lists_live_planner_wakes_only_at_home(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    model = _ScriptedChatModel(responses=[])
+    writes = {"schedule_wake", "edit_wake", "remove_wake"}
+    schedule = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "schedule_wake",
+                "id": "schedule",
+                "args": {"reason": "Check release", "schedule": "every 30m", "goal": "release"},
+            }
+        ],
+    )
+    listing = AIMessage(
+        content="",
+        tool_calls=[{"name": "list_planner_wakes", "id": "list", "args": {"goal": "'release'"}}],
+    )
+    model = _ScriptedChatModel(
+        responses=[
+            schedule,
+            AIMessage(content="Scheduled"),
+            listing,
+            AIMessage(content="Check release is scheduled."),
+            listing,
+            AIMessage(content="Unavailable"),
+        ]
+    )
     runtime = DeepAgentRuntime(
         model=model,
         backend=FilesystemBackend(root_dir=tmp_path),
@@ -380,20 +404,38 @@ async def test_planner_graph_exposes_wake_tools_only_to_planner(tmp_path: Path) 
             )
         )
         planner_tools = set(model.bound_tool_names[-1])
-        assert {"schedule_wake", "list_wakes", "edit_wake", "remove_wake"} <= planner_tools
-        assert "create_job" not in planner_tools
+        assert writes | {"list_wakes"} <= planner_tools
+        assert {"create_job", "list_planner_wakes"}.isdisjoint(planner_tools)
+        (wake,) = store.list_planner_wakes()
 
-        await runtime.invoke(
+        response = await runtime.invoke(
             AgentRequest(
                 conversation_id="home:0",
-                text="Hi",
+                text="List Planner wakes for release",
                 planner_home_check=lambda: True,
                 metadata={"channel": "slack", "conversation_id": "dm-home"},
             )
         )
         main_tools = set(model.bound_tool_names[-1])
-        assert "schedule_wake" not in main_tools
-        assert "list_wakes" not in main_tools
+        assert "list_planner_wakes" in main_tools
+        assert (writes | {"list_wakes"}).isdisjoint(main_tools)
+        assert response.text == "Check release is scheduled."
+        (result,) = [m for m in model.model_messages[-1] if isinstance(m, ToolMessage)]
+        assert result.name == "list_planner_wakes"
+        assert isinstance(result.content, str)
+        assert [w["id"] for w in json.loads(result.content)["wakes"]] == [wake.id]
+
+        await runtime.invoke(
+            AgentRequest(
+                conversation_id="other:0",
+                text="List Planner wakes",
+                planner_home_check=lambda: False,
+            )
+        )
+        assert "list_planner_wakes" not in model.bound_tool_names[-1]
+        (result,) = [m for m in model.model_messages[-1] if isinstance(m, ToolMessage)]
+        assert "only available in the bound Home Conversation" in result.text
+        assert wake.id not in result.text
     finally:
         await runtime.stop()
 

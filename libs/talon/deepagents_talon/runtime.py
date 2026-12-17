@@ -69,6 +69,7 @@ from deepagents_talon.config import TalonConfig
 from deepagents_talon.context_doctor import ContextDoctor
 from deepagents_talon.cron import CronJobStore, CronOrigin, CronTools, PlannerWakeTools
 from deepagents_talon.cron.errors import CronOwnerActionRequiredError, SafeCronModelError
+from deepagents_talon.cron.tools import build_main_planner_wake_tool
 from deepagents_talon.dcode_sessions import (
     SEND_TOOL as DCODE_SEND_TOOL,
     DcodeSessions,
@@ -142,6 +143,7 @@ from deepagents_talon.planner import (
     PlannerHomeMiddleware,
     PlannerModelTimeoutMiddleware,
     _is_goals_snapshot,
+    _planner_home_is_active,
     current_planner_history_scope,
     message_main_agent,
     message_planner,
@@ -1730,6 +1732,12 @@ class DeepAgentRuntime:
         if self.cron_store is not None:
             cron = CronTools(store=self.cron_store, origin=_current_cron_origin)
             tools.extend(cron.as_langchain_tools())
+            tools.append(
+                build_main_planner_wake_tool(
+                    PlannerWakeTools(store=self.cron_store),
+                    in_home=_planner_home_is_active,
+                )
+            )
         if self.claude_sessions is not None:
             tools.extend(self.claude_sessions.tools)
         if self.codex_sessions is not None:

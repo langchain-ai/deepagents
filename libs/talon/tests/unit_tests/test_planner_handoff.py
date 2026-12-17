@@ -366,6 +366,7 @@ async def test_runtime_main_agent_exposes_planner_tools_and_goals_only_in_home(
             )
         )
         assert "message_planner" in model.bound_tool_names[-1]
+        assert "list_planner_wakes" not in model.bound_tool_names[-1]
         before_edit = model.system_prompts[-1]
         guidance = _HOME_PLANNER_INSTRUCTIONS.format(planner_dir=planner_dir)
         assert guidance not in other_prompt

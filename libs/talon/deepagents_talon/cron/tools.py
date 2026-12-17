@@ -385,11 +385,7 @@ def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
     @tool
     def list_wakes(goal: str | None = None) -> dict[str, object] | dict[str, str]:
         """Return Planner Wakes and their count, optionally filtered by `goal` label."""
-        try:
-            items = wakes.list_wakes(goal=_strip_optional_quotes(goal))
-            return _tool_listing("wakes", items, "No scheduled wakes match the request.")
-        except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
-            return _tool_error(exc)
+        return _list_wakes(wakes, goal)
 
     @tool(description=_WAKE_EDIT_DESCRIPTION)
     def edit_wake(  # noqa: PLR0913  # agent tool exposes optional editable wake fields
@@ -426,6 +422,29 @@ def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
             return dict(_tool_error(exc))
 
     return [schedule_wake, list_wakes, edit_wake, remove_wake]
+
+
+def build_main_planner_wake_tool(
+    wakes: PlannerWakeTools, *, in_home: Callable[[], bool]
+) -> BaseTool:
+    """Build the read-only Planner Wake listing for Main."""
+
+    @tool
+    def list_planner_wakes(goal: str | None = None) -> dict[str, object] | dict[str, str]:
+        """Use for current Planner Wakes from the live store, optionally filtered by goal."""
+        if not in_home():
+            return {"error": "Planner wakes are only available in the bound Home Conversation."}
+        return _list_wakes(wakes, goal)
+
+    return list_planner_wakes
+
+
+def _list_wakes(wakes: PlannerWakeTools, goal: str | None) -> dict[str, object] | dict[str, str]:
+    try:
+        items = wakes.list_wakes(goal=_strip_optional_quotes(goal))
+        return _tool_listing("wakes", items, "No scheduled wakes match the request.")
+    except Exception as exc:  # noqa: BLE001  # return structured tool errors instead of crashing the Planner turn
+        return _tool_error(exc)
 
 
 def _tool_wake(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:

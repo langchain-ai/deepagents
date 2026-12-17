@@ -19,6 +19,16 @@
 * **code:** reserve the welcome banner's MCP row while tools load ([#8566](https://github.com/langchain-ai/deepagents/issues/8566)) ([a316c1a](https://github.com/langchain-ai/deepagents/commit/a316c1a5cd11052f428c12e529294a940270e14f))
 * **code:** show the thread-switch spinner while loading, clear it after paint ([#8567](https://github.com/langchain-ai/deepagents/issues/8567)) ([df51da8](https://github.com/langchain-ai/deepagents/commit/df51da8a980fd6abedd4d759a6d4138da660cde4))
 
+### Dependencies
+
+- `deepagents`: `==0.7.51` → `==0.7.53`
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.0,<2.0.0`
+- `langchain-aws`: `>=1.10.3,<2.0.0` → `>=1.10.4,<2.0.0` (`bedrock` extra)
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.5,<2.0.0`
+- `langchain-openai`: `>=1.8.9,<2.0.0` → `>=1.8.10,<2.0.0`
+- `langgraph-cli`: `>=0.5.1,<1.0.0` → `>=0.5.2,<1.0.0`
+- `langsmith`: `>=0.16.12` → `>=0.17.0`
+
 ## [0.2.26](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.25...deepagents-code==0.2.26) (2026-12-14)
 
 ### Features

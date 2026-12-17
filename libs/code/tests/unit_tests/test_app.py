@@ -18762,6 +18762,64 @@ class TestDeferredActions:
             assert len(app._pending_messages) == 0
 
 
+class TestBannerMcpLoadingRow:
+    """The welcome banner reserves its MCP row while tools are still loading."""
+
+    @pytest.mark.parametrize(
+        ("preload", "connecting", "loading", "tools", "configs", "expected"),
+        [
+            ({"mcp_config_path": None}, True, False, 0, ["cfg"], True),
+            ({"mcp_config_path": None}, False, True, 0, ["cfg"], True),
+            ({"mcp_config_path": "x.json"}, True, False, 0, [], True),
+            ({"mcp_config_path": None}, True, False, 0, [], False),
+            ({"mcp_config_path": None}, False, False, 0, ["cfg"], False),
+            ({"mcp_config_path": None}, True, False, 3, ["cfg"], False),
+            (None, True, True, 0, ["cfg"], False),
+        ],
+    )
+    def test_loading_row_conditions(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        preload: dict[str, Any] | None,
+        connecting: bool,
+        loading: bool,
+        tools: int,
+        configs: list[str],
+        expected: bool,
+    ) -> None:
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources",
+            lambda: configs,
+        )
+        app = DeepAgentsApp()
+        app._mcp_preload_kwargs = preload
+        app._connecting = connecting
+        app._mcp_loading = loading
+        app._mcp_tool_count = tools
+        assert app._banner_mcp_loading() is expected
+
+    async def test_failed_start_clears_loading_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources",
+            lambda: ["cfg"],
+        )
+        app = DeepAgentsApp()
+        app._mcp_preload_kwargs = {"mcp_config_path": None}
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._connecting = True
+            app._reset_mcp_loading()
+            assert "mcp:       loading" in banner._build_banner().plain
+            app._connecting = False
+            app._reset_mcp_loading()
+            assert "mcp:" not in banner._build_banner().plain
+
+
 class TestStartMcpLogin:
     """Tests for `_start_mcp_login` queueing before the server is connected."""
 

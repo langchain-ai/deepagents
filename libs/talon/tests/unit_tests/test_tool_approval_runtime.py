@@ -97,6 +97,42 @@ async def test_send_message_requires_approval_before_delivery(
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_direct_merge_request_respects_tool_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    model = ToolModel(responses=[call("merge_pr", number=42), AIMessage(content="done")])
+    runtime = make_runtime(tmp_path, monkeypatch, model)
+    merged: list[int] = []
+
+    @tool
+    def merge_pr(number: int) -> str:
+        """Record a simulated pull request merge."""
+        merged.append(number)
+        return "merged"
+
+    async def decide(request: ToolApprovalRequest) -> str:
+        assert [action["name"] for action in request.action_requests] == ["merge_pr"]
+        assert merged == []
+        return decision
+
+    runtime.tools = (merge_pr,)
+    initial = runtime.approval_store.ensure()
+    runtime.approval_store.update({"merge_pr": True}, initial.revision)
+    assert "as authorization for that action, even outside standing authorization" in (
+        runtime._resolve_system_prompt()
+    )
+    await runtime.start()
+    try:
+        result = await runtime.invoke(
+            AgentRequest("chat", "Merge pull request #42.", approval_handler=decide)
+        )
+        assert result.text == "done"
+        assert merged == ([42] if decision == "approve" else [])
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
 async def test_self_disable_uses_pre_edit_policy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
 ) -> None:

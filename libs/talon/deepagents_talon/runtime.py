@@ -2017,6 +2017,11 @@ class DeepAgentRuntime:
         parts = [
             prompt,
             OUTCOME_OWNERSHIP_INSTRUCTIONS,
+            "Treat a direct user instruction to perform a specific action on clearly identified "
+            "targets as authorization for that action, even outside standing authorization. "
+            "Proceed without asking the user to confirm it again. Ask about genuinely undecided "
+            "content or scope. Follow runtime approval gates and applicable repository "
+            "requirements. Obtain any required authorization for separately scoped actions.",
             "Make routine implementation decisions yourself. Deliver promised results, including "
             "verified links, without waiting for unrelated checks. Distinguish what is delivered "
             "from what remains pending.",

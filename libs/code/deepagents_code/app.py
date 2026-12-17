@@ -4241,6 +4241,9 @@ class DeepAgentsApp(App):
         self._server_startup_deferred_notice_shown = False
         """Whether the first-launch no-model guidance has been mounted."""
 
+        self._mcp_config_found_cache: bool | None = None
+        """Cached `_mcp_config_found` result; `None` until first checked."""
+
         self._mcp_preload_kwargs = mcp_preload_kwargs
         """MCP launch settings, or `None` when MCP is disabled for the session.
 
@@ -5369,6 +5372,7 @@ class DeepAgentsApp(App):
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
+                mcp_loading=self._banner_mcp_loading(),
                 id="welcome-banner",
             )
             yield Container(id="messages")
@@ -7058,6 +7062,7 @@ class DeepAgentsApp(App):
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
+                mcp_loading=self._banner_mcp_loading(),
             )
         except NoMatches:
             logger.warning("Welcome banner not found during MCP state refresh")
@@ -7103,6 +7108,47 @@ class DeepAgentsApp(App):
         self._mcp_loading = loading
         self._mcp_status_unavailable = None
         self._mcp_logins_during_loading.clear()
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_loading(
+                self._banner_mcp_loading()
+            )
+
+    def _banner_mcp_loading(self) -> bool:
+        """Whether the welcome banner should hold an MCP row for pending tools.
+
+        Returns:
+            `True` while the server is starting or still discovering MCP, no
+                tools are known yet, and an MCP config exists to load them from.
+        """
+        if self._mcp_tool_count > 0 or self._mcp_preload_kwargs is None:
+            return False
+        if not (self._mcp_loading or self._connecting):
+            return False
+        return self._mcp_config_found()
+
+    def _mcp_config_found(self) -> bool:
+        """Whether an MCP config file exists for this session, checked once.
+
+        Only stats the known config paths; plugin-provided servers are not
+        counted, so their row still appears when discovery finishes.
+
+        Returns:
+            `True` when `--mcp-config` was given or a config file exists.
+        """
+        if self._mcp_config_found_cache is None:
+            kwargs = self._mcp_preload_kwargs or {}
+            if kwargs.get("mcp_config_path"):
+                self._mcp_config_found_cache = True
+            else:
+                from deepagents_code.mcp_tools import discover_mcp_config_sources
+
+                try:
+                    found = discover_mcp_config_sources()
+                except Exception:
+                    logger.debug("Could not check for MCP configs", exc_info=True)
+                    found = []
+                self._mcp_config_found_cache = bool(found)
+        return self._mcp_config_found_cache
 
     def _launch_status_watch_active(self) -> bool:
         """Whether a launch status poll is still running.

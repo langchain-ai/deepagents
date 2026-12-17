@@ -378,6 +378,31 @@ class TestThreadIdClickToCopy:
 class TestMcpToolLine:
     """Tests for the MCP tool count row."""
 
+    def test_loading_row_keeps_banner_height_when_count_arrives(self) -> None:
+        """The loading placeholder occupies the row the tool count replaces."""
+        widget = _make_banner()
+        assert "mcp:" not in widget._build_banner().plain
+        widget.set_mcp_loading(True)
+        loading = widget._build_banner().plain
+        assert "mcp:       loading…" in loading
+        with patch.object(widget, "update"):
+            widget.set_connected(83)
+        loaded = widget._build_banner().plain
+        assert "83 tools" in loaded
+        assert "loading…" not in loaded
+        assert loaded.count("\n") == loading.count("\n")
+
+    def test_set_connected_without_loading_flag_keeps_placeholder(self) -> None:
+        """Count-only refreshes leave the loading state alone."""
+        widget = _make_banner()
+        widget.set_mcp_loading(True)
+        with patch.object(widget, "update"):
+            widget.set_connected(0)
+        assert "loading…" in widget._build_banner().plain
+        with patch.object(widget, "update"):
+            widget.set_connected(0, mcp_loading=False)
+        assert "mcp:" not in widget._build_banner().plain
+
 
 class TestMcpWarnings:
     """Tests for MCP server warning lines."""

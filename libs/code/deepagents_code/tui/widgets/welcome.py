@@ -208,6 +208,7 @@ class WelcomeBanner(Static):
         mcp_unauthenticated: int = 0,
         mcp_errored: int = 0,
         mcp_awaiting_reconnect: int = 0,
+        mcp_loading: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the welcome banner.
@@ -224,6 +225,8 @@ class WelcomeBanner(Static):
             mcp_unauthenticated: Number of MCP servers awaiting login.
             mcp_errored: Number of MCP servers that failed to load.
             mcp_awaiting_reconnect: Number of MCP servers awaiting reconnect.
+            mcp_loading: Show the MCP row as loading until a tool count
+                arrives, so the banner does not grow a row when it does.
             **kwargs: Additional arguments passed to parent.
         """
         self._model_provider = model_provider
@@ -244,6 +247,7 @@ class WelcomeBanner(Static):
         self._mcp_unauthenticated = mcp_unauthenticated
         self._mcp_errored = mcp_errored
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
+        self._mcp_loading = mcp_loading
         self._hide_langsmith_tracing = is_env_truthy(HIDE_LANGSMITH_TRACING)
         self._project_name: str | None = (
             None if self._hide_langsmith_tracing else get_langsmith_project_name()
@@ -388,6 +392,7 @@ class WelcomeBanner(Static):
         mcp_unauthenticated: int = 0,
         mcp_errored: int = 0,
         mcp_awaiting_reconnect: int = 0,
+        mcp_loading: bool | None = None,
     ) -> None:
         """Update MCP tool counts and re-render the banner.
 
@@ -396,11 +401,26 @@ class WelcomeBanner(Static):
             mcp_unauthenticated: Number of MCP servers awaiting login.
             mcp_errored: Number of MCP servers that failed to load.
             mcp_awaiting_reconnect: Number of MCP servers awaiting reconnect.
+            mcp_loading: Whether to show the MCP row as loading while the
+                count is zero. `None` keeps the current state.
         """
         self._mcp_tool_count = mcp_tool_count
         self._mcp_unauthenticated = mcp_unauthenticated
         self._mcp_errored = mcp_errored
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
+        if mcp_loading is not None:
+            self._mcp_loading = mcp_loading
+        self.update(self._build_banner())
+
+    def set_mcp_loading(self, loading: bool) -> None:
+        """Show or clear the MCP row's loading placeholder.
+
+        Args:
+            loading: Whether MCP discovery is still expected to report tools.
+        """
+        if loading == self._mcp_loading:
+            return
+        self._mcp_loading = loading
         self.update(self._build_banner())
 
     async def on_click(self, event: Click) -> None:
@@ -577,6 +597,8 @@ class WelcomeBanner(Static):
                     (f"{self._mcp_tool_count} {label}", count_style),
                 ]
             )
+        elif self._mcp_loading:
+            rows.append([("mcp:       ", "dim"), ("loading…", "dim")])
 
         for index, row in enumerate(rows):
             parts.append("\n\n" if index == 0 else "\n")

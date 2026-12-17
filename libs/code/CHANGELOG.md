@@ -2,6 +2,23 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.27](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.26...deepagents-code==0.2.27) (2026-12-17)
+
+
+### Bug Fixes
+
+* **code:** coerce non-string stdio args in extract_project_server_summaries ([#8517](https://github.com/langchain-ai/deepagents/issues/8517)) ([85963b3](https://github.com/langchain-ai/deepagents/commit/85963b3c18495990f1c060726631ffdda0475d41))
+* **code:** default OpenAI Auto classifier to gpt-6-luna ([#8492](https://github.com/langchain-ai/deepagents/issues/8492)) ([4e2856d](https://github.com/langchain-ai/deepagents/commit/4e2856d3a4ad37180a0bb9aab552579569f86ba5))
+* **code:** escape SQLite LIKE wildcards in find_similar_threads ([#8518](https://github.com/langchain-ai/deepagents/issues/8518)) ([0e41b1a](https://github.com/langchain-ai/deepagents/commit/0e41b1aa0e5ab019402057f444982237260a3c63))
+* **code:** find a thread's agent past checkpoints that lack one ([#8569](https://github.com/langchain-ai/deepagents/issues/8569)) ([e657f87](https://github.com/langchain-ai/deepagents/commit/e657f874abd8400193fc239226b35b0962d6a67a))
+* **code:** handle malformed IPv6 URLs in check_url_safety ([#8516](https://github.com/langchain-ai/deepagents/issues/8516)) ([a99563f](https://github.com/langchain-ai/deepagents/commit/a99563fd563ea54b0cc5f506064798a3ec5f639c))
+* **code:** keep thread ID tails visible in narrow `threads list` ([#8502](https://github.com/langchain-ai/deepagents/issues/8502)) ([7a5037d](https://github.com/langchain-ai/deepagents/commit/7a5037def4127ee277ae9bd67e44c97cd72d76b8))
+* **code:** re-derive default Auto classifier on provider switch ([#8489](https://github.com/langchain-ai/deepagents/issues/8489)) ([567561b](https://github.com/langchain-ai/deepagents/commit/567561b516c1c7546cac582fff4b92b33468680f))
+* **code:** reduce jitter when switching and resuming threads ([#8561](https://github.com/langchain-ai/deepagents/issues/8561)) ([c85cf71](https://github.com/langchain-ai/deepagents/commit/c85cf71ab471766b8a21b6128f16d31c76c166f9))
+* **code:** remove the last thread-switch flicker frames ([#8568](https://github.com/langchain-ai/deepagents/issues/8568)) ([6b3c4fc](https://github.com/langchain-ai/deepagents/commit/6b3c4fcf8cd821be78104e8b53a226351328e05c))
+* **code:** reserve the welcome banner's MCP row while tools load ([#8566](https://github.com/langchain-ai/deepagents/issues/8566)) ([a316c1a](https://github.com/langchain-ai/deepagents/commit/a316c1a5cd11052f428c12e529294a940270e14f))
+* **code:** show the thread-switch spinner while loading, clear it after paint ([#8567](https://github.com/langchain-ai/deepagents/issues/8567)) ([df51da8](https://github.com/langchain-ai/deepagents/commit/df51da8a980fd6abedd4d759a6d4138da660cde4))
+
 ## [0.2.26](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.25...deepagents-code==0.2.26) (2026-12-14)
 
 ### Features

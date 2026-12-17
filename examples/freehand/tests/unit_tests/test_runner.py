@@ -25,6 +25,9 @@ def test_freehand_request(monkeypatch: pytest.MonkeyPatch) -> None:
         client.return_value.__enter__.return_value.create_sandbox.return_value.run.return_value.exit_code = 0
         result = runner.run("openai:fixture", "snapshot", "task")
     assert isinstance(create.call_args.kwargs["checkpointer"], runner.InMemorySaver)
+    assert "middleware" not in create.call_args.kwargs
+    with pytest.raises(RuntimeError, match="bind a Freehand sandbox"):
+        runner.freehand_profile().materialize_extra_middleware()
     responses = create.call_args.kwargs["model"]
     assert responses.use_responses_api and responses.store is False
     assert responses.reasoning == {"effort": "high"}

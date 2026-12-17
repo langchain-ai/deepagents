@@ -2,6 +2,8 @@
 
 import argparse
 from collections.abc import Callable
+from contextvars import ContextVar
+from functools import cache
 from uuid import uuid4
 
 from deepagents import (
@@ -14,6 +16,7 @@ from deepagents.backends.langsmith import LangSmithSandbox
 from deepagents.middleware.filesystem import ExecuteSchema
 from deepagents.middleware.summarization import SummarizationMiddleware
 from langchain.agents.middleware import (
+    AgentMiddleware,
     ModelRequest,
     ModelResponse,
     wrap_model_call,
@@ -75,10 +78,28 @@ def responses_instructions(
     )
 
 
-def freehand_profile(
-    context: EditableContext, *, responses: bool = False
-) -> HarnessProfile:
-    """Configure a shell-only profile for the supplied working transcript."""
+_assembly: ContextVar[tuple[LangSmithSandbox, SessionUsage, str]] = ContextVar(
+    "freehand_assembly"
+)
+
+
+def freehand_profile(*, responses: bool = False) -> HarnessProfile:
+    """Compose Freehand behavior without registering live sandbox resources."""
+
+    def build_middleware() -> list[AgentMiddleware]:
+        resources = _assembly.get(None)
+        if resources is None:
+            raise RuntimeError("Use create_freehand_agent to bind a Freehand sandbox")
+        backend, usage, session_dir = resources
+        stack: list[AgentMiddleware] = [
+            EditableContext(backend, session_dir),
+            meter(usage),
+            describe_commands,
+        ]
+        if responses:
+            stack.append(responses_instructions)
+        return stack
+
     return HarnessProfile(
         excluded_tools=frozenset(
             {"ls", "read_file", "write_file", "edit_file", "glob", "grep", "delete"}
@@ -91,15 +112,13 @@ def freehand_profile(
             "executes the tools you call, and appends their results. Nothing else is decided for you. "
             "How you approach the task, how you use your context, and so on are all yours to manage. "
             "We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n\nTool: execute.\n\n"
-            f"Your editable context is stored in {context.path}. The framework writes it after every turn. "
+            "Your editable context is stored in {freehand_path}. The framework writes it after every turn. "
             "You can remove, shorten or reorganize your working history. Keep tool exchanges intact and preserve call metadata. The framework loads your edits before the next turn and reports the result. "
             "Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.\n\n"
             "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. "
             "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."
         ),
-        extra_middleware=(describe_commands, responses_instructions)
-        if responses
-        else (describe_commands,),
+        extra_middleware=build_middleware,
         tool_description_overrides={
             "execute": (
                 "Run a shell command in the sandbox working directory. Returns combined stdout+stderr "
@@ -125,6 +144,14 @@ def freehand_model(model: str) -> BaseChatModel:
     )
 
 
+@cache
+def _register_freehand(model: str) -> None:
+    """Register once because the SDK merges successive middleware factories."""
+    register_harness_profile(
+        model, freehand_profile(responses=model.startswith("openai:"))
+    )
+
+
 def create_freehand_agent(
     model: str,
     backend: LangSmithSandbox,
@@ -147,19 +174,16 @@ def create_freehand_agent(
     """
     llm = freehand_model(model)
     collector = usage if usage is not None else SessionUsage()
-    context = EditableContext(backend, session_dir)
-    register_harness_profile(
-        model, freehand_profile(context, responses=model.startswith("openai:"))
-    )
-    agent = create_deep_agent(
-        model=llm,
-        backend=backend,
-        middleware=[
-            context,
-            meter(collector),
-        ],
-        checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
-    )
+    _register_freehand(model)
+    token = _assembly.set((backend, collector, session_dir))
+    try:
+        agent = create_deep_agent(
+            model=llm,
+            backend=backend,
+            checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
+        )
+    finally:
+        _assembly.reset(token)
     return agent.with_config(callbacks=[collector])
 
 

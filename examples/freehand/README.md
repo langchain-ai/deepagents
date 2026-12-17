@@ -14,7 +14,7 @@ The CLI prints the final answer and requests sandbox deletion even on failure. I
 
 ## Reuse the profile
 
-`runner.freehand_profile` defines the prompt, tool filtering, and command descriptions. It disables general-purpose delegation and routine SDK summarization. `create_freehand_agent` registers the profile for the model and attaches the session-specific transcript and meter. Use the factory for the complete behavior:
+`freehand_profile` defines the prompt, shell-only tool surface, editable transcript, and resource meter. Use `create_freehand_agent` to bind the sandbox and usage collector while the SDK builds the middleware stack. The process-wide profile does not retain either resource. The SDK merges registrations, so the example registers once per model. Use a model without conflicting middleware.
 
 ```python
 from runner import create_freehand_agent

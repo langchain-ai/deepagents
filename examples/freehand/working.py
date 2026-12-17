@@ -214,7 +214,7 @@ class EditableContext(AgentMiddleware[Any]):
         )
         if result.exit_code != 0:
             raise RuntimeError(
-                f"Cannot create {directory}; set FREEHAND_SESSION to a writable sandbox directory"
+                f"Cannot create {directory}; set session_dir to a writable sandbox directory"
             )
 
     def after_model(self, state: ContextState, runtime: Runtime) -> dict[str, Any]:
@@ -422,4 +422,10 @@ class EditableContext(AgentMiddleware[Any]):
         if self.backend.upload_files([(self.path, raw)])[0].error:
             raise RuntimeError("Cannot materialize working context")
         self.digest = sha256(raw).digest()
+        system = request.system_message
+        if isinstance(system, SystemMessage) and "{freehand_path}" in system.text:
+            system = system.model_copy(
+                update={"content": system.text.replace("{freehand_path}", self.path, 1)}
+            )
+            return request.override(messages=messages, system_message=system)
         return request.override(messages=messages)

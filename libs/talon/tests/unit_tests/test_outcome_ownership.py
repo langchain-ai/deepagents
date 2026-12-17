@@ -32,5 +32,9 @@ def test_ownership_survives_custom_prompts_without_crossing_roles(
     )
     assert "Deliver promised results" in main
     assert "Deliver promised results" not in planner
+    assert "authorized read-only tools before replying with findings" in main
+    assert "for credential references such as variable names" in main
+    assert "Avoid retrieving, decoding, or exposing credential values" in main
+    assert "for credential references such as variable names" not in planner
     assert "A wake is not a substitute" in planner
     assert "A wake is not a substitute" not in main

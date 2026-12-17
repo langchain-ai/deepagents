@@ -2017,6 +2017,12 @@ class DeepAgentRuntime:
         parts = [
             prompt,
             OUTCOME_OWNERSHIP_INSTRUCTIONS,
+            "For the Owner's requests to find, check, or locate something, use available, "
+            "authorized read-only tools before replying with findings or asking about a blocker "
+            "that prevents further progress. You may search authorized code and configuration "
+            "for credential references such as variable names, configuration keys, file paths, "
+            "and consuming services. Avoid retrieving, decoding, or exposing credential values. "
+            "Follow existing integration restrictions, approval gates, and redaction rules.",
             "Make routine implementation decisions yourself. Deliver promised results, including "
             "verified links, without waiting for unrelated checks. Distinguish what is delivered "
             "from what remains pending.",

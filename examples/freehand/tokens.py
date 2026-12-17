@@ -112,7 +112,9 @@ class TrialUsage(UsageMetadataCallbackHandler):
                 else "unknown"
             )
 
-    def status(self, context: int, *, freehand: bool = False) -> str:
+    def status(
+        self, context: int, *, freehand: bool = False, capacity: int | None = None
+    ) -> str:
         with self.guard:
             values = [row.get("usage") for row in self.calls.values()]
             known = [cast(dict[str, int], u) for u in values if isinstance(u, dict)]
@@ -124,17 +126,21 @@ class TrialUsage(UsageMetadataCallbackHandler):
                 size += f"/{self.capacity} ({context / self.capacity:.1%})"
             if freehand:
                 rows = [row for row in self.calls.values() if row.get("usage")]
-                size = f"{known[-1]['input_tokens']:,}" if known else "unknown"
+                size = f"~{context:,} tokens"
+                limit = self.capacity or capacity
+                if limit and limit > 0:
+                    size = f"~{context:,} / {limit:,} tokens ({context / limit:.1%}) | remaining ~{max(0, limit - context):,} tokens"
+                last = f"{known[-1]['input_tokens']:,}" if known else "unknown"
                 cached = [r.get("cached") for r in rows]
                 costs = [r.get("cost") for r in rows]
                 hits = (
                     f"{sum(cast(list[int], cached)):,}"
-                    if None not in cached
+                    if cached and None not in cached
                     else "unknown"
                 )
                 price = (
-                    f"${sum(cast(list[float], costs)):.2f}"
-                    if None not in costs
+                    f"~${sum(cast(list[float], costs)):.2f}"
+                    if costs and None not in costs
                     else "cost unknown"
                 )
                 elapsed = (
@@ -143,7 +149,7 @@ class TrialUsage(UsageMetadataCallbackHandler):
                 counts = f"{inputs:,} (cached {hits}) out {outputs:,}"
                 if len(known) != len(values):
                     counts += " (reported calls only)"
-                return f"[harness] turn {len(values)} | context {size} tokens | total in {counts} | {price} | {elapsed:.1f} min elapsed"
+                return f"[harness] turn {len(values)} | context {size} | last reported input {last} | total in {counts} | {price} | {elapsed:.1f} min elapsed"
             return f"Turn {len(values) + 1}; estimated message tokens: {size}; cumulative input/output: {total}; last call input/output: {self.last}."
 
 
@@ -152,42 +158,59 @@ def meter(usage: TrialUsage, *, freehand: bool = False) -> AgentMiddleware:
 
     reports: dict[str, str] = {}
 
+    def attach(outgoing: list, i: int, message: ToolMessage, report: str) -> None:
+        if freehand:
+            outgoing.insert(
+                i + 1,
+                SystemMessage(
+                    content=report,
+                    additional_kwargs={"__openai_role__": "developer"},
+                ),
+            )
+            return
+        suffix = "\n\n[Runtime usage] " + report
+        content = message.content
+        outgoing[i] = message.model_copy(
+            update={
+                "content": content + suffix
+                if isinstance(content, str)
+                else [*content, suffix]
+            }
+        )
+
     @wrap_model_call
     def token_meter(
         request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
     ) -> ModelResponse:
-        original = request.system_message
         outgoing = list(request.messages)
-        messages = [original, *outgoing] if original else outgoing
-        status = usage.status(
-            0 if freehand else usage.counter(messages), freehand=freehand
-        )
         latest = next(
             (m for m in reversed(outgoing) if not isinstance(m, SystemMessage)), None
         )
         if isinstance(latest, ToolMessage):
-            reports.setdefault(latest.tool_call_id, status)
+            reports.pop(latest.tool_call_id, None)
         for i, message in reversed(list(enumerate(outgoing))):
             if isinstance(message, ToolMessage) and message.tool_call_id in reports:
                 report = reports[message.tool_call_id]
-                if freehand:
-                    outgoing.insert(
-                        i + 1,
-                        SystemMessage(
-                            content=report,
-                            additional_kwargs={"__openai_role__": "developer"},
-                        ),
-                    )
-                    continue
-                suffix = "\n\n[Runtime usage] " + report
-                content = message.content
-                outgoing[i] = message.model_copy(
-                    update={
-                        "content": content + suffix
-                        if isinstance(content, str)
-                        else [*content, suffix]
-                    }
-                )
+                attach(outgoing, i, message, report)
+        if isinstance(latest, ToolMessage):
+            system = request.system_message
+            if not system and isinstance(request.model_settings, dict):
+                instructions = request.model_settings.get("instructions")
+                if isinstance(instructions, str):
+                    system = SystemMessage(content=instructions)
+            messages = [system, *outgoing] if system else outgoing
+            profile = request.model.profile
+            limit = (
+                profile.get("max_input_tokens") if isinstance(profile, dict) else None
+            )
+            report = usage.status(
+                usage.counter(messages),
+                freehand=freehand,
+                capacity=limit if isinstance(limit, int) else None,
+            )
+            reports[latest.tool_call_id] = report
+            i = next(i for i, m in enumerate(outgoing) if m is latest)
+            attach(outgoing, i, latest, report)
         return handler(request.override(messages=outgoing))
 
     return token_meter

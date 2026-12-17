@@ -148,7 +148,7 @@ def test_replay_and_usage() -> None:
     assert usage.usage_metadata["fixture"]["total_tokens"] == 24
     usage.on_chat_model_start({}, [[observation]], run_id=uuid4())
     report = usage.status(0, freehand=True)
-    assert "context 10 tokens" in report
+    assert "context ~0 tokens | last reported input 10" in report
     assert "total in 20 (cached unknown) out 4 (reported calls only)" in report
 
 
@@ -202,7 +202,7 @@ def test_freehand_footer():
             )
         assert (
             usage.status(400, freehand=True)
-            == "[harness] turn 2 | context 300,000 tokens | total in 400,000 (cached 100,000) out 200 | $5.57 | 1.5 min elapsed"
+            == "[harness] turn 2 | context ~400 / 1,000 tokens (40.0%) | remaining ~600 tokens | last reported input 300,000 | total in 400,000 (cached 100,000) out 200 | ~$5.57 | 1.5 min elapsed"
         )
 
 
@@ -210,3 +210,27 @@ def test_other_provider_uses_native_defaults() -> None:
     with patch.object(runner, "init_chat_model") as init:
         runner.trial_model("anthropic:fixture")
     init.assert_called_once_with("anthropic:fixture")
+
+
+def test_projected_meter_retry() -> None:
+    usage = runner.TrialUsage(counter=lambda ms: sum(len(m.text) for m in ms))
+    meter = runner.meter(usage, freehand=True)
+    request = Mock(
+        system_message=None,
+        model_settings={"instructions": "abc"},
+        messages=[ToolMessage(content="x" * 100, tool_call_id="a")],
+    )
+    request.model.profile = {"max_input_tokens": 100}
+    meter.wrap_model_call(request, Mock())
+    first = request.override.call_args.kwargs["messages"][-1].text
+    assert "~103 / 100 tokens (103.0%) | remaining ~0 tokens" in first
+    request.messages.append(ToolMessage(content="y", tool_call_id="b"))
+    meter.wrap_model_call(request, Mock())
+    outgoing = request.override.call_args.kwargs["messages"]
+    assert outgoing[1].text == first
+    assert f"context ~{104 + len(first)} /" in outgoing[-1].text
+    request.messages = request.messages[-1:]
+    meter.wrap_model_call(request, Mock())
+    tool, report = request.override.call_args.kwargs["messages"]
+    assert tool.text == "y"
+    assert "context ~4 / 100 tokens (4.0%) | remaining ~96 tokens" in report.text

@@ -51,7 +51,7 @@ import pytest
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Container
+from textual.containers import Container, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
@@ -18762,6 +18762,64 @@ class TestDeferredActions:
             assert len(app._pending_messages) == 0
 
 
+class TestBannerMcpLoadingRow:
+    """The welcome banner reserves its MCP row while tools are still loading."""
+
+    @pytest.mark.parametrize(
+        ("preload", "connecting", "loading", "tools", "configs", "expected"),
+        [
+            ({"mcp_config_path": None}, True, False, 0, ["cfg"], True),
+            ({"mcp_config_path": None}, False, True, 0, ["cfg"], True),
+            ({"mcp_config_path": "x.json"}, True, False, 0, [], True),
+            ({"mcp_config_path": None}, True, False, 0, [], False),
+            ({"mcp_config_path": None}, False, False, 0, ["cfg"], False),
+            ({"mcp_config_path": None}, True, False, 3, ["cfg"], False),
+            (None, True, True, 0, ["cfg"], False),
+        ],
+    )
+    def test_loading_row_conditions(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        preload: dict[str, Any] | None,
+        connecting: bool,
+        loading: bool,
+        tools: int,
+        configs: list[str],
+        expected: bool,
+    ) -> None:
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources",
+            lambda: configs,
+        )
+        app = DeepAgentsApp()
+        app._mcp_preload_kwargs = preload
+        app._connecting = connecting
+        app._mcp_loading = loading
+        app._mcp_tool_count = tools
+        assert app._banner_mcp_loading() is expected
+
+    async def test_failed_start_clears_loading_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        monkeypatch.setattr(
+            "deepagents_code.mcp_tools.discover_mcp_config_sources",
+            lambda: ["cfg"],
+        )
+        app = DeepAgentsApp()
+        app._mcp_preload_kwargs = {"mcp_config_path": None}
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            app._connecting = True
+            app._reset_mcp_loading()
+            assert "mcp:       loading" in banner._build_banner().plain
+            app._connecting = False
+            app._reset_mcp_loading()
+            assert "mcp:" not in banner._build_banner().plain
+
+
 class TestStartMcpLogin:
     """Tests for `_start_mcp_login` queueing before the server is connected."""
 
@@ -27936,6 +27994,196 @@ class TestChatScrollAnchoring:
 
             assert chat.is_anchored
             assert chat.scroll_y == chat.max_scroll_y
+
+
+class TestThreadSwitchPaint:
+    """Thread switches and resumes change the screen in as few frames as possible."""
+
+    async def test_history_rows_and_text_paint_in_one_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Assistant text fills in before the rows are first painted."""
+        app = DeepAgentsApp()
+        payload = _ThreadHistoryPayload(
+            messages=[
+                MessageData(type=MessageType.USER, content="question", id="msg-u"),
+                MessageData(
+                    type=MessageType.ASSISTANT, content="**answer**", id="asst-a"
+                ),
+            ],
+            context_tokens=0,
+            model_spec="",
+        )
+        batch_depths: dict[str, int] = {}
+        mount_nodes = app._mount_transcript_nodes
+        set_content = AssistantMessage.set_content
+
+        async def record_mount(*args: Any, **kwargs: Any) -> None:
+            batch_depths["mount"] = app._batch_count
+            await mount_nodes(*args, **kwargs)
+
+        async def record_set_content(widget: AssistantMessage, content: str) -> None:
+            batch_depths["set_content"] = app._batch_count
+            await set_content(widget, content)
+
+        monkeypatch.setattr(app, "_mount_transcript_nodes", record_mount)
+        monkeypatch.setattr(AssistantMessage, "set_content", record_set_content)
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=payload
+            )
+            assert app._batch_count == 0
+            assert app.query_one("#asst-a", AssistantMessage).is_attached
+
+        assert batch_depths["mount"] > 0
+        assert batch_depths["set_content"] > 0
+
+    async def test_switch_spinner_shows_while_loading_and_clears_after_paint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The spinner is scrolled into view, then gone once history paints."""
+        app = DeepAgentsApp(thread_id="old-thread")
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=MagicMock())
+        )
+        monkeypatch.setattr(type(app._hooks), "on_session_end", AsyncMock())
+        monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+        monkeypatch.setattr(app, "_load_thread_history", AsyncMock())
+        monkeypatch.setattr(app, "_mount_previous_thread_hint", AsyncMock())
+        seen: dict[str, bool] = {}
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app._agent = MagicMock()
+            for index in range(40):
+                await app._mount_message(AppMessage(f"old row {index}"))
+            chat = app.query_one("#chat", VerticalScroll)
+            await pilot.pause()
+            chat.scroll_home(animate=False)
+            await pilot.pause()
+            assert chat.max_scroll_y > 0
+
+            async def resume_block(_thread_id: str) -> None:
+                for _ in range(20):
+                    await pilot.pause()
+                    if chat.scroll_y == chat.max_scroll_y:
+                        break
+                assert app._loading_widget is not None
+                seen["spinner_in_view"] = chat.scroll_y == chat.max_scroll_y
+
+            async def session_start(*_args: object) -> bool:  # noqa: RUF029
+                seen["spinner_during_hook"] = app._loading_widget is not None
+                return False
+
+            monkeypatch.setattr(app, "_thread_resume_block", resume_block)
+            monkeypatch.setattr(app, "_run_session_start_hook", session_start)
+
+            await app._resume_owned_thread("new-thread")
+
+        assert seen == {"spinner_in_view": True, "spinner_during_hook": False}
+
+    async def test_switch_resets_scroll_and_swaps_spinner_for_hint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The cleared chat starts at the top, and the hint replaces the spinner."""
+        app = DeepAgentsApp(thread_id="old-thread")
+        monkeypatch.setattr(app, "_thread_resume_block", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=MagicMock())
+        )
+        monkeypatch.setattr(type(app._hooks), "on_session_end", AsyncMock())
+        monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+        monkeypatch.setattr(
+            app, "_run_session_start_hook", AsyncMock(return_value=False)
+        )
+        seen: dict[str, object] = {}
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app._agent = MagicMock()
+            for index in range(40):
+                await app._mount_message(AppMessage(f"old row {index}"))
+            chat = app.query_one("#chat", VerticalScroll)
+            await pilot.pause()
+            chat.scroll_end(animate=False)
+            await pilot.pause()
+            assert chat.scroll_y > 0
+
+            async def load_history(**_kwargs: object) -> None:  # noqa: RUF029
+                seen["scroll_after_clear"] = chat.scroll_y
+
+            async def hint(*_args: object, **_kwargs: object) -> None:  # noqa: RUF029
+                seen["hint_batched"] = app._batch_count > 0
+                seen["spinner_at_hint"] = app._loading_widget is not None
+
+            monkeypatch.setattr(app, "_load_thread_history", load_history)
+            monkeypatch.setattr(app, "_mount_previous_thread_hint", hint)
+
+            await app._resume_owned_thread("new-thread")
+
+        assert seen == {
+            "scroll_after_clear": 0,
+            "hint_batched": True,
+            "spinner_at_hint": True,
+        }
+
+    async def test_switch_keeps_old_transcript_until_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Hooks reload before the clear, and the clear swaps the banner ID."""
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        app = DeepAgentsApp(thread_id="old-thread")
+        monkeypatch.setattr(app, "_thread_resume_block", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=MagicMock())
+        )
+        monkeypatch.setattr(type(app._hooks), "on_session_end", AsyncMock())
+        monkeypatch.setattr(app, "_load_thread_history", AsyncMock())
+        monkeypatch.setattr(app, "_mount_previous_thread_hint", AsyncMock())
+        monkeypatch.setattr(
+            app, "_run_session_start_hook", AsyncMock(return_value=False)
+        )
+        seen: dict[str, object] = {}
+        clear_messages = app._clear_messages
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._agent = MagicMock()
+            old = AppMessage("old transcript row")
+            await app._mount_message(old)
+
+            async def reload_hooks(**_kwargs: object) -> None:  # noqa: RUF029
+                seen["old_attached_at_reload"] = old.is_attached
+
+            async def record_clear(**kwargs: Any) -> None:
+                seen["clear_batch"] = app._batch_count
+                await clear_messages(**kwargs)
+
+            monkeypatch.setattr(app, "_reload_hooks", reload_hooks)
+            monkeypatch.setattr(app, "_clear_messages", record_clear)
+
+            await app._resume_owned_thread("new-thread")
+            await pilot.pause()
+
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            assert banner._cli_thread_id == "new-thread"
+            assert not old.is_attached
+
+        assert seen["old_attached_at_reload"] is True
+        assert isinstance(seen["clear_batch"], int)
+        assert seen["clear_batch"] > 0
 
 
 class TestResumeScrollPosition:

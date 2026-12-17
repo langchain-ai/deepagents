@@ -3074,3 +3074,37 @@ def test_tail_truncated_thread_id_keeps_distinguishing_suffix() -> None:
     assert len(narrow) <= 12
     assert narrow.endswith("019b7eac64")
     assert not narrow.startswith("01a2")
+
+
+async def test_find_similar_threads_escapes_like_wildcards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r"""SQLite LIKE wildcards (`%`, `_`, `\`) in thread_id must match literally."""
+    db_path = tmp_path / "sessions.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_id TEXT)")
+    conn.executemany(
+        "INSERT INTO checkpoints VALUES (?, ?)",
+        [
+            ("feat_123", "1"),
+            ("featX999", "1"),
+            ("100%_ok", "1"),
+            ("100abc", "1"),
+            ("a\\b_1", "1"),
+            ("a\\bX1", "1"),
+            ("dir\\sub", "1"),
+            ("dir%other", "1"),
+            ("\\%_mix", "1"),
+            ("abc_mix", "1"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(sessions, "get_db_path", lambda: db_path)
+
+    assert await sessions.find_similar_threads("feat_") == ["feat_123"]
+    assert await sessions.find_similar_threads("100%") == ["100%_ok"]
+    assert await sessions.find_similar_threads("a\\b_") == ["a\\b_1"]
+    assert await sessions.find_similar_threads("dir\\") == ["dir\\sub"]
+    assert await sessions.find_similar_threads("\\%_") == ["\\%_mix"]

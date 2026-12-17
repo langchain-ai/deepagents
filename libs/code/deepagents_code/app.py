@@ -4241,6 +4241,9 @@ class DeepAgentsApp(App):
         self._server_startup_deferred_notice_shown = False
         """Whether the first-launch no-model guidance has been mounted."""
 
+        self._mcp_config_found_cache: bool | None = None
+        """Cached `_mcp_config_found` result; `None` until first checked."""
+
         self._mcp_preload_kwargs = mcp_preload_kwargs
         """MCP launch settings, or `None` when MCP is disabled for the session.
 
@@ -5369,6 +5372,7 @@ class DeepAgentsApp(App):
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
+                mcp_loading=self._banner_mcp_loading(),
                 id="welcome-banner",
             )
             yield Container(id="messages")
@@ -7058,6 +7062,7 @@ class DeepAgentsApp(App):
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
+                mcp_loading=self._banner_mcp_loading(),
             )
         except NoMatches:
             logger.warning("Welcome banner not found during MCP state refresh")
@@ -7103,6 +7108,47 @@ class DeepAgentsApp(App):
         self._mcp_loading = loading
         self._mcp_status_unavailable = None
         self._mcp_logins_during_loading.clear()
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_loading(
+                self._banner_mcp_loading()
+            )
+
+    def _banner_mcp_loading(self) -> bool:
+        """Whether the welcome banner should hold an MCP row for pending tools.
+
+        Returns:
+            `True` while the server is starting or still discovering MCP, no
+                tools are known yet, and an MCP config exists to load them from.
+        """
+        if self._mcp_tool_count > 0 or self._mcp_preload_kwargs is None:
+            return False
+        if not (self._mcp_loading or self._connecting):
+            return False
+        return self._mcp_config_found()
+
+    def _mcp_config_found(self) -> bool:
+        """Whether an MCP config file exists for this session, checked once.
+
+        Only stats the known config paths; plugin-provided servers are not
+        counted, so their row still appears when discovery finishes.
+
+        Returns:
+            `True` when `--mcp-config` was given or a config file exists.
+        """
+        if self._mcp_config_found_cache is None:
+            kwargs = self._mcp_preload_kwargs or {}
+            if kwargs.get("mcp_config_path"):
+                self._mcp_config_found_cache = True
+            else:
+                from deepagents_code.mcp_tools import discover_mcp_config_sources
+
+                try:
+                    found = discover_mcp_config_sources()
+                except Exception:
+                    logger.debug("Could not check for MCP configs", exc_info=True)
+                    found = []
+                self._mcp_config_found_cache = bool(found)
+        return self._mcp_config_found_cache
 
     def _launch_status_watch_active(self) -> bool:
         """Whether a launch status poll is still running.
@@ -9926,6 +9972,9 @@ class DeepAgentsApp(App):
                 self._thread_has_completed_turn and (reads > 0 or writes > 0)
             )
             self._status_bar.set_cache_tokens(reads, writes, input_tokens=inputs)
+        # Without this the bar waits for the once-a-second poll, so it shows
+        # up (or keeps the last thread's time) after the transcript paints.
+        self._refresh_cache_expiry_banner()
 
     def _set_session_cost(
         self,
@@ -10769,6 +10818,11 @@ class DeepAgentsApp(App):
         )
         if banner is not None:
             expires_at = self._status_bar.cache_expires_at if self._status_bar else None
+            if self._thread_switching and expires_at is None:
+                # A switch resets cache state before the new thread's loads.
+                # Keep the bar as is until then, rather than hiding it for a
+                # few frames and shifting the transcript twice.
+                return
             banner.display = (
                 not self._cache_reconciliation_pending
                 and expires_at is not None
@@ -22738,6 +22792,34 @@ class DeepAgentsApp(App):
             nodes.append(widget)
             if footer is not None:
                 nodes.append(footer)
+        # One batch covers mounting, filling assistant text, and scrolling to
+        # the end. Unbatched, the screen paints the rows before their text,
+        # showing only the user prompts until the assistant replies fill in.
+        with self.batch_update():
+            await self._paint_history_rows(
+                history_thread_id, messages_container, nodes, mounted
+            )
+        # A compact tail may not scroll, so no Scrolled event will start
+        # hydration. Fill only until the transcript is tall enough to
+        # scroll, checking the settled layout after each batch.
+        self.call_after_refresh(self._fill_history_viewport)
+        return True
+
+    async def _paint_history_rows(
+        self,
+        history_thread_id: str,
+        messages_container: Container,
+        nodes: list[Widget],
+        mounted: list[tuple[Widget, MessageData]],
+    ) -> None:
+        """Mount history rows, fill their text, and scroll to the end.
+
+        Args:
+            history_thread_id: Thread that the rows belong to.
+            messages_container: Transcript container to mount into.
+            nodes: Message widgets and their timestamp footers, in order.
+            mounted: Each mounted message widget with its source row.
+        """
         if nodes:
             await self._mount_transcript_nodes(messages_container, nodes)
 
@@ -22782,11 +22864,6 @@ class DeepAgentsApp(App):
         with suppress(NoMatches):
             chat = self.query_one("#chat", VerticalScroll)
             chat.scroll_end(animate=False)
-        # A compact tail may not scroll, so no Scrolled event will start
-        # hydration. Fill only until the transcript is tall enough to
-        # scroll, checking the settled layout after each batch.
-        self.call_after_refresh(self._fill_history_viewport)
-        return True
 
     def _build_message_with_timestamp_footer(
         self, data: MessageData
@@ -33366,6 +33443,11 @@ class DeepAgentsApp(App):
         try:
             self._update_status(f"Loading thread: {thread_id}")
             await self._set_spinner("Loading thread")
+            # The spinner mounts at the end of the outgoing transcript, which a
+            # resumed thread does not follow, so it would load off-screen and the
+            # old conversation would look frozen until the clear.
+            with suppress(NoMatches, ScreenStackError):
+                self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
             blocked = await self._thread_resume_block(thread_id)
             if blocked:
                 await self._mount_message(AppMessage(blocked))
@@ -33415,39 +33497,51 @@ class DeepAgentsApp(App):
                     )
                 )
                 outgoing_ended = True
+                # The outgoing runtime has its `SessionEnd` and any cwd switch
+                # is done, so hooks can reload now, while the old transcript is
+                # still on screen, rather than on a blank one after the clear.
+                await self._reload_hooks()
 
-                # Clear conversation (similar to /clear, without creating a new thread)
-                await self._set_spinner(None)
-                self._pending_messages.clear()
-                self._queued_widgets.clear()
-                self._sync_status_queued()
-                await self._clear_messages()
-                await self._set_spinner("Loading thread")
-                self._context_tokens = 0
-                self._tokens_approximate = False
-                self._update_tokens(0)
-                self._reset_thread_usage()
-                self._update_status("")
+                # Clear conversation (similar to /clear, without creating a new
+                # thread). Batched so the old transcript, the banner's thread
+                # ID, and the cache-expired bar change in a single frame.
+                with self.batch_update():
+                    await self._set_spinner(None)
+                    self._pending_messages.clear()
+                    self._queued_widgets.clear()
+                    self._sync_status_queued()
+                    await self._clear_messages()
+                    # The old scroll offset is past the end of the cleared
+                    # chat; without this the first frame shows empty space
+                    # below the banner until the next layout clamps it.
+                    with suppress(NoMatches, ScreenStackError):
+                        self.query_one("#chat", VerticalScroll).scroll_to(
+                            y=0, animate=False, immediate=True
+                        )
+                    await self._set_spinner("Loading thread")
+                    self._context_tokens = 0
+                    self._tokens_approximate = False
+                    self._update_tokens(0)
+                    self._reset_thread_usage()
+                    self._update_status("")
 
-                # Switch to the selected thread
-                self._session_state.thread_id = thread_id
-                self._lc_thread_id = thread_id
-                await self._load_thread_name()
-
-                self._update_welcome_banner(
-                    thread_id,
-                    missing_message=(
-                        "Welcome banner not found during thread switch to %s"
-                    ),
-                    warn_if_missing=False,
-                )
+                    # Switch to the selected thread. `_load_thread_history`
+                    # below loads its name.
+                    self._session_state.thread_id = thread_id
+                    self._lc_thread_id = thread_id
+                    self._update_welcome_banner(
+                        thread_id,
+                        missing_message=(
+                            "Welcome banner not found during thread switch to %s"
+                        ),
+                        warn_if_missing=False,
+                    )
 
                 # Adopt the switched-to thread's model (session-only), mirroring
                 # launch-time `-r` resume — unless `--model` pinned an explicit
                 # choice for this session. Consumed by `_load_thread_history`.
                 self._should_adopt_resumed_model = not self._model_explicitly_set
 
-                await self._reload_hooks()
                 # Load thread history. A restored goal review is deferred so it
                 # mounts *below* the previous-thread hint: it is an interactive
                 # prompt, and leaving an informational note beneath it reads as
@@ -33458,7 +33552,6 @@ class DeepAgentsApp(App):
                     preloaded_payload=prefetched_payload,
                     resolve_pending_goal=False,
                 )
-
                 # The switch succeeded: record the thread we just left so a
                 # subsequent bare `/threads -r` steps back to it rather than
                 # resolving `previous == current` and reporting "Already on
@@ -33477,10 +33570,15 @@ class DeepAgentsApp(App):
                 # entirely for a thread the user did no work in — chiefly the
                 # `/clear` then bare `/threads -r` round trip, where the thread
                 # being left was created moments ago and never used.
-                await self._mount_previous_thread_hint(
-                    prev_session_thread,
-                    had_agent_output=previous_thread_has_agent_output,
-                )
+                # The transcript is on screen, so the spinner goes here, before
+                # the session-start hook. Batched with the hint so its row
+                # replaces the spinner's and the transcript moves once.
+                with self.batch_update():
+                    await self._mount_previous_thread_hint(
+                        prev_session_thread,
+                        had_agent_output=previous_thread_has_agent_output,
+                    )
+                    await self._set_spinner(None)
 
                 # Landing on a new thread re-arms the same-thread toast, so stepping
                 # back to a thread and re-selecting it announces itself again.
@@ -33564,6 +33662,8 @@ class DeepAgentsApp(App):
             self._thread_switching = False
             await self._set_spinner(None)
             self._update_status("")
+            # Settle the cache-expired bar held during the switch.
+            self._refresh_cache_expiry_banner()
 
     async def _mount_resume_adoption_failure(
         self, desired: str, reason: str, *, hint: str = ""

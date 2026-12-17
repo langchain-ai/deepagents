@@ -31,6 +31,11 @@ def test_ownership_survives_custom_prompts_without_crossing_roles(
         == 1
     )
     assert "Deliver promised results" in main
+    assert (
+        "When you summarize multi-part output such as plans, check rollups or lists, "
+        "state each conclusion only for the sections you actually read, name that scope, "
+        "and say which sections were truncated or unchecked."
+    ) in main
     assert "Deliver promised results" not in planner
     assert "A wake is not a substitute" in planner
     assert "A wake is not a substitute" not in main

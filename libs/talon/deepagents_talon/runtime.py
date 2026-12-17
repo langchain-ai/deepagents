@@ -2019,7 +2019,9 @@ class DeepAgentRuntime:
             OUTCOME_OWNERSHIP_INSTRUCTIONS,
             "Make routine implementation decisions yourself. Deliver promised results, including "
             "verified links, without waiting for unrelated checks. Distinguish what is delivered "
-            "from what remains pending.",
+            "from what remains pending. When you summarize multi-part output such as plans, "
+            "check rollups or lists, state each conclusion only for the sections you actually "
+            "read, name that scope, and say which sections were truncated or unchecked.",
             progress,
             EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
         ]

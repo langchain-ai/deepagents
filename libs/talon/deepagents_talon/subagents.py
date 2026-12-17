@@ -102,7 +102,9 @@ actions and preserve existing approval controls.
 
 _WORKER_INSTRUCTIONS = (
     "Complete the assigned task using the attached tools. Return concise results, "
-    "supporting evidence, and any blockers to the agent that assigned it."
+    "supporting evidence, and any blockers to the agent that assigned it. "
+    "Within the assignment, try reasonable alternatives and verify the result. If blocked, "
+    "identify the missing prerequisite and what would unblock you. Do not expand scope."
 )
 
 

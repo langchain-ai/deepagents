@@ -130,6 +130,7 @@ from deepagents_talon.observability import (
 )
 from deepagents_talon.planner import (
     EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+    OUTCOME_OWNERSHIP_INSTRUCTIONS,
     PLANNER_ARCHIVE_SCOPE,
     PLANNER_HISTORY_BINDING_CURRENT,
     PLANNER_HOME_CHECK,
@@ -2013,7 +2014,15 @@ class DeepAgentRuntime:
                 "direction, not routine narration. Give the final answer normally."
             ),
         }[self.verbosity]
-        parts = [prompt, progress, EXTERNAL_CODING_HANDOFF_INSTRUCTIONS]
+        parts = [
+            prompt,
+            OUTCOME_OWNERSHIP_INSTRUCTIONS,
+            "Make routine implementation decisions yourself. Deliver promised results, including "
+            "verified links, without waiting for unrelated checks. Distinguish what is delivered "
+            "from what remains pending.",
+            progress,
+            EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
+        ]
         if self.sandbox_working_dir is not None:
             parts.append(_SANDBOX_PROMPT.format(working_dir=self.sandbox_working_dir))
         elif self._uses_default_backend:

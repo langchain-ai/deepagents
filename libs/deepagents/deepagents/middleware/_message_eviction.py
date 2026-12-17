@@ -210,6 +210,15 @@ def _build_evicted_tool_message(message: ToolMessage, evicted_content: str | lis
     )
 
 
+def _tag_evicted_tool_message(message: ToolMessage, file_path: str) -> ToolMessage:
+    """Record the path a replacement `ToolMessage`'s original content was saved to.
+
+    Downstream compaction can skip messages that already point at a file
+    instead of offloading the stub a second time over the original.
+    """
+    return message.model_copy(update={"additional_kwargs": {**message.additional_kwargs, "lc_evicted_to": file_path}})
+
+
 def _render_preview_stub(template: str, preview: ContentPreview, *, subject: str = "result", **fields: str) -> str:
     """Render `template` around `preview`, deriving the note from that same preview.
 
@@ -267,16 +276,20 @@ def _offload_tool_message_content(
 
     The replacement carries a head+tail preview and the offload path in
     large-tool-result format so the agent can `read_file` the full content
-    by tool_call_id. Returns `None` if the backend write fails — caller should
-    keep the original message in that case.
+    by tool_call_id. The replacement is tagged with `lc_evicted_to` so later
+    overflow clipping leaves the stored original untouched. Returns `None`
+    if the backend write fails — caller should keep the original message in
+    that case.
     """
     sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
     file_path = f"{large_tool_results_prefix}/{sanitized_id}"
     result = backend.write(file_path, content_str)
     if result is None or result.error:
         return None
-    replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)
-    return _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
+    offload_path = result.path or file_path
+    replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=offload_path, content_str=content_str)
+    replacement = _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
+    return _tag_evicted_tool_message(replacement, offload_path)
 
 
 async def _aoffload_tool_message_content(
@@ -285,11 +298,17 @@ async def _aoffload_tool_message_content(
     backend: BackendProtocol,
     large_tool_results_prefix: str,
 ) -> ToolMessage | None:
-    """Async variant of `_offload_tool_message_content` using `backend.awrite`."""
+    """Async variant of `_offload_tool_message_content` using `backend.awrite`.
+
+    The replacement is tagged with `lc_evicted_to` like the sync variant, and
+    returns `None` if the backend write fails.
+    """
     sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
     file_path = f"{large_tool_results_prefix}/{sanitized_id}"
     result = await backend.awrite(file_path, content_str)
     if result is None or result.error:
         return None
-    replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)
-    return _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
+    offload_path = result.path or file_path
+    replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=offload_path, content_str=content_str)
+    replacement = _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
+    return _tag_evicted_tool_message(replacement, offload_path)

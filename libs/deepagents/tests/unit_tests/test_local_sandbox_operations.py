@@ -1727,6 +1727,7 @@ class TestExecuteCaptureOffload:
         assert "exit code 0" in result.content
         # Small results are not offloaded -- no pointer, and the capture file is removed.
         assert "large_tool_results" not in result.content
+        assert "lc_evicted_to" not in result.additional_kwargs
         listing = sandbox.execute(f"ls {VIRTUAL_SANDBOX_ROOT}/large_tool_results/ 2>/dev/null | wc -l")
         assert listing.output.strip() == "0"
 
@@ -1738,6 +1739,7 @@ class TestExecuteCaptureOffload:
         capture_path = self._capture_path("c_large")
         # Preview + pointer, not the full output inline.
         assert capture_path in result.content
+        assert result.additional_kwargs["lc_evicted_to"] == capture_path
         assert "read_file" in result.content
         assert "line 1:" in result.content  # head shown
         assert "line 5000:" in result.content  # tail shown

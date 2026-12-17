@@ -416,7 +416,7 @@ async def test_store_backend_aintercept_large_tool_result_async():
     assert result.id == "tool_msg_async_1"
     assert result.artifact == artifact_payload
     assert result.status == "error"
-    assert result.additional_kwargs == {"trace": "abc"}
+    assert result.additional_kwargs == {"trace": "abc", "lc_evicted_to": "/large_tool_results/test_async_789"}
     assert result.response_metadata == {"provider": "mock"}
 
     # Verify content was stored via async path

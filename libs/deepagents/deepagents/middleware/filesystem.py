@@ -3406,6 +3406,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 name="execute",
                 tool_call_id=runtime.tool_call_id,
                 artifact=self._execute_artifact(response, output_file=capture[1] if capture is not None and offload.offloaded else None),
+                additional_kwargs={"lc_evicted_to": capture[1]} if capture is not None and offload.offloaded else {},
                 status="success",
             )
 
@@ -3494,6 +3495,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 name="execute",
                 tool_call_id=runtime.tool_call_id,
                 artifact=self._execute_artifact(response, output_file=capture[1] if capture is not None and offload.offloaded else None),
+                additional_kwargs={"lc_evicted_to": capture[1]} if capture is not None and offload.offloaded else {},
                 status="success",
             )
 

@@ -4740,6 +4740,67 @@ def test_summarization_clips_vanilla_tool_batch_on_overflow() -> None:
         assert f"/large_tool_results/{tcid}" in files, f"missing offload file for {tcid}"
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_overflow_clip_preserves_already_evicted_tool_result(*, asynchronous: bool) -> None:
+    """Overflow tail clipping must not overwrite an already-evicted tool result with its stub.
+
+    `fetch_report` is large enough for `FilesystemMiddleware` to evict it to
+    `/large_tool_results/call_report` before the model call. The two `fetch_page`
+    results stay inline and push the next call over the limit, triggering the
+    overflow clip. The clip should offload those two inline results while leaving
+    the report stub alone, so the stored report keeps its original content.
+    """
+    report = "\n".join(f"row {i}: value={i * 7}" for i in range(6000))  # ~129k chars, evicted at source
+    page = "p" * 30_000  # below the default eviction threshold, stays inline
+
+    @tool
+    def fetch_report() -> str:
+        """Fetch a long report."""
+        return report
+
+    @tool
+    def fetch_page() -> str:
+        """Fetch a web page."""
+        return page
+
+    fake_model = _OverflowOnLargeInputModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "call_report", "name": "fetch_report", "args": {}, "type": "tool_call"},
+                        {"id": "call_page_1", "name": "fetch_page", "args": {}, "type": "tool_call"},
+                        {"id": "call_page_2", "name": "fetch_page", "args": {}, "type": "tool_call"},
+                    ],
+                ),
+                AIMessage(content="final response"),
+            ]
+        )
+    )
+    fake_model.call_history = []
+    fake_model.profile = {"max_input_tokens": 200_000}
+
+    agent = create_deep_agent(model=fake_model, tools=[fetch_report, fetch_page], checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": f"clip-already-evicted-{asynchronous}"}}
+    payload = {"messages": [HumanMessage(content="Fetch the report and both pages.")]}
+
+    result = await agent.ainvoke(payload, config) if asynchronous else agent.invoke(payload, config)
+
+    assert result["messages"][-1].content == "final response"
+    assert fake_model.call_history[1]["raised"] is True
+
+    files = agent.get_state(config).values["files"]
+    assert files["/large_tool_results/call_report"]["content"] == report
+    for tcid in ("call_page_1", "call_page_2"):
+        assert files[f"/large_tool_results/{tcid}"]["content"] == page
+
+    tool_messages = {m.tool_call_id: m for m in result["messages"] if isinstance(m, ToolMessage)}
+    assert tool_messages["call_report"].additional_kwargs["lc_evicted_to"] == "/large_tool_results/call_report"
+    for tcid in ("call_page_1", "call_page_2"):
+        assert "Tool result too large" in tool_messages[tcid].content
+
+
 class TestRubricMiddlewareEndToEnd:
     """End-to-end tests for `RubricMiddleware` wired into `create_deep_agent`.
 

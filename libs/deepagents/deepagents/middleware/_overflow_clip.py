@@ -11,6 +11,9 @@ ToolMessage batch in the preserved suffix. Two per-TM paths:
 - Any other tool result: full offload to `/large_tool_results/{tool_call_id}`
     via the shared eviction helper, then replace the message with a
     large-tool-result stub.
+- Already-evicted tool result: skipped. Its content already lives on the
+    backend under the path recorded in `additional_kwargs["lc_evicted_to"]`,
+    so re-offloading the stub would overwrite the original with a preview.
 """
 
 from __future__ import annotations
@@ -102,6 +105,11 @@ def _read_file_original_path(msg: ToolMessage, tc_index: dict[str, dict[str, Any
     return path if isinstance(path, str) and path else None
 
 
+def _already_evicted(msg: ToolMessage) -> bool:
+    """Whether `msg` is a stub whose original already lives on the backend."""
+    return bool(msg.additional_kwargs.get("lc_evicted_to"))
+
+
 def _clip_one_tail_message(
     msg: ToolMessage,
     tc_index: dict[str, dict[str, Any]],
@@ -109,6 +117,8 @@ def _clip_one_tail_message(
     large_tool_results_prefix: str,
 ) -> ToolMessage | None:
     """Apply the appropriate per-TM clip: read_file slice vs generic eviction."""
+    if _already_evicted(msg):
+        return None
     original_path = _read_file_original_path(msg, tc_index)
     if original_path is not None:
         return _slice_read_file_tm(msg, original_path)
@@ -122,6 +132,8 @@ async def _aclip_one_tail_message(
     large_tool_results_prefix: str,
 ) -> ToolMessage | None:
     """Async variant of `_clip_one_tail_message`."""
+    if _already_evicted(msg):
+        return None
     original_path = _read_file_original_path(msg, tc_index)
     if original_path is not None:
         return _slice_read_file_tm(msg, original_path)

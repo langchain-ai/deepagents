@@ -2031,7 +2031,7 @@ class TestFilesystemMiddleware:
         assert processed_message.artifact == artifact_payload
         assert processed_message.id == "tool_msg_1"
         assert processed_message.status == "error"
-        assert processed_message.additional_kwargs == {"source": "unit-test"}
+        assert processed_message.additional_kwargs == {"source": "unit-test", "lc_evicted_to": "/large_tool_results/test_123"}
         assert processed_message.response_metadata == {"provider": "mock"}
 
     def test_intercept_command_with_short_toolmessage(self):

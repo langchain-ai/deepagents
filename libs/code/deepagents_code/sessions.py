@@ -1964,14 +1964,17 @@ async def find_similar_threads(thread_id: str, limit: int = 3) -> list[str]:
         if not await _table_exists(conn, "checkpoints"):
             return []
 
+        escaped = (
+            thread_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
         query = """
             SELECT DISTINCT thread_id
             FROM checkpoints
-            WHERE thread_id LIKE ?
+            WHERE thread_id LIKE ? ESCAPE '\\'
             ORDER BY thread_id
             LIMIT ?
         """
-        prefix = thread_id + "%"
+        prefix = escaped + "%"
         async with conn.execute(query, (prefix, limit)) as cursor:
             rows = await cursor.fetchall()
             return [r[0] for r in rows]

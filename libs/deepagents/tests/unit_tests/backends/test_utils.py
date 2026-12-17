@@ -134,6 +134,7 @@ class TestValidatePath:
             ("~/secret.txt", "Path traversal not allowed"),
             ("C:\\Users\\file.txt", "Windows absolute paths are not supported"),
             ("D:/data/file.txt", "Windows absolute paths are not supported"),
+            ("/src/a\x00b.ts", "null character"),
         ],
     )
     def test_invalid_paths_rejected(self, invalid_path: str, error_match: str) -> None:

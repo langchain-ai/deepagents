@@ -9,6 +9,13 @@
 
 * **quickjs:** explain cut-off code in `eval` errors ([#8359](https://github.com/langchain-ai/deepagents/issues/8359)) ([93ca1a7](https://github.com/langchain-ai/deepagents/commit/93ca1a7668ff3f208117f939aee400b04e8b7232))
 
+### Dependencies
+
+- `deepagents`: `>=0.7.49,<0.8.0` → `>=0.7.53,<0.8.0`
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.0,<2.0.0`
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.5,<2.0.0`
+- `langgraph`: `>=1.3.2,<2.0.0` → `>=1.3.4,<2.0.0`
+
 ## [0.4.2](https://github.com/langchain-ai/deepagents/compare/langchain-quickjs==0.4.1...langchain-quickjs==0.4.2) (2026-12-12)
 
 ### Bug Fixes

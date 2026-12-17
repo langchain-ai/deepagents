@@ -27938,6 +27938,101 @@ class TestChatScrollAnchoring:
             assert chat.scroll_y == chat.max_scroll_y
 
 
+class TestThreadSwitchPaint:
+    """Thread switches and resumes change the screen in as few frames as possible."""
+
+    async def test_history_rows_and_text_paint_in_one_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Assistant text fills in before the rows are first painted."""
+        app = DeepAgentsApp()
+        payload = _ThreadHistoryPayload(
+            messages=[
+                MessageData(type=MessageType.USER, content="question", id="msg-u"),
+                MessageData(
+                    type=MessageType.ASSISTANT, content="**answer**", id="asst-a"
+                ),
+            ],
+            context_tokens=0,
+            model_spec="",
+        )
+        batch_depths: dict[str, int] = {}
+        mount_nodes = app._mount_transcript_nodes
+        set_content = AssistantMessage.set_content
+
+        async def record_mount(*args: Any, **kwargs: Any) -> None:
+            batch_depths["mount"] = app._batch_count
+            await mount_nodes(*args, **kwargs)
+
+        async def record_set_content(widget: AssistantMessage, content: str) -> None:
+            batch_depths["set_content"] = app._batch_count
+            await set_content(widget, content)
+
+        monkeypatch.setattr(app, "_mount_transcript_nodes", record_mount)
+        monkeypatch.setattr(AssistantMessage, "set_content", record_set_content)
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app._load_thread_history(
+                thread_id="resumed", preloaded_payload=payload
+            )
+            assert app._batch_count == 0
+            assert app.query_one("#asst-a", AssistantMessage).is_attached
+
+        assert batch_depths["mount"] > 0
+        assert batch_depths["set_content"] > 0
+
+    async def test_switch_keeps_old_transcript_until_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Hooks reload before the clear, and the clear swaps the banner ID."""
+        from deepagents_code.tui.widgets.welcome import WelcomeBanner
+
+        app = DeepAgentsApp(thread_id="old-thread")
+        monkeypatch.setattr(app, "_thread_resume_block", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=MagicMock())
+        )
+        monkeypatch.setattr(type(app._hooks), "on_session_end", AsyncMock())
+        monkeypatch.setattr(app, "_load_thread_history", AsyncMock())
+        monkeypatch.setattr(app, "_mount_previous_thread_hint", AsyncMock())
+        monkeypatch.setattr(
+            app, "_run_session_start_hook", AsyncMock(return_value=False)
+        )
+        seen: dict[str, object] = {}
+        clear_messages = app._clear_messages
+
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._agent = MagicMock()
+            old = AppMessage("old transcript row")
+            await app._mount_message(old)
+
+            async def reload_hooks(**_kwargs: object) -> None:  # noqa: RUF029
+                seen["old_attached_at_reload"] = old.is_attached
+
+            async def record_clear(**kwargs: Any) -> None:
+                seen["clear_batch"] = app._batch_count
+                await clear_messages(**kwargs)
+
+            monkeypatch.setattr(app, "_reload_hooks", reload_hooks)
+            monkeypatch.setattr(app, "_clear_messages", record_clear)
+
+            await app._resume_owned_thread("new-thread")
+            await pilot.pause()
+
+            banner = app.query_one("#welcome-banner", WelcomeBanner)
+            assert banner._cli_thread_id == "new-thread"
+            assert not old.is_attached
+
+        assert seen["old_attached_at_reload"] is True
+        assert isinstance(seen["clear_batch"], int)
+        assert seen["clear_batch"] > 0
+
+
 class TestResumeScrollPosition:
     """Regression coverage for resumed transcript positioning."""
 

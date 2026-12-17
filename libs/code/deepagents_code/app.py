@@ -9926,6 +9926,9 @@ class DeepAgentsApp(App):
                 self._thread_has_completed_turn and (reads > 0 or writes > 0)
             )
             self._status_bar.set_cache_tokens(reads, writes, input_tokens=inputs)
+        # Without this the bar waits for the once-a-second poll, so it shows
+        # up (or keeps the last thread's time) after the transcript paints.
+        self._refresh_cache_expiry_banner()
 
     def _set_session_cost(
         self,
@@ -22738,6 +22741,34 @@ class DeepAgentsApp(App):
             nodes.append(widget)
             if footer is not None:
                 nodes.append(footer)
+        # One batch covers mounting, filling assistant text, and scrolling to
+        # the end. Unbatched, the screen paints the rows before their text,
+        # showing only the user prompts until the assistant replies fill in.
+        with self.batch_update():
+            await self._paint_history_rows(
+                history_thread_id, messages_container, nodes, mounted
+            )
+        # A compact tail may not scroll, so no Scrolled event will start
+        # hydration. Fill only until the transcript is tall enough to
+        # scroll, checking the settled layout after each batch.
+        self.call_after_refresh(self._fill_history_viewport)
+        return True
+
+    async def _paint_history_rows(
+        self,
+        history_thread_id: str,
+        messages_container: Container,
+        nodes: list[Widget],
+        mounted: list[tuple[Widget, MessageData]],
+    ) -> None:
+        """Mount history rows, fill their text, and scroll to the end.
+
+        Args:
+            history_thread_id: Thread that the rows belong to.
+            messages_container: Transcript container to mount into.
+            nodes: Message widgets and their timestamp footers, in order.
+            mounted: Each mounted message widget with its source row.
+        """
         if nodes:
             await self._mount_transcript_nodes(messages_container, nodes)
 
@@ -22782,11 +22813,6 @@ class DeepAgentsApp(App):
         with suppress(NoMatches):
             chat = self.query_one("#chat", VerticalScroll)
             chat.scroll_end(animate=False)
-        # A compact tail may not scroll, so no Scrolled event will start
-        # hydration. Fill only until the transcript is tall enough to
-        # scroll, checking the settled layout after each batch.
-        self.call_after_refresh(self._fill_history_viewport)
-        return True
 
     def _build_message_with_timestamp_footer(
         self, data: MessageData
@@ -33415,39 +33441,44 @@ class DeepAgentsApp(App):
                     )
                 )
                 outgoing_ended = True
+                # The outgoing runtime has its `SessionEnd` and any cwd switch
+                # is done, so hooks can reload now, while the old transcript is
+                # still on screen, rather than on a blank one after the clear.
+                await self._reload_hooks()
 
-                # Clear conversation (similar to /clear, without creating a new thread)
-                await self._set_spinner(None)
-                self._pending_messages.clear()
-                self._queued_widgets.clear()
-                self._sync_status_queued()
-                await self._clear_messages()
-                await self._set_spinner("Loading thread")
-                self._context_tokens = 0
-                self._tokens_approximate = False
-                self._update_tokens(0)
-                self._reset_thread_usage()
-                self._update_status("")
+                # Clear conversation (similar to /clear, without creating a new
+                # thread). Batched so the old transcript, the banner's thread
+                # ID, and the cache-expired bar change in a single frame.
+                with self.batch_update():
+                    await self._set_spinner(None)
+                    self._pending_messages.clear()
+                    self._queued_widgets.clear()
+                    self._sync_status_queued()
+                    await self._clear_messages()
+                    await self._set_spinner("Loading thread")
+                    self._context_tokens = 0
+                    self._tokens_approximate = False
+                    self._update_tokens(0)
+                    self._reset_thread_usage()
+                    self._update_status("")
 
-                # Switch to the selected thread
-                self._session_state.thread_id = thread_id
-                self._lc_thread_id = thread_id
-                await self._load_thread_name()
-
-                self._update_welcome_banner(
-                    thread_id,
-                    missing_message=(
-                        "Welcome banner not found during thread switch to %s"
-                    ),
-                    warn_if_missing=False,
-                )
+                    # Switch to the selected thread. `_load_thread_history`
+                    # below loads its name.
+                    self._session_state.thread_id = thread_id
+                    self._lc_thread_id = thread_id
+                    self._update_welcome_banner(
+                        thread_id,
+                        missing_message=(
+                            "Welcome banner not found during thread switch to %s"
+                        ),
+                        warn_if_missing=False,
+                    )
 
                 # Adopt the switched-to thread's model (session-only), mirroring
                 # launch-time `-r` resume — unless `--model` pinned an explicit
                 # choice for this session. Consumed by `_load_thread_history`.
                 self._should_adopt_resumed_model = not self._model_explicitly_set
 
-                await self._reload_hooks()
                 # Load thread history. A restored goal review is deferred so it
                 # mounts *below* the previous-thread hint: it is an interactive
                 # prompt, and leaving an informational note beneath it reads as

@@ -257,3 +257,78 @@ def test_shorten_assistant_text() -> None:
         {"id": "a", "content": "short"}
     ]
     assert original.text == "long text"
+
+
+@pytest.mark.parametrize("threshold", [True, False])
+def test_emergency_compaction(threshold: bool) -> None:
+    backend = Mock()
+    backend.execute.return_value.exit_code = 0
+    backend.upload_files.return_value = [Mock(error=None)]
+    context = working.EditableContext(backend, "/agent")
+    messages = [
+        HumanMessage(id="u", content="original task"),
+        AIMessage(id="a", content="older"),
+        AIMessage(id="b", content="recent"),
+    ]
+    state: working.ContextState = {
+        "messages": messages,
+        "working_context": {"refs": [{"id": m.id} for m in messages], "cursor": "b"},
+    }
+    request = Mock(state=state, messages=messages, system_message=None)
+    request.override.side_effect = lambda messages: Mock(
+        messages=messages, system_message=None
+    )
+    request.model.profile = {"max_input_tokens": 1 if threshold else 10000}
+    request.model.invoke.return_value = AIMessage(content="memory")
+    handler = Mock(
+        side_effect=[Mock()]
+        if threshold
+        else [working.ContextOverflowError("full"), Mock()]
+    )
+    context.wrap_model_call(request, handler)
+    sent = handler.call_args.args[0].messages
+    assert sent[0].text == "original task" and sent[-1].text == "recent"
+    assert sent[1].additional_kwargs["__openai_role__"] == "developer"
+    assert sent[2].text.endswith("memory")
+    update = context.after_model(state, Mock())
+    assert update["working_context"]["replace"] == [{"id": "u"}, {"id": "b"}]
+    assert state["messages"][1].text == "older"
+    assert handler.call_count == (1 if threshold else 2)
+
+
+def test_compaction_after_edit_in_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    sandbox = Mock()
+    sandbox.run.return_value = Mock(stdout="data", stderr="", exit_code=0)
+    agent = runner.create_freehand_agent(
+        "openai:fixture-compact", runner.LangSmithSandbox(sandbox)
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "compact"}}
+    model = Mock()
+    model.invoke.side_effect = [
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "execute", "args": {"command": cmd}, "id": cmd}],
+        )
+        for cmd in ("first", "second")
+    ] + [
+        working.ContextOverflowError("full"),
+        AIMessage(content="done"),
+        AIMessage(content="again"),
+    ]
+    with (
+        patch.object(ChatOpenAI, "bind_tools", return_value=model),
+        patch.object(
+            ChatOpenAI, "invoke", return_value=AIMessage(content="saved work")
+        ),
+    ):
+        agent.invoke({"messages": [("user", "task")]}, config)
+        agent.invoke({"messages": [("user", "more")]}, config)
+    sent = model.invoke.call_args.args[0]
+    assert any(m.text.endswith("saved work") for m in sent)
+    assert [m.tool_call_id for m in sent if isinstance(m, ToolMessage)] == ["second"]
+    assert [
+        m.tool_call_id
+        for m in agent.get_state(config).values["messages"]
+        if isinstance(m, ToolMessage)
+    ] == ["first", "second"]

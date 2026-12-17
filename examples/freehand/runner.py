@@ -101,6 +101,7 @@ def shell_profile(
         return profile
     return replace(
         profile,
+        excluded_middleware=frozenset({SummarizationMiddleware}),
         base_system_prompt=(
             "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, "
             "executes the tools you call, and appends their results. Nothing else is decided for you. "
@@ -172,7 +173,6 @@ def create_freehand_agent(
         model=llm,
         backend=backend,
         middleware=[
-            SummarizationMiddleware(model=llm, backend=backend, trigger=None),
             context,
             meter(collector, freehand=True),
         ],

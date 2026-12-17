@@ -1,6 +1,8 @@
-# Freehand harness profile
+# Editable working context with Deep Agents
 
-This [Freehand-inspired](https://arxiv.org/html/2612.02442v2) example gives a Deep Agent one tool, `execute`, and lets it use the shell to edit its working history. The original messages stay in the graph checkpoint. This is an opt-in example, not a built-in SDK default.
+This [Freehand-inspired example](https://arxiv.org/html/2612.02442v2) shows how a Deep Agent can use the shell to edit what it sees on the next turn. After reading a long log, the agent can keep just two lines in its working context while LangGraph preserves the full result in the checkpoint.
+
+The example uses the existing `HarnessProfile` API and custom middleware in `examples/freehand`. It adds no built-in profile or SDK option.
 
 ## Run a task
 
@@ -12,7 +14,7 @@ uv run --project ../../libs/deepagents python runner.py --model "$MODEL" --snaps
 
 The CLI prints the final answer and requests sandbox deletion even on failure. It runs arbitrary model-generated shell commands. Use an isolated sandbox without secrets. The transcript can contain sensitive tool outputs.
 
-## Reuse the profile
+## Run the example from Python
 
 `freehand_profile` defines the prompt, shell-only tool surface, editable transcript, and resource meter. Use `create_freehand_agent` to bind the sandbox and usage collector while the SDK builds the middleware stack. The process-wide profile does not retain either resource. The SDK merges registrations, so the example registers once per model. Use a model without conflicting middleware.
 

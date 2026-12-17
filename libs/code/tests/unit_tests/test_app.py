@@ -18814,7 +18814,7 @@ class TestBannerMcpLoadingRow:
             banner = app.query_one("#welcome-banner", WelcomeBanner)
             app._connecting = True
             app._reset_mcp_loading()
-            assert "loading…" in banner._build_banner().plain
+            assert "mcp:       loading" in banner._build_banner().plain
             app._connecting = False
             app._reset_mcp_loading()
             assert "mcp:" not in banner._build_banner().plain

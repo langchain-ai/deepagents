@@ -598,7 +598,9 @@ class WelcomeBanner(Static):
                 ]
             )
         elif self._mcp_loading:
-            rows.append([("mcp:       ", "dim"), ("loading…", "dim")])
+            rows.append(
+                [("mcp:       ", "dim"), (f"loading{get_glyphs().ellipsis}", "dim")]
+            )
 
         for index, row in enumerate(rows):
             parts.append("\n\n" if index == 0 else "\n")

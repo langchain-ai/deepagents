@@ -16,7 +16,6 @@ import working
 @pytest.mark.parametrize("invalid", [False, True])
 def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch, invalid: bool) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
-    monkeypatch.setenv("FREEHAND_SESSION", "/tmp/custom session")
     path = "/tmp/custom session/context.json"
     sandbox = Mock()
 
@@ -44,12 +43,10 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch, invalid: bool) -> None
         )
         for cmd in ("read", "EDIT_MARKER")
     ] + [AIMessage(content="ok"), AIMessage(content="again")]
-    agent = runner.build_agent(
+    agent = runner.create_freehand_agent(
         "openai:fixture-history",
         runner.LangSmithSandbox(sandbox),
-        minimal=True,
-        editable=True,
-        feedback=runner.TrialUsage(),
+        session_dir="/tmp/custom session",
     )
     assert all(
         isinstance(agent.channels[k], DeltaChannel)

@@ -3,21 +3,20 @@
 import json
 import shlex
 from collections.abc import Callable, Sequence
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import PurePosixPath
 from typing import Annotated, Any, NotRequired, cast
 
+from deepagents import DeepAgentState
+from deepagents.backends.langsmith import LangSmithSandbox
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import PrivateStateAttr
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
-from langchain_openai.chat_models.base import _construct_responses_api_input
 from langchain_core.exceptions import ContextOverflowError
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.channels import DeltaChannel
 from langgraph.runtime import Runtime
-
-from deepagents import DeepAgentState
-from deepagents.backends.langsmith import LangSmithSandbox
 
 LIMIT = 4_194_304
 
@@ -53,10 +52,42 @@ def project(messages: Sequence[AnyMessage], refs: list[dict]) -> list[AnyMessage
 
 
 def transcript(messages: Sequence[AnyMessage]) -> list[dict]:
-    """Use ChatOpenAI's stateless Responses serialization for editable items."""
-    return _construct_responses_api_input(
-        [m for m in messages if isinstance(m, (AIMessage, ToolMessage))], store=False
-    )
+    """Build editable Responses-style rows without altering checkpoint messages."""
+    rows: list[dict] = []
+    for message in messages:
+        if isinstance(message, ToolMessage):
+            rows.append(
+                dict(
+                    type="function_call_output",
+                    call_id=message.tool_call_id,
+                    output=message.content,
+                )
+            )
+        elif isinstance(message, AIMessage):
+            if isinstance(message.content, list):
+                rows.extend(
+                    block
+                    for block in message.content
+                    if isinstance(block, dict) and block.get("type") == "reasoning"
+                )
+            if message.text:
+                rows.append(
+                    dict(
+                        type="message",
+                        role="assistant",
+                        content=[dict(type="output_text", text=message.text)],
+                    )
+                )
+            rows.extend(
+                dict(
+                    type="function_call",
+                    call_id=call["id"],
+                    name=call["name"],
+                    arguments=json.dumps(call["args"]),
+                )
+                for call in message.tool_calls
+            )
+    return deepcopy(rows)
 
 
 def anthropic_items(messages: Sequence[AnyMessage]) -> list[dict]:

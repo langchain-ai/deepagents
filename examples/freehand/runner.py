@@ -1,11 +1,7 @@
-"""Run one arm per process because harness profiles are process-wide."""
+"""Run a Freehand agent in an isolated LangSmith sandbox."""
 
-from dataclasses import replace
 import argparse
-import json
-import os
 from collections.abc import Callable
-from time import perf_counter
 from uuid import uuid4
 
 from deepagents import (
@@ -18,7 +14,6 @@ from deepagents.backends.langsmith import LangSmithSandbox
 from deepagents.middleware.filesystem import ExecuteSchema
 from deepagents.middleware.summarization import SummarizationMiddleware
 from langchain.agents.middleware import (
-    AgentMiddleware,
     ModelRequest,
     ModelResponse,
     wrap_model_call,
@@ -32,13 +27,8 @@ from langgraph.graph.state import CompiledStateGraph
 from langsmith.sandbox import SandboxClient
 from pydantic import Field
 
-from tokens import TrialUsage, meter
+from tokens import SessionUsage, meter
 from working import EditableContext
-
-ARMS = ("stock", "minimal", "metered", "editable")
-TASK = "Sum paid cents by store in /tmp/orders.csv. Reply only with a JSON object mapping store names to integer totals."
-ORDERS = "store,status,cents\neast,paid,37\nwest,void,12\neast,paid,19\nwest,paid,83\n"
-PROMPT = "You have a shell in a disposable Linux sandbox. The execute tool runs commands there."
 
 
 class DescribedCommand(ExecuteSchema):
@@ -85,22 +75,16 @@ def responses_instructions(
     )
 
 
-def shell_profile(
-    context: EditableContext | None = None, *, responses: bool = False
+def freehand_profile(
+    context: EditableContext, *, responses: bool = False
 ) -> HarnessProfile:
-    """Editable extends the shell profile with its own prompt and command schema."""
-    profile = HarnessProfile(
-        base_system_prompt=PROMPT,
+    """Configure a shell-only profile for the supplied working transcript."""
+    return HarnessProfile(
         excluded_tools=frozenset(
             {"ls", "read_file", "write_file", "edit_file", "glob", "grep", "delete"}
         ),
         system_prompt_suffix="",
         general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
-    )
-    if context is None:
-        return profile
-    return replace(
-        profile,
         excluded_middleware=frozenset({SummarizationMiddleware}),
         base_system_prompt=(
             "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, "
@@ -126,7 +110,7 @@ def shell_profile(
     )
 
 
-def trial_model(model: str) -> BaseChatModel:
+def freehand_model(model: str) -> BaseChatModel:
     """Keep Responses-specific options off other providers' requests."""
     if not model.startswith("openai:"):
         return init_chat_model(model)
@@ -147,7 +131,7 @@ def create_freehand_agent(
     *,
     session_dir: str = "/agent",
     checkpointer: BaseCheckpointSaver | None = None,
-    usage: TrialUsage | None = None,
+    usage: SessionUsage | None = None,
 ) -> CompiledStateGraph:
     """Build one synchronous session per sandbox directory and usage collector.
 
@@ -161,123 +145,48 @@ def create_freehand_agent(
     Returns:
         A shell-only agent with editable context and overflow recovery.
     """
-    llm = trial_model(model)
-    collector = usage if usage is not None else TrialUsage()
+    llm = freehand_model(model)
+    collector = usage if usage is not None else SessionUsage()
     context = EditableContext(
         backend, session_dir, anthropic=model.startswith("anthropic:")
     )
     register_harness_profile(
-        model, shell_profile(context, responses=model.startswith("openai:"))
+        model, freehand_profile(context, responses=model.startswith("openai:"))
     )
     agent = create_deep_agent(
         model=llm,
         backend=backend,
         middleware=[
             context,
-            meter(collector, freehand=True),
+            meter(collector),
         ],
         checkpointer=checkpointer if checkpointer is not None else InMemorySaver(),
     )
     return agent.with_config(callbacks=[collector])
 
 
-def build_agent(
-    model: str,
-    backend: LangSmithSandbox,
-    *,
-    minimal: bool,
-    editable: bool = False,
-    feedback: TrialUsage | None = None,
-) -> CompiledStateGraph:
-    """Use overflow recovery without routine summarization for editable trials."""
-    if editable:
-        if not minimal:
-            raise ValueError("Editable context requires the shell profile")
-        return create_freehand_agent(
-            model,
-            backend,
-            session_dir=os.environ.get("FREEHAND_SESSION", "/agent"),
-            usage=feedback,
-        )
-    llm = trial_model(model)
-    middleware: list[AgentMiddleware] = []
-    if feedback is not None:
-        middleware.append(meter(feedback, freehand=True))
-    if minimal:
-        register_harness_profile(model, shell_profile())
-    return create_deep_agent(
-        model=llm, backend=backend, middleware=middleware, checkpointer=InMemorySaver()
-    )
-
-
-def passed(answer: str, expected: dict[str, int]) -> bool:
-    """Grade the final response independently of the sandbox."""
-    try:
-        totals = json.loads(answer)
-    except json.JSONDecodeError:
-        return False
-    return totals == expected and all(
-        isinstance(value, int) for value in totals.values()
-    )
-
-
-def run(
-    model: str,
-    arm: str,
-    snapshot: str,
-    task: str = TASK,
-    files: dict[str, str] | None = None,
-) -> dict[str, object]:
-    """Run the same fixture in a fresh sandbox and collect usage across model calls."""
+def run(model: str, snapshot: str, task: str) -> str:
+    """Run one task and release the sandbox even if inference fails."""
     with SandboxClient() as client:
         sandbox = client.create_sandbox(snapshot_id=snapshot, idle_ttl_seconds=600)
         try:
-            for path, content in (
-                files if files is not None else {"/tmp/orders.csv": ORDERS}
-            ).items():
-                sandbox.write(path, content)
-            usage = TrialUsage()
-            agent = build_agent(
-                model,
-                LangSmithSandbox(sandbox),
-                minimal=arm != "stock",
-                editable=arm == "editable",
-                feedback=usage if arm in {"metered", "editable"} else None,
-            )
-            start = perf_counter()
+            agent = create_freehand_agent(model, LangSmithSandbox(sandbox))
             result = agent.invoke(
                 {"messages": [{"role": "user", "content": task}]},
                 config={
-                    "callbacks": [] if arm == "editable" else [usage],
                     "configurable": {"thread_id": str(uuid4())},
-                    "recursion_limit": 40,
-                    "run_name": f"freehand-{arm}",
+                    "recursion_limit": 400,
                 },
             )
-            elapsed = perf_counter() - start
-            return {
-                "arm": arm,
-                "model": model,
-                "snapshot": snapshot,
-                "answer": result["messages"][-1].text,
-                "seconds": elapsed,
-                "usage": usage.usage_metadata or None,
-                "model_calls": usage.calls,
-            }
+            return result["messages"][-1].text
         finally:
             client.delete_sandbox(sandbox.name)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arm", choices=ARMS)
+    parser.add_argument("task")
     parser.add_argument("--model", required=True, help="provider:model")
-    parser.add_argument(
-        "--snapshot", required=True, help="LangSmith sandbox snapshot ID"
-    )
+    parser.add_argument("--snapshot", required=True)
     args = parser.parse_args()
-    if ":" not in args.model:
-        parser.error("Specify provider:model")
-    result = run(args.model, args.arm, args.snapshot)
-    result["passed"] = passed(str(result["answer"]), {"east": 56, "west": 83})
-    print(json.dumps(result))
+    print(run(args.model, args.snapshot, args.task))

@@ -80,7 +80,7 @@ def test_replay_and_usage() -> None:
 
 def test_freehand_footer():
     usage = runner.SessionUsage(capacity=1000)
-    with patch("tokens.monotonic", side_effect=[10, 100]):
+    with patch("meter.monotonic", side_effect=[10, 100]):
         for inputs in (100000, 300000):
             key = uuid4()
             usage.on_chat_model_start({}, [[]], run_id=key)

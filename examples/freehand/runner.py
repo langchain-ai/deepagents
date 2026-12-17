@@ -27,17 +27,17 @@ from langgraph.graph.state import CompiledStateGraph
 from langsmith.sandbox import SandboxClient
 from pydantic import Field
 
-from tokens import SessionUsage, meter
+from meter import SessionUsage, meter
 from working import EditableContext
 
 
 class DescribedCommand(ExecuteSchema):
     description: str = Field(
         description=(
-            "Required: describe what the command does in plain, active language in the user’s language. "
+            "Required: describe what the command does in plain, active language in the user's language. "
             "Describe the action, not internal reasoning. Do not repeat the command, flags or paths. "
             "The reader may see only this description. For simple commands use about 5–10 words, "
-            "such as ‘Show working tree status’ for git status. Explain the purpose of pipelines "
+            "such as 'Show working tree status' for git status. Explain the purpose of pipelines "
             "and unfamiliar options in enough detail to understand their effect."
         )
     )
@@ -92,7 +92,7 @@ def freehand_profile(
             "How you approach the task, how you use your context, and so on are all yours to manage. "
             "We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n\nTool: execute.\n\n"
             f"Your editable context is stored in {context.path}. The framework writes it after every turn. "
-            "You can remove, shorten or reorganize your working history. Keep tool exchanges intact and preserve reasoning and call metadata. The framework loads your edits before the next turn and reports the result. "
+            "You can remove, shorten or reorganize your working history. Keep tool exchanges intact and preserve call metadata. The framework loads your edits before the next turn and reports the result. "
             "Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.\n\n"
             "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. "
             "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."
@@ -147,9 +147,7 @@ def create_freehand_agent(
     """
     llm = freehand_model(model)
     collector = usage if usage is not None else SessionUsage()
-    context = EditableContext(
-        backend, session_dir, anthropic=model.startswith("anthropic:")
-    )
+    context = EditableContext(backend, session_dir)
     register_harness_profile(
         model, freehand_profile(context, responses=model.startswith("openai:"))
     )

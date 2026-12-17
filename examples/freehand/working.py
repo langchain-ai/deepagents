@@ -64,12 +64,6 @@ def transcript(messages: Sequence[AnyMessage]) -> list[dict]:
                 )
             )
         elif isinstance(message, AIMessage):
-            if isinstance(message.content, list):
-                rows.extend(
-                    block
-                    for block in message.content
-                    if isinstance(block, dict) and block.get("type") == "reasoning"
-                )
             if message.text:
                 rows.append(
                     dict(
@@ -90,54 +84,23 @@ def transcript(messages: Sequence[AnyMessage]) -> list[dict]:
     return deepcopy(rows)
 
 
-def anthropic_items(messages: Sequence[AnyMessage]) -> list[dict]:
-    """Expose tool exchanges without putting signed thinking blocks in the sandbox."""
-    rows: list[dict] = []
-    for message in messages:
-        if isinstance(message, AIMessage):
-            rows.extend(
-                dict(
-                    type="tool_use",
-                    id=call["id"],
-                    name=call["name"],
-                    input=call["args"],
-                )
-                for call in message.tool_calls
-            )
-        elif isinstance(message, ToolMessage):
-            rows.append(
-                dict(
-                    type="tool_result",
-                    tool_use_id=message.tool_call_id,
-                    content=message.content,
-                )
-            )
-    return rows
-
-
 def revision(
     raw: bytes,
     messages: Sequence[AnyMessage],
     refs: list[dict],
-    *,
-    anthropic: bool = False,
 ) -> list[dict] | None:
     """Match whole assistant item groups and allow output edits without injecting calls."""
-    render = anthropic_items if anthropic else transcript
-    result_type, call_key, text_key = (
-        ("tool_result", "tool_use_id", "content")
-        if anthropic
-        else ("function_call_output", "call_id", "output")
-    )
     if len(raw) > LIMIT:
         return None
     try:
         rows = json.loads(raw)
-        if not isinstance(rows, list) or rows == render(messages):
+        if not isinstance(rows, list) or rows == transcript(messages):
             return None
         by_id = {m.id: m for m in messages if isinstance(m, (AIMessage, ToolMessage))}
         outputs = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
-        assistants = [(m, render([m])) for m in messages if isinstance(m, AIMessage)]
+        assistants = [
+            (m, transcript([m])) for m in messages if isinstance(m, AIMessage)
+        ]
         changed = {}
         pending = set()
         i = 0
@@ -145,13 +108,13 @@ def revision(
             row = rows[i]
             if not isinstance(row, dict):
                 return None
-            if row.get("type") == result_type:
-                tool = outputs[row[call_key]]
-                text = row[text_key]
+            if row.get("type") == "function_call_output":
+                tool = outputs[row["call_id"]]
+                text = row["output"]
                 if (
                     not isinstance(text, str)
                     or tool.id in changed
-                    or row != {**render([tool])[0], text_key: text}
+                    or row != {**transcript([tool])[0], "output": text}
                 ):
                     return None
                 text.encode()
@@ -188,7 +151,7 @@ def revision(
                     if (
                         not isinstance(text, str)
                         or len(text) > len(original.text)
-                        or render([original.model_copy(update={"content": text})])
+                        or transcript([original.model_copy(update={"content": text})])
                         != [row]
                     ):
                         return None
@@ -234,10 +197,7 @@ class EditableContext(AgentMiddleware[Any]):
 
     state_schema = ContextState
 
-    def __init__(
-        self, backend: LangSmithSandbox, session_dir: str, *, anthropic: bool = False
-    ) -> None:
-        self.anthropic = anthropic
+    def __init__(self, backend: LangSmithSandbox, session_dir: str) -> None:
         directory = PurePosixPath(session_dir)
         if not directory.is_absolute() or ".." in directory.parts:
             raise ValueError(
@@ -316,9 +276,7 @@ class EditableContext(AgentMiddleware[Any]):
                     return {"working_context": write}
                 ids = set(snapshot["ids"])
                 refs = [ref for ref in context["refs"] if ref["id"] in ids]
-                replacement = revision(
-                    raw, project(messages[:start], refs), refs, anthropic=self.anthropic
-                )
+                replacement = revision(raw, project(messages[:start], refs), refs)
                 if replacement is not None:
                     write["replace"] = replacement
                     appended[-1]["notice"] = "Loaded your edited context.json."
@@ -458,7 +416,7 @@ class EditableContext(AgentMiddleware[Any]):
                 AIMessage(content="Summary of previous work: " + pending_summary)
             )
         raw = json.dumps(
-            anthropic_items(visible) if self.anthropic else transcript(visible),
+            transcript(visible),
             ensure_ascii=False,
         ).encode()
         if self.backend.upload_files([(self.path, raw)])[0].error:

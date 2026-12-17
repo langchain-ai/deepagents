@@ -142,51 +142,30 @@ def test_recovery_replacement_is_not_a_file_edit() -> None:
     assert update == {"working_context": {"append": [{"id": "b"}], "cursor": "b"}}
 
 
-def test_native_reasoning_survives_output_edit():
-    messages = [
-        AIMessage(
-            id="a",
-            content=[
-                {"type": "reasoning", "encrypted_content": "opaque", "summary": []}
-            ],
-            tool_calls=[{"id": "c", "name": "execute", "args": {}}],
-        ),
-        ToolMessage(id="b", tool_call_id="c", content="long"),
-    ]
-    rows = working.transcript(messages)
-    assert [x["type"] for x in rows] == [
-        "reasoning",
-        "function_call",
-        "function_call_output",
-    ]
-    rows[-1]["output"] = "short"
-    refs = [{"id": "a"}, {"id": "b"}]
-    edited = working.revision(json.dumps(rows).encode(), messages, refs)
-    assert edited and working.transcript(working.project(messages, edited)) == rows
-    rows[0]["encrypted_content"] = "changed"
-    assert working.revision(json.dumps(rows).encode(), messages, refs) is None
-
-
-def test_anthropic_edit_preserves_signed_history() -> None:
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "thinking", "thinking": "private", "signature": "opaque"},
+        {"type": "reasoning", "encrypted_content": "opaque", "summary": []},
+    ],
+)
+def test_output_edits_preserve_hidden_provider_metadata(block: dict) -> None:
     assistant = AIMessage(
         id="a",
-        content=[{"type": "thinking", "thinking": "private", "signature": "opaque"}],
+        content=[block],
         tool_calls=[{"id": "c", "name": "execute", "args": {}}],
     )
     messages = [assistant, ToolMessage(id="b", tool_call_id="c", content="long result")]
     refs = [{"id": "a"}, {"id": "b"}]
-    rows = working.anthropic_items(messages)
+    rows = working.transcript(messages)
     assert "opaque" not in json.dumps(rows)
-    rows[1]["content"] = "short"
-    edited = working.revision(json.dumps(rows).encode(), messages, refs, anthropic=True)
+    rows[1]["output"] = "short"
+    edited = working.revision(json.dumps(rows).encode(), messages, refs)
     assert edited
     replay = working.project(messages, edited)
     assert replay[0] is assistant and replay[1].text == "short"
-    rows[0]["input"] = {"command": "changed"}
-    assert (
-        working.revision(json.dumps(rows).encode(), messages, refs, anthropic=True)
-        is None
-    )
+    rows[0]["arguments"] = {"command": "changed"}
+    assert working.revision(json.dumps(rows).encode(), messages, refs) is None
 
 
 def test_edit_after_recovery() -> None:

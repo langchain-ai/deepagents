@@ -10,7 +10,7 @@ From `examples/freehand`, configure `LANGSMITH_API_KEY`, your provider credentia
 uv run --project ../../libs/deepagents python runner.py --model "$MODEL" --snapshot "$SNAPSHOT_ID" 'List the five largest files under /usr/bin and report their sizes.'
 ```
 
-The CLI prints the final answer and requests sandbox deletion even on failure. It runs arbitrary model-generated shell commands. Use an isolated sandbox without secrets. The transcript can contain tool outputs and encrypted reasoning.
+The CLI prints the final answer and requests sandbox deletion even on failure. It runs arbitrary model-generated shell commands. Use an isolated sandbox without secrets. The transcript can contain sensitive tool outputs.
 
 ## Reuse the profile
 
@@ -31,7 +31,7 @@ Pass a provider-qualified `model` string, a `LangSmithSandbox` backend, and a `t
 
 ## What the model controls
 
-The agent can shorten tool results in `/agent/context.json` or remove complete exchanges. The default format uses Responses-style `function_call_output` rows with `output`; Anthropic uses `tool_result` rows with `content`. The harness validates edits before inference, keeps user messages outside the editable file, and rejects invalid edits or files over 4 MiB. Emergency summarization remains available near the context limit or on provider overflow.
+The agent can shorten tool results in `/agent/context.json` or remove complete exchanges. All providers use the same `function_call_output` rows with an editable `output` field. Signed thinking and encrypted reasoning stay in checkpoint messages, outside the sandbox transcript. The harness validates edits before inference, keeps user messages outside the editable file, and rejects invalid edits or files over 4 MiB. Emergency summarization remains available near the context limit or on provider overflow.
 
 The meter estimates outgoing message size before the latest footer, schemas, and provider overhead. It reports remaining capacity when known, provider usage, elapsed time, and estimated cost for recognized pricing only. It does not prescribe when to compact.
 

@@ -42,6 +42,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SUITE_PATH = REPO_ROOT / "libs" / "evals" / "benchmarks" / "suite.toml"
 REWARD_DETAILS = Path("verifier") / "reward-details.json"
 MAX_ERROR_CHARS = 500
+TBS_KEPT_ERROR = "AgentTimeoutError"
+# Terminal-Bench Science's agent timeout in the suite is 270 minutes. A pass
+# that took longer (a run made with a longer timeout) counts as a fail; the 2
+# extra minutes absorb timing slack.
+TBS_AGENT_LIMIT_S = 272 * 60
 LANGSMITH_API = "https://api.smith.langchain.com"
 LANGSMITH_WEB = "https://smith.langchain.com"
 
@@ -225,21 +230,31 @@ def trial_row(
 
 
 def trial_score(trial: dict[str, Any], benchmark: str | None) -> float | None:
-    """Return a trial's score as the docs page counts it, or `None` if it errored.
+    """Return a trial's score as the docs page counts it, or `None` if left out.
 
-    A trial that errored, even after grading, or has no reward is left out.
-    Harvey LAB scores the fraction of rubric criteria met, since almost no
-    trial meets all of them. APEX-Agents passes a trial only if it meets every
-    criterion. Other benchmarks pass a trial when its reward reaches 1.
+    A trial with no reward, or one that errored even after grading, is left
+    out. Terminal-Bench Science keeps graded agent timeouts, since its long
+    tasks often run out the clock. Harvey LAB scores the fraction of rubric
+    criteria met, since almost no trial meets all of them. APEX-Agents passes a
+    trial only if it meets every criterion. Other benchmarks pass a trial when
+    its reward reaches 1.
     """
-    if trial["error_type"] or trial["reward"] is None:
+    if trial["reward"] is None or not _kept_error(trial, benchmark):
         return None
     met, total = trial["criteria_met"], trial["criteria_total"]
     if benchmark == "harvey" and total:
         return met / total
     if benchmark == "apex" and total:
         return float(met == total)
+    if benchmark == "tbs" and (trial["agent_duration_s"] or 0) > TBS_AGENT_LIMIT_S:
+        return 0.0
     return float(trial["reward"] >= 1)
+
+
+def _kept_error(trial: dict[str, Any], benchmark: str | None) -> bool:
+    """Whether a graded trial's error, if any, still lets it count."""
+    error = trial["error_type"]
+    return not error or (benchmark == "tbs" and error == TBS_KEPT_ERROR)
 
 
 def task_mean(trials: list[dict[str, Any]]) -> float | None:

@@ -156,6 +156,46 @@ def test_errored_trial_keeps_its_error_without_a_score(
     assert row["cost_usd"] is None
 
 
+@pytest.mark.parametrize(
+    ("benchmark", "score"),
+    [("tbs", 1.0), ("tb4", None)],
+)
+def test_graded_agent_timeout_counts_only_on_terminal_bench_science(
+    mod: ModuleType, tmp_path: Path, benchmark: str, score: float | None
+) -> None:
+    root = tmp_path / "shards"
+    timeout = {"exception_type": "AgentTimeoutError", "exception_message": "x"}
+    _trial(
+        root,
+        "task__t",
+        verifier_result={"rewards": {"reward": 1.0}},
+        exception_info=timeout,
+    )
+
+    [row] = _rows(mod, root, tmp_path / "rows", benchmark=benchmark)
+
+    assert row["score"] == score
+
+
+def test_terminal_bench_science_pass_past_the_suite_timeout_fails(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    root = tmp_path / "shards"
+    _trial(
+        root,
+        "task__slow",
+        verifier_result={"rewards": {"reward": 1.0}},
+        agent_execution={
+            "started_at": "2026-12-01T00:00:00Z",
+            "finished_at": "2026-12-01T04:40:00Z",
+        },
+    )
+
+    [row] = _rows(mod, root, tmp_path / "rows", benchmark="tbs")
+
+    assert row["score"] == 0.0
+
+
 def test_model_outside_the_suite_is_left_unpriced(
     mod: ModuleType, tmp_path: Path
 ) -> None:

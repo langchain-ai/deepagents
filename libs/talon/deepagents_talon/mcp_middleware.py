@@ -3,27 +3,27 @@
 from __future__ import annotations
 
 import base64
-import json
+from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, NotRequired
+from typing import TYPE_CHECKING
 
+from jsonschema.validators import validator_for
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     AgentState,
     ModelRequest,
     ModelResponse,
-    PrivateStateAttr,
     TracePolicy,
     omit_payload,
 )
-from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_openai.chat_models.base import BaseChatOpenAI
-from langgraph.types import Command, Overwrite
 from mcp.shared.exceptions import MCPError
+from pydantic import BaseModel
+from referencing import Registry
 
 from deepagents_talon._mcp_search import MCPKeywordIndex
 from deepagents_talon.mcp import _normalize_mcp_arguments, _run_authorized
@@ -33,22 +33,15 @@ if TYPE_CHECKING:
 
     from langchain.agents.middleware import InterruptOnConfig
     from langchain.agents.middleware.types import ToolCallRequest
+    from langchain_core.messages import AnyMessage, ToolCall
     from langgraph.runtime import Runtime
+    from langgraph.types import Command
 
 MAX_TEXT_DOCUMENT_BYTES = 100 * 1024
 MCP_TOOL_METADATA_KEY = "_deepagents_talon_mcp"
 MCP_SKILL_ONLY_METADATA_KEY = "_deepagents_talon_skill_only"
-_IDLE_OPERATOR_TURNS = 3
-
-
-def _ordinary_mcp_tools(tools: Iterable[object]) -> list[BaseTool]:
-    return [
-        item
-        for item in tools
-        if isinstance(item, BaseTool)
-        and (metadata := item.metadata or {}).get(MCP_TOOL_METADATA_KEY)
-        and not metadata.get(MCP_SKILL_ONLY_METADATA_KEY)
-    ]
+_DISPATCH = "call_mcp_tool"
+_DISPATCHED = "talon_dispatched_mcp"
 
 
 def deferred_mcp_middleware(
@@ -57,36 +50,24 @@ def deferred_mcp_middleware(
     enabled: bool,
     eager_tool_limit: int = 0,
 ) -> DeferredMCPMiddleware | None:
-    """Install local discovery only when the eligible catalog exceeds the eager limit."""
+    """Use the dispatcher for MCP tools unless eager binding is explicitly configured."""
     if not enabled:
         return None
-    tools = list(tools)
-    if len(_ordinary_mcp_tools(tools)) <= eager_tool_limit:
-        return None
-    return DeferredMCPMiddleware(tools)
-
-
-def _merge_selections(current: dict[str, int] | list[str], added: dict[str, int]) -> dict[str, int]:
-    merged = dict.fromkeys(current, 0) if isinstance(current, list) else current.copy()
-    for name, turn in added.items():
-        merged[name] = max(merged.get(name, turn), turn)
-    return merged
-
-
-class _DeferredMCPState(AgentState):
-    talon_mcp_selection: NotRequired[
-        Annotated[dict[str, int] | list[str], PrivateStateAttr, _merge_selections]
+    entries = [
+        item
+        for item in tools
+        if isinstance(item, BaseTool) and (item.metadata or {}).get(MCP_TOOL_METADATA_KEY)
     ]
-    talon_mcp_operator_turn: NotRequired[Annotated[int, PrivateStateAttr]]
-    talon_mcp_operator_message: NotRequired[Annotated[str, PrivateStateAttr]]
+    if len(entries) <= eager_tool_limit:
+        return None
+    return DeferredMCPMiddleware(entries)
 
 
 @dataclass
 class DeferredMCPTurn:
-    """Hold the last model binding for one invocation."""
+    """Hold the MCP names allowed by the last model request."""
 
-    active: frozenset[str] = frozenset()
-    available: frozenset[str] | None = None
+    available: frozenset[str] = frozenset()
 
 
 DEFERRED_MCP_TURN: ContextVar[DeferredMCPTurn | None] = ContextVar(
@@ -94,36 +75,43 @@ DEFERRED_MCP_TURN: ContextVar[DeferredMCPTurn | None] = ContextVar(
 )
 
 
-class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
-    """Discover and select ordinary MCP tools without binding their schemas upfront."""
+class DeferredMCPMiddleware(AgentMiddleware):
+    """Expose a stable MCP interface and route calls before hooks and approval."""
 
-    state_schema = _DeferredMCPState
-
-    def __init__(self, tools: Iterable[object]) -> None:
+    def __init__(self, tools: Iterable[BaseTool]) -> None:
         super().__init__()
         self.catalog: dict[str, list[str]] = {}
-        self.names: set[str] = set()
+        self._entries = {item.name: item for item in tools}
+        self.names = frozenset(self._entries)
         eligible = []
-        for item in _ordinary_mcp_tools(tools):
+        for item in self._entries.values():
             server = (item.metadata or {}).get("_deepagents_talon_mcp_server", "MCP")
             self.catalog.setdefault(server, []).append(item.name)
-            self.names.add(item.name)
             eligible.append((item, server))
-        self.tools = (
-            [self._list_tool(), self._search_tool(eligible), self._select_tool()]
-            if eligible
-            else []
-        )
+        self.tools = [self._list_tool(eligible), self._describe_tool(), self._call_tool()]
 
-    def _visible_names(self) -> set[str] | frozenset[str]:
+    def _visible_names(self) -> frozenset[str]:
         turn = DEFERRED_MCP_TURN.get()
-        return turn.available if turn is not None and turn.available is not None else self.names
+        return turn.available if turn else frozenset()
 
-    def _list_tool(self) -> BaseTool:
+    def _list_tool(self, eligible: list[tuple[BaseTool, str]]) -> BaseTool:
+        index = MCPKeywordIndex(eligible)
+
         @tool
-        def list_mcp_tools() -> dict[str, list[str]]:
-            """List exact MCP tool names by server. Use select_mcp_tools before calling them."""
+        def list_mcp_tools(
+            query: str | None = None, limit: int = 5
+        ) -> dict[str, list[str]] | list[dict[str, str]]:
+            """List MCP tool names by server, or search by keyword for up to limit matches.
+
+            Prefix required keywords with +. Use describe_mcp_tools for input schemas.
+            """
             visible = self._visible_names()
+            if query is not None:
+                if visible == self.names:
+                    return index.search(query, limit)
+                return MCPKeywordIndex(
+                    [(item, server) for item, server in eligible if item.name in visible]
+                ).search(query, limit)
             return {
                 server: matches
                 for server, names in self.catalog.items()
@@ -132,90 +120,94 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
 
         return list_mcp_tools
 
-    def _search_tool(self, eligible: list[tuple[BaseTool, str]]) -> BaseTool:
-        index = MCPKeywordIndex(eligible)
-
+    def _describe_tool(self) -> BaseTool:
         @tool
-        def search_mcp_tools(query: str, limit: int = 5) -> list[dict[str, str]]:
-            """Find MCP tools by keyword (+term is required), then use select_mcp_tools."""
+        def describe_mcp_tools(names: list[str]) -> dict[str, object]:
+            """Get descriptions and input schemas for exact MCP tool names."""
             visible = self._visible_names()
-            if visible == self.names:
-                return index.search(query, limit)
-            return MCPKeywordIndex(
-                [(item, server) for item, server in eligible if item.name in visible]
-            ).search(query, limit)
-
-        return search_mcp_tools
-
-    def _select_tool(self) -> BaseTool:
-        @tool
-        async def select_mcp_tools(names: list[str], runtime: ToolRuntime) -> Command:
-            """Load exact tool names from search or listing on the next request."""
-            selected = runtime.state.get("talon_mcp_selection", {})
-            visible = self._visible_names()
-            results = {
-                name: "unavailable"
-                if name not in visible
-                else "already selected"
-                if name in selected
-                else "selected"
-                for name in dict.fromkeys(names)
-            }
-            return Command(
-                update={
-                    "talon_mcp_selection": {
-                        name: runtime.state.get("talon_mcp_operator_turn", 0)
-                        for name, result in results.items()
-                        if result != "unavailable"
-                    },
-                    "messages": [
-                        ToolMessage(content=json.dumps(results), tool_call_id=runtime.tool_call_id)
-                    ],
+            return {
+                "tools": {
+                    name: self._describe(name) if name in visible else {"status": "unavailable"}
+                    for name in dict.fromkeys(names)
                 }
-            )
+            }
 
-        return select_mcp_tools
+        return describe_mcp_tools
 
-    async def abefore_agent(
-        self, state: _DeferredMCPState, runtime: Runtime
-    ) -> dict[str, int | str] | None:
+    def _describe(self, name: str) -> dict[str, object]:
+        entry = self._entries[name]
+        return {"description": entry.description, "input_schema": _input_schema(entry)}
+
+    @staticmethod
+    def _call_tool() -> BaseTool:
+        @tool
+        def call_mcp_tool(name: str, arguments: dict[str, object]) -> str:
+            """Call an MCP tool by exact name with an arguments object.
+
+            Use list_mcp_tools to find names and describe_mcp_tools if you need the schema.
+            """
+            del name, arguments
+            return "MCP dispatch is unavailable."
+
+        return call_mcp_tool
+
+    def _dispatch_error(self, call: ToolCall) -> str | None:
+        args = call["args"]
+        name, arguments = args.get("name"), args.get("arguments")
+        if not isinstance(name, str) or not isinstance(arguments, dict):
+            return "Provide an exact MCP tool name and an arguments object."
+        if name not in self._visible_names():
+            return f"MCP tool {name!r} is unavailable. Use list_mcp_tools to find available tools."
+        return _argument_error(self._entries[name], arguments)
+
+    async def aafter_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:
+        """Route valid calls under their real names before hooks and approval run."""
         del runtime
         message = next(
-            (item for item in reversed(state["messages"]) if isinstance(item, HumanMessage)), None
+            (msg for msg in reversed(state["messages"]) if isinstance(msg, AIMessage)), None
         )
-        if (
-            message is None
-            or message.additional_kwargs.get("talon_history_source") != "user"
-            or message.id is None
-            or message.id == state.get("talon_mcp_operator_message")
-        ):
+        if message is None or not message.tool_calls:
             return None
+        ids = Counter(call.get("id") for call in message.tool_calls)
+        routed = {
+            call_id: call["args"]["name"]
+            for call in message.tool_calls
+            if call["name"] == _DISPATCH
+            and (call_id := call.get("id"))
+            and ids[call_id] == 1
+            and self._dispatch_error(call) is None
+        }
+        extras = message.additional_kwargs.copy()
+        if not routed and _DISPATCHED not in extras:
+            return None
+        extras[_DISPATCHED] = routed
+        calls = [
+            {**call, "name": routed[call_id], "args": call["args"]["arguments"]}
+            if (call_id := call.get("id")) in routed
+            else call
+            for call in message.tool_calls
+        ]
         return {
-            "talon_mcp_operator_turn": state.get("talon_mcp_operator_turn", 0) + 1,
-            "talon_mcp_operator_message": message.id,
+            "messages": [
+                message.model_copy(update={"tool_calls": calls, "additional_kwargs": extras})
+            ]
         }
 
-    async def abefore_model(
-        self, state: _DeferredMCPState, runtime: Runtime
-    ) -> dict[str, Overwrite] | None:
-        del runtime
-        selected = state.get("talon_mcp_selection", {})
-        turn = state.get("talon_mcp_operator_turn", 0)
-        ages = dict.fromkeys(selected, turn) if isinstance(selected, list) else selected
-        eligible = {
-            name: last_used
-            for name, last_used in ages.items()
-            if name in self.names and turn - last_used < _IDLE_OPERATOR_TURNS
-        }
-        return {"talon_mcp_selection": Overwrite(eligible)} if eligible != selected else None
-
-    def is_pending(self, name: str) -> bool:
-        """Check whether a deferred name was absent from the last model binding."""
-        turn = DEFERRED_MCP_TURN.get()
-        return name in self.names and (turn is None or name not in turn.active)
+    def _is_unrouted(self, name: str, request: ToolCallRequest) -> bool:
+        """Identify MCP calls that did not come through the dispatcher."""
+        if name not in self.names:
+            return False
+        message = next(
+            (msg for msg in reversed(request.state["messages"]) if isinstance(msg, AIMessage)), None
+        )
+        return (
+            message is None
+            or message.additional_kwargs.get(_DISPATCHED, {}).get(request.tool_call["id"]) != name
+            or name not in self._visible_names()
+        )
 
     def guard_approval(self, *, config: bool | InterruptOnConfig) -> InterruptOnConfig:
-        """Keep the existing approval predicate for tools actually bound to the model."""
+        """Keep the target's existing approval predicate for routed calls."""
         policy: InterruptOnConfig = (
             config.copy()
             if isinstance(config, dict)
@@ -224,7 +216,7 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         when = policy.get("when")
 
         def required(request: ToolCallRequest) -> bool:
-            return not self.is_pending(request.tool_call["name"]) and (
+            return not self._is_unrouted(request.tool_call["name"], request) and (
                 when is None or when(request)
             )
 
@@ -232,24 +224,22 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         return policy
 
     def bind_request(self, request: ModelRequest, *, record: bool = True) -> ModelRequest:
-        """Filter deferred schemas, recording the model binding only on dispatch."""
-        tools = []
-        deferred = {}
-        for item in request.tools:
-            if isinstance(item, BaseTool) and item.name in self.names:
-                deferred[item.name] = item
-            else:
-                tools.append(item)
-        if (turn := DEFERRED_MCP_TURN.get()) is not None:
-            selected = request.state.get("talon_mcp_selection", {})
-            bindings = [deferred[name] for name in selected if name in deferred]
-            if record:
-                turn.available = frozenset(deferred)
-                turn.active = frozenset(item.name for item in bindings)
-            tools.extend(bindings)
-        if not deferred:
+        """Bind only the MCP interface and remember the visible targets for this request."""
+        visible = frozenset(
+            item.name
+            for item in request.tools
+            if isinstance(item, BaseTool) and item.name in self.names
+        )
+        if record and (turn := DEFERRED_MCP_TURN.get()) is not None:
+            turn.available = visible
+        tools = [
+            item
+            for item in request.tools
+            if not isinstance(item, BaseTool) or item.name not in visible
+        ]
+        if not visible:
             tools = [item for item in tools if item not in self.tools]
-        return request.override(tools=tools)
+        return request.override(tools=tools, messages=_restore_dispatch_history(request.messages))
 
     async def awrap_model_call(
         self,
@@ -263,23 +253,69 @@ class DeferredMCPMiddleware(AgentMiddleware[_DeferredMCPState]):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
     ) -> ToolMessage | Command:
-        name = request.tool_call["name"]
-        if self.is_pending(name):
-            return ToolMessage(
-                content=f"Select {name} with select_mcp_tools before calling it.",
-                name=name,
-                tool_call_id=request.tool_call["id"],
-                status="error",
-            )
-        result = await handler(request)
-        if name not in self.names or not isinstance(result, ToolMessage):
-            return result
-        return Command(
-            update={
-                "talon_mcp_selection": {name: request.state.get("talon_mcp_operator_turn", 0)},
-                "messages": [result],
-            }
-        )
+        call = request.tool_call
+        name = call["name"]
+        if name == _DISPATCH:
+            error = self._dispatch_error(call) or "Provide a unique MCP tool call ID."
+        elif self._is_unrouted(name, request):
+            error = f"Use {_DISPATCH} to call {name}."
+        elif name in self.names:
+            error = _argument_error(self._entries[name], call["args"])
+        else:
+            return await handler(request)
+        if error:
+            return ToolMessage(content=error, name=name, tool_call_id=call["id"], status="error")
+        return await handler(request)
+
+
+def _input_schema(entry: BaseTool) -> dict[str, object]:
+    schema = entry.tool_call_schema
+    if isinstance(schema, dict):
+        return schema
+    if issubclass(schema, BaseModel):
+        return schema.model_json_schema()
+    return schema.schema()
+
+
+def _argument_error(entry: BaseTool, arguments: dict[str, object]) -> str | None:
+    normalized = _normalize_mcp_arguments(arguments, entry.args_schema)
+    try:
+        schema = _input_schema(entry)
+        validator = validator_for(schema)(schema, registry=Registry())
+        error = next(iter(validator.iter_errors(normalized)), None)
+    except Exception:  # noqa: BLE001  # Defer unsupported schemas to the MCP server.
+        return None
+    if error is not None:
+        return f"Invalid arguments for {entry.name!r} at {error.json_path}: {error.message}"
+    return None
+
+
+def _restore_dispatch_history(messages: list[AnyMessage]) -> list[AnyMessage]:
+    restored = []
+    routed = {}
+    for original in messages:
+        message = original
+        if isinstance(message, AIMessage):
+            extras = message.additional_kwargs.copy()
+            routed = extras.pop(_DISPATCHED, {})
+            if routed:
+                calls = [
+                    {
+                        **call,
+                        "name": _DISPATCH,
+                        "args": {"name": call["name"], "arguments": call["args"]},
+                    }
+                    if call.get("id") in routed
+                    else call
+                    for call in message.tool_calls
+                ]
+                message = message.model_copy(
+                    update={"tool_calls": calls, "additional_kwargs": extras}
+                )
+        elif isinstance(message, ToolMessage) and message.tool_call_id in routed:
+            message = message.model_copy(update={"name": _DISPATCH})
+        restored.append(message)
+    return restored
 
 
 def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:
@@ -289,7 +325,9 @@ def _preserve_mcp_schemas(request: ModelRequest) -> ModelRequest:
         return request
     tools = []
     for item in request.tools:
-        if isinstance(item, BaseTool) and (item.metadata or {}).get(MCP_TOOL_METADATA_KEY):
+        if isinstance(item, BaseTool) and (
+            item.name == _DISPATCH or (item.metadata or {}).get(MCP_TOOL_METADATA_KEY)
+        ):
             tools.append(convert_to_openai_tool(item, strict=False))
         else:
             tools.append(item)

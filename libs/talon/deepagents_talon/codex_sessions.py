@@ -24,15 +24,19 @@ import asyncio
 import html
 import json
 import logging
+import os
 import re
 import shutil
 import time
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
+from enum import Enum, auto
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID, uuid4
 
+import aiohttp
 from langchain.tools import ToolRuntime  # noqa: TC002  # tool schemas inspect injected annotations
 from langchain_core.tools import BaseTool, tool
 
@@ -61,7 +65,9 @@ _MAX_READ_FAILURES = 3
 _RPC_SECONDS = 15.0
 _QUEUE_SECONDS = 30.0
 _REPLY_SECONDS = 3600.0
+_INTERRUPTION_GRACE_SECONDS = 60.0
 _POLL_SECONDS = 3.0
+_CLIENT_INFO = {"name": "deepagents_talon", "version": "0.1.0"}
 _MARKER = "Talon request ID: "
 _TAG = "codex_session_message"
 _RELAY_TAG = "talon-relayed-message"
@@ -154,7 +160,7 @@ class _AppServer:
             {
                 "id": self._next_id,
                 "method": "initialize",
-                "params": {"clientInfo": {"name": "deepagents_talon", "version": "0.1.0"}},
+                "params": {"clientInfo": _CLIENT_INFO},
             },
         )
         await self._response(process, self._next_id)
@@ -223,15 +229,55 @@ def _session(entry: object) -> CodexSession | None:
     return CodexSession(thread_id, name, cwd)
 
 
-def _reply(turn: object, marker: str) -> tuple[bool, str] | None:
+def _turn_params(thread_id: str) -> dict[str, object]:
+    return {"threadId": thread_id, "limit": 20, "itemsView": "summary"}
+
+
+async def _daemon_turns(thread_id: str) -> dict[str, object]:
+    """Ask the daemon that handles `queue --resume` for its live view."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    socket = home / "app-server-control" / "app-server-control.sock"
+    async with (
+        asyncio.timeout(_RPC_SECONDS),
+        aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket))) as session,
+        session.ws_connect("http://localhost/", max_msg_size=_MAX_LINE_BYTES) as ws,
+    ):
+        await _rpc(ws, 1, "initialize", {"clientInfo": _CLIENT_INFO})
+        await ws.send_json({"method": "initialized"})
+        return await _rpc(ws, 2, "thread/turns/list", _turn_params(thread_id))
+
+
+async def _rpc(
+    ws: aiohttp.ClientWebSocketResponse, request_id: int, method: str, params: dict[str, object]
+) -> dict[str, object]:
+    await ws.send_json({"id": request_id, "method": method, "params": params})
+    for _ in range(_MAX_NOTIFICATIONS):
+        payload = await ws.receive_json()
+        if isinstance(payload, dict) and payload.get("id") == request_id:
+            if isinstance(result := payload.get("result"), dict):
+                return result
+            break
+    msg = "Codex daemon did not return a result."
+    raise RuntimeError(msg)
+
+
+class _Pending(Enum):
+    RUNNING = auto()
+    POSSIBLY_INTERRUPTED = auto()
+
+
+def _reply(turn: object, marker: str) -> str | _Pending | None:
     if not isinstance(turn, dict) or not isinstance(turn.get("items"), list):
         return None
     items = turn["items"]
     if not any(_is_request(item, marker) for item in items):
         return None
     status = turn.get("status")
+    # A separate app server can report a still-running turn as interrupted.
+    if status == "interrupted" and turn.get("completedAt") is None:
+        return _Pending.POSSIBLY_INTERRUPTED
     if status not in {"completed", "failed", "interrupted"}:
-        return (False, "")
+        return _Pending.RUNNING if status == "inProgress" else None
     answers = [
         item.get("text")
         for item in items
@@ -241,16 +287,29 @@ def _reply(turn: object, marker: str) -> tuple[bool, str] | None:
         and isinstance(item.get("text"), str)
     ]
     if status == "completed" and answers:
-        return (True, str(answers[-1]))
-    return (True, f"Codex turn ended with status {status} without a final reply.")
+        return str(answers[-1])
+    return f"Codex turn ended with status {status} without a final reply."
 
 
-def _turns(result: dict[str, object]) -> list[object]:
+def _find_reply(result: dict[str, object], marker: str) -> str | _Pending | None:
     turns = result.get("data")
     if not isinstance(turns, list):
         msg = "Codex returned an invalid turn list."
         raise TypeError(msg)
-    return turns
+    return next((match for turn in turns if (match := _reply(turn, marker)) is not None), None)
+
+
+async def _confirm_interruption(thread_id: str, marker: str) -> str | None:
+    """Keep waiting only if the daemon still sees this request in progress."""
+    try:
+        match = _find_reply(await _daemon_turns(thread_id), marker)
+    except aiohttp.ClientError, RuntimeError, TimeoutError, OSError, ValueError, TypeError:
+        match = None
+    if match is _Pending.RUNNING:
+        return None
+    if isinstance(match, str):
+        return match
+    return "Codex reported an interrupted turn. Could not confirm it was still running."
 
 
 def _is_request(item: object, marker: str) -> bool:
@@ -437,32 +496,26 @@ class CodexSessions:
         return _RESUME_FAILED not in text
 
     async def _watch(self, owner: str, target: CodexSession, marker: str) -> None:
+        if self._client is None:
+            self._deliver(owner, target, "Could not read the Codex session reply.")
+            return
         deadline = self._clock() + _REPLY_SECONDS
+        check_at = None
         failures = 0
         while self._clock() < deadline and self._background.expects(owner):
             try:
-                result = (
-                    await self._client.request(
-                        "thread/turns/list",
-                        {
-                            "threadId": target.id,
-                            "limit": 20,
-                            "itemsView": "summary",
-                        },
-                    )
-                    if self._client is not None
-                    else {}
-                )
-                match = next(
-                    (
-                        found
-                        for turn in _turns(result)
-                        if (found := _reply(turn, marker)) is not None
-                    ),
-                    None,
-                )
-                if match is not None and match[0]:
-                    self._deliver(owner, target, match[1])
+                result = await self._client.request("thread/turns/list", _turn_params(target.id))
+                reply = _find_reply(result, marker)
+                if reply is _Pending.POSSIBLY_INTERRUPTED:
+                    if check_at is None:
+                        check_at = self._clock() + _INTERRUPTION_GRACE_SECONDS
+                    elif self._clock() >= check_at:
+                        reply = await _confirm_interruption(target.id, marker)
+                        check_at = None
+                else:
+                    check_at = None
+                if isinstance(reply, str):
+                    self._deliver(owner, target, reply)
                     return
                 failures = 0
             except RuntimeError, TimeoutError, OSError, ValueError, TypeError:

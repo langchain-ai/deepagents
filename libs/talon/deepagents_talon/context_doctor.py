@@ -27,7 +27,7 @@ from deepagents_talon.mcp_middleware import (
 from deepagents_talon.memory import TalonMemoryMiddleware
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Mapping
 
     from deepagents.backends.protocol import BackendProtocol
 
@@ -39,7 +39,6 @@ _MAX_MESSAGES = 10_000
 def _active_tools(
     graph: object,
     deferred: frozenset[str],
-    values: Mapping[str, object],
 ) -> tuple[list[ToolEntry] | None, str]:
     entries = collect_tools_from_agent(graph)
     if not entries:
@@ -51,15 +50,13 @@ def _active_tools(
         if isinstance(tool, BaseTool) and (tool.metadata or {}).get(MCP_TOOL_METADATA_KEY)
     ]
     hidden = {tool.name for tool in mcp if (tool.metadata or {}).get(MCP_SKILL_ONLY_METADATA_KEY)}
-    selected = cast("Iterable[str]", values.get("talon_mcp_selection", []))
-    pending = deferred.difference(selected)
-    excluded = hidden | pending
+    excluded = hidden | deferred
     active = [entry for entry in entries if entry.name not in excluded]
     details = []
     if mcp:
         details.append(f"active MCP tools: {sum(tool.name not in excluded for tool in mcp)}")
-    if pending:
-        details.append(f"deferred MCP tools: {len(pending)}")
+    if deferred:
+        details.append(f"deferred MCP tools: {len(deferred)}")
     if hidden:
         details.append(f"skill-only tools: {len(hidden)}")
     return active, ", ".join(details)
@@ -74,7 +71,7 @@ class ContextDoctor:
         system_prompt: Resolved authored system instructions.
         skills: Configured skill sources, in precedence order.
         memory: Configured memory paths.
-        deferred_mcp_names: MCP schemas omitted until the model selects them.
+        deferred_mcp_names: MCP schemas returned by discovery instead of bound to the model.
     """
 
     backend: BackendProtocol
@@ -105,7 +102,6 @@ class ContextDoctor:
             _active_tools,
             graph,
             self.deferred_mcp_names,
-            values,
         )
         conversation, provider = await asyncio.to_thread(_usage, values)
         report = build_context_doctor_report(

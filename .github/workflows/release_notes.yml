@@ -19,12 +19,24 @@ on:
     types: [ready_for_review]
   issue_comment:
     types: [created]
+  # Dispatched by release_notes_check.yml when a release-please rebuild dropped an
+  # applied draft that still covers the package. Runs the apply job only.
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Release PR number to re-apply curated notes to"
+        required: true
+        type: string
+      head:
+        description: "Release PR head SHA the check validated; the run skips if the PR moved"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-notes-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: release-notes-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
   cancel-in-progress: false
 
 jobs:
@@ -38,6 +50,7 @@ jobs:
     # that could never have triggered an action.
     if: >-
       github.event_name == 'pull_request_target' ||
+      github.event_name == 'workflow_dispatch' ||
       (github.event.issue.pull_request &&
         contains(github.event.comment.body, '@release-bot') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
@@ -188,6 +201,12 @@ jobs:
                 '' }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
+          # The draft runs synchronously (execFileSync) for up to several minutes,
+          # so the GitHub calls after it can hit a pooled connection the server
+          # already closed ("other side closed", surfaced as a 500). Without
+          # retries that throws away a finished draft. postDraft upserts its
+          # marked comment, so retrying is safe.
+          retries: 3
           script: |
             const { execFileSync } = require('node:child_process');
             const { draftWithRetries, parseOverrideComment } = require('./trusted-source/.github/scripts/release/release-notes.js');
@@ -269,6 +288,7 @@ jobs:
           CHECKOUT_TRUSTED_OUTCOME: ${{ steps.checkout-trusted.outcome }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
+          retries: 3
           script: |
             const number = Number(process.env.PR_NUMBER);
             const details = process.env.POST_ERROR
@@ -307,9 +327,10 @@ jobs:
           echo "::error::Curated release-note drafting failed; see the PR comment and earlier step logs."
           exit 1
 
-  # Runs for a manual `@release-bot apply`, and automatically after every
+  # Runs for a manual `@release-bot apply`, automatically after every
   # successful draft (automatic or manual) so the common no-edit path needs no
-  # second command. Maintainers can still edit the draft comment afterwards and
+  # second command, and when the curated-notes check dispatches a re-apply after
+  # a release-please rebuild dropped an applied draft. Maintainers can still edit the draft comment afterwards and
   # run `@release-bot apply` to re-apply; the merge gate fails until they do.
   apply:
     name: Apply curated release notes

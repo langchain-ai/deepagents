@@ -40,7 +40,6 @@ from deepagents.middleware.summarization import (
     _cutoff_message_id,
     compute_summarization_defaults,
 )
-from langchain.agents.middleware.internal_call_transformer import internal_call_metadata
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     ExtendedModelResponse,
@@ -441,10 +440,10 @@ class _PromptSharingSummarization(SummarizationMiddleware):
 def _summary_call() -> Generator[None]:
     """Tag the model call as an internal summary, so it is neither streamed nor kept.
 
-    Planner goals are left out, so the summary instructions stay the model's last input.
+    Do not append a fresh goals snapshot after the summary instructions.
     """
     extra: RunnableConfig = {
-        "metadata": {"lc_source": "summarization", **internal_call_metadata()},
+        "metadata": {"lc_source": "summarization"},
         "tags": [TAG_NOSTREAM],
     }
     token = var_child_runnable_config.set(merge_configs(ensure_config(), extra))
@@ -483,7 +482,7 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         startup: Returns the startup model the default summarizer sizes against.
             Called on first use, so building the graph builds no model.
         backend: Backend the summarizer offloads evicted history to.
-        deferred: Main-agent tool selection used to estimate request size.
+        deferred: Main-agent MCP tool filtering used to estimate request size.
     """
 
     state_schema = SummarizationState
@@ -536,7 +535,7 @@ class SelectedModelSummarization(AgentMiddleware[Any, Any, Any]):
         if self._deferred is None or _IN_SUBAGENT.get():
             return await summarizer.awrap_model_call(request, handler)
 
-        # Downstream middleware can narrow the catalog before discovery binds it.
+        # Downstream middleware can narrow the catalog before discovery exposes it.
         return await summarizer.awrap_model_call(
             self._deferred.bind_request(request, record=False),
             lambda compacted: handler(compacted.override(tools=request.tools)),

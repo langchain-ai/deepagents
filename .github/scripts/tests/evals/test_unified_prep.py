@@ -128,19 +128,20 @@ def test_derive_impl_sets_new_graph_is_selectable():
     assert "foo" in code
     assert "tau3" not in code
 
-def test_native_harbor_impls_accept_all_categories_and_match_provider(tmp_path, monkeypatch):
+def test_native_harbor_impls_accept_all_categories_and_warn_on_provider(tmp_path, monkeypatch, capsys):
     import pytest
 
     monkeypatch.setenv("UNIFIED_PROFILE", "lite")
     monkeypatch.setenv("UNIFIED_CATEGORIES", "autonomous")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    for impl, model in (("codex", "openai:gpt-5.6-sol"), ("claude-code", "anthropic:claude-sonnet-5"), ("pi", "anthropic:claude-sonnet-5")):
+    for impl, model in (("codex", "openai:gpt-5.6-sol"), ("claude-code", "anthropic:claude-sonnet-5"), ("pi", "anthropic:claude-sonnet-5"), ("copilot-cli", "openai:gpt-5.6-sol")):
         monkeypatch.setenv("UNIFIED_AGENT_IMPLS", impl)
         monkeypatch.setenv("UNIFIED_MODELS", model)
         assert up.main() == 0
         monkeypatch.setenv("UNIFIED_MODELS", "google_genai:gemini-2.5-pro")
-        with pytest.raises(SystemExit, match="requires an .* model"):
-            up.main()
+        capsys.readouterr()
+        assert up.main() == 0
+        assert f"::warning::{impl} is known to run" in capsys.readouterr().out
         monkeypatch.setenv("UNIFIED_MODELS", model)
         monkeypatch.setenv("UNIFIED_CATEGORIES", "autonomous,conversation,context,research")
         assert up.main() == 0
@@ -151,24 +152,25 @@ def test_native_harbor_impls_accept_all_categories_and_match_provider(tmp_path, 
         monkeypatch.delenv("UNIFIED_BRANCHES")
 
 
-def test_claude_code_rejects_minimal_reasoning_effort(tmp_path, monkeypatch):
+def test_native_impls_reject_minimal_reasoning_effort(tmp_path, monkeypatch):
     import pytest
 
     monkeypatch.setenv("UNIFIED_PROFILE", "lite")
     monkeypatch.setenv("UNIFIED_CATEGORIES", "autonomous")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    monkeypatch.setenv("UNIFIED_AGENT_IMPLS", "claude-code")
     monkeypatch.setenv("UNIFIED_MODELS", "anthropic:claude-sonnet-5")
-    monkeypatch.setenv("UNIFIED_REASONING_EFFORT", "minimal")
-    with pytest.raises(SystemExit, match="reasoning_effort=minimal"):
-        up.main()
-    monkeypatch.setenv("UNIFIED_REASONING_EFFORT", "high")
-    assert up.main() == 0
+    for impl in ("claude-code", "copilot-cli"):
+        monkeypatch.setenv("UNIFIED_AGENT_IMPLS", impl)
+        monkeypatch.setenv("UNIFIED_REASONING_EFFORT", "minimal")
+        with pytest.raises(SystemExit, match=f"{impl} does not support reasoning_effort=minimal"):
+            up.main()
+        monkeypatch.setenv("UNIFIED_REASONING_EFFORT", "high")
+        assert up.main() == 0
 
 
 def test_module_impl_sets_match_registry():
-    assert up.KNOWN_AGENT_IMPLS == {"bare", "dcode", "tau3", "codex", "claude-code", "pi"}
-    assert up.CODE_AGENT_IMPLS == {"bare", "dcode", "codex", "claude-code", "pi"}
+    assert up.KNOWN_AGENT_IMPLS == {"bare", "dcode", "tau3", "codex", "claude-code", "pi", "copilot-cli"}
+    assert up.CODE_AGENT_IMPLS == {"bare", "dcode", "codex", "claude-code", "pi", "copilot-cli"}
 
 def test_main_rejects_invalid_profile(tmp_path, monkeypatch):
     import pytest

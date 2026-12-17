@@ -28087,6 +28087,54 @@ class TestThreadSwitchPaint:
 
         assert seen == {"spinner_in_view": True, "spinner_during_hook": False}
 
+    async def test_switch_resets_scroll_and_swaps_spinner_for_hint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The cleared chat starts at the top, and the hint replaces the spinner."""
+        app = DeepAgentsApp(thread_id="old-thread")
+        monkeypatch.setattr(app, "_thread_resume_block", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            app, "_offer_thread_cwd_switch", AsyncMock(return_value="continue")
+        )
+        monkeypatch.setattr(
+            app, "_fetch_thread_history_data", AsyncMock(return_value=MagicMock())
+        )
+        monkeypatch.setattr(type(app._hooks), "on_session_end", AsyncMock())
+        monkeypatch.setattr(app, "_reload_hooks", AsyncMock())
+        monkeypatch.setattr(
+            app, "_run_session_start_hook", AsyncMock(return_value=False)
+        )
+        seen: dict[str, object] = {}
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            app._agent = MagicMock()
+            for index in range(40):
+                await app._mount_message(AppMessage(f"old row {index}"))
+            chat = app.query_one("#chat", VerticalScroll)
+            await pilot.pause()
+            chat.scroll_end(animate=False)
+            await pilot.pause()
+            assert chat.scroll_y > 0
+
+            async def load_history(**_kwargs: object) -> None:  # noqa: RUF029
+                seen["scroll_after_clear"] = chat.scroll_y
+
+            async def hint(*_args: object, **_kwargs: object) -> None:  # noqa: RUF029
+                seen["hint_batched"] = app._batch_count > 0
+                seen["spinner_at_hint"] = app._loading_widget is not None
+
+            monkeypatch.setattr(app, "_load_thread_history", load_history)
+            monkeypatch.setattr(app, "_mount_previous_thread_hint", hint)
+
+            await app._resume_owned_thread("new-thread")
+
+        assert seen == {
+            "scroll_after_clear": 0,
+            "hint_batched": True,
+            "spinner_at_hint": True,
+        }
+
     async def test_switch_keeps_old_transcript_until_clear(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

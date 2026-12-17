@@ -10818,6 +10818,11 @@ class DeepAgentsApp(App):
         )
         if banner is not None:
             expires_at = self._status_bar.cache_expires_at if self._status_bar else None
+            if self._thread_switching and expires_at is None:
+                # A switch resets cache state before the new thread's loads.
+                # Keep the bar as is until then, rather than hiding it for a
+                # few frames and shifting the transcript twice.
+                return
             banner.display = (
                 not self._cache_reconciliation_pending
                 and expires_at is not None
@@ -33506,6 +33511,13 @@ class DeepAgentsApp(App):
                     self._queued_widgets.clear()
                     self._sync_status_queued()
                     await self._clear_messages()
+                    # The old scroll offset is past the end of the cleared
+                    # chat; without this the first frame shows empty space
+                    # below the banner until the next layout clamps it.
+                    with suppress(NoMatches, ScreenStackError):
+                        self.query_one("#chat", VerticalScroll).scroll_to(
+                            y=0, animate=False, immediate=True
+                        )
                     await self._set_spinner("Loading thread")
                     self._context_tokens = 0
                     self._tokens_approximate = False
@@ -33540,10 +33552,6 @@ class DeepAgentsApp(App):
                     preloaded_payload=prefetched_payload,
                     resolve_pending_goal=False,
                 )
-                # The transcript is on screen; the hint and session-start hook
-                # below are bookkeeping, so stop showing the thread as loading.
-                await self._set_spinner(None)
-
                 # The switch succeeded: record the thread we just left so a
                 # subsequent bare `/threads -r` steps back to it rather than
                 # resolving `previous == current` and reporting "Already on
@@ -33562,10 +33570,15 @@ class DeepAgentsApp(App):
                 # entirely for a thread the user did no work in — chiefly the
                 # `/clear` then bare `/threads -r` round trip, where the thread
                 # being left was created moments ago and never used.
-                await self._mount_previous_thread_hint(
-                    prev_session_thread,
-                    had_agent_output=previous_thread_has_agent_output,
-                )
+                # The transcript is on screen, so the spinner goes here, before
+                # the session-start hook. Batched with the hint so its row
+                # replaces the spinner's and the transcript moves once.
+                with self.batch_update():
+                    await self._mount_previous_thread_hint(
+                        prev_session_thread,
+                        had_agent_output=previous_thread_has_agent_output,
+                    )
+                    await self._set_spinner(None)
 
                 # Landing on a new thread re-arms the same-thread toast, so stepping
                 # back to a thread and re-selecting it announces itself again.
@@ -33649,6 +33662,8 @@ class DeepAgentsApp(App):
             self._thread_switching = False
             await self._set_spinner(None)
             self._update_status("")
+            # Settle the cache-expired bar held during the switch.
+            self._refresh_cache_expiry_banner()
 
     async def _mount_resume_adoption_failure(
         self, desired: str, reason: str, *, hint: str = ""

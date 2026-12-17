@@ -287,6 +287,13 @@ class _ConversationLock:
     holders: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class _PlannerDelivery:
+    binding: _PlannerBinding
+    text: str
+    metadata: Mapping[str, object]
+
+
 @dataclass(slots=True)
 class _BackgroundRetry:
     attempts: int
@@ -477,7 +484,7 @@ class TalonHost:
             on_cancelled=self._recover_active_planner_thread,
             debounce_seconds=planner_debounce_seconds,
         )
-        self._planner_deliveries: deque[tuple[_PlannerBinding, str]] = deque()
+        self._planner_deliveries: deque[_PlannerDelivery] = deque()
         self._planner_delivery_turns: dict[asyncio.Task[None], str] = {}
         self._planner_delivery_task: asyncio.Task[None] | None = None
         self._approval_broker = _ApprovalBroker()
@@ -1400,7 +1407,17 @@ class TalonHost:
     async def _enqueue_planner_to_main(self, text: str, *, binding: _PlannerBinding) -> str:
         if binding.home is None or not self._planner_binding_is_current(binding):
             return "Planner Home Conversation is unavailable."
-        self._planner_deliveries.append((binding, text))
+        parent = get_current_run_tree()
+        metadata: dict[str, object] = {"planner_delivery": True, "trigger": "planner"}
+        if parent is not None:
+            metadata["planner_source_run_id"] = str(parent.id)
+        tracing_metadata = get_tracing_context().get("metadata") or {}
+        revision_id = (parent.metadata if parent is not None else {}).get(
+            "revision_id", tracing_metadata.get("revision_id")
+        )
+        if revision_id is not None:
+            metadata["revision_id"] = str(revision_id)
+        self._planner_deliveries.append(_PlannerDelivery(binding, text, metadata))
         self._start_planner_delivery_drain()
         return "Queued message for Main Agent in Home Conversation."
 
@@ -1411,6 +1428,7 @@ class TalonHost:
             self._planner_delivery_task = asyncio.create_task(
                 self._drain_planner_deliveries(),
                 name="talon:planner-deliveries",
+                context=Context(),
             )
 
     async def _cancel_planner_deliveries(self) -> bool:
@@ -1458,11 +1476,11 @@ class TalonHost:
 
     async def _drain_planner_deliveries(self) -> None:
         while self._planner_deliveries:
-            binding, text = self._planner_deliveries.popleft()
+            delivery = self._planner_deliveries.popleft()
             try:
-                if not await self._deliver_planner_message(binding, text):
-                    if self._planner_binding_is_current(binding):
-                        self._planner_deliveries.appendleft((binding, text))
+                if not await self._deliver_planner_message(delivery):
+                    if self._planner_binding_is_current(delivery.binding):
+                        self._planner_deliveries.appendleft(delivery)
                     return
             except asyncio.CancelledError:
                 raise
@@ -1474,27 +1492,26 @@ class TalonHost:
         channel: ChannelAdapter,
         provider: str | None,
         home: HomeConversation,
-        text: str,
-        *,
-        binding: _PlannerBinding,
+        delivery: _PlannerDelivery,
     ) -> _BackgroundRoute:
         return _BackgroundRoute(
             channel=channel,
             message=ChannelMessage(
                 conversation_id=home.conversation_id,
-                text=_format_planner_delivery_prompt(text),
+                text=_format_planner_delivery_prompt(delivery.text),
                 sender_id=home.sender_id,
                 metadata={"is_dm": True},
             ),
             conversation_root=home.conversation_root,
             conversation_id=self._agent_conversation_id(home.conversation_root),
             provider=provider,
-            metadata={"planner_delivery": True, "trigger": "planner"},
-            planner_delivery=binding,
+            metadata=delivery.metadata,
+            planner_delivery=delivery.binding,
         )
 
-    async def _deliver_planner_message(self, binding: _PlannerBinding, text: str) -> bool:
+    async def _deliver_planner_message(self, delivery: _PlannerDelivery) -> bool:
         """Process an entry, returning false if Home is blocked and must be reset."""
+        binding = delivery.binding
         home = binding.home
         if home is None or not self._planner_binding_is_current(binding):
             return True
@@ -1509,9 +1526,7 @@ class TalonHost:
                     return True
                 if owner in self._blocked:
                     return False
-                route = self._build_planner_delivery_route(
-                    channel, provider, home, text, binding=binding
-                )
+                route = self._build_planner_delivery_route(channel, provider, home, delivery)
                 delivery_task = await self._replace_agent_turn(route)
             if delivery_task is None:
                 return False

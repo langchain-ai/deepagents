@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool
+from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
+from langsmith import trace, tracing_context
 from pydantic import Field
 
 from deepagents_talon.archive import ScanLimitError, conversation_tools
@@ -697,6 +700,75 @@ async def test_host_end_to_end_handoff_and_global_model_effort_inheritance(
             assert ("dm-home", "Owner update: goal tracked.") in channel.sent
     finally:
         await host.stop()
+
+
+async def test_traced_planner_handoff_creates_a_main_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"}
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    model = _ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call-1",
+                        "name": "message_main_agent",
+                        "args": {"message": "Audit goal recorded."},
+                    }
+                ],
+            ),
+        ],
+    )
+    runtime = DeepAgentRuntime(
+        model=model,
+        env=env,
+        assistant_dir=tmp_path,
+        checkpointer=InMemorySaver(),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+    )
+    channel = _operator_channel("owner-1")
+    config = TalonConfig.from_env(env, base_home=tmp_path)
+    host = TalonHost(config=config, agent=runtime, channels=[channel], planner_debounce_seconds=0)
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on"))
+        with (
+            tracing_context(enabled=True, client=client),
+            trace("wake_dispatch", metadata={"revision_id": "test-revision"}),
+        ):
+            assert host.enqueue_planner_event(PlannerEvent(source="wake", text="Dispatch"))
+        planner = host.planner_runner._task
+        assert planner is not None
+        await asyncio.wait_for(planner, timeout=2)
+        delivery = host._planner_delivery_task
+        assert delivery is not None
+        await asyncio.wait_for(delivery, timeout=2)
+        assert ("dm-home", "done") in channel.sent
+        home = host.planner_state.home
+        assert home is not None
+    finally:
+        await host.stop()
+
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = [call.kwargs for call in client.create_run.call_args_list]
+    (source,) = [run for run in runs if run["name"] == "message_main_agent"]
+    assert source.get("parent_run_id") is not None
+    (main,) = [
+        run
+        for run in runs
+        if run["name"] == "talon_turn" and run["extra"]["metadata"].get("planner_delivery")
+    ]
+    assert main.get("parent_run_id") is None
+    metadata = main["extra"]["metadata"]
+    assert metadata["conversation_id"] == home.conversation_root
+    assert metadata["trigger"] == "planner"
+    assert metadata["planner_source_run_id"] == str(source["id"])
+    assert metadata["revision_id"] == "test-revision"
 
 
 async def test_host_isolates_planner_context_to_home_conversation(tmp_path: Path) -> None:

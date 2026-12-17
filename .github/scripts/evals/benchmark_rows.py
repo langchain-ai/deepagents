@@ -18,9 +18,11 @@ compares the run row with the published results, and `benchmark_publish.py`
 appends both to `src_deepagents_benchmarks` when a PR approving the run with
 `/publish-evals` merges. Branch runs write nothing to BigQuery.
 
-Trial rows are raw facts; scoring rules belong in the dbt models on top. The
-run summary's `score` (mean reward, a trial without one counting as 0) is the
-headline the PR comment and the published results use.
+Scores follow the method on the Deep Agents benchmarks docs page: each
+trial's `score` (see `trial_score`) is averaged within a task, then across
+tasks, and errored trials are left out. The docs also keep only tasks every
+harness for a model scored; that needs every harness's run, so it is left to
+the queries over the published tables.
 """
 
 from __future__ import annotations
@@ -88,6 +90,7 @@ TRIAL_SCHEMA: Schema = (
     ("rewards", "JSON", "NULLABLE"),
     ("criteria_met", "INTEGER", "NULLABLE"),
     ("criteria_total", "INTEGER", "NULLABLE"),
+    ("score", "FLOAT", "NULLABLE"),
     ("error_type", "STRING", "NULLABLE"),
     ("error_message", "STRING", "NULLABLE"),
     ("input_tokens", "INTEGER", "NULLABLE"),
@@ -221,6 +224,35 @@ def trial_row(
     }
 
 
+def trial_score(trial: dict[str, Any], benchmark: str | None) -> float | None:
+    """Return a trial's score as the docs page counts it, or `None` if it errored.
+
+    A trial that errored, even after grading, or has no reward is left out.
+    Harvey LAB scores the fraction of rubric criteria met, since almost no
+    trial meets all of them. APEX-Agents passes a trial only if it meets every
+    criterion. Other benchmarks pass a trial when its reward reaches 1.
+    """
+    if trial["error_type"] or trial["reward"] is None:
+        return None
+    met, total = trial["criteria_met"], trial["criteria_total"]
+    if benchmark == "harvey" and total:
+        return met / total
+    if benchmark == "apex" and total:
+        return float(met == total)
+    return float(trial["reward"] >= 1)
+
+
+def task_mean(trials: list[dict[str, Any]]) -> float | None:
+    """Average the trial scores within each task, then across tasks."""
+    by_task: dict[str, list[float]] = {}
+    for trial in trials:
+        if trial["score"] is not None:
+            by_task.setdefault(trial["task"], []).append(trial["score"])
+    if not by_task:
+        return None
+    return sum(sum(v) / len(v) for v in by_task.values()) / len(by_task)
+
+
 def trial_results(root: Path) -> list[tuple[dict[str, Any], Path]]:
     """Return every trial `result.json` under `root` with its trial directory.
 
@@ -251,10 +283,12 @@ def build_rows(
     root: Path, run: dict[str, Any], prices: dict[str, float] | None
 ) -> list[dict[str, Any]]:
     """Return one trial row per trial under `root`, keyed to the run."""
-    return [
-        _columns(TRIAL_SCHEMA, {**run, **trial_row(result, trial_dir, prices)})
-        for result, trial_dir in trial_results(root)
-    ]
+    rows = []
+    for result, trial_dir in trial_results(root):
+        trial = trial_row(result, trial_dir, prices)
+        trial["score"] = trial_score(trial, run.get("benchmark"))
+        rows.append(_columns(TRIAL_SCHEMA, {**run, **trial}))
+    return rows
 
 
 def _total(trials: list[dict[str, Any]], column: str) -> int | float | None:
@@ -265,12 +299,11 @@ def _total(trials: list[dict[str, Any]], column: str) -> int | float | None:
 
 def run_row(run: dict[str, Any], trials: list[dict[str, Any]]) -> dict[str, Any]:
     """Return the run's row: its columns plus a summary of its trials."""
-    rewards = [t["reward"] for t in trials]
     summary = {
         "n_trials": len(trials),
-        "n_scored": sum(r is not None for r in rewards),
+        "n_scored": sum(t["score"] is not None for t in trials),
         "n_errors": sum(t["error_type"] is not None for t in trials),
-        "score": sum(r or 0 for r in rewards) / len(trials) if trials else None,
+        "score": task_mean(trials),
     }
     for column in ("cost_usd", "input_tokens", "cached_tokens", "output_tokens"):
         summary[column] = _total(trials, column)

@@ -120,6 +120,7 @@ from deepagents_talon.planner import (
     format_planner_worker_event,
     is_planner_dm,
     load_planner_state,
+    planner_owner_requests,
     planner_thread_id,
     save_planner_state,
 )
@@ -331,6 +332,7 @@ class _PendingToolApproval:
     sender_id: str | None
     action_count: int = 1
     planner_binding: _PlannerBinding | None = None
+    planner_summary: str = ""
 
 
 _ApprovalKey = tuple["Literal['main', 'planner']", str]
@@ -1085,7 +1087,14 @@ class TalonHost:
                 if isinstance(self.agent, PlannerWorkerRuntime)
                 else ()
             )
-            return format_planner_status(self._planner_state, wakes=wakes, workers=workers)
+            needs_you: list[str] = []
+            if is_planner_dm(message) and self._is_home_conversation(
+                channel, message, conversation_root=conversation_root, provider=provider
+            ):
+                needs_you = await self._planner_owner_requests(conversation_root)
+            return format_planner_status(
+                self._planner_state, wakes=wakes, workers=workers, needs_you=needs_you
+            )
         if argument == "on":
             return await self._enable_planner(
                 channel, message, conversation_root=conversation_root, provider=provider
@@ -1095,6 +1104,17 @@ class TalonHost:
         if argument == "reset":
             return await self._reset_planner_thread()
         return _PLANNER_USAGE_MESSAGE
+
+    async def _planner_owner_requests(self, conversation_root: str) -> list[str]:
+        binding = self._planner_binding()
+        requests = await asyncio.to_thread(planner_owner_requests, self.config.planner_dir)
+        if not self._planner_binding_is_current(binding):
+            return []
+        items = [f"Last goal update: {request}" for request in requests]
+        pending = self._approval_broker.pending.get(("planner", conversation_root))
+        if pending and pending.planner_binding == binding and not pending.future.done():
+            items.insert(0, pending.planner_summary)
+        return items
 
     async def _enable_planner(
         self,
@@ -3032,6 +3052,11 @@ class TalonHost:
                 sender_id=home.sender_id,
             )
             pending.planner_binding = binding
+            tools = ", ".join(
+                str(action.get("name") or "unknown") for action in approval.action_requests
+            )
+            source = approval.goal or approval.source_label or "Planner"
+            pending.planner_summary = f"{source}: review {tools} on the original approval prompt."
             return await self._await_tool_approval(channel, approval, pending)
 
     async def _await_tool_approval(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import uuid
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -58,9 +59,19 @@ def _rows(
     out: Path,
     model: str = MODEL,
     benchmark: str = "harvey",
+    tasks: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Run the script and return its trial rows."""
+    """Run the script and return its trial rows.
+
+    The docs baseline is replaced by one whose only task set, if any, is
+    `tasks` for this benchmark and model.
+    """
+    baseline = out.parent / "baseline.json"
+    task_sets = {benchmark: {model: tasks}} if tasks else {}
+    baseline.write_text(json.dumps({"results": [], "tasks": task_sets}))
     args = [
+        "--baseline",
+        str(baseline),
         "--results-dir",
         str(root),
         "--out-dir",
@@ -310,3 +321,67 @@ def test_experiment_link_opens_the_comparison_view(mod: ModuleType) -> None:
 def test_failed_experiment_lookup_leaves_the_run_unlinked(mod: ModuleType) -> None:
     # Port 9 (discard) on localhost refuses the connection without the network.
     assert mod.find_experiment("exp", "key", api="http://127.0.0.1:9") == {}
+
+
+def test_run_is_scored_on_its_docs_task_set(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    tokens = {"n_input_tokens": 1_000_000, "n_cache_tokens": 0, "n_output_tokens": 0}
+    for trial, reward in (("a__1", 1.0), ("a__2", 1.0), ("b__1", 0.0), ("c__1", 0.0)):
+        _trial(
+            root,
+            trial,
+            verifier_result={"rewards": {"reward": reward}},
+            agent_result=tokens,
+        )
+    out = tmp_path / "rows"
+
+    _rows(mod, root, out, benchmark="tb4", tasks=["a", "b", "missing"])
+
+    [run] = _read(out / "run.jsonl")
+    # Task c is outside the set; the set's unrun task is not counted.
+    assert (run["n_tasks"], run["score"]) == (2, pytest.approx(0.5))
+    # Every trial costs $5 (1M uncached input at Opus's list price).
+    assert (run["cost_usd"], run["cost_se"]) == (pytest.approx(5.0), 0.0)
+
+
+def test_score_standard_error_holds_the_task_set_fixed(mod: ModuleType) -> None:
+    tasks = [[1.0, 0.0], [1.0]]
+
+    # Task 2's single trial takes task 1's variance (0.5): sqrt(.25 + .5) / 2.
+    assert mod.score_se(tasks) == pytest.approx(0.75**0.5 / 2)
+
+
+def test_harvey_standard_error_uses_the_spread_of_task_means(mod: ModuleType) -> None:
+    trials = [
+        {"task": task, "score": score, "cost_usd": None}
+        for task, score in (("a", 1.0), ("a", 1.0), ("b", 0.5), ("b", 0.5))
+    ]
+
+    harvey = mod.summarize(trials, benchmark="harvey")
+    other = mod.summarize(trials, benchmark="tb4")
+
+    # Task means 1.0 and 0.5: stdev 0.354, over sqrt(2) tasks.
+    assert harvey["score_se"] == pytest.approx(0.25)
+    assert other["score_se"] == 0.0
+
+
+def test_trial_row_links_the_langsmith_trace(mod: ModuleType, tmp_path: Path) -> None:
+    root = tmp_path / "shards"
+    _trial(root, "memo__abc", config={"job_id": "job-1"})
+    _trial(root, "memo__def")
+
+    traced, untraced = _rows(mod, root, tmp_path / "rows")
+
+    # The id Harbor's LangSmith plugin gives the trial's root run.
+    key = "harbor-langsmith:job-1:trial:memo__abc"
+    assert traced["langsmith_trace_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+    assert untraced["langsmith_trace_id"] is None
+
+
+def test_docs_baseline_scores_every_task_set(mod: ModuleType) -> None:
+    baseline = json.loads(mod.BASELINE_PATH.read_text())
+
+    for row in baseline["results"]:
+        tasks = mod.task_set(baseline, row["benchmark"], row["model"])
+        assert tasks is not None
+        assert row["n_tasks"] == len(tasks)

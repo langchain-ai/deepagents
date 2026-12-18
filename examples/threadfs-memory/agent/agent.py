@@ -35,9 +35,11 @@ session_date. Search them with shell commands (ls, grep, rg, cat, ...) through `
 Answer concisely. If the past sessions don't hold the answer, say so."""
 
 SQL_PROMPT = """You answer the user's questions using your past conversations with them.
-/threads.sqlite is a read-only SQLite database of your past sessions with one table:
-messages(session_id, session_date, role, content, idx), one row per message, idx being its
-position in the session. Query it with `sqlite3 -readonly /threads.sqlite "<sql>"` through `execute`.
+/threads.sqlite is a read-only SQLite database of your past sessions: messages(session_id,
+session_date, role, content, idx) has one row per message, idx being its position in the session,
+and messages_fts is an FTS5 index over the same rows, e.g. `SELECT session_date, role, content FROM
+messages_fts WHERE messages_fts MATCH 'degree OR graduat*' ORDER BY rank LIMIT 10`.
+Query it with `sqlite3 -readonly /threads.sqlite "<sql>"` through `execute`.
 Answer concisely. If the past sessions don't hold the answer, say so."""
 
 # LongMemEval's chain-of-thought reader prompt (src/generation/run_generation.py), verbatim; the
@@ -117,12 +119,16 @@ async def sessions() -> list[tuple[str, str, list[dict]]]:
 
 
 def write_sqlite(rows: list[tuple[str, str, list[dict]]]) -> None:
-    """Write sessions to /threads.sqlite as one read-only `messages` table."""
+    """Write sessions to /threads.sqlite as a read-only `messages` table plus its FTS5 index `messages_fts`."""
     with closing(sqlite3.connect(DATABASE)) as db:
         db.execute("CREATE TABLE messages (session_id TEXT, session_date TEXT, role TEXT, content TEXT, idx INTEGER)")
         db.executemany(
             "INSERT INTO messages VALUES (?, ?, ?, ?, ?)",
             [(sid, date, t["role"], t["content"], idx) for sid, date, turns in rows for idx, t in enumerate(turns)],
         )
+        db.execute(
+            "CREATE VIRTUAL TABLE messages_fts USING fts5(content, session_id UNINDEXED, session_date UNINDEXED, role UNINDEXED, content='messages')"
+        )
+        db.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
         db.commit()
     DATABASE.chmod(0o444)

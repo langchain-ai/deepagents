@@ -13,7 +13,7 @@ task run in a LangSmith sandbox, and each arm × model is a LangSmith experiment
 | arm (`graph=`) | what the model gets |
 | --- | --- |
 | `grep` | a deep agent whose only tool is `execute`, with the question's sessions mounted read-only at `/threads` by threadfs |
-| `sql` | the same agent with `/threads.sqlite`: `messages(session_id, session_date, role, content, idx)` for the same sessions (a stand-in for a threadfs view) |
+| `sql` | the same agent with `/threads.sqlite`: `messages(session_id, session_date, role, content, idx)` for the same sessions, with an FTS5 index `messages_fts` (a stand-in for a threadfs view) |
 | `full` | every session in the prompt, with LongMemEval's own reader prompt; no tools |
 
 The trial sandbox holds no dataset and no answers: the agent sees only its question and its own

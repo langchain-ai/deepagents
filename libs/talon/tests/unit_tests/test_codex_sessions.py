@@ -22,7 +22,7 @@ from deepagents_talon.codex_sessions import (
 from deepagents_talon.interfaces import AgentRequest, ToolApprovalRequest
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.tool_approvals import APPROVAL_OPERATOR
-from tests.unit_tests.test_research_subagents import ToolModel, _call
+from tests.unit_tests.test_workers import ToolModel, _call
 
 if TYPE_CHECKING:
     from pathlib import Path

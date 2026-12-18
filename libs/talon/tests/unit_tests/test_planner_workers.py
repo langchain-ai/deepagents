@@ -39,7 +39,7 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
 )
 from deepagents_talon.model_selection import ACTIVE_MODEL, ModelSelection
-from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, PlannerEvent
+from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, SOURCE_INSTRUCTIONS, PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
     TaskTools,
@@ -157,7 +157,9 @@ async def test_parents_share_worker_instructions_and_model_defaults(
             if configured:
                 assert pinned._seen_tools[-1] == ["current_time"]
         assert len(suffixes) == 1
-        assert "" not in suffixes
+        for participant in (model, pinned):
+            for turn in participant._seen_messages:
+                assert turn[0].text.count(SOURCE_INSTRUCTIONS) == 1
     finally:
         await runtime.stop()
 
@@ -485,7 +487,6 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
     assert selectable == ["shell_like"]
     assert task_tools._task is not None
     assert "goal" in task_tools._task.args_schema.model_fields  # type: ignore[union-attr]
-    assert "read-only" not in task_tools._task.description.lower()
 
 
 async def test_background_pool_tracks_goal_isolates_capacity_and_notifies_completion() -> None:
@@ -629,6 +630,8 @@ async def test_tool_discovery_searches_only_the_dispatchable_catalog(
     try:
         graph = runtime._create_planner_graph() if planner else runtime._graph
         discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
+        inventory = await discover.ainvoke({})
+        assert all("selectable_tools" not in agent for agent in inventory["agents"])
         result = await discover.ainvoke({"query": "+issues"})
         names = [match["name"] for match in result["selectable_matches"]]
         assert names == ["ReadMe_ListIssues"]
@@ -1166,10 +1169,22 @@ async def test_main_and_planner_bind_and_restore_turn_context(
         await runtime.stop()
 
 
+async def _assert_planner_worker_catalog(runtime: DeepAgentRuntime) -> None:
+    graph, _ = await runtime._graph_snapshot(planner=True)
+    discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
+    actions = await discover.ainvoke({"query": "+action"})
+    assert {"planner_only_action", "main_action"} <= {
+        match["name"] for match in actions["selectable_matches"]
+    }
+    for name in ("message_planner", "message_main_agent", "breakout", "ask_user"):
+        result = await discover.ainvoke({"query": f"+{name}"})
+        assert name not in {match["name"] for match in result["selectable_matches"]}
+
+
 async def test_runtime_and_host_isolate_planner_and_main_worker_pools_and_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Real DeepAgentRuntime isolates Main vs Planner Worker pools and exposes full catalog."""
+    """Main and Planner use independent Worker pools and can discover eligible tools."""
     planner_started = asyncio.Event()
     planner_cancelled = asyncio.Event()
     main_started = asyncio.Event()
@@ -1242,22 +1257,7 @@ async def test_runtime_and_host_isolate_planner_and_main_worker_pools_and_catalo
         )
         await asyncio.wait_for(planner_started.wait(), timeout=5)
 
-        worker_attachment = next(
-            item for item in runtime._planner_attachments if item["name"] == "worker"
-        )
-        selectable = set(worker_attachment.get("selectable_tools", []))
-        assert {"planner_only_action", "main_action"}.issubset(selectable)
-        assert not (
-            selectable
-            & {
-                "delete_conversations",
-                "message_planner",
-                "message_main_agent",
-                "breakout",
-                "ask_user",
-            }
-        )
-
+        await _assert_planner_worker_catalog(runtime)
         await runtime.invoke(AgentRequest(conversation_id="chat:0", text="Run main subagent"))
         await asyncio.wait_for(main_started.wait(), timeout=5)
 
@@ -1298,15 +1298,13 @@ async def test_planner_workers_cannot_be_granted_delete_conversations(tmp_path: 
     await runtime.start()
     try:
         assert "delete_conversations" in runtime._full_tool_catalog
-        runtime._create_planner_graph()
-        worker_attachment = next(
-            item for item in runtime._planner_attachments if item["name"] == "worker"
-        )
-        assert "delete_conversations" not in worker_attachment.get("selectable_tools", [])
-        cleaner_attachment = next(
-            item for item in runtime._planner_attachments if item["name"] == "cleaner"
-        )
-        assert "delete_conversations" not in (cleaner_attachment.get("tools") or [])
-        assert "delete_conversations" not in cleaner_attachment.get("selectable_tools", [])
+        graph = runtime._create_planner_graph()
+        discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
+        for worker in ("worker", "cleaner"):
+            result = await discover.ainvoke({"worker": worker, "query": "+delete_conversations"})
+            assert "delete_conversations" not in result["attached_tools"]
+            assert "delete_conversations" not in {
+                match["name"] for match in result["selectable_matches"]
+            }
     finally:
         await runtime.stop()

@@ -24,9 +24,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import ToolException, tool
 
 from deepagents_talon._files import open_regular, read_bounded
-from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
-from deepagents_talon.history.records import PLANNER_GOALS_SOURCE
+from deepagents_talon.history.records import PLANNER_GOALS_SOURCE, ArchiveScope
 from deepagents_talon.pairing import is_direct_message
 
 if TYPE_CHECKING:

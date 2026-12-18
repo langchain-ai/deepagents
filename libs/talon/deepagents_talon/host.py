@@ -144,14 +144,6 @@ SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
 logger = logging.getLogger(__name__)
 
-_STOP_COMMAND = chat_commands.STOP
-_NEW_COMMAND = chat_commands.NEW
-_MCP_RELOAD_COMMAND = chat_commands.MCP_RELOAD
-_HELP_COMMAND = chat_commands.HELP
-_CONTEXT_DOCTOR_COMMAND = chat_commands.CONTEXT_DOCTOR
-_MODEL_COMMAND = chat_commands.MODEL
-_EFFORT_COMMAND = chat_commands.EFFORT
-_PLANNER_COMMAND = chat_commands.PLANNER
 _PLANNER_OPERATOR_ONLY_MESSAGE = "Only an operator can manage the Planner."
 _PLANNER_DM_ONLY_MESSAGE = "Run /planner on in a private DM to bind your Home Conversation."
 _PLANNER_SAVE_FAILURE_MESSAGE = "Could not save Planner state. Check Talon logs."
@@ -160,7 +152,6 @@ _PLANNER_QUIESCE_FAILURE_MESSAGE = (
     "Could not stop all Planner work. Planner is paused; retry the command or restart Talon."
 )
 _PLANNER_USAGE_MESSAGE = "Usage: /planner [on | off | reset]"
-_PAIR_COMMAND = chat_commands.PAIR
 _PAIR_OPERATOR_ONLY_MESSAGE = "Only an operator can manage sender pairing."
 _PAIR_DM_ONLY_MESSAGE = "Run /pair in a direct message with this assistant."
 _PAIR_DISABLED_MESSAGE = "Sender pairing is not enabled on this channel."
@@ -743,7 +734,7 @@ class TalonHost:
         provider = await _channel_provider(channel)
         command = _command_name(message.text)
         channel_conversation_id = message.conversation_id
-        if command == _HELP_COMMAND:
+        if command == chat_commands.HELP:
             await send_with_retry(
                 lambda: channel.send_message(channel_conversation_id, _HELP_MESSAGE)
             )
@@ -830,32 +821,32 @@ class TalonHost:
     ) -> bool:
         """Dispatch commands while the caller holds the conversation lock."""
         command = _command_name(message.text)
-        if command == _NEW_COMMAND:
+        if command == chat_commands.NEW:
             await self._start_new_conversation(
                 channel,
                 message.conversation_id,
                 conversation_root=conversation_root,
             )
-        elif command == _STOP_COMMAND:
+        elif command == chat_commands.STOP:
             await self._cancel_conversation(
                 channel,
                 self._agent_conversation_id(conversation_root),
                 reply_conversation_id=message.conversation_id,
             )
-        elif command == _MCP_RELOAD_COMMAND:
+        elif command == chat_commands.MCP_RELOAD:
             await self._reload_mcp_configuration(channel, message.conversation_id)
-        elif command == _CONTEXT_DOCTOR_COMMAND:
+        elif command == chat_commands.CONTEXT_DOCTOR:
             await self._context_doctor(channel, message.conversation_id, conversation_root)
-        elif command == _PAIR_COMMAND:
+        elif command == chat_commands.PAIR:
             reply = await self._pair_command(channel, message, provider)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _MODEL_COMMAND:
+        elif command == chat_commands.MODEL:
             reply = await self._model_command(channel, message)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _EFFORT_COMMAND:
+        elif command == chat_commands.EFFORT:
             reply = await self._effort_command(channel, message)
             await send_with_retry(lambda: channel.send_message(message.conversation_id, reply))
-        elif command == _PLANNER_COMMAND:
+        elif command == chat_commands.PLANNER:
             reply = await self._planner_command(
                 channel,
                 message,

@@ -480,11 +480,13 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
         inherit_model_selection=True,
         support_goal=True,
     )
-    selectable = task_tools.bind(
+    task_tools.bind(
         {"shell_like": shell_like},
         task_tool=task_tools.tools[0],
     )
-    assert selectable == ["shell_like"]
+    assert task_tools.search_selectable_tools("command", limit=1) == [
+        {"name": "shell_like", "summary": "Execute a command."}
+    ]
     assert task_tools._task is not None
     assert "goal" in task_tools._task.args_schema.model_fields  # type: ignore[union-attr]
 

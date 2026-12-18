@@ -427,6 +427,7 @@ class DeepAgentRuntime:
         refresh_tools: Optional callback that supplies replacement runtime tools
             after an external authorization changes their availability.
         reload_tools: Optional callback that reloads runtime tools on demand.
+        mcp_server_statuses: Optional read-only callback for effective MCP server statuses.
         system_prompt: Optional system prompt. When omitted and `assistant_dir`
             is supplied, `AGENTS.md` is loaded from that directory.
         subagents: Optional subagent specs available to the main agent.
@@ -467,6 +468,7 @@ class DeepAgentRuntime:
         | None = None,
         reload_tools: Callable[[], Awaitable[Sequence[BaseTool | Callable[..., object]]]]
         | None = None,
+        mcp_server_statuses: Callable[[], tuple[dict[str, object], ...]] | None = None,
         system_prompt: str | None = None,
         subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
         load_subagents: Callable[[], Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent]]
@@ -504,6 +506,7 @@ class DeepAgentRuntime:
         self.tools = tuple(tools)
         self.refresh_tools = refresh_tools
         self.reload_tools = reload_tools
+        self._mcp_server_statuses = mcp_server_statuses
         self.system_prompt = system_prompt
         self.subagents = tuple(subagents) if subagents is not None else None
         self.load_subagents = load_subagents
@@ -605,7 +608,10 @@ class DeepAgentRuntime:
         tools = self._build_tools(runtime_tools)
         tools.extend(self._web_tools_map().values())
         deferred = deferred_mcp_middleware(
-            tools, enabled=self._defer_mcp, eager_tool_limit=self.eager_mcp_tool_limit
+            tools,
+            enabled=self._defer_mcp,
+            eager_tool_limit=self.eager_mcp_tool_limit,
+            server_statuses=self._mcp_server_statuses,
         )
         skill_tools = [
             item

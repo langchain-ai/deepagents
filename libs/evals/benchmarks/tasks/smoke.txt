@@ -1,2 +1,2 @@
-ks-solver-cpp
-shadow-relay
+terminal-bench/react-lead-form
+terminal-bench/ks-solver-cpp

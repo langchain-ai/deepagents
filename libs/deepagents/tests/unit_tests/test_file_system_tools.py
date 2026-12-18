@@ -4,11 +4,15 @@ At the moment these tests are written against the state backend, but we will nee
 to extend them to other backends as well.
 """
 
+from typing import Any
+
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from deepagents.backends.state import StateBackend
 from deepagents.graph import create_deep_agent
+from deepagents.middleware._hashline import EditFormat, file_tag, line_hash
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from tests.unit_tests.chat_model import GenericFakeChatModel
 
 
@@ -583,3 +587,115 @@ def test_ls_with_invalid_path_returns_error_message() -> None:
 
     error_message = tool_messages[0].content
     assert error_message == "Error: Path traversal not allowed: ../../../etc"
+
+
+_CODE = "def f(x):\n    if x:\n        return 1\n    return 2\n"
+
+
+def _run_hashline_agent(edit_format: EditFormat, calls: list[tuple[str, dict[str, Any]]], content: str = _CODE) -> dict[str, Any]:
+    """Run an agent that writes `/code.py` and then makes `calls`, one per turn."""
+    turns = [("write_file", {"file_path": "/code.py", "content": content}), *calls]
+    messages = [
+        AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"call_{i}", "type": "tool_call"}])
+        for i, (name, args) in enumerate(turns)
+    ]
+    backend = StateBackend()
+    agent = create_deep_agent(
+        model=GenericFakeChatModel(messages=iter([*messages, AIMessage(content="Done.")])),
+        checkpointer=InMemorySaver(),
+        backend=backend,
+        middleware=[FilesystemMiddleware(backend=backend, edit_format=edit_format)],
+    )
+    return agent.invoke({"messages": [HumanMessage(content="Edit the file")]}, config={"configurable": {"thread_id": edit_format}})
+
+
+def _tool_result(result: dict[str, Any], call_id: str) -> ToolMessage:
+    return next(m for m in result["messages"] if isinstance(m, ToolMessage) and m.tool_call_id == call_id)
+
+
+def test_hashline_edit_file_by_anchors() -> None:
+    """`read_file` shows `LINE#HASH:` anchors and `edit_file` applies edits addressed by them."""
+    anchor = f"3#{line_hash(3, '        return 1')}"
+    result = _run_hashline_agent(
+        "hashline",
+        [
+            ("read_file", {"file_path": "/code.py"}),
+            (
+                "edit_file",
+                {
+                    "file_path": "/code.py",
+                    "edits": [
+                        {"op": "replace", "pos": anchor, "lines": ["        return 10"]},
+                        {"op": "prepend", "lines": ["import os"]},
+                    ],
+                },
+            ),
+        ],
+    )
+
+    assert f"{anchor}:        return 1" in _tool_result(result, "call_1").content
+    assert _tool_result(result, "call_2").status == "success"
+    assert result["files"]["/code.py"]["content"] == "import os\ndef f(x):\n    if x:\n        return 10\n    return 2\n"
+
+
+def test_hashline_edit_file_rejects_stale_anchor() -> None:
+    """An anchor whose line changed is rejected with the line's current anchor, and nothing is written."""
+    result = _run_hashline_agent(
+        "hashline",
+        [("edit_file", {"file_path": "/code.py", "edits": [{"op": "replace", "pos": f"3#{line_hash(3, 'return 3')}", "lines": ["x"]}]})],
+    )
+
+    message = _tool_result(result, "call_1")
+    assert message.status == "error"
+    assert f">>> 3#{line_hash(3, '        return 1')}:        return 1" in message.content
+    assert result["files"]["/code.py"]["content"] == "def f(x):\n    if x:\n        return 1\n    return 2\n"
+
+
+def test_hashline_file_edit_requires_current_tag() -> None:
+    """With `hashline_file`, `read_file` shows the file's tag and only an edit carrying that tag applies."""
+    tag = file_tag("def f(x):\n    if x:\n        return 1\n    return 2\n")
+    edit = {"op": "replace", "pos": "2", "end": "3", "lines": []}
+    result = _run_hashline_agent(
+        "hashline_file",
+        [
+            ("read_file", {"file_path": "/code.py"}),
+            ("edit_file", {"file_path": "/code.py", "tag": "0000", "edits": [edit]}),
+            ("edit_file", {"file_path": "/code.py", "tag": tag, "edits": [edit]}),
+        ],
+    )
+
+    read = _tool_result(result, "call_1").content
+    assert f"[tag {tag}]" in read
+    assert "3:        return 1" in read
+    assert _tool_result(result, "call_2").status == "error"
+    assert _tool_result(result, "call_3").status == "success"
+    assert result["files"]["/code.py"]["content"] == "def f(x):\n    return 2\n"
+
+
+def test_hashline_edit_file_drops_retyped_line_after_range() -> None:
+    """A range that stops one line short of a closing brace and retypes it does not duplicate the brace."""
+    content = "if (a) {\n  run();\n}\nnext();\n"
+    lines = content.splitlines()
+    anchors = [f"{n}#{line_hash(n, line)}" for n, line in enumerate(lines, start=1)]
+    result = _run_hashline_agent(
+        "hashline",
+        [
+            (
+                "edit_file",
+                {"file_path": "/code.py", "edits": [{"op": "replace", "pos": anchors[0], "end": anchors[1], "lines": ["if (b) {", "  run();", "}"]}]},
+            )
+        ],
+        content,
+    )
+
+    assert result["files"]["/code.py"]["content"] == "if (b) {\n  run();\n}\nnext();\n"
+
+
+def test_hashline_edit_file_rejects_replace_that_changes_nothing() -> None:
+    """Replacing a line with its current text is rejected, so a model aiming at the wrong copy of a line finds out."""
+    anchor = f"4#{line_hash(4, '    return 2')}"
+    result = _run_hashline_agent(
+        "hashline", [("edit_file", {"file_path": "/code.py", "edits": [{"op": "replace", "pos": anchor, "lines": ["    return 2"]}]})]
+    )
+
+    assert _tool_result(result, "call_1").status == "error"

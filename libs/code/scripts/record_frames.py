@@ -48,7 +48,9 @@ from pathlib import Path
 
 import pyte  # ty: ignore[unresolved-import]  # installed by `uv run` from the script header
 
+SYNC_START = b"\x1b[?2026h"
 SYNC_END = b"\x1b[?2026l"
+SYNC_MARKERS = re.compile(rb"(\x1b\[\?2026[hl])")
 TICK = 1 / 120
 THREAD_RE = re.compile(r"thread:\s+([0-9a-f]{8})")
 
@@ -165,23 +167,31 @@ def load_frames(path: str) -> tuple[list[tuple[float, list[str]]], list]:
     size = next(event for event in events if event["kind"] == "size")
     screen = pyte.Screen(size["cols"], size["rows"])
     stream = pyte.ByteStream(screen)
-    frames: list[tuple[float, list[str]]] = []
+    per_tick: dict[int, tuple[float, list[str]]] = {}
     keys: list[tuple[float, str]] = []
+    in_sync = False
+    pending = b""
     for event in events:
         if event["kind"] == "key":
             keys.append((event["t"], event["label"]))
         if event["kind"] != "out":
             continue
-        data = bytes.fromhex(event["data"])
-        parts = data.split(SYNC_END)
-        for index, part in enumerate(parts):
-            last = index == len(parts) - 1
-            stream.feed(part if last else part + SYNC_END)
-            if not last or not data.endswith(SYNC_END):
-                frames.append((event["t"], list(screen.display)))
-    per_tick: dict[int, tuple[float, list[str]]] = {}
-    for t, lines in frames:
-        per_tick[int(t / TICK)] = (t, lines)
+        data = pending + bytes.fromhex(event["data"])
+        pending = b""
+        last_escape = data.rfind(b"\x1b")
+        if last_escape >= 0 and SYNC_END[:-1].startswith(data[last_escape:]):
+            data, pending = data[:last_escape], data[last_escape:]
+        t = event["t"]
+        for part in filter(None, SYNC_MARKERS.split(data)):
+            if part == SYNC_START:
+                in_sync = True
+                continue
+            if part == SYNC_END:
+                in_sync = False
+            else:
+                stream.feed(part)
+            if not in_sync:
+                per_tick[int(t / TICK)] = (t, list(screen.display))
     distinct: list[tuple[float, list[str]]] = []
     for t, lines in (per_tick[tick] for tick in sorted(per_tick)):
         if not distinct or distinct[-1][1] != lines:

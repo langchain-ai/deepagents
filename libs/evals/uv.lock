@@ -824,7 +824,7 @@ requires-dist = [
     { name = "deepagents-code", directory = "../code" },
     { name = "dockerfile-parse", specifier = ">=2.0.1" },
     { name = "harbor", extras = ["langsmith"], specifier = "==0.26.1.dev202611190735" },
-    { name = "harbor-langsmith", specifier = ">=0.3.0,<0.4.0" },
+    { name = "harbor-langsmith", specifier = ">=0.4.2,<0.5.0" },
     { name = "langchain", extras = ["mcp"], specifier = ">=1.4.1" },
     { name = "langchain-anthropic", specifier = ">=1.5.4" },
     { name = "langchain-baseten", specifier = ">=0.2.1" },
@@ -1383,15 +1383,15 @@ tus = [
 
 [[package]]
 name = "harbor-langsmith"
-version = "0.3.0"
+version = "0.4.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "harbor" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/aa/fa/609e032d4077f668e84303fbc19a0e4e8fa706f628ed58c24dec2524cd71/harbor_langsmith-0.3.0.tar.gz", hash = "sha256:4ddf6dc7e9aa494d68adca3d7607b250fe942695e6ea1a254cf45dc5d8b23abc", size = 9465, upload-time = "2026-07-17T05:52:05.934Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/43/2beb143bd148f1b15420f0f16ecb854a1cab3dd177d9d2c203e64df05757/harbor_langsmith-0.4.2.tar.gz", hash = "sha256:d8534483a847b8f91b9fe7a3dfc1418138f0d6c8d3aa4879eeaeaf59de496877", size = 19114, upload-time = "2026-12-18T16:44:47.303Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/d2/a82f46008590ce4826d3881b44904e05b433d85db893356acaec61c999e8/harbor_langsmith-0.3.0-py3-none-any.whl", hash = "sha256:d323084e7c6504081f6814726a244ae5f372d846ba17267ebf4e0c5773ee436a", size = 11106, upload-time = "2026-07-17T05:52:04.986Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/70/78c086c57e274ad3adcb93c53aac37299bba4124d7f7fdd4f7ba12b54291/harbor_langsmith-0.4.2-py3-none-any.whl", hash = "sha256:79f62efeeffeea6bcb6edf545596d72914fcaefb867c99138cee21570176af16", size = 21530, upload-time = "2026-12-18T16:44:46.196Z" },
 ]
 
 [[package]]

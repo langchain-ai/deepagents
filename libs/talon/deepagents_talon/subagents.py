@@ -225,17 +225,14 @@ class TaskTools(AgentMiddleware):
         *,
         task_tool: BaseTool | None = None,
         excluded_tools: frozenset[str] = frozenset(),
-    ) -> list[str]:
-        """Bind selectable tools from `catalog` and return selectable names.
+    ) -> None:
+        """Bind selectable tools from `catalog`.
 
         Args:
             catalog: Tool catalog from which subagent tools may be selected.
             task_tool: Optional base `task` tool when `catalog` comes from
                 another graph (for example the Main Agent's full tool catalog).
             excluded_tools: Additional tool names disallowed from selection.
-
-        Returns:
-            Names available for explicit attachment to a worker.
         """
         blocked = _WORKER_EXCLUDED_TOOLS | excluded_tools
         available = {name: item for name, item in catalog.items() if name not in blocked}
@@ -273,7 +270,6 @@ class TaskTools(AgentMiddleware):
         self._available = available
         self._selection_index = None
         self._task = task
-        return sorted(available)
 
     def can_select_tools(self, worker: str) -> bool:
         """Return whether the Worker can receive additional tools at dispatch."""

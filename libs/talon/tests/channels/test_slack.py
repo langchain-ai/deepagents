@@ -28,6 +28,8 @@ from deepagents_talon.mcp_auth import extract_oauth_callback_url
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from deepagents_talon.interfaces import ChannelMessage
+
 BOT = "UBOT"
 OPERATOR = "UOPERATOR"
 
@@ -581,6 +583,23 @@ async def test_command_reply_goes_to_the_response_url(tmp_path: Path) -> None:
     command, responder = _command("new")
     await gateway.handle_command(command)
     assert responder.sends == ["Started fresh."]
+    assert gateway.posts == []
+
+
+async def test_command_approval_chunks_escape_mentions_and_restore_policy(tmp_path: Path) -> None:
+    channel, gateway, _, _ = _channel(tmp_path)
+    prefix = "x" * (MAX_TEXT_CHARS - 10)
+
+    async def reply(message: ChannelMessage) -> None:
+        await channel.send_tool_approval_prompt(message.conversation_id, f"{prefix} <@U123>")
+        await channel.send_message(message.conversation_id, "<@U123>")
+
+    channel.set_message_handler(reply)
+    await channel.start()
+    command, responder = _command("status")
+    assert gateway.handle_command is not None
+    await gateway.handle_command(command)
+    assert responder.sends == [prefix, "&lt;@U123&gt;", "<@U123>"]
     assert gateway.posts == []
 
 

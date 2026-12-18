@@ -74,6 +74,7 @@ def make_grep_graph(config: dict[str, object] | None = None) -> object:
     if not MOUNT.is_mount():
         seed_server()
         mount()
+        SESSIONS.unlink()  # the agent searches /threads, not the raw file
     return agent(config, GREP_PROMPT)
 
 
@@ -81,6 +82,7 @@ def make_sql_graph(config: dict[str, object] | None = None) -> object:
     """Write /threads.sqlite and return the execute-only agent."""
     if not DATABASE.exists():
         write_sqlite()
+        SESSIONS.unlink()  # the agent queries /threads.sqlite, not the raw file
     return agent(config, SQL_PROMPT)
 
 

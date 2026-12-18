@@ -216,6 +216,13 @@ ban-relative-imports = "all"
 "deepagents_harbor/langsmith.py" = [
     "T201",    # `print` found — CI-facing integration layer, print is the expected output
 ]
+"harbor_adapters/longmemeval/{templates,image}/*" = [
+    "INP001",  # Standalone files copied into each task's sandbox or base image, not importable modules
+    "E501",    # LongMemEval's judge prompts, copied verbatim
+]
+"harbor_adapters/longmemeval/main.py" = [
+    "T201",    # `print` is the populate step's progress output
+]
 "harbor_adapters/contextbench/templates/*" = [
     "INP001",  # Standalone script copied into each task's sandbox, not an importable module
     "T201",    # `print` is the verifier's stdout diagnostic channel (captured in verifier logs)

@@ -30,6 +30,7 @@ from pathlib import Path
 ADAPTERS = {
     "datasets/context-retrieval-evals": "harbor_adapters.contextbench.main",
     "datasets/drbench-evals": "harbor_adapters.drbench.main",
+    "datasets/threadfs-memory": "harbor_adapters.longmemeval.main",
 }
 
 # Mirrors the workflow's own shell guard so this is safe to call directly too.

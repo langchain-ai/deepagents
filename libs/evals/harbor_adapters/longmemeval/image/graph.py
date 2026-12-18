@@ -1,9 +1,9 @@
-"""A graph that only holds messages: `seed.py` writes LongMemEval sessions with `update_state`."""
+"""A graph that only holds messages: the agent graph seeds each trial's sessions with `update_state`."""
 
 from langgraph.graph import START, MessagesState, StateGraph
 
 
-def noop(state: MessagesState) -> dict:
+def noop(_: MessagesState) -> dict:
     """Leave the state as it is."""
     return {}
 

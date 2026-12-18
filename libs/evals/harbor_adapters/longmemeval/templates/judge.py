@@ -3,11 +3,14 @@
 The prompts are copied verbatim from `src/evaluation/evaluate_qa.py` in
 https://github.com/xiaowu0162/LongMemEval (MIT, (c) 2024 Di Wu): the judge answers yes/no at
 temperature 0, and question ids ending in `_abs` are abstention questions. Standard library only.
+The judge is the first of the harness's JUDGE_MODELS (LongMemEval's own is gpt-4o-2024-08-06);
+reasoning models get their default temperature and token budget, which they require.
 Writes /logs/verifier/reward.json: `reward` (1 if correct) and the agent's `tool_calls`.
 """
 
 import json
 import os
+import re
 import urllib.request
 from pathlib import Path
 
@@ -32,13 +35,22 @@ def judge_prompt(question: dict, response: str) -> str:
 
 def ask_judge(prompt: str) -> str:
     """One chat completion from the judge model (OpenAI)."""
-    body = {"model": os.environ["JUDGE_MODEL"], "messages": [{"role": "user", "content": prompt}], "temperature": 0, "max_tokens": 10}
-    request = urllib.request.Request(
-        "https://api.openai.com/v1/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}", "Content-Type": "application/json"},
+    model = (
+        re.split(r"[\s,]+", os.environ.get("JUDGE_MODELS", "").strip())[0] or "gpt-4o-2024-08-06"
     )
-    with urllib.request.urlopen(request, timeout=60) as response:
+    body = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+    if not model.startswith(("o1", "o3", "o4")) and "gpt-5" not in model:
+        body |= {"temperature": 0, "max_tokens": 10}
+    base_url = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    request = urllib.request.Request(  # noqa: S310  # https judge endpoint from the harness
+        f"{base_url}/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={
+            "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
         return json.load(response)["choices"][0]["message"]["content"]
 
 
@@ -49,7 +61,9 @@ def main() -> None:
     correct = "yes" in ask_judge(judge_prompt(question, response)).lower()
     messages = json.loads(Path("/logs/agent/result.json").read_text()).get("messages", [])
     tool_calls = sum(len(m.get("tool_calls") or []) for m in messages if isinstance(m, dict))
-    Path("/logs/verifier/reward.json").write_text(json.dumps({"reward": int(correct), "tool_calls": tool_calls}))
+    Path("/logs/verifier/reward.json").write_text(
+        json.dumps({"reward": int(correct), "tool_calls": tool_calls})
+    )
 
 
 if __name__ == "__main__":

@@ -246,13 +246,14 @@ def trial_row(
 def trace_id(result: dict[str, Any]) -> str | None:
     """Return the id the Harbor LangSmith plugin gives a trial's root trace.
 
-    The plugin derives it from the job id and trial name, so it is known
-    without asking LangSmith. A trial run without tracing has no such trace.
+    The plugin (0.4.2+) derives it from the job id, trial name and trial id,
+    so each attempt of a trial has its own trace and the id is known without
+    asking LangSmith. A trial run without tracing has no such trace.
     """
     job = (result.get("config") or {}).get("job_id")
     if not job:
         return None
-    key = f"harbor-langsmith:{job}:trial:{result['trial_name']}"
+    key = f"harbor-langsmith:{job}:trial:{result['trial_name']}:{result['id']}"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
 
 

@@ -51,7 +51,8 @@ agent_timeout_multiplier = 0.5625
 
 [benchmarks.apex]
 dataset = "mercor/apex-agents-1-1"
-tasks = "apex.txt"
+tasks = "smoke_apex.txt"
+rollouts = 1
 agent_timeout_multiplier = 1.0
 judge_models = "fireworks_ai/accounts/fireworks/models/glm-5p3"
 

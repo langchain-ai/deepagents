@@ -26,6 +26,7 @@ from langsmith.run_trees import RunTree
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend
+from deepagents.middleware import async_subagents
 from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
 from deepagents.middleware.async_subagents import (
     AsyncSubAgent,
@@ -1738,6 +1739,10 @@ class _NotFoundError(Exception):
     response = MagicMock(status_code=404)
 
 
+class _ConflictError(Exception):
+    response = MagicMock(status_code=409)
+
+
 class _FakeServer:
     """Just enough of the Agent Server for notification tests: threads with a status and values, and recorded runs."""
 
@@ -1764,15 +1769,22 @@ class _FakeServer:
     async def _search_threads(
         self, *, ids: list[str], select: list[str], extract: dict[str, str] | None = None, **_kwargs: Any
     ) -> list[dict[str, Any]]:
-        """Like the Agent Server: only the selected fields, plus `extracted` (here only a last message)."""
+        """Like the Agent Server: only the selected fields, plus `extracted`."""
         (thread_id,) = ids
         thread = self.thread_data.get(thread_id, {"status": "idle", "values": {}, "interrupts": {}})
         if thread is _MISSING:
             return []
         found = {"thread_id": thread_id, **{key: thread[key] for key in select if key in thread}}
         if extract:
-            messages = (thread.get("values") or {}).get("messages") or [None]
-            found["extracted"] = dict.fromkeys(extract, messages[-1])
+            values = thread.get("values") or {}
+            extracted: dict[str, Any] = {}
+            for alias, path in extract.items():
+                if path == "values.async_tasks":
+                    extracted[alias] = values.get("async_tasks")
+                else:
+                    messages = values.get("messages") or [None]
+                    extracted[alias] = messages[-1]
+            found["extracted"] = extracted
         return [found]
 
     async def _create_thread(self, **kwargs: Any) -> dict[str, Any]:
@@ -1826,14 +1838,94 @@ async def _finish(server: _FakeServer, content: str = "helper done", parent: dic
 
 
 class TestTaskNotifications:
-    @pytest.mark.parametrize("lead_status", ["busy", "interrupted"])
-    async def test_lead_not_idle_is_left_alone(self, lead_status: str) -> None:
-        """A busy lead picks the update up itself; one paused on an approval sees it after the user answers."""
-        server = _FakeServer({"lead_thread": {"status": lead_status, "values": {}, "interrupts": {}}})
+    async def test_interrupted_lead_is_left_alone(self) -> None:
+        """A lead paused on an approval never gets a wake-up run; `abefore_agent` pulls once the user answers."""
+        server = _FakeServer({"lead_thread": {"status": "interrupted", "values": {}, "interrupts": {}}})
 
         await _finish(server)
 
         assert server.created == []
+        assert not async_subagents._PENDING_WAKE_TASKS
+
+    async def test_busy_lead_is_woken_in_background_once_idle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Subagent finishes immediately while lead is busy; background retry wakes it once idle."""
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_INITIAL_DELAY_SECONDS", 0.005)
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_TIMEOUT_SECONDS", 1.0)
+        server = _FakeServer(
+            {
+                "lead_thread": {
+                    "status": "busy",
+                    "values": {"async_tasks": {"child_thread": {"status": "running", "run_id": "child_run"}}},
+                    "interrupts": {},
+                }
+            }
+        )
+
+        server.threads.get = AsyncMock(side_effect=server.threads.get)
+
+        await _finish(server)
+
+        assert server.created == []
+        assert len(async_subagents._PENDING_WAKE_TASKS) == 1
+        server.thread_data["lead_thread"]["status"] = "idle"
+        await asyncio.gather(*list(async_subagents._PENDING_WAKE_TASKS))
+
+        assert _woken_event(server)["status"] == "success"
+        (wake,) = server.wakes()
+        assert "messages-tuple" in wake["stream_mode"]
+        assert wake["stream_resumable"] is True
+        server.threads.get.assert_not_awaited()
+
+    async def test_busy_lead_that_already_pulled_result_is_not_woken_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No duplicate wake-up when the busy lead already observed the subagent's terminal result."""
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_INITIAL_DELAY_SECONDS", 0.005)
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_TIMEOUT_SECONDS", 1.0)
+        server = _FakeServer({"lead_thread": {"status": "busy", "values": {}, "interrupts": {}}})
+
+        await _finish(server)
+
+        server.thread_data["lead_thread"] = {
+            "status": "idle",
+            "values": {"async_tasks": {"child_thread": {"status": "success", "run_id": "child_run"}}},
+            "interrupts": {},
+        }
+        await asyncio.gather(*list(async_subagents._PENDING_WAKE_TASKS))
+
+        assert server.created == []
+
+    async def test_busy_lead_times_out_without_waking(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A lead that stays busy past the retry window gets no wake-up run."""
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_INITIAL_DELAY_SECONDS", 0.005)
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_TIMEOUT_SECONDS", 0.02)
+        server = _FakeServer({"lead_thread": {"status": "busy", "values": {}, "interrupts": {}}})
+
+        await _finish(server)
+        await asyncio.gather(*list(async_subagents._PENDING_WAKE_TASKS))
+
+        assert server.created == []
+
+    async def test_conflict_on_create_retries_until_lead_is_idle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A 409 conflict when the lead races to busy schedules a background retry."""
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_INITIAL_DELAY_SECONDS", 0.005)
+        monkeypatch.setattr(async_subagents, "_PARENT_WAKE_TIMEOUT_SECONDS", 1.0)
+        server = _FakeServer()
+        original_create = server._create_run
+        attempts = 0
+
+        async def flaky_create(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise _ConflictError
+            return await original_create(*args, **kwargs)
+
+        server.runs.create = flaky_create
+
+        await _finish(server)
+        await asyncio.gather(*list(async_subagents._PENDING_WAKE_TASKS))
+
+        assert attempts == 2
+        assert _woken_event(server)["status"] == "success"
 
     async def test_lead_whose_last_run_failed_is_woken(self) -> None:
         server = _FakeServer({"lead_thread": {"status": "error", "values": {}, "interrupts": {}}})

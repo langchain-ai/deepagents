@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage
 
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.runtime import DeepAgentRuntime
-from tests.unit_tests.test_research_subagents import ToolModel, _inventory, _runtime
+from tests.unit_tests.test_research_subagents import ToolModel, _inventory, _runtime, _write_agent
 
 _FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "hardening_reviews.json").read_text())
 
@@ -56,26 +56,26 @@ async def test_review_apply_verify_and_rollback(tmp_path, monkeypatch, fixture):
     config.ensure_home()
     model = ToolModel(responses=[AIMessage(content="Done")])
     runtime = _runtime(config.home, monkeypatch, model, model)
-    path = config.agents_dir / "internal-research" / "AGENTS.md"
+    path = _write_agent(config.home)
     original = path.read_text()
-    unrelated = config.agents_dir / "external-research" / "AGENTS.md"
+    unrelated = _write_agent(config.home, name="editor")
     untouched = unrelated.read_bytes()
     await runtime.start()
     try:
         before = await _inventory(runtime)
-        old_inventory = runtime._attachment_tool(runtime._attachments)
+        old_inventory = runtime._graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
         path.write_text(original.replace("tools: []", f"tools: {json.dumps(fixture['tools'])}"))
         assert (await _inventory(runtime))["saved_changes_inactive"]
         result = await runtime._subagent_reload_tool().ainvoke({})
         assert result["status"] == fixture["status"]
         after = await _inventory(runtime)
         agents = {agent["name"]: agent["tools"] for agent in after["latest_agents"]}
-        assert agents["internal-research"] == fixture["expected"]
+        assert agents["researcher"] == fixture["expected"]
         assert after["saved_changes_inactive"] == (fixture["status"] == "failed")
         assert (await old_inventory.ainvoke({}))["current_turn_uses_previous_graph"] == (
             fixture["status"] == "reloaded"
         )
-        assert not {"execute", "write_file", "task"} & set(agents["internal-research"])
+        assert not {"execute", "write_file", "task"} & set(agents["researcher"])
         assert "execute" in agents["main"]
         assert unrelated.read_bytes() == untouched
         graph = runtime._graph

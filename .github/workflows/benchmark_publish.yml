@@ -1,0 +1,96 @@
+# Publish approved harness benchmark runs to the Hex dashboard.
+#
+# A harness benchmark run (harbor.yml, dispatched from a PR's branch) comments
+# its numbers on the PR; branch runs write nothing to BigQuery, and their
+# traces stay in LangSmith. To show a run on the Hex dashboard, someone with
+# write access comments `/publish-evals <run id>` on the PR. When that PR
+# merges, this workflow appends the approved runs' summaries
+# (src_deepagents_benchmarks.results) and trials (.trials), which Hex reads,
+# and comments on the PR with what it published.
+#
+# Only this workflow on main can sign in as the publisher (langchainplus
+# analytics Terraform), so a branch can't change what Hex shows. Approvals are
+# checked here, at merge time: the commenter needs write access, and the run
+# must be an Evals - Harbor run from the PR's branch (see benchmark_publish.py).
+# Inert until DEEPAGENTS_BENCHMARKS_PUBLISHER_SERVICE_ACCOUNT is set.
+
+name: "📣 Publish benchmark results"
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: "📣 Publish approved benchmark runs"
+    if: ${{ vars.DEEPAGENTS_BENCHMARKS_PUBLISHER_SERVICE_ACCOUNT != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read         # read the approved runs and download their rows
+      pull-requests: write  # comment what was published on the merged PR
+      id-token: write       # sign in to BigQuery as the publisher
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🔎 Collect approved runs"
+        id: collect
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          python3 .github/scripts/evals/benchmark_publish.py --repo "$REPO" --sha "$SHA" --out-dir _publish
+          if [ -s _publish/results.jsonl ]; then
+            echo "rows=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -s _publish/comment.md ]; then
+            echo "pr=$(cat _publish/pr)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: "🔐 Authenticate to Google Cloud"
+        id: gcp-auth
+        if: ${{ steps.collect.outputs.rows == 'true' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.DEEPAGENTS_BENCHMARKS_WIF_PROVIDER }}
+          service_account: ${{ vars.DEEPAGENTS_BENCHMARKS_PUBLISHER_SERVICE_ACCOUNT }}
+
+      - name: "☁️ Set up gcloud"
+        if: ${{ steps.collect.outputs.rows == 'true' }}
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: "📥 Append published rows to BigQuery"
+        if: ${{ steps.collect.outputs.rows == 'true' }}
+        # Streaming inserts: append-only, no BigQuery job. Creates a missing
+        # table from the script's schema. Trials go first, so results (what Hex
+        # charts) never point at a run without its trials.
+        env:
+          BQ_DATASET: ${{ vars.DEEPAGENTS_BENCHMARKS_DATASET || 'langchain-prod:src_deepagents_benchmarks' }}
+        run: |
+          bq=(bq --project_id="${BQ_DATASET%%:*}")
+          append() {
+            "${bq[@]}" show "$BQ_DATASET.$1" >/dev/null 2>&1 \
+              || "${bq[@]}" mk --table "$BQ_DATASET.$1" "_publish/$1.schema.json"
+            [ -s "_publish/$1.jsonl" ] || return 0
+            out="$("${bq[@]}" insert "$BQ_DATASET.$1" "_publish/$1.jsonl" 2>&1)" || { echo "$out"; return 1; }
+            echo "$out"
+            # bq insert reports rejected rows without failing.
+            if grep -qi "error" <<<"$out"; then return 1; fi
+          }
+          append trials
+          append results
+          echo "Published $(wc -l < _publish/results.jsonl) results and $(wc -l < _publish/trials.jsonl) trials to $BQ_DATASET." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "💬 Comment on the PR"
+        if: ${{ steps.collect.outputs.pr != '' }}
+        env:
+          PR: ${{ steps.collect.outputs.pr }}
+        run: |
+          cat _publish/comment.md >> "$GITHUB_STEP_SUMMARY"
+          gh pr comment "$PR" --repo "$REPO" --body-file _publish/comment.md

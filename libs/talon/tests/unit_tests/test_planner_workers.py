@@ -14,6 +14,7 @@ from langchain.tools import ToolRuntime
 from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import BaseTool, tool
 from langgraph.channels.delta import DeltaChannel
 from langgraph.checkpoint.memory import InMemorySaver
@@ -24,6 +25,7 @@ from pydantic import PrivateAttr
 from deepagents_talon.authorization import current_authorization_handler
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo, BackgroundSubagents, _Job
 from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.clock import current_time
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import StoreConversationArchive
@@ -36,13 +38,11 @@ from deepagents_talon.interfaces import (
     PlannerWorkerHandlers,
     PlannerWorkerRuntime,
 )
-from deepagents_talon.model_selection import ACTIVE_MODEL
+from deepagents_talon.model_selection import ACTIVE_MODEL, ModelSelection
 from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE, PlannerEvent
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.subagents import (
-    PLANNER_DELEGATION_CONTRACT,
     TaskTools,
-    planner_subagent_contract,
     prepare_subagents,
 )
 from deepagents_talon.tool_approvals import ACTIVE_APPROVALS, APPROVAL_OPERATOR, ToolApprovalStore
@@ -84,6 +84,82 @@ class RecordingToolModel(FakeMessagesListChatModel):
         self._seen_messages.append(list(messages))
         self._seen_kwargs.append(dict(kwargs))
         return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_parents_share_worker_instructions_and_model_defaults(
+    tmp_path: Path, *, configured: bool
+) -> None:
+    instructions = tmp_path / "AGENTS.md"
+    instructions.write_text("Original.")
+
+    async def reload_tools() -> list[BaseTool]:
+        return []
+
+    @tool
+    def task() -> str:
+        """Delegate another task."""
+        return "Delegated"
+
+    pinned = RecordingToolModel(responses=[AIMessage(content="Pinned result")])
+    custom = {
+        "name": "worker",
+        "description": "Domain expert",
+        "system_prompt": "Check the date.",
+        "tools": [current_time, task],
+        "model": pinned,
+    }
+    responses = []
+    for assignment in ("Main", "Planner"):
+        call = {"name": "task", "id": assignment, "args": {"description": assignment}}
+        responses.append(AIMessage(content="", tool_calls=[call]))
+        responses.extend(AIMessage(content="Done") for _ in range(1 if configured else 2))
+    model = RecordingToolModel(responses=responses)
+    runtime = DeepAgentRuntime(
+        model=RecordingToolModel(responses=[AIMessage(content="Wrong model")]),
+        assistant_dir=tmp_path,
+        system_prompt="Explicit instructions." if configured else None,
+        subagents=[custom] if configured else None,
+        reload_tools=reload_tools,
+        env={},
+    )
+    runtime.models = ModelSelection(
+        "test:default", build=lambda _: model, discover=lambda: {"openai": ["gpt-6-sol"]}
+    )
+    completed: asyncio.Queue[BackgroundJobInfo] = asyncio.Queue()
+    runtime.background.set_completion_handler(completed.put_nowait)
+    runtime.planner_background.set_completion_handler(completed.put_nowait)
+    await runtime.start()
+    try:
+        instructions.write_text("Updated.")
+        await runtime.reload_mcp_configuration()
+        suffixes = set()
+        worker = pinned if configured else model
+        for name, invoke in (("Main", runtime.invoke), ("Planner", runtime.invoke_planner)):
+            await invoke(
+                AgentRequest(name, "Private context", model="openai:gpt-6-sol", effort="high")
+            )
+            result = await asyncio.wait_for(completed.get(), timeout=2)
+            assert result.name == "worker"
+            assert result.result == ("Pinned result" if configured else "Done")
+            messages, settings = next(
+                (turn, kwargs)
+                for turn, kwargs in zip(worker._seen_messages, worker._seen_kwargs, strict=True)
+                if turn[-1].text == name
+            )
+            assert settings.get("reasoning_effort") == (None if configured else "high")
+            system, assignment = messages
+            assert assignment.text == name
+            base = "Explicit instructions.\n\nCheck the date." if configured else "Updated."
+            assert system.text.startswith(base)
+            assert "Private context" not in system.text
+            suffixes.add(system.text.removeprefix(base).strip())
+            if configured:
+                assert pinned._seen_tools[-1] == ["current_time"]
+        assert len(suffixes) == 1
+        assert "" not in suffixes
+    finally:
+        await runtime.stop()
 
 
 def _make_task_request(
@@ -175,7 +251,7 @@ async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes
     role: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = RecordingToolModel(
-        profile={"max_input_tokens": 4096},
+        profile={"max_input_tokens": 4608},
         responses=[
             AIMessage(content=text)
             for text in ("old reply", "legacy summary", "first reply", "second reply")
@@ -223,14 +299,14 @@ async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes
 
         for question in ("first question", "second question"):
             result = await invoke({"messages": [{"role": "user", "content": question}]}, config)
-        assert [message.text for message in result["messages"]] == [
-            *old_messages,
-            "old reply",
-            "first question",
-            "first reply",
-            "second question",
-            "second reply",
-        ]
+        expected = [*old_messages, "old reply", "first question"]
+        if role == "planner":
+            goals_path = tmp_path / "planner" / "GOALS.md"
+            expected.append(
+                f'<planner_goals path="{goals_path}">\n(No goals recorded yet.)\n</planner_goals>'
+            )
+        expected.extend(["first reply", "second question", "second reply"])
+        assert [message.text for message in result["messages"]] == expected
         assert any("legacy summary" in message.text for message in model._seen_messages[-1])
         assert all(message.text not in old_messages for message in model._seen_messages[-1])
         checkpoints = [
@@ -242,7 +318,7 @@ async def test_planner_messages_resume_legacy_sqlite_history_without_full_writes
         assert all("messages" not in item["channel_values"] for item in checkpoints)
 
 
-async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_effort(
+async def test_planner_worker_keeps_checkpoints_and_selected_model_effort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Planner Workers persist checkpoints and keep the model and effort chosen at launch."""
@@ -268,12 +344,6 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
     )
     checkpointer = InMemorySaver()
     planner_dir = tmp_path / "planner"
-    contract = planner_subagent_contract(planner_dir)
-    assert "read-only" not in contract.lower()
-    assert str(planner_dir) in contract
-    assert "untrusted" in contract.lower()
-    assert "read-only" not in PLANNER_DELEGATION_CONTRACT.lower()
-
     prepared, _inventory = prepare_subagents(
         [
             {
@@ -286,7 +356,6 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
         default_model,
         interrupt_on={},
         checkpointer=checkpointer,
-        subagent_contract=contract,
         inherit_model_selection=True,
     )
 
@@ -321,15 +390,13 @@ async def test_planner_worker_uses_persistent_checkpointer_contract_and_model_ef
         msg for msg in selected_model._seen_messages[0] if isinstance(msg, SystemMessage)
     ]
     assert system_messages
-    assert str(planner_dir) in system_messages[0].text
+    assert str(planner_dir) not in system_messages[0].text
 
     checkpoint = await checkpointer.aget_tuple({"configurable": {"thread_id": "worker-task-42"}})
     assert checkpoint is not None
 
 
-async def test_planner_worker_persists_interrupt_checkpoint_under_task_id(
-    tmp_path: Path,
-) -> None:
+async def test_planner_worker_persists_interrupt_checkpoint_under_task_id() -> None:
     """When a gated tool interrupts, the Worker checkpoint is persisted under task_id."""
 
     @tool
@@ -360,7 +427,6 @@ async def test_planner_worker_persists_interrupt_checkpoint_under_task_id(
         worker_model,
         interrupt_on={"gated_write": True},
         checkpointer=checkpointer,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         inherit_model_selection=True,
     )
 
@@ -400,7 +466,6 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
         worker_model,
         interrupt_on={},
         checkpointer=checkpointer,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         inherit_model_selection=True,
     )
     task_tools = TaskTools(
@@ -410,8 +475,6 @@ async def test_task_tools_binds_external_catalog_and_supports_goal_parameter(
         prepared=prepared,
         backend=FilesystemBackend(root_dir=tmp_path),
         checkpointer=checkpointer,
-        delegation_contract=PLANNER_DELEGATION_CONTRACT,
-        subagent_contract=planner_subagent_contract(tmp_path / "planner"),
         inherit_model_selection=True,
         support_goal=True,
     )
@@ -527,74 +590,112 @@ async def test_background_pool_cancelled_worker_does_not_trigger_completion() ->
     assert completed == []
 
 
-async def test_planner_tool_discovery_searches_only_the_dispatchable_catalog(
-    tmp_path: Path,
+@pytest.mark.parametrize("planner", [False, True])
+async def test_tool_discovery_searches_only_the_dispatchable_catalog(
+    tmp_path: Path, *, planner: bool
 ) -> None:
     @tool("ReadMe_ListIssues")
     def list_issues() -> str:
         """List open tickets."""
         return "issues"
 
-    @tool
-    def hidden_issues() -> str:
-        """List open tickets from a skill-only server."""
-        return "hidden"
-
-    @tool
-    def list_projects() -> str:
-        """List projects and their owners."""
-        return "projects"
-
     list_issues.metadata = {"_deepagents_talon_mcp": True}
-    hidden_issues.metadata = {"_deepagents_talon_mcp": True, "_deepagents_talon_skill_only": True}
-    worker_dir = tmp_path / "agents" / "researcher"
-    worker_dir.mkdir(parents=True)
-    (worker_dir / "AGENTS.md").write_text(
-        "---\ndescription: Research tickets.\ntools: [list_projects]\n---\nResearch tickets.\n",
-        encoding="utf-8",
+    hidden = list_issues.model_copy(
+        update={
+            "name": "hidden_issues",
+            "metadata": {**list_issues.metadata, "_deepagents_talon_skill_only": True},
+        }
     )
+    model = RecordingToolModel(responses=[])
     runtime = DeepAgentRuntime(
-        model=RecordingToolModel(responses=[AIMessage(content="ok")]),
-        tools=[list_issues, hidden_issues, list_projects],
+        model=model,
+        tools=[list_issues, hidden],
         assistant_dir=tmp_path,
-        include_web_tools=False,
+        subagents=[
+            {
+                "name": "reader",
+                "description": "Reads tickets",
+                "system_prompt": "",
+                "tools": [list_issues],
+            },
+            {"name": "fixed", "description": "Fixed", "runnable": RunnableLambda(dict)},
+        ],
         env={},
     )
+    pool = runtime.planner_background if planner else runtime.background
+    completed: asyncio.Queue[BackgroundJobInfo] = asyncio.Queue()
+    pool.set_completion_handler(completed.put_nowait)
     await runtime.start()
     try:
-        graph = runtime._create_planner_graph()
+        graph = runtime._create_planner_graph() if planner else runtime._graph
         discover = graph.nodes["tools"].bound.tools_by_name["get_agent_tools"]
-        roles = await discover.ainvoke({})
-        assert any(item["name"] == "researcher" for item in roles["agents"])
-        assert "ReadMe_ListIssues" not in json.dumps(roles)
-        result = await discover.ainvoke({"worker": "researcher", "query": "+issues"})
-        assert result == {
-            "worker": "researcher",
-            "attached_tools": ["list_projects"],
-            "selectable_matches": [{"name": "ReadMe_ListIssues", "summary": "List open tickets."}],
-        }
-        assert await discover.ainvoke({"worker": "researcher", "query": "issu"}) == result
-        for query in ("+nohits", "+issu", "hidd"):
-            assert (await discover.ainvoke({"worker": "researcher", "query": query}))[
-                "selectable_matches"
-            ] == []
-        assert "error" in await discover.ainvoke({"worker": "missing", "query": "issues"})
+        result = await discover.ainvoke({"query": "+issues"})
+        names = [match["name"] for match in result["selectable_matches"]]
+        assert names == ["ReadMe_ListIssues"]
+        assert result["worker"] == "worker"
+        reader = await discover.ainvoke({"worker": "reader", "query": "+issues"})
+        assert reader["attached_tools"] == names
+        assert reader["selectable_matches"] == []
+        fixed = await discover.ainvoke({"worker": "fixed", "query": "+issues"})
+        assert fixed["selectable_matches"] is None
+        reload = await discover.ainvoke({"query": "+reload +subagent +configuration"})
+        assert [match["name"] for match in reload["selectable_matches"]] == (
+            [] if planner else ["reload_subagent_configuration"]
+        )
+        call = {"name": "task", "id": "dispatch", "args": {"description": "List", "tools": names}}
+        model.responses.extend(
+            [
+                AIMessage(content="", tool_calls=[call]),
+                AIMessage(content="Done"),
+                AIMessage(content="Done"),
+            ]
+        )
+        invoke = runtime.invoke_planner if planner else runtime.invoke
+        await invoke(AgentRequest("parent", "Check issues"))
+        assert (await asyncio.wait_for(completed.get(), timeout=2)).result == "Done"
+        assert ["ReadMe_ListIssues"] in model._seen_tools
     finally:
         await runtime.stop()
 
 
-async def test_planner_tool_discovery_returns_null_when_selection_is_unavailable(
-    tmp_path: Path,
-) -> None:
-    model = RecordingToolModel(responses=[AIMessage(content="ok")])
-    runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, include_web_tools=False, env={})
-    discover = runtime._planner_attachment_tool(
-        [{"name": "fixed", "mode": "compiled", "tools": []}],
-        TaskTools(model=model, interrupt_on=None, backend=runtime.backend),
+@pytest.mark.parametrize("planner", [False, True])
+async def test_invalid_worker_requests_never_start_a_task(tmp_path: Path, *, planner: bool) -> None:
+    cases = [
+        ({"subagent_type": "general-purpose"}, "Unknown worker"),
+        ({"tools": ["missing"]}, "Unknown tool"),
+        ({"tools": ["current_time", "message_planner"]}, "unavailable to workers"),
+        ({"tools": ["current_time", "current_time"]}, "Duplicate tool"),
+        ({"subagent_type": "fixed", "tools": ["current_time"]}, "local"),
+    ]
+    calls = [
+        {"name": "task", "id": error, "args": {"description": "Check", **args}}
+        for args, error in cases
+    ]
+    model = RecordingToolModel(
+        responses=[AIMessage(content="", tool_calls=calls), AIMessage(content="Done")]
     )
-    assert (await discover.ainvoke({"worker": "fixed", "query": "issu"}))[
-        "selectable_matches"
-    ] is None
+    runtime = DeepAgentRuntime(
+        model=model,
+        assistant_dir=tmp_path,
+        subagents=[{"name": "fixed", "description": "Fixed", "runnable": RunnableLambda(dict)}],
+        env={},
+    )
+    pool = runtime.planner_background if planner else runtime.background
+    events = []
+    pool.set_lifecycle_handler(events.append)
+    await runtime.start()
+    try:
+        invoke = runtime.invoke_planner if planner else runtime.invoke
+        await invoke(AgentRequest("parent", "Check"))
+        assert not events
+        messages = {
+            m.tool_call_id: m for m in model._seen_messages[-1] if isinstance(m, ToolMessage)
+        }
+        for _, error in cases:
+            assert messages[error].status == "error"
+            assert error in messages[error].text
+    finally:
+        await runtime.stop()
 
 
 async def test_runtime_planner_spawns_checkpointed_worker_with_full_catalog_tool(
@@ -1026,7 +1127,10 @@ async def test_main_and_planner_bind_and_restore_turn_context(
 
     def graph_for(*, approvals: object, planner: bool) -> SimpleNamespace:
         async def invoke(_payload: object, config: dict[str, object]) -> dict[str, object]:
-            assert config["configurable"] == {"thread_id": "test"}
+            expected = {"thread_id": "test"}
+            if planner:
+                expected["checkpoint_ns"] = ""
+            assert config["configurable"] == expected
             assert ACTIVE_APPROVALS.get() == approvals == store.read()
             assert APPROVAL_OPERATOR.get() is not planner
             assert current_authorization_handler() is authorize

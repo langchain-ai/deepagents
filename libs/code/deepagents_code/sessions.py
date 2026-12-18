@@ -1897,10 +1897,16 @@ async def get_thread_agent(thread_id: str) -> str | None:
         if not await _table_exists(conn, "checkpoints"):
             return None
 
+        # Subgraph checkpoints (nested `checkpoint_ns`, e.g. tool dispatches)
+        # carry no `agent_name`, so an unfiltered first row can report a known
+        # thread as ownerless. Every column here is in the threads-list index,
+        # so the lookup stays index-only.
         query = """
             SELECT json_extract(metadata, '$.agent_name')
             FROM checkpoints
             WHERE thread_id = ?
+              AND json_extract(metadata, '$.agent_name') IS NOT NULL
+            ORDER BY checkpoint_id DESC
             LIMIT 1
         """
         async with conn.execute(query, (thread_id,)) as cursor:
@@ -1964,14 +1970,17 @@ async def find_similar_threads(thread_id: str, limit: int = 3) -> list[str]:
         if not await _table_exists(conn, "checkpoints"):
             return []
 
+        escaped = (
+            thread_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
         query = """
             SELECT DISTINCT thread_id
             FROM checkpoints
-            WHERE thread_id LIKE ?
+            WHERE thread_id LIKE ? ESCAPE '\\'
             ORDER BY thread_id
             LIMIT ?
         """
-        prefix = thread_id + "%"
+        prefix = escaped + "%"
         async with conn.execute(query, (prefix, limit)) as cursor:
             rows = await cursor.fetchall()
             return [r[0] for r in rows]

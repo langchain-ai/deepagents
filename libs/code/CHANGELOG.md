@@ -2,6 +2,29 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.27](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.26...deepagents-code==0.2.27) (2026-12-17)
+
+### Bug Fixes
+
+- Fix thread agent lookup to search past checkpoints that lack agent information. ([#8569](https://github.com/langchain-ai/deepagents/pull/8569))
+- Update the default Auto classifier when switching providers, and default the OpenAI Auto classifier to `gpt-6-luna`. ([#8489](https://github.com/langchain-ai/deepagents/pull/8489), [#8492](https://github.com/langchain-ai/deepagents/pull/8492))
+- Reduce jitter and eliminate flicker when switching or resuming threads, and keep the loading spinner visible until the thread is rendered. ([#8561](https://github.com/langchain-ai/deepagents/pull/8561), [#8568](https://github.com/langchain-ai/deepagents/pull/8568), [#8567](https://github.com/langchain-ai/deepagents/pull/8567))
+- Escape SQLite `LIKE` wildcards in similar-thread searches so they are treated literally. ([#8518](https://github.com/langchain-ai/deepagents/pull/8518))
+- Handle malformed IPv6 URLs in URL safety checks. ([#8516](https://github.com/langchain-ai/deepagents/pull/8516))
+- Handle non-string stdio arguments when extracting project server summaries. ([#8517](https://github.com/langchain-ai/deepagents/pull/8517))
+- Keep the ends of thread IDs visible in narrow `threads list` output. ([#8502](https://github.com/langchain-ai/deepagents/pull/8502))
+- Reserve space for the welcome banner's MCP row while tools load to prevent layout shifts. ([#8566](https://github.com/langchain-ai/deepagents/pull/8566))
+
+### Dependencies
+
+- `deepagents`: `==0.7.51` → `==0.7.53`
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.0,<2.0.0`
+- `langchain-aws`: `>=1.10.3,<2.0.0` → `>=1.10.4,<2.0.0` (`bedrock` extra)
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.5,<2.0.0`
+- `langchain-openai`: `>=1.8.9,<2.0.0` → `>=1.8.10,<2.0.0`
+- `langgraph-cli`: `>=0.5.1,<1.0.0` → `>=0.5.2,<1.0.0`
+- `langsmith`: `>=0.16.12` → `>=0.17.0`
+
 ## [0.2.26](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.25...deepagents-code==0.2.26) (2026-12-14)
 
 ### Features

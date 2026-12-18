@@ -13,8 +13,11 @@ import subprocess
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from collections.abc import Generator
 from datetime import datetime
 from pathlib import Path
+
+import bracex
 
 from deepagents.backends.protocol import (
     ASYNC_GREP_TIMEOUT,
@@ -67,6 +70,66 @@ _RIPGREP_STDERR_CAPTURE_LIMIT = 500
 
 _RIPGREP_STDERR_READ_SIZE = 8192
 """Number of stderr characters read per chunk while draining ripgrep."""
+
+
+def _glob_walk_patterns(pattern: str) -> set[tuple[str, ...]] | None:
+    """Return search-root-relative alternatives suitable for traversal pruning."""
+    if "/" not in pattern or any(char in pattern for char in "\\["):
+        return None
+
+    try:
+        expanded_patterns = bracex.expand(pattern.lstrip("/"), keep_escapes=True, return_empty=True)
+    except (ValueError, bracex.ExpansionLimitException):
+        return None
+
+    alternatives = set()
+    for expanded in expanded_patterns:
+        parts = tuple(expanded.split("/"))
+        if "{" in expanded or any(part in {"", ".", ".."} for part in parts):
+            return None
+        alternatives.add(parts)
+    return alternatives
+
+
+def _glob_child_patterns(name: str, patterns: set[tuple[str, ...]]) -> set[tuple[str, ...]]:
+    """Keep alternatives that can still match a file below this directory."""
+    remaining = set()
+    for parts in patterns:
+        for index, segment in enumerate(parts):
+            if segment == "**":
+                if not name.startswith("."):
+                    remaining.add(parts[index:])
+                continue
+            if index + 1 < len(parts) and compile_grep_include_glob(f"/{segment}")(name):
+                remaining.add(parts[index + 1 :])
+            break
+    return remaining
+
+
+def _glob_walk(root: Path, pattern: str) -> Generator[Path | None, None, None]:
+    """Yield candidates and a deadline checkpoint before scanning each directory."""
+    patterns = _glob_walk_patterns(pattern)
+    if patterns is None:
+        yield from root.rglob("*")
+        return
+
+    pending = [(root, patterns)]
+    while pending:
+        directory, alternatives = pending.pop()
+        yield None
+        try:
+            entries = os.scandir(directory)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+        with entries:
+            for entry in entries:
+                candidate = directory / entry.name
+                yield candidate
+                if entry.is_dir(follow_symlinks=False):
+                    child_patterns = _glob_child_patterns(entry.name, alternatives)
+                    if child_patterns:
+                        pending.append((candidate, child_patterns))
+    yield None
 
 
 @functools.cache
@@ -1338,33 +1401,7 @@ class FilesystemBackend(BackendProtocol):
         return results, False, _file_errors_msg()
 
     def glob(self, pattern: str, path: str | None = None) -> GlobResult:  # noqa: C901, PLR0912, PLR0915  # Complex virtual_mode logic
-        """Find files matching a glob pattern.
-
-        Pattern matching uses the shared backend contract (same as grep
-        include-glob):
-
-        - Patterns without `/` match the basename at any depth under `path`
-          (e.g. `'*.py'` matches nested files).
-        - Patterns containing `/` match paths relative to `path`, with `**`
-          support. A leading `/` anchors to the search root.
-        - Leading-dot names need an explicit leading `.` in the pattern segment.
-          `**` does not descend into dot-directories, so `'*.yml'` matches
-          `.github/workflows/ci.yml` while `'**/*.yml'` does not.
-
-        Args:
-            pattern: Glob pattern to match files against (e.g., `'*.py'`,
-                `'**/*.txt'`, `'src/**/*.py'`).
-            path: Base directory to search from.
-
-                Defaults to `root_dir` / `cwd`.
-
-        Returns:
-            `GlobResult` with matching files. `truncated` is `True` (and
-            `matches` is partial) when the walk exceeded its wall-clock budget;
-            `truncation_reason` is then `"budget"`. A pattern the matcher
-            refuses (including one containing `..`) is returned as
-            `GlobResult(error=..., matches=None)`, never raised.
-        """
+        """Find files using the shared include-glob syntax within a wall-clock budget."""
         # Compile before touching the filesystem: a refused pattern -- brace
         # expansion past its limit, or a `..` segment -- is a property of the
         # pattern alone, and reporting it here keeps it distinguishable from the
@@ -1389,15 +1426,9 @@ class FilesystemBackend(BackendProtocol):
         deadline = time.monotonic() + _DEFAULT_GLOB_TIMEOUT
         truncated = False
         results: list[FileInfo] = []
-        # Walk every entry (`rglob("*")`) and apply the pattern ourselves rather
-        # than `rglob(pattern)`: `rglob(pattern)` only surfaces matches, so a
-        # sparse or zero-match search over a huge tree traverses the whole tree
-        # without ever checking the deadline. `rglob("*")` yields on every entry,
-        # letting us honour the deadline while applying the shared glob contract
-        # ourselves -- which is deliberately *not* `rglob` semantics: bare
-        # patterns are basename-scoped and dotfiles need an explicit leading `.`.
+        entries = _glob_walk(search_path, pattern)
         try:
-            for matched_path in search_path.rglob("*"):
+            for matched_path in entries:
                 if time.monotonic() > deadline:
                     logger.warning(
                         "Glob of '%s' timed out after %ss with %d match(es); returning partial results",
@@ -1407,6 +1438,8 @@ class FilesystemBackend(BackendProtocol):
                     )
                     truncated = True
                     break
+                if matched_path is None:
+                    continue
                 try:
                     rel_path = matched_path.relative_to(search_path).as_posix()
                 except ValueError:
@@ -1461,7 +1494,7 @@ class FilesystemBackend(BackendProtocol):
                     except OSError:
                         results.append({"path": virt, "is_dir": False})
         except (OSError, RuntimeError, ValueError) as e:
-            # `rglob()` raised mid-iteration. Return whatever was accumulated but
+            # The walk raised mid-iteration. Return whatever was accumulated but
             # as an error so callers don't trust it as complete. Pattern refusals
             # are handled before the walk starts, so "aborted partway" is now
             # only ever said about a genuine mid-walk failure.
@@ -1470,6 +1503,8 @@ class FilesystemBackend(BackendProtocol):
             logger.warning("%s", msg, exc_info=True)
             results.sort(key=lambda x: x.get("path", ""))
             return GlobResult(error=msg, matches=results)
+        finally:
+            entries.close()
 
         results.sort(key=lambda x: x.get("path", ""))
         return GlobResult(

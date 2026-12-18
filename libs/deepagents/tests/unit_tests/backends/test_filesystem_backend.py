@@ -10,6 +10,7 @@ import threading
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Self
 
 import pytest
@@ -135,10 +136,11 @@ def test_filesystem_backend_glob_hidden_paths_require_explicit_dot_patterns(tmp_
     assert "/.hidden.py" not in bare_py
     assert "/visible.py" in bare_py
     assert "/.github/workflows/ci.yml" not in bare_yml
+    assert {info["path"] for info in be.glob("*.yml").matches or []} == {"/.github/workflows/ci.yml"}
 
     explicit_dot = {info["path"] for info in be.glob(".*", path="/").matches or []}
     explicit_py = {info["path"] for info in be.glob(".*.py", path="/").matches or []}
-    explicit_yml = {info["path"] for info in be.glob(".github/**/*.yml", path="/").matches or []}
+    explicit_yml = {info["path"] for info in be.glob("{docs,.github}/**/*.yml", path="/").matches or []}
     assert "/.env" in explicit_dot
     assert "/.hidden.py" in explicit_py
     assert "/.github/workflows/ci.yml" in explicit_yml
@@ -1230,7 +1232,8 @@ def test_glob_times_out_and_flags_truncated(tmp_path: Path, monkeypatch: pytest.
     assert result.error is None
 
 
-def test_glob_zero_match_still_honors_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("pattern", ["__missing__", "dir/**/*.md"])
+def test_glob_zero_match_still_honors_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str) -> None:
     """A pattern that matches nothing still checks the deadline while walking (not only on matches)."""
     (tmp_path / "dir").mkdir()
     (tmp_path / "dir" / "a.txt").write_text("x")
@@ -1239,7 +1242,7 @@ def test_glob_zero_match_still_honors_deadline(tmp_path: Path, monkeypatch: pyte
     # though the pattern never matches anything.
     monkeypatch.setattr(fs_module, "_DEFAULT_GLOB_TIMEOUT", -1)
 
-    result = be.glob("__missing__")
+    result = be.glob(pattern)
 
     assert result.truncated is True
     assert result.error is None
@@ -1283,6 +1286,47 @@ def test_glob_mid_iteration_oserror_is_error_not_truncated(tmp_path: Path, monke
 def test_glob_backend_budget_below_middleware_deadline() -> None:
     """The backend glob budget must stay below the middleware's outer deadline so partial results win first."""
     assert fs_module._DEFAULT_GLOB_TIMEOUT < GLOB_TIMEOUT
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("docs/*", {"/docs/a.md"}),
+        ("/docs/a.md", {"/docs/a.md"}),
+        ("/{AGENTS,CLAUDE}.md", {"/AGENTS.md", "/CLAUDE.md"}),
+        ("{deploy,helm,k8s,charts,infra}/**", {"/deploy/config/app.yml", "/helm/chart.yml"}),
+    ],
+)
+def test_anchored_glob_completes_within_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str, expected: set[str]) -> None:
+    """Unrelated subtrees do not exhaust the budget for anchored globs."""
+    for name in ("docs/a.md", "AGENTS.md", "CLAUDE.md", "deploy/config/app.yml", "helm/chart.yml"):
+        write_file(tmp_path / name, "x")
+    for directory in ("unrelated", "docs/nested", "deploy/.cache"):
+        for i in range(100):
+            write_file(tmp_path / directory / str(i) / "item.md", "x")
+
+    ticks = iter(range(1000))
+    monkeypatch.setattr(fs_module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(fs_module, "_DEFAULT_GLOB_TIMEOUT", 30)
+    result = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True).glob(pattern)
+
+    assert result.error is None
+    assert result.truncated is False
+    assert {info["path"] for info in result.matches or []} == expected
+
+
+def test_anchored_glob_does_not_follow_directory_symlinks(tmp_path: Path) -> None:
+    """A literal directory prefix does not cause traversal through a symlink."""
+    write_file(tmp_path / "docs" / "a.md", "x")
+    try:
+        (tmp_path / "alias").symlink_to(tmp_path / "docs", target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("platform does not support directory symlinks")
+
+    result = FilesystemBackend(root_dir=tmp_path, virtual_mode=True).glob("{docs,alias}/a.md")
+
+    assert result.error is None
+    assert {info["path"] for info in result.matches or []} == {"/docs/a.md"}
 
 
 def test_glob_supports_brace_expansion(tmp_path: Path) -> None:

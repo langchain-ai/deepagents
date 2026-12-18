@@ -373,7 +373,7 @@ def test_trial_row_links_the_langsmith_trace(mod: ModuleType, tmp_path: Path) ->
     traced, untraced = _rows(mod, root, tmp_path / "rows")
 
     # The id Harbor's LangSmith plugin gives the trial's root run.
-    key = "harbor-langsmith:job-1:trial:memo__abc"
+    key = "harbor-langsmith:job-1:trial:memo__abc:id-memo__abc"
     assert traced["langsmith_trace_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL, key))
     assert untraced["langsmith_trace_id"] is None
 

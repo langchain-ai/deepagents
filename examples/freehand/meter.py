@@ -21,6 +21,8 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately as estimate
 from langchain_core.outputs import LLMResult
 
+from working import annotate_tool
+
 
 class SessionUsage(UsageMetadataCallbackHandler):
     """Join request composition to provider usage by LangSmith model run ID."""
@@ -144,14 +146,6 @@ def meter(usage: SessionUsage) -> AgentMiddleware:
 
     reports: dict[str, str] = {}
 
-    def attach(outgoing: list, i: int, report: str) -> None:
-        outgoing.insert(
-            i + 1,
-            SystemMessage(
-                content=report, additional_kwargs={"__openai_role__": "developer"}
-            ),
-        )
-
     @wrap_model_call
     def token_meter(
         request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
@@ -162,10 +156,10 @@ def meter(usage: SessionUsage) -> AgentMiddleware:
         )
         if isinstance(latest, ToolMessage):
             reports.pop(latest.tool_call_id, None)
-        for i, message in reversed(list(enumerate(outgoing))):
+        for i, message in enumerate(outgoing):
             if isinstance(message, ToolMessage) and message.tool_call_id in reports:
                 report = reports[message.tool_call_id]
-                attach(outgoing, i, report)
+                outgoing[i] = annotate_tool(message, report)
         if isinstance(latest, ToolMessage):
             system = request.system_message
             if not system and isinstance(request.model_settings, dict):
@@ -183,7 +177,7 @@ def meter(usage: SessionUsage) -> AgentMiddleware:
             )
             reports[latest.tool_call_id] = report
             i = next(i for i, m in enumerate(outgoing) if m is latest)
-            attach(outgoing, i, report)
+            outgoing[i] = annotate_tool(latest, report)
         return handler(request.override(messages=outgoing))
 
     return token_meter

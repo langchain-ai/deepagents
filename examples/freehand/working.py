@@ -21,6 +21,19 @@ from langgraph.runtime import Runtime
 LIMIT = 4_194_304
 
 
+def annotate_tool(message: ToolMessage, note: str) -> ToolMessage:
+    """Append request-only feedback without changing checkpointed tool content."""
+    content = message.content
+    suffix = f"\n\n{note}"
+    return message.model_copy(
+        update={
+            "content": content + suffix
+            if isinstance(content, str)
+            else [*content, {"type": "text", "text": suffix}]
+        }
+    )
+
+
 def reduce_context(state: dict, writes: Sequence[dict]) -> dict:
     """Fold append or replacement writes in replay order without mutating snapshots."""
     for write in writes:
@@ -393,24 +406,13 @@ class EditableContext(AgentMiddleware[Any]):
         pending_summary = self.summary
         for message, ref in zip(visible, self.visible_refs, strict=True):
             if pending_summary and isinstance(message, AIMessage):
-                messages.extend(
-                    [
-                        SystemMessage(
-                            content="[harness] Older exchanges compacted. Original history retained in the checkpoint.",
-                            additional_kwargs={"__openai_role__": "developer"},
-                        ),
-                        AIMessage(content="Summary of previous work: " + self.summary),
-                    ]
+                messages.append(
+                    AIMessage(content="Summary of previous work: " + pending_summary)
                 )
                 pending_summary = ""
+            if isinstance(message, ToolMessage) and (notice := ref.get("notice")):
+                message = annotate_tool(message, f"[harness] {notice}")
             messages.append(message)
-            if notice := ref.get("notice"):
-                messages.append(
-                    SystemMessage(
-                        content=f"[harness] {notice}",
-                        additional_kwargs={"__openai_role__": "developer"},
-                    )
-                )
         if pending_summary:
             messages.append(
                 AIMessage(content="Summary of previous work: " + pending_summary)

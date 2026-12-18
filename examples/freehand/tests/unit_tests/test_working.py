@@ -65,11 +65,10 @@ def test_edit_and_resume(monkeypatch: pytest.MonkeyPatch, invalid: bool) -> None
         if invalid:
             assert history[2].text.startswith("original")
         else:
-            assert history[2].text == "short"
+            assert history[2].text.startswith("short\n\n")
         notice = "Context edit not applied" if invalid else "Loaded your edited"
-        assert sum(m.text.startswith(f"[harness] {notice}") for m in history) == 1
-        assert history[3].additional_kwargs["__openai_role__"] == "developer"
-        assert history[3].text.startswith("[harness] turn")
+        assert sum(f"[harness] {notice}" in m.text for m in history) == 1
+        assert "[harness] turn" in history[2].text
     assert agent.get_state(config).values["messages"][2].text.startswith("original")
 
 
@@ -220,9 +219,8 @@ def test_edit_after_recovery() -> None:
     request.messages = [summary, *kept, *new]
     context.wrap_model_call(request, Mock())
     sent = request.override.call_args.kwargs["messages"]
-    assert sent[-1].text == "[harness] Loaded your edited context.json."
-    assert sent[-1].additional_kwargs["__openai_role__"] == "developer"
-    assert [m.text for m in sent[:-1]] == ["protected summary", "", "short", "", "edit"]
+    assert sent[-1].text == "edit\n\n[harness] Loaded your edited context.json."
+    assert [m.text for m in sent[:-1]] == ["protected summary", "", "short", ""]
     assert history[-1].text == "kept"
 
 
@@ -264,8 +262,7 @@ def test_emergency_compaction(threshold: bool) -> None:
     context.wrap_model_call(request, handler)
     sent = handler.call_args.args[0].messages
     assert sent[0].text == "original task" and sent[-1].text == "recent"
-    assert sent[1].additional_kwargs["__openai_role__"] == "developer"
-    assert sent[2].text.endswith("memory")
+    assert sent[1].text == "Summary of previous work: memory"
     update = context.after_model(state, Mock())
     assert update["working_context"]["replace"] == [{"id": "u"}, {"id": "b"}]
     assert state["messages"][1].text == "older"

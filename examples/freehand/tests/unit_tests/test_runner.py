@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_anthropic import ChatAnthropic
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langchain_openai import ChatOpenAI
 
@@ -127,10 +128,41 @@ def test_projected_meter_retry() -> None:
     request.messages.append(ToolMessage(content="y", tool_call_id="b"))
     meter.wrap_model_call(request, Mock())
     outgoing = request.override.call_args.kwargs["messages"]
-    assert outgoing[1].text == first
-    assert f"context ~{104 + len(first)} /" in outgoing[-1].text
+    assert outgoing[0].text == first
+    assert f"context ~{4 + len(first)} /" in outgoing[-1].text
     request.messages = request.messages[-1:]
     meter.wrap_model_call(request, Mock())
-    tool, report = request.override.call_args.kwargs["messages"]
-    assert tool.text == "y"
+    (report,) = request.override.call_args.kwargs["messages"]
+    assert request.messages[0].text == "y"
     assert "context ~4 / 100 tokens (4.0%) | remaining ~96 tokens" in report.text
+
+
+@pytest.mark.parametrize(
+    "model", ["claude-sonnet-4-6", "claude-opus-4-7", "claude-haiku-4-5"]
+)
+def test_anthropic_feedback(model: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture")
+    chat = ChatAnthropic(model_name=model)
+    backend = Mock()
+    backend.execute.return_value.exit_code = 0
+    backend.upload_files.return_value = [Mock(error=None)]
+    context = runner.EditableContext(backend, "/agent")
+    context.summary = "older work"
+    context.visible_refs = [{"id": "a"}, {"id": "b", "notice": "Loaded edit"}]
+    tool = ToolMessage(content="original", tool_call_id="call")
+    call = AIMessage(
+        content="",
+        tool_calls=[{"id": "call", "name": "execute", "args": {"command": "ls"}}],
+    )
+    request = runner.ModelRequest(
+        model=chat, messages=[], system_message=SystemMessage("prompt")
+    )
+    projected = context.prepare(request, [HumanMessage("task")], [call, tool])
+    handler = Mock()
+    runner.meter(runner.SessionUsage()).wrap_model_call(projected, handler)
+    outgoing = handler.call_args.args[0]
+    payload = chat._get_request_payload([outgoing.system_message, *outgoing.messages])
+    result = payload["messages"][-1]["content"][-1]
+    assert result["type"] == "tool_result"
+    assert "Loaded edit" in result["content"] and "[harness] turn" in result["content"]
+    assert tool.text == "original"

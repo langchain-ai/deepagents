@@ -13,8 +13,6 @@ concurrency = 3
 n_retries = 2
 reasoning_effort = "medium"
 env_build_timeout_multiplier = 2.0
-# One Harbor pin for every run; update it here to move the whole suite.
-harbor_package_override = "harbor[langsmith] @ git+https://github.com/ccurme/harbor@6a83799039f14cc8c2ffeede4508b04a10129005"
 
 # The models on the page. Each model's `prices` are list prices in USD per
 # 1M tokens, used to cost every trial the same way across harnesses from

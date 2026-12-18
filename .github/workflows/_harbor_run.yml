@@ -331,7 +331,9 @@ jobs:
             line="${line%"${line##*[![:space:]]}"}"
             [ -n "$line" ] && specs+=("$line")
           done <<< "$HARBOR_PACKAGE_OVERRIDE"
-          uv pip install --reinstall --refresh "${specs[@]}"
+          # A fresh resolve of the override can pick supabase 3.0 pre-releases,
+          # which break Harbor 0.26 registry imports (postgrest moved modules).
+          uv pip install --reinstall --refresh --constraint <(printf 'supabase<3\npostgrest<3\n') "${specs[@]}"
 
       - name: "🔥 Build missing snapshots"
         # Shards still build any snapshot missing here, so never block them.
@@ -576,7 +578,9 @@ jobs:
           done <<< "$HARBOR_PACKAGE_OVERRIDE"
           printf 'Installing %d Harbor override spec(s):\n' "${#specs[@]}"
           printf '  - %s\n' "${specs[@]}"
-          uv pip install --reinstall --refresh "${specs[@]}"
+          # A fresh resolve of the override can pick supabase 3.0 pre-releases,
+          # which break Harbor 0.26 registry imports (postgrest moved modules).
+          uv pip install --reinstall --refresh --constraint <(printf 'supabase<3\npostgrest<3\n') "${specs[@]}"
 
       - name: "🔇 Suppress Harbor first-run tips"
         run: |

@@ -45,6 +45,9 @@ class ToolSearchSummary(TypedDict):
     deferred: int
     """MCP tools the model could load on demand through provider search."""
 
+    provider: NotRequired[Literal["openai", "anthropic"]]
+    """Provider whose native search deferred the tools; set only in `native` mode."""
+
 
 class ToolSearchState(AgentState):
     """Agent state carrying the latest `ToolSearchSummary`."""
@@ -60,7 +63,10 @@ def read_tool_search_summary(values: Mapping[str, Any]) -> ToolSearchSummary | N
     sent, deferred = raw.get("sent"), raw.get("deferred")
     if not all(type(n) is int and n >= 0 for n in (sent, deferred)):
         return None
-    return ToolSearchSummary(mode=raw["mode"], sent=sent, deferred=deferred)
+    summary = ToolSearchSummary(mode=raw["mode"], sent=sent, deferred=deferred)
+    if raw["mode"] == "native" and raw.get("provider") in {"openai", "anthropic"}:
+        summary["provider"] = raw["provider"]
+    return summary
 
 
 def format_tool_search_summary(summary: ToolSearchSummary) -> str:
@@ -395,6 +401,7 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
             mode="native",
             sent=len(request.tools) - len(eligible),
             deferred=len(eligible),
+            provider="openai" if provider == "openai" else "anthropic",
         )
 
     def wrap_model_call(

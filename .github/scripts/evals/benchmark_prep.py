@@ -89,7 +89,7 @@ def benchmark_preset(
         )
         raise SuiteError(msg)
     bench = suite["benchmarks"][benchmark]
-    settings = {"judge_models": "", **suite["defaults"], **bench}
+    settings = {"judge_models": "", "harbor_package_override": "", **suite["defaults"], **bench}
     include_tasks, n_tasks = benchmark_scope(bench, suite_dir)
     return {
         **{key: str(settings[key]) for key in _PASSTHROUGH},

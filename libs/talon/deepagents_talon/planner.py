@@ -23,6 +23,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import ToolException, tool
 
+from deepagents_talon._files import open_regular, read_bounded
 from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
 from deepagents_talon.history.records import PLANNER_GOALS_SOURCE
@@ -314,11 +315,34 @@ def save_planner_state(path: Path, state: PlannerState) -> None:
 _WAKE_SUMMARY_CHARS = 60
 
 
+_OWNER_REQUEST = "- Needs you: "
+
+
+def planner_owner_requests(directory: Path) -> list[str]:
+    """Read explicit Owner requests from the Planner's last goal snapshot."""
+    error = ValueError("Invalid Planner goal index")
+    try:
+        with open_regular(directory / "GOALS.md", error) as stream:
+            text = read_bounded(stream, 256 * 1024, error).decode()
+    except FileNotFoundError:
+        return []
+    except OSError, ValueError:
+        logger.warning("Could not read Planner goal index for status")
+        return []
+    return [
+        request
+        for line in text.splitlines()
+        if line.strip().startswith(_OWNER_REQUEST)
+        and (request := line.strip().removeprefix(_OWNER_REQUEST).strip())
+    ]
+
+
 def format_planner_status(
     state: PlannerState,
     *,
     wakes: Sequence[CronJob] = (),
     workers: Sequence[BackgroundJobInfo] = (),
+    needs_you: Sequence[str] = (),
 ) -> str:
     """Format a concise `/planner` status reply for the Owner.
 
@@ -326,6 +350,7 @@ def format_planner_status(
         state: Current Planner state.
         wakes: Optional scheduled Planner Wakes to display grouped by Goal.
         workers: Active Planner Workers to display grouped by `goal`.
+        needs_you: Owner-only requests for the Home Conversation.
 
     Returns:
         Human-readable status summary.
@@ -343,6 +368,9 @@ def format_planner_status(
         ]
     if state.last_wake_at is not None:
         lines.append(f"Last wake: {state.last_wake_at}")
+    if needs_you:
+        lines.append("Needs you:")
+        lines.extend(f"  - {item}" for item in needs_you)
     if wakes:
         lines.append("Wakes:")
         lines.extend(_format_wakes_by_goal(wakes))
@@ -789,6 +817,9 @@ Your role:
 - Track all Owner-directed Goals and plan bounded self-directed work aligned with those Goals.
 - Keep `{goals_path}` as a concise index (slug, status, focus, next step, per-goal link); store
   detailed plans, evidence, and working notes under `{planner_dir}/<goal-slug>.md`.
+  For each unresolved decision only the Owner can make, include a separate line in that index:
+  `{owner_request}<goal-slug>: <short question>`. Remove it when answered or superseded.
+  Do not mark tool approvals (shown automatically), CI, external reviews, or progress.
   Use the latest `planner_goals` block as the current snapshot; older blocks are historical.
   When the Owner rescinds a condition, update affected active goal notes and `GOALS.md` entries.
 - Delegate research and authorized actions to Workers via `task`. Set `goal` to the
@@ -826,6 +857,7 @@ def planner_system_prompt(planner_dir: Path) -> str:
     return _PLANNER_SYSTEM_PROMPT_TEMPLATE.format(
         planner_dir=planner_dir,
         goals_path=planner_dir / "GOALS.md",
+        owner_request=_OWNER_REQUEST,
         ownership=OUTCOME_OWNERSHIP_INSTRUCTIONS,
         external_coding_handoff=EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
     )

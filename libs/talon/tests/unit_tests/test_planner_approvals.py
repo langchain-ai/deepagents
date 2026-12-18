@@ -445,6 +445,21 @@ async def test_host_surfaces_labeled_serialized_approvals_and_enforces_owner_onl
         assert "Planner Worker `worker` (subagent-1)" in first_prompt
         assert "deploy_fix" in first_prompt
 
+        await host.receive_message(
+            channel,
+            ChannelMessage(
+                conversation_id="D_HOME",
+                text="/planner",
+                sender_id="U_OWNER",
+                metadata={"is_dm": True},
+            ),
+        )
+        status = channel.sent[-1][1]
+        assert "Needs you:" in status
+        assert "security-audit: review deploy_fix" in status
+        assert "prod-a" not in status
+        assert "rotate_key" not in status
+
         # Non-Owner cannot approve via quoted reply or reaction!
         await host.receive_message(
             channel,

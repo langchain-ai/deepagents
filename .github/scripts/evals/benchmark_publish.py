@@ -10,9 +10,9 @@ writes to `--out-dir`, for the `src_deepagents_benchmarks` tables Hex reads:
 
 - `results.jsonl`: one run row per benchmark, model and harness, with the
   merged PR's number and the publish time filled in. When several approved runs
-  cover the same benchmark, model and harness, the last approval wins. When the
-  commit changes `docs_baseline.json`, its rows (the numbers on the benchmarks
-  docs page, with run id `docs`) are added too.
+  cover the same benchmark, model and harness, the last approval wins. Rows the
+  commit adds or changes in `docs_baseline.json` (the numbers on the
+  benchmarks docs page, with run id `docs`) are added too.
 - `trials.jsonl`: the trials of the runs in `results.jsonl`, for per-task
   detail.
 - `results.schema.json`, `trials.schema.json`: the tables' BigQuery schemas.
@@ -53,6 +53,7 @@ COMMAND = re.compile(r"^/publish-evals\s+(\d+)\s*$", re.MULTILINE)
 HARBOR_WORKFLOW = ".github/workflows/harbor.yml"
 KEY = ("benchmark", "model", "harness")
 BASELINE_RUN_ID = "docs"
+BASELINE_FILE = str(BASELINE_PATH.relative_to(REPO_ROOT))
 
 
 def gh(*args: str) -> str:
@@ -197,15 +198,36 @@ class Collector:
         return list(latest.values())
 
 
-def changes_baseline(repo: str, sha: str, run: Gh) -> bool:
-    """Return whether the commit changes `docs_baseline.json`."""
-    out = run("api", f"repos/{repo}/commits/{sha}", "--jq", ".files[].filename")
-    return str(BASELINE_PATH.relative_to(REPO_ROOT)) in out.splitlines()
+def changed_baseline(repo: str, sha: str, run: Gh) -> Rows:
+    """Return the `docs_baseline.json` results the commit added or changed.
+
+    Only those are appended: re-appending an unchanged row would make it the
+    latest for its benchmark, model and harness, hiding a run published since.
+    """
+    commit = json.loads(run("api", f"repos/{repo}/commits/{sha}"))
+    files = {f.get("filename") for f in commit.get("files") or []}
+    if BASELINE_FILE not in files:
+        return []
+    parents = commit.get("parents") or []
+    before = _baseline_at(repo, parents[0]["sha"], run) if parents else []
+    rows = json.loads(BASELINE_PATH.read_text())["results"]
+    return [row for row in rows if row not in before]
 
 
-def baseline_rows(path: Path, pr: dict[str, Any] | None) -> Rows:
-    """Return the docs page's numbers as result rows, run id `docs`."""
-    rows = json.loads(path.read_text())["results"]
+def _baseline_at(repo: str, ref: str, run: Gh) -> Rows:
+    """Return the baseline results at `ref`, or none if the file was absent."""
+    try:
+        out = run(
+            "api", f"repos/{repo}/contents/{BASELINE_FILE}?ref={ref}",
+            "-H", "Accept: application/vnd.github.raw",
+        )  # fmt: skip
+    except subprocess.CalledProcessError:
+        return []
+    return json.loads(out)["results"]
+
+
+def baseline_rows(rows: Rows, pr: dict[str, Any] | None) -> Rows:
+    """Return docs page numbers as result rows, run id `docs`."""
     run = {"run_id": BASELINE_RUN_ID, "run_attempt": 0}
     return [published_row({**row, **run}, pr) for row in rows]
 
@@ -253,9 +275,7 @@ def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
             json.dumps(bigquery_schema(schema), indent=2) + "\n"
         )
     pr = merged_pr(repo, sha, run)
-    baseline = (
-        baseline_rows(BASELINE_PATH, pr) if changes_baseline(repo, sha, run) else []
-    )
+    baseline = baseline_rows(changed_baseline(repo, sha, run), pr)
     collector = Collector(repo, pr or {}, run)
     for approval in approvals(_comments(repo, pr, run)) if pr else []:
         collector.add(approval)

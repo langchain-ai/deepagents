@@ -1103,6 +1103,61 @@ async def test_acp_agent_end_to_end_clears_plan() -> None:
     assert plan_clear_updates
 
 
+async def test_acp_agent_shows_a_malformed_plan_without_failing_the_turn() -> None:
+    def write_todos(call_id: str, todos: object) -> AIMessage:
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "write_todos",
+                    "args": {"todos": todos},
+                    "id": call_id,
+                    "type": "tool_call",
+                }
+            ],
+        )
+
+    model = GenericFakeChatModel(
+        messages=iter(
+            [
+                write_todos("call_1", ["research", {"content": 123, "status": "started"}]),
+                # Updates the approved, unfinished plan, so it is accepted without asking.
+                write_todos("call_2", None),
+                AIMessage(content="done"),
+            ]
+        ),
+        stream_delimiter=None,
+    )
+    graph = create_deep_agent(
+        model=model,
+        middleware=[HumanInTheLoopMiddleware(interrupt_on={"write_todos": True})],
+        checkpointer=MemorySaver(),
+    )
+    agent = AgentServerACP(agent=graph)
+    client = FakeACPClient(permission_outcomes=["approve"])
+    agent.on_connect(client)  # type: ignore[arg-type]
+    session = await agent.new_session(cwd="/tmp", mcp_servers=[])
+
+    resp = await agent.prompt(
+        [TextContentBlock(type="text", text="hi")], session_id=session.session_id
+    )
+
+    assert resp.stop_reason == "end_turn"
+    assert len([e for e in client.events if e["type"] == "request_permission"]) == 1
+    updates = [e["update"] for e in client.events if e["type"] == "session_update"]
+    plans = [u.entries for u in updates if getattr(u, "session_update", None) == "plan"]
+    assert [(entry.content, entry.status) for entry in plans[0]] == [
+        ("research", "pending"),
+        ("123", "pending"),
+    ]
+    texts = [
+        u.content.text
+        for u in updates
+        if getattr(u, "session_update", None) == "agent_message_chunk"
+    ]
+    assert "## Plan\n\n1. research\n2. 123\n" in texts
+
+
 @pytest.mark.parametrize(
     ("tool_name", "args"),
     [

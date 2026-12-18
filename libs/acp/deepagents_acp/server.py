@@ -74,6 +74,7 @@ from deepagents_acp._session import AgentSessionContext, McpServer, _Session, _T
 from deepagents_acp._tool_calls import (
     _fail_open_calls,
     _finish_tool_call,
+    _plan_entries,
     _plan_update,
     _start_message_tool_calls,
     _start_streamed_tool_calls,
@@ -1049,10 +1050,10 @@ class AgentServerACP(ACPAgent):
         if (
             not isinstance(tool_args, dict)
             or session.plan is None
-            or all(todo.get("status") == "completed" for todo in session.plan)
+            or all(entry.status == "completed" for entry in session.plan)
         ):
             return False
-        session.plan = tool_args.get("todos", [])
+        session.plan = _plan_entries(tool_args)
         return True
 
     async def _ask_permission(
@@ -1067,7 +1068,7 @@ class AgentServerACP(ACPAgent):
         tool_name = action.get("name", "tool")
         tool_args = action.get("args", {})
         if tool_name == "write_todos":
-            await self._log_text(session_id=session_id, text=_plan_text(tool_args.get("todos", [])))
+            await self._log_text(session_id=session_id, text=_plan_text(_plan_entries(tool_args)))
         options = _permission_options(tool_name, execute_key)
         tool_call_id = _permission_tool_call_id(turn.calls, action, scope)
         response = await self._conn.request_permission(
@@ -1090,7 +1091,7 @@ class AgentServerACP(ACPAgent):
     ) -> dict[str, Any]:
         """Keep an approved plan, or clear a rejected one and ask the agent for another."""
         if approved:
-            self._peek(session_id).plan = tool_args.get("todos", [])
+            self._peek(session_id).plan = _plan_entries(tool_args)
             return {"type": "approve"}
         await self._clear_plan(session_id)
         return {"type": "reject", "message": _PLAN_REJECTED}

@@ -23,7 +23,7 @@ A token like `@@(thread:THREAD_ID)` refers to a local Deep Agents Code conversat
 
 ## Plugin Discovery
 
-If a capability is missing or the user asks about plugins or marketplaces, use the `deepagents-plugin-discovery` skill if available; this session's CLI command is `dcode`.
+This session's CLI command is `dcode`.
 
 ### Model Identity
 
@@ -32,13 +32,7 @@ Your context window is 200,000 tokens.
 
 ### Current Working Directory
 
-The filesystem backend operates in `/home/user/project`. Pass absolute paths to filesystem tools.
-
-### Skill Paths
-
-Skills can come from multiple sources. The agent-specific skills directory is `<deepagents_home>/agent/skills`.
-Source directories are informational, not bases for constructing skill paths. To load a listed skill, copy its `-> Read` path verbatim into `read_file`; never join a source directory with a skill name or substitute another source directory.
-Resolve scripts and supporting files relative to the directory containing that skill's listed `SKILL.md`, following its instructions.
+The filesystem backend operates in `/home/user/project`.
 
 ### Human-in-the-Loop Tool Approval
 
@@ -59,19 +53,6 @@ Do not assume that a path returned by a file tool can be used directly in a shel
 Host path mappings:
 - `<tmp_path>/dcode-artifacts/conversation_history/` -> `<tmp_path>/.deepagents/conversation_history/` (e.g. `<tmp_path>/dcode-artifacts/conversation_history/dir/x.py` -> `<tmp_path>/.deepagents/conversation_history/dir/x.py`)
 - `/dcode-artifacts-fallback/conversation_history/` -> `<tmp_path>/.deepagents/conversation_history/` (e.g. `/dcode-artifacts-fallback/conversation_history/dir/x.py` -> `<tmp_path>/.deepagents/conversation_history/dir/x.py`)
-
-## `ask_user`
-
-You have access to the `ask_user` tool to ask the user questions when you need clarification or input.
-Use this tool sparingly - only when you genuinely need information from the user that you cannot determine from context.
-
-When using `ask_user`:
-- Be concise and specific with your questions
-- Use multiple choice when there are clear options and exactly one applies
-- Use multi-select when the user may legitimately pick several of the options
-- Use text input when you need free-form responses
-- Group related questions into a single ask_user call rather than making multiple calls
-- Never ask questions you can answer yourself from the available context
 
 <agent_memory>
 (No memory loaded)

@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 from deepagents_code import _env_vars
 from deepagents_code._cli_context import CLIContextSchema
-from deepagents_code._paths import PATHS, get_built_in_skills_dir
+from deepagents_code._paths import get_built_in_skills_dir
 from deepagents_code._reserved_names import reserved_agent_dir_names
 from deepagents_code.agent import (
     _AGENT_DIR_MARKER,
@@ -1182,7 +1182,7 @@ class TestWorkspacePromptCredentials:
             provider="workspace-provider",
             context_limit=12345,
         )
-        prompt = get_system_prompt("test-agent", model_result=workspace_model)
+        prompt = get_system_prompt(model_result=workspace_model)
 
         assert "workspace-model" in prompt
         assert "workspace-provider" in prompt
@@ -1190,8 +1190,8 @@ class TestWorkspacePromptCredentials:
 
     def test_has_tavily_override_controls_guidance(self) -> None:
         """Prompt guidance does not consult process-global credentials."""
-        without = get_system_prompt("test-agent", has_tavily=False)
-        with_tavily = get_system_prompt("test-agent", has_tavily=True)
+        without = get_system_prompt(has_tavily=False)
+        with_tavily = get_system_prompt(has_tavily=True)
 
         assert "### Web Search Tool Usage" not in without
         assert "### Web Search Tool Usage" in with_tavily
@@ -1213,7 +1213,7 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = 200000
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "### Model Identity" in prompt
         assert "claude-sonnet-4-6" in prompt
@@ -1229,23 +1229,9 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = 200000
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "### Model Identity" not in prompt
-
-    def test_skills_path_uses_launch_profile(self) -> None:
-        """Agent-facing instructions name the effective configured skills root."""
-        mock_settings = Mock()
-        runtime_state.model_name = None
-        mock_settings.has_tavily = False
-
-        with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
-
-        expected = PATHS.display(PATHS.profile.agent_skills_dir("test-agent"))
-        assert expected in prompt
-        assert "~/.deepagents/test-agent/skills" not in prompt
-        assert "bash python" not in prompt
 
     def test_excludes_provider_when_not_set(self) -> None:
         """Test that provider is excluded when model_provider is None."""
@@ -1256,7 +1242,7 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = 128000
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "### Model Identity" in prompt
         assert "gpt-4" in prompt
@@ -1272,7 +1258,7 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "### Model Identity" in prompt
         assert "gemini-3-pro" in prompt
@@ -1288,7 +1274,7 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "### Model Identity" in prompt
         assert "You are running as model `test-model`." in prompt
@@ -1306,7 +1292,7 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = 64000
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "Audio, image, pdf, and video input may not be available" in prompt
 
@@ -1319,7 +1305,7 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "Audio input may not be available" in prompt
 
@@ -1332,7 +1318,7 @@ class TestGetSystemPromptModelIdentity:
         runtime_state.model_context_limit = 200000
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "may not be available" not in prompt
 
@@ -1341,13 +1327,13 @@ class TestGetSystemPromptModelIdentity:
 def test_system_prompt_mentions_web_search_only_when_available(
     *, has_tavily: bool
 ) -> None:
-    prompt = get_system_prompt("test-agent", has_tavily=has_tavily)
+    prompt = get_system_prompt(has_tavily=has_tavily)
     assert ("### Web Search Tool Usage" in prompt) is has_tavily
 
 
 @pytest.mark.parametrize("interactive", [True, False])
 def test_system_prompt_distinguishes_approval_modes(*, interactive: bool) -> None:
-    prompt = get_system_prompt("test-agent", interactive=interactive, has_tavily=False)
+    prompt = get_system_prompt(interactive=interactive, has_tavily=False)
     if interactive:
         assert "interactive TUI" in prompt
         assert "user rejects an action" in prompt
@@ -1370,7 +1356,7 @@ class TestGetSystemPromptCwdOSError:
             patch("deepagents_code.agent.credentials", mock_settings),
             patch("deepagents_code.agent.Path.cwd", side_effect=OSError("deleted")),
         ):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "Current Working Directory" in prompt
 
@@ -1383,7 +1369,7 @@ class TestGetSystemPromptSandbox:
         runtime_state.model_name = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", sandbox_type="modal")
+            prompt = get_system_prompt(sandbox_type="modal")
 
         assert "access the user's local filesystem" in prompt
 
@@ -1392,7 +1378,7 @@ class TestGetSystemPromptSandbox:
         runtime_state.model_name = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", sandbox_type="modal")
+            prompt = get_system_prompt(sandbox_type="modal")
 
         assert "tools run on the user's machine" not in prompt
 
@@ -1401,7 +1387,7 @@ class TestGetSystemPromptSandbox:
         runtime_state.model_name = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", sandbox_type="modal")
+            prompt = get_system_prompt(sandbox_type="modal")
 
         assert "/workspace" in prompt
         assert "remote Linux sandbox" in prompt
@@ -1411,7 +1397,7 @@ class TestGetSystemPromptSandbox:
         runtime_state.model_name = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", sandbox_type="daytona")
+            prompt = get_system_prompt(sandbox_type="daytona")
 
         assert "subagents" in prompt
         assert "/home/daytona" in prompt
@@ -1421,7 +1407,7 @@ class TestGetSystemPromptSandbox:
         runtime_state.model_name = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent")
+            prompt = get_system_prompt()
 
         assert "access the user's local filesystem" not in prompt
         assert "remote Linux sandbox" not in prompt
@@ -1429,7 +1415,7 @@ class TestGetSystemPromptSandbox:
 
 @pytest.mark.parametrize("interactive", [True, False])
 @pytest.mark.parametrize("cli_name", ["dcode", "deepagents-code", "dcode-dev"])
-def test_plugin_discovery_uses_invoked_cli_name(
+def test_system_prompt_uses_invoked_cli_name(
     interactive: bool, cli_name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The server prompt preserves the client's CLI name in either mode."""
@@ -1451,12 +1437,9 @@ def test_plugin_discovery_uses_invoked_cli_name(
     monkeypatch.setattr(sys, "argv", ["/site-packages/langgraph_cli/__main__.py"])
     invoked_name.cache_clear()
     with patch.dict(os.environ, server_env, clear=True):
-        prompt = get_system_prompt(
-            "test-agent", interactive=interactive, has_tavily=False
-        )
+        prompt = get_system_prompt(interactive=interactive, has_tavily=False)
 
-    assert f"this session's CLI command is `{cli_name}`" in prompt
-    assert "`deepagents-plugin-discovery` skill" in prompt
+    assert f"This session's CLI command is `{cli_name}`" in prompt
 
 
 class TestGetSystemPromptPlaceholderValidation:
@@ -1467,7 +1450,7 @@ class TestGetSystemPromptPlaceholderValidation:
         runtime_state.model_name = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=True)
+            prompt = get_system_prompt(interactive=True)
 
         # No raw {placeholder} patterns should remain
         import re
@@ -1479,7 +1462,7 @@ class TestGetSystemPromptPlaceholderValidation:
         runtime_state.model_name = None
 
         with patch("deepagents_code.agent.credentials", mock_settings):
-            prompt = get_system_prompt("test-agent", interactive=False)
+            prompt = get_system_prompt(interactive=False)
 
         import re
 

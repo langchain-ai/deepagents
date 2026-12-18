@@ -1545,7 +1545,6 @@ def build_model_identity_section(
 
 
 def get_system_prompt(
-    assistant_id: str,
     sandbox_type: str | None = None,
     *,
     interactive: bool = True,
@@ -1557,10 +1556,9 @@ def get_system_prompt(
 
     Loads the base system prompt template from `system_prompt.md` and
     interpolates dynamic sections (model identity, working directory,
-    skills path, and execution mode for interactive vs headless).
+    and execution mode for interactive vs headless).
 
     Args:
-        assistant_id: The agent identifier for path references
         sandbox_type: Type of sandbox provider
             (`'agentcore'`, `'daytona'`, `'langsmith'`, `'modal'`, `'runloop'`).
 
@@ -1585,8 +1583,6 @@ def get_system_prompt(
     """
     prompt_dir = Path(__file__).parent
     template = (prompt_dir / "system_prompt.md").read_text(encoding="utf-8")
-
-    skills_path = PATHS.display(PATHS.profile.agent_skills_dir(assistant_id))
 
     if interactive:
         mode_description = "an interactive TUI on the user's computer"
@@ -1654,8 +1650,7 @@ def get_system_prompt(
         cwd = resolved_cwd
         working_dir_section = (
             f"### Current Working Directory\n\n"
-            f"The filesystem backend operates in `{cwd}`. Pass absolute paths "
-            f"to filesystem tools.\n\n"
+            f"The filesystem backend operates in `{cwd}`.\n\n"
         )
 
     result = (
@@ -1664,7 +1659,6 @@ def get_system_prompt(
         .replace("{blocked_task_guidance}", blocked_task_guidance)
         .replace("{model_identity_section}", model_identity_section)
         .replace("{working_dir_section}", working_dir_section)
-        .replace("{skills_path}", skills_path)
         .replace("{cli_name}", invoked_name())
         .replace("{tool_approval_guidance}", tool_approval_guidance)
         .replace("{web_search_tool_guidance}", web_search_tool_guidance)
@@ -3205,7 +3199,6 @@ def create_cli_agent(
     # Get or use custom system prompt
     if system_prompt is None:
         system_prompt = get_system_prompt(
-            assistant_id=assistant_id,
             sandbox_type=sandbox_type,
             interactive=interactive,
             cwd=effective_cwd,

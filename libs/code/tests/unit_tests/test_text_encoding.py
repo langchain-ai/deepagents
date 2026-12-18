@@ -62,9 +62,9 @@ def test_system_prompt_preserves_packaged_text(monkeypatch: pytest.MonkeyPatch) 
     """Legacy defaults must neither reject nor corrupt the real system prompt."""
     with monkeypatch.context() as utf8:
         _set_text_encoding(utf8, "utf-8")
-        expected = agent.get_system_prompt("probe", has_tavily=False)
+        expected = agent.get_system_prompt(has_tavily=False)
 
-    assert agent.get_system_prompt("probe", has_tavily=False) == expected
+    assert agent.get_system_prompt(has_tavily=False) == expected
 
 
 def test_default_prompt_preserves_unicode(

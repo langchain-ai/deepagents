@@ -15659,7 +15659,6 @@ class DeepAgentsApp(App):
         if managed:
             try:
                 system_prompt = get_system_prompt(
-                    assistant_id=self._assistant_id or DEFAULT_AGENT_NAME,
                     sandbox_type=self._sandbox_type,
                     interactive=True,
                     cwd=Path(self._cwd),

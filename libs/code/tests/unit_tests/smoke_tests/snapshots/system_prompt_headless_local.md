@@ -23,7 +23,7 @@ A token like `@@(thread:THREAD_ID)` refers to a local Deep Agents Code conversat
 
 ## Plugin Discovery
 
-If a capability is missing or the user asks about plugins or marketplaces, use the `deepagents-plugin-discovery` skill if available; this session's CLI command is `dcode`.
+This session's CLI command is `dcode`.
 
 ### Model Identity
 
@@ -32,13 +32,7 @@ Your context window is 200,000 tokens.
 
 ### Current Working Directory
 
-The filesystem backend operates in `/home/user/project`. Pass absolute paths to filesystem tools.
-
-### Skill Paths
-
-Skills can come from multiple sources. The agent-specific skills directory is `<deepagents_home>/agent/skills`.
-Source directories are informational, not bases for constructing skill paths. To load a listed skill, copy its `-> Read` path verbatim into `read_file`; never join a source directory with a skill name or substitute another source directory.
-Resolve scripts and supporting files relative to the directory containing that skill's listed `SKILL.md`, following its instructions.
+The filesystem backend operates in `/home/user/project`.
 
 ### Tool Approval
 

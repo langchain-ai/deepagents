@@ -125,7 +125,7 @@ def sessions() -> list[dict]:
 def seed_server() -> None:
     """Boot the image's message-store Agent Server and write one thread per session."""
     server = ["/opt/server/bin/langgraph", "dev", "--no-browser", "--no-reload"]
-    subprocess.Popen(server, cwd="/opt/server/app")  # noqa: S603  # fixed command from the base image
+    subprocess.Popen(server, cwd="/opt/server/app")  # noqa: S603  # fixed command from the task image
     deadline = time.monotonic() + 120
     while True:
         try:

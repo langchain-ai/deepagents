@@ -15,8 +15,6 @@ from pathlib import Path
 
 DATA_URL = "https://huggingface.co/datasets/xiaowu0162/longmemeval/resolve/main/longmemeval_s"
 HERE = Path(__file__).parent
-# Base image with threadfs, sqlite3, ripgrep and the message-store Agent Server (see image/Dockerfile).
-BASE_IMAGE = "ghcr.io/hntrl/threadfs-memory:1"
 
 TASK_TOML = """version = "1.3"
 
@@ -53,16 +51,14 @@ def load_questions(cache: Path) -> list[dict]:
 def write_task(question: dict, dataset_dir: Path) -> None:
     """Write one question's task directory."""
     task = dataset_dir / question["question_id"]
-    (task / "environment").mkdir(parents=True, exist_ok=True)
+    # environment/ is what every task's environment shares: Dockerfile, threadfs, the message-store graph.
+    shutil.copytree(HERE / "environment", task / "environment", dirs_exist_ok=True)
     (task / "tests").mkdir(exist_ok=True)
     (task / "instruction.md").write_text(
         f"Current Date: {question['question_date']}\nQuestion: {question['question']}\n"
     )
     fields = {key: json.dumps(question[key]) for key in ("question_id", "question_type")}
     (task / "task.toml").write_text(TASK_TOML.format(**fields))
-    (task / "environment" / "Dockerfile").write_text(
-        f"FROM {BASE_IMAGE}\nCOPY sessions.json /task/sessions.json\n"
-    )
     sessions = [
         {
             "session_id": sid,

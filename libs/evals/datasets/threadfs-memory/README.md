@@ -28,5 +28,8 @@ Dispatch **📊 Evals - Harbor** with `dataset_path=datasets/threadfs-memory`, `
 (`python -m harbor_adapters.longmemeval.main --populate datasets/threadfs-memory`, which downloads
 LongMemEval-S); the tasks are git-ignored.
 
-Every task builds `FROM` the base image in `harbor_adapters/longmemeval/image/`, which carries
-threadfs. Its source is private, so the image is built and pushed by hand; see that Dockerfile.
+Every task's environment is `harbor_adapters/longmemeval/environment/` plus its own sessions.json:
+a public `python:3.12-slim` base with the message-store Agent Server, sqlite3, ripgrep, and a
+committed static threadfs build (`threadfs-x86_64-musl.tar.gz`; source commit and rebuild steps are
+in that Dockerfile). There's no registry to push to. Harbor names LangSmith snapshots per task, so
+each task builds its own snapshot on its first run.

@@ -57,7 +57,9 @@ class FakeGh:
         rows: dict[str, list[dict[str, Any]]],
         writers: set[str],
         pulls: list[dict[str, Any]] | None = None,
+        files: list[str] | None = None,
     ) -> None:
+        self.files = files or []
         self.comments, self.runs, self.rows, self.writers = (
             comments,
             runs,
@@ -84,6 +86,8 @@ class FakeGh:
         path = next(a for a in args if a.startswith("repos/"))
         if path.endswith(f"/commits/{SHA}/pulls"):
             return json.dumps(self.pulls)
+        if path.endswith(f"/commits/{SHA}"):
+            return "".join(f + "\n" for f in self.files)
         if path.endswith("/comments"):
             return "".join(json.dumps(c) + "\n" for c in self.comments)
         if "/collaborators/" in path:
@@ -322,3 +326,27 @@ def test_json_columns_are_streamed_as_strings(mod: ModuleType) -> None:
         "reward": 1.0,
     }
     assert mod.streamable({"rewards": None}, mod.TRIAL_SCHEMA) == {"rewards": None}
+
+
+def test_merge_changing_the_docs_baseline_publishes_it(
+    mod: ModuleType, tmp_path: Path
+) -> None:
+    baseline = json.loads(mod.BASELINE_PATH.read_text())["results"]
+    fake = FakeGh(
+        comments=[],
+        runs={},
+        rows={},
+        writers=set(),
+        files=["libs/evals/benchmarks/docs_baseline.json"],
+    )
+
+    count = mod.collect(REPO, SHA, tmp_path, run=fake)
+
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "results.jsonl").read_text().splitlines()
+    ]
+    assert count == len(rows) == len(baseline)
+    assert {(r["run_id"], r["pr_number"]) for r in rows} == {("docs", 7)}
+    assert rows[0]["score"] == baseline[0]["score"]
+    assert "docs_baseline.json" in (tmp_path / "comment.md").read_text()

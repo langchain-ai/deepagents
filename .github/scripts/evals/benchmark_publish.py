@@ -10,7 +10,9 @@ writes to `--out-dir`, for the `src_deepagents_benchmarks` tables Hex reads:
 
 - `results.jsonl`: one run row per benchmark, model and harness, with the
   merged PR's number and the publish time filled in. When several approved runs
-  cover the same benchmark, model and harness, the last approval wins.
+  cover the same benchmark, model and harness, the last approval wins. When the
+  commit changes `docs_baseline.json`, its rows (the numbers on the benchmarks
+  docs page, with run id `docs`) are added too.
 - `trials.jsonl`: the trials of the runs in `results.jsonl`, for per-task
   detail.
 - `results.schema.json`, `trials.schema.json`: the tables' BigQuery schemas.
@@ -37,6 +39,8 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from benchmark_rows import (  # noqa: E402
+    BASELINE_PATH,
+    REPO_ROOT,
     RUN_SCHEMA,
     TRIAL_SCHEMA,
     Schema,
@@ -48,6 +52,7 @@ Gh = Callable[..., str]
 COMMAND = re.compile(r"^/publish-evals\s+(\d+)\s*$", re.MULTILINE)
 HARBOR_WORKFLOW = ".github/workflows/harbor.yml"
 KEY = ("benchmark", "model", "harness")
+BASELINE_RUN_ID = "docs"
 
 
 def gh(*args: str) -> str:
@@ -133,11 +138,11 @@ def _read_all(root: Path, name: str) -> Rows:
     ]
 
 
-def published_row(row: dict[str, Any], pr: dict[str, Any]) -> dict[str, Any]:
+def published_row(row: dict[str, Any], pr: dict[str, Any] | None) -> dict[str, Any]:
     """Return a run row with the merged PR's number and the publish time set."""
     values = {
         **row,
-        "pr_number": pr["number"],
+        "pr_number": pr["number"] if pr else None,
         "published_at": datetime.now(UTC).isoformat(),
     }
     return {name: values.get(name) for name, _, _ in RUN_SCHEMA}
@@ -192,9 +197,24 @@ class Collector:
         return list(latest.values())
 
 
-def render_comment(collector: Collector) -> str:
+def changes_baseline(repo: str, sha: str, run: Gh) -> bool:
+    """Return whether the commit changes `docs_baseline.json`."""
+    out = run("api", f"repos/{repo}/commits/{sha}", "--jq", ".files[].filename")
+    return str(BASELINE_PATH.relative_to(REPO_ROOT)) in out.splitlines()
+
+
+def baseline_rows(path: Path, pr: dict[str, Any] | None) -> Rows:
+    """Return the docs page's numbers as result rows, run id `docs`."""
+    rows = json.loads(path.read_text())["results"]
+    run = {"run_id": BASELINE_RUN_ID, "run_attempt": 0}
+    return [published_row({**row, **run}, pr) for row in rows]
+
+
+def render_comment(collector: Collector, baseline: int = 0) -> str:
     """Return the PR comment listing what was published and what was skipped."""
     lines = ["### Published to the Hex dashboard", ""]
+    if baseline:
+        lines.append(f"- {baseline} rows from `docs_baseline.json`")
     for row in collector.rows.values():
         score = row["score"]
         shown = "—" if score is None else f"{score:.1%}"
@@ -203,7 +223,7 @@ def render_comment(collector: Collector) -> str:
             f"{shown} from run [{row['run_id']}]"
             f"(https://github.com/{collector.repo}/actions/runs/{row['run_id']})"
         )
-    if not collector.rows:
+    if not collector.rows and not baseline:
         lines.append("Nothing was published.")
     if collector.skipped:
         lines += ["", "Skipped:", *(f"- {reason}" for reason in collector.skipped)]
@@ -233,20 +253,21 @@ def collect(repo: str, sha: str, out: Path, run: Gh = gh) -> int:
             json.dumps(bigquery_schema(schema), indent=2) + "\n"
         )
     pr = merged_pr(repo, sha, run)
-    found = approvals(_comments(repo, pr, run)) if pr else []
-    if not pr or not found:
-        return 0
-    collector = Collector(repo, pr, run)
-    for approval in found:
+    baseline = (
+        baseline_rows(BASELINE_PATH, pr) if changes_baseline(repo, sha, run) else []
+    )
+    collector = Collector(repo, pr or {}, run)
+    for approval in approvals(_comments(repo, pr, run)) if pr else []:
         collector.add(approval)
-    rows = list(collector.rows.values())
+    rows = baseline + list(collector.rows.values())
     trials = [
         streamable(t, TRIAL_SCHEMA) for ts in collector.trials.values() for t in ts
     ]
     _write_jsonl(out / "results.jsonl", rows)
     _write_jsonl(out / "trials.jsonl", trials)
-    (out / "comment.md").write_text(render_comment(collector))
-    (out / "pr").write_text(f"{pr['number']}\n")
+    if pr and (rows or collector.skipped):
+        (out / "comment.md").write_text(render_comment(collector, len(baseline)))
+        (out / "pr").write_text(f"{pr['number']}\n")
     return len(rows)
 
 

@@ -198,6 +198,7 @@ class CronJobDict(TypedDict):
     planner_wake: NotRequired[bool]
     goal: NotRequired[str | None]
     paused_by_planner_off: NotRequired[bool]
+    browser_main: NotRequired[bool]
 
 
 class CronJobWireDict(TypedDict):
@@ -739,6 +740,7 @@ class CronJob:
     paused_by_planner_off: bool = field(default=False, kw_only=True)
     occurrence_id: str | None = field(default=None, kw_only=True)
     attempt: int = field(default=0, kw_only=True)
+    browser_main: bool = field(default=False, kw_only=True)
 
     @property
     def recoverable_one_shot(self) -> bool:
@@ -816,6 +818,7 @@ class CronJob:
             **({"planner_wake": True} if self.planner_wake else {}),
             **({"goal": self.goal} if self.goal is not None else {}),
             **({"paused_by_planner_off": True} if self.paused_by_planner_off else {}),
+            **({"browser_main": True} if self.browser_main else {}),
         }
 
     def to_wire(self) -> CronJobWireDict:
@@ -896,6 +899,7 @@ class CronJob:
             paused_by_planner_off=_optional_bool_field(record, "paused_by_planner_off"),
             occurrence_id=_optional_str_field(record, "occurrence_id"),
             attempt=_optional_int_field(record, "attempt") or 0,
+            browser_main=_optional_bool_field(record, "browser_main"),
         )
 
 
@@ -1260,6 +1264,25 @@ class CronJobStore:
         """
         return next((job for job in self.list_jobs(origin=origin) if job.id == job_id), None)
 
+    def set_browser_main(self, job_id: str, *, origin: CronOrigin, enabled: bool) -> bool:
+        """Persist a browser choice only for the verified owner's exact job origin."""
+        if not origin.channel or not origin.sender_id:
+            return False
+        with self._lock:
+            jobs = self.list_jobs()
+            for index, job in enumerate(jobs):
+                if (
+                    job.id == job_id
+                    and not job.planner_wake
+                    and job.origin.channel == origin.channel
+                    and job.origin.conversation_id == origin.conversation_id
+                    and job.origin.sender_id == origin.sender_id
+                ):
+                    jobs[index] = replace(job, browser_main=enabled)
+                    self._write_jobs(jobs)
+                    return True
+        return False
+
     def edit_job(  # noqa: PLR0913  # edit mirrors the agent-facing optional fields
         self,
         job_id: str,
@@ -1316,6 +1339,12 @@ class CronJobStore:
                 ):
                     result.append(job)
                     continue
+                if job.browser_main and (
+                    job.origin.sender_id != origin.sender_id
+                    or job.origin.conversation_id != origin.conversation_id
+                ):
+                    msg = "only the owner may edit a Main browser job"
+                    raise CronJobError(msg)
                 next_run_at = (
                     _first_run_at(schedule, current) if schedule is not None else job.next_run_at
                 )
@@ -1381,6 +1410,29 @@ class CronJobStore:
                 raise CronJobError(msg)
             self._write_jobs(result)
             return removed
+
+    def skip_overlapping_run(self, job: CronJob, *, now: datetime) -> None:
+        """Advance the same recurring occurrence without claiming it or consuming a repeat."""
+        with self._lock:
+            jobs = self.list_jobs()
+            current = _coerce_utc(now)
+            for index, candidate in enumerate(jobs):
+                if (
+                    candidate.id != job.id
+                    or candidate.next_run_at != job.next_run_at
+                    or candidate.planner_wake
+                    or candidate.recoverable_one_shot
+                    or not _is_due(candidate, current)
+                ):
+                    continue
+                next_run = candidate.schedule.next_after(current, previous=candidate.next_run_at)
+                jobs[index] = (
+                    replace(candidate, enabled=False, next_run_at=None)
+                    if candidate.until is not None and next_run > candidate.until
+                    else replace(candidate, next_run_at=next_run)
+                )
+                self._write_jobs(jobs)
+                return
 
     def advance_next_run(self, job_id: str, *, now: datetime | None = None) -> CronJob | None:
         """Claim a due job; only ordinary cron advances before execution.

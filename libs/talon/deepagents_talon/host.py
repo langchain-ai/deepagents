@@ -46,7 +46,7 @@ from deepagents_talon.channels.slack import SlackChannel
 from deepagents_talon.config import TalonConfigError
 from deepagents_talon.credential_sinks import redact_credentials
 from deepagents_talon.cron.errors import CronJobError
-from deepagents_talon.cron.jobs import CronJobStore
+from deepagents_talon.cron.jobs import CronJobStore, CronOrigin
 from deepagents_talon.cron.scheduler import SILENT_SENTINEL, is_silent
 from deepagents_talon.effort import effort_levels, normalize_effort
 from deepagents_talon.file_sending import send_file_to_channel
@@ -57,6 +57,7 @@ from deepagents_talon.interfaces import (
     AgentRuntime,
     BackgroundRuntime,
     BreakoutRuntime,
+    BrowserControlRuntime,
     ChannelAdapter,
     ChannelMessage,
     ChannelReaction,
@@ -73,6 +74,8 @@ from deepagents_talon.interfaces import (
     PlannerWorkerRuntime,
     ProgressMessageHandler,
     ReactionChannelAdapter,
+    ScheduledBrowserAccess,
+    ScheduledBrowserRuntime,
     SendResult,
     ThreadedChannelAdapter,
     ToolApprovalDecision,
@@ -134,7 +137,7 @@ if TYPE_CHECKING:
     from deepagents_talon.background import BackgroundJobInfo, WorkerLifecycleEvent
     from deepagents_talon.breakout import BreakoutHandler
     from deepagents_talon.config import TalonConfig
-    from deepagents_talon.cron.jobs import CronJob, CronOrigin
+    from deepagents_talon.cron.jobs import CronJob
     from deepagents_talon.planner import PlannerMessageHandler
     from deepagents_talon.questions import Question, QuestionHandler
     from deepagents_talon.speech import VoiceTranscriber
@@ -741,16 +744,28 @@ class TalonHost:
         provider = await _channel_provider(channel)
         command = _command_name(message.text)
         channel_conversation_id = message.conversation_id
-        if command == _HELP_COMMAND:
-            await send_with_retry(
-                lambda: channel.send_message(channel_conversation_id, _HELP_MESSAGE)
-            )
-            return
-
         conversation_root = self._conversation_root(
             provider or type(channel).__name__,
             channel_conversation_id,
         )
+        alias = (
+            self._browser_alias(channel, message, conversation_root, provider)
+            if command is None
+            else None
+        )
+        if command in {_HELP_COMMAND, chat_commands.BROWSER} or alias is not None:
+            if command == _HELP_COMMAND:
+                reply = _HELP_MESSAGE
+            else:
+                action = alias or chat_commands.BROWSER_ACTIONS.get(
+                    _command_argument(message.text).lower() or "status"
+                )
+                reply = await self._browser_command(
+                    channel, message, conversation_root, provider, action
+                )
+            await send_with_retry(lambda: channel.send_message(channel_conversation_id, reply))
+            return
+
         questions = self._pending_questions.get(self._agent_conversation_id(conversation_root))
         if (
             questions is not None
@@ -817,6 +832,117 @@ class TalonHost:
                     ),
                     user_interrupted=True,
                 )
+
+    def _browser_alias(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        conversation_root: str,
+        provider: str | None,
+    ) -> chat_commands.BrowserCommand | None:
+        alias = chat_commands.BROWSER_ALIASES.get(message.text.strip().lower().removesuffix("."))
+        if (
+            alias is None
+            or _is_voice_message(message)
+            or message.metadata.get("voice_transcribed")
+            or message.metadata.get("has_media")
+            or message.metadata.get("media_type")
+            or not self._running
+            or not message.sender_id
+            or not self._browser_operator(channel, message, provider)
+            or not isinstance(self.agent, BrowserControlRuntime)
+        ):
+            return None
+        conversation_id = self._agent_conversation_id(conversation_root)
+        questions = self._pending_questions.get(conversation_id)
+        approval = self._approval_broker.match(
+            conversation_id, conversation_root, message.metadata.get("quoted_message_id")
+        )
+        if (questions is not None and not questions.future.done()) or approval is not None:
+            return None
+        return alias if self.agent.browser_status(conversation_id) else None
+
+    async def _browser_command(
+        self,
+        channel: ChannelAdapter,
+        message: ChannelMessage,
+        conversation_root: str,
+        provider: str | None,
+        action: chat_commands.BrowserCommand | None,
+    ) -> str:
+        from deepagents_talon.browser_config import (  # noqa: PLC0415
+            BrowserActivity,
+            browser_status,
+        )
+
+        actor = message.sender_id
+        conversation_id = self._agent_conversation_id(conversation_root)
+
+        def current() -> bool:
+            return (
+                self._running
+                and self._agent_conversation_id(conversation_root) == conversation_id
+                and self._browser_operator(channel, message, provider)
+            )
+
+        if not actor or not current():
+            return "Browser controls are available only to the owner."
+        if action is None:
+            args = _command_argument(message.text).split()
+            if not args or args[0].lower() not in chat_commands.BROWSER_JOB_ACTIONS:
+                return chat_commands.BROWSER_USAGE
+            origin = CronOrigin(message.conversation_id, channel=provider, sender_id=actor)
+            return await self._browser_job_command(
+                args,
+                origin,
+                (conversation_id, actor),
+                lambda: current() and _configured_operator(channel, actor),
+            )
+        runtime = self.agent if isinstance(self.agent, BrowserControlRuntime) else None
+        if action == "status":
+            reply = browser_status(self.config.home)
+            detail = runtime.browser_status(conversation_id) if runtime else ""
+            return f"{reply} {detail or BrowserActivity()}"
+        if runtime is None:
+            return "Browser controls unavailable."
+        return await runtime.browser_control(
+            conversation_id, action, actor=actor, can_continue=current
+        )
+
+    async def _browser_job_command(
+        self,
+        args: list[str],
+        origin: CronOrigin,
+        route: tuple[str, str],
+        current: Callable[[], bool],
+    ) -> str:
+        if origin.channel is None or not current():
+            return "Scheduled browser controls require a configured owner."
+        match args[0].lower(), args[1:]:
+            case "job", [job_id, mode] if mode.lower() in {"main", "public"}:
+                store = self._cron_store()
+                enabled = mode.lower() == "main"
+                if store is not None and store.set_browser_main(
+                    job_id, origin=origin, enabled=enabled
+                ):
+                    return "Scheduled browser preference saved for future runs."
+                return "No eligible job for this owner and conversation."
+            case ("accept" | "resume") as action, [token]:
+                if not isinstance(self.agent, ScheduledBrowserRuntime):
+                    return "Browser controls unavailable."
+                return await self.agent.scheduled_browser_control(
+                    token, accept=action == "accept", route=route, can_continue=current
+                )
+        return chat_commands.BROWSER_JOB_USAGE
+
+    def _browser_operator(
+        self, channel: ChannelAdapter, message: ChannelMessage, provider: str | None
+    ) -> bool:
+        return (
+            _is_operator(channel, message)
+            and (_channel_key(channel, provider), message.sender_id or "")
+            not in self._revoked_senders
+        )
 
     async def _handle_conversation_command(
         self,
@@ -2008,12 +2134,17 @@ class TalonHost:
                     )
                 ),
                 tool_approval_operator=operator,
+                browser_actor=route.message.sender_id if operator else None,
                 can_continue=None
                 if unattended
                 else lambda: (
                     self._running
                     and active
                     and self._turn_reaches_chat(turn, agent_conversation_id)
+                    and (
+                        not operator
+                        or self._browser_operator(channel, route.message, turn.provider)
+                    )
                 ),
                 message_handler=message_handler,
                 breakout_handler=breakout_handler,
@@ -2221,6 +2352,49 @@ class TalonHost:
             result_count=len(result.background_results),
         )
 
+    def scheduled_browser_overlap(self, job: CronJob, now: datetime) -> bool:
+        """Skip only ordinary recurring occurrences that overlap their own reservation."""
+        if job.planner_wake or job.recoverable_one_shot or job.next_run_at is None:
+            return False
+        return job.id in self._scheduled_runs or (
+            isinstance(self.agent, ScheduledBrowserRuntime)
+            and self.agent.scheduled_browser_overlap(
+                job.id, lateness=(now - job.next_run_at).total_seconds()
+            )
+        )
+
+    async def _scheduled_browser_access(self, job: CronJob) -> ScheduledBrowserAccess | None:
+        origin = job.origin
+        actor, provider = origin.sender_id, origin.channel
+        if not job.browser_main or not actor or not provider or self._origin_revoked(origin):
+            return None
+        channel = await self.origin_channel(origin)
+        if channel is None or not _configured_operator(channel, actor):
+            return None
+        root = self._conversation_root(provider, origin.conversation_id)
+        conversation_id = self._agent_conversation_id(root)
+
+        def current() -> bool:
+            return (
+                self._running
+                and not self._origin_revoked(origin)
+                and _configured_operator(channel, actor)
+                and self._agent_conversation_id(root) == conversation_id
+            )
+
+        async def notify(token: str, expires_in: int) -> None:
+            if current():
+                await channel.send_message(
+                    origin.conversation_id,
+                    f"A browser handoff is ready for {expires_in}s. "
+                    f"Use /browser accept {token} to take control, then "
+                    f"/browser resume {token} to return it.",
+                )
+
+        return (
+            ScheduledBrowserAccess((conversation_id, actor), current, notify) if current() else None
+        )
+
     async def run_scheduled_job(self, job: CronJob) -> str:
         """Invoke the agent for one scheduled job, or dispatch a Planner Wake directly.
 
@@ -2242,6 +2416,10 @@ class TalonHost:
         conversation_root = f"{job.id}{_CRON_THREAD_SUFFIX}"
         conversation_id = f"{conversation_root}:{uuid4().hex}"
         async with self._conversation_lock(conversation_root):
+            if isinstance(
+                self.agent, ScheduledBrowserRuntime
+            ) and self.agent.scheduled_browser_overlap(job.id, lateness=None):
+                return SILENT_SENTINEL
             if self._origin_revoked(job.origin):
                 raise ScheduledRunRevokedError(_REVOKED_RUN_MESSAGE)
             # A separate task so revoking a paired sender can stop this run alone,
@@ -2268,6 +2446,8 @@ class TalonHost:
                 result = await self._invoke_agent(
                     conversation_id=conversation_id,
                     text=job.prompt,
+                    scheduled_browser_job_id=job.id,
+                    scheduled_browser=await self._scheduled_browser_access(job),
                     metadata={**_scheduled_metadata(job), **await self._scheduled_history(job)},
                 )
         except TimeoutError:
@@ -2403,6 +2583,9 @@ class TalonHost:
         | None = None,
         authorization_handler: Callable[[AuthorizationEvent], Awaitable[str | None]] | None = None,
         tool_approval_operator: bool = False,
+        browser_actor: str | None = None,
+        scheduled_browser_job_id: str | None = None,
+        scheduled_browser: ScheduledBrowserAccess | None = None,
         can_continue: Callable[[], bool] | None = None,
         message_handler: ProgressMessageHandler | None = None,
         model: str | None = None,
@@ -2438,6 +2621,12 @@ class TalonHost:
                         breakout_handler=breakout_handler,
                         question_handler=question_handler,
                         can_continue=can_continue,
+                        browser_operator=metadata["tool_approval_operator"] is True,
+                        browser_actor=(
+                            browser_actor if metadata["tool_approval_operator"] is True else None
+                        ),
+                        scheduled_browser_job_id=scheduled_browser_job_id,
+                        scheduled_browser=scheduled_browser,
                         file_handler=file_handler,
                         planner_home_check=planner_home_check,
                         planner_message_handler=planner_message_handler,
@@ -3427,6 +3616,15 @@ def _command_line(text: str) -> str:
 def _command_argument(text: str) -> str:
     parts = _command_line(text).split(maxsplit=1)
     return parts[1].strip() if len(parts) > 1 else ""
+
+
+def _configured_operator(channel: ChannelAdapter, actor: str) -> bool:
+    exposure = getattr(getattr(channel, "config", None), "exposure", None)
+    return bool(
+        isinstance(exposure, ChannelExposure)
+        and exposure.mode in (ExposureMode.SELF, ExposureMode.ALLOWLIST, ExposureMode.OPEN)
+        and actor in exposure.operator_ids
+    )
 
 
 def _is_operator(channel: ChannelAdapter, message: ChannelMessage) -> bool:

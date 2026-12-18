@@ -136,6 +136,31 @@ async def test_tool_free_snapshot_keeps_state_and_uses_compaction(
     assert state == before
 
 
+async def test_side_context_drops_persisted_configuration_updates(
+    invoke: AsyncMock,
+) -> None:
+    """`/effort` blocks stay out of side questions, which may use Chat Completions."""
+    operation = BtwOperation(
+        FakeMessagesListChatModel(responses=[]), "Main instructions", None
+    )
+    update = {"type": "configuration_update", "reasoning": {"effort": "high"}}
+    state = {
+        "messages": [
+            HumanMessage(content=[update, {"type": "text", "text": "Refactor it"}]),
+            AIMessage(content="Done"),
+            HumanMessage(content=[update]),
+        ]
+    }
+    before = deepcopy(state)
+    await operation.answer("thread", state, "Why?")
+    messages = invoke.call_args.args[0]
+    assert [m.content for m in messages[1:-1]] == [
+        [{"type": "text", "text": "Refactor it"}],
+        "Done",
+    ]
+    assert state == before
+
+
 @pytest.mark.parametrize(
     "attachment",
     [

@@ -266,6 +266,7 @@ _USAGE_CHANNELS = (
     "_last_cache_params",
     "_last_cache_endpoint",
     "_model_spec",
+    "_tool_search",
 )
 """Checkpoint channels the client reads to settle cost and prompt-cache state."""
 

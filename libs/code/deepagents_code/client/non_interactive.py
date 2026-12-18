@@ -2902,6 +2902,7 @@ async def run_non_interactive(
     interpreter_ptc_acknowledge_unsafe: bool = False,
     allow_fs_tools: list[FsToolName] | None = None,
     max_turns: int | None = None,
+    timeout_seconds: int | None = None,
     rubric: str | None = None,
     rubric_model: str | None = None,
     rubric_max_iterations: int | None = None,
@@ -2983,6 +2984,7 @@ async def run_non_interactive(
             `None` leaves the SDK default (all tools).
         max_turns: Optional cap on total agentic turns. When `None`, the
             internal safety default applies.
+        timeout_seconds: Wall-clock limit enforced by the calling CLI, if set.
         rubric: Acceptance criteria for `RubricMiddleware`. When provided, the
             agent self-evaluates against it and loops until satisfied.
 
@@ -3015,6 +3017,8 @@ async def run_non_interactive(
         Exception: The error from a failed import in `_load_agent_stack`,
             raised again after the server is stopped.
     """  # noqa: DOC502 - raised again from `_AgentStackImportError.error`
+    started_ns = time.monotonic_ns()
+
     # stderr=True routes all console.print() to stderr; agent response text
     # uses _write_text() -> sys.stdout directly.
     console = Console(stderr=True) if quiet else Console()
@@ -3194,6 +3198,12 @@ async def run_non_interactive(
                 if resume is not None
                 else None
             )
+            if timeout_seconds is not None:
+                context_overrides = CLIContext(
+                    **(context_overrides or {}),
+                    headless_timeout_seconds=timeout_seconds,
+                    headless_started_ns=started_ns,
+                )
             if not quiet:
                 header = _build_non_interactive_header(
                     assistant_id,

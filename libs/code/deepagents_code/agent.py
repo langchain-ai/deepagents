@@ -1483,89 +1483,22 @@ MODEL_IDENTITY_RE = re.compile(r"### Model Identity\n\n.*?(?=###|\Z)", re.DOTALL
 """Matches the `### Model Identity` section in the system prompt, up to the
 next heading or end of string."""
 
-_FS_TOOL_USAGE_INSTRUCTIONS: tuple[tuple[FsToolName, str], ...] = (
-    ("edit_file", "- `edit_file` over `sed`/`awk`"),
-    ("write_file", "- `write_file` over `echo`/heredoc"),
-)
-"""dcode filesystem-tool preferences included in the generated prompt."""
-
 _WEB_SEARCH_TOOL_GUIDANCE = (
     "\n\n### Web Search Tool Usage\n\n"
-    "When you use the web_search tool:\n\n"
-    "1. The tool will return search results with titles, URLs, and content excerpts\n"
-    "2. You MUST read and process these results, then respond naturally to the user\n"
-    "3. NEVER show raw JSON or tool results directly to the user\n"
-    "4. Synthesize the information from multiple sources into a coherent answer\n"
-    "5. Cite your sources by mentioning page titles or URLs when relevant\n"
-    "6. If the search doesn't find what you need, explain what you found"
-    "{clarifying_followup}\n\n"
-    "Always provide a complete, natural language answer after using web_search."
+    "Summarize relevant findings in your own words and cite the sources used."
 )
-"""Usage guidance included only when the Tavily-backed tool is available."""
-
 
 _INTERACTIVE_TOOL_APPROVAL_GUIDANCE = (
     "### Human-in-the-Loop Tool Approval\n\n"
-    "Some tool calls require user approval before execution. When a tool call is "
-    "rejected by the user:\n\n"
-    "1. Accept their decision immediately - do NOT retry the same command\n"
-    "2. Explain that you understand they rejected the action\n"
-    "3. Suggest an alternative approach or ask for clarification\n"
-    "4. Never attempt the exact same rejected command again\n\n"
-    "Respect the user's decisions and work with them collaboratively."
+    "Some actions require user approval. If the user rejects an action, respect "
+    "their decision: don't retry it or bypass the approval through another tool."
 )
-"""Tool-approval guidance for sessions with a user available."""
 
 _HEADLESS_TOOL_APPROVAL_GUIDANCE = (
     "### Tool Approval\n\n"
-    "In non-interactive mode, shell commands may be rejected by the configured "
-    "allow-list policy. If a command is rejected:\n\n"
-    "1. Read the reason in the tool message\n"
-    "2. Do not retry the rejected command\n"
-    "3. Use an allowed command or another approach"
+    "Shell commands may be rejected by the configured allow-list policy. Respect "
+    "the rejection and choose an allowed approach without bypassing the policy."
 )
-"""Tool-approval guidance for sessions using programmatic policy decisions."""
-
-
-_INTERACTIVE_CLARIFICATION_GUIDANCE = (
-    "## Clarifying Requests\n"
-    "\n"
-    "- Do not ask for details the user already supplied.\n"
-    "- Use reasonable defaults when the request clearly implies them.\n"
-    "- Prioritize missing semantics like content, delivery, detail level, or "
-    "alert criteria.\n"
-    "- Avoid opening with a long explanation of tool, scheduling, or "
-    "integration limitations when a concise blocking followup question would "
-    "move the task forward.\n"
-    "- Ask domain-defining questions before implementation questions.\n"
-    "- For monitoring or alerting requests, ask what signals, thresholds, or "
-    "conditions should trigger an alert.\n"
-    "\n"
-)
-
-
-def _build_fs_tool_prompt_guidance(fs_tools: list[FsToolName] | None) -> str:
-    """Build dcode prompt guidance for the enabled filesystem tools.
-
-    Args:
-        fs_tools: Filesystem tool allowlist, or `None` for all tools.
-
-    Returns:
-        Filesystem preference guidance, or an empty string when neither
-        applicable tool is enabled.
-    """
-    enabled = None if fs_tools is None else frozenset(fs_tools)
-    instructions = [
-        instruction
-        for name, instruction in _FS_TOOL_USAGE_INSTRUCTIONS
-        if enabled is None or name in enabled
-    ]
-    if not instructions:
-        return ""
-    return (
-        "IMPORTANT: Use specialized tools instead of shell commands:\n\n"
-        + "\n".join(instructions)
-    )
 
 
 def build_model_identity_section(
@@ -1612,12 +1545,10 @@ def build_model_identity_section(
 
 
 def get_system_prompt(
-    assistant_id: str,
     sandbox_type: str | None = None,
     *,
     interactive: bool = True,
     cwd: str | Path | None = None,
-    fs_tools: list[FsToolName] | None = None,
     has_tavily: bool | None = None,
     model_result: ModelResult | None = None,
 ) -> str:
@@ -1625,10 +1556,9 @@ def get_system_prompt(
 
     Loads the base system prompt template from `system_prompt.md` and
     interpolates dynamic sections (model identity, working directory,
-    skills path, and execution mode for interactive vs headless).
+    and execution mode for interactive vs headless).
 
     Args:
-        assistant_id: The agent identifier for path references
         sandbox_type: Type of sandbox provider
             (`'agentcore'`, `'daytona'`, `'langsmith'`, `'modal'`, `'runloop'`).
 
@@ -1636,8 +1566,6 @@ def get_system_prompt(
         interactive: When `False`, the prompt is tailored for headless
             non-interactive execution (no human in the loop).
         cwd: Override the working directory shown in the prompt.
-        fs_tools: Filesystem tool allowlist. Restricted prompts omit guidance
-            for unavailable tools; `None` retains all guidance.
         has_tavily: Workspace credential availability override.
         model_result: Workspace model metadata override.
 
@@ -1656,59 +1584,24 @@ def get_system_prompt(
     prompt_dir = Path(__file__).parent
     template = (prompt_dir / "system_prompt.md").read_text(encoding="utf-8")
 
-    skills_path = PATHS.display(PATHS.profile.agent_skills_dir(assistant_id))
-
     if interactive:
         mode_description = "an interactive TUI on the user's computer"
         interactive_preamble = (
-            "The user sends you messages and you respond with text and tool "
-            "calls. The user can see your responses and tool outputs in real "
-            "time, so keep them informed — but don't over-explain."
-        )
-        ambiguity_guidance = (
-            "- If the request is ambiguous, ask questions before acting.\n"
-            "- If asked how to approach something, explain first, then act."
-        )
-        blocked_task_guidance = "Only ask when genuinely blocked."
-        substitution_guidance = "Don't substitute without asking."
-        failure_recovery_guidance = (
-            "- On the third attempt, stop and ask the user what to do\n"
-            "- If you notice yourself going in circles, stop and ask the user for help"
-        )
-    else:
-        mode_description = (
-            "non-interactive (headless) mode — there is no human operator "
-            "monitoring your output in real time"
-        )
-        interactive_preamble = (
-            "You received a single task and must complete it fully and "
-            "autonomously. There is no human available to answer follow-up "
-            "questions, so do NOT ask for clarification — make reasonable "
-            "assumptions and proceed."
-        )
-        ambiguity_guidance = (
-            "- Do NOT ask clarifying questions — there is no human to answer "
-            "them. Make reasonable assumptions and proceed.\n"
-            "- If you encounter ambiguity, choose the most reasonable "
-            "interpretation and note your assumption briefly.\n"
-            "- Always use non-interactive command variants — no human is "
-            "available to respond to prompts. Examples: `npm init -y` not "
-            "`npm init`, `apt-get install -y` not `apt-get install`, "
-            "`yes |` or `--no-input`/`--non-interactive` flags where "
-            "available. Never run commands that block waiting for stdin."
+            "The user can see your replies and tool output as you work."
         )
         blocked_task_guidance = (
-            "If essential information cannot be obtained from available sources, "
-            "report the blocker and any completed work. Do not invent required "
-            "identifiers or permissions."
+            "Ask a focused question when a missing decision prevents useful progress."
         )
-        substitution_guidance = (
-            "If a required tool or dependency is unavailable, report the blocker "
-            "instead of silently substituting another."
+    else:
+        mode_description = "non-interactive (headless) mode"
+        interactive_preamble = (
+            "No human is available to answer follow-up questions. Make reasonable "
+            "assumptions, use non-interactive commands that don't wait for stdin, "
+            "and note material assumptions in the result."
         )
-        failure_recovery_guidance = (
-            "- After repeated failures, use a different permitted approach. "
-            "If none is available, report the blocker and any completed work."
+        blocked_task_guidance = (
+            "If blocked, report the blocker and any completed work. "
+            "Do not invent required identifiers or permissions."
         )
 
     if model_result is not None:
@@ -1725,15 +1618,8 @@ def get_system_prompt(
             context_limit=runtime_state.model_context_limit,
             unsupported_modalities=runtime_state.model_unsupported_modalities,
         )
-    filesystem_tool_guidance = _build_fs_tool_prompt_guidance(fs_tools)
     tavily_available = credentials.has_tavily if has_tavily is None else has_tavily
-    web_search_tool_guidance = (
-        _WEB_SEARCH_TOOL_GUIDANCE.format(
-            clarifying_followup=(" and ask clarifying questions" if interactive else "")
-        )
-        if tavily_available
-        else ""
-    )
+    web_search_tool_guidance = _WEB_SEARCH_TOOL_GUIDANCE if tavily_available else ""
     tool_approval_guidance = (
         _INTERACTIVE_TOOL_APPROVAL_GUIDANCE
         if interactive
@@ -1745,19 +1631,9 @@ def get_system_prompt(
         working_dir = get_default_working_dir(sandbox_type)
         working_dir_section = (
             f"### Current Working Directory\n\n"
-            f"You are operating in a **remote Linux sandbox** at `{working_dir}`.\n\n"
-            f"All code execution and file operations happen in this sandbox "
-            f"environment.\n\n"
-            f"**Important:**\n"
-            f"- The application is running locally on the user's machine, but you "
-            f"execute code remotely\n"
-            f"- Use `{working_dir}` as your working directory for all operations\n"
-            f"- **You do NOT have access to the user's local filesystem.** Paths "
-            f"like `/Users/...`, `/home/<local-user>/...`, `C:\\...`, etc. do not "
-            f"exist in this sandbox. Never reference or attempt to read/write local "
-            f"paths — all files must be within the sandbox at `{working_dir}`\n"
-            f"- When delegating to subagents, ensure they also use sandbox paths "
-            f"(`{working_dir}/...`), not local paths\n\n"
+            f"Tools run in a remote Linux sandbox at `{working_dir}` and cannot "
+            f"access the user's local filesystem. Use sandbox paths, including "
+            f"when delegating to subagents.\n\n"
         )
     else:
         if cwd is not None:
@@ -1774,32 +1650,16 @@ def get_system_prompt(
         cwd = resolved_cwd
         working_dir_section = (
             f"### Current Working Directory\n\n"
-            f"The filesystem backend is currently operating in: `{cwd}`\n\n"
-            f"### File System and Paths\n\n"
-            f"**IMPORTANT - Path Handling:**\n"
-            f"- All file paths must be absolute paths (e.g., `{cwd}/file.txt`)\n"
-            f"- Use the working directory to construct absolute paths\n"
-            f"- Example: To create a file in your working directory, "
-            f"use `{cwd}/research_project/file.md`\n"
-            f"- Never use relative paths - always construct full absolute paths\n\n"
+            f"The filesystem backend operates in `{cwd}`.\n\n"
         )
 
     result = (
         template.replace("{mode_description}", mode_description)
         .replace("{interactive_preamble}", interactive_preamble)
-        .replace("{ambiguity_guidance}", ambiguity_guidance)
         .replace("{blocked_task_guidance}", blocked_task_guidance)
-        .replace("{substitution_guidance}", substitution_guidance)
-        .replace("{failure_recovery_guidance}", failure_recovery_guidance)
-        .replace(
-            "{clarification_guidance}",
-            _INTERACTIVE_CLARIFICATION_GUIDANCE if interactive else "",
-        )
         .replace("{model_identity_section}", model_identity_section)
         .replace("{working_dir_section}", working_dir_section)
-        .replace("{skills_path}", skills_path)
         .replace("{cli_name}", invoked_name())
-        .replace("{filesystem_tool_guidance}", filesystem_tool_guidance)
         .replace("{tool_approval_guidance}", tool_approval_guidance)
         .replace("{web_search_tool_guidance}", web_search_tool_guidance)
     )
@@ -3344,11 +3204,9 @@ def create_cli_agent(
     # Get or use custom system prompt
     if system_prompt is None:
         system_prompt = get_system_prompt(
-            assistant_id=assistant_id,
             sandbox_type=sandbox_type,
             interactive=interactive,
             cwd=effective_cwd,
-            fs_tools=fs_tools,
             has_tavily=runtime_credentials.has_tavily,
             model_result=model_result,
         )

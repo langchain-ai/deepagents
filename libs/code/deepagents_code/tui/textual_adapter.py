@@ -4166,7 +4166,7 @@ async def execute_task_textual(
                     # *separate* `ask_user` call in the same batch was cancelled
                     # (one widget cancels its whole prompt, never one question of
                     # it, so this needs two parallel `ask_user` tool calls — which
-                    # `ASK_USER_SYSTEM_PROMPT` discourages but nothing forbids). This
+                    # `ASK_USER_TOOL_DESCRIPTION` discourages but nothing forbids). This
                     # `return` happens *before* `Command(resume=resume_payload)`
                     # below, so those answers are discarded: they never reach the
                     # graph, and the inline widget is already unmounted, making them

@@ -27,7 +27,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from deepagents_code._constants import (
     FIREWORKS_PROVIDER_ID_PREFIX,
@@ -1698,6 +1697,46 @@ def _report_unusable_langsmith_carrier() -> None:
     logger.warning("%s", message)
 
 
+def user_langsmith_api_keys() -> tuple[tuple[str, str], ...]:
+    """Return the user's launch-shell LangSmith API keys, paired with their endpoint.
+
+    Bootstrap can replace the canonical key variables with the
+    `DEEPAGENTS_CODE_`-prefixed tracing key, so the user's own keys survive only
+    in the launch-shell snapshot. The project `.env` snapshot is deliberately
+    excluded: a repository controls it, and a key planted there would attribute
+    the user's traces to someone else. Each key is paired with the launch
+    shell's endpoint (the SDK default when unset), so a caller never sends it
+    to the agent's tracing endpoint. A shell that selects a LangSmith profile or
+    config file without an endpoint yields no keys, because their endpoint is
+    unknown here.
+
+    Returns:
+        Distinct `(api_key, endpoint)` pairs.
+    """
+    snapshot = _bootstrap_state.launch_langsmith_env
+    endpoint = _snapshot_endpoint(snapshot)
+    if endpoint is None:
+        return ()
+    keys = ((snapshot.get(var) or "").strip() for var in _TRACING_API_KEY_ENV_VARS)
+    return tuple(dict.fromkeys((key, endpoint) for key in keys if key))
+
+
+def _snapshot_endpoint(snapshot: Mapping[str, str | None]) -> str | None:
+    """Return the endpoint a LangSmith selector snapshot points its keys at.
+
+    Returns:
+        The snapshot's endpoint, the SDK default when it sets none, or `None`
+            when the endpoint is invalid or left to a profile.
+    """
+    for var in _TRACING_ENDPOINT_ENV_VARS:
+        value = (snapshot.get(var) or "").strip()
+        if value:
+            return value if is_http_url(value) else None
+    if snapshot.get("LANGSMITH_PROFILE") or snapshot.get("LANGSMITH_CONFIG_FILE"):
+        return None
+    return LANGSMITH_US_ENDPOINT
+
+
 def restore_user_langsmith_env(
     env: dict[str, str], *, start_path: Path | None = None
 ) -> None:
@@ -2518,6 +2557,10 @@ def _resolve_editable_info() -> tuple[bool, str | None]:
             if editable:
                 url = data.get("url", "")
                 if url.startswith("file://"):
+                    # Deferred: `urllib.request` imports `http.client`, and
+                    # only an editable install reaches this line.
+                    from urllib.request import url2pathname
+
                     path = _contract_editable_path(url2pathname(urlparse(url).path))
     except PackageNotFoundError, FileNotFoundError, json.JSONDecodeError, TypeError:
         logger.debug(
@@ -2948,6 +2991,11 @@ def build_stream_config(
     than forming a junk grouping bucket. This is a diagnostic key, not part of
     the contract.
 
+    Also records `owner_ls_user_id`, the LangSmith user ID of the person running
+    dcode, when tracing is on and an available key belongs to a user (see
+    `resolve_owner_ls_user_id`). LangSmith access policies can match it to
+    give each user read access to only their own traces in a shared project.
+
     Args:
         thread_id: The app session thread identifier. Set both on
             `configurable.thread_id` and as the top-level `metadata.thread_id`
@@ -3007,6 +3055,15 @@ def build_stream_config(
 
     if skill_name:
         metadata["ls_skill_name"] = skill_name
+
+    from deepagents_code._langsmith_owner import (
+        OWNER_METADATA_KEY,
+        resolve_owner_ls_user_id,
+    )
+
+    owner = resolve_owner_ls_user_id()
+    if owner:
+        metadata[OWNER_METADATA_KEY] = owner
 
     # Record the launch environment so traces are groupable by terminal.
     # Blank is treated as unset, matching the other readers. Not a contract key.
@@ -3160,14 +3217,11 @@ execution (`execute`), and file writes (`write_file`, `edit_file`, MCP
 write tools) are deliberately excluded — they are HITL-gated outside the
 REPL, and PTC bypasses `interrupt_on`, so including them would silently
 escalate privileges. Users who need network or subagent access from inside
-the REPL must list those tools explicitly (which signals intent at config
-time) or use `interpreter_ptc="all"` with the unsafe acknowledgement.
+the REPL must list those tools explicitly (which signals intent at config time).
 """
 
 INTERPRETER_PTC_ALL_SENTINEL = "all"
-"""Sentinel string for `interpreter_ptc="all"` — resolved at agent-build time
-from the live tool list. Requires `interpreter_ptc_acknowledge_unsafe=True`
-when `auto_approve` is `False`."""
+"""Deprecated agent-build-time preset; use an explicit allowlist instead."""
 
 INTERPRETER_PTC_SAFE_SENTINEL = "safe"
 """Sentinel string for `interpreter_ptc="safe"` — expanded from
@@ -3212,6 +3266,8 @@ def _parse_interpreter_ptc(
     if isinstance(raw, list):
         if not raw:
             return False
+        from deepagents_code._ptc_selectors import parse_mcp_selector
+
         names: list[str] = []
         for entry in raw:
             if not isinstance(entry, str) or not entry.strip():
@@ -3228,6 +3284,7 @@ def _parse_interpreter_ptc(
                     "(optionally with the 'safe' preset)."
                 )
                 raise ValueError(msg)
+            parse_mcp_selector(cleaned)
             names.append(cleaned)
         return names
     msg = (
@@ -4955,7 +5012,7 @@ _DEFAULT_AUTO_CLASSIFIER_MODELS = {
     "anthropic": "anthropic:claude-sonnet-5-5",
     "google_genai": "google_genai:gemini-3.8-flash",
     "google_vertexai": "google_vertexai:gemini-3.8-flash",
-    "openai": "openai:gpt-5.6-luna",
+    "openai": "openai:gpt-6-luna",
     "openai_codex": "openai_codex:gpt-6-luna",
 }
 
@@ -7651,6 +7708,25 @@ class _LazyProxy:
     def __delattr__(self, name: str) -> None:
         """Forward patch cleanup to the initialized singleton."""
         delattr(self._factory(), name)
+
+    # Implicit dunder lookup bypasses `__getattr__`, so `with proxy:` needs
+    # explicit forwarding. Rich's `FileProxy` (installed on stdout/stderr by
+    # `Live`) does `with console:` on every write.
+    def __enter__(self) -> object:
+        """Forward context-manager entry to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__enter__` returns.
+        """
+        return self._factory().__enter__()  # ty: ignore[unresolved-attribute]
+
+    def __exit__(self, *exc_info: object) -> object:
+        """Forward context-manager exit to the initialized singleton.
+
+        Returns:
+            Whatever the singleton's `__exit__` returns.
+        """
+        return self._factory().__exit__(*exc_info)  # ty: ignore[unresolved-attribute]
 
 
 credentials = cast("Credentials", _LazyProxy(_get_credentials))

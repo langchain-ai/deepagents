@@ -46,7 +46,10 @@ from deepagents_code.plugins import (
     uninstall_plugin,
     update_plugins,
 )
-from deepagents_code.plugins.discovery import plugin_auto_update_setting
+from deepagents_code.plugins.discovery import (
+    plugin_auto_update_setting,
+    unversioned_plugin_message,
+)
 from deepagents_code.plugins.marketplace import MarketplaceError, redact_urls_in_text
 from deepagents_code.tui.modals.plugin_manager.content import (
     _confirm_marketplace_removal_options,
@@ -1295,12 +1298,15 @@ class PluginManagerScreen(ModalScreen[PluginManagerResult]):  # noqa: RUF067
             return
         self._mode = "list"
         self._selected_plugin = None
-        self._status = (
-            f"Updated {row.label} to {result.updated[0].available_version}. "
-            "Run /reload to apply."
-            if result.updated
-            else f"{row.label} is already up to date."
-        )
+        if result.updated:
+            self._status = (
+                f"Updated {row.label} to {result.updated[0].available_version}. "
+                "Run /reload to apply."
+            )
+        elif result.unversioned:
+            self._status = unversioned_plugin_message(row.plugin_id)
+        else:
+            self._status = f"{row.label} is already up to date."
         await self._refresh_state()
 
     async def _uninstall_selected_plugin(self) -> None:

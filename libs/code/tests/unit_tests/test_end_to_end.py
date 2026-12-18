@@ -240,8 +240,12 @@ class TestDeepAgentsCLIEndToEnd:
             summarization_input_messages, summarization_response = model.captured_calls[
                 0
             ]
-            assert len(summarization_input_messages) == 1
-            assert "Messages to summarize:" in summarization_input_messages[0].content
+            system_prompt, *history, summary_instructions = summarization_input_messages
+            assert isinstance(system_prompt, SystemMessage)
+            assert [message.content for message in history] == [
+                message.content for message in input_messages
+            ]
+            assert "Do not call any tools" in summary_instructions.content
             assert (
                 summarization_response.generations[0].message.content
                 == "summary goes here"

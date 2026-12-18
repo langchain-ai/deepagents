@@ -20,9 +20,10 @@ import webbrowser
 from collections import deque
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -44,6 +45,7 @@ from textual.containers import Container, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
+from textual.errors import NoWidget
 from textual.events import Click, Key
 from textual.message import Message
 from textual.notifications import Notification as _Notification, Notify as _Notify
@@ -71,6 +73,7 @@ from deepagents_code._constants import (
     MCP_REENABLED_PENDING_ERROR,
     SDK_DEFAULT_RUBRIC_MAX_ITERATIONS,
     SESSION_END_DRAIN_TIMEOUT_SECONDS,
+    SYSTEM_MESSAGE_PREFIX,
 )
 from deepagents_code._content_blocks import reasoning_text
 from deepagents_code._git import (
@@ -94,6 +97,7 @@ from deepagents_code._session_stats import (
     format_cost_estimate,
     format_token_count,
 )
+from deepagents_code._turn_heap import TurnHeap
 
 # All config imports — credentials, create_model, detect_provider, is_ascii_mode,
 # etc. — are deferred to local imports at their call sites since they are only
@@ -187,6 +191,19 @@ from deepagents_code.tui.widgets.welcome import WelcomeBanner
 
 logger = logging.getLogger(__name__)
 _GRACEFUL_EXIT_WAIT_SECONDS = 2.0
+_SESSION_INIT_SPAWN_WAIT_SECONDS = 2.0
+"""Longest wait of session init for the launch server subprocess to spawn.
+
+The limit keeps a spawn that is late, or that never comes, from holding the
+session state back.
+"""
+_CANCELLED_TURN_WAIT_SECONDS = 5.0
+"""Longest wait for a cancelled turn to end before a server restart.
+
+The cleanup of the turn cancels the server run and stores the interruption. A
+restart fences the old server, which then refuses both. The limit keeps a
+restart usable when the turn does not end.
+"""
 _monotonic = time.monotonic
 
 
@@ -251,10 +268,11 @@ _DEFERRED_START_NOTICE = (
 _AUTO_CLASSIFIER_RECOMMENDED_MODELS = {
     "anthropic:claude-haiku-5-5": "Claude Haiku 5.5",
     "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
-    "google_genai:gemini-3.8-flash": "Gemini 3.8 Flash",
+    "google_genai:gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "openai:gpt-6-luna": "GPT-6 Luna",
+    "openai:gpt-6.2-sol": "GPT-6.2 Sol",
 }
-"""Lower-latency models recommended for repeated Auto action reviews."""
+"""Models recommended for repeated Auto action reviews."""
 
 
 def _parse_rubric_max_iterations(raw: str) -> tuple[int | None, str | None]:
@@ -417,29 +435,60 @@ def _message_timestamp_footer_id(message_id: str) -> str:
     return f"{message_id}-timestamp-footer"
 
 
+def _laid_out_top(child: Widget) -> int | None:
+    """Return the top row of `child` in its container, if it is laid out.
+
+    `Widget.virtual_region` reports an empty region at row 0 for a widget that
+    the compositor has not placed. A real row 0 looks the same, so ask the
+    screen for the placement instead.
+
+    Returns:
+        The top row, or `None` when `child` has no place in the layout yet.
+    """
+    try:
+        return child.screen.find_widget(child).virtual_region.y
+    except NoScreen, NoWidget:
+        return None
+
+
 def _displayed_row_slots(children: Sequence[Widget]) -> dict[Widget, int]:
-    """Map each displayed child to the rows it takes in the vertical layout.
+    """Map each laid-out displayed child to its rows in the vertical layout.
 
     A slot runs from a child's top edge to the next displayed child's top edge.
     It therefore includes the margin that Textual collapses between the two
     neighbors, which `region` and `outer_size` both leave out. The last child,
     or one whose neighbor is not laid out yet, adds its own bottom margin.
 
+    A displayed child that is not laid out yet has no slot. Its top edge is
+    unknown, and a slot measured from row 0 would take every row above the
+    next child, the top spacer included.
+
     Returns:
-        Slot height in rows for every displayed child.
+        Slot height in rows for every displayed child that is laid out.
     """
     shown = [child for child in children if child.display]
     if not shown:
         return {}
+    tops = [_laid_out_top(child) for child in shown]
     slots: dict[Widget, int] = {}
-    for child, below in zip(shown, [*shown[1:], None], strict=True):
-        own = child.outer_size.height + child.styles.margin.bottom
-        if below is None:
-            slots[child] = own
+    for child, top, below_top in zip(shown, tops, [*tops[1:], None], strict=True):
+        if top is None:
             continue
-        gap = below.virtual_region.y - child.virtual_region.y
+        own = child.outer_size.height + child.styles.margin.bottom
+        gap = own if below_top is None else below_top - top
         slots[child] = gap if gap >= 0 else own
     return slots
+
+
+def _add_rows(total: int | None, rows: int | None) -> int | None:
+    """Add two row counts, where `None` is a count that is not known yet.
+
+    Returns:
+        The sum, or `None` when either count is unknown.
+    """
+    if total is None or rows is None:
+        return None
+    return total + rows
 
 
 def _orphaned_tool_group_summaries(
@@ -835,6 +884,17 @@ def _goal_state_change_notice(
     return build_goal_state_notice(current, prior_blocker=prior_blocker)
 
 
+def _is_goal_free_state(state_values: dict[str, Any]) -> bool:
+    """Return whether thread state holds no goal-state message, goal, or rubric.
+
+    `DeepAgentsApp._ensure_goal_state_notice` changes nothing on such a state.
+    """
+    messages = state_values.get("messages", [])
+    return latest_goal_state_message_index(
+        messages if isinstance(messages, list) else []
+    ) is None and not has_goal_or_rubric_state(state_values)
+
+
 def _extra_is_ready(extra: str) -> bool | None:
     """Return whether all dependencies for `extra` are installed.
 
@@ -1176,7 +1236,6 @@ if TYPE_CHECKING:
     from deepagents_code._terminal_stderr import TerminalStderrGuard
     from deepagents_code.approval_mode import ApprovalMode
     from deepagents_code.client.launch.server import ServerProcess
-    from deepagents_code.client.launch.server_manager import PrespawnedServer
     from deepagents_code.client.remote_client import RemoteAgent
     from deepagents_code.client.session_cost import SessionCost
     from deepagents_code.cold_cache import (
@@ -1208,6 +1267,7 @@ if TYPE_CHECKING:
         PluginInstance,
         PluginManifest,
     )
+    from deepagents_code.provider_tool_search import ToolSearchSummary
     from deepagents_code.resume_state import GoalProposalKind, GoalStatus
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.thread_ownership import ThreadLease
@@ -2487,6 +2547,36 @@ class _ThreadHistoryPayload:
         )
 
 
+_HISTORY_ROW_CONTENT = attrgetter(
+    *(
+        row_field.name
+        for row_field in fields(MessageData)
+        if row_field.name
+        not in {"id", "timestamp", "height_hint", "tool_group_messages"}
+    )
+)
+"""Reads the `MessageData` fields that two loads of one history have in common.
+
+Each load gives a row a new `id` and `timestamp`, `height_hint` is a layout
+measurement, and `_history_fingerprint` descends into `tool_group_messages`.
+"""
+
+
+def _history_fingerprint(rows: Sequence[MessageData]) -> tuple[object, ...]:
+    """Return what history rows show, without the identity of one load.
+
+    Args:
+        rows: Converted history rows.
+
+    Returns:
+        A value that is equal for two row lists that render the same transcript.
+    """
+    return tuple(
+        (*_HISTORY_ROW_CONTENT(row), _history_fingerprint(row.tool_group_messages))
+        for row in rows
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _ThreadsResumeTarget:
     """Concrete `/threads -r` target and its owning agent."""
@@ -3475,6 +3565,7 @@ class DeepAgentsApp(App):
         ),
         Binding("ctrl+d", "quit_app", "Quit", show=False, priority=True),
         Binding("ctrl+t", "toggle_subagent_panel", "Toggle Subagents", show=False),
+        Binding("f2", "edit_thread_name", "Edit Thread Name", show=False),
         # `check_action` steps this binding aside (returns `False`) while a
         # `DebugConsoleScreen` is active so the console's own `shift+tab`
         # reverse-focus traversal runs instead; keep the action name in sync
@@ -3639,12 +3730,12 @@ class DeepAgentsApp(App):
         mcp_preload_kwargs: dict[str, Any] | None = None,
         model_kwargs: dict[str, Any] | None = None,
         model_explicitly_set: bool = False,
+        auto_classifier_model_is_provider_default: bool = False,
         interpreter_arg: bool | None = None,
         defer_server_start: bool = False,
         hook_trust: WorkspaceTrust | None = None,
         title: str | None = None,
         sub_title: str | None = None,
-        prespawned_server: PrespawnedServer | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the Deep Agents application.
@@ -3703,6 +3794,9 @@ class DeepAgentsApp(App):
 
                 When `True`, an explicit choice wins over the model persisted
                 in a resumed thread (no resume adoption).
+            auto_classifier_model_is_provider_default: Whether the startup Auto
+                classifier was derived from the main model's provider rather
+                than named by the user, so a main-model switch re-derives it.
             interpreter_arg: The raw `--interpreter`/`--no-interpreter` tri-state
                 (`True`/`False`/`None`). Used only to distinguish an explicit
                 opt-out from a sandbox-suppressed default when surfacing the
@@ -3728,9 +3822,6 @@ class DeepAgentsApp(App):
                 substituted; otherwise the parent default is used.
 
                 Reassigning `app.sub_title` at runtime updates the header live.
-            prespawned_server: A server start already spawned for
-                `server_kwargs`. The startup worker adopts it instead of
-                spawning another; the caller reaps it if the app never does.
             **kwargs: Additional arguments passed to parent
         """
         super().__init__(**kwargs)
@@ -3741,6 +3832,13 @@ class DeepAgentsApp(App):
 
         self._register_custom_themes()
         self._terminal_stderr_guard: TerminalStderrGuard | None = None
+        self._tui_started = False
+        """Whether Textual mounted the app in this run.
+
+        Textual mounts the app only after its driver takes the terminal, so
+        `run_textual_app` discards pending terminal input only after such a
+        run."""
+
         self._hook_trust: WorkspaceTrust | None = hook_trust
         """Project-hook trust shared across pending and live manager state."""
 
@@ -3840,7 +3938,6 @@ class DeepAgentsApp(App):
         """Thread that `_thread_name` belongs to, so reloads of it keep the name."""
         self._thread_name_revision = 0
         self._thread_name_tasks: dict[str, asyncio.Task[None]] = {}
-        self._pending_thread_name_proposal: tuple[str, str] | None = None
         self._auto_named_threads: set[str] = set()
         self._thread_response_completed: dict[str, bool] = {}
         from deepagents_code.model_config import load_terminal_tab_title
@@ -3881,6 +3978,23 @@ class DeepAgentsApp(App):
         """Set once `-r` resume resolution has completed or is unnecessary."""
         if resume_thread is None:
             self._resume_thread_resolved_event.set()
+
+        self._local_history_task: asyncio.Task[None] | None = None
+        """Paints the resumed transcript from the local database during boot."""
+
+        self._local_history: tuple[str, tuple[object, ...] | None] | None = None
+        """Thread and row content that the local paint put on the screen.
+
+        The content is `None` while the paint is in progress, which no server
+        history matches. Reset when the server history settles the paint and
+        when the transcript is cleared.
+        """
+
+        self._local_history_pin: tuple[_ChatScroll, int] | None = None
+        """Chat that the local paint anchored, and the bottom-follow generation.
+
+        Holds the widget because a query from the app misses it under a modal.
+        """
 
         self._initial_prompt = initial_prompt
         """Prompt to auto-submit after first paint (from `-m`)."""
@@ -4000,6 +4114,8 @@ class DeepAgentsApp(App):
         """MCP servers with disable-state changes waiting for reconnect."""
 
         self._mcp_tool_count = sum(len(s.tools) for s in (mcp_server_info or []))
+        self._recorded_tool_search_spec: str | None = None
+        """Model spec whose recorded tool-search split the banner shows."""
         """Total tool count across MCP servers, displayed in the status bar."""
 
         self._mcp_unauthenticated = sum(
@@ -4097,8 +4213,6 @@ class DeepAgentsApp(App):
         if server_kwargs is not None:
             server_kwargs["cwd"] = self._cwd
         self._server_kwargs = server_kwargs
-        self._prespawned_server = prespawned_server
-        """Server start spawned before the app loaded; consumed on adoption."""
         self._thread_leases: dict[str, ThreadLease] = {}
         if (
             self._server_kwargs is None
@@ -4129,6 +4243,9 @@ class DeepAgentsApp(App):
 
         self._server_startup_deferred_notice_shown = False
         """Whether the first-launch no-model guidance has been mounted."""
+
+        self._mcp_config_found_cache: bool | None = None
+        """Cached `_mcp_config_found` result; `None` until first checked."""
 
         self._mcp_preload_kwargs = mcp_preload_kwargs
         """MCP launch settings, or `None` when MCP is disabled for the session.
@@ -4290,6 +4407,14 @@ class DeepAgentsApp(App):
         self._last_consumed_next_previous_rubric: str | None = None
         """Sticky rubric value that was active before the latest one-shot turn."""
 
+        self._goal_free_thread_id: str | None = None
+        """Thread known to hold no goal-state message and no goal or rubric state.
+
+        `_ensure_goal_state_notice` changes nothing on such a thread, so it
+        skips its read of the whole thread state. Only a state read sets this.
+        Every client action that can end the condition clears it.
+        """
+
         self._goal_rubric_sync_warned: bool = False
         """Whether the user was already warned that a goal/rubric refresh failed.
         Reset on the next successful refresh so the warning is not repeated every
@@ -4331,8 +4456,15 @@ class DeepAgentsApp(App):
         statements. This flag puts `INHERIT_CLASSIFIER_MODEL` on the run context
         for the latter."""
 
-        self._auto_classifier_model_is_retry_default: bool = False
-        """Whether deferred-startup retry derived the classifier from its provider."""
+        self._auto_classifier_model_is_provider_default: bool = (
+            auto_classifier_model_is_provider_default
+        )
+        """Whether the classifier is the main provider's default, not a user choice.
+
+        Set when no flag, env, `config.toml`, or managed value named a classifier,
+        so `_auto_classifier_model` was derived from the main model's provider.
+        A main-model switch re-derives it for the new provider; `/auto model`
+        (including `clear`) makes it a user choice and stops that."""
 
         self._active_goal: str | None = None
         """Goal objective accepted by the user and backed by the active rubric."""
@@ -4493,6 +4625,9 @@ class DeepAgentsApp(App):
 
         self._agent_running = False
         """True while the agent worker is streaming a response."""
+
+        self._turn_heap = TurnHeap()
+        """Freezes the garbage collector's heap after startup and around each turn."""
 
         self._footer_picker_requests: set[str] = set()
         """Footer picker commands currently being submitted."""
@@ -4931,6 +5066,9 @@ class DeepAgentsApp(App):
         self._thread_restored_side_cost_usd: float = 0.0
         """Side-request spend already included in `_thread_restored_cost_usd`."""
 
+        self._thread_restored_request_count: int = 0
+        """Requests the checkpointed breakdown held when this thread was loaded."""
+
         self._thread_has_restored_model_usage: bool = False
         """Whether checkpoint history proves model usage predating local stats."""
 
@@ -4953,7 +5091,7 @@ class DeepAgentsApp(App):
         """
 
         self._startup_task: asyncio.Task[None] | None = None
-        """Startup task reference (set in on_mount)."""
+        """Startup task reference (set after the first refresh)."""
 
         self._external_event_source: EventSource | None = None
         """External event source created when its env var is enabled.
@@ -5034,6 +5172,22 @@ class DeepAgentsApp(App):
 
         self._ripgrep_ensure_lock = asyncio.Lock()
         """Serializes the one-shot managed-ripgrep install across workers."""
+
+        self._server_spawn_gate: asyncio.Event | None = None
+        """Set when session init no longer has to wait for the server spawn.
+
+        Session init holds the event loop while it loads the hook runtime, so
+        the session-init worker starts after the launch server subprocess is
+        spawned. `None` until `_start_server_worker` starts a server start.
+        """
+
+        self._ripgrep_lookup: asyncio.Future[bool] | None = None
+        """Early `PATH` lookup for `rg`, started before the first frame.
+
+        `_ensure_managed_ripgrep` takes the result. A result that is ready
+        lets the server start reach its spawn with no thread hop. `None` when
+        no lookup is started, and again after the result is taken.
+        """
 
         self._ripgrep_install_failed = False
         """True when the managed-ripgrep install attempt did not yield a binary.
@@ -5221,6 +5375,7 @@ class DeepAgentsApp(App):
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
+                mcp_loading=self._banner_mcp_loading(),
                 id="welcome-banner",
             )
             yield Container(id="messages")
@@ -5235,6 +5390,7 @@ class DeepAgentsApp(App):
             yield ChatInput(
                 cwd=self._cwd,
                 image_tracker=self._image_tracker,
+                defer_cache_warmers=True,
                 id="input-area",
             )
 
@@ -5250,15 +5406,18 @@ class DeepAgentsApp(App):
         The optional onboarding setup starts here so its first modal participates
         in the initial TUI render instead of appearing after the first frame.
         """
+        self._tui_started = True
         # Move all objects allocated during import/compose into the permanent
-        # generation so the cyclic GC skips them during first-paint rendering.
+        # generation so that no later collection scans them. When `cli_main`
+        # paused the collector, it restarts after the first frame with only
+        # the objects allocated from here on. Do not collect first: that scans
+        # the whole startup heap before the frame to free very little.
         import gc
 
         gc.freeze()
         self._terminal_title.start()
         self._update_terminal_title()
         self._agent_status.start()
-        self.screen_change_signal.subscribe(self, self._on_thread_name_screen_change)
         self.app_resume_signal.subscribe(self, self._on_terminal_resume)
 
         chat = self.query_one("#chat", VerticalScroll)
@@ -5329,41 +5488,12 @@ class DeepAgentsApp(App):
                 dependency_result=dependency_result,
             )
 
-        # Pre-import `html.entities` on the main thread before the worker
-        # starts. Python 3.14 replaced the global import lock with per-module
-        # locks; a worker importing `markdown_it` (which transitively pulls
-        # `html.entities`) can race main-thread code looking up `html` *while
-        # `html` itself is still being initialized*, raising `KeyError: 'html'`
-        # from `_find_and_load_unlocked`.
-        import html.entities  # noqa: F401
-
-        # Prewarm heavy imports in a thread while the first frame renders.
-        # The user can't type yet, so GIL contention is harmless.  By the
-        # time _post_paint_init fires its inline imports are dict lookups.
-        # Handle is captured so `_await_prewarm_imports` can block on it.
-        self._prewarm_worker = self.run_worker(
-            asyncio.to_thread(self._prewarm_deferred_imports),
-            exclusive=True,
-            group="startup-import-prewarm",
-        )
-        self.run_worker(
-            self._install_deferred_langsmith_redaction(),
-            group="startup-langsmith-redaction",
-        )
-
-        # Start branch resolution immediately — the thread launches now
-        # (during on_mount) so by the time the first frame finishes painting
-        # the filesystem probe is already done. _post_paint_init fires the
-        # remaining startup workers afterward.
-        self._startup_task = asyncio.create_task(
-            self._resolve_git_branch_and_continue(),
-        )
-
-        # Start the server right after first paint, without waiting on the
-        # git probe and `_post_paint_init`. The subprocess is the slowest
-        # startup step, so any work queued ahead of it delays the prompt.
-        if self._server_kwargs is not None and not self._server_startup_deferred:
-            self.call_after_refresh(self._start_server_worker)
+        # Before the first frame, so that the result is ready when the server
+        # start needs it. The lookup runs in a thread and does not hold the
+        # frame back.
+        self._start_ripgrep_lookup()
+        self.call_after_refresh(self._start_background_workers)
+        self.call_after_refresh(self._post_paint_init)
 
         self._maybe_start_external_event_source()
 
@@ -5639,6 +5769,38 @@ class DeepAgentsApp(App):
 
         refresh_task.add_done_callback(_finalize_git_branch_refresh)
 
+    def _start_background_workers(self) -> None:
+        """Register the prewarm worker before starting its consumers after paint."""
+        # The first frame is on screen, so the collector pause from `cli_main`
+        # ends before the workers below start to allocate.
+        from deepagents_code._startup_gc import resume_startup_gc
+
+        resume_startup_gc()
+        # Pre-import `html.entities` on the main thread before the worker
+        # starts. Python 3.14 replaced the global import lock with per-module
+        # locks; a worker importing `markdown_it` (which transitively pulls
+        # `html.entities`) can race main-thread code looking up `html` *while
+        # `html` itself is still being initialized*, raising `KeyError: 'html'`
+        # from `_find_and_load_unlocked`.
+        import html.entities  # noqa: F401
+
+        self._prewarm_worker = self.run_worker(
+            asyncio.to_thread(self._prewarm_deferred_imports),
+            exclusive=True,
+            group="startup-import-prewarm",
+        )
+        if self._server_kwargs is not None and not self._server_startup_deferred:
+            self._start_server_worker()
+        self.run_worker(
+            self._install_deferred_langsmith_redaction(),
+            group="startup-langsmith-redaction",
+        )
+        self._startup_task = asyncio.create_task(self._refresh_git_branch())
+        # The chat input leaves its completion warmers to the app, so that they
+        # start here, after the first frame, and not on mount.
+        if self._chat_input is not None:
+            self._chat_input.start_cache_warmers()
+
     def _start_server_worker(self) -> None:
         """Run `_start_server_background` in the startup server worker."""
         if self._lc_thread_id:
@@ -5647,26 +5809,83 @@ class DeepAgentsApp(App):
             from deepagents_code._debug import bind_debug_logging_to_thread
 
             bind_debug_logging_to_thread(self._lc_thread_id)
+        self._server_spawn_gate = asyncio.Event()
         self.run_worker(
-            self._start_server_background,
+            self._run_server_startup,
             exclusive=True,
             group="server-startup",
         )
 
-    async def _resolve_git_branch_and_continue(self) -> None:
-        """Resolve git branch, then schedule remaining init workers.
+    def _start_ripgrep_lookup(self) -> None:
+        """Start the `PATH` lookup for `rg` in a thread before the first frame.
 
-        Launched via `asyncio.create_task()` during `on_mount` so branch
-        detection runs concurrently with first-paint rendering.
-        `_post_paint_init` is scheduled via `call_after_refresh` regardless
-        of whether branch resolution succeeds.
+        The server start needs the result before it spawns the subprocess. A
+        lookup that starts there suspends the server start, and other startup
+        work then takes the event loop before the spawn. A result that is
+        ready by then costs no suspension. The thread keeps a slow `PATH`
+        entry off the UI thread.
+        """
+        if self._server_kwargs is None or self._server_startup_deferred:
+            return
+        try:
+            from deepagents_code.main import _should_ensure_managed_ripgrep
+        except ImportError:
+            # `_ensure_managed_ripgrep` reports the failed import.
+            return
+        lookup = asyncio.get_running_loop().run_in_executor(
+            None, _should_ensure_managed_ripgrep
+        )
+        # Mark an error as retrieved. An exit before the server start leaves
+        # no reader for it.
+        lookup.add_done_callback(lambda done: done.cancelled() or done.exception())
+        self._ripgrep_lookup = lookup
+
+    async def _run_server_startup(self) -> None:
+        """Run `_start_server_background` and release session init on each exit.
+
+        A server start that fails, or that ends before it spawns the
+        subprocess, must not hold the session-init worker back.
         """
         try:
-            await self._refresh_git_branch()
+            await self._start_server_background()
         finally:
-            # Always schedule post-paint init — even if branch resolution
-            # fails, the app must still start the session, skills, etc.
-            self.call_after_refresh(self._post_paint_init)
+            self._release_session_init()
+
+    def _release_session_init(self) -> None:
+        """Let the session-init worker take the event loop."""
+        gate = self._server_spawn_gate
+        if gate is not None:
+            gate.set()
+
+    async def _after_server_spawn(self) -> None:
+        """Release session init, then wait for the import prewarm."""
+        self._release_session_init()
+        await self._await_prewarm_imports()
+
+    async def _init_session_state_after_spawn(self) -> None:
+        """Run session state init after the launch server subprocess is spawned.
+
+        Session init loads the hook runtime on the event loop. The server is
+        the slowest startup step, so its spawn must not wait behind that work.
+        Each step before the spawn that suspends, such as an `rg` lookup that
+        is not ready, would otherwise hand the event loop to session init
+        first.
+
+        The wait has a limit, and it ends when the server start ends for any
+        cause. With no server start in flight, session init runs at once.
+        """
+        gate = self._server_spawn_gate
+        if gate is not None and not gate.is_set():
+            try:
+                await asyncio.wait_for(
+                    gate.wait(), timeout=_SESSION_INIT_SPAWN_WAIT_SECONDS
+                )
+            except TimeoutError:
+                logger.debug(
+                    "Server subprocess did not spawn in %s s; session init continues",
+                    _SESSION_INIT_SPAWN_WAIT_SECONDS,
+                )
+        await self._init_session_state()
 
     async def _build_ui_adapter_after_prewarm(self) -> None:
         """Build the UI adapter without blocking on the prewarm's import locks."""
@@ -5743,7 +5962,9 @@ class DeepAgentsApp(App):
             group="startup-skill-discovery",
         )
 
-        self.run_worker(self._init_session_state, exclusive=True, group="session-init")
+        self.run_worker(
+            self._init_session_state_after_spawn, exclusive=True, group="session-init"
+        )
         self.set_interval(1.0, self._check_cache_expiry)
         self.set_interval(1.0, self._check_cache_expiring)
 
@@ -6085,8 +6306,15 @@ class DeepAgentsApp(App):
                 self._ripgrep_ensured.set()
                 return False
 
+            lookup, self._ripgrep_lookup = self._ripgrep_lookup, None
             try:
-                should_ensure = await asyncio.to_thread(_should_ensure_managed_ripgrep)
+                if lookup is None:
+                    should_ensure = await asyncio.to_thread(
+                        _should_ensure_managed_ripgrep
+                    )
+                else:
+                    # A lookup that is done does not suspend this coroutine.
+                    should_ensure = await lookup
             except OSError:
                 logger.debug("Failed to check for optional tools", exc_info=True)
                 self._ripgrep_install_failed = True
@@ -6097,6 +6325,8 @@ class DeepAgentsApp(App):
                 self._ripgrep_ensured.set()
                 return True
 
+            # A download can take seconds. Session init must not wait for it.
+            self._release_session_init()
             installed = None
             try:
                 installed = await ensure_ripgrep()
@@ -6398,9 +6628,34 @@ class DeepAgentsApp(App):
             lease.release()
 
     async def _rotate_thread_ownership(self, *, restart_timeout: float = 30.0) -> None:
-        """Drain checkpoint writes and fence the server being replaced."""
+        """Drain checkpoint writes and fence the server being replaced.
+
+        A cancelled turn gets a limited time to end first. Its cleanup cancels
+        the server run and stores the interruption through the old server.
+        """
+        await self._wait_for_cancelled_turn()
         for lease in tuple(self._thread_leases.values()):
             await asyncio.wait_for(lease.rotate(), timeout=restart_timeout)
+
+    async def _wait_for_cancelled_turn(self) -> None:
+        """Wait, with a limit, until the cleanup of a cancelled turn has ended.
+
+        After the limit the caller continues, so a turn that does not end
+        cannot block a restart.
+        """
+        worker = self._agent_worker
+        if worker is None or not worker.is_cancelled:
+            return
+        # `gather` keeps the result of `wait`, which raises for a cancelled
+        # worker. `asyncio.wait` does not cancel the cleanup at the limit.
+        cleanup = asyncio.gather(worker.wait(), return_exceptions=True)
+        done, _ = await asyncio.wait({cleanup}, timeout=_CANCELLED_TURN_WAIT_SECONDS)
+        if not done:
+            logger.warning(
+                "The cancelled turn did not end in %s s; the server restart "
+                "continues and the interruption may not be stored",
+                _CANCELLED_TURN_WAIT_SECONDS,
+            )
 
     async def _claim_recent_thread(self, agent_name: str | None) -> str | None:
         """Select and reserve the newest available local thread atomically.
@@ -6599,6 +6854,13 @@ class DeepAgentsApp(App):
                     self._assistant_id = agent_name
                     if self._server_kwargs:
                         self._server_kwargs["assistant_id"] = agent_name
+            if not self._has_initial_submission():
+                # The history is on local disk, so show it while the server
+                # boots; `_load_thread_history` settles it against the server
+                # state. A launch with an initial submission loads no history.
+                self._local_history_task = asyncio.create_task(
+                    self._paint_local_history(candidate)
+                )
         except ThreadOwnershipError as exc:
             await self._blocked_resume_choice(str(exc))
         except OSError as exc:
@@ -6664,29 +6926,53 @@ class DeepAgentsApp(App):
                 self.exit(return_code=1)
                 return
 
-        if self._default_assistant_id:
-            from deepagents_code.model_config import save_recent_agent
+        save_task = asyncio.create_task(self._save_recent_agent_at_startup())
+        try:
+            await self._start_server_and_connect()
+        finally:
+            # Join the write so it completes, and any warning shows, before
+            # this worker ends.
+            await save_task
 
+    async def _save_recent_agent_at_startup(self) -> None:
+        """Persist the launch agent as the recent agent and warn on failure.
+
+        The write runs beside the server start, so no write error may escape.
+        An escaped error would end the startup worker in the error state after
+        the server is ready, and the app would report a failed startup for a
+        server that is up.
+        """
+        if not self._default_assistant_id:
+            return
+        from deepagents_code.model_config import save_recent_agent
+
+        try:
             saved = await asyncio.to_thread(
-                save_recent_agent,
+                save_recent_agent, self._default_assistant_id
+            )
+        except Exception:
+            logger.warning(
+                "Recent agent write raised unexpectedly at startup", exc_info=True
+            )
+            saved = False
+        if not saved:
+            logger.warning(
+                "Could not persist recent agent %r to config at startup",
                 self._default_assistant_id,
             )
-            if not saved:
-                logger.warning(
-                    "Could not persist recent agent %r to config at startup",
-                    self._default_assistant_id,
-                )
-                # Mirror the visibility of the picker-swap path: if the
-                # write fails here, the user has no way to know unless
-                # we surface it. Toast severity matches the swap path.
-                self.notify(
-                    "Could not save recent agent to config at startup; "
-                    "next bare launch will not return to it.",
-                    severity="warning",
-                    timeout=6,
-                    markup=False,
-                )
+            # Mirror the visibility of the picker-swap path: if the write fails
+            # here, the user has no way to know unless we surface it. Toast
+            # severity matches the swap path.
+            self.notify(
+                "Could not save recent agent to config at startup; "
+                "next bare launch will not return to it.",
+                severity="warning",
+                timeout=6,
+                markup=False,
+            )
 
+    async def _start_server_and_connect(self) -> None:
+        """Spawn the server, then post `ServerReady` or `ServerStartFailed`."""
         # Install the managed `rg` and prepend it to `PATH` BEFORE spawning
         # the langgraph subprocess: `ServerProcess.start()` snapshots
         # `os.environ` into the child, so an install that lands after the
@@ -6701,22 +6987,13 @@ class DeepAgentsApp(App):
         if self._server_kwargs is None:
             return
         self._server_kwargs["cwd"] = self._cwd
-        # Spawn the server without waiting for the import prewarm: the
-        # subprocess boots in parallel, and only the health check that follows
-        # imports into the prewarm's module graph on this thread. A server
-        # spawned before the app loaded is adopted instead, exactly once.
-        prespawned, self._prespawned_server = self._prespawned_server, None
-        if prespawned is not None:
-            server_start = prespawned.adopt(after_spawn=self._await_prewarm_imports)
-        else:
-            server_start = start_server_and_get_agent(
-                **self._server_kwargs,  # ty: ignore[invalid-argument-type]
-                after_spawn=self._await_prewarm_imports,
-            )
         # MCP discovery runs once, in the server; `_watch_launch_status` reads
         # its progress after `ServerReady` instead of discovering again here.
         try:
-            server_result: Any = await server_start
+            server_result: Any = await start_server_and_get_agent(
+                **self._server_kwargs,  # ty: ignore[invalid-argument-type]
+                after_spawn=self._after_server_spawn,
+            )
         except Exception as exc:  # noqa: BLE001  # reported as a startup failure
             server_result = exc
         if isinstance(server_result, BaseException):
@@ -6788,11 +7065,14 @@ class DeepAgentsApp(App):
                 mcp_unauthenticated=self._mcp_unauthenticated,
                 mcp_errored=self._mcp_errored,
                 mcp_awaiting_reconnect=self._mcp_awaiting_reconnect,
+                mcp_loading=self._banner_mcp_loading(),
             )
         except NoMatches:
             logger.warning("Welcome banner not found during MCP state refresh")
         except ScreenStackError:
             logger.debug("Screen stack empty during MCP state refresh", exc_info=True)
+        if self._mcp_tool_count:
+            self.call_later(self._predict_banner_tool_mode)
         self._sync_status_connection()
         # While MCP is still loading, an open `/mcp` keeps its connecting
         # placeholder; it is refreshed once the server reports a final list.
@@ -6833,6 +7113,47 @@ class DeepAgentsApp(App):
         self._mcp_loading = loading
         self._mcp_status_unavailable = None
         self._mcp_logins_during_loading.clear()
+        with suppress(NoMatches, ScreenStackError):
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_loading(
+                self._banner_mcp_loading()
+            )
+
+    def _banner_mcp_loading(self) -> bool:
+        """Whether the welcome banner should hold an MCP row for pending tools.
+
+        Returns:
+            `True` while the server is starting or still discovering MCP, no
+                tools are known yet, and an MCP config exists to load them from.
+        """
+        if self._mcp_tool_count > 0 or self._mcp_preload_kwargs is None:
+            return False
+        if not (self._mcp_loading or self._connecting):
+            return False
+        return self._mcp_config_found()
+
+    def _mcp_config_found(self) -> bool:
+        """Whether an MCP config file exists for this session, checked once.
+
+        Only stats the known config paths; plugin-provided servers are not
+        counted, so their row still appears when discovery finishes.
+
+        Returns:
+            `True` when `--mcp-config` was given or a config file exists.
+        """
+        if self._mcp_config_found_cache is None:
+            kwargs = self._mcp_preload_kwargs or {}
+            if kwargs.get("mcp_config_path"):
+                self._mcp_config_found_cache = True
+            else:
+                from deepagents_code.mcp_tools import discover_mcp_config_sources
+
+                try:
+                    found = discover_mcp_config_sources()
+                except Exception:
+                    logger.debug("Could not check for MCP configs", exc_info=True)
+                    found = []
+                self._mcp_config_found_cache = bool(found)
+        return self._mcp_config_found_cache
 
     def _launch_status_watch_active(self) -> bool:
         """Whether a launch status poll is still running.
@@ -6969,6 +7290,9 @@ class DeepAgentsApp(App):
 
     def on_deep_agents_app_server_ready(self, event: ServerReady) -> None:
         """Handle successful background server startup."""
+        # Most long-lived objects exist now. Freeze them, so that a garbage
+        # collection while the user types the first message does not scan them.
+        self._turn_heap.startup_ended()
         # Latch before `_connecting` clears: the `_sync_status_connection` below
         # drops `_resuming` as soon as it sees `_connecting` false. Safe on
         # reconnects only because `_resuming` is never re-armed after init.
@@ -7587,10 +7911,9 @@ class DeepAgentsApp(App):
         Phase 1 contacts PyPI, records the latest version on the app, and
         refreshes the stale-install header so a long-running session can reveal
         or hide the banner in place.
-        Phase 2 surfaces a detected update without installing it in-session
-        (the actual install runs at startup via `_run_startup_auto_update`):
-        when auto-update is enabled it mounts a durable prompt to restart so the
-        startup path can upgrade. Otherwise it registers an actionable notice,
+        Phase 2 surfaces a detected update without installing it in-session.
+        When auto-update is enabled it mounts a durable message with update
+        instructions for the current platform. Otherwise it registers a notice,
         reachable via ctrl+n on either path. A periodic recheck also mounts a
         durable message pointing at it; the initial check schedules the update
         modal instead.
@@ -7656,16 +7979,28 @@ class DeepAgentsApp(App):
         try:
             from deepagents_code._version import __version__ as cli_version
             from deepagents_code.update_check import (
+                _is_windows,
+                detect_install_method,
                 format_installed_age_suffix,
                 format_release_age_parenthetical,
                 mark_update_notified,
                 release_requires_prereleases,
                 should_notify_update,
+                windows_uv_update_guidance,
             )
 
             if is_auto_update_enabled():
                 if not await asyncio.to_thread(should_notify_update, latest):
                     return
+                if (
+                    _is_windows()
+                    and await asyncio.to_thread(detect_install_method) == "uv"
+                ):
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                else:
+                    hint = (
+                        "Quit and relaunch dcode to install the update automatically."
+                    )
                 release_age = await asyncio.to_thread(
                     format_release_age_parenthetical,
                     latest,
@@ -7681,7 +8016,7 @@ class DeepAgentsApp(App):
                         release_age=release_age,
                         installed_age=installed_age,
                     )
-                    + "Quit and relaunch dcode to install the update automatically."
+                    + hint
                 )
                 await self._surface_update_message(
                     latest,
@@ -9302,13 +9637,17 @@ class DeepAgentsApp(App):
                 # are resolved here at call time. Hoisting this to module scope
                 # would silently defeat those patches.
                 from deepagents_code.update_check import (
+                    _is_windows,
                     detect_install_method,
                     is_auto_update_enabled,
+                    windows_uv_update_guidance,
                 )
 
                 method = await asyncio.to_thread(detect_install_method)
                 upgrade_supported = method in {"uv", "brew"}
-                if upgrade_supported:
+                if method == "uv" and _is_windows():
+                    hint = await asyncio.to_thread(windows_uv_update_guidance, latest)
+                elif upgrade_supported:
                     if await asyncio.to_thread(is_auto_update_enabled):
                         hint = "Quit and relaunch dcode to install it automatically."
                     else:
@@ -9638,6 +9977,9 @@ class DeepAgentsApp(App):
                 self._thread_has_completed_turn and (reads > 0 or writes > 0)
             )
             self._status_bar.set_cache_tokens(reads, writes, input_tokens=inputs)
+        # Without this the bar waits for the once-a-second poll, so it shows
+        # up (or keeps the last thread's time) after the transcript paints.
+        self._refresh_cache_expiry_banner()
 
     def _set_session_cost(
         self,
@@ -9723,9 +10065,15 @@ class DeepAgentsApp(App):
         Returns:
             `True` when the checkpoint shows model usage but no priced total.
         """
+        breakdown = self._session_cost_breakdown
         return (
             self._thread_has_restored_model_usage
             and self._thread_restored_cost_usd <= 0
+            and not (
+                breakdown is not None
+                and breakdown.get("historical_complete") is True
+                and breakdown.get("by_model_usd")
+            )
         )
 
     def _thread_cost_is_partial(self) -> bool:
@@ -9738,12 +10086,37 @@ class DeepAgentsApp(App):
             `True` when a recorded request was unpriced or restored usage has
                 no pricing details.
         """
-        stats = self._thread_stats
         return (
-            stats.priced_request_count < stats.request_count
+            self._has_unsettled_unpriced_requests()
             or self._has_unknown_restored_usage()
             or self._breakdown_has_unpriced_requests()
         )
+
+    def _has_unsettled_unpriced_requests(self) -> bool:
+        """Report local unpriced requests the graph has not priced since.
+
+        The UI and the graph each load their own pricing catalog, and models
+        missing from the bundled one only gain prices once a background refresh
+        lands. A request the UI saw before its refresh finished stays unpriced
+        locally even when the graph priced it. Once the checkpointed breakdown
+        covers every request made since this thread was loaded, that breakdown
+        decides, through `_breakdown_has_unpriced_requests`.
+
+        Returns:
+            `True` when a local request is unpriced and the graph has not yet
+                settled all requests made since this thread was loaded.
+        """
+        stats = self._thread_stats
+        if stats.priced_request_count >= stats.request_count:
+            return False
+        breakdown = self._session_cost_breakdown
+        if not isinstance(breakdown, Mapping):
+            return True
+        requests = breakdown.get("request_count")
+        if not isinstance(requests, int):
+            return True
+        settled = requests - self._thread_restored_request_count
+        return settled < stats.request_count
 
     def _breakdown_has_unpriced_requests(self) -> bool:
         """Report unpriced requests recorded in the thread-wide breakdown.
@@ -9784,6 +10157,12 @@ class DeepAgentsApp(App):
         self._session_cost_breakdown = breakdown
         self._thread_restored_cost_usd = _coerce_session_cost_usd(cost_usd)
         self._thread_restored_side_cost_usd = _coerce_session_cost_usd(side_cost_usd)
+        restored_requests = (
+            breakdown.get("request_count") if isinstance(breakdown, Mapping) else None
+        )
+        self._thread_restored_request_count = (
+            restored_requests if isinstance(restored_requests, int) else 0
+        )
         self._thread_has_restored_model_usage = (
             has_restored_model_usage or self._thread_restored_cost_usd > 0
         )
@@ -9938,11 +10317,18 @@ class DeepAgentsApp(App):
         Returns:
             User-facing estimated cost summary for the active thread.
         """
+        from deepagents_code.cost_tracking import _model_costs
+
+        stored_model_costs = _model_costs(self._session_cost_breakdown)
         displayed_cost_usd = self._displayed_cost_usd
         request_count = self._thread_stats.request_count
         priced_request_count = self._thread_stats.priced_request_count
         has_unknown_restored_usage = self._has_unknown_restored_usage()
-        if displayed_cost_usd <= 0 and not priced_request_count:
+        if (
+            displayed_cost_usd <= 0
+            and not priced_request_count
+            and not stored_model_costs
+        ):
             if not request_count:
                 if has_unknown_restored_usage:
                     return (
@@ -9983,7 +10369,12 @@ class DeepAgentsApp(App):
                 )
             return "\n".join(lines)
 
-        has_unpriced_requests = priced_request_count < request_count
+        # A breakdown that settled these requests but priced fewer of them
+        # confirms the local gap, so keep naming the unpriced models.
+        has_unpriced_requests = self._has_unsettled_unpriced_requests() or (
+            priced_request_count < request_count
+            and self._breakdown_has_unpriced_requests()
+        )
         is_partial = self._thread_cost_is_partial()
         heading = (
             "Estimated cost for priced requests"
@@ -10039,7 +10430,9 @@ class DeepAgentsApp(App):
             for model in self._thread_stats.per_model.values()
             if model.priced_request_count
         ]
-        if priced_models:
+        if stored_model_costs:
+            lines.extend(self._format_stored_model_costs(stored_model_costs))
+        elif priced_models:
             lines.extend(["", "By model since this thread was loaded:"])
             for model in priced_models:
                 label = (
@@ -10057,7 +10450,11 @@ class DeepAgentsApp(App):
                 "Per-type and per-model details are unavailable for restored usage."
             )
 
-        if (priced_kinds or priced_models) and self._thread_restored_cost_usd > 0:
+        if (
+            not stored_model_costs
+            and (priced_kinds or priced_models)
+            and self._thread_restored_cost_usd > 0
+        ):
             lines.append("Restored usage is included only in the total above.")
         authoritative_current_cost_usd = max(
             self._session_cost_usd - self._thread_restored_cost_usd,
@@ -10070,29 +10467,56 @@ class DeepAgentsApp(App):
         )
         comparison_tolerance = max(authoritative_current_cost_usd * 1e-6, 1e-9)
         if detail_gap_usd > comparison_tolerance:
-            lines.append(
-                "Some current-session usage is included only in the total because "
-                "detailed usage metadata was unavailable."
-            )
-        if (
-            displayed_cost_usd <= 0
-            and not has_unpriced_requests
-            and not has_unknown_restored_usage
-        ):
-            priced_summary = (
-                "The recorded request was priced at $0.00."
-                if priced_request_count == 1
-                else (
+            if not stored_model_costs:
+                lines.append(
+                    "Some current-session usage is included only in the total because "
+                    "detailed usage metadata was unavailable."
+                )
+            elif priced_kinds or side_cost_usd > 0:
+                lines.append(
+                    "Some current-session usage is missing from the per-type breakdown "
+                    "because detailed usage metadata was unavailable."
+                )
+        if displayed_cost_usd <= 0 and not is_partial:
+            if stored_model_costs:
+                priced_summary = "The estimated cost of recorded usage was $0.00."
+            elif priced_request_count == 1:
+                priced_summary = "The recorded request was priced at $0.00."
+            else:
+                priced_summary = (
                     f"All {priced_request_count} recorded requests were priced at "
                     "$0.00."
                 )
-            )
             lines.append(
                 f"{priced_summary} "
                 "Your provider's bill may still differ due to subscriptions, "
                 "credits, or fees not represented here."
             )
         return "\n".join(lines)
+
+    def _format_stored_model_costs(self, costs: Mapping[str, float]) -> list[str]:
+        """Render settled model totals without adding overlapping stream estimates.
+
+        Returns:
+            Model rows and any coverage notes.
+        """
+        lines = ["", "By model (thread total):"]
+        lines.extend(
+            f"- {label}: {format_cost(cost)}" for label, cost in sorted(costs.items())
+        )
+        lines.append("")
+        total = self._session_cost_usd
+        if total - sum(costs.values()) > max(total * 1e-6, 1e-9):
+            lines.append(
+                "Some spend is included in the total but not attributed to a model."
+            )
+        if self._provisional_cost_usd > 0:
+            lines.append(
+                "The model breakdown excludes requests whose costs are still settling."
+            )
+        if self._thread_restored_cost_usd > 0:
+            lines.append("Per-type details are unavailable for restored usage.")
+        return lines
 
     def _priced_agent_request_line(self) -> str:
         """Say how many agent requests were priced, and what that count omits.
@@ -10399,6 +10823,11 @@ class DeepAgentsApp(App):
         )
         if banner is not None:
             expires_at = self._status_bar.cache_expires_at if self._status_bar else None
+            if self._thread_switching and expires_at is None:
+                # A switch resets cache state before the new thread's loads.
+                # Keep the bar as is until then, rather than hiding it for a
+                # few frames and shifting the transcript twice.
+                return
             banner.display = (
                 not self._cache_reconciliation_pending
                 and expires_at is not None
@@ -10976,6 +11405,7 @@ class DeepAgentsApp(App):
                 logger.warning("Could not refresh thread activity", exc_info=True)
         if self._lc_thread_id != thread_id:
             return
+        self._sync_banner_tool_mode_from_state(state_values)
         if cost is not None:
             self._set_session_cost(
                 cost["total"],
@@ -10985,6 +11415,18 @@ class DeepAgentsApp(App):
         else:
             self._sync_session_cost_from_state(state_values)
         self._sync_cache_state_from_state(state_values)
+
+    def _sync_banner_tool_mode_from_state(
+        self, state_values: Mapping[str, Any]
+    ) -> None:
+        """Replace the banner's predicted MCP mode with the latest recorded split."""
+        from deepagents_code.provider_tool_search import read_tool_search_summary
+
+        summary = read_tool_search_summary(state_values)
+        if summary is None:
+            return
+        self._recorded_tool_search_spec = self._effective_model_spec()
+        self._set_banner_tool_mode(summary["mode"])
 
     async def _read_thread_usage(
         self, thread_id: str
@@ -11509,7 +11951,13 @@ class DeepAgentsApp(App):
             self.call_after_refresh(self._measure_message_heights, tuple(message_ids))
 
     def _measure_message_heights(self, message_ids: tuple[str, ...]) -> None:
-        """Cache mounted row heights and update virtual spacers once."""
+        """Cache mounted row heights and update virtual spacers once.
+
+        This can run before a new row has a place in the layout. For example,
+        Textual runs `call_after_refresh` callbacks without a layout pass while
+        a `batch_update` is open. Such a row keeps its current hint, and
+        `_measure_mounted_rows` measures it before the next prune.
+        """
         try:
             messages = self.query_one("#messages", Container)
         except NoMatches:
@@ -11527,6 +11975,18 @@ class DeepAgentsApp(App):
         if changed:
             self._sync_transcript_spacers(messages)
 
+    def _measure_mounted_rows(self, container: Container) -> None:
+        """Cache the current height of every mounted row that is laid out.
+
+        The measurement after a mount can miss a row, and a row can change
+        height later (streamed text, a fold). A prune calls this first. The
+        spacer then takes exactly the rows that the prune removes, and the
+        hydration checks get a correct estimate of the rows that stay.
+        """
+        heights = self._transcript_row_heights(list(container.children))
+        for message_id, (rows, hidden) in heights.items():
+            self._message_store.set_height_hint(message_id, rows, hidden=hidden)
+
     def _transcript_row_heights(
         self, children: Sequence[Widget]
     ) -> dict[str, tuple[int, bool]]:
@@ -11539,27 +11999,37 @@ class DeepAgentsApp(App):
         rows. Other non-store children (spacers, transient notices) are not
         attributed.
 
+        A message is left out while its own widget, its summary line, or its
+        footer is displayed but not laid out yet. Its height is then unknown,
+        and the caller keeps the current hint.
+
         Returns:
             Map of message ID to `(rows, hidden)`, where `hidden` is whether the
                 message widget itself is not displayed.
         """
         slots = _displayed_row_slots(children)
-        heights: dict[str, tuple[int, bool]] = {}
+        heights: dict[str, tuple[int | None, bool]] = {}
         owner: str | None = None
-        carry = 0
+        carry: int | None = 0
         for child in children:
-            rows = slots.get(child, 0)
+            # A hidden child takes no rows. A displayed child without a slot is
+            # not laid out, so its rows are unknown (`None`).
+            rows = slots.get(child) if child.display else 0
             if isinstance(child, ToolGroupSummary):
-                carry += rows
+                carry = _add_rows(carry, rows)
             elif owner is not None and child.id == _message_timestamp_footer_id(owner):
                 owned, hidden = heights[owner]
-                heights[owner] = (owned + rows, hidden)
+                heights[owner] = (_add_rows(owned, rows), hidden)
             elif child.id and self._message_store.get_message(child.id) is not None:
-                heights[child.id] = (rows + carry, not child.display)
+                heights[child.id] = (_add_rows(rows, carry), not child.display)
                 owner, carry = child.id, 0
             else:
                 owner = None
-        return heights
+        return {
+            message_id: (rows, hidden)
+            for message_id, (rows, hidden) in heights.items()
+            if rows is not None
+        }
 
     async def _mount_transient_app_message(self, content: str) -> AppMessage | None:
         """Mount an `AppMessage` that is not tracked by the message store.
@@ -15329,10 +15799,16 @@ class DeepAgentsApp(App):
         skills = list(self._discovered_skills)
         skills_prompt = None
         try:
-            skills_prompt = format_skills_prompt(skills, sources=skill_sources)
+            skills_prompt = format_skills_prompt(
+                skills,
+                sources=skill_sources,
+                can_execute_scripts=self._sandbox_type is None
+                and bool((self._server_kwargs or {}).get("enable_shell", True)),
+            )
         except Exception:
             logger.exception("Failed to format skills for /context-doctor")
         provider_tokens, conversation_tokens = await self._get_context_usage_counts()
+        tool_search = await self._get_tool_search_summary()
         report = build_context_doctor_report(
             system_prompt=system_prompt,
             memory_prompt=memory_prompt,
@@ -15343,6 +15819,7 @@ class DeepAgentsApp(App):
             mcp_servers=self._mcp_server_info_for_tools(),
             conversation_tokens=conversation_tokens,
             provider_tokens=provider_tokens,
+            tool_search=tool_search,
         )
         await self._mount_message(
             AppMessage(render_context_doctor_report(report), markdown=False)
@@ -15619,6 +16096,9 @@ class DeepAgentsApp(App):
         """Write one state update through the local or remote graph."""
         if not self._agent or not self._lc_thread_id:
             return
+        # Every client write of goal fields or a goal-state notice goes through
+        # here, and a failed write can still land.
+        self._goal_free_thread_id = None
         config: RunnableConfig = {"configurable": {"thread_id": self._lc_thread_id}}
         if remote := self._remote_agent():
             remote_config: dict[str, Any] = {
@@ -15668,6 +16148,25 @@ class DeepAgentsApp(App):
             self._rubric_model = self._rubric_startup_model
             self._rubric_model_recorded = False
 
+    def _thread_known_goal_free(self) -> bool:
+        """Return whether the goal-state notice check has nothing to do.
+
+        The check reads the whole thread state, which grows with the history.
+        It changes nothing while the thread holds no goal-state message and no
+        goal or rubric state. The client state counts too, because a goal or
+        rubric that failed to persist can still reach the thread later.
+
+        Returns:
+            `True` when a state read found the current thread goal-free, no
+                client action ended that since, and the client holds no goal
+                or rubric state.
+        """
+        if not self._lc_thread_id or self._goal_free_thread_id != self._lc_thread_id:
+            return False
+        return self._next_rubric is None and not has_goal_or_rubric_state(
+            self._goal_state_update()
+        )
+
     async def _ensure_goal_state_notice(
         self,
         *,
@@ -15676,6 +16175,9 @@ class DeepAgentsApp(App):
     ) -> bool:
         """Backfill or re-pin the authoritative notice before a model call.
 
+        Reads the whole thread state unless `_thread_known_goal_free` shows
+        that there is nothing to backfill or re-pin.
+
         Returns:
             Whether it is safe to proceed with the model call. A notice may be
                 deferred when graph middleware must first repair dangling tool
@@ -15683,9 +16185,17 @@ class DeepAgentsApp(App):
         """
         if not self._agent or not self._lc_thread_id:
             return True
+        thread_id = self._lc_thread_id
+        # Skip and mark only when this call reads the thread itself. A caller
+        # snapshot can predate a write, and a pending `state_update` is not in
+        # the thread yet, so neither proves the thread goal-free.
+        fresh_read = state_values is None and state_update is None
+        if fresh_read and self._thread_known_goal_free():
+            return True
+        self._goal_free_thread_id = None
         try:
             if state_values is None:
-                state_values = await self._get_thread_state_values(self._lc_thread_id)
+                state_values = await self._get_thread_state_values(thread_id)
             desired_state = dict(state_values)
             if state_update is not None:
                 desired_state.update(state_update)
@@ -15716,6 +16226,8 @@ class DeepAgentsApp(App):
             ):
                 return True
             if latest_candidate is None and not has_goal_or_rubric_state(desired_state):
+                if fresh_read:
+                    self._goal_free_thread_id = thread_id
                 return True
             effective = _effective_conversation(
                 messages,
@@ -18334,6 +18846,7 @@ class DeepAgentsApp(App):
                 f"  Ctrl+G          {editor_help}\n"
                 "  Ctrl+R          Search and reuse submitted prompts\n"
                 "                  (press again for the full-screen view)\n"
+                "  F2              Edit the current thread name\n"
                 "  Ctrl+N          Review pending notifications\n"
                 "  Ctrl+T          Toggle the subagent panel\n"
                 "  Ctrl+\\          Toggle the debug console\n"
@@ -18645,6 +19158,7 @@ class DeepAgentsApp(App):
                     context_limit=runtime_state.model_context_limit,
                     model_spec=self._effective_model_spec() or runtime_state.model_name,
                     approximate=approximate,
+                    tools_line=await self._get_tool_search_line(),
                 ),
                 lambda _result: self._focus_chat_input_after_refresh(),
             )
@@ -18687,6 +19201,9 @@ class DeepAgentsApp(App):
                         f"\n{get_glyphs().tree_last} Conversation: "
                         f"~{conv_str}{conv_unit}"
                     )
+
+                if tools_line := await self._get_tool_search_line():
+                    msg += f"\nTools: {tools_line}"
 
                 if self._displayed_cost_usd > 0:
                     msg += f"\n\n{self._format_cost_summary()}"
@@ -19448,6 +19965,31 @@ class DeepAgentsApp(App):
             logger.debug("Failed to retrieve context usage", exc_info=True)
             return None, None
 
+    async def _get_tool_search_summary(self) -> ToolSearchSummary | None:
+        """Read how the latest model request exposed tools.
+
+        Returns:
+            The recorded split, or `None` when no request has recorded one.
+        """
+        if not self._agent or not self._lc_thread_id:
+            return None
+        from deepagents_code.provider_tool_search import read_tool_search_summary
+
+        usage = await self._read_thread_usage(self._lc_thread_id)
+        return None if usage is None else read_tool_search_summary(usage[0])
+
+    async def _get_tool_search_line(self) -> str | None:
+        """Describe how the latest model request exposed tools.
+
+        Returns:
+            One line such as "19 sent in full, 137 MCP deferred (native tool
+                search)", or `None` when no request has recorded a split.
+        """
+        from deepagents_code.provider_tool_search import format_tool_search_summary
+
+        summary = await self._get_tool_search_summary()
+        return None if summary is None else format_tool_search_summary(summary)
+
     async def _get_conversation_token_count(self) -> int | None:
         """Return the approximate conversation-only token count.
 
@@ -20008,15 +20550,14 @@ class DeepAgentsApp(App):
                 screen.refresh_threads()
 
     async def _save_thread_name(self, thread_id: str, name: str) -> None:
-        """Save a manual name only while its originating thread is active."""
+        """Save an explicit rename only while its originating thread is active."""
         from deepagents_code.sessions import rename_thread
 
         if thread_id != self._lc_thread_id or self._exiting:
             return
-        # Invalidate callbacks already queued for refresh before saving yields.
         self._thread_name_revision += 1
-        self._pending_thread_name_proposal = None
-        if pending := self._thread_name_tasks.get(thread_id):
+        pending = self._thread_name_tasks.get(thread_id)
+        if pending is not None and pending is not asyncio.current_task():
             pending.cancel()
         try:
             if not await rename_thread(thread_id, name):
@@ -20030,7 +20571,11 @@ class DeepAgentsApp(App):
                 self._thread_name = name
                 self._thread_name_owner = thread_id
                 self._update_terminal_title()
-                self.notify(f"Thread renamed: {name}", markup=False)
+                async with self._transcript_mutation_lock:
+                    if self._tui_started and thread_id == self._lc_thread_id:
+                        await self._mount_message_unlocked(
+                            AppMessage(f"Thread renamed: {name} (F2 to edit)")
+                        )
         except Exception as exc:
             logger.warning("Could not save thread name", exc_info=True)
             self.notify(
@@ -20038,7 +20583,7 @@ class DeepAgentsApp(App):
             )
 
     async def _rename_current_thread(self, name: str) -> None:
-        """Apply an explicit name or generate an editable proposal."""
+        """Apply a supplied or generated name to the current thread."""
         from deepagents_code.model_config import load_thread_config
         from deepagents_code.sessions import validate_thread_name
 
@@ -20111,7 +20656,6 @@ class DeepAgentsApp(App):
                 self.notify("A thread name is already being generated.")
             return
         self._thread_name_revision += 1
-        self._pending_thread_name_proposal = None
         task = asyncio.create_task(
             self._generate_thread_name(
                 thread_id,
@@ -20162,7 +20706,7 @@ class DeepAgentsApp(App):
         automatic: bool,
         model_params: dict[str, object] | None = None,
     ) -> None:
-        """Generate off the message pump, then persist or offer a proposal."""
+        """Generate and save a thread name off the message pump."""
         from langchain_core.messages.utils import convert_to_messages
 
         from deepagents_code.btw_cost import answer_with_cost
@@ -20208,10 +20752,8 @@ class DeepAgentsApp(App):
                         self._refresh_thread_name_selectors()
                     if thread_id == self._lc_thread_id:
                         await self._load_thread_name()
-                elif thread_id == self._lc_thread_id and not self._exiting:
-                    self.call_after_refresh(
-                        self._offer_thread_name, thread_id, name, revision
-                    )
+                elif revision == self._thread_name_revision:
+                    await self._save_thread_name(thread_id, name)
         except Exception as exc:
             logger.warning("Thread name generation failed", exc_info=True)
             if not automatic and thread_id == self._lc_thread_id and not self._exiting:
@@ -20249,35 +20791,15 @@ class DeepAgentsApp(App):
         except Exception:
             logger.warning("Could not refresh thread naming costs", exc_info=True)
 
-    def _offer_thread_name(self, thread_id: str, name: str, revision: int) -> None:
-        """Offer a proposal only on its original thread after other modals unwind."""
-        if (
-            revision != self._thread_name_revision
-            or thread_id != self._lc_thread_id
-            or self._exiting
-        ):
-            return
-        self._pending_thread_name_proposal = (thread_id, name)
-        self._show_pending_thread_name()
-
-    def _on_thread_name_screen_change(self, _screen: Screen) -> None:
-        """Retry deferred proposals after modal dismissal callbacks finish."""
-        if self._pending_thread_name_proposal is not None:
-            self.call_after_refresh(self._show_pending_thread_name)
-
-    def _show_pending_thread_name(self) -> None:
-        """Show the pending proposal once the chat screen owns input again."""
+    def action_edit_thread_name(self) -> None:
+        """Open the thread name editor on demand."""
         from deepagents_code.tui.modals.thread_name import ThreadNameScreen
 
-        if self._pending_thread_name_proposal is None:
+        thread_id = self._lc_thread_id
+        if not thread_id:
+            self.notify("Send a message before naming this thread.")
             return
-        thread_id, name = self._pending_thread_name_proposal
-        if thread_id != self._lc_thread_id or self._exiting:
-            self._pending_thread_name_proposal = None
-            return
-        if isinstance(self.screen, ModalScreen):
-            return
-        self._pending_thread_name_proposal = None
+        name = self._thread_name if self._thread_name_owner == thread_id else ""
 
         def apply_name(result: str | None) -> None:
             if result is not None:
@@ -20332,6 +20854,32 @@ class DeepAgentsApp(App):
 
         return runtime_state.model_provider or None
 
+    async def _predict_banner_tool_mode(self) -> None:
+        """Label the banner's MCP count from configuration until a turn records it.
+
+        The recorded split wins for the model spec it was observed with; a
+        prediction only fills the gap before the first request on that spec.
+        """
+        from deepagents_code.provider_tool_search import predict_tool_search_mode
+
+        spec = self._effective_model_spec()
+        if spec is not None and spec == self._recorded_tool_search_spec:
+            return
+        try:
+            mode = await asyncio.to_thread(predict_tool_search_mode, spec)
+        except Exception:
+            logger.debug("Could not predict MCP tool search mode", exc_info=True)
+            mode = None
+        if spec != self._effective_model_spec():
+            return
+        self._set_banner_tool_mode(mode)
+
+    def _set_banner_tool_mode(self, mode: Literal["native", "eager"] | None) -> None:
+        try:
+            self.query_one("#welcome-banner", WelcomeBanner).set_mcp_tool_mode(mode)
+        except NoMatches, ScreenStackError:
+            logger.debug("Welcome banner unavailable for MCP tool mode")
+
     def _sync_status_model(self) -> None:
         """Update model displays and the `/effort` hint for the active model."""
         from deepagents_code.config import runtime_state
@@ -20360,6 +20908,9 @@ class DeepAgentsApp(App):
                     "Failed to refresh /effort argument hint during model sync",
                     exc_info=True,
                 )
+        if self._mcp_tool_count:
+            # Off the first frame: the prediction imports model config.
+            self.call_later(self._predict_banner_tool_mode)
         try:
             banner = self.query_one("#welcome-banner", WelcomeBanner)
             banner.update_model(provider=provider, model=model)
@@ -20689,6 +21240,9 @@ class DeepAgentsApp(App):
         # this `False` and be mistaken for a worker that never ran. See
         # `_agent_turn_started`.
         self._agent_turn_started = True
+        # A full garbage collection stops the UI thread while it scans the
+        # heap. From here it scans only the objects that this turn creates.
+        self._turn_heap.turn_started()
         title_thread_id = self._lc_thread_id
         if title_thread_id and title_thread_id not in self._thread_response_completed:
             # Seed resumed history once. Live interrupted rows are finalized for
@@ -20866,6 +21420,17 @@ class DeepAgentsApp(App):
                         self._sync_status_rubric()
             if graph_input is None and goal_notice_ready and not goal_notice_written:
                 goal_notice_ready = await self._ensure_goal_state_notice()
+            if (
+                graph_input is not None
+                or rubric is not None
+                or message_kwargs
+                or SYSTEM_MESSAGE_PREFIX in message
+            ):
+                # Only a plain prompt is known to keep the thread goal-free. A
+                # rubric input adds rubric state. Message metadata or `[SYSTEM]`
+                # text can make the message count as a goal-state notice. This
+                # runs after the check above, which can mark the thread.
+                self._goal_free_thread_id = None
 
             if not goal_notice_ready:
                 # A goal/rubric state write failed (not a deferral — deferrals
@@ -21050,15 +21615,15 @@ class DeepAgentsApp(App):
                 # interrupted turn never reaches the checkpoint read below.
                 self._refresh_session_cost_display()
             # Settle the display on the committed total. Only a completed turn
-            # is read back: `durability="exit"` may drop an aborted turn's
-            # writes, and the streamed totals already seen are closer to what
-            # was actually spent than that turn's stale checkpoint.
+            # is read back: a cancelled run does not store the step it was in,
+            # and the streamed totals already seen are closer to what was
+            # actually spent than that turn's stale checkpoint.
             if turn_completed and self._lc_thread_id is not None:
                 await self._sync_session_cost_from_checkpoint()
                 await self._refresh_cache_timing()
             elif turn_stats.request_count > 0:
                 # An interrupted turn never reads the checkpoint back (its
-                # writes may have been dropped), but the model *was* reached,
+                # last step is not stored), but the model *was* reached,
                 # and the checkpoint read is the only other thing that advances
                 # the in-memory request time. Leaving it stale would make the
                 # very next send report "no record of when this thread last
@@ -21082,12 +21647,29 @@ class DeepAgentsApp(App):
                 if turn_completed and latest_goal_grade is not None
                 else None
             )
+            # The cleanup can start the next turn from the queue, so record
+            # the end of this turn first. See `TurnHeap.turn_started`.
+            self._turn_heap.turn_ended()
             await self._cleanup_agent_task(
                 force_goal_sync=graph_input is not None,
                 goal_criteria_request_id=criteria_request_id,
                 goal_grade=goal_grade,
                 goal_criteria_succeeded=(criteria_request_id is None or task_succeeded),
             )
+            # The collection stops the UI thread. Run it after the next
+            # refresh, so that it cannot delay the frame of the finished turn.
+            self.call_after_refresh(self._settle_turn_heap)
+
+    def _settle_turn_heap(self) -> None:
+        """Collect the garbage that the finished turn left.
+
+        `_run_agent_task` schedules this for the refresh after each turn.
+        """
+        if self._exiting:
+            # The process discards the heap on exit. A collection now would
+            # only delay the exit.
+            return
+        self._turn_heap.settle()
 
     async def _process_next_from_queue(self) -> None:
         """Process the next message from the queue if any exist.
@@ -21634,6 +22216,13 @@ class DeepAgentsApp(App):
             context-token count, and the persisted model spec (if any).
         """
         state_values = await self._get_thread_state_values(thread_id)
+        # `_ensure_goal_state_notice` gives the same result on this state, so the
+        # first turn does not read the thread again. Another process can add
+        # goal history while the client is on a different thread, so a state
+        # that is not goal-free drops an earlier mark.
+        self._goal_free_thread_id = (
+            thread_id if _is_goal_free_state(state_values) else None
+        )
         context_tokens = _persisted_context_tokens(state_values)
         raw_spec = state_values.get("_model_spec")
         model_spec = raw_spec if isinstance(raw_spec, str) else ""
@@ -21922,6 +22511,113 @@ class DeepAgentsApp(App):
             return False
         return True
 
+    async def _paint_local_history(self, thread_id: str) -> None:
+        """Paint a resumed transcript from the local sessions database.
+
+        The server start takes most of the launch time, and the transcript is
+        already on local disk. `_settle_local_history` checks the paint against
+        the server state when that arrives. A failure is only logged: the
+        server path then renders the transcript.
+
+        Args:
+            thread_id: The thread that `-r` resolved to.
+        """
+        from deepagents_code.sessions import read_thread_messages
+
+        try:
+            # The read and the render use modules that the prewarm thread
+            # imports. A second importing thread can deadlock with it.
+            await self._await_prewarm_imports()
+            stored = await read_thread_messages(thread_id)
+            rows, _ = await asyncio.to_thread(
+                self._prepare_thread_history_messages,
+                stored,
+                show_reasoning=self._show_reasoning,
+            )
+            if not rows or thread_id != self._lc_thread_id or self._exiting:
+                return
+            # Taken before the render: the store changes its rows in place.
+            shown = _history_fingerprint(rows)
+            # No content until the render is complete, so a partial paint
+            # never passes for the server history.
+            self._local_history = (thread_id, None)
+            if await self._render_thread_history(thread_id, rows):
+                self._pin_local_history()
+                self._local_history = (thread_id, shown)
+            else:
+                self._local_history = None
+        except Exception:
+            logger.warning(
+                "Could not paint the local transcript for %s", thread_id, exc_info=True
+            )
+
+    def _pin_local_history(self) -> None:
+        """Hold the early transcript at its end until the server state arrives.
+
+        `_render_thread_history` scrolls to the end once. That is enough when
+        the server is ready, but an early paint precedes more layout changes:
+        the banner gains rows when the server connects. An anchored chat
+        follows its end in every layout pass until the user scrolls.
+        """
+        with suppress(NoMatches):
+            chat = self.query_one("#chat", _ChatScroll)
+            chat.anchor()
+            self._local_history_pin = (chat, chat._bottom_follow_generation)
+
+    def _unpin_local_history(self) -> None:
+        """Drop the anchor of `_pin_local_history`.
+
+        The chat is then as a server-first history load leaves it: at the end
+        and not anchored. A view that the user scrolled stays where it is, and
+        so does an anchor that another path armed later.
+        """
+        pin, self._local_history_pin = self._local_history_pin, None
+        if pin is None:
+            return
+        chat, generation = pin
+        if chat._bottom_follow_generation != generation:
+            return
+        at_end = chat.scroll_y >= chat.max_scroll_y
+        chat.anchor(False)
+        if at_end:
+            # Deferred, so it also covers layout that is still pending.
+            chat.scroll_end(animate=False)
+
+    async def _settle_local_history(
+        self, thread_id: str, payload: _ThreadHistoryPayload
+    ) -> bool:
+        """Check the local transcript paint against the server state.
+
+        The server state wins. A paint that shows the same rows stays, so the
+        screen does not change. Any other paint is cleared for the caller to
+        render the server rows; prompts queued in the meantime stay queued.
+
+        Args:
+            thread_id: Thread whose history the server returned.
+            payload: History that the server returned.
+
+        Returns:
+            Whether the screen already shows the rows of `payload`.
+        """
+        task, self._local_history_task = self._local_history_task, None
+        if task is not None:
+            if self._local_history is None:
+                # Nothing is on the screen yet, and the server rows are here.
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        painted, self._local_history = self._local_history, None
+        if painted is None:
+            return False
+        if painted == (thread_id, _history_fingerprint(payload.messages)):
+            logger.debug("Kept the local transcript for %s", thread_id)
+            return True
+        logger.info(
+            "Local transcript for %s differs from the server state; reloading",
+            thread_id,
+        )
+        await self._clear_messages(keep_queued=True)
+        return False
+
     async def _load_thread_history(
         self,
         *,
@@ -21979,6 +22675,9 @@ class DeepAgentsApp(App):
                 if preloaded_payload is not None
                 else await self._fetch_thread_history_data(history_thread_id)
             )
+            # Settled before the restore below mounts rows of its own: a local
+            # paint that the server history does not confirm is cleared here.
+            painted = await self._settle_local_history(history_thread_id, payload)
             await self._restore_goal_rubric_state(payload)
             size_error = self._active_goal_state_size_error()
             size_warning = (
@@ -22036,132 +22735,8 @@ class DeepAgentsApp(App):
             if payload.context_tokens > 0:
                 self._on_tokens_update(payload.context_tokens)
 
-            if not payload.messages:
-                return
-
-            # 5. Cache container ref (single query). Queried before the store
-            # load so history can be reconciled against widgets already in the
-            # DOM (see below).
-            try:
-                messages_container = self.query_one("#messages", Container)
-            except NoMatches:
-                logger.warning(
-                    "Skipping transcript render for %s: no #messages container",
-                    history_thread_id,
-                )
-                return
-            await self._ensure_transcript_spacers(messages_container)
-
-            # 3. Reconcile against existing state before loading the store.
-            # Mounting a widget whose ID already exists raises `DuplicateIds`,
-            # which would abort the entire history load. Widened message IDs
-            # make natural collisions vanishingly unlikely, but a re-entrant
-            # load (e.g. a server respawn that re-runs the startup sequence
-            # over a non-cleared store and its surviving widgets) can still
-            # reintroduce an already-present ID. Two guards keep this safe:
-            #
-            #   a) Drop payload messages whose ID is already in the store (or
-            #      repeated within the payload) before `bulk_load`. Otherwise
-            #      `bulk_load` would append duplicate entries to `_messages`,
-            #      desyncing the visible window from the DOM and tripping up
-            #      later pruning/hydration.
-            #   b) Skip mounting any visible message whose ID is already in the
-            #      DOM. `bulk_load` returns a window over the *whole* store, so
-            #      a surviving pre-existing entry can still surface as a mount
-            #      candidate even after (a); its widget already exists.
-            seen: set[str] = set()
-            deduped: list[MessageData] = []
-            for msg_data in payload.messages:
-                if (
-                    msg_data.id in seen
-                    or self._message_store.get_message(msg_data.id) is not None
-                ):
-                    continue
-                seen.add(msg_data.id)
-                deduped.append(msg_data)
-            dropped = len(payload.messages) - len(deduped)
-            if dropped:
-                logger.warning(
-                    "Dropped %d duplicate history message(s) for thread %s: "
-                    "IDs were already in the store or repeated in the payload",
-                    dropped,
-                    history_thread_id,
-                )
-
-            # Bulk load into store (sets visible window over the deduped set).
-            _archived, visible = self._message_store.bulk_load(deduped)
-
-            # 6-7. Create and mount the initial visible widget window,
-            # skipping any whose ID is already mounted (guard (b) above).
-            # `existing_ids` includes footer node IDs, which never collide with
-            # the `msg-`/`asst-` message IDs checked here.
-            existing_ids = {
-                node.id for node in messages_container.children if node.id is not None
-            }
-            mounted: list[tuple[Widget, MessageData]] = []
-            nodes: list[Widget] = []
-            for msg_data in visible:
-                if msg_data.id in existing_ids:
-                    logger.debug(
-                        "Skipping already-mounted history widget %s in thread %s",
-                        msg_data.id,
-                        history_thread_id,
-                    )
-                    continue
-                existing_ids.add(msg_data.id)
-                widget, footer = self._build_message_with_timestamp_footer(msg_data)
-                mounted.append((widget, msg_data))
-                nodes.append(widget)
-                if footer is not None:
-                    nodes.append(footer)
-            if nodes:
-                await self._mount_transcript_nodes(messages_container, nodes)
-
-            # 8. Render content for AssistantMessage after mount
-            assistant_updates = [
-                widget.set_content(msg_data.content)
-                for widget, msg_data in mounted
-                if isinstance(widget, _STREAMED_TEXT_WIDGETS) and msg_data.content
-            ]
-            if assistant_updates:
-                assistant_results = await asyncio.gather(
-                    *assistant_updates,
-                    return_exceptions=True,
-                )
-                for error in assistant_results:
-                    if isinstance(error, Exception):
-                        logger.warning(
-                            "Failed to render assistant history message for %s: %s",
-                            history_thread_id,
-                            error,
-                        )
-            self._schedule_message_height_measurements(
-                [msg_data.id for _widget, msg_data in mounted]
-            )
-            self._sync_transcript_spacers(messages_container)
-
-            # 9. Add footer immediately and resolve link asynchronously
-            thread_msg_widget = AppMessage(f"Resumed thread: {history_thread_id}")
-            await self._mount_message(thread_msg_widget)
-            self._schedule_thread_message_link(
-                thread_msg_widget,
-                prefix="Resumed thread",
-                thread_id=history_thread_id,
-            )
-            # 10. Scroll once to bottom after history loads. Leave `immediate`
-            # at its default: `scroll_end()` defers via `call_after_refresh` so
-            # `max_scroll_y` is read once layout has settled. With
-            # `immediate=True` it reads bounds computed before the just-mounted
-            # history is laid out and strands the view short of the newest
-            # message. Validated against Textual 8.2.8; guarded by
-            # `TestResumeScrollPosition`.
-            with suppress(NoMatches):
-                chat = self.query_one("#chat", VerticalScroll)
-                chat.scroll_end(animate=False)
-            # A compact tail may not scroll, so no Scrolled event will start
-            # hydration. Fill only until the transcript is tall enough to
-            # scroll, checking the settled layout after each batch.
-            self.call_after_refresh(self._fill_history_viewport)
+            if payload.messages and not painted:
+                await self._render_thread_history(history_thread_id, payload.messages)
 
         except asyncio.CancelledError:
             # The offloaded conversion and hook projection are await points, so
@@ -22189,6 +22764,8 @@ class DeepAgentsApp(App):
                 ),
             )
         finally:
+            # On every exit: a failed load must not leave the chat anchored.
+            self._unpin_local_history()
             if size_warning is not None:
                 try:
                     await self._mount_message(size_warning)
@@ -22205,6 +22782,166 @@ class DeepAgentsApp(App):
                     await self._remount_pending_goal_rubric_review()
                 except Exception:
                     logger.exception("Failed to restore pending goal review")
+
+    async def _render_thread_history(
+        self, history_thread_id: str, messages: list[MessageData]
+    ) -> bool:
+        """Load a thread's rows into the store and mount the tail window.
+
+        Args:
+            history_thread_id: Thread that the rows belong to.
+            messages: Converted rows, oldest first.
+
+        Returns:
+            Whether the rows reached the screen.
+        """
+        # 5. Cache container ref (single query). Queried before the store
+        # load so history can be reconciled against widgets already in the
+        # DOM (see below).
+        try:
+            messages_container = self.query_one("#messages", Container)
+        except NoMatches:
+            logger.warning(
+                "Skipping transcript render for %s: no #messages container",
+                history_thread_id,
+            )
+            return False
+        await self._ensure_transcript_spacers(messages_container)
+
+        # 3. Reconcile against existing state before loading the store.
+        # Mounting a widget whose ID already exists raises `DuplicateIds`,
+        # which would abort the entire history load. Widened message IDs
+        # make natural collisions vanishingly unlikely, but a re-entrant
+        # load (e.g. a server respawn that re-runs the startup sequence
+        # over a non-cleared store and its surviving widgets) can still
+        # reintroduce an already-present ID. Two guards keep this safe:
+        #
+        #   a) Drop payload messages whose ID is already in the store (or
+        #      repeated within the payload) before `bulk_load`. Otherwise
+        #      `bulk_load` would append duplicate entries to `_messages`,
+        #      desyncing the visible window from the DOM and tripping up
+        #      later pruning/hydration.
+        #   b) Skip mounting any visible message whose ID is already in the
+        #      DOM. `bulk_load` returns a window over the *whole* store, so
+        #      a surviving pre-existing entry can still surface as a mount
+        #      candidate even after (a); its widget already exists.
+        seen: set[str] = set()
+        deduped: list[MessageData] = []
+        for msg_data in messages:
+            if (
+                msg_data.id in seen
+                or self._message_store.get_message(msg_data.id) is not None
+            ):
+                continue
+            seen.add(msg_data.id)
+            deduped.append(msg_data)
+        dropped = len(messages) - len(deduped)
+        if dropped:
+            logger.warning(
+                "Dropped %d duplicate history message(s) for thread %s: "
+                "IDs were already in the store or repeated in the payload",
+                dropped,
+                history_thread_id,
+            )
+
+        # Bulk load into store (sets visible window over the deduped set).
+        _archived, visible = self._message_store.bulk_load(deduped)
+
+        # 6-7. Create and mount the initial visible widget window,
+        # skipping any whose ID is already mounted (guard (b) above).
+        # `existing_ids` includes footer node IDs, which never collide with
+        # the `msg-`/`asst-` message IDs checked here.
+        existing_ids = {
+            node.id for node in messages_container.children if node.id is not None
+        }
+        mounted: list[tuple[Widget, MessageData]] = []
+        nodes: list[Widget] = []
+        for msg_data in visible:
+            if msg_data.id in existing_ids:
+                logger.debug(
+                    "Skipping already-mounted history widget %s in thread %s",
+                    msg_data.id,
+                    history_thread_id,
+                )
+                continue
+            existing_ids.add(msg_data.id)
+            widget, footer = self._build_message_with_timestamp_footer(msg_data)
+            mounted.append((widget, msg_data))
+            nodes.append(widget)
+            if footer is not None:
+                nodes.append(footer)
+        # One batch covers mounting, filling assistant text, and scrolling to
+        # the end. Unbatched, the screen paints the rows before their text,
+        # showing only the user prompts until the assistant replies fill in.
+        with self.batch_update():
+            await self._paint_history_rows(
+                history_thread_id, messages_container, nodes, mounted
+            )
+        # A compact tail may not scroll, so no Scrolled event will start
+        # hydration. Fill only until the transcript is tall enough to
+        # scroll, checking the settled layout after each batch.
+        self.call_after_refresh(self._fill_history_viewport)
+        return True
+
+    async def _paint_history_rows(
+        self,
+        history_thread_id: str,
+        messages_container: Container,
+        nodes: list[Widget],
+        mounted: list[tuple[Widget, MessageData]],
+    ) -> None:
+        """Mount history rows, fill their text, and scroll to the end.
+
+        Args:
+            history_thread_id: Thread that the rows belong to.
+            messages_container: Transcript container to mount into.
+            nodes: Message widgets and their timestamp footers, in order.
+            mounted: Each mounted message widget with its source row.
+        """
+        if nodes:
+            await self._mount_transcript_nodes(messages_container, nodes)
+
+        # 8. Render content for AssistantMessage after mount
+        assistant_updates = [
+            widget.set_content(msg_data.content)
+            for widget, msg_data in mounted
+            if isinstance(widget, _STREAMED_TEXT_WIDGETS) and msg_data.content
+        ]
+        if assistant_updates:
+            assistant_results = await asyncio.gather(
+                *assistant_updates,
+                return_exceptions=True,
+            )
+            for error in assistant_results:
+                if isinstance(error, Exception):
+                    logger.warning(
+                        "Failed to render assistant history message for %s: %s",
+                        history_thread_id,
+                        error,
+                    )
+        self._schedule_message_height_measurements(
+            [msg_data.id for _widget, msg_data in mounted]
+        )
+        self._sync_transcript_spacers(messages_container)
+
+        # 9. Add footer immediately and resolve link asynchronously
+        thread_msg_widget = AppMessage(f"Resumed thread: {history_thread_id}")
+        await self._mount_message(thread_msg_widget)
+        self._schedule_thread_message_link(
+            thread_msg_widget,
+            prefix="Resumed thread",
+            thread_id=history_thread_id,
+        )
+        # 10. Scroll once to bottom after history loads. Leave `immediate`
+        # at its default: `scroll_end()` defers via `call_after_refresh` so
+        # `max_scroll_y` is read once layout has settled. With
+        # `immediate=True` it reads bounds computed before the just-mounted
+        # history is laid out and strands the view short of the newest
+        # message. Validated against Textual 8.2.8; guarded by
+        # `TestResumeScrollPosition`.
+        with suppress(NoMatches):
+            chat = self.query_one("#chat", VerticalScroll)
+            chat.scroll_end(animate=False)
 
     def _build_message_with_timestamp_footer(
         self, data: MessageData
@@ -22689,6 +23426,8 @@ class DeepAgentsApp(App):
             except NoMatches:
                 return 0
 
+        # Measure while the rows that leave are still in the layout.
+        self._measure_mounted_rows(messages_container)
         pruned_ids, doomed = self._collect_pruned_rows(
             messages_container, to_prune, direction
         )
@@ -23177,14 +23916,29 @@ class DeepAgentsApp(App):
             )
             self._schedule_message_height_measurements([event.widget.id])
 
-    async def _clear_messages(self) -> None:
-        """Clear the transcript while mutation is serialized."""
-        async with self._transcript_mutation_lock:
-            await self._clear_messages_unlocked()
+    async def _clear_messages(self, *, keep_queued: bool = False) -> None:
+        """Clear the transcript while mutation is serialized.
 
-    async def _clear_messages_unlocked(self) -> None:
-        """Clear the messages area and message store."""
+        Args:
+            keep_queued: Leave the placeholders of queued prompts mounted.
+        """
+        async with self._transcript_mutation_lock:
+            await self._clear_messages_unlocked(keep_queued=keep_queued)
+
+    async def _clear_messages_unlocked(self, *, keep_queued: bool = False) -> None:
+        """Clear the messages area and message store.
+
+        Args:
+            keep_queued: Leave the placeholders of queued prompts mounted. Their
+                prompts are still pending, so a caller that redraws the same
+                thread must not drop them.
+        """
         self._transcript_generation += 1
+        # The screen no longer shows what the local paint put there.
+        if self._local_history_task is not None:
+            self._local_history_task.cancel()
+            self._local_history_task = None
+        self._local_history = None
         self._agent_status.start_new_conversation()
         # Drop buffered `!` shell output so it never leaks across a thread
         # reset, switch, or resume.
@@ -23207,10 +23961,19 @@ class DeepAgentsApp(App):
         # Same reasoning for the startup `-m` placeholder: remove_children()
         # below detaches its widget, so the pointer must not outlive it or
         # `_sync_status_queued`'s `+1` would strand the queued count.
-        self._initial_prompt_queued_widget = None
+        if not keep_queued:
+            self._initial_prompt_queued_widget = None
         try:
             messages = self.query_one("#messages", Container)
-            await messages.remove_children()
+            await messages.remove_children(
+                [
+                    child
+                    for child in messages.children
+                    if not isinstance(child, QueuedUserMessage)
+                ]
+                if keep_queued
+                else "*"
+            )
         except NoMatches:
             logger.warning(
                 "Messages container (#messages) not found during clear; "
@@ -24175,6 +24938,8 @@ class DeepAgentsApp(App):
             self._agent_worker.cancel()
         if self._git_branch_refresh_task is not None:
             self._git_branch_refresh_task.cancel()
+        if self._local_history_task is not None:
+            self._local_history_task.cancel()
         for task in self._thread_name_tasks.values():
             task.cancel()
         self._terminal_title.restore()
@@ -24981,10 +25746,10 @@ class DeepAgentsApp(App):
 
     def _notify_auto_classifier_active(self) -> None:
         """Disclose a distinct authorization classifier on Auto activation."""
-        # Truthiness, not `is None`: every other reader of this attribute treats
-        # a blank spec as "inherit", and disagreeing here announced a distinct
-        # reviewer when there was none.
-        if not self._auto_classifier_model:
+        # Display spec, not the raw attribute: a blank spec and the inherit
+        # sentinel both mean "inherit", and treating either as a model
+        # announced a distinct reviewer when there was none.
+        if not self._auto_classifier_display_spec():
             return
         if self._auto_classifier_model == self._effective_model_spec():
             return
@@ -24993,6 +25758,55 @@ class DeepAgentsApp(App):
             severity="information",
             markup=False,
         )
+
+    async def _follow_main_model_classifier(self, provider: str) -> str:
+        """Re-derive a provider-default classifier after a main-model switch.
+
+        A classifier the user named (flag, env, `config.toml`, managed policy,
+        or `/auto model`) is left alone. One derived from the old provider's
+        default would otherwise keep reviewing on that provider's credentials
+        and quota after the user switched away from it.
+
+        Args:
+            provider: Provider of the new main model.
+
+        Returns:
+            Suffix for the "Switched to" notice naming the classifier in effect.
+        """
+        from deepagents_code.model_config import ModelSpec
+
+        if self._auto_classifier_model_is_provider_default:
+            from deepagents_code.config import (
+                resolve_auto_classifier_model_for_provider,
+            )
+
+            previous = self._auto_classifier_display_spec()
+            classifier_model = await asyncio.to_thread(
+                resolve_auto_classifier_model_for_provider, provider
+            )
+            # A live switch keeps the running server, whose startup classifier
+            # still names the old provider's default. A bare `None` on the run
+            # context would leave that in place; only the inherit sentinel
+            # overrides it.
+            if classifier_model is None:
+                classifier_model = INHERIT_CLASSIFIER_MODEL
+            self._auto_classifier_model = classifier_model
+            if self._server_kwargs is not None:
+                self._server_kwargs["auto_classifier_model"] = classifier_model
+            display = self._auto_classifier_display_spec()
+            if display is None:
+                return ". Auto-mode classifier model also switched."
+            if display != previous:
+                return f". Auto classifier switched to {display}."
+            return ""
+
+        display = self._auto_classifier_display_spec()
+        if display is None:
+            return ". Auto-mode classifier model also switched."
+        parsed = ModelSpec.try_parse(display)
+        if parsed is not None and parsed.provider != provider:
+            return f". Auto still reviews with {display} (`/auto model` to change)."
+        return ""
 
     def _auto_classifier_context_value(self) -> str | None:
         """Return the per-run `classifier_model` value for the graph context.
@@ -25005,7 +25819,10 @@ class DeepAgentsApp(App):
         display = self._auto_classifier_display_spec()
         if display:
             return display
-        if self._auto_classifier_model_cleared:
+        if (
+            self._auto_classifier_model_cleared
+            or self._auto_classifier_model == INHERIT_CLASSIFIER_MODEL
+        ):
             return INHERIT_CLASSIFIER_MODEL
         return None
 
@@ -25254,7 +26071,7 @@ class DeepAgentsApp(App):
 
         self._auto_classifier_model = display
         self._auto_classifier_model_cleared = display is None
-        self._auto_classifier_model_is_retry_default = False
+        self._auto_classifier_model_is_provider_default = False
         if self._server_kwargs is not None:
             self._server_kwargs["auto_classifier_model"] = display
 
@@ -27693,6 +28510,10 @@ class DeepAgentsApp(App):
                 active screen or default key handling take the key); `True` to
                 leave it enabled.
         """
+        if action == "edit_thread_name":
+            return isinstance(self.screen, _MainScreen) and not (
+                self._thread_switching or self._exiting
+            )
         if action == "open_prompt_clipboard":
             return not self._prompt_clipboard_blocked()
         if action == "open_notifications":
@@ -27751,6 +28572,10 @@ class DeepAgentsApp(App):
                 self._chat_input.focus_input()
             return
         self._open_debug_console()
+
+    async def action_open_mcp_viewer(self) -> None:
+        """Open the MCP viewer from the welcome banner."""
+        await self._show_mcp_viewer()
 
     def action_open_cost_breakdown(self) -> None:
         """Open the session cost breakdown from the footer or `/cost`."""
@@ -31861,7 +32686,6 @@ class DeepAgentsApp(App):
         async with self._environment_mutation_lock:
             # Naming clients resolve provider defaults lazily. Cancel and drain
             # old-workspace requests before any new connection settings load.
-            self._pending_thread_name_proposal = None
             tasks = list(self._thread_name_tasks.values())
             for task in tasks:
                 task.cancel()
@@ -32697,6 +33521,11 @@ class DeepAgentsApp(App):
         try:
             self._update_status(f"Loading thread: {thread_id}")
             await self._set_spinner("Loading thread")
+            # The spinner mounts at the end of the outgoing transcript, which a
+            # resumed thread does not follow, so it would load off-screen and the
+            # old conversation would look frozen until the clear.
+            with suppress(NoMatches, ScreenStackError):
+                self.query_one("#chat", VerticalScroll).scroll_end(animate=False)
             blocked = await self._thread_resume_block(thread_id)
             if blocked:
                 await self._mount_message(AppMessage(blocked))
@@ -32746,39 +33575,51 @@ class DeepAgentsApp(App):
                     )
                 )
                 outgoing_ended = True
+                # The outgoing runtime has its `SessionEnd` and any cwd switch
+                # is done, so hooks can reload now, while the old transcript is
+                # still on screen, rather than on a blank one after the clear.
+                await self._reload_hooks()
 
-                # Clear conversation (similar to /clear, without creating a new thread)
-                await self._set_spinner(None)
-                self._pending_messages.clear()
-                self._queued_widgets.clear()
-                self._sync_status_queued()
-                await self._clear_messages()
-                await self._set_spinner("Loading thread")
-                self._context_tokens = 0
-                self._tokens_approximate = False
-                self._update_tokens(0)
-                self._reset_thread_usage()
-                self._update_status("")
+                # Clear conversation (similar to /clear, without creating a new
+                # thread). Batched so the old transcript, the banner's thread
+                # ID, and the cache-expired bar change in a single frame.
+                with self.batch_update():
+                    await self._set_spinner(None)
+                    self._pending_messages.clear()
+                    self._queued_widgets.clear()
+                    self._sync_status_queued()
+                    await self._clear_messages()
+                    # The old scroll offset is past the end of the cleared
+                    # chat; without this the first frame shows empty space
+                    # below the banner until the next layout clamps it.
+                    with suppress(NoMatches, ScreenStackError):
+                        self.query_one("#chat", VerticalScroll).scroll_to(
+                            y=0, animate=False, immediate=True
+                        )
+                    await self._set_spinner("Loading thread")
+                    self._context_tokens = 0
+                    self._tokens_approximate = False
+                    self._update_tokens(0)
+                    self._reset_thread_usage()
+                    self._update_status("")
 
-                # Switch to the selected thread
-                self._session_state.thread_id = thread_id
-                self._lc_thread_id = thread_id
-                await self._load_thread_name()
-
-                self._update_welcome_banner(
-                    thread_id,
-                    missing_message=(
-                        "Welcome banner not found during thread switch to %s"
-                    ),
-                    warn_if_missing=False,
-                )
+                    # Switch to the selected thread. `_load_thread_history`
+                    # below loads its name.
+                    self._session_state.thread_id = thread_id
+                    self._lc_thread_id = thread_id
+                    self._update_welcome_banner(
+                        thread_id,
+                        missing_message=(
+                            "Welcome banner not found during thread switch to %s"
+                        ),
+                        warn_if_missing=False,
+                    )
 
                 # Adopt the switched-to thread's model (session-only), mirroring
                 # launch-time `-r` resume — unless `--model` pinned an explicit
                 # choice for this session. Consumed by `_load_thread_history`.
                 self._should_adopt_resumed_model = not self._model_explicitly_set
 
-                await self._reload_hooks()
                 # Load thread history. A restored goal review is deferred so it
                 # mounts *below* the previous-thread hint: it is an interactive
                 # prompt, and leaving an informational note beneath it reads as
@@ -32789,7 +33630,6 @@ class DeepAgentsApp(App):
                     preloaded_payload=prefetched_payload,
                     resolve_pending_goal=False,
                 )
-
                 # The switch succeeded: record the thread we just left so a
                 # subsequent bare `/threads -r` steps back to it rather than
                 # resolving `previous == current` and reporting "Already on
@@ -32808,10 +33648,15 @@ class DeepAgentsApp(App):
                 # entirely for a thread the user did no work in — chiefly the
                 # `/clear` then bare `/threads -r` round trip, where the thread
                 # being left was created moments ago and never used.
-                await self._mount_previous_thread_hint(
-                    prev_session_thread,
-                    had_agent_output=previous_thread_has_agent_output,
-                )
+                # The transcript is on screen, so the spinner goes here, before
+                # the session-start hook. Batched with the hint so its row
+                # replaces the spinner's and the transcript moves once.
+                with self.batch_update():
+                    await self._mount_previous_thread_hint(
+                        prev_session_thread,
+                        had_agent_output=previous_thread_has_agent_output,
+                    )
+                    await self._set_spinner(None)
 
                 # Landing on a new thread re-arms the same-thread toast, so stepping
                 # back to a thread and re-selecting it announces itself again.
@@ -32895,6 +33740,8 @@ class DeepAgentsApp(App):
             self._thread_switching = False
             await self._set_spinner(None)
             self._update_status("")
+            # Settle the cache-expired bar held during the switch.
+            self._refresh_cache_expiry_banner()
 
     async def _mount_resume_adoption_failure(
         self, desired: str, reason: str, *, hint: str = ""
@@ -33373,10 +34220,8 @@ class DeepAgentsApp(App):
 
             self._last_model_unchanged = None
             params_suffix = _format_model_params(extra_kwargs)
-            classifier_suffix = (
-                ". Auto-mode classifier model also switched."
-                if self._auto_classifier_display_spec() is None
-                else ""
+            classifier_suffix = await self._follow_main_model_classifier(
+                result.provider
             )
             if not persist:
                 # Session-only switch (e.g. adopting a resumed thread's model):
@@ -33466,7 +34311,7 @@ class DeepAgentsApp(App):
         if provider and not parsed:
             display = f"{provider}:{model_name}"
         if provider and (
-            self._auto_classifier_model_is_retry_default
+            self._auto_classifier_model_is_provider_default
             or (
                 self._server_kwargs.get("auto_classifier_model") is None
                 and not self._auto_classifier_model_cleared
@@ -33479,7 +34324,7 @@ class DeepAgentsApp(App):
             classifier_model = resolve_auto_classifier_model_for_provider(provider)
             self._auto_classifier_model = classifier_model
             self._server_kwargs["auto_classifier_model"] = classifier_model
-            self._auto_classifier_model_is_retry_default = True
+            self._auto_classifier_model_is_provider_default = True
 
         new_model_kwargs: dict[str, Any] = {
             "model_spec": display,
@@ -33649,6 +34494,34 @@ class TextualAppError(Exception):
         self.result = result
 
 
+def _discard_terminal_input() -> None:
+    """Discard the keys that wait in the terminal input queue.
+
+    The TUI leaves the screen as soon as the user quits, but the process ends
+    only after the local server stops. A key typed in that time stays in the
+    terminal queue and goes to the parent shell when the process ends. A second
+    Ctrl+D would then close that shell.
+
+    Stock Textual discards such keys for about 0.2 s, because it waits that
+    long for its input thread. The input-thread patch in `_textual_patches` removes that
+    wait, so this flush keeps the protection.
+
+    The protection lasts only while the server stop keeps the process alive.
+    When process exit gets fast, `dcode` behaves like any program that exits
+    at once: a key typed after the exit belongs to the shell.
+    """
+    if sys.platform == "win32":
+        return
+    import termios
+
+    stdin = sys.__stdin__
+    # `LinuxDriver` reads this descriptor. A closed stdin raises `ValueError`,
+    # and a redirected stdin has no terminal queue.
+    with suppress(termios.error, OSError, ValueError):
+        if stdin is not None and stdin.isatty():
+            termios.tcflush(stdin.fileno(), termios.TCIFLUSH)
+
+
 async def run_textual_app(
     *,
     agent: Any = None,  # noqa: ANN401
@@ -33672,12 +34545,12 @@ async def run_textual_app(
     mcp_preload_kwargs: dict[str, Any] | None = None,
     model_kwargs: dict[str, Any] | None = None,
     model_explicitly_set: bool = False,
+    auto_classifier_model_is_provider_default: bool = False,
     interpreter_arg: bool | None = None,
     defer_server_start: bool = False,
     hook_trust: WorkspaceTrust | None = None,
     title: str | None = None,
     sub_title: str | None = None,
-    prespawned_server: PrespawnedServer | None = None,
 ) -> AppResult:
     """Run the Textual application.
 
@@ -33729,6 +34602,9 @@ async def run_textual_app(
 
             When `True`, the explicit choice wins over a resumed thread's
             persisted model (no resume adoption).
+        auto_classifier_model_is_provider_default: Whether the startup Auto
+            classifier was derived from the main model's provider rather than
+            named by the user, so a main-model switch re-derives it.
         interpreter_arg: The raw `--interpreter`/`--no-interpreter` tri-state,
             forwarded to the app so the disabled-by-sandbox advisory can tell an
             explicit opt-out from a sandbox-suppressed default.
@@ -33743,10 +34619,6 @@ async def run_textual_app(
             `"Deep Agents"` is used.
         sub_title: Override the Textual `App.sub_title` shown in the optional
             header bar.
-        prespawned_server: A server start already spawned for `server_kwargs`,
-            adopted by the app's startup worker.
-
-            The caller must close it after the app exits.
 
     Returns:
         An `AppResult` with the return code and final thread ID.
@@ -33783,12 +34655,14 @@ async def run_textual_app(
         mcp_preload_kwargs=mcp_preload_kwargs,
         model_kwargs=model_kwargs,
         model_explicitly_set=model_explicitly_set,
+        auto_classifier_model_is_provider_default=(
+            auto_classifier_model_is_provider_default
+        ),
         interpreter_arg=interpreter_arg,
         defer_server_start=defer_server_start,
         hook_trust=hook_trust,
         title=title,
         sub_title=sub_title,
-        prespawned_server=prespawned_server,
     )
     stderr_guard: TerminalStderrGuard | None = None
     try:
@@ -33842,6 +34716,10 @@ async def run_textual_app(
 
             release_all()
         emit_preserved_log_notices()
+        # Last, so that the flush also covers the server stop above. A run
+        # that never started the TUI leaves type-ahead to the shell.
+        if app._tui_started:
+            _discard_terminal_input()
 
     return AppResult(
         return_code=app.return_code or 0,

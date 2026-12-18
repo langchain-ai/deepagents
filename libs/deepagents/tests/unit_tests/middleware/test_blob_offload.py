@@ -49,7 +49,7 @@ def test_other_tools_are_offloaded(tmp_path: Path) -> None:
     result = middleware.wrap_tool_call(_request("custom_tool"), lambda _: message)
 
     assert isinstance(result, ToolMessage)
-    assert result.content == [{"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: PNG_DIGEST}]
+    assert result.content == [{"type": "image", "mime_type": "image/png", "extras": {_BLOB_REF_KEY: PNG_DIGEST}}]
     assert (tmp_path / "blobs" / PNG_DIGEST).read_bytes() == PNG
 
 
@@ -58,15 +58,15 @@ def test_other_tools_are_offloaded(tmp_path: Path) -> None:
     [
         (
             {"type": "image", "url": f"data:image/png;base64,{PNG_B64}"},
-            {"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: PNG_DIGEST},
+            {"type": "image", "mime_type": "image/png", "extras": {_BLOB_REF_KEY: PNG_DIGEST}},
         ),
         (
             {"type": "image", "url": f"data:image/png;base64,{PNG_B64}", "mime_type": "image/webp", "id": "img"},
-            {"type": "image", "mime_type": "image/webp", "id": "img", _BLOB_REF_KEY: PNG_DIGEST},
+            {"type": "image", "mime_type": "image/webp", "id": "img", "extras": {_BLOB_REF_KEY: PNG_DIGEST}},
         ),
         (
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{PNG_B64}"}},
-            {"type": "image", "mime_type": "image/jpeg", _BLOB_REF_KEY: PNG_DIGEST},
+            {"type": "image", "mime_type": "image/jpeg", "extras": {_BLOB_REF_KEY: PNG_DIGEST}},
         ),
     ],
 )
@@ -79,7 +79,20 @@ def test_data_url_media_is_offloaded(tmp_path: Path, block: dict[str, Any], stub
     assert isinstance(result, ToolMessage)
     assert result.content == [{"type": "text", "text": "Screenshot."}, stub]
     sent = _capture_model_call(middleware, [result])
-    assert sent[0].content[1] == {key: value for key, value in stub.items() if key != _BLOB_REF_KEY} | {"base64": PNG_B64}
+    assert sent[0].content[1] == {key: value for key, value in stub.items() if key != "extras"} | {"base64": PNG_B64}
+
+
+def test_image_url_detail_survives_offload(tmp_path: Path) -> None:
+    middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
+    block = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG_B64}", "detail": "low"}}
+    message = ToolMessage(content=[block], name="custom_tool", tool_call_id="call_1")
+
+    result = middleware.wrap_tool_call(_request("custom_tool"), lambda _: message)
+
+    assert isinstance(result, ToolMessage)
+    assert result.content == [{"type": "image", "mime_type": "image/png", "extras": {"detail": "low", _BLOB_REF_KEY: PNG_DIGEST}}]
+    sent = _capture_model_call(middleware, [result])
+    assert sent[0].content == [{"type": "image", "mime_type": "image/png", "extras": {"detail": "low"}, "base64": PNG_B64}]
 
 
 @pytest.mark.parametrize("url", ["https://example.com/a.png", "data:image/svg+xml,<svg/>", "data:image/png;base64,not base64!"])
@@ -107,8 +120,35 @@ def test_command_results_offload_every_message(tmp_path: Path) -> None:
 
     assert isinstance(result, Command)
     stubbed = result.update["messages"][1]
-    assert stubbed.content[1] == {"type": "image", "mime_type": "image/jpeg", _BLOB_REF_KEY: PNG_DIGEST}
+    assert stubbed.content[1] == {"type": "image", "mime_type": "image/jpeg", "extras": {_BLOB_REF_KEY: PNG_DIGEST}}
     assert stubbed.additional_kwargs["read_file_media_result"] is True
+
+
+def test_block_extras_are_kept(tmp_path: Path) -> None:
+    middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
+    block = {"type": "image", "base64": PNG_B64, "mime_type": "image/png", "extras": {"detail": "high"}}
+    message = ToolMessage(content=[block], name="custom_tool", tool_call_id="call_1")
+
+    result = middleware.wrap_tool_call(_request("custom_tool"), lambda _: message)
+
+    assert isinstance(result, ToolMessage)
+    assert result.content == [{"type": "image", "mime_type": "image/png", "extras": {"detail": "high", _BLOB_REF_KEY: PNG_DIGEST}}]
+    assert _capture_model_call(middleware, [result])[0].content == [block]
+
+
+def test_top_level_ref_from_earlier_versions_is_restored(tmp_path: Path) -> None:
+    (tmp_path / "blobs").mkdir()
+    (tmp_path / "blobs" / PNG_DIGEST).write_bytes(PNG)
+    middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
+    stubbed = ToolMessage(
+        content=[{"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: PNG_DIGEST}],
+        name="read_file",
+        tool_call_id="call_1",
+    )
+
+    sent = _capture_model_call(middleware, [stubbed])
+
+    assert sent[0].content == [{"type": "image", "mime_type": "image/png", "base64": PNG_B64}]
 
 
 def test_tampered_blob_is_rejected(tmp_path: Path) -> None:
@@ -116,7 +156,7 @@ def test_tampered_blob_is_rejected(tmp_path: Path) -> None:
     (tmp_path / "blobs" / PNG_DIGEST).write_bytes(b"not the original bytes")
     middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
     stubbed = ToolMessage(
-        content=[{"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: PNG_DIGEST}],
+        content=[{"type": "image", "mime_type": "image/png", "extras": {_BLOB_REF_KEY: PNG_DIGEST}}],
         name="read_file",
         tool_call_id="call_1",
     )
@@ -130,7 +170,7 @@ def test_tampered_blob_is_rejected(tmp_path: Path) -> None:
 def test_malformed_ref_becomes_text_notice(tmp_path: Path, ref: object) -> None:
     middleware = FilesystemMiddleware(backend=FilesystemBackend(root_dir=tmp_path), offload_binary_content=True)
     stubbed = ToolMessage(
-        content=[{"type": "image", "mime_type": "image/png", _BLOB_REF_KEY: ref}],
+        content=[{"type": "image", "mime_type": "image/png", "extras": {_BLOB_REF_KEY: ref}}],
         name="read_file",
         tool_call_id="call_1",
     )

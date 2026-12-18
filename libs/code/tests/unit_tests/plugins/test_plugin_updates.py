@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
 from deepagents_code._env_vars import OFFLINE
-from deepagents_code.plugins import add_local_marketplace, install_plugin
+from deepagents_code.plugins import (
+    add_local_marketplace,
+    install_plugin,
+    uninstall_plugin,
+)
 from deepagents_code.plugins.commands_cli import execute_plugin_command
 from deepagents_code.plugins.discovery import check_plugin_updates
 from deepagents_code.plugins.marketplace import MarketplaceError, load_marketplace
@@ -18,14 +22,15 @@ from deepagents_code.plugins.store import (
     save_marketplace_record,
 )
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 PLUGIN_ID = "review@tools"
 
 
-def _write_manifest(root: Path, version: str, *, auto_update: bool = False) -> None:
-    manifest: dict[str, object] = {"name": "review", "version": version}
+def _write_manifest(
+    root: Path, version: str | None, *, auto_update: bool = False
+) -> None:
+    manifest: dict[str, object] = {"name": "review"}
+    if version is not None:
+        manifest["version"] = version
     if auto_update:
         manifest["extensions"] = {"com.langchain.deepagents.code": {"autoUpdate": True}}
     path = root / "plugins" / "review" / ".claude-plugin" / "plugin.json"
@@ -174,6 +179,56 @@ def test_cli_update_check_then_install(
     )
     assert run(check=True) == "All plugins are up to date."
     assert load_available_plugin_updates() == {}
+
+
+def _run_update(*, check: bool) -> str | None:
+    args = argparse.Namespace(
+        plugin_command="update", plugin_ids=[], check=check, output_format="text"
+    )
+    return execute_plugin_command(args)
+
+
+def _reinstall_unversioned(root: Path) -> Path:
+    _write_manifest(root, None)
+    uninstall_plugin(PLUGIN_ID)
+    install_plugin(PLUGIN_ID)
+    entry = get_primary_install_entry(PLUGIN_ID)
+    assert entry is not None
+    assert entry.version is None
+    return Path(entry.install_path)
+
+
+def test_unversioned_install_updates_once_marketplace_declares_version(
+    marketplace_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unversioned_path = _reinstall_unversioned(marketplace_root)
+    _as_remote(marketplace_root, monkeypatch)
+    _write_manifest(marketplace_root, "0.5.0")
+
+    assert _run_update(check=True) == (
+        f"Update available: {PLUGIN_ID} unversioned -> 0.5.0"
+    )
+    assert _run_update(check=False) == (
+        f"Updated {PLUGIN_ID} unversioned -> 0.5.0.\nRun /reload to apply."
+    )
+    entry = get_primary_install_entry(PLUGIN_ID)
+    assert entry is not None
+    assert entry.version == "0.5.0"
+    assert Path(entry.install_path) != unversioned_path
+    # A running session still reads the shared unversioned cache.
+    assert unversioned_path.is_dir()
+
+
+def test_unversioned_install_is_not_reported_current(
+    marketplace_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reinstall_unversioned(marketplace_root)
+    _as_remote(marketplace_root, monkeypatch)
+
+    assert _run_update(check=True) == (
+        f"{PLUGIN_ID} is unversioned; can't check for updates. "
+        f"Run `dcode plugin reinstall {PLUGIN_ID}` to refresh it."
+    )
 
 
 @pytest.mark.usefixtures("marketplace_root")

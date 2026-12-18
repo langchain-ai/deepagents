@@ -905,6 +905,43 @@ def test_grep_ripgrep_glob_virtual_mode(tmp_path: Path, monkeypatch: pytest.Monk
     assert not any("notes" in p for p in matched_paths), f"glob should have excluded notes.md but matched {matched_paths}"
 
 
+def test_grep_ignore_case_python_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ignore_case=True` finds every capitalization via the Python fallback (#6889)."""
+    monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))
+    (tmp_path / "doc.txt").write_text("break costs\nBreak Costs\nBREAK COSTS\nunrelated\n")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+
+    sensitive = be.grep("BREAK COSTS", path=str(tmp_path))
+    assert [m["text"] for m in sensitive.matches] == ["BREAK COSTS"]
+
+    insensitive = be.grep("BREAK COSTS", path=str(tmp_path), ignore_case=True)
+    assert sorted(m["text"] for m in insensitive.matches) == ["BREAK COSTS", "Break Costs", "break costs"]
+
+
+@pytest.mark.usefixtures("_isolate_rg_cache")
+def test_grep_ignore_case_passes_dash_i_to_ripgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ignore_case` toggles ripgrep `-i`, leaving the default command untouched (#6889)."""
+    monkeypatch.setattr(fs_module.shutil, "which", lambda _name: "/usr/bin/rg")
+    (tmp_path / "a.txt").write_text("Hello\n")
+    frame = json.dumps({"type": "match", "data": {"path": {"text": "a.txt"}, "lines": {"text": "Hello\n"}, "line_number": 1}})
+    cmds: list[list[str]] = []
+
+    def fake_popen(cmd: list[str], **_kwargs: object) -> _FakePopen:
+        cmds.append(cmd)
+        return _FakePopen(stdout_lines=[frame + "\n"])
+
+    monkeypatch.setattr(fs_module.subprocess, "Popen", fake_popen)
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+
+    default = be.grep("hello", path=str(tmp_path))
+    assert "-i" not in cmds[0]
+    assert [m["text"] for m in default.matches] == ["Hello"]
+
+    insensitive = be.grep("hello", path=str(tmp_path), ignore_case=True)
+    assert "-i" in cmds[1]
+    assert [m["text"] for m in insensitive.matches] == ["Hello"]
+
+
 def test_grep_on_single_file_path(tmp_path: Path) -> None:
     """Regression test: grep with `path` pointing at a single file must not crash.
 
@@ -2152,8 +2189,25 @@ class TestFilesystemGrepContext:
         monkeypatch.setattr(
             backend,
             "_ripgrep_search",
-            lambda *_args: ({"/sample.txt": [(2, "needle")]}, False),
+            lambda *_args, **_kwargs: ({"/sample.txt": [(2, "needle")]}, False),
         )
+
+        result = backend.grep("needle", path="/", context_lines=1)
+
+        assert result.matches == [
+            {
+                "path": "/sample.txt",
+                "line": 2,
+                "text": "needle",
+                "context_before": [{"line": 1, "text": "before"}],
+                "context_after": [{"line": 3, "text": "after"}],
+            }
+        ]
+
+    def test_real_ripgrep_strips_crlf_from_match_text(self, tmp_path: Path) -> None:
+        require_ripgrep()
+        (tmp_path / "sample.txt").write_bytes(b"before\r\nneedle\r\nafter\r\n")
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
 
         result = backend.grep("needle", path="/", context_lines=1)
 
@@ -2178,7 +2232,7 @@ class TestFilesystemGrepContext:
         monkeypatch.setattr(
             backend,
             "_ripgrep_search",
-            lambda *_args: ({"/sample.txt": [(1, "before\rneedle\rafter\r")]}, False),
+            lambda *_args, **_kwargs: ({"/sample.txt": [(1, "before\rneedle\rafter\r")]}, False),
         )
 
         result = backend.grep("needle", path="/", context_lines=1)
@@ -2204,10 +2258,33 @@ class TestFilesystemGrepContext:
         monkeypatch.setattr(
             backend,
             "_ripgrep_search",
-            lambda *_args: ({"/sample.txt": [(2, "needle returned")]}, True),
+            lambda *_args, **_kwargs: ({"/sample.txt": [(2, "needle returned")]}, True),
         )
 
         result = backend.grep("needle", path="/", context_lines=2)
+
+        assert result.truncated is True
+        assert result.matches == [
+            {
+                "path": "/sample.txt",
+                "line": 2,
+                "text": "needle returned",
+                "context_before": [{"line": 1, "text": "before"}],
+                "context_after": [{"line": 4, "text": "after"}],
+            }
+        ]
+
+    def test_ignore_case_omitted_match_is_not_returned_as_context(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))
+        target = tmp_path / "sample.txt"
+        target.write_text("before\nneedle returned\nNEEDLE omitted\nafter\n")
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+
+        result = backend.grep("Needle", path="/", max_count=1, context_lines=2, ignore_case=True)
 
         assert result.truncated is True
         assert result.matches == [
@@ -2470,16 +2547,6 @@ class TestEditCrlfNormalization:
         assert result.occurrences == 1
         assert (tmp_path / "test.txt").read_text() == "replaced\nline3\n"
 
-    def test_edit_normalizes_crlf_in_new_string(self, tmp_path: Path):
-        """edit() should normalize CRLF in new_string too."""
-        be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
-        be.write("/test.txt", "hello world\n")
-
-        result = be.edit("/test.txt", "hello", "goodbye\r\n")
-        assert result.error is None
-        raw = (tmp_path / "test.txt").read_bytes()
-        assert b"\r" not in raw
-
     def test_edit_crlf_with_replace_all(self, tmp_path: Path):
         """edit() should normalize CRLF when replace_all=True."""
         be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -2513,6 +2580,16 @@ class TestEditCrlfNormalization:
         final = (tmp_path / "history.md").read_text()
         assert "## Summary 2" in final
         assert "Human: next" in final
+
+    def test_edit_preserves_crlf_line_endings(self, tmp_path: Path):
+        """A one-line edit to a CRLF file must not rewrite every line to LF."""
+        (tmp_path / "app.py").write_bytes(b"x = 1\r\ny = 2\r\nz = 3\r\n")
+        be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+        result = be.edit("/app.py", "y = 2\n", "y = 20\nw = 4\n")
+
+        assert result.error is None
+        assert (tmp_path / "app.py").read_bytes() == b"x = 1\r\ny = 20\r\nw = 4\r\nz = 3\r\n"
 
 
 def test_ls_nonexistent_path_sets_error(tmp_path: Path) -> None:

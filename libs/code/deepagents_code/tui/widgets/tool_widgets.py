@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import Markdown, Static
 
@@ -229,6 +229,8 @@ class WriteFileApprovalWidget(ToolApprovalWidget):
 class EditFileApprovalWidget(ToolApprovalWidget):
     """Approval widget for edit_file - shows clean diff with colors."""
 
+    scroll_preview = False
+
     def compose(self) -> ComposeResult:
         """Compose the diff display with colored additions and deletions.
 
@@ -244,7 +246,16 @@ class EditFileApprovalWidget(ToolApprovalWidget):
             diff_lines, old_string, new_string, self.data.get("stats")
         )
         yield from _file_header(file_path, stats)
+        preview = self._compose_preview(file_path, diff_lines, old_string, new_string)
+        if self.scroll_preview:
+            yield VerticalScroll(*preview, classes="tool-info-scroll")
+        else:
+            yield from preview
 
+    def _compose_preview(
+        self, file_path: str, diff_lines: list[str], old_string: str, new_string: str
+    ) -> ComposeResult:
+        """Yield the preview below the file header."""
         dotenv = is_dotenv_file_path(file_path)
         if dotenv:
             # Redact line by line so the diff keeps its shape (and its alignment

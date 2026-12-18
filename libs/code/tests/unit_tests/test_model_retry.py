@@ -327,6 +327,12 @@ class _RateLimitError(Exception):
         )
 
 
+def test_compute_backoff_delay_caps_large_attempt() -> None:
+    with patch.object(model_retry.random, "uniform", return_value=0.5) as jitter:
+        assert model_retry._compute_backoff_delay(1024) == pytest.approx(10.5)
+    jitter.assert_called_once_with(-1.0, 1.0)
+
+
 def test_retry_after_seconds_past_date_is_unusable() -> None:
     """An elapsed hint must not cancel the backoff.
 

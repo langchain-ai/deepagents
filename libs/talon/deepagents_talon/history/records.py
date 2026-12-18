@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 
 CHUNK_SIZE = 4000
+PLANNER_GOALS_SOURCE = "planner_goals"
 
 
 class ScanLimitError(RuntimeError):

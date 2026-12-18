@@ -666,7 +666,7 @@ def create_sub_agent(
 
     selected_response_format = response_format if response_format is not None else spec.get("response_format")
     create_agent_kwargs: dict[str, Any] = {
-        "system_prompt": spec.get("system_prompt", ""),
+        "system_prompt": spec.get("system_prompt") or None,
         "tools": spec["tools"],
         "middleware": middleware,
         "name": spec["name"],

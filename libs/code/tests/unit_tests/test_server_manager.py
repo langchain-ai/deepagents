@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import threading
 from typing import TYPE_CHECKING, Any
@@ -10,6 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from types import ModuleType
+
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 import pytest
 
@@ -17,9 +21,9 @@ from deepagents_code._env_vars import SERVER_ENV_PREFIX
 from deepagents_code._server_config import ServerConfig
 from deepagents_code.client.launch.server import _ABANDONED_START_GRACE
 from deepagents_code.client.launch.server_manager import (
-    PrespawnedServer,
     _apply_server_config,
     _runtime_package_dependency,
+    _write_checkpointer,
     _write_pyproject,
     server_session,
     start_server_and_get_agent,
@@ -247,6 +251,7 @@ class TestStartServerAndGetAgent:
         assert config["http"] == {
             "app": "deepagents_code.offload_api:app",
             "enable_custom_route_auth": True,
+            "disable_mcp": True,
         }
 
     async def test_forwards_agent_options_into_server_config(
@@ -562,6 +567,59 @@ class TestWritePyproject:
         assert "langgraph-cli[inmem]" not in content
 
 
+def _generated_checkpointer(
+    work_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> ModuleType:
+    """Generate the server checkpointer module in `work_dir` and import it."""
+    from deepagents_code import sessions
+
+    monkeypatch.setattr(sessions, "get_db_path", lambda: work_dir / "sessions.db")
+    # `_write_checkpointer` sets this key directly, so register it for cleanup.
+    monkeypatch.setenv(f"{SERVER_ENV_PREFIX}DB_PATH", "")
+    # `langgraph_api.config` can require this server env var on import.
+    monkeypatch.setenv("REDIS_URI", "fake")
+    _write_checkpointer(work_dir)
+    spec = importlib.util.spec_from_file_location(
+        "generated_checkpointer", work_dir / "checkpointer.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _temp_store(saver: AsyncSqliteSaver) -> int:
+    """Return SQLite's `temp_store` setting on the saver's connection."""
+    async with saver.conn.execute("PRAGMA temp_store") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    return row[0]
+
+
+class TestWriteCheckpointer:
+    """Tests for the generated server checkpointer module."""
+
+    async def test_connection_keeps_temp_data_in_memory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The checkpoint connection must keep SQLite temp data out of temp files.
+
+        The run-start history read moves whole checkpoint rows through SQLite
+        temp storage. The setting must be active before the saver runs its first
+        statement, and the saver's own setup must not reset it.
+        """
+        module = _generated_checkpointer(tmp_path, monkeypatch)
+
+        async with module.create_checkpointer() as saver:
+            on_open = await _temp_store(saver)
+            await saver.setup()
+            after_setup = await _temp_store(saver)
+
+        memory = 2  # `PRAGMA temp_store` reports 0 (default), 1 (file), 2 (memory).
+        assert (on_open, after_setup) == (memory, memory)
+
+
 class TestServerSession:
     """Tests for the server_session async context manager."""
 
@@ -610,82 +668,29 @@ class TestServerSession:
         assert await_args is not None
         assert await_args.kwargs["summarization_model"] == "openai:summary-model"
 
+    async def test_forwards_after_spawn(self) -> None:
+        """The context manager forwards the post-spawn hook.
+
+        Headless mode loads the agent stack in this hook while the server
+        boots. A wrapper that drops it moves that load into the first reply.
+        """
+        mock_server = MagicMock()
+        mock_server.stop = MagicMock()
+        after_spawn = AsyncMock()
+
+        with patch(
+            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
+            new_callable=AsyncMock,
+            return_value=(MagicMock(), mock_server, None),
+        ) as start:
+            async with server_session(assistant_id="agent", after_spawn=after_spawn):
+                pass
+
+        start.assert_awaited_once()
+        await_args = start.await_args
+        assert await_args is not None
+        assert await_args.kwargs["after_spawn"] is after_spawn
+
 
 class TestPreflightValidateMCPConfig:
     """Pre-flight validation of `--mcp-config` raises an actionable error."""
-
-
-class _FakeStart:
-    """Stand-in for `start_server_and_get_agent` that pauses at the spawn."""
-
-    def __init__(self) -> None:
-        self.events: list[str] = []
-        self.server = MagicMock()
-        self.result = (MagicMock(), self.server, None)
-
-    async def __call__(self, **kwargs: Any) -> tuple[Any, Any, None]:
-        self.events.append("spawn")
-        try:
-            await kwargs["after_spawn"]()
-            self.events.append("health")
-        except asyncio.CancelledError:
-            self.events.append("reaped")
-            raise
-        return self.result
-
-
-class TestPrespawnedServer:
-    """The early server start spawns, pauses, and has exactly one owner."""
-
-    async def test_adopt_runs_gate_before_health_check(self) -> None:
-        """The app's gate must finish before the health check runs."""
-        fake = _FakeStart()
-
-        async def gate() -> None:
-            await asyncio.sleep(0)
-            fake.events.append("gate")
-
-        with patch(
-            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
-            fake,
-        ):
-            prespawned = PrespawnedServer(assistant_id="agent")
-            await prespawned.wait_spawned()
-            assert fake.events == ["spawn"]
-            result = await prespawned.adopt(after_spawn=gate)
-            await prespawned.aclose()
-
-        assert result is fake.result
-        assert fake.events == ["spawn", "gate", "health"]
-        fake.server.stop.assert_not_called()
-
-    async def test_aclose_reaps_unadopted_start(self) -> None:
-        """A start that the app never adopts is cancelled, not left running."""
-        fake = _FakeStart()
-        with patch(
-            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
-            fake,
-        ):
-            prespawned = PrespawnedServer(assistant_id="agent")
-            await prespawned.wait_spawned()
-            await prespawned.aclose()
-
-        assert fake.events == ["spawn", "reaped"]
-
-    async def test_failed_start_surfaces_on_adopt(self) -> None:
-        """A start that fails before the spawn reports the error to the app."""
-        msg = "bad mcp config"
-
-        async def fail(**_: object) -> None:
-            await asyncio.sleep(0)
-            raise ValueError(msg)
-
-        with patch(
-            "deepagents_code.client.launch.server_manager.start_server_and_get_agent",
-            fail,
-        ):
-            prespawned = PrespawnedServer(assistant_id="agent")
-            await prespawned.wait_spawned()
-            with pytest.raises(ValueError, match=msg):
-                await prespawned.adopt(after_spawn=AsyncMock())
-            await prespawned.aclose()

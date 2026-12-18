@@ -59,6 +59,37 @@ def _format_jsvalue(value: Any) -> str:
     return repr(value)
 
 
+def render_result(value: Any) -> tuple[str, list[dict[str, Any]] | None]:
+    """Render an eval's final value as summary text plus optional image blocks.
+
+    A final value that is an image (`{type: "image", base64, mime_type}`), or
+    an array of images and strings with at least one image, becomes content
+    blocks and a summary such as `[image/png]`. Any other value is stringified.
+    """
+    items = value if isinstance(value, list) else [value]
+    if not any(map(_is_image, items)) or not all(
+        isinstance(item, str) or _is_image(item) for item in items
+    ):
+        return stringify(value), None
+    blocks = [
+        {"type": "text", "text": item}
+        if isinstance(item, str)
+        else {"type": "image", "base64": item["base64"], "mime_type": item["mime_type"]}
+        for item in items
+    ]
+    summary = " ".join(f"[{block.get('mime_type', 'text')}]" for block in blocks)
+    return summary, blocks
+
+
+def _is_image(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("type") == "image"
+        and isinstance(item.get("base64"), str)
+        and isinstance(item.get("mime_type"), str)
+    )
+
+
 def _format_nested(value: Any) -> str:
     """Like `_format_jsvalue` but quotes nested strings."""
     if isinstance(value, str):

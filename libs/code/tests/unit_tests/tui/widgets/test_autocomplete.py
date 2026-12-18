@@ -183,6 +183,126 @@ class TestFuzzySearch:
             )
             assert actual == expected, query
 
+    @pytest.mark.parametrize("limit", [1, 2, 3, 5, 10])
+    @pytest.mark.parametrize("include_dotfiles", [False, True])
+    def test_small_limit_matches_reference_ranking(
+        self, include_dotfiles: bool, limit: int
+    ) -> None:
+        """A small limit returns the top of the full reference ranking.
+
+        With a small limit, `_fuzzy_search` skips fuzzy scoring when substring
+        matches fill the result. Otherwise it skips each file that cannot score
+        above the weakest fuzzy match it holds. Neither skip may change the
+        result.
+        """
+        for query in _RANKING_QUERIES:
+            expected = _reference_fuzzy_search(
+                query, _RANKING_CORPUS, include_dotfiles=include_dotfiles
+            )[:limit]
+            actual = _fuzzy_search(
+                query, _RANKING_CORPUS, limit=limit, include_dotfiles=include_dotfiles
+            )
+            assert actual == expected, query
+
+    def test_fuzzy_matches_fill_slots_after_substring_matches(self) -> None:
+        """Each limit returns the top of one ranking: substring, then fuzzy.
+
+        A substring match ranks above every fuzzy match, also when the query is
+        only in a directory name. The best fuzzy matches fill the slots that
+        remain, wherever they are in the file list.
+        """
+        files = [
+            "docs/chta.md",  # fuzzy
+            "src/chat_models.py",  # start of the filename
+            "notes/cha.txt",  # best fuzzy match
+            "chat/README.md",  # directory only, start of the path
+            "web/mychat.css",  # inside the filename
+            "lib/cat.py",  # fuzzy
+            "web/snapchat/app.ts",  # directory only, inside a name
+            "tests/test_chat.py",  # filename, after `_`
+            "src/caht.py",  # fuzzy, same score as `docs/chta.md`
+        ]
+        ranking = [
+            "src/chat_models.py",
+            "tests/test_chat.py",
+            "web/mychat.css",
+            "chat/README.md",
+            "web/snapchat/app.ts",
+            "notes/cha.txt",
+            "lib/cat.py",
+            "docs/chta.md",
+            "src/caht.py",
+        ]
+        for limit in range(len(files) + 2):
+            assert _fuzzy_search("chat", files, limit=limit) == ranking[:limit], limit
+
+    def test_equal_scores_keep_file_list_order(self) -> None:
+        """Files with the same score stay in file-list order at every limit."""
+        files = [
+            "c/wdiget.py",  # fuzzy
+            "b/widget.py",  # substring
+            "a/wdiget.py",  # fuzzy
+            "a/widget.py",  # substring
+            "b/wdiget.py",  # fuzzy
+        ]
+        ranking = [
+            "b/widget.py",
+            "a/widget.py",
+            "c/wdiget.py",
+            "a/wdiget.py",
+            "b/wdiget.py",
+        ]
+        for limit in range(len(files) + 1):
+            assert _fuzzy_search("widget", files, limit=limit) == ranking[:limit], limit
+
+    def test_higher_of_two_close_fuzzy_scores_wins(self) -> None:
+        """The higher of two close fuzzy scores wins, wherever the file is."""
+        files = [
+            "a/wid_get.txt",  # ratio 12/17 = 0.706
+            "b/widge.py",  # ratio 10/14 = 0.714
+        ]
+        assert _fuzzy_search("widget", files, limit=1) == ["b/widge.py"]
+        assert _fuzzy_search("widget", files[::-1], limit=1) == ["b/widge.py"]
+
+    def test_fuzzy_match_counts_letters_in_query_order(self) -> None:
+        """A fuzzy match counts letters in query order; gaps are allowed.
+
+        `dlm.py` has every letter of the query, so it passes the cheap checks.
+        Only two of its letters are in order, so the full score rejects it.
+        """
+        files = [
+            "dlm.py",
+            "middle.py",  # ratio is exactly the minimum
+            "modules.txt",  # too long to reach the minimum ratio
+            "model.py",
+        ]
+        assert _fuzzy_search("mdl", files) == ["model.py", "middle.py"]
+
+    def test_ignores_case_and_normalizes_backslash_paths(self) -> None:
+        """Letter case never matters, and a backslash in a path counts as `/`."""
+        files = [
+            "docs/Paths.md",  # fuzzy
+            "win\\Src\\Path_Utils.py",  # start of the filename
+            "win\\Src\\Pth_U.txt",  # fuzzy
+            "lib/PATH_UTILS.md",  # start of the filename
+            "a_path_u/b.py",  # directory only
+        ]
+        ranking = [
+            "lib/PATH_UTILS.md",
+            "win\\Src\\Path_Utils.py",
+            "a_path_u/b.py",
+            "win\\Src\\Pth_U.txt",
+            "docs/Paths.md",
+        ]
+        assert _fuzzy_search("path_u", files) == ranking
+        assert _fuzzy_search("PATH_U", files) == ranking
+        # A `/` in the query finds the backslash path. Fuzzy matching still
+        # uses filenames only.
+        assert _fuzzy_search("src/path", files) == [
+            "win\\Src\\Path_Utils.py",
+            "docs/Paths.md",
+        ]
+
 
 class TestHelperFunctions:
     """Tests for helper functions."""
@@ -475,6 +595,65 @@ async def test_file_completion_uses_refreshed_file_list(
     controller.on_text_changed("@module", 7)
     labels = {label for label, _ in view.render_completion_suggestions.call_args[0][0]}
     assert labels == {"@old_module.py", "@new_module.py"}
+
+
+@pytest.mark.parametrize("warm", [False, True])
+async def test_refresh_keeps_index_when_file_list_is_unchanged(
+    warm: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forced refresh that finds the same files does not index them again.
+
+    This holds for an index from the background warm-up and for one built on
+    first use.
+    """
+    controller = FuzzyFileController(MagicMock(), cwd=tmp_path)
+    monkeypatch.setattr(
+        autocomplete_module,
+        "_get_project_files",
+        lambda _root: ["README.md", "src/main.py"],
+    )
+
+    if warm:
+        await controller.warm_cache()
+    index = controller._get_file_index()
+    await controller.warm_cache(force=True)
+
+    assert controller._get_file_index() is index
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param(["old_a.py", "old_b.py", "new_c.py"], id="added"),
+        pytest.param(["old_a.py"], id="deleted"),
+        pytest.param(["old_a.py", "new_b.py"], id="renamed"),
+        pytest.param(["old_b.py", "old_a.py"], id="reordered"),
+    ],
+)
+async def test_refresh_applies_each_kind_of_file_list_change(
+    changed: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forced refresh applies every change to the file list.
+
+    A rename keeps the number of files and a reorder keeps the set of files, so
+    only a comparison of the complete list can show that the index is stale.
+    """
+    view = MagicMock()
+    controller = FuzzyFileController(view, cwd=tmp_path)
+    listing = ["old_a.py", "old_b.py"]
+    monkeypatch.setattr(
+        autocomplete_module, "_get_project_files", lambda _root: list(listing)
+    )
+    await controller.warm_cache()
+    await controller.warm_cache(force=True)
+
+    listing[:] = changed
+    await controller.warm_cache(force=True)
+
+    assert controller._get_files() == changed
+    controller.on_text_changed("@", 1)
+    labels = {label for label, _ in view.render_completion_suggestions.call_args[0][0]}
+    assert labels == {f"@{path}" for path in changed}
 
 
 class TestGetProjectFiles:

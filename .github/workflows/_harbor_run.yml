@@ -1453,6 +1453,9 @@ jobs:
     # workflow. Individual steps still record their original failure outcomes.
     continue-on-error: true
     runs-on: ubuntu-latest
+    # The benchmark rows look up the LangSmith experiment with the evals
+    # environment's LANGSMITH_API_KEY.
+    environment: evals
     permissions:
       contents: read
       actions: write        # download shard artifacts, then delete them after merging

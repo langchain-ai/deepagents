@@ -7,7 +7,8 @@ merged, once per benchmark, model and harness. Reads every trial's Harbor
 list prices from `libs/evals/benchmarks/suite.toml`, and writes to `--out-dir`:
 
 - `trials.jsonl`: one row per trial. Harbor deletes an attempt it retries, so
-  only the attempt it kept has a `result.json`.
+  only the attempt it kept has a `result.json`. `langsmith_trace_id` is the id
+  the Harbor LangSmith plugin gave the trial's trace.
 - `run.jsonl`: one row describing the run (GitHub run, commit, branch,
   settings) with a summary of its trials. With `LANGSMITH_API_KEY` set, the
   LangSmith experiment's ids and URL are looked up so the PR comment can link
@@ -18,9 +19,10 @@ compares the run row with the published results, and `benchmark_publish.py`
 appends both to `src_deepagents_benchmarks` when a PR approving the run with
 `/publish-evals` merges. Branch runs write nothing to BigQuery.
 
-Trial rows are raw facts; scoring rules belong in the dbt models on top. The
-run summary's `score` (mean reward, a trial without one counting as 0) is the
-headline the PR comment and the published results use.
+Scores follow the method on the Deep Agents benchmarks docs page (see
+`summarize`). The docs score each model's harnesses on the tasks all of them
+scored; `docs_baseline.json` holds those task sets and the published numbers,
+and a run is scored on the tasks of its set that it scored.
 """
 
 from __future__ import annotations
@@ -28,20 +30,32 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
+import statistics
 import sys
 import tomllib
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SUITE_PATH = REPO_ROOT / "libs" / "evals" / "benchmarks" / "suite.toml"
+BASELINE_PATH = REPO_ROOT / "libs" / "evals" / "benchmarks" / "docs_baseline.json"
 REWARD_DETAILS = Path("verifier") / "reward-details.json"
 MAX_ERROR_CHARS = 500
+TBS_KEPT_ERROR = "AgentTimeoutError"
+# Terminal-Bench Science's agent timeout in the suite is 270 minutes. A pass
+# that took longer (a run made with a longer timeout) counts as a fail; the 2
+# extra minutes absorb timing slack.
+TBS_AGENT_LIMIT_S = 272 * 60
 LANGSMITH_API = "https://api.smith.langchain.com"
 LANGSMITH_WEB = "https://smith.langchain.com"
+# Resamples of the tasks for the cost's standard error; the seed keeps it
+# the same on every run.
+COST_RESAMPLES = 2000
 
 Schema = tuple[tuple[str, str, str], ...]
 
@@ -69,11 +83,16 @@ RUN_SCHEMA: Schema = (
     ("langsmith_url", "STRING", "NULLABLE"),
     ("dataset", "STRING", "NULLABLE"),
     ("reasoning_effort", "STRING", "NULLABLE"),
-    ("n_trials", "INTEGER", "REQUIRED"),
-    ("n_scored", "INTEGER", "REQUIRED"),
-    ("n_errors", "INTEGER", "REQUIRED"),
+    # Trial counts are null on the docs baseline rows, which have no trials.
+    ("n_trials", "INTEGER", "NULLABLE"),
+    ("n_scored", "INTEGER", "NULLABLE"),
+    ("n_errors", "INTEGER", "NULLABLE"),
+    ("n_tasks", "INTEGER", "NULLABLE"),
     ("score", "FLOAT", "NULLABLE"),
+    ("score_se", "FLOAT", "NULLABLE"),
+    # The median task's mean trial cost, as the docs page plots it.
     ("cost_usd", "FLOAT", "NULLABLE"),
+    ("cost_se", "FLOAT", "NULLABLE"),
     ("input_tokens", "INTEGER", "NULLABLE"),
     ("cached_tokens", "INTEGER", "NULLABLE"),
     ("output_tokens", "INTEGER", "NULLABLE"),
@@ -84,10 +103,12 @@ TRIAL_SCHEMA: Schema = (
     *RUN_KEY,
     ("task", "STRING", "REQUIRED"),
     ("trial_name", "STRING", "REQUIRED"),
+    ("langsmith_trace_id", "STRING", "NULLABLE"),
     ("reward", "FLOAT", "NULLABLE"),
     ("rewards", "JSON", "NULLABLE"),
     ("criteria_met", "INTEGER", "NULLABLE"),
     ("criteria_total", "INTEGER", "NULLABLE"),
+    ("score", "FLOAT", "NULLABLE"),
     ("error_type", "STRING", "NULLABLE"),
     ("error_message", "STRING", "NULLABLE"),
     ("input_tokens", "INTEGER", "NULLABLE"),
@@ -202,6 +223,7 @@ def trial_row(
     return {
         "task": result["task_name"].split("/")[-1],
         "trial_name": result["trial_name"],
+        "langsmith_trace_id": trace_id(result),
         "reward": reward if _is_number(reward) else None,
         "rewards": rewards or None,
         "criteria_met": criteria[0] if criteria else None,
@@ -219,6 +241,135 @@ def trial_row(
             execution.get("started_at"), execution.get("finished_at")
         ),
     }
+
+
+def trace_id(result: dict[str, Any]) -> str | None:
+    """Return the id the Harbor LangSmith plugin gives a trial's root trace.
+
+    The plugin (0.4.2+) derives it from the job id, trial name and trial id,
+    so each attempt of a trial has its own trace and the id is known without
+    asking LangSmith. A trial run without tracing has no such trace.
+    """
+    job = (result.get("config") or {}).get("job_id")
+    if not job:
+        return None
+    key = f"harbor-langsmith:{job}:trial:{result['trial_name']}:{result['id']}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+
+
+def trial_score(trial: dict[str, Any], benchmark: str | None) -> float | None:
+    """Return a trial's score as the docs page counts it, or `None` if left out.
+
+    A trial with no reward, or one that errored even after grading, is left
+    out. Terminal-Bench Science keeps graded agent timeouts, since its long
+    tasks often run out the clock. Harvey LAB scores the fraction of rubric
+    criteria met, since almost no trial meets all of them. APEX-Agents passes a
+    trial only if it meets every criterion. Other benchmarks pass a trial when
+    its reward reaches 1.
+    """
+    if trial["reward"] is None or not _kept_error(trial, benchmark):
+        return None
+    met, total = trial["criteria_met"], trial["criteria_total"]
+    if benchmark == "harvey" and total:
+        return met / total
+    if benchmark == "apex" and total:
+        return float(met == total)
+    if benchmark == "tbs" and (trial["agent_duration_s"] or 0) > TBS_AGENT_LIMIT_S:
+        return 0.0
+    return float(trial["reward"] >= 1)
+
+
+def _kept_error(trial: dict[str, Any], benchmark: str | None) -> bool:
+    """Whether a graded trial's error, if any, still lets it count."""
+    error = trial["error_type"]
+    return not error or (benchmark == "tbs" and error == TBS_KEPT_ERROR)
+
+
+def by_task(
+    trials: list[dict[str, Any]], column: str, tasks: set[str] | None
+) -> dict[str, list[float]]:
+    """Return a column's values per task, over the scored trials of `tasks`."""
+    values: dict[str, list[float]] = {}
+    for trial in trials:
+        if trial["score"] is None or trial[column] is None:
+            continue
+        if tasks is None or trial["task"] in tasks:
+            values.setdefault(trial["task"], []).append(trial[column])
+    return values
+
+
+def summarize(
+    trials: list[dict[str, Any]],
+    tasks: set[str] | None = None,
+    benchmark: str | None = None,
+) -> dict[str, Any]:
+    """Score a run as the docs page does, on the tasks of `tasks` it scored.
+
+    The score averages trial scores within each task, then across tasks. Its
+    standard error holds the task set fixed, except on Harvey LAB, where the
+    docs page uses the spread of task means. Cost is the median task's mean
+    trial cost, with a bootstrap standard error over tasks.
+    """
+    scores = by_task(trials, "score", tasks)
+    costs = by_task(trials, "cost_usd", set(scores))
+    se = between_task_se if benchmark == "harvey" else score_se
+    return {
+        "n_tasks": len(scores),
+        "score": statistics.fmean(map(statistics.fmean, scores.values()))
+        if scores
+        else None,
+        "score_se": se(list(scores.values())),
+        **dict(
+            zip(("cost_usd", "cost_se"), median_cost(list(costs.values())), strict=True)
+        ),
+    }
+
+
+def score_se(tasks: list[list[float]]) -> float | None:
+    """Return the mean task score's standard error, task set held fixed.
+
+    A task's within-task variance stands in for its sampling error; a task with
+    one trial takes the mean variance of the others.
+    """
+    known = [statistics.variance(t) for t in tasks if len(t) > 1]
+    if not tasks:
+        return None
+    fill = statistics.fmean(known) if known else 0.0
+    total = sum(
+        (statistics.variance(t) if len(t) > 1 else fill) / len(t) for t in tasks
+    )
+    return total**0.5 / len(tasks)
+
+
+def between_task_se(tasks: list[list[float]]) -> float | None:
+    """Return the mean task score's standard error from the task means' spread."""
+    if len(tasks) < 2:
+        return None
+    means = [statistics.fmean(t) for t in tasks]
+    return statistics.stdev(means) / len(means) ** 0.5
+
+
+def median_cost(tasks: list[list[float]]) -> tuple[float | None, float | None]:
+    """Return the median task's mean cost and its bootstrap standard error."""
+    if not tasks:
+        return None, None
+    rng = random.Random(0)
+
+    def resampled() -> float:
+        return statistics.median(
+            statistics.fmean(rng.choices(t, k=len(t))) for t in tasks
+        )
+
+    boots = [resampled() for _ in range(COST_RESAMPLES)]
+    return statistics.median(map(statistics.fmean, tasks)), statistics.stdev(boots)
+
+
+def task_set(
+    baseline: dict[str, Any], benchmark: str | None, model: str | None
+) -> set[str] | None:
+    """Return the docs page's task set for a benchmark and model, if it has one."""
+    tasks = (baseline.get("tasks") or {}).get(benchmark or "", {}).get(model or "")
+    return set(tasks) if tasks else None
 
 
 def trial_results(root: Path) -> list[tuple[dict[str, Any], Path]]:
@@ -251,10 +402,12 @@ def build_rows(
     root: Path, run: dict[str, Any], prices: dict[str, float] | None
 ) -> list[dict[str, Any]]:
     """Return one trial row per trial under `root`, keyed to the run."""
-    return [
-        _columns(TRIAL_SCHEMA, {**run, **trial_row(result, trial_dir, prices)})
-        for result, trial_dir in trial_results(root)
-    ]
+    rows = []
+    for result, trial_dir in trial_results(root):
+        trial = trial_row(result, trial_dir, prices)
+        trial["score"] = trial_score(trial, run.get("benchmark"))
+        rows.append(_columns(TRIAL_SCHEMA, {**run, **trial}))
+    return rows
 
 
 def _total(trials: list[dict[str, Any]], column: str) -> int | float | None:
@@ -263,16 +416,19 @@ def _total(trials: list[dict[str, Any]], column: str) -> int | float | None:
     return sum(values) if values else None
 
 
-def run_row(run: dict[str, Any], trials: list[dict[str, Any]]) -> dict[str, Any]:
+def run_row(
+    run: dict[str, Any],
+    trials: list[dict[str, Any]],
+    tasks: set[str] | None = None,
+) -> dict[str, Any]:
     """Return the run's row: its columns plus a summary of its trials."""
-    rewards = [t["reward"] for t in trials]
     summary = {
         "n_trials": len(trials),
-        "n_scored": sum(r is not None for r in rewards),
+        "n_scored": sum(t["score"] is not None for t in trials),
         "n_errors": sum(t["error_type"] is not None for t in trials),
-        "score": sum(r or 0 for r in rewards) / len(trials) if trials else None,
+        **summarize(trials, tasks, run.get("benchmark")),
     }
-    for column in ("cost_usd", "input_tokens", "cached_tokens", "output_tokens"):
+    for column in ("input_tokens", "cached_tokens", "output_tokens"):
         summary[column] = _total(trials, column)
     return _columns(RUN_SCHEMA, {**run, **summary})
 
@@ -324,6 +480,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--suite", type=Path, default=SUITE_PATH)
+    parser.add_argument("--baseline", type=Path, default=BASELINE_PATH)
     for name in ("run-id", "benchmark", "model", "harness"):
         parser.add_argument(f"--{name}", default="")
     parser.add_argument("--run-attempt", type=int, default=1)
@@ -384,7 +541,8 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
     _write_jsonl(out / "trials.jsonl", trials)
-    _write_jsonl(out / "run.jsonl", [run_row(run, trials)])
+    tasks = task_set(json.loads(args.baseline.read_text()), args.benchmark, args.model)
+    _write_jsonl(out / "run.jsonl", [run_row(run, trials, tasks)])
     priced = "priced" if prices else "unpriced (model not in suite.toml)"
     print(f"Wrote {len(trials)} trial rows and the run row to {out}, {priced}.")
     return 0

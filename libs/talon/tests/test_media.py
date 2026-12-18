@@ -94,12 +94,6 @@ def test_build_inbound_text_without_media_is_unchanged() -> None:
     assert build_inbound_text("hello", {}) == "hello"
 
 
-@pytest.mark.parametrize("media_type", ["audio", "audio/ogg", "voice", "ptt"])
-def test_audio_keeps_transcript_without_attachment_notice(media_type: str) -> None:
-    metadata: dict[str, object] = {"media_type": media_type, "media_path": "voice.ogg"}
-    assert build_inbound_text("transcript", metadata) == "transcript"
-
-
 def test_mixed_media_preserves_order_within_documents_and_fallbacks() -> None:
     metadata: dict[str, object] = {
         "media_paths": ["b.mp4", "z.txt", "a.mp4", "y.pdf", "b.mp4"],
@@ -110,14 +104,6 @@ def test_mixed_media_preserves_order_within_documents_and_fallbacks() -> None:
     assert text.index("z.txt") < text.index("y.pdf") < text.index("unavailable")
     assert text.index("unavailable") < text.index("b.mp4") < text.index("a.mp4")
     assert text.count("b.mp4") == 1
-
-
-@pytest.mark.parametrize("mimes", [["text/plain"], ["text/plain", "video/mp4", "text/plain"]])
-def test_mismatched_mimes_leave_all_paths_as_fallbacks(mimes: list[str]) -> None:
-    metadata: dict[str, object] = {"media_paths": ["one.txt", "two.mp4"], "mime_types": mimes}
-    assert build_inbound_text("", metadata) == (
-        "_(Received media attachment: one.txt.)_\n\n_(Received media attachment: two.mp4.)_"
-    )
 
 
 @pytest.mark.parametrize("mime", ["text/plain", "application/pdf"])

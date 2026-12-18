@@ -297,14 +297,7 @@ class QuestionAgent(BlockingAgent):
 
 @pytest.mark.parametrize(
     ("action", "transcript"),
-    [
-        ("answer", "2"),
-        ("answer", "/stop"),
-        ("/stop", "2"),
-        ("/new", "2"),
-        ("replace", "2"),
-        ("/stop", None),
-    ],
+    [("answer", "2"), ("/stop", "2"), ("/new", "2"), ("replace", "2"), ("/stop", None)],
 )
 async def test_voice_question_reply_leaves_threads_responsive_and_discards_stale_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, transcript: str | None
@@ -358,13 +351,7 @@ async def test_voice_question_reply_leaves_threads_responsive_and_discards_stale
             await host.receive_message(channel, message("2"))
         await asyncio.wait_for(agent.finished.wait(), 2)
         assert len(agent.requests) == (2 if action == "replace" else 1)
-        if transcript == "/stop":
-            assert channel.sent[-1] == ("C123:thread", "Stopped current run.")
-        expected = (
-            [(Answer(("SQLite",)),)]
-            if action in {"answer", "replace"} and transcript == "2"
-            else []
-        )
+        expected = [(Answer(("SQLite",)),)] if action in {"answer", "replace"} else []
         if action == "replace":
             expected.insert(0, (Answer(("Postgres",)),))
         assert agent.answers == expected

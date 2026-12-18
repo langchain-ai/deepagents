@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     import asyncio
 
     from acp import PromptResponse
-    from acp.schema import SessionModeState, StopReason
+    from acp.schema import PlanEntry, SessionModeState, StopReason
     from langgraph.graph.state import CompiledStateGraph
 
     from deepagents_acp._tool_calls import _Chunks, _ToolCall
@@ -71,7 +71,7 @@ class _Session:
     last_agent: CompiledStateGraph | None = None
     """The latest agent built, kept across option changes for metadata writes."""
     turn: asyncio.Task[PromptResponse] | None = None
-    plan: list[dict[str, Any]] | None = None
+    plan: list[PlanEntry] | None = None
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
     """Background work, such as titles and command announcements; closing cancels it."""
     permissions: _Permissions = field(default_factory=_Permissions)

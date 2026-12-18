@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from acp.schema import (
     AgentPlanUpdate,
@@ -162,14 +162,40 @@ def _create_tool_call_start(
     )
 
 
-def _plan_update(todos: list[dict[str, Any]]) -> AgentPlanUpdate:
-    """Build the plan update for a `write_todos` list; an unknown status shows as pending."""
-    entries = []
-    for todo in todos:
-        status = todo.get("status", "pending")
-        if status not in ("pending", "in_progress", "completed"):
-            status = "pending"
-        entries.append(PlanEntry(content=todo.get("content", ""), status=status, priority="medium"))
+_PLAN_STATUSES: tuple[Literal["pending", "in_progress", "completed"], ...] = (
+    "pending",
+    "in_progress",
+    "completed",
+)
+
+
+def _plan_entries(args: object) -> list[PlanEntry]:
+    """Read the plan from `write_todos` arguments, whatever shape the model sent.
+
+    The model can send `todos` as `None`, as plain strings, or with fields of the
+    wrong type. Each entry keeps its text, and an unknown status shows as pending,
+    so a malformed plan can't end the turn.
+    """
+    todos = args.get("todos") if isinstance(args, dict) else None
+    if not isinstance(todos, list):
+        return []
+    return [_plan_entry(todo) for todo in todos]
+
+
+def _plan_entry(todo: object) -> PlanEntry:
+    """Show one `write_todos` entry as a plan entry."""
+    if not isinstance(todo, dict):
+        return PlanEntry(content=str(todo), status="pending", priority="medium")
+    given = todo.get("status")
+    status = next((known for known in _PLAN_STATUSES if given == known), "pending")
+    content = todo.get("content")
+    return PlanEntry(
+        content="" if content is None else str(content), status=status, priority="medium"
+    )
+
+
+def _plan_update(entries: list[PlanEntry]) -> AgentPlanUpdate:
+    """Build the update that shows the client a plan."""
     return AgentPlanUpdate(session_update="plan", entries=entries)
 
 
@@ -177,9 +203,8 @@ def _start_tool_call(calls: dict[str, _ToolCall], tool_id: str, call: _ToolCall)
     """Record a tool call and yield the updates that tell the client it started."""
     calls[tool_id] = call
     yield _create_tool_call_start(tool_id, call.name, call.args)
-    todos = call.args.get("todos")
-    if call.name == "write_todos" and isinstance(todos, list):
-        yield _plan_update(todos)
+    if call.name == "write_todos" and isinstance(call.args.get("todos"), list):
+        yield _plan_update(_plan_entries(call.args))
 
 
 def _start_message_tool_calls(

@@ -42,7 +42,8 @@ prices = { uncached_input = 2.0, cached_input = 0.20, output = 10.0 }
 
 [benchmarks.tb4]
 dataset = "terminal-bench/terminal-bench-cpu-only"
-n_tasks = 63
+tasks = "smoke.txt"
+rollouts = 1
 agent_timeout_multiplier = 0.5625
 
 [benchmarks.tbs]

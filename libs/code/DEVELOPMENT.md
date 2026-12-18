@@ -206,6 +206,20 @@ The tail is fed by an always-on in-memory ring buffer (`_debug_buffer.install_lo
 
 In `/btw`, `Esc` hides the modal and cancels any unfinished answer. Completed side exchanges remain available when you reopen `/btw` or switch away from the main thread and return. Each main thread has its own side history, kept only while the app runs and separate from the main conversation. `Ctrl+X` cancels the side answer and clears that thread's side transcript, follow-up context, and draft while keeping the modal open.
 
+### Flicker and lag -> frame recorder
+
+Screen recordings miss frames that last a few milliseconds. `scripts/record_frames.py` runs dcode in a pseudo-terminal, logs every write with a timestamp, and rebuilds the screen after each paint:
+
+```bash
+cd libs/code
+# Run from the thread's original directory, or the resume prompt blocks the script.
+uv run scripts/record_frames.py record /tmp/switch.jsonl --cwd ~/project \
+  --switch-to <THREAD_B> -- dcode -r <THREAD_A>
+uv run scripts/record_frames.py replay /tmp/switch.jsonl
+```
+
+`replay` prints one line per distinct visible state, timed from the switch, with flags for the elements that tend to flicker (banner, cache bar, spinner, "Resumed thread"). Add `--dump T0 T1` to print the full screens between two timestamps. Leave out `--switch-to` to record startup only. To compare builds, record each with the same arguments and diff the `replay` output.
+
 ## Local dev installs
 
 A *local dev install* gives you a persistent `dcode-dev` command that launches your checkout directly. It lives in a dedicated editable venv under `~/.local/share/dcode-dev`, symlinked into `~/.local/bin/dcode-dev`. It can sit alongside a released `dcode` without interfering:

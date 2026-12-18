@@ -14,6 +14,8 @@ from deepagents_acp._tool_calls import _TOOL_KINDS, _tool_path, _tool_title
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from acp.schema import PlanEntry
+
     from deepagents_acp._session import AgentSessionContext
     from deepagents_acp._tool_calls import _ToolCall
 
@@ -164,8 +166,6 @@ def _permission_request(
     )
 
 
-def _plan_text(todos: list[dict[str, Any]]) -> str:
+def _plan_text(entries: list[PlanEntry]) -> str:
     """Render a proposed plan as the message shown above its approval request."""
-    return "## Plan\n\n" + "".join(
-        f"{i}. {todo.get('content', '')}\n" for i, todo in enumerate(todos, 1)
-    )
+    return "## Plan\n\n" + "".join(f"{i}. {entry.content}\n" for i, entry in enumerate(entries, 1))

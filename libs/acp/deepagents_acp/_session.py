@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
 from acp.schema import AcpMcpServer, HttpMcpServer, McpServerStdio, SseMcpServer
 
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     import asyncio
 
     from acp import PromptResponse
-    from acp.schema import SessionModeState, StopReason
+    from acp.schema import PlanEntry, SessionModeState, StopReason
     from langgraph.graph.state import CompiledStateGraph
 
     from deepagents_acp._tool_calls import _Chunks, _ToolCall
@@ -47,7 +47,7 @@ class _Session:
     agent: CompiledStateGraph | None = None
     """Built on first use and dropped when an option changes."""
     turn: asyncio.Task[PromptResponse] | None = None
-    plan: list[dict[str, Any]] | None = None
+    plan: list[PlanEntry] | None = None
     permissions: _Permissions = field(default_factory=_Permissions)
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from textual.color import Color as TColor
 from textual.content import Content
@@ -247,6 +247,7 @@ class WelcomeBanner(Static):
         self._mcp_unauthenticated = mcp_unauthenticated
         self._mcp_errored = mcp_errored
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
+        self._mcp_tool_mode: Literal["native", "eager"] | None = None
         self._mcp_loading = mcp_loading
         self._hide_langsmith_tracing = is_env_truthy(HIDE_LANGSMITH_TRACING)
         self._project_name: str | None = (
@@ -423,6 +424,18 @@ class WelcomeBanner(Static):
         self._mcp_loading = loading
         self.update(self._build_banner())
 
+    def set_mcp_tool_mode(self, mode: Literal["native", "eager"] | None) -> None:
+        """Show whether MCP tools are deferred behind native tool search.
+
+        Args:
+            mode: `native` labels the count as deferred; `eager` or `None`
+                shows the count alone.
+        """
+        if mode == self._mcp_tool_mode:
+            return
+        self._mcp_tool_mode = mode
+        self.update(self._build_banner())
+
     async def on_click(self, event: Click) -> None:
         """Handle clicks on the MCP tool count, copy spans, and links."""
         if event.style.meta.get(_MCP_TOOL_COUNT_META):
@@ -591,12 +604,13 @@ class WelcomeBanner(Static):
                 bold=ansi,
                 underline=True,
             ) + TStyle.from_meta({_MCP_TOOL_COUNT_META: True})
-            rows.append(
-                [
-                    ("mcp:       ", "dim"),
-                    (f"{self._mcp_tool_count} {label}", count_style),
-                ]
-            )
+            mcp_row: list[tuple[str, str | TStyle]] = [
+                ("mcp:       ", "dim"),
+                (f"{self._mcp_tool_count} {label}", count_style),
+            ]
+            if self._mcp_tool_mode == "native":
+                mcp_row.append(("  deferred", "dim"))
+            rows.append(mcp_row)
         elif self._mcp_loading:
             rows.append(
                 [("mcp:       ", "dim"), (f"loading{get_glyphs().ellipsis}", "dim")]

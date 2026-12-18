@@ -380,6 +380,20 @@ class TestThreadIdClickToCopy:
 class TestMcpToolLine:
     """Tests for the MCP tool count row."""
 
+    def test_labels_deferred_tools(self) -> None:
+        """The MCP row says when tools are deferred behind tool search."""
+        widget = _make_banner(mcp_tool_count=141)
+        assert widget._build_banner().plain.rstrip().endswith("141 tools")
+        with patch.object(widget, "update") as update:
+            widget.set_mcp_tool_mode("native")
+            widget.set_mcp_tool_mode("native")
+        assert update.call_count == 1
+        assert widget._build_banner().plain.rstrip().endswith("141 tools  deferred")
+        for mode in ("eager", None):
+            with patch.object(widget, "update"):
+                widget.set_mcp_tool_mode(mode)
+            assert widget._build_banner().plain.rstrip().endswith("141 tools")
+
     @pytest.mark.parametrize(
         ("charset", "placeholder"), [("ascii", "loading..."), ("unicode", "loading…")]
     )

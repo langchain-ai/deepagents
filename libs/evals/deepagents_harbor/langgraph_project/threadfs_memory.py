@@ -158,7 +158,14 @@ def seed_server() -> None:
 def mount() -> None:
     """Start threadfs on /threads and wait for the mount."""
     MOUNT.mkdir(exist_ok=True)
-    command = ["/usr/local/bin/threadfs", "--max-threads", "1000", str(MOUNT)]
+    command = [
+        "/usr/local/bin/threadfs",
+        "--max-threads",
+        "1000",
+        "--fresh",
+        "3600",
+        str(MOUNT),
+    ]  # sessions are static
     proc = subprocess.Popen(command, env={**os.environ, "LANGGRAPH_API_URL": SERVER})  # noqa: S603  # fixed command
     deadline = time.monotonic() + 10
     while not MOUNT.is_mount():

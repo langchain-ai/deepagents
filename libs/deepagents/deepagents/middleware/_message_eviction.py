@@ -26,13 +26,22 @@ from deepagents.backends.utils import (
 if TYPE_CHECKING:
     from langchain_core.messages.content import ContentBlock
 
-    from deepagents.backends.protocol import BackendProtocol
+    from deepagents.backends.protocol import BackendProtocol, WriteResult
 
 _TOO_LARGE_TOOL_MSG = """Tool result too large, the result of this tool call {tool_call_id} was saved in the filesystem at this path: {file_path}
 
 You can read the result from the filesystem by using the read_file tool, but make sure to only read part of the result at a time.
 
 You can do this by specifying an offset and limit in the read_file tool call. For example, to read the first 100 lines, you can use the read_file tool with offset=0 and limit=100.
+
+{preview_note}
+
+{content_sample}
+"""
+
+_UNSAVED_TOOL_MSG = """Tool result too large, and the result of this tool call {tool_call_id} could not be saved to the filesystem, so only the preview below is available.
+
+To see more of it, repeat the call with a narrower query or ask for a smaller page of results.
 
 {preview_note}
 
@@ -238,23 +247,36 @@ def _visible_tool_call_id(tool_call_id: str) -> str:
     return f"{tool_call_id[:_VISIBLE_TOOL_CALL_ID_LIMIT]}..." if len(tool_call_id) > _VISIBLE_TOOL_CALL_ID_LIMIT else tool_call_id
 
 
-def _render_too_large_tool_msg(*, tool_call_id: str, file_path: str, content_str: str) -> str:
+def _render_too_large_tool_msg(*, tool_call_id: str, file_path: str | None, content_str: str) -> str:
     """Render the large-tool-result stub for `content_str`.
 
     Args:
         tool_call_id: Tool call whose result was offloaded.
-        file_path: Path the full content was written to.
+        file_path: Path the full content was written to, or `None` if the
+            write failed and only the preview survives.
         content_str: The full content being previewed.
 
     Returns:
         The rendered stub, ready to use as message content.
     """
-    return _render_preview_stub(
-        _TOO_LARGE_TOOL_MSG,
-        _create_content_preview(content_str),
-        tool_call_id=_visible_tool_call_id(tool_call_id),
-        file_path=file_path,
-    )
+    preview = _create_content_preview(content_str)
+    visible_id = _visible_tool_call_id(tool_call_id)
+    if file_path is None:
+        return _render_preview_stub(_UNSAVED_TOOL_MSG, preview, tool_call_id=visible_id)
+    return _render_preview_stub(_TOO_LARGE_TOOL_MSG, preview, tool_call_id=visible_id, file_path=file_path)
+
+
+def _offload_path(message: ToolMessage, large_tool_results_prefix: str) -> str:
+    """Return the path a tool message's content is offloaded to."""
+    sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
+    return f"{large_tool_results_prefix}/{sanitized_id}"
+
+
+def _build_offloaded_tool_message(message: ToolMessage, content_str: str, result: WriteResult | None, file_path: str) -> ToolMessage:
+    """Replace `message` with a preview stub, pointing at the saved file only if the write succeeded."""
+    saved_path = None if result is None or result.error else result.path or file_path
+    replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=saved_path, content_str=content_str)
+    return _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
 
 
 def _offload_tool_message_content(
@@ -262,21 +284,18 @@ def _offload_tool_message_content(
     content_str: str,
     backend: BackendProtocol,
     large_tool_results_prefix: str,
-) -> ToolMessage | None:
+) -> ToolMessage:
     """Write `content_str` to `{prefix}/{tool_call_id}` and return a clipped replacement.
 
     The replacement carries a head+tail preview and the offload path in
     large-tool-result format so the agent can `read_file` the full content
-    by tool_call_id. Returns `None` if the backend write fails — caller should
-    keep the original message in that case.
+    by tool_call_id. If the backend write fails, the replacement still carries
+    the bounded preview, tells the agent the rest could not be saved, and
+    points it at a narrower query; the full content is never kept in the
+    message, so it cannot overflow later model calls.
     """
-    sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
-    file_path = f"{large_tool_results_prefix}/{sanitized_id}"
-    result = backend.write(file_path, content_str)
-    if result is None or result.error:
-        return None
-    replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)
-    return _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
+    file_path = _offload_path(message, large_tool_results_prefix)
+    return _build_offloaded_tool_message(message, content_str, backend.write(file_path, content_str), file_path)
 
 
 async def _aoffload_tool_message_content(
@@ -284,12 +303,7 @@ async def _aoffload_tool_message_content(
     content_str: str,
     backend: BackendProtocol,
     large_tool_results_prefix: str,
-) -> ToolMessage | None:
+) -> ToolMessage:
     """Async variant of `_offload_tool_message_content` using `backend.awrite`."""
-    sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
-    file_path = f"{large_tool_results_prefix}/{sanitized_id}"
-    result = await backend.awrite(file_path, content_str)
-    if result is None or result.error:
-        return None
-    replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)
-    return _build_evicted_tool_message(message, _build_evicted_content(message, replacement_text))
+    file_path = _offload_path(message, large_tool_results_prefix)
+    return _build_offloaded_tool_message(message, content_str, await backend.awrite(file_path, content_str), file_path)

@@ -74,7 +74,7 @@ import warnings
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Never, NotRequired, cast, get_args
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Never, NotRequired, cast
 
 from langchain.agents.middleware.summarization import (
     _DEFAULT_MESSAGES_TO_KEEP,
@@ -188,32 +188,13 @@ SUMMARIZATION_SESSION_ID_KEY = "_summarization_session_id"
 """State key holding the id that names the offload history file."""
 
 SUMMARIZATION_REQUESTED_KEY = "_summarization_requested"
-"""State key a host sets to compact on the next model call.
+"""State key a host sets from `before_agent` or `before_model` to compact on the next model call.
 
-Set it from a middleware hook that runs before the model call, `before_agent`
-or `before_model`. The summarization middleware then compacts on its next model
-call even below its trigger, and clears the key in the same state update.
-
-The value names the prompt the summary is written with:
-
-- `"agent_prompt"`: continue the agent's own request, as automatic summaries do
-    when `reuse_agent_prompt` is on. Use it while the provider still caches the
-    thread's prompt, such as soon after a turn ends.
-- `"standalone"`: the standalone summary prompt. Use it once the cache has likely
-    expired, where continuing the agent's request would write the whole history
-    to the cache just before the summary replaces it.
-
-When the thread ends in the agent's finished reply, there is nothing to answer,
-so the run ends after the summary without another model reply. Otherwise the
-agent answers from the compacted thread.
-
-The key takes one write per graph step. Do not set it from `wrap_model_call` or
-from tools, where it can meet a second write in the same step. It is private
-state, so a value passed in the graph input is ignored.
+`"agent_prompt"` continues the agent's cached request; `"standalone"` uses the
+standalone summary prompt, for when that cache has likely expired. If the thread
+ends in the agent's reply, the run ends after the summary. The key is cleared in
+the same update, and graph input cannot set it.
 """
-
-CompactionPrompt = Literal["agent_prompt", "standalone"]
-"""The prompt a requested compaction writes its summary with."""
 
 _BEDROCK_PROVIDERS = frozenset({"bedrock", "bedrock_converse"})
 """`model_provider` values for Amazon Bedrock, which serves Claude among other models."""
@@ -309,7 +290,7 @@ class SummarizationState(AgentState):
     Scoped per graph invocation so parallel sub-agents do not share one history file.
     """
 
-    _summarization_requested: Annotated[NotRequired[CompactionPrompt | None], PrivateStateAttr]
+    _summarization_requested: Annotated[NotRequired[Literal["agent_prompt", "standalone"] | None], PrivateStateAttr]
     """Private field a host sets to ask for compaction on the next model call."""
 
 
@@ -813,8 +794,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
                 agent's request forces a `response_format` or `tool_choice`, the request
                 would not fit, the call fails, or the reply is not plain text.
                 Calls outside a model call, such as `compact_conversation`, always
-                summarize standalone, and so do compactions requested through
-                `SUMMARIZATION_REQUESTED_KEY` with `"standalone"`.
+                summarize standalone.
 
         Raises:
             TypeError: If the removed `history_path_prefix` argument is provided.
@@ -1752,23 +1732,6 @@ A condensed summary follows:
             return path
 
     @staticmethod
-    def _with_compaction(
-        response: ModelResponse,
-        event: SummarizationEvent,
-        session_id: str,
-        tail: list[AnyMessage],
-        *,
-        requested: bool,
-    ) -> ExtendedModelResponse:
-        """Return the response with the state update that records a compaction."""
-        update: dict[str, Any] = {SUMMARIZATION_EVENT_KEY: event, SUMMARIZATION_SESSION_ID_KEY: session_id}
-        if tail:
-            update["messages"] = list(tail)
-        if requested:
-            update[SUMMARIZATION_REQUESTED_KEY] = None
-        return ExtendedModelResponse(model_response=response, command=Command(update=update))
-
-    @staticmethod
     def _with_replacements(
         response: ModelResponse, replacements: list[AnyMessage], *, requested: bool = False
     ) -> ModelResponse | ExtendedModelResponse:
@@ -1902,10 +1865,8 @@ A condensed summary follows:
 
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
-        - A host request in state (`SUMMARIZATION_REQUESTED_KEY`) compacts on
-            this call as the thresholds would, and is cleared in the state
-            update. With nothing to cut, the thread is sent as it is. When the
-            thread ends in the agent's finished reply, no model reply follows.
+        - A request in `SUMMARIZATION_REQUESTED_KEY` compacts on this call. If
+            the thread ends in the agent's reply, no new reply follows.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
@@ -1943,7 +1904,7 @@ A condensed summary follows:
         # Step 2: Check if summarization should happen
         if truncate_modified:
             total_tokens = self._count_tokens(truncated_messages, request.system_message, request.tools)
-        requested = _requested_prompt(request.state)
+        requested = request.state.get(SUMMARIZATION_REQUESTED_KEY)
         finished = requested is not None and _ends_in_reply(truncated_messages)
         should_summarize = (
             requested is not None or self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
@@ -1963,9 +1924,11 @@ A condensed summary follows:
         # Step 3: Perform summarization
         cutoff_index = self._determine_cutoff_index(truncated_messages)
         if cutoff_index <= 0:
-            if finished:
-                return ExtendedModelResponse(model_response=ModelResponse(result=[]), command=Command(update={SUMMARIZATION_REQUESTED_KEY: None}))
-            response, replacements = self._call_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
+            response, replacements = (
+                (_no_reply(request), [])
+                if finished
+                else self._call_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
+            )
             return self._with_replacements(response, replacements, requested=requested is not None)
 
         messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
@@ -2024,17 +1987,30 @@ A condensed summary follows:
         # Modify request to use summarized messages
         modified_messages = [*new_messages, *map(_drop_bound_reasoning, preserved_messages)]
         modified_request = request.override(messages=modified_messages)
-        if finished:
-            response, new_state_tail = ModelResponse(result=[]), []
-        else:
-            response, new_state_tail = self._call_with_budget(
+        response, new_state_tail = (
+            (_no_reply(request), [])
+            if finished
+            else self._call_with_budget(
                 modified_request,
                 handler,
                 error=overflow_error,
                 rejected=request.override(messages=truncated_messages),
             )
+        )
 
-        return self._with_compaction(response, new_event, session_id, new_state_tail, requested=requested is not None)
+        update: dict[str, Any] = {
+            SUMMARIZATION_EVENT_KEY: new_event,
+            SUMMARIZATION_SESSION_ID_KEY: session_id,
+            SUMMARIZATION_REQUESTED_KEY: None,
+        }
+        if new_state_tail:
+            update["messages"] = list(new_state_tail)
+
+        # Return ExtendedModelResponse with state update
+        return ExtendedModelResponse(
+            model_response=response,
+            command=Command(update=update),
+        )
 
     async def awrap_model_call(
         self,
@@ -2051,10 +2027,8 @@ A condensed summary follows:
 
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
-        - A host request in state (`SUMMARIZATION_REQUESTED_KEY`) compacts on
-            this call as the thresholds would, and is cleared in the state
-            update. With nothing to cut, the thread is sent as it is. When the
-            thread ends in the agent's finished reply, no model reply follows.
+        - A request in `SUMMARIZATION_REQUESTED_KEY` compacts on this call. If
+            the thread ends in the agent's reply, no new reply follows.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
@@ -2092,7 +2066,7 @@ A condensed summary follows:
         # Step 2: Check if summarization should happen
         if truncate_modified:
             total_tokens = self._count_tokens(truncated_messages, request.system_message, request.tools)
-        requested = _requested_prompt(request.state)
+        requested = request.state.get(SUMMARIZATION_REQUESTED_KEY)
         finished = requested is not None and _ends_in_reply(truncated_messages)
         should_summarize = (
             requested is not None or self._should_summarize(truncated_messages, total_tokens) or self._over_budget(request, total_tokens)
@@ -2112,9 +2086,11 @@ A condensed summary follows:
         # Step 3: Perform summarization
         cutoff_index = self._determine_cutoff_index(truncated_messages)
         if cutoff_index <= 0:
-            if finished:
-                return ExtendedModelResponse(model_response=ModelResponse(result=[]), command=Command(update={SUMMARIZATION_REQUESTED_KEY: None}))
-            response, replacements = await self._acall_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
+            response, replacements = (
+                (_no_reply(request), [])
+                if finished
+                else await self._acall_with_budget(request.override(messages=truncated_messages), handler, error=overflow_error)
+            )
             return self._with_replacements(response, replacements, requested=requested is not None)
 
         messages_to_summarize, preserved_messages = self._partition_messages(truncated_messages, cutoff_index)
@@ -2174,31 +2150,40 @@ A condensed summary follows:
         # Modify request to use summarized messages
         modified_messages = [*new_messages, *map(_drop_bound_reasoning, preserved_messages)]
         modified_request = request.override(messages=modified_messages)
-        if finished:
-            response, new_state_tail = ModelResponse(result=[]), []
-        else:
-            response, new_state_tail = await self._acall_with_budget(
+        response, new_state_tail = (
+            (_no_reply(request), [])
+            if finished
+            else await self._acall_with_budget(
                 modified_request,
                 handler,
                 error=overflow_error,
                 rejected=request.override(messages=truncated_messages),
             )
+        )
 
-        return self._with_compaction(response, new_event, session_id, new_state_tail, requested=requested is not None)
+        update: dict[str, Any] = {
+            SUMMARIZATION_EVENT_KEY: new_event,
+            SUMMARIZATION_SESSION_ID_KEY: session_id,
+            SUMMARIZATION_REQUESTED_KEY: None,
+        }
+        if new_state_tail:
+            update["messages"] = list(new_state_tail)
 
-
-def _requested_prompt(state: Mapping[str, Any]) -> CompactionPrompt | None:
-    """The prompt a host asked a compaction on this call to use, if it asked for one."""
-    requested = state.get(SUMMARIZATION_REQUESTED_KEY)
-    if requested is None or requested in get_args(CompactionPrompt):
-        return requested
-    msg = f"{SUMMARIZATION_REQUESTED_KEY} must be one of {get_args(CompactionPrompt)} or None, got {requested!r}"
-    raise ValueError(msg)
+        # Return ExtendedModelResponse with state update
+        return ExtendedModelResponse(
+            model_response=response,
+            command=Command(update=update),
+        )
 
 
 def _ends_in_reply(messages: list[AnyMessage]) -> bool:
-    """Whether the thread ends in the agent's finished reply, so nothing is left to answer."""
+    """Whether the thread ends in the agent's reply, so nothing is left to answer."""
     return bool(messages) and isinstance(messages[-1], AIMessage) and not messages[-1].tool_calls
+
+
+def _no_reply(request: ModelRequest) -> ModelResponse:
+    """An empty reply that keeps the thread's structured response, which `create_agent` would clear."""
+    return ModelResponse(result=[], structured_response=request.state.get("structured_response"))
 
 
 def _same_model(agent: BaseChatModel, summary: BaseChatModel) -> bool:

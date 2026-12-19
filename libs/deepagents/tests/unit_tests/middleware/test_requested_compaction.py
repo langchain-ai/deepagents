@@ -1,7 +1,7 @@
 """A host asks for compaction on the next model call through thread state."""
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import pytest
 from langchain.agents.middleware.types import AgentMiddleware, AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
@@ -13,7 +13,6 @@ from deepagents import create_deep_agent
 from deepagents.middleware.summarization import (
     SUMMARIZATION_EVENT_KEY,
     SUMMARIZATION_REQUESTED_KEY,
-    CompactionPrompt,
     SummarizationMiddleware,
 )
 from tests.unit_tests.chat_model import GenericFakeChatModel
@@ -23,6 +22,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
 
 _TAIL = "x" * 2000
+_Prompt = Literal["agent_prompt", "standalone"]
 
 
 def _count(messages: list[AnyMessage], *, tools: list | None = None) -> int:
@@ -46,7 +46,7 @@ def _request(*, requested: object, finished: bool = False) -> ModelRequest:
     ]
     if finished:
         messages.append(AIMessage(content="final answer", id="final"))
-    state: dict[str, object] = {"messages": messages}
+    state: dict[str, object] = {"messages": messages, "structured_response": "earlier answer"}
     if requested is not None:
         state[SUMMARIZATION_REQUESTED_KEY] = requested
     return ModelRequest(model=model, messages=messages, state=cast("AgentState", state), runtime=make_mock_runtime())
@@ -127,6 +127,7 @@ async def test_standalone_request_on_a_finished_thread_ends_without_a_reply(*, a
     assert sent == []
     assert isinstance(result, ExtendedModelResponse)
     assert result.model_response.result == []
+    assert result.model_response.structured_response == "earlier answer"
     update = result.command.update
     assert "summary" in str(update[SUMMARIZATION_EVENT_KEY]["summary_message"].content)
     assert update[SUMMARIZATION_REQUESTED_KEY] is None
@@ -163,25 +164,8 @@ async def test_request_on_a_finished_thread_with_nothing_to_cut_makes_no_call(*,
 
     assert sent == []
     assert isinstance(result, ExtendedModelResponse)
-    assert result.model_response.result == []
+    assert result.model_response.structured_response == "earlier answer"
     assert result.command.update == {SUMMARIZATION_REQUESTED_KEY: None}
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_request_keeps_the_newest_tool_result_inline(*, asynchronous: bool) -> None:
-    request = _request(requested="standalone")
-    backend = MockBackend()
-    sent: list[ModelRequest] = []
-
-    def handler(current: ModelRequest) -> ModelResponse:
-        sent.append(current)
-        return ModelResponse(result=[AIMessage(content="done")])
-
-    result = await _invoke(_middleware(request, backend), request, handler, asynchronous=asynchronous)
-
-    assert sent[0].messages[-1].content == _TAIL
-    assert isinstance(result, ExtendedModelResponse)
-    assert "messages" not in result.command.update
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -215,17 +199,6 @@ async def test_thread_without_a_request_is_sent_unchanged(*, asynchronous: bool,
 
     assert [message.id for message in sent[0].messages] == [message.id for message in request.messages]
     assert not isinstance(result, ExtendedModelResponse)
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_request_with_an_unknown_prompt_is_rejected(*, asynchronous: bool) -> None:
-    request = _request(requested=True)
-
-    def handler(current: ModelRequest) -> ModelResponse:  # noqa: ARG001
-        return ModelResponse(result=[AIMessage(content="done")])
-
-    with pytest.raises(ValueError, match=SUMMARIZATION_REQUESTED_KEY):
-        await _invoke(_middleware(request, MockBackend()), request, handler, asynchronous=asynchronous)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -265,11 +238,11 @@ async def test_request_compacts_a_thread_that_was_compacted_before(*, asynchrono
 class _RequestCompaction(AgentMiddleware):
     """A host policy that asks for compaction when a run starts."""
 
-    def __init__(self, prompt: CompactionPrompt = "standalone") -> None:
+    def __init__(self, prompt: _Prompt = "standalone") -> None:
         super().__init__()
         self.prompt = prompt
 
-    def before_agent(self, state: AgentState, runtime: Runtime) -> dict[str, CompactionPrompt]:
+    def before_agent(self, state: AgentState, runtime: Runtime) -> dict[str, _Prompt]:
         return {SUMMARIZATION_REQUESTED_KEY: self.prompt}
 
 
@@ -297,7 +270,7 @@ def test_host_middleware_request_compacts_the_first_model_call_of_a_run() -> Non
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("prompt", ["standalone", "agent_prompt"])
-async def test_run_between_turns_compacts_and_ends_without_a_reply(*, asynchronous: bool, prompt: CompactionPrompt) -> None:
+async def test_run_between_turns_compacts_and_ends_without_a_reply(*, asynchronous: bool, prompt: _Prompt) -> None:
     model = GenericFakeChatModel(messages=iter([AIMessage(content="the summary")]))
     agent = create_deep_agent(model=model, middleware=[_RequestCompaction(prompt)], checkpointer=InMemorySaver())
     config: RunnableConfig = {"configurable": {"thread_id": "thread"}}

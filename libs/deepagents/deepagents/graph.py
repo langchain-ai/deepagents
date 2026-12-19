@@ -7,6 +7,7 @@ subagent, and summarization middleware.
 
 import logging
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Required, cast
 
 from langchain.agents import AgentState, create_agent
@@ -67,6 +68,7 @@ from deepagents.profiles.harness.harness_profiles import (
     _apply_profile_prompt,
     _harness_profile_for_model,
 )
+from deepagents.project_discovery import find_instruction_files, find_skill_sources
 
 if TYPE_CHECKING:
     from langchain_anthropic import ChatAnthropic
@@ -302,6 +304,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     subagents: Sequence[SubAgent | CompiledSubAgent | AsyncSubAgent] | None = None,
     skills: list[str] | None = None,
     memory: list[str] | None = None,
+    project_dir: str | Path | None = None,
     permissions: list[FilesystemPermission] | None = None,
     backend: BackendProtocol | None = None,
     interrupt_on: dict[str, bool | InterruptOnConfig] | None = None,
@@ -409,14 +412,16 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             Tail stack:
 
             - Harness profile `extra_middleware` (if any)
-            - [`SkillsMiddleware`][deepagents.middleware.skills.SkillsMiddleware] (if `skills` is provided)
+            - [`SkillsMiddleware`][deepagents.middleware.skills.SkillsMiddleware]
+                (when `skills` or a discovered project skill source is provided)
             - [`AnthropicPromptCachingMiddleware`][langchain_anthropic.middleware.AnthropicPromptCachingMiddleware] (unconditional; no-ops for
                 non-Anthropic models)
             - [`BedrockPromptCachingMiddleware`](https://reference.langchain.com/python/langchain-aws/middleware/prompt_caching/BedrockPromptCachingMiddleware)
                 when `langchain-aws` is installed (no-ops for non-Bedrock models)
             - [`FireworksPromptCachingMiddleware`](https://reference.langchain.com/python/integrations/langchain_fireworks/middleware/prompt_caching/FireworksPromptCachingMiddleware)
                 when `langchain-fireworks` is installed (no-ops for non-Fireworks models)
-            - [`MemoryMiddleware`][deepagents.middleware.memory.MemoryMiddleware] (if `memory` is provided)
+            - [`MemoryMiddleware`][deepagents.middleware.memory.MemoryMiddleware]
+                (when `memory` or a discovered project instruction file is provided)
             - [`HumanInTheLoopMiddleware`][langchain.agents.middleware.HumanInTheLoopMiddleware] (if `interrupt_on` is provided)
             - [`UnsupportedContentMiddleware`][deepagents.middleware.unsupported_content.UnsupportedContentMiddleware]
             - [`ModelRefusalMiddleware`][langchain.agents.middleware.ModelRefusalMiddleware]
@@ -506,6 +511,27 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             Display names are automatically derived from paths.
 
             Memory is loaded at agent startup and added into the system prompt.
+        project_dir: Directory whose project instructions and skills are
+            discovered and appended to the `memory` and `skills` sources.
+
+            Discovery walks from the repository root (the nearest ancestor
+            holding a `.git` entry) down to `project_dir`, root first. Each
+            directory contributes its `AGENTS.md`, or its `CLAUDE.md` when no
+            usable `AGENTS.md` is present, plus its existing `.agents/skills`
+            and `.claude/skills` folders. Outside a Git repository only
+            `project_dir` itself is scanned. The user's home directory is
+            never scanned implicitly.
+
+            Discovered paths are absolute host paths appended after any
+            `memory` or `skills` source passed here. They load only when the
+            backend can read them, so pair this with a filesystem-backed
+            backend such as `FilesystemBackend(virtual_mode=False)`; the
+            default `StateBackend` loads none of them.
+
+            Discovery is opt-in and `None` by default: automatically loading
+            instructions from a cloned repository changes prompt content for
+            existing callers and is a prompt-injection surface. A missing or
+            non-directory `project_dir` raises `ValueError`.
         permissions: List of `FilesystemPermission` rules for the main agent
             and its subagents.
 
@@ -756,10 +782,21 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     # and both are built only when the caller passes `skills=` / `memory=`.
 
     # A custom `SkillsMiddleware` replaces the default by name, but the default
-    # only exists when `skills` is passed. Take `skills` from its sources so it
-    # lands in the default's slot and reaches the general-purpose subagent.
+    # only exists when `skills` is passed or `project_dir` discovers any. Take
+    # `skills` from its sources so it lands in the default's slot and reaches
+    # the general-purpose subagent.
     if skills is None:
         skills = _passed_skills_sources(middleware or ())
+
+    # Opt-in project discovery feeds the existing sources, after any caller
+    # sources, so memory and skills keep a single loader and ordering rule.
+    if project_dir is not None:
+        discovered_instructions = [str(path) for path in find_instruction_files(project_dir)]
+        if discovered_instructions:
+            memory = [*(memory or []), *discovered_instructions]
+        discovered_skills = [str(path) for path in find_skill_sources(project_dir)]
+        if discovered_skills:
+            skills = [*(skills or []), *discovered_skills]
 
     # Process caller-supplied subagents first so the decision of whether to
     # auto-add the default general-purpose subagent can factor in an explicit

@@ -120,7 +120,13 @@ async def test_listing_rejects_malformed_ids_and_denies_nonoperators() -> None:
     bridge = CodexSessions(BackgroundSubagents(), binary="codex", client=client)
     listing, send = bridge.tools
     try:
-        assert "paired operator" in await listing.ainvoke({})
+        refusal = await listing.ainvoke({})
+        assert "restricted to the paired operator's turn" in refusal
+        assert "requires no operator action or confirmation" in refusal
+        assert "until Main's next operator turn" in refusal
+        assert "already authorized CLI-launched thread" in refusal
+        assert "authorized Worker with shell access" in refusal
+        assert "`codex exec resume <id>`" in refusal
         token = APPROVAL_OPERATOR.set(True)
         try:
             result = await listing.ainvoke({})

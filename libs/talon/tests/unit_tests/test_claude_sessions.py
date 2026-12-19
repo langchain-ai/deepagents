@@ -313,7 +313,11 @@ async def test_tools_refuse_outside_the_operators_own_turn(sock_dir: Path) -> No
     bridge = _bridge(BackgroundSubagents(), sock_dir)
     listing, send = bridge.tools
 
-    assert "paired operator" in await listing.ainvoke({})
+    refusal = await listing.ainvoke({})
+    assert "restricted to the paired operator's turn" in refusal
+    assert "requires no operator action or confirmation" in refusal
+    assert "until Main's next operator turn" in refusal
+    assert "Worker" not in refusal
     token = APPROVAL_OPERATOR.set(True)
     nested = _IN_SUBAGENT.set(True)
     try:

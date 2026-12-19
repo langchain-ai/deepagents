@@ -788,6 +788,14 @@ rescinded condition that applies and retain the boundaries still in force. Respe
 messages and pauses on work."""
 
 
+_SESSION_DEFERRAL_INSTRUCTIONS = (
+    "If a session tool refuses because of the operator-turn restriction, queue unfinished "
+    "authorized work for Main's next operator turn or use a supported Worker route when "
+    "authorized and available. Do not ask the operator to act or confirm solely because "
+    "the tool refused the current turn."
+)
+
+
 _HOME_PLANNER_INSTRUCTIONS = (
     "You have an active Planner pursuing long-horizon Goals asynchronously in the background. "
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
@@ -800,6 +808,7 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "approval controls rather than relaying it to the Owner. Send a receipt via `message_planner`: "
     "a real execution reference once started, the exact result and evidence if already done, "
     "or the concrete blocker or reason for deferral. Do not send routine receipts to the Owner. "
+    f"{_SESSION_DEFERRAL_INSTRUCTIONS} "
     "Use `search_conversations`, `read_conversation`, and "
     '`list_conversations` with source="planner" to inspect activity across `/planner reset`. '
     "Read per-goal markdown notes under `{planner_dir}` on demand. "
@@ -827,6 +836,7 @@ Your role:
   For each unresolved decision only the Owner can make, include a separate line in that index:
   `{owner_request}<goal-slug>: <short question>`. Remove it when answered or superseded.
   Do not mark tool approvals (shown automatically), CI, external reviews, or progress.
+  {session_deferral}
   Use the latest `planner_goals` block as the current snapshot; older blocks are historical.
   When the Owner rescinds a condition, update affected active goal notes and `GOALS.md` entries.
 - Delegate research and authorized actions to Workers via `task`. Set `goal` to the
@@ -865,6 +875,7 @@ def planner_system_prompt(planner_dir: Path) -> str:
         planner_dir=planner_dir,
         goals_path=planner_dir / "GOALS.md",
         owner_request=_OWNER_REQUEST,
+        session_deferral=_SESSION_DEFERRAL_INSTRUCTIONS,
         ownership=OUTCOME_OWNERSHIP_INSTRUCTIONS,
         source_instructions=SOURCE_INSTRUCTIONS,
         external_coding_handoff=EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,

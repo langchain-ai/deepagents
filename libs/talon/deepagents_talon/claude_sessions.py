@@ -373,7 +373,11 @@ def _denied() -> str | None:
     if _IN_SUBAGENT.get():
         return "Claude Code sessions are unavailable to subagents."
     if APPROVAL_OPERATOR.get() is not True:
-        return "Only the paired operator can reach Claude Code sessions, in their own turn."
+        return (
+            "Claude Code session tools are restricted to the paired operator's turn. "
+            "This refusal requires no operator action or confirmation. "
+            "Defer the session operation until Main's next operator turn."
+        )
     return None
 
 

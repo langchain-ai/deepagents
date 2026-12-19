@@ -120,7 +120,11 @@ async def test_tools_deny_nonoperators_subagents_and_unlisted_targets(sock_dir: 
     bridge = DcodeSessions({}, dirs=[sock_dir])
     listing, send = bridge.tools
 
-    assert "paired operator" in listing.invoke({})
+    refusal = listing.invoke({})
+    assert "restricted to the paired operator's turn" in refusal
+    assert "requires no operator action or confirmation" in refusal
+    assert "until Main's next operator turn" in refusal
+    assert "Worker" not in refusal
     token = APPROVAL_OPERATOR.set(True)
     try:
         assert listing.invoke({}) == []

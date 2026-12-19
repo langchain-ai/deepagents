@@ -365,7 +365,13 @@ def _denied() -> str | None:
     if _IN_SUBAGENT.get():
         return "Codex sessions are unavailable to subagents."
     if APPROVAL_OPERATOR.get() is not True:
-        return "Only the paired operator can reach Codex sessions, in their own turn."
+        return (
+            "Codex session tools are restricted to the paired operator's turn. "
+            "This refusal requires no operator action or confirmation. "
+            "Defer the session operation until Main's next operator turn. "
+            "For an already authorized CLI-launched thread, an authorized Worker with "
+            "shell access in the thread's workspace can use `codex exec resume <id>`."
+        )
     return None
 
 

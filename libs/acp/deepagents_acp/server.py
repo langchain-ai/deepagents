@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeAlias, TypeGuard
@@ -23,19 +24,14 @@ from acp.schema import (
     AcpMcpServer,
     AgentCapabilities,
     AgentMessageChunk,
-    AgentPlanUpdate,
-    AgentThoughtChunk,
     AudioContentBlock,
     ClientCapabilities,
-    ContentToolCallContent,
     EmbeddedResourceContentBlock,
-    FileEditToolCallContent,
     HttpMcpServer,
     ImageContentBlock,
     Implementation,
     McpServerStdio,
     PermissionOption,
-    PlanEntry,
     PromptCapabilities,
     ResourceContentBlock,
     SessionConfigOptionBoolean,
@@ -44,30 +40,28 @@ from acp.schema import (
     SessionModeState,
     SseMcpServer,
     TextContentBlock,
-    ToolCallLocation,
-    ToolCallProgress,
-    ToolCallStart,
     ToolCallUpdate,
-    ToolKind,
-    UserMessageChunk,
 )
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
+from langchain_core.exceptions import ModelRefusalError
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, StateSnapshot
 
-from deepagents_acp.utils import (
-    convert_audio_block_to_content_blocks,
-    convert_embedded_resource_block_to_content_blocks,
-    convert_image_block_to_content_blocks,
-    convert_resource_block_to_content_blocks,
-    convert_text_block_to_content_blocks,
-    format_execute_result,
+from deepagents_acp._messages import _content_updates, _prompt_content, _stop_reason
+from deepagents_acp._replay import _history_messages, _replay_updates
+from deepagents_acp._session import _Turn
+from deepagents_acp._tool_calls import (
+    _fail_open_calls,
+    _finish_tool_call,
+    _plan_update,
+    _start_message_tool_calls,
+    _start_streamed_tool_calls,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from acp.interfaces import Client
     from deepagents.graph import Checkpointer
@@ -89,6 +83,18 @@ _MCP_SERVER_TYPES = (HttpMcpServer, SseMcpServer, AcpMcpServer, McpServerStdio)
 _ACP_MODE_METADATA_KEY = "acp_mode"
 _ACP_MODEL_METADATA_KEY = "acp_model"
 _ACP_SESSION_METADATA_KEY = "acp_session"
+
+_UNSUPPORTED_INTERRUPT = (
+    "ACP limitation: this agent raised a free-form LangGraph interrupt(), which ACP "
+    "cannot display.\n\n"
+    "ACP only supports human-in-the-loop permission prompts with a fixed set of "
+    "decisions (approve/reject/edit).\n"
+    "Spec: https://agentclientprotocol.com/protocol/overview\n\n"
+    "Fix: use LangChain HumanInTheLoopMiddleware-style interrupts "
+    "(action_requests/review_configs).\n"
+    "Docs: https://docs.langchain.com/oss/python/langchain/human-in-the-loop\n\n"
+    "This is a protocol limitation, not a bug in the agent."
+)
 
 
 def _normalize_new_session_args(
@@ -124,87 +130,6 @@ def _is_mcp_servers(
 ) -> TypeGuard[list[McpServer]]:
     """Return whether a value is the ACP `mcp_servers` argument."""
     return all(isinstance(server, _MCP_SERVER_TYPES) for server in mcp_servers)
-
-
-def _content_block(
-    block: Mapping[str, Any],
-) -> TextContentBlock | ImageContentBlock | AudioContentBlock | None:
-    """Convert one normalized LangChain content block into an ACP block.
-
-    Returns `None` when the block has no ACP equivalent, so callers skip it.
-    Empty text is dropped because it renders nothing.
-    """
-    block_type = block.get("type")
-    if block_type == "text":
-        text = block.get("text")
-        return TextContentBlock(type="text", text=text) if isinstance(text, str) and text else None
-    data = block.get("base64")
-    mime_type = block.get("mime_type")
-    if not (isinstance(data, str) and isinstance(mime_type, str)):
-        return None
-    if block_type == "image":
-        return ImageContentBlock(type="image", data=data, mime_type=mime_type, uri=block.get("url"))
-    if block_type == "audio":
-        return AudioContentBlock(type="audio", data=data, mime_type=mime_type)
-    return None
-
-
-def _content_blocks(
-    message: Any,
-) -> list[TextContentBlock | ImageContentBlock | AudioContentBlock]:
-    """Convert normalized user-message content into ACP blocks.
-
-    Reasoning blocks are not expected on user messages. They have no ACP
-    equivalent here and are dropped.
-    """
-    return [block for item in message.content_blocks if (block := _content_block(item))]
-
-
-def _visible_reasoning(block: Mapping[str, Any]) -> str | None:
-    """Return reasoning text a provider exposed in plaintext, or `None`.
-
-    Redacted or encrypted reasoning arrives as a `non_standard` block with no
-    `reasoning` string, so it never returns here. Whitespace is kept: reasoning
-    streams one delta at a time, and a delta that holds only a space or a line
-    break carries the word and paragraph breaks of the finished thought.
-    """
-    reasoning = block.get("reasoning")
-    if block.get("type") != "reasoning" or not isinstance(reasoning, str):
-        return None
-    return reasoning or None
-
-
-def _content_updates(
-    message: Any,
-    message_id: str | None = None,
-) -> list[AgentMessageChunk | AgentThoughtChunk]:
-    """Convert normalized assistant content into ordered ACP updates.
-
-    Both the live stream and session replay project through this function, so
-    block ordering and block-type support cannot drift between them. Live
-    chunks carry no message ID; replay passes the persisted one.
-    """
-    if message.additional_kwargs.get("lc_source") == "local_context":
-        return []
-    updates: list[AgentMessageChunk | AgentThoughtChunk] = []
-    for block in message.content_blocks:
-        if reasoning := _visible_reasoning(block):
-            updates.append(
-                AgentThoughtChunk(
-                    session_update="agent_thought_chunk",
-                    content=TextContentBlock(type="text", text=reasoning),
-                    message_id=message_id,
-                )
-            )
-        elif content := _content_block(block):
-            updates.append(
-                AgentMessageChunk(
-                    session_update="agent_message_chunk",
-                    content=content,
-                    message_id=message_id,
-                )
-            )
-    return updates
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,7 +435,7 @@ class AgentServerACP(ACPAgent):
         update = AgentMessageChunk(
             session_update="agent_message_chunk", content=TextContentBlock(type="text", text=text)
         )
-        await self._conn.session_update(session_id=session_id, update=update, source="DeepAgent")
+        await self._send(session_id, update)
 
     def _all_tasks_completed(self, plan: list[dict[str, Any]]) -> bool:
         """Check if all tasks in a plan are completed.
@@ -532,229 +457,24 @@ class AgentServerACP(ACPAgent):
         Args:
             session_id: The session ID
         """
-        update = AgentPlanUpdate(
-            session_update="plan",
-            entries=[],
-        )
-        await self._conn.session_update(
-            session_id=session_id,
-            update=update,
-            source="DeepAgent",
-        )
+        await self._send(session_id, _plan_update([]))
         # Clear the stored plan for this session
         self._session_plans[session_id] = []
 
-    async def _handle_todo_update(
-        self,
-        session_id: str,
-        todos: list[dict[str, Any]],
-        *,
-        log_plan: bool = True,
-    ) -> None:
-        """Handle todo list updates from write_todos tool.
+    async def _send(self, session_id: str, update: Any) -> None:  # any ACP session update
+        """Send one session update to the client."""
+        await self._conn.session_update(session_id=session_id, update=update, source="DeepAgent")
 
-        Args:
-            session_id: The session ID
-            todos: List of todo dictionaries with 'content' and 'status' fields
-            log_plan: Whether to log the plan as a visible text message
-        """
-        # Convert todos to PlanEntry objects
-        entries = []
-        for todo in todos:
-            # Extract fields from todo dict
-            content = todo.get("content", "")
-            status = todo.get("status", "pending")
+    async def _send_all(self, session_id: str, updates: Iterable[Any]) -> None:
+        """Send session updates one at a time, taking each only once the last is sent."""
+        for update in updates:
+            await self._send(session_id, update)
 
-            # Validate and cast status to PlanEntryStatus
-            if status not in ("pending", "in_progress", "completed"):
-                status = "pending"
-
-            # Create PlanEntry with default priority of "medium"
-            entry = PlanEntry(
-                content=content,
-                status=status,
-                priority="medium",
-            )
-            entries.append(entry)
-
-        # Send plan update notification
-        update = AgentPlanUpdate(
-            session_update="plan",
-            entries=entries,
-        )
-        await self._conn.session_update(
-            session_id=session_id,
-            update=update,
-            source="DeepAgent",
-        )
-
-        # Optionally send a visible text message showing the plan
-        if log_plan:
-            plan_text = "## Plan\n\n"
-            for i, todo in enumerate(todos, 1):
-                content = todo.get("content", "")
-                plan_text += f"{i}. {content}\n"
-
-            await self._log_text(session_id=session_id, text=plan_text)
-
-    async def _process_tool_call_chunks(
-        self,
-        session_id: str,
-        message_chunk: Any,
-        active_tool_calls: dict,
-        tool_call_accumulator: dict,
-    ) -> None:
-        """Process tool call chunks and start tool calls when complete."""
-        if (
-            not isinstance(message_chunk, str)
-            and hasattr(message_chunk, "tool_call_chunks")
-            and message_chunk.tool_call_chunks
-        ):
-            for chunk in message_chunk.tool_call_chunks:
-                chunk_id = chunk.get("id")
-                chunk_name = chunk.get("name")
-                chunk_args = chunk.get("args", "")
-                chunk_index = chunk.get("index", 0)
-
-                # Initialize accumulator for this index if we have id and name
-                is_new_tool_call = (
-                    chunk_index not in tool_call_accumulator
-                    or chunk_id != tool_call_accumulator[chunk_index].get("id")
-                )
-                if chunk_id and chunk_name and is_new_tool_call:
-                    tool_call_accumulator[chunk_index] = {
-                        "id": chunk_id,
-                        "name": chunk_name,
-                        "args_str": "",
-                    }
-
-                # Accumulate args string chunks using index
-                if chunk_args and chunk_index in tool_call_accumulator:
-                    tool_call_accumulator[chunk_index]["args_str"] += chunk_args
-
-            # After processing chunks, try to start any tool calls with complete args
-            for _index, acc in list(tool_call_accumulator.items()):
-                tool_id = acc.get("id")
-                tool_name = acc.get("name")
-                args_str = acc.get("args_str", "")
-
-                # Only start if we haven't started yet and have parseable args
-                if tool_id and tool_id not in active_tool_calls and args_str:
-                    try:
-                        tool_args = json.loads(args_str)
-
-                        # Mark as started and store args for later reference
-                        active_tool_calls[tool_id] = {
-                            "name": tool_name,
-                            "args": tool_args,
-                        }
-
-                        # Create the appropriate tool call start
-                        update = self._create_tool_call_start(tool_id, tool_name, tool_args)
-
-                        await self._conn.session_update(
-                            session_id=session_id,
-                            update=update,
-                            source="DeepAgent",
-                        )
-
-                        # If this is write_todos, send the plan update immediately
-                        if tool_name == "write_todos" and isinstance(tool_args, dict):
-                            todos = tool_args.get("todos", [])
-                            await self._handle_todo_update(session_id, todos, log_plan=False)
-                    except json.JSONDecodeError:
-                        pass
-
-    def _create_tool_call_start(
-        self, tool_id: str, tool_name: str, tool_args: dict[str, Any]
-    ) -> ToolCallStart:
-        """Create a tool call update based on tool type and arguments."""
-        kind_map: dict[str, ToolKind] = {
-            "read_file": "read",
-            "edit_file": "edit",
-            "write_file": "edit",
-            "ls": "search",
-            "glob": "search",
-            "grep": "search",
-            "execute": "execute",
-        }
-        tool_kind = kind_map.get(tool_name, "other")
-
-        # Determine title and create appropriate update based on tool type
-        if tool_name == "read_file" and isinstance(tool_args, dict):
-            path = tool_args.get("file_path")
-            title = f"Read `{path}`" if path else tool_name
-            return ToolCallStart(
-                session_update="tool_call",
-                tool_call_id=tool_id,
-                title=title,
-                kind=tool_kind,
-                status="pending",
-                raw_input=tool_args,
-            )
-        if tool_name == "edit_file" and isinstance(tool_args, dict):
-            path = tool_args.get("file_path", "")
-            old_string = tool_args.get("old_string", "")
-            new_string = tool_args.get("new_string", "")
-            title = f"Edit `{path}`" if path else tool_name
-
-            # Only create diff if we have both old and new strings
-            if path and old_string and new_string:
-                diff_content = FileEditToolCallContent(
-                    type="diff",
-                    path=path,
-                    new_text=new_string,
-                    old_text=old_string,
-                )
-                return ToolCallStart(
-                    session_update="tool_call",
-                    tool_call_id=tool_id,
-                    title=title,
-                    kind="edit",
-                    status="pending",
-                    content=[diff_content],
-                    locations=[ToolCallLocation(path=path)],
-                    raw_input={"path": path, "content": diff_content},
-                )
-            # Fallback to generic tool call if data incomplete
-            return ToolCallStart(
-                session_update="tool_call",
-                tool_call_id=tool_id,
-                title=title,
-                kind=tool_kind,
-                status="pending",
-                raw_input=tool_args,
-            )
-        if tool_name == "write_file" and isinstance(tool_args, dict):
-            path = tool_args.get("file_path")
-            title = f"Write `{path}`" if path else tool_name
-            return ToolCallStart(
-                session_update="tool_call",
-                tool_call_id=tool_id,
-                title=title,
-                kind=tool_kind,
-                status="pending",
-                raw_input=tool_args,
-            )
-        if tool_name == "execute" and isinstance(tool_args, dict):
-            command = tool_args.get("command", "")
-            return ToolCallStart(
-                session_update="tool_call",
-                tool_call_id=tool_id,
-                title=command or "Execute command",
-                kind=tool_kind,
-                status="pending",
-                raw_input=tool_args,
-            )
-        title = tool_name
-        return ToolCallStart(
-            session_update="tool_call",
-            tool_call_id=tool_id,
-            title=title,
-            kind=tool_kind,
-            status="pending",
-            raw_input=tool_args,
-        )
+    async def _fail_open_tool_calls(self, session_id: str, turn: _Turn) -> None:
+        """Close every tool call left open when a turn ends."""
+        for update in _fail_open_calls(turn.calls):
+            with contextlib.suppress(Exception):
+                await self._send(session_id, update)
 
     def _initialize_session_options(self, session_id: str) -> None:
         """Initialize mode and model state for a new or loaded session."""
@@ -827,109 +547,8 @@ class AgentServerACP(ACPAgent):
         agent: CompiledStateGraph,
     ) -> None:
         """Replay persisted conversation entries before `session/load` returns."""
-        snapshots = [
-            snapshot
-            async for snapshot in agent.aget_state_history(self._session_config(session_id))
-        ]
-        messages: dict[str, Any] = {}
-        for snapshot in reversed(snapshots):
-            for message in snapshot.values.get("messages", []):
-                messages[message.id] = message
-
-        active_tool_calls: dict[str, dict[str, Any]] = {}
-        for message in messages.values():
-            if message.type == "human":
-                await self._replay_human_message(session_id, message.id, message)
-            elif message.type == "ai":
-                await self._replay_ai_message(session_id, message.id, message, active_tool_calls)
-            elif message.type == "tool":
-                await self._replay_tool_message(session_id, message, active_tool_calls)
-
-    async def _replay_human_message(
-        self,
-        session_id: str,
-        message_id: str,
-        message: Any,
-    ) -> None:
-        """Replay one persisted user message."""
-        if message.additional_kwargs.get("lc_source") == "local_context":
-            return
-        for block in _content_blocks(message):
-            await self._conn.session_update(
-                session_id=session_id,
-                update=UserMessageChunk(
-                    session_update="user_message_chunk",
-                    content=block,
-                    message_id=message_id,
-                ),
-                source="DeepAgent",
-            )
-
-    async def _replay_ai_message(
-        self,
-        session_id: str,
-        message_id: str,
-        message: Any,
-        active_tool_calls: dict[str, dict[str, Any]],
-    ) -> None:
-        """Replay one persisted assistant message and its tool calls."""
-        for update in _content_updates(message, message_id):
-            await self._conn.session_update(
-                session_id=session_id,
-                update=update,
-                source="DeepAgent",
-            )
-        for tool_call in message.tool_calls:
-            tool_id = tool_call.get("id")
-            if tool_id is None:
-                continue
-            tool_name = tool_call["name"]
-            tool_args = tool_call["args"]
-            active_tool_calls[tool_id] = {"name": tool_name, "args": tool_args}
-            await self._conn.session_update(
-                session_id=session_id,
-                update=self._create_tool_call_start(tool_id, tool_name, tool_args),
-                source="DeepAgent",
-            )
-            if tool_name == "write_todos":
-                await self._handle_todo_update(
-                    session_id,
-                    tool_args.get("todos", []),
-                    log_plan=False,
-                )
-
-    async def _replay_tool_message(
-        self,
-        session_id: str,
-        message: Any,
-        active_tool_calls: dict[str, dict[str, Any]],
-    ) -> None:
-        """Replay one persisted tool result."""
-        tool_info = active_tool_calls.get(message.tool_call_id)
-        if tool_info is None or tool_info["name"] == "edit_file":
-            return
-        content = "".join(
-            block["text"] for block in message.content_blocks if block.get("type") == "text"
-        )
-        if tool_info["name"] == "execute":
-            content = format_execute_result(
-                command=str(tool_info["args"].get("command", "")),
-                result=content,
-            )
-        await self._conn.session_update(
-            session_id=session_id,
-            update=ToolCallProgress(
-                session_update="tool_call_update",
-                tool_call_id=message.tool_call_id,
-                status="failed" if message.status == "error" else "completed",
-                content=[
-                    ContentToolCallContent(
-                        type="content", content=TextContentBlock(type="text", text=content)
-                    )
-                ],
-            ),
-            source="DeepAgent",
-        )
+        history = agent.aget_state_history(self._session_config(session_id))
+        await self._send_all(session_id, _replay_updates(await _history_messages(history)))
 
     def _forget_session(self, session_id: str) -> None:
         """Discard state created while validating a session."""
@@ -956,7 +575,7 @@ class AgentServerACP(ACPAgent):
             self._agent = self._agent_factory(context)
         self._agent_session_id = session_id
 
-    async def prompt(  # noqa: C901, PLR0912, PLR0915  # ty: ignore[invalid-method-override]  # Complex streaming handler; keeps public positional order, ACP calls by keyword
+    async def prompt(  # ty: ignore[invalid-method-override]  # keeps public positional order; ACP calls by keyword
         self,
         prompt: list[
             TextContentBlock
@@ -986,176 +605,113 @@ class AgentServerACP(ACPAgent):
         # Reset cancellation flag for new prompt
         self._cancelled_sessions.discard(session_id)
 
-        # Convert ACP content blocks to LangChain multimodal content format
-        content_blocks = []
-
-        for block in prompt:
-            if isinstance(block, TextContentBlock):
-                content_blocks.extend(convert_text_block_to_content_blocks(block))
-            elif isinstance(block, ImageContentBlock):
-                content_blocks.extend(convert_image_block_to_content_blocks(block))
-            elif isinstance(block, AudioContentBlock):
-                content_blocks.extend(convert_audio_block_to_content_blocks(block))
-            elif isinstance(block, ResourceContentBlock):
-                content_blocks.extend(
-                    convert_resource_block_to_content_blocks(block, root_dir=self._cwd)
-                )
-            elif isinstance(block, EmbeddedResourceContentBlock):
-                content_blocks.extend(convert_embedded_resource_block_to_content_blocks(block))
-        # Stream the deep agent response with multimodal content
+        turn = _Turn()
         config = self._session_config(session_id)
-
-        # Track active tool calls and accumulate chunks by index
-        active_tool_calls = {}
-        tool_call_accumulator = {}  # index -> {id, name, args_str}
-
-        current_state = None
-        user_decisions = []
-
-        while current_state is None or current_state.interrupts:
-            # Check for cancellation
-            if session_id in self._cancelled_sessions:
-                self._cancelled_sessions.discard(session_id)  # Reset for next prompt
-                return PromptResponse(stop_reason="cancelled")
-
-            pending_interrupts: Sequence[Interrupt] = ()
-            async for stream_chunk in agent.astream(
-                Command(resume={"decisions": user_decisions})
-                if user_decisions
-                else {"messages": [{"role": "user", "content": content_blocks}]},
-                config=config,
-                stream_mode=["messages", "updates"],
-                subgraphs=True,
-            ):
-                _expected_len = 3  # (namespace, stream_mode, data)
-                if not isinstance(stream_chunk, tuple) or len(stream_chunk) != _expected_len:
-                    continue
-
-                _namespace, stream_mode, data = stream_chunk
-                # Check for cancellation during streaming
+        graph_input: Any = {
+            "messages": [{"role": "user", "content": _prompt_content(prompt, self._cwd)}]
+        }
+        try:
+            while True:
+                interrupts = await self._stream(session_id, agent, graph_input, config, turn)
+                if interrupts and session_id not in self._cancelled_sessions:
+                    decisions = await self._handle_interrupts(
+                        current_state=await agent.aget_state(config),
+                        session_id=session_id,
+                        pending_interrupts=interrupts,
+                    )
+                    graph_input = Command(resume={"decisions": decisions})
+                # Checked again after a permission answer, so a cancel never resumes the graph.
                 if session_id in self._cancelled_sessions:
-                    self._cancelled_sessions.discard(session_id)  # Reset for next prompt
+                    self._cancelled_sessions.discard(session_id)
+                    # The client marks open calls cancelled itself; `failed` would overwrite that.
+                    turn.calls.clear()
                     return PromptResponse(stop_reason="cancelled")
+                if not interrupts:
+                    return PromptResponse(stop_reason=turn.stop_reason)
+        except ModelRefusalError:
+            # Deep Agents raises on a refusal block; its text has already streamed.
+            return PromptResponse(stop_reason="refusal")
+        finally:
+            # Also closes calls a graph ended without running, such as after a hook jumps to end.
+            await self._fail_open_tool_calls(session_id, turn)
 
-                if stream_mode == "updates":
-                    updates = data
-                    if isinstance(updates, dict) and "__interrupt__" in updates:
-                        interrupt_objs = updates.get("__interrupt__")
-                        if interrupt_objs:
-                            for interrupt_obj in interrupt_objs:
-                                interrupt_value = interrupt_obj.value
-                                if not isinstance(interrupt_value, dict):
-                                    raise RequestError(
-                                        -32600,
-                                        (
-                                            "ACP limitation: this agent raised a free-form "
-                                            "LangGraph interrupt(), which ACP cannot display.\n\n"
-                                            "ACP only supports human-in-the-loop permission "
-                                            "prompts with a fixed set of decisions "
-                                            "(approve/reject/edit).\n"
-                                            "Spec: https://agentclientprotocol.com/protocol/overview\n\n"
-                                            "Fix: use LangChain HumanInTheLoopMiddleware-style "
-                                            "interrupts (action_requests/review_configs).\n"
-                                            "Docs: https://docs.langchain.com/oss/python/langchain/"
-                                            "human-in-the-loop\n\n"
-                                            "This is a protocol limitation, not a bug in the agent."
-                                        ),
-                                        {"interrupt_value": interrupt_value},
-                                    )
+    async def _stream(
+        self,
+        session_id: str,
+        agent: CompiledStateGraph,
+        graph_input: Any,  # graph input or resume `Command`
+        config: RunnableConfig,
+        turn: _Turn,
+    ) -> list[Interrupt]:
+        """Stream one graph run to the client and return the interrupts it raised."""
+        interrupts: list[Interrupt] = []
+        async for chunk in agent.astream(
+            graph_input,
+            config=config,
+            stream_mode=["messages", "updates"],
+            subgraphs=True,
+        ):
+            if session_id in self._cancelled_sessions:
+                break
+            if not isinstance(chunk, tuple) or len(chunk) != 3:  # noqa: PLR2004  # (namespace, mode, data)
+                continue
+            namespace, stream_mode, data = chunk
+            if stream_mode == "updates":
+                await self._handle_updates(session_id, turn, tuple(namespace), data, interrupts)
+            else:
+                await self._handle_message(session_id, turn, tuple(namespace), data)
+        return interrupts
 
-                            # The checkpoint backing this update may not be visible until
-                            # the stream iterator has closed. Defer reading state until
-                            # after leaving the async iterator so persistent checkpointers
-                            # do not return a stale, pre-interrupt snapshot.
-                            pending_interrupts = interrupt_objs
-                            continue
-
-                    for node_name, update in updates.items():
-                        if node_name == "tools" and isinstance(update, dict) and "todos" in update:
-                            todos = update.get("todos", [])
-                            if todos:
-                                await self._handle_todo_update(session_id, todos, log_plan=False)
-
-                    continue
-
-                message_chunk, _metadata = data
-
-                if isinstance(message_chunk, str):
-                    if not _namespace:
-                        await self._log_text(text=message_chunk, session_id=session_id)
-                # Check for tool results (ToolMessage responses)
-                elif hasattr(message_chunk, "type") and message_chunk.type == "tool":
-                    # This is a tool result message
-                    tool_call_id = getattr(message_chunk, "tool_call_id", None)
-                    if (
-                        tool_call_id
-                        and tool_call_id in active_tool_calls
-                        and active_tool_calls[tool_call_id].get("name") != "edit_file"
-                    ):
-                        # Update the tool call with completion status and result
-                        content = getattr(message_chunk, "content", "")
-                        tool_info = active_tool_calls[tool_call_id]
-                        tool_name = tool_info.get("name")
-
-                        # Format execute tool results specially
-                        if tool_name == "execute":
-                            tool_args = tool_info.get("args", {})
-                            command = tool_args.get("command", "")
-                            formatted_content = format_execute_result(
-                                command=command, result=str(content)
-                            )
-                        else:
-                            formatted_content = str(content)
-                        update = ToolCallProgress(
-                            session_update="tool_call_update",
-                            tool_call_id=tool_call_id,
-                            status="completed",
-                            content=[
-                                ContentToolCallContent(
-                                    type="content",
-                                    content=TextContentBlock(type="text", text=formatted_content),
-                                )
-                            ],
-                        )
-                        await self._conn.session_update(
-                            session_id=session_id, update=update, source="DeepAgent"
-                        )
-
-                # Only the top-level graph reports to the client. Subagent text
-                # and reasoning stay internal.
-                elif not _namespace:
-                    for update in _content_updates(message_chunk):
-                        await self._conn.session_update(
-                            session_id=session_id,
-                            update=update,
-                            source="DeepAgent",
-                        )
-
-                # Emitted after the content above so a chunk that carries both
-                # keeps the block order that session replay uses.
-                await self._process_tool_call_chunks(
-                    session_id,
-                    message_chunk,
-                    active_tool_calls,
-                    tool_call_accumulator,
+    async def _handle_updates(
+        self,
+        session_id: str,
+        turn: _Turn,
+        namespace: tuple[str, ...],
+        updates: Any,  # LangGraph node updates
+        interrupts: list[Interrupt],
+    ) -> None:
+        """Collect interrupts and the tool calls of finished model messages."""
+        if not isinstance(updates, dict):
+            return
+        for interrupt in updates.get("__interrupt__") or ():
+            if not isinstance(interrupt.value, dict):
+                raise RequestError(
+                    -32600, _UNSUPPORTED_INTERRUPT, {"interrupt_value": interrupt.value}
                 )
+            interrupts.append(interrupt)
+        model = updates.get("model")
+        messages = model.get("messages") if isinstance(model, dict) else None
+        for message in messages if isinstance(messages, list) else ():
+            if getattr(message, "type", None) != "ai":
+                continue
+            await self._send_all(session_id, _start_message_tool_calls(turn.calls, message))
+            if not namespace:
+                turn.stop_reason = _stop_reason(message) or "end_turn"
 
-            # After streaming completes, check if we need to exit the loop
-            # The loop continues while there are interrupts
-            # We get the current state to check the loop condition
-            current_state = await agent.aget_state(config)
-            if pending_interrupts:
-                user_decisions = await self._handle_interrupts(
-                    current_state=current_state,
-                    session_id=session_id,
-                    pending_interrupts=pending_interrupts,
-                )
-                if user_decisions:
-                    # A stale snapshot has no interrupts and would otherwise end
-                    # the loop before the selected decisions can resume the graph.
-                    current_state = None
-
-        return PromptResponse(stop_reason="end_turn")
+    async def _handle_message(
+        self,
+        session_id: str,
+        turn: _Turn,
+        namespace: tuple[str, ...],
+        data: Any,  # (message chunk, metadata) from the messages stream
+    ) -> None:
+        """Forward a streamed message chunk or tool result to the client."""
+        message_chunk, _ = data
+        if isinstance(message_chunk, str):
+            if not namespace:
+                await self._log_text(text=message_chunk, session_id=session_id)
+            return
+        if getattr(message_chunk, "type", None) == "tool":
+            await self._send_all(session_id, _finish_tool_call(turn.calls, message_chunk))
+            return
+        # Only the top-level graph reports text to the client. Subagent text and
+        # reasoning stay internal; their tool calls are still shown.
+        if not namespace:
+            await self._send_all(session_id, _content_updates(message_chunk))
+        # Emitted after the content above so a chunk that carries both keeps
+        # the block order that session replay uses.
+        started = _start_streamed_tool_calls(turn.chunks, turn.calls, message_chunk, namespace)
+        await self._send_all(session_id, started)
 
     def _execute_permission_key(
         self, session_id: str, tool_args: object

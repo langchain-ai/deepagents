@@ -58,6 +58,16 @@ _TOOL_KINDS: dict[str, ToolKind] = {
 """ACP tool kinds for built-in Deep Agents tools; anything else is `other`."""
 
 
+@dataclass(frozen=True, slots=True)
+class ToolCallDisplay:
+    """How to show one tool call instead of the default; see `tool_call_display`."""
+
+    title: str | None = None
+    """Replaces the default title, which is the tool's name for most tools."""
+    meta: Mapping[str, Any] | None = None
+    """Sent as the call's ACP `_meta`."""
+
+
 @dataclass
 class _ToolCall:
     """A tool call the client has been told about during one turn."""

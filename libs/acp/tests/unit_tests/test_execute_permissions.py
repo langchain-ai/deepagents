@@ -40,6 +40,9 @@ class ExecuteGate:
         value = {"action_requests": [{"name": "execute", "args": self.args}]}
         yield ((), "updates", {"__interrupt__": (Interrupt(value=value, id="gate"),)})
 
+    async def aget_state(self, config: Any) -> Any:
+        return None
+
 
 class GatedServer(AgentServerACP):
     """A server whose sessions all run one `ExecuteGate`."""
@@ -153,7 +156,12 @@ async def test_argument_key_order_does_not_change_command(server: GatedServer) -
 
 @pytest.mark.parametrize(
     ("attribute", "value"),
-    [("cwd", "/other"), ("mode", "different"), ("model", "other")],
+    [
+        ("cwd", "/other"),
+        ("mode", "different"),
+        ("model", "other"),
+        ("options", {"effort": "high"}),
+    ],
 )
 async def test_changed_session_context_requires_approval(
     server: GatedServer, attribute: str, value: object

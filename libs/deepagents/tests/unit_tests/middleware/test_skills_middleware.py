@@ -259,6 +259,34 @@ Content
     assert result is None
 
 
+def test_parse_skill_metadata_null_fields() -> None:
+    """A frontmatter key with no value is missing, not the string "None"."""
+    content = """---
+name:
+description: Test skill
+---
+Content
+"""
+    assert _parse_skill_metadata(content, "/skills/test/SKILL.md", "test") is None
+
+    content = """---
+name: test-skill
+description: Test skill
+license:
+compatibility:
+metadata:
+  include_tools:
+  owner: team
+---
+Content
+"""
+    result = _parse_skill_metadata(content, "/skills/test-skill/SKILL.md", "test-skill")
+    assert result is not None
+    assert result["license"] is None
+    assert result["compatibility"] is None
+    assert result["metadata"] == {"owner": "team"}
+
+
 def test_parse_skill_metadata_description_truncation(caplog: pytest.LogCaptureFixture) -> None:
     """Test _parse_skill_metadata truncates long descriptions with an actionable warning."""
     long_description = "A" * (MAX_SKILL_DESCRIPTION_LENGTH + 100)

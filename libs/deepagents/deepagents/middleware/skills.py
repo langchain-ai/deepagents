@@ -457,6 +457,13 @@ def _parse_allowed_tools(raw_tools: object, skill_path: str) -> list[str]:
     return []
 
 
+def _frontmatter_str(value: object) -> str:
+    """Return a frontmatter field as a stripped string, with null as empty."""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
 def _parse_skill_metadata(
     content: str,
     skill_path: str,
@@ -499,8 +506,10 @@ def _parse_skill_metadata(
         logger.warning("Skipping %s: frontmatter is not a mapping", skill_path)
         return None
 
-    name = str(frontmatter_data.get("name", "")).strip()
-    description = str(frontmatter_data.get("description", "")).strip()
+    # A key present with no value parses as None; str(None) would turn a
+    # missing name into the literal string "None" and load the skill anyway.
+    name = _frontmatter_str(frontmatter_data.get("name"))
+    description = _frontmatter_str(frontmatter_data.get("description"))
     if not name or not description:
         logger.warning("Skipping %s: missing required 'name' or 'description'", skill_path)
         return None
@@ -532,7 +541,7 @@ def _parse_skill_metadata(
 
     allowed_tools = _parse_allowed_tools(frontmatter_data.get("allowed-tools"), skill_path)
 
-    compatibility_str = str(frontmatter_data.get("compatibility", "")).strip() or None
+    compatibility_str = _frontmatter_str(frontmatter_data.get("compatibility")) or None
     if compatibility_str and len(compatibility_str) > MAX_SKILL_COMPATIBILITY_LENGTH:
         logger.warning(
             "Skill compatibility in %s is %d characters, over the Agent Skills "
@@ -551,7 +560,7 @@ def _parse_skill_metadata(
         description=description_str,
         path=skill_path,
         metadata=_validate_metadata(frontmatter_data.get("metadata", {}), skill_path),
-        license=str(frontmatter_data.get("license", "")).strip() or None,
+        license=_frontmatter_str(frontmatter_data.get("license")) or None,
         compatibility=compatibility_str,
         allowed_tools=allowed_tools,
     )
@@ -591,7 +600,7 @@ def _validate_metadata(
             skill_path,
             include_tools,
         )
-    return {str(k): str(v) for k, v in raw.items()}
+    return {str(k): str(v) for k, v in raw.items() if v is not None}
 
 
 def _format_skill_annotations(skill: SkillMetadata) -> str:

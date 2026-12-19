@@ -2,6 +2,23 @@
 
 # Deep Agents Changelog
 
+## [0.7.54](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.53...deepagents==0.7.54) (2026-12-19)
+
+
+### Bug Fixes
+
+* **sdk:** keep CRLF files editable and greppable across backends ([#8553](https://github.com/langchain-ai/deepagents/issues/8553)) ([2cb1fa6](https://github.com/langchain-ai/deepagents/commit/2cb1fa67a5872e0f74b1fb95e3d6973fab76ba12))
+* **sdk:** reject null characters in file paths ([#8122](https://github.com/langchain-ai/deepagents/issues/8122)) ([2d5ed5e](https://github.com/langchain-ai/deepagents/commit/2d5ed5e7454ec9d825f3b9f37846b6eb5a32541c))
+* **sdk:** stop shortening `write_file` and `edit_file` arguments by default ([#8463](https://github.com/langchain-ai/deepagents/issues/8463)) ([e81a51f](https://github.com/langchain-ai/deepagents/commit/e81a51f7c3e016c5f7adc62bc1dfd0d246e2f126))
+
+### Dependencies
+
+- `langchain`: `>=1.6.0,<2.0.0` → `>=1.7.0,<2.0.0`
+- `langchain-aws`: `>=1.10.3,<2.0.0` → `>=1.10.4,<2.0.0` (`aws` extra)
+- `langchain-core`: `>=1.9.4,<2.0.0` → `>=1.9.5,<2.0.0`
+- `langgraph`: `>=1.3.3,<2.0.0` → `>=1.3.4,<2.0.0`
+- `langsmith`: `>=0.16.12` → `>=0.17.0`
+
 ## [0.7.53](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.52...deepagents==0.7.53) (2026-12-14)
 
 ### Bug Fixes

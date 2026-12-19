@@ -13,7 +13,10 @@ sequence of session updates:
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator  # noqa: TC003  # pydantic resolves `messages` at runtime
+from collections.abc import (  # noqa: TC003  # resolved at runtime by pydantic and `AgentSource`
+    Callable,
+    Iterator,
+)
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -34,8 +37,10 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 
-from deepagents_acp.server import AgentServerACP
+from deepagents_acp.server import AgentServerACP, AgentSessionContext
 from tests.chat_model import GenericFakeChatModel
+
+AgentSource = CompiledStateGraph | Callable[[AgentSessionContext], CompiledStateGraph]
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -207,9 +212,9 @@ class Harness:
     client: RecordingClient
 
     @classmethod
-    def start(cls, agent: CompiledStateGraph) -> Harness:
-        """Connect a server to a recording client."""
-        server = AgentServerACP(agent=agent)
+    def start(cls, agent: AgentSource, **server_options: Any) -> Harness:
+        """Connect a server to a recording client; `server_options` go to the server."""
+        server = AgentServerACP(agent=agent, **server_options)
         client = RecordingClient()
         server.on_connect(client)
         return cls(server=server, client=client)

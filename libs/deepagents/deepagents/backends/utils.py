@@ -731,8 +731,9 @@ def perform_string_replacement(
 ) -> tuple[str, int] | str:
     """Perform string replacement with occurrence validation.
 
-    `old_string` is matched exactly first. If it is absent and either side has
-    CR line breaks, matching retries against the LF-normalized text that read
+    `old_string` is matched exactly first. A leading LF in a CRLF file must
+    match the whole line break. In that case, or if an exact match fails and
+    either side has CR line breaks, use the LF-normalized text that read
     tools return. In a file whose every line break is CRLF, line breaks the
     edit inserts are written as CRLF; a normalized match in any other file
     returns LF line breaks.
@@ -750,7 +751,9 @@ def perform_string_replacement(
         return EMPTY_OLD_STRING_ERROR
 
     crlf = _is_crlf_only(content)
-    if old_string in content or ("\r" not in content and "\r" not in old_string):
+    # A raw match starting at the LF would leave the preceding CR behind.
+    splits_crlf = crlf and old_string.startswith("\n")
+    if not splits_crlf and (old_string in content or ("\r" not in content and "\r" not in old_string)):
         if crlf:
             new_string = _normalize_newlines(new_string).replace("\n", "\r\n")
         return _replace_exact(content, old_string, new_string, replace_all=replace_all)

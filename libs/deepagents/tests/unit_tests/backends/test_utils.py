@@ -547,6 +547,15 @@ class TestPerformStringReplacement:
         result = perform_string_replacement("a\r\nb\r\n", "b", "b\nc")
         assert result == ("a\r\nb\r\nc\r\n", 1)
 
+    def test_leading_lf_matches_whole_crlf(self) -> None:
+        """A match starting at a line break must not leave a stray carriage return."""
+        result = perform_string_replacement("a\r\nb\r\n", "\nb", "\nB")
+        assert result == ("a\r\nB\r\n", 1)
+
+    def test_replace_all_joins_crlf_lines(self) -> None:
+        result = perform_string_replacement("a\r\nb\r\nc", "\n", " ", replace_all=True)
+        assert result == ("a b c", 2)
+
     def test_crlf_duplicates_count_as_ambiguous(self) -> None:
         result = perform_string_replacement("x\r\ny\r\nx\r\ny\r\n", "x\ny", "z")
         assert isinstance(result, str)

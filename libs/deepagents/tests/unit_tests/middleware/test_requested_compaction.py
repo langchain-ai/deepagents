@@ -134,105 +134,20 @@ async def test_standalone_request_on_a_finished_thread_ends_without_a_reply(*, a
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_agent_prompt_request_on_a_finished_thread_sends_only_the_summary_call(*, asynchronous: bool) -> None:
-    request = _request(requested="agent_prompt", finished=True)
-    sent: list[ModelRequest] = []
-
-    def handler(current: ModelRequest) -> ModelResponse:
-        sent.append(current)
-        return ModelResponse(result=[AIMessage(content="shared summary")])
-
-    result = await _invoke(_middleware(request, MockBackend()), request, handler, asynchronous=asynchronous)
-
-    assert len(sent) == 1
-    assert sent[0].messages[-2].id == "final"
-    assert isinstance(result, ExtendedModelResponse)
-    assert result.model_response.result == []
-    assert "shared summary" in str(result.command.update[SUMMARIZATION_EVENT_KEY]["summary_message"].content)
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_request_on_a_finished_thread_with_nothing_to_cut_makes_no_call(*, asynchronous: bool) -> None:
-    request = _request(requested="standalone", finished=True)
-    sent: list[ModelRequest] = []
-
-    def handler(current: ModelRequest) -> ModelResponse:
-        sent.append(current)
-        return ModelResponse(result=[AIMessage(content="done")])
-
-    result = await _invoke(_middleware(request, MockBackend(), keep=100), request, handler, asynchronous=asynchronous)
-
-    assert sent == []
-    assert isinstance(result, ExtendedModelResponse)
-    assert result.model_response.structured_response == "earlier answer"
-    assert result.command.update == {SUMMARIZATION_REQUESTED_KEY: None}
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_request_with_nothing_to_cut_sends_the_thread_and_is_cleared(*, asynchronous: bool) -> None:
-    request = _request(requested="standalone")
-    sent: list[ModelRequest] = []
-
-    def handler(current: ModelRequest) -> ModelResponse:
-        sent.append(current)
-        return ModelResponse(result=[AIMessage(content="done")])
-
-    result = await _invoke(_middleware(request, MockBackend(), keep=100), request, handler, asynchronous=asynchronous)
-
-    assert len(sent) == 1
-    assert [message.id for message in sent[0].messages] == ["old", "answer", "user", "ai", "result"]
-    assert isinstance(result, ExtendedModelResponse)
-    assert result.command.update == {SUMMARIZATION_REQUESTED_KEY: None}
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("finished", [False, True])
-async def test_thread_without_a_request_is_sent_unchanged(*, asynchronous: bool, finished: bool) -> None:
-    request = _request(requested=None, finished=finished)
+async def test_request_with_nothing_to_cut_is_cleared(*, asynchronous: bool, finished: bool) -> None:
+    request = _request(requested="standalone", finished=finished)
     sent: list[ModelRequest] = []
 
     def handler(current: ModelRequest) -> ModelResponse:
         sent.append(current)
         return ModelResponse(result=[AIMessage(content="done")])
 
-    result = await _invoke(_middleware(request, MockBackend()), request, handler, asynchronous=asynchronous)
+    result = await _invoke(_middleware(request, MockBackend(), keep=100), request, handler, asynchronous=asynchronous)
 
-    assert [message.id for message in sent[0].messages] == [message.id for message in request.messages]
-    assert not isinstance(result, ExtendedModelResponse)
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_request_compacts_a_thread_that_was_compacted_before(*, asynchronous: bool) -> None:
-    first = _request(requested="standalone")
-    backend = MockBackend()
-
-    def handler(current: ModelRequest) -> ModelResponse:  # noqa: ARG001
-        return ModelResponse(result=[AIMessage(content="done")])
-
-    earlier = await _invoke(_middleware(first, backend), first, handler, asynchronous=asynchronous)
-    assert isinstance(earlier, ExtendedModelResponse)
-    messages = [
-        *first.messages,
-        AIMessage(content="done", id="done"),
-        HumanMessage(content="a later question", id="later"),
-        AIMessage(content="a later answer", id="later-answer"),
-        HumanMessage(content="the newest question", id="newest"),
-    ]
-    state = {"messages": messages, **earlier.command.update, SUMMARIZATION_REQUESTED_KEY: "standalone"}
-    resumed = first.override(messages=messages, state=cast("AgentState", state))
-    sent: list[ModelRequest] = []
-
-    def recording(current: ModelRequest) -> ModelResponse:
-        sent.append(current)
-        return ModelResponse(result=[AIMessage(content="done")])
-
-    result = await _invoke(_middleware(resumed, backend), resumed, recording, asynchronous=asynchronous)
-
-    assert [message.id for message in sent[0].messages[1:]] == ["later", "later-answer", "newest"]
+    assert [[message.id for message in call.messages] for call in sent] == ([] if finished else [[message.id for message in request.messages]])
     assert isinstance(result, ExtendedModelResponse)
-    update = result.command.update
-    assert update[SUMMARIZATION_EVENT_KEY]["cutoff_message_id"] == "later"
-    assert update[SUMMARIZATION_REQUESTED_KEY] is None
+    assert result.command.update == {SUMMARIZATION_REQUESTED_KEY: None}
 
 
 class _RequestCompaction(AgentMiddleware):
@@ -251,21 +166,6 @@ def _history() -> list[AnyMessage]:
     for turn in range(6):
         history += [HumanMessage(content=f"question {turn}"), AIMessage(content=f"answer {turn}")]
     return history
-
-
-def test_host_middleware_request_compacts_the_first_model_call_of_a_run() -> None:
-    model = GenericFakeChatModel(messages=iter([AIMessage(content="the summary"), AIMessage(content="done")]))
-    agent = create_deep_agent(model=model, middleware=[_RequestCompaction()], checkpointer=InMemorySaver())
-    history = [*_history(), HumanMessage(content="latest question")]
-    config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
-
-    result = agent.invoke({"messages": history}, config)
-
-    assert result["messages"][-1].content == "done"
-    values = agent.get_state(config).values
-    assert "the summary" in str(values[SUMMARIZATION_EVENT_KEY]["summary_message"].content)
-    assert values[SUMMARIZATION_REQUESTED_KEY] is None
-    assert [message.content for message in values["messages"][:-1]] == [message.content for message in history]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

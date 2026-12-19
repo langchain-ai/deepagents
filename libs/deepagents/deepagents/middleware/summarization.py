@@ -190,10 +190,8 @@ SUMMARIZATION_SESSION_ID_KEY = "_summarization_session_id"
 SUMMARIZATION_REQUESTED_KEY = "_summarization_requested"
 """State key a host sets from `before_agent` or `before_model` to compact on the next model call.
 
-`"agent_prompt"` continues the agent's cached request; `"standalone"` uses the
-standalone summary prompt, for when that cache has likely expired. If the thread
-ends in the agent's reply, the run ends after the summary. The key is cleared in
-the same update, and graph input cannot set it.
+`"standalone"` skips reusing the agent's cached request. If the thread ends in
+the agent's reply, the run ends after the summary.
 """
 
 _BEDROCK_PROVIDERS = frozenset({"bedrock", "bedrock_converse"})
@@ -1865,8 +1863,7 @@ A condensed summary follows:
 
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
-        - A request in `SUMMARIZATION_REQUESTED_KEY` compacts on this call. If
-            the thread ends in the agent's reply, no new reply follows.
+        - A request in `SUMMARIZATION_REQUESTED_KEY` compacts on this call.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.
@@ -2027,8 +2024,7 @@ A condensed summary follows:
 
         - If thresholds say "do not summarize", we still attempt one normal
             model call with the current effective/truncated messages.
-        - A request in `SUMMARIZATION_REQUESTED_KEY` compacts on this call. If
-            the thread ends in the agent's reply, no new reply follows.
+        - A request in `SUMMARIZATION_REQUESTED_KEY` compacts on this call.
         - Recognized provider context errors fall back to summarization and
             offloading large trailing tool results. At most one smaller retry
             is sent, including when the first request was already summarized.

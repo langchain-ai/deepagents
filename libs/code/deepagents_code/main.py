@@ -2043,9 +2043,12 @@ def _auto_install_ripgrep_cli(
         prepend_managed_bin_to_path,
     )
 
-    warn_console.print("Installing ripgrep...")
     try:
-        installed = asyncio.run(ensure_ripgrep())
+        installed = asyncio.run(
+            ensure_ripgrep(
+                on_download=lambda: warn_console.print("Installing ripgrep...")
+            )
+        )
     except ChecksumMismatchError:
         logger.exception(
             "ripgrep auto-install aborted: SHA-256 mismatch on downloaded archive"

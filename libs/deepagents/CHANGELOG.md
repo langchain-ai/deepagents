@@ -2,6 +2,15 @@
 
 # Deep Agents Changelog
 
+## [0.7.54](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.53...deepagents==0.7.54) (2026-12-19)
+
+
+### Bug Fixes
+
+* **sdk:** keep CRLF files editable and greppable across backends ([#8553](https://github.com/langchain-ai/deepagents/issues/8553)) ([2cb1fa6](https://github.com/langchain-ai/deepagents/commit/2cb1fa67a5872e0f74b1fb95e3d6973fab76ba12))
+* **sdk:** reject null characters in file paths ([#8122](https://github.com/langchain-ai/deepagents/issues/8122)) ([2d5ed5e](https://github.com/langchain-ai/deepagents/commit/2d5ed5e7454ec9d825f3b9f37846b6eb5a32541c))
+* **sdk:** stop shortening `write_file` and `edit_file` arguments by default ([#8463](https://github.com/langchain-ai/deepagents/issues/8463)) ([e81a51f](https://github.com/langchain-ai/deepagents/commit/e81a51f7c3e016c5f7adc62bc1dfd0d246e2f126))
+
 ## [0.7.53](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.52...deepagents==0.7.53) (2026-12-14)
 
 ### Bug Fixes

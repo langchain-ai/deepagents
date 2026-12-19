@@ -54,14 +54,25 @@ def ask_judge(prompt: str) -> str:
         return json.load(response)["choices"][0]["message"]["content"]
 
 
+def answer_text(messages: list) -> str:
+    """The final AI message's text: content blocks (reasoning, annotations) reduced to their text, as the essay's grader sees it."""
+    ai = [m for m in messages if isinstance(m, dict) and m.get("type") == "ai"]
+    content = ai[-1].get("content", "") if ai else ""
+    if isinstance(content, list):
+        return "".join(
+            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return str(content)
+
+
 def main() -> None:
     """Grade the agent's answer and count its tool calls."""
     question = json.loads(Path("/tests/question.json").read_text())
-    response = Path("/logs/agent/langgraph.txt").read_text()
+    messages = json.loads(Path("/logs/agent/result.json").read_text()).get("messages", [])
+    response = answer_text(messages)
     correct = (
         ask_judge(judge_prompt(question, response)).strip().lower().startswith("yes")
     )  # as the essay's grader
-    messages = json.loads(Path("/logs/agent/result.json").read_text()).get("messages", [])
     tool_calls = sum(len(m.get("tool_calls") or []) for m in messages if isinstance(m, dict))
     Path("/logs/verifier/reward.json").write_text(
         json.dumps({"reward": int(correct), "tool_calls": tool_calls})

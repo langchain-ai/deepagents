@@ -2,6 +2,19 @@
 
 # Deep Agents Code Changelog
 
+## [0.2.28](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.27...deepagents-code==0.2.28) (2026-12-19)
+
+
+### Features
+
+* **code:** show MCP tool-search split in traces and context views ([#8504](https://github.com/langchain-ai/deepagents/issues/8504)) ([281d81d](https://github.com/langchain-ai/deepagents/commit/281d81d35b12b47f9ace2806f144c3310797cb8d))
+
+
+### Bug Fixes
+
+* **code:** make /context-doctor count what requests actually send ([#8579](https://github.com/langchain-ai/deepagents/issues/8579)) ([144c2f3](https://github.com/langchain-ai/deepagents/commit/144c2f31804a9714da62eb990ee60dc1d065c46d))
+* **code:** show the agent its headless deadline ([#8508](https://github.com/langchain-ai/deepagents/issues/8508)) ([c42e477](https://github.com/langchain-ai/deepagents/commit/c42e4773e799f13c9af27963b8978d00eeffcc76))
+
 ## [0.2.27](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.26...deepagents-code==0.2.27) (2026-12-17)
 
 ### Bug Fixes

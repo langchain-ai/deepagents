@@ -17,6 +17,7 @@ from pydantic import Field
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
+from deepagents_talon.cron.jobs import CronJobStore, CronOrigin, CronSchedule
 from deepagents_talon.effort import ACTIVE_EFFORT
 from deepagents_talon.history.archive import conversation_tools
 from deepagents_talon.history.records import ScanLimitError
@@ -622,6 +623,76 @@ class _PlannerCapableAgent:
 
     async def recover_planner_interrupted(self, conversation_id: str) -> None:
         self.recovered_planner.append(conversation_id)
+
+
+@pytest.mark.parametrize(
+    ("origin", "disable", "expected"),
+    [
+        (CronOrigin("dm-home", "slack", sender_id="owner-1"), False, PLANNER_MESSAGE_QUEUED),
+        (
+            CronOrigin("dm-home", "slack", sender_id="owner-1"),
+            True,
+            "Planner is no longer available for this turn.",
+        ),
+        (
+            CronOrigin("dm-home", "discord", sender_id="owner-1"),
+            False,
+            "Planner is unavailable in this conversation.",
+        ),
+        (
+            CronOrigin("dm-other", "slack", sender_id="owner-1"),
+            False,
+            "Planner is unavailable in this conversation.",
+        ),
+        (
+            CronOrigin("dm-home", "slack", sender_id="other"),
+            False,
+            "Planner is unavailable in this conversation.",
+        ),
+        (CronOrigin("dm-home"), False, "Planner is unavailable in this conversation."),
+    ],
+)
+async def test_scheduled_receipts_require_bound_home(
+    tmp_path: Path, origin: CronOrigin, *, disable: bool, expected: str
+) -> None:
+    config = TalonConfig.from_env({}, base_home=tmp_path)
+    channel = _operator_channel("owner-1")
+    agent = _PlannerCapableAgent()
+    host = TalonHost(config=config, agent=agent, channels=[channel], planner_debounce_seconds=0)
+    replies: list[str] = []
+
+    async def handle_main(request: AgentRequest) -> AgentResult:
+        if disable:
+            await host.receive_message(channel, _dm("owner-1", "/planner off"))
+        with _planner_home_scope(request):
+            replies.append(await message_planner.ainvoke({"message": "Audit complete."}))
+            if replies[0] == PLANNER_MESSAGE_QUEUED:
+                replies.append(await message_planner.ainvoke({"message": "Duplicate receipt."}))
+        return AgentResult(text="Done.")
+
+    agent.on_main = handle_main
+    job = CronJobStore(assistant_id=config.assistant_id, cron_dir=tmp_path / "cron").create_job(
+        prompt="Verify audit.",
+        schedule=CronSchedule.parse("in 5m"),
+        origin=origin,
+    )
+    await host.start()
+    try:
+        await host.receive_message(channel, _dm("owner-1", "/planner on"))
+        assert await host.run_scheduled_job(job) == "Done."
+        if expected == PLANNER_MESSAGE_QUEUED:
+            assert replies == [
+                PLANNER_MESSAGE_QUEUED,
+                "Only one Planner receipt is allowed per delivery turn.",
+            ]
+            await asyncio.wait_for(agent.planner_done.wait(), timeout=2)
+            assert "Audit complete." in agent.planner_requests[-1].text
+            assert "Duplicate receipt." not in agent.planner_requests[-1].text
+        else:
+            assert replies == [expected]
+            assert not agent.planner_requests
+    finally:
+        await host.stop()
 
 
 @pytest.mark.parametrize("work_request", [False, True])

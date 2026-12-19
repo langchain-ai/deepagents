@@ -2249,7 +2249,7 @@ def _question_handler_from_request(request: AgentRequest) -> QuestionHandler | N
 
 @contextlib.contextmanager
 def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
-    """Bind Main Agent Home Conversation Planner context for one turn."""
+    """Bind Main Agent Planner context for one turn."""
     check = (
         request.planner_home_check
         if request is not None and request.metadata.get("trigger") != "cron"
@@ -2258,7 +2258,6 @@ def _planner_home_scope(request: AgentRequest | None) -> Generator[None]:
     handler = (
         None
         if request is None
-        or request.metadata.get("trigger") == "cron"
         or (
             (
                 request.metadata.get("background_delivery")

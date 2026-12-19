@@ -249,9 +249,14 @@ async def test_worker_discovery_excludes_main_only_tools(
         await runtime.stop()
 
 
-async def test_planner_handoff_rejected_for_cron_worker_but_available_at_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("scheduled", [False, True])
+async def test_planner_handoff_rejected_for_cron_worker_but_available_to_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, scheduled: bool
 ) -> None:
+    planner = tmp_path / "planner"
+    planner.mkdir()
+    (planner / "GOALS.md").write_text("Private Planner goal", encoding="utf-8")
+
     async def handoff(message: str) -> str:
         return f"queued: {message}"
 
@@ -268,8 +273,16 @@ async def test_planner_handoff_rejected_for_cron_worker_but_available_at_home(
     runtime = _runtime(tmp_path, monkeypatch, parent, child)
     await runtime.start()
     try:
-        await runtime.invoke(AgentRequest("cron", "Report CI", metadata={"trigger": "cron"}))
+        await runtime.invoke(
+            AgentRequest(
+                "cron",
+                "Report CI",
+                metadata={"trigger": "cron"},
+                planner_message_handler=handoff if scheduled else None,
+            )
+        )
         error = next(m for m in parent._seen[-1] if isinstance(m, ToolMessage))
+        assert ("message_planner" in parent._tools[0]) == scheduled
         assert error.status == "error"
         assert "'message_planner' is unavailable to workers" in error.text
         assert "Omit it" in error.text
@@ -279,11 +292,15 @@ async def test_planner_handoff_rejected_for_cron_worker_but_available_at_home(
             AgentRequest(
                 "home",
                 "Report CI",
+                metadata={"trigger": "cron"} if scheduled else {},
                 planner_home_check=lambda: True,
                 planner_message_handler=handoff,
             )
         )
         assert "message_planner" in parent._tools[-1]
+        assert (
+            any("Private Planner goal" in message.text for message in parent._seen[-1]) != scheduled
+        )
         assert any(m.text == "queued: CI passed" for m in parent._seen[-1])
     finally:
         await runtime.stop()

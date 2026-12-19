@@ -1408,6 +1408,19 @@ class TalonHost:
 
         return send_receipt
 
+    def _scheduled_planner_receipt(self, origin: CronOrigin) -> PlannerMessageHandler | None:
+        binding = self._planner_binding()
+        home = binding.home
+        if home is None or (origin.channel, origin.conversation_id, origin.sender_id) != (
+            home.channel,
+            home.conversation_id,
+            home.sender_id,
+        ):
+            return None
+        return self._planner_turn_handler(
+            binding, unattended=True, is_active=lambda: not self._origin_revoked(origin)
+        )
+
     async def _enqueue_planner_to_main(self, text: str, *, binding: _PlannerBinding) -> str:
         if binding.home is None or not self._planner_binding_is_current(binding):
             return "Planner Home Conversation is unavailable."
@@ -2280,6 +2293,7 @@ class TalonHost:
                     conversation_id=conversation_id,
                     text=job.prompt,
                     metadata={**_scheduled_metadata(job), **await self._scheduled_history(job)},
+                    planner_message_handler=self._scheduled_planner_receipt(job.origin),
                 )
         except TimeoutError:
             log_event(

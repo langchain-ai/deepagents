@@ -24,7 +24,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import ToolException, tool
 
 from deepagents_talon._files import open_regular, read_bounded
-from deepagents_talon.background import _IN_SUBAGENT, BackgroundJobInfo
+from deepagents_talon.background import _IN_SUBAGENT, _SCHEDULED_TURN, BackgroundJobInfo
 from deepagents_talon.history.records import PLANNER_GOALS_SOURCE, ArchiveScope
 from deepagents_talon.pairing import is_direct_message
 
@@ -583,16 +583,15 @@ def format_planner_events(events: Sequence[PlannerEvent]) -> str:
     return "\n\n---\n\n".join(sections)
 
 
-@tool
+@tool(
+    description=(
+        "Queue a Goal, steering update, Owner reply, or work receipt for the Planner from "
+        "its enabled Home Conversation. Eligible scheduled Main runs may queue one "
+        "concise outcome or blocker receipt."
+    )
+)
 async def message_planner(message: str) -> str:
-    """Send a Goal, steering instruction, or Owner reply to the persistent Planner.
-
-    Available only to the Main Agent in the bound Home Conversation while
-    `/planner on` is active. Returns immediately once queued.
-
-    Args:
-        message: Concise Goal, steering update, Owner answer, or receipt for a Main handoff.
-    """
+    """Queue a message for the persistent Planner."""
     if _IN_SUBAGENT.get():
         return "Planner handoff is unavailable to subagents."
     handler = PLANNER_MESSAGE_HANDLER.get()
@@ -728,12 +727,20 @@ class PlannerRunner:
 
 
 PLANNER_HOME_ONLY_TOOLS = frozenset({"message_planner"})
-"""Tool names exposed to the Main Agent only inside the bound Home Conversation."""
+"""Tool names scoped to Planner Home, with a scheduled receipt exception."""
 
 
 def _planner_home_is_active() -> bool:
     check = PLANNER_HOME_CHECK.get()
     return not (PLANNER_TURN_ACTIVE.get() or _IN_SUBAGENT.get()) and check is not None and check()
+
+
+def _planner_receipt_is_available() -> bool:
+    return (
+        _SCHEDULED_TURN.get()
+        and not (PLANNER_TURN_ACTIVE.get() or _IN_SUBAGENT.get())
+        and PLANNER_MESSAGE_HANDLER.get() is not None
+    )
 
 
 def can_access_planner_workspace() -> bool:
@@ -953,10 +960,12 @@ class PlannerHomeMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         """Filter Planner tools and snapshots to the Home Conversation."""
         if not _planner_home_is_active():
+            receipt_available = _planner_receipt_is_available()
             filtered = [
                 item
                 for item in request.tools
                 if getattr(item, "name", "") not in self.home_only_tools
+                or (receipt_available and getattr(item, "name", "") == "message_planner")
             ]
             messages = [msg for msg in request.messages if not _is_goals_snapshot(msg)]
             return await handler(request.override(tools=filtered, messages=messages))

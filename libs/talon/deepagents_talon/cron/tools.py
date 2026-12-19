@@ -44,6 +44,9 @@ _JOB_HELP = f"""{SCHEDULE_HELP}
 Check the returned `upcoming` run times and fix the schedule if they disagree with the request."""
 
 _CREATE_DESCRIPTION = f"""Schedule a self-contained prompt to run later in this conversation.
+A scheduled Main run can send one outcome or blocker receipt via `message_planner` if its
+stored channel, conversation, and sender match the enabled Planner Home at run time.
+Scheduled runs cannot pass interactive approval gates.
 {_JOB_HELP}"""
 
 _EDIT_DESCRIPTION = f"""Edit a job here by ID from create_job or the `jobs` in list_jobs.

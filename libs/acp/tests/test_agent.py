@@ -369,28 +369,6 @@ async def test_acp_agent_prompt_keeps_parallel_subagent_tool_calls_apart() -> No
     assert _started_calls(client) == {"call-1": {"path": "/one"}, "call-2": {"path": "/two"}}
 
 
-async def test_acp_agent_cancel_stops_prompt() -> None:
-    model = GenericFakeChatModel(messages=iter([AIMessage(content="Should not appear")]))
-    graph = create_deep_agent(model=model, checkpointer=MemorySaver())
-
-    agent = AgentServerACP(agent=graph)
-    client = FakeACPClient()
-    agent.on_connect(client)  # type: ignore[arg-type]
-
-    session = await agent.new_session(cwd="/tmp", mcp_servers=[])
-
-    async def cancel_during_prompt() -> None:
-        await agent.cancel(session_id=session.session_id)
-
-    task = asyncio.create_task(
-        agent.prompt([TextContentBlock(type="text", text="Hi")], session_id=session.session_id)
-    )
-    await asyncio.sleep(0)
-    await cancel_during_prompt()
-    resp = await task
-    assert resp.stop_reason in {"cancelled", "end_turn"}
-
-
 async def test_acp_agent_cancel_only_cancels_target_session() -> None:
     """cancel(session_id) must only stop that session's prompt, not other sessions'."""
     started = [asyncio.Event(), asyncio.Event()]

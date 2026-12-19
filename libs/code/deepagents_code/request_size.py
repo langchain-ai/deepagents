@@ -13,6 +13,8 @@ from langchain.agents.middleware.types import (
     ModelRequest,
     ModelResponse,
     PrivateStateAttr,
+    TracePolicy,
+    omit_payload,
 )
 from langchain_core.tools import BaseTool
 from langgraph.types import Command
@@ -93,6 +95,7 @@ class RequestSizeMiddleware(AgentMiddleware):
     `/context-doctor` sizes them per server.
     """
 
+    trace_policy = TracePolicy(process_inputs=omit_payload)
     state_schema = RequestSizeState
 
     def __init__(self) -> None:

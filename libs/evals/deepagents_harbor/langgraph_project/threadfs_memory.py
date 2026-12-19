@@ -37,6 +37,7 @@ SESSIONS = Path("/task/sessions.json")
 MOUNT = Path("/threads")
 INDEX = Path("/threads.sqlite")
 SERVER = "http://127.0.0.1:2024"
+AGENT_LOGS = Path("/logs/agent")  # collected with the trial
 MAX_OUTPUT_TOKENS = 16_384  # the essay's per-call output budget
 # The essay's tool limits (DEFAULT_MULTI_SESSION_LOG_POLICY).
 POLICY = {
@@ -148,7 +149,7 @@ def execute(command: str) -> str:
 def seed_server() -> None:
     """Boot the image's message-store Agent Server and write one thread per session."""
     server = ["/opt/server/bin/langgraph", "dev", "--no-browser", "--no-reload"]
-    subprocess.Popen(server, cwd="/opt/server/app")  # noqa: S603  # fixed command from the task image
+    subprocess.Popen(server, cwd="/opt/server/app", **_detached("langgraph-dev.log"))  # noqa: S603  # fixed command from the task image
     deadline = time.monotonic() + 120
     while True:
         try:
@@ -178,6 +179,19 @@ def seed_server() -> None:
         client.threads.update_state(thread["thread_id"], {"messages": messages}, as_node="noop")
 
 
+def _detached(log: str) -> dict:
+    """Popen options for a daemon that outlives the graph: its own session, logging to Harbor's agent log dir.
+
+    Inheriting the runner's stdout would keep Harbor's agent command open until its timeout.
+    """
+    return {
+        "stdin": subprocess.DEVNULL,
+        "stdout": (AGENT_LOGS / log).open("ab"),
+        "stderr": subprocess.STDOUT,
+        "start_new_session": True,
+    }
+
+
 def mount() -> None:
     """Start threadfs on /threads and wait for the mount."""
     MOUNT.mkdir(exist_ok=True)
@@ -189,7 +203,8 @@ def mount() -> None:
         "3600",
         str(MOUNT),
     ]  # sessions are static
-    proc = subprocess.Popen(command, env={**os.environ, "LANGGRAPH_API_URL": SERVER})  # noqa: S603  # fixed command
+    env = {**os.environ, "LANGGRAPH_API_URL": SERVER}
+    proc = subprocess.Popen(command, env=env, **_detached("threadfs.log"))  # noqa: S603  # fixed command
     deadline = time.monotonic() + 10
     while not MOUNT.is_mount():
         if proc.poll() is not None or time.monotonic() > deadline:

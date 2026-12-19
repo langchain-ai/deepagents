@@ -14,11 +14,12 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from deepagents_talon.archive import ScanLimitError, conversation_tools
 from deepagents_talon.background import _IN_SUBAGENT, BackgroundSubagents
 from deepagents_talon.channels.base import ChannelExposure
 from deepagents_talon.config import TalonConfig
 from deepagents_talon.effort import ACTIVE_EFFORT
+from deepagents_talon.history.archive import conversation_tools
+from deepagents_talon.history.records import ScanLimitError
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import (
     AgentRequest,
@@ -51,7 +52,7 @@ if TYPE_CHECKING:
 
     from langchain_core.runnables import Runnable
 
-    from deepagents_talon.archive import ArchiveScope, SearchPage
+    from deepagents_talon.history.records import ArchiveScope, SearchPage
 
 
 def test_planner_thread_id_tracks_thread_generation() -> None:

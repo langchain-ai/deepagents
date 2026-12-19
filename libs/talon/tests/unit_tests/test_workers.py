@@ -97,7 +97,7 @@ def _runtime(root, monkeypatch, parent, child, **kwargs: object):
         ("prepared", True),
     ],
 )
-async def test_research_boundaries(tmp_path, monkeypatch, background, name, attached):
+async def test_worker_boundaries(tmp_path, monkeypatch, background, name, attached):
     _write_agent(tmp_path, "[lookup]" if attached else "[]")
     _write_agent(tmp_path, name="prepared")
     private = "PRIVATE-PARENT-MARKER"
@@ -173,11 +173,7 @@ async def test_research_boundaries(tmp_path, monkeypatch, background, name, atta
         )
         inventory = await _inventory(runtime)
         agent = next(item for item in inventory["agents"] if item["name"] == name)
-        if name == "prepared":
-            assert "read_file" in agent["selectable_tools"]
-            assert "task" not in agent["selectable_tools"]
-        else:
-            assert agent["tools"] == (["lookup"] if attached else [])
+        assert agent["tools"] == (["lookup"] if name == "researcher" and attached else [])
         assert private not in json.dumps(inventory)
     finally:
         await runtime.stop()
@@ -245,10 +241,10 @@ async def test_worker_discovery_excludes_main_only_tools(
     try:
         agents = {item["name"]: item for item in (await _inventory(runtime))["agents"]}
         assert main_only.issubset(agents["main"]["tools"])
-        assert main_only.isdisjoint(agents["worker"]["selectable_tools"])
         assert agents["researcher"]["tools"] == ["read_file"]
-        result = await _inventory(runtime, query="+planner")
-        assert "message_planner" not in {item["name"] for item in result["selectable_matches"]}
+        for name in main_only | {"task"}:
+            result = await _inventory(runtime, query=f"+{name}")
+            assert name not in {item["name"] for item in result["selectable_matches"]}
     finally:
         await runtime.stop()
 
@@ -752,6 +748,33 @@ async def test_attachment_reload_and_invalid_edits_retain_effective_graph(tmp_pa
             assert runtime._attachments[1]["tools"] == ["second"]
     finally:
         await runtime.stop()
+
+
+async def test_configured_web_tools_follow_availability(tmp_path: Path) -> None:
+    agent = tmp_path / "agents" / "reader" / "AGENTS.md"
+    agent.parent.mkdir(parents=True)
+    agent.write_text("---\ndescription: Reader\ntools: [fetch_url, web_search]\n---\nRead.")
+    for enabled, key, expected in (
+        (False, "key", []),
+        (True, "key", ["fetch_url", "web_search"]),
+        (True, "  ", ["fetch_url"]),
+        (False, "", []),
+        (True, "key", ["fetch_url", "web_search"]),
+    ):
+        runtime = DeepAgentRuntime(
+            model=ToolModel(responses=[]),
+            assistant_dir=tmp_path,
+            include_web_tools=enabled,
+            env={"TAVILY_API_KEY": key},
+        )
+        await runtime.start()
+        try:
+            await runtime.reload_subagent_configuration()
+            agents = {item["name"]: item["tools"] for item in (await _inventory(runtime))["agents"]}
+            assert agents["reader"] == expected
+            assert {"fetch_url", "web_search"}.intersection(agents["main"]) == set(expected)
+        finally:
+            await runtime.stop()
 
 
 @pytest.mark.parametrize("planner", [False, True])

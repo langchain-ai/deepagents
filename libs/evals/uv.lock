@@ -565,7 +565,7 @@ requires-dist = [
     { name = "langchain-core", specifier = ">=1.9.5,<2.0.0" },
     { name = "langchain-google-genai", specifier = ">=4.4.3,<5.0.0" },
     { name = "langchain-quickjs", marker = "extra == 'quickjs'", specifier = ">=0.4.3" },
-    { name = "langgraph", specifier = ">=1.3.4,<2.0.0" },
+    { name = "langgraph", specifier = ">=1.3.5,<2.0.0" },
     { name = "langsmith", specifier = ">=0.18.0" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pillow", marker = "extra == 'video'", specifier = ">=12.3.0" },
@@ -695,7 +695,7 @@ requires-dist = [
     { name = "langchain-core", specifier = ">=1.9.5,<2.0.0" },
     { name = "langchain-daytona", marker = "extra == 'daytona'", editable = "../partners/daytona" },
     { name = "langchain-deepseek", marker = "extra == 'deepseek'", specifier = ">=1.2.1,<2.0.0" },
-    { name = "langchain-fireworks", marker = "extra == 'fireworks'", specifier = ">=1.8.1,<2.0.0" },
+    { name = "langchain-fireworks", marker = "extra == 'fireworks'", specifier = ">=1.8.2,<2.0.0" },
     { name = "langchain-google-genai", specifier = ">=4.4.3,<5.0.0" },
     { name = "langchain-google-genai", marker = "extra == 'google-genai'", specifier = ">=4.4.3,<5.0.0" },
     { name = "langchain-google-vertexai", marker = "extra == 'vertex'", specifier = ">=3.3.0,<4.0.0" },
@@ -824,7 +824,7 @@ requires-dist = [
     { name = "deepagents-code", directory = "../code" },
     { name = "dockerfile-parse", specifier = ">=2.0.1" },
     { name = "harbor", extras = ["langsmith"], specifier = "==0.26.1.dev202611190735" },
-    { name = "harbor-langsmith", specifier = ">=0.3.0,<0.4.0" },
+    { name = "harbor-langsmith", specifier = ">=0.4.2,<0.5.0" },
     { name = "langchain", extras = ["mcp"], specifier = ">=1.4.1" },
     { name = "langchain-anthropic", specifier = ">=1.5.4" },
     { name = "langchain-baseten", specifier = ">=0.2.1" },
@@ -1383,15 +1383,15 @@ tus = [
 
 [[package]]
 name = "harbor-langsmith"
-version = "0.3.0"
+version = "0.4.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "harbor" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/aa/fa/609e032d4077f668e84303fbc19a0e4e8fa706f628ed58c24dec2524cd71/harbor_langsmith-0.3.0.tar.gz", hash = "sha256:4ddf6dc7e9aa494d68adca3d7607b250fe942695e6ea1a254cf45dc5d8b23abc", size = 9465, upload-time = "2026-07-17T05:52:05.934Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/43/2beb143bd148f1b15420f0f16ecb854a1cab3dd177d9d2c203e64df05757/harbor_langsmith-0.4.2.tar.gz", hash = "sha256:d8534483a847b8f91b9fe7a3dfc1418138f0d6c8d3aa4879eeaeaf59de496877", size = 19114, upload-time = "2026-12-18T16:44:47.303Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/d2/a82f46008590ce4826d3881b44904e05b433d85db893356acaec61c999e8/harbor_langsmith-0.3.0-py3-none-any.whl", hash = "sha256:d323084e7c6504081f6814726a244ae5f372d846ba17267ebf4e0c5773ee436a", size = 11106, upload-time = "2026-07-17T05:52:04.986Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/70/78c086c57e274ad3adcb93c53aac37299bba4124d7f7fdd4f7ba12b54291/harbor_langsmith-0.4.2-py3-none-any.whl", hash = "sha256:79f62efeeffeea6bcb6edf545596d72914fcaefb867c99138cee21570176af16", size = 21530, upload-time = "2026-12-18T16:44:46.196Z" },
 ]
 
 [[package]]
@@ -1985,7 +1985,7 @@ requires-dist = [
     { name = "deepagents", editable = "../deepagents" },
     { name = "langchain", specifier = ">=1.7.0,<2.0.0" },
     { name = "langchain-core", specifier = ">=1.9.5,<2.0.0" },
-    { name = "langgraph", specifier = ">=1.3.4,<2.0.0" },
+    { name = "langgraph", specifier = ">=1.3.5,<2.0.0" },
     { name = "quickjs-rs", specifier = ">=0.3.0,<0.4.0" },
 ]
 
@@ -2026,7 +2026,7 @@ wheels = [
 
 [[package]]
 name = "langgraph"
-version = "1.3.4"
+version = "1.3.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
@@ -2036,9 +2036,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "xxhash" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c6/32/86f41895bd3cba1bb3105ad116eb47f71d223910b80131e40365fa38e1e9/langgraph-1.3.4.tar.gz", hash = "sha256:12fe9c087979d74c9a17d18fc94c7fbe3599ca21ef5269d11a926ec2425bdc11", size = 830855, upload-time = "2026-12-16T17:52:51.407Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f3/9e/666b7cb15c08ed3772041ac6f101cd9af162061aa90329866290033bac59/langgraph-1.3.5.tar.gz", hash = "sha256:13bd5c5a47b3a16b0b5b7eb8d760517f16033bd2d8af1a04377b0a0c03651636", size = 830852, upload-time = "2026-12-18T16:12:07.974Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/9f/d46b2ee5e5d7db9fb33f8fa842c20ceee42aa22d396840e8bafd80f337fa/langgraph-1.3.4-py3-none-any.whl", hash = "sha256:0d891754b3b98927b6de3fa2d841e8a1f47b0ad2d8d54a501c13bc4269bfae4b", size = 279893, upload-time = "2026-12-16T17:52:50.154Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/f1/961fcdcc009a73273f1799d335d5af962c628749377b0e6ca6deeb1eb5d0/langgraph-1.3.5-py3-none-any.whl", hash = "sha256:4648dbd433761e0a38049e470225ad17c9163808beb1c8fabc7019f166a2dd14", size = 279891, upload-time = "2026-12-18T16:12:06.943Z" },
 ]
 
 [[package]]
@@ -2156,15 +2156,15 @@ inmem = [
 
 [[package]]
 name = "langgraph-prebuilt"
-version = "1.1.3"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
     { name = "langgraph-checkpoint" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b5/51/e44110cba9383391e5fd41ff3a5832712f988bb9152a95f6ccb8e7b89bba/langgraph_prebuilt-1.1.3.tar.gz", hash = "sha256:7ee72332e925000e3d24d2d491dd0ebb9d3a44dbffe650185943b730a832cf6d", size = 183612, upload-time = "2026-11-19T05:26:06.632Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/33/27/92246f07cd718d2ab05f1b0bd618d47a20efd63b854690c04b4b175597c3/langgraph_prebuilt-1.2.0.tar.gz", hash = "sha256:be81b0cc2784ab3d67be52e3c1d63bcaceaff96d8545f67891b80ed4e90cf601", size = 165577, upload-time = "2026-12-18T16:06:38.096Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bc/f3/f1d3426c239dc7eca37e1e49586f7559cc224d3a12933e22e0070a4e8e13/langgraph_prebuilt-1.1.3-py3-none-any.whl", hash = "sha256:7b55eb1c2004348b73b9af9e2f81e5f3eda47dcf13d885ccb4195538426c55ce", size = 42512, upload-time = "2026-11-19T05:26:05.396Z" },
+    { url = "https://files.pythonhosted.org/packages/32/3b/5b2323d4d497e529795543cb840ccf2074ac59cc748b0d230a8d3187bade/langgraph_prebuilt-1.2.0-py3-none-any.whl", hash = "sha256:a79f2561fe4731c71b406a68be92d6379e8937a7946e3c4f19b146d58ba6179e", size = 42730, upload-time = "2026-12-18T16:06:36.843Z" },
 ]
 
 [[package]]

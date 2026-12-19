@@ -24,7 +24,6 @@ from deepagents_talon.data_lifecycle import cleanup_sensitive_state
 from deepagents_talon.host import TalonHost
 from deepagents_talon.maintenance import HostLockError, host_lock, reset_history
 from deepagents_talon.mcp import MCPToolProvider, login_mcp_server, print_mcp_config_paths
-from deepagents_talon.mcp_middleware import talon_mcp_middleware
 from deepagents_talon.pairing import (
     PAIRING_CHANNELS,
     PAIRING_FILENAME,
@@ -357,11 +356,11 @@ async def _agent_runtime(
         tools=mcp.tools,
         refresh_tools=mcp_provider.refresh_if_needed,
         reload_tools=mcp_provider.reload,
+        mcp_server_statuses=mcp_provider.server_statuses,
         assistant_dir=config.manifest_dir,
         load_subagents=load_async_subagents,
         cron_store=cron_store,
         checkpointer=checkpointer,
-        middleware=(talon_mcp_middleware(),),
         env=env,
         backend=sandbox.backend if sandbox is not None else None,
         sandbox_working_dir=sandbox.working_dir if sandbox is not None else None,

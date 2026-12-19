@@ -87,8 +87,13 @@ class _FreshAgentState(FilesystemState, DeepAgentState):
 _TASK_INSTRUCTIONS = """
 Delegate a bounded task. Weigh parallelism, complexity, and context size
 alongside what each tool could disclose or change. Workers start without
-parent history or skills. Supply only necessary context and constraints,
-and say what evidence to return.
+parent history or skills. Make the task description self-contained with the
+necessary context, constraints, and evidence to return. Before dispatch,
+obtain missing inputs from authorized sources. Include exact identifiers
+accepted by the Worker's lookup tools and verify it can read referenced
+artifacts with its attached tools. If it cannot, include the minimum necessary
+data directly. For comparisons, include baseline and current data or the
+exact identities of the changed items.
 
 If private context could leak into a public lookup, prefer a fresh Worker
 with only a non-sensitive question and the lookup tools it needs. If no

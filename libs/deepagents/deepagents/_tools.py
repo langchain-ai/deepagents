@@ -23,6 +23,9 @@ def _tool_name(tool: BaseTool | Callable | dict[str, Any]) -> str | None:
         name = tool.get("name")
         return name if isinstance(name, str) else None
     name = getattr(tool, "name", None)
+    if not isinstance(name, str):
+        # `create_agent` converts a plain function into a tool named after it.
+        name = getattr(tool, "__name__", None)
     return name if isinstance(name, str) else None
 
 

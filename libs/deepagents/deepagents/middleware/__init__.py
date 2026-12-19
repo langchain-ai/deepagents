@@ -79,6 +79,7 @@ from deepagents.middleware.summarization import (
     SummarizationToolMiddleware,
     create_summarization_tool_middleware,
 )
+from deepagents.middleware.tool_permissions import ToolPermission, load_tool_permissions
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 
 __all__ = [
@@ -109,6 +110,8 @@ __all__ = [
     "SummarizationMiddleware",
     "SummarizationToolMiddleware",
     "TaskEvent",
+    "ToolPermission",
     "UnsupportedContentMiddleware",
     "create_summarization_tool_middleware",
+    "load_tool_permissions",
 ]

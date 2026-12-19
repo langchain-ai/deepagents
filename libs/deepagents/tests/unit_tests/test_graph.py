@@ -298,12 +298,12 @@ class TestToolName:
         fn.name = "callable_tool"  # type: ignore[attr-defined]
         assert _tool_name(fn) == "callable_tool"
 
-    def test_callable_without_name(self) -> None:
+    def test_callable_without_name_uses_function_name(self) -> None:
         def my_func() -> None:
             pass
 
-        # Plain functions have __name__ but not name
-        assert _tool_name(my_func) is None
+        # `create_agent` converts a plain function into a tool named after it.
+        assert _tool_name(my_func) == "my_func"
 
 
 class TestToolDescriptionOverrides:

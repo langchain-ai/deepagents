@@ -177,6 +177,14 @@ class TestValidatePath:
         with pytest.raises(ValueError, match="Path must start with one of"):
             validate_path("/workspace-evil/file", allowed_prefixes=["/workspace/"])
 
+    def test_allowed_prefix_without_trailing_slash_requires_boundary(self) -> None:
+        """A prefix without a trailing slash must not allow sibling directories."""
+        assert validate_path("/workspace/file.txt", allowed_prefixes=["/workspace"]) == "/workspace/file.txt"
+        assert validate_path("/workspace", allowed_prefixes=["/workspace"]) == "/workspace"
+
+        with pytest.raises(ValueError, match="Path must start with one of"):
+            validate_path("/workspace-evil/file", allowed_prefixes=["/workspace"])
+
     def test_traversal_as_path_component_rejected(self) -> None:
         """Test that `'..'` as a path component is still rejected."""
         with pytest.raises(ValueError, match="Path traversal not allowed"):

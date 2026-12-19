@@ -967,9 +967,22 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         msg = f"Path traversal detected after normalization: {path} -> {normalized}"
         raise ValueError(msg)
 
-    if allowed_prefixes is not None and not any(normalized.startswith(prefix) for prefix in allowed_prefixes):
-        msg = f"Path must start with one of {allowed_prefixes}: {path}"
-        raise ValueError(msg)
+    if allowed_prefixes is not None:
+        def _within_prefix(prefix: str) -> bool:
+            # Match on a path-component boundary so that a prefix written
+            # without a trailing slash ("/workspace") does not also allow a
+            # sibling directory that merely shares the string prefix
+            # ("/workspace-evil").
+            normalized_prefix = "/" + prefix.replace("\\", "/").strip("/")
+            return (
+                normalized_prefix == "/"
+                or normalized == normalized_prefix
+                or normalized.startswith(normalized_prefix + "/")
+            )
+
+        if not any(_within_prefix(prefix) for prefix in allowed_prefixes):
+            msg = f"Path must start with one of {allowed_prefixes}: {path}"
+            raise ValueError(msg)
 
     return normalized
 

@@ -58,7 +58,9 @@ def main() -> None:
     """Grade the agent's answer and count its tool calls."""
     question = json.loads(Path("/tests/question.json").read_text())
     response = Path("/logs/agent/langgraph.txt").read_text()
-    correct = "yes" in ask_judge(judge_prompt(question, response)).lower()
+    correct = (
+        ask_judge(judge_prompt(question, response)).strip().lower().startswith("yes")
+    )  # as the essay's grader
     messages = json.loads(Path("/logs/agent/result.json").read_text()).get("messages", [])
     tool_calls = sum(len(m.get("tool_calls") or []) for m in messages if isinstance(m, dict))
     Path("/logs/verifier/reward.json").write_text(

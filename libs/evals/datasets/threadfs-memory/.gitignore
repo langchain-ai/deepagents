@@ -3,3 +3,4 @@
 *
 !.gitignore
 !README.md
+!dataset.toml

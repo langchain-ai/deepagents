@@ -57,6 +57,7 @@ test = [
     "ty>=0.0.54,<1.0.0",
     "twine",
     "build",
+    "langchain-openai>=1.8.11,<2.0.0",
 ]
 
 [tool.uv.sources]

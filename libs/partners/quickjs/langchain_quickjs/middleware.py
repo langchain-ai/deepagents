@@ -6,6 +6,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import replace
+from functools import cached_property
 from typing import TYPE_CHECKING, Annotated, Any, NotRequired, cast
 
 from deepagents.backends import BackendConsumer, StateBackend
@@ -37,6 +38,13 @@ if TYPE_CHECKING:
     from langgraph.runtime import Runtime
 
 from langchain_quickjs._format import _truncate, format_outcome
+from langchain_quickjs._freeform import (
+    as_code_calls,
+    as_custom_tool,
+    offers_custom_tool,
+    with_custom_tool,
+    without_custom_calls,
+)
 from langchain_quickjs._prompt import (
     FS_SYSTEM_PROMPT,
     render_eval_tool_code_doc,
@@ -671,11 +679,10 @@ class CodeInterpreterMiddleware(
             msg = "Async `deferred_tools` requires async execution (e.g. `ainvoke`)."
             raise TypeError(msg)
         prompt = self._prepare_for_call(request, deferred=deferred)
-        return handler(
-            request.override(
-                system_message=self._extend(request.system_message, prompt)
-            ),
-        )
+        if not offers_custom_tool(getattr(request, "model", None)):
+            return handler(self._structured_request(request, prompt))
+        response = handler(self._custom_tool_request(request, prompt))
+        return as_code_calls(response, self._tool_name)
 
     async def awrap_model_call(
         self,
@@ -689,11 +696,33 @@ class CodeInterpreterMiddleware(
         if inspect.isawaitable(deferred):
             deferred = await cast("Awaitable[Collection[str]]", deferred)
         prompt = self._prepare_for_call(request, deferred=deferred)
-        return await handler(
-            request.override(
-                system_message=self._extend(request.system_message, prompt)
+        if not offers_custom_tool(getattr(request, "model", None)):
+            return await handler(self._structured_request(request, prompt))
+        response = await handler(self._custom_tool_request(request, prompt))
+        return as_code_calls(response, self._tool_name)
+
+    def _structured_request(
+        self, request: ModelRequest[ContextT], prompt: str
+    ) -> ModelRequest[ContextT]:
+        return request.override(
+            system_message=self._extend(request.system_message, prompt),
+            messages=without_custom_calls(
+                getattr(request, "messages", []), self._tool_name
             ),
         )
+
+    def _custom_tool_request(
+        self, request: ModelRequest[ContextT], prompt: str
+    ) -> ModelRequest[ContextT]:
+        """Offer the REPL tool as an OpenAI custom tool, so code is never escaped."""
+        return request.override(
+            system_message=self._extend(request.system_message, prompt),
+            tools=with_custom_tool(request.tools, self._custom_tool),
+        )
+
+    @cached_property
+    def _custom_tool(self) -> BaseTool:
+        return as_custom_tool(self.tools[0])
 
     def _resolve_deferred_tools(
         self, request: ModelRequest[ContextT]

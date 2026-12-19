@@ -91,6 +91,15 @@ def test_required_check_is_attached_to_the_validated_pr_head() -> None:
         "github.rest.checks.create"
     )
     assert "isReleaseBranchPr(pr)" in check_workflow
+    # Only the sync path may re-dispatch the apply, from its own job: the check job
+    # (which pull_request runs execute from the PR's YAML) never gets actions: write.
+    assert "permissions" not in job
+    reapply = workflow["jobs"]["reapply"]
+    assert reapply["permissions"] == {"actions": "write"}
+    assert "github.event_name == 'workflow_dispatch'" in reapply["if"]
+    assert "!cancelled()" in reapply["if"]
+    assert "workflow_id: 'release_notes.yml'" in check_workflow
+    assert "context.eventName === 'workflow_dispatch' && result.reapply === true" in check_workflow
     release_please = RELEASE_PLEASE_WORKFLOW.read_text()
     assert "--ref main" in release_please
     assert "needs.update-lockfiles.result == 'success'" not in release_please
@@ -240,8 +249,11 @@ def test_mutation_workflow_commands_are_target_only() -> None:
     workflow = _load_workflow(AUTOMATION_WORKFLOW)
 
     triggers = workflow["on"]
-    assert set(triggers) == {"pull_request_target", "issue_comment"}
+    assert set(triggers) == {"pull_request_target", "issue_comment", "workflow_dispatch"}
     assert set(triggers["pull_request_target"]["types"]) == {"ready_for_review"}
+    # The re-apply dispatch carries only a PR number and the head the check
+    # validated; validateTrigger maps it to `apply` and skips a moved head.
+    assert set(triggers["workflow_dispatch"]["inputs"]) == {"pr_number", "head"}
     assert workflow["jobs"]["validate"]["permissions"] == {
         "contents": "read",
         "issues": "write",

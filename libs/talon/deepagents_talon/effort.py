@@ -43,11 +43,11 @@ _DOCUMENTED_EFFORTS = {
             "baseten:zai-org/glm-5.3-fast",
             "baseten:zai-org/glm-5.3-flash",
             "baseten:deepseek-ai/deepseek-v4-pro",
-            "baseten:deepseek-ai/deepseek-v4.1-flash-fast",
         ),
         _BASIC_EFFORTS,
     ),
     "baseten:deepseek-ai/deepseek-v4.1-flash-1017": _FULL_EFFORTS,
+    "baseten:deepseek-ai/deepseek-v4.1-flash-1017-fast": _FULL_EFFORTS,
 }
 
 

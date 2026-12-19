@@ -337,3 +337,40 @@ def test_looks_like_url_key_case_insensitive() -> None:
     """Key matching should be case-insensitive."""
     assert looks_like_url_key("URL") is True
     assert looks_like_url_key("Base_URL") is True
+
+
+@pytest.mark.parametrize(
+    "malformed_url",
+    [
+        "https://[invalid",
+        "http://[::1",
+        "https://invalid]",
+        "https://[example.com]",
+        "//[invalid",
+        "https://[]",
+    ],
+)
+def test_check_url_safety_handles_malformed_ipv6_url(malformed_url: str) -> None:
+    """Malformed IPv6 URLs must return an unsafe result, not raise ValueError."""
+    result = check_url_safety(malformed_url)
+    assert result.safe is False
+    assert result.decoded_domain is None
+    assert "URL could not be parsed" in result.warnings
+
+
+def test_check_url_safety_malformed_ipv6_preserves_hidden_unicode_issues() -> None:
+    """Hidden Unicode issues should be preserved when IPv6 URL parsing fails."""
+    result = check_url_safety("https://[invalid\u200b")
+    assert result.safe is False
+    assert result.decoded_domain is None
+    assert len(result.issues) == 1
+    assert any("hidden Unicode" in w for w in result.warnings)
+    assert "URL could not be parsed" in result.warnings
+
+
+def test_check_url_safety_valid_ipv6_urls_are_safe() -> None:
+    """Valid bracketed IPv6 literals should still parse cleanly as safe."""
+    for valid_url in ("https://[::1]/", "https://[2001:db8::1]:8080/path"):
+        result = check_url_safety(valid_url)
+        assert result.safe is True
+        assert result.warnings == ()

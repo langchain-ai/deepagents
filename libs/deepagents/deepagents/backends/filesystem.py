@@ -570,17 +570,8 @@ class FilesystemBackend(BackendProtocol):
 
             # Read securely
             fd = os.open(resolved_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            with os.fdopen(fd, "r", encoding="utf-8") as f:
+            with os.fdopen(fd, "r", encoding="utf-8", newline="") as f:
                 content = f.read()
-
-            # Normalize line endings in old_string/new_string to match the
-            # text-mode read above. Python universal newlines (the default
-            # when newline=None) converts \r\n and bare \r to \n on read.
-            # Callers that obtained content via binary-mode reads (e.g.
-            # download_files) may pass strings with \r\n or \r that would
-            # fail to match the \n-only content.
-            old_string = old_string.replace("\r\n", "\n").replace("\r", "\n")
-            new_string = new_string.replace("\r\n", "\n").replace("\r", "\n")
 
             result = perform_string_replacement(content, old_string, new_string, replace_all)
 
@@ -1149,7 +1140,8 @@ class FilesystemBackend(BackendProtocol):
         ln = pdata.get("line_number")
         if ln is None:
             return None
-        lt = pdata.get("lines", {}).get("text", "").rstrip("\n")
+        raw = pdata.get("lines", {}).get("text", "")
+        lt = raw[:-2] if raw.endswith("\r\n") else raw.removesuffix("\n")
         return virt, int(ln), lt
 
     @staticmethod

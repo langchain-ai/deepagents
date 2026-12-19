@@ -134,6 +134,7 @@ class TestValidatePath:
             ("~/secret.txt", "Path traversal not allowed"),
             ("C:\\Users\\file.txt", "Windows absolute paths are not supported"),
             ("D:/data/file.txt", "Windows absolute paths are not supported"),
+            ("/src/a\x00b.ts", "null character"),
         ],
     )
     def test_invalid_paths_rejected(self, invalid_path: str, error_match: str) -> None:
@@ -527,6 +528,29 @@ class TestPerformStringReplacement:
         assert isinstance(result, str)
         assert "not found" in result
         assert "old_string ends with a newline" not in result
+
+    def test_crlf_content_matches_lf_old_string_and_keeps_crlf(self) -> None:
+        """`old_string` copied from an LF-normalized read edits a CRLF file in place."""
+        result = perform_string_replacement("a\r\nb\r\nc\r\n", "a\nb\n", "a\nB\nnew\n")
+        assert result == ("a\r\nB\r\nnew\r\nc\r\n", 1)
+
+    def test_mixed_line_endings_match_and_become_lf(self) -> None:
+        result = perform_string_replacement("a\r\nb\nc\rd", "b\nc\n", "X\n")
+        assert result == ("a\nX\nd", 1)
+
+    def test_exact_match_keeps_mixed_line_endings(self) -> None:
+        """An edit that matches the raw text leaves untouched lines as they were."""
+        result = perform_string_replacement("a\r\nb\nc\rd\n", "d", "D")
+        assert result == ("a\r\nb\nc\rD\n", 1)
+
+    def test_exact_match_in_crlf_file_inserts_crlf(self) -> None:
+        result = perform_string_replacement("a\r\nb\r\n", "b", "b\nc")
+        assert result == ("a\r\nb\r\nc\r\n", 1)
+
+    def test_crlf_duplicates_count_as_ambiguous(self) -> None:
+        result = perform_string_replacement("x\r\ny\r\nx\r\ny\r\n", "x\ny", "z")
+        assert isinstance(result, str)
+        assert "appears 2 times" in result
 
 
 class TestSliceReadResponse:

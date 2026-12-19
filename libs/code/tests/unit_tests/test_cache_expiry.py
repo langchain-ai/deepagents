@@ -286,6 +286,41 @@ async def test_expiry_banner_survives_activity_and_clears_on_refresh(
         assert not banner.display
 
 
+async def test_expiry_banner_follows_cache_state_without_waiting_for_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loading or resetting a thread's cache state updates the bar at once."""
+    app = DeepAgentsApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        banner = app.query_one("#cache-expired-banner", Static)
+        _prepare(app, monkeypatch)
+        assert not banner.display
+        app._refresh_cache_display()
+        assert banner.display
+        app._reset_thread_usage()
+        assert not banner.display
+
+
+async def test_expiry_banner_holds_through_thread_switch_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A switch's cache reset does not hide the bar before the new state loads."""
+    app = DeepAgentsApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        banner = app.query_one("#cache-expired-banner", Static)
+        _prepare(app, monkeypatch)
+        app._refresh_cache_display()
+        assert banner.display
+        app._thread_switching = True
+        app._reset_thread_usage()
+        assert banner.display
+        app._thread_switching = False
+        app._refresh_cache_expiry_banner()
+        assert not banner.display
+
+
 @pytest.mark.parametrize("outcome", ["read", "write", "none", "expired"])
 async def test_expiry_banner_follows_request_reconciliation(
     outcome: str, monkeypatch: pytest.MonkeyPatch

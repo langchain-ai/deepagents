@@ -3476,6 +3476,10 @@ async def run_textual_cli_async(
     flag_supplied = auto_classifier_model is not None
     flag_classifier_model = (auto_classifier_model or "").strip() or None
     auto_classifier_problem: str | None = None
+    # True only when nothing named a classifier, so the spec below comes from
+    # the main provider's default table. The app re-derives it on `/model`
+    # switches instead of keeping the old provider's default.
+    auto_classifier_is_provider_default = False
     if flag_classifier_model is not None:
         resolved_auto_classifier_model = flag_classifier_model
     elif flag_supplied:
@@ -3486,6 +3490,7 @@ async def run_textual_cli_async(
             auto_classifier_problem,
         ) = resolve_auto_classifier_model_with_problem()
         if resolved_auto_classifier_model is None and auto_classifier_problem is None:
+            auto_classifier_is_provider_default = True
             resolved_auto_classifier_model = default_auto_classifier_model(
                 runtime_state.model_provider
             )
@@ -3574,6 +3579,9 @@ async def run_textual_cli_async(
             mcp_preload_kwargs=mcp_preload_kwargs,
             model_kwargs=model_kwargs,
             model_explicitly_set=model_name is not None,
+            auto_classifier_model_is_provider_default=(
+                auto_classifier_is_provider_default
+            ),
             interpreter_arg=interpreter_arg,
             defer_server_start=defer_server_start,
             hook_trust=hook_trust,
@@ -6813,6 +6821,7 @@ def cli_main() -> None:
                             interpreter_ptc=interpreter_ptc,
                             allow_fs_tools=allow_fs_tools,
                             max_turns=getattr(args, "max_turns", None),
+                            timeout_seconds=timeout,
                             rubric=rubric_text,
                             rubric_model=getattr(args, "rubric_model", None),
                             rubric_max_iterations=getattr(

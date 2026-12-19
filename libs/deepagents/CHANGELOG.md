@@ -2,6 +2,18 @@
 
 # Deep Agents Changelog
 
+## [0.7.53](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.52...deepagents==0.7.53) (2026-12-14)
+
+### Bug Fixes
+
+- Removed the deprecated `internal_call_metadata()` call from SDK summary calls ([#8491](https://github.com/langchain-ai/deepagents/pull/8491)).
+
+## [0.7.52](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.51...deepagents==0.7.52) (2026-12-14)
+
+### Bug Fixes
+
+- The SDK no longer sends a system message when the system prompt is empty ([#8490](https://github.com/langchain-ai/deepagents/pull/8490)).
+
 ## [0.7.51](https://github.com/langchain-ai/deepagents/compare/deepagents==0.7.50...deepagents==0.7.51) (2026-12-14)
 
 ### Bug Fixes

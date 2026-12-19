@@ -701,7 +701,7 @@ def slice_read_response(
     # Normalize line endings to LF, but only across the requested window.
     # State/Store backends may carry CRLF or CR content as written;
     # downstream tooling (edit match, grep, format) assumes LF.
-    sliced = "".join(lines[start_idx:end_idx]).replace("\r\n", "\n").replace("\r", "\n")
+    sliced = _normalize_newlines("".join(lines[start_idx:end_idx]))
     next_offset = end_idx if end_idx < total_lines else None
     return ReadResult(
         file_data=_copy_file_data_with_content(file_data, sliced),
@@ -712,6 +712,17 @@ def slice_read_response(
     )
 
 
+def _normalize_newlines(text: str) -> str:
+    """Collapse CRLF and bare CR line breaks to LF, as text reads do."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _is_crlf_only(content: str) -> bool:
+    """Return whether `content` has line breaks and every one of them is CRLF."""
+    crlf = content.count("\r\n")
+    return crlf > 0 and crlf == content.count("\n") == content.count("\r")
+
+
 def perform_string_replacement(
     content: str,
     old_string: str,
@@ -719,6 +730,12 @@ def perform_string_replacement(
     replace_all: bool = False,  # noqa: FBT001, FBT002
 ) -> tuple[str, int] | str:
     """Perform string replacement with occurrence validation.
+
+    `old_string` is matched exactly first. If it is absent and either side has
+    CR line breaks, matching retries against the LF-normalized text that read
+    tools return. In a file whose every line break is CRLF, line breaks the
+    edit inserts are written as CRLF; a normalized match in any other file
+    returns LF line breaks.
 
     Args:
         content: Original content
@@ -732,6 +749,32 @@ def perform_string_replacement(
     if not old_string:
         return EMPTY_OLD_STRING_ERROR
 
+    crlf = _is_crlf_only(content)
+    if old_string in content or ("\r" not in content and "\r" not in old_string):
+        if crlf:
+            new_string = _normalize_newlines(new_string).replace("\n", "\r\n")
+        return _replace_exact(content, old_string, new_string, replace_all=replace_all)
+
+    result = _replace_exact(
+        _normalize_newlines(content),
+        _normalize_newlines(old_string),
+        _normalize_newlines(new_string),
+        replace_all=replace_all,
+    )
+    if isinstance(result, str) or not crlf:
+        return result
+    new_content, occurrences = result
+    return new_content.replace("\n", "\r\n"), occurrences
+
+
+def _replace_exact(
+    content: str,
+    old_string: str,
+    new_string: str,
+    *,
+    replace_all: bool,
+) -> tuple[str, int] | str:
+    """Replace `old_string` in `content` exactly, validating occurrences."""
     occurrences = content.count(old_string)
 
     if occurrences == 0:
@@ -883,8 +926,8 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         Normalized canonical path starting with `/` and using forward slashes.
 
     Raises:
-        ValueError: If path contains traversal sequences (`..` or `~`), is a
-            Windows absolute path (e.g., `C:/...`), or does not start with an
+        ValueError: If path contains a null character or traversal sequences
+            (`..` or `~`), is a Windows absolute path (e.g., `C:/...`), or does not start with an
             allowed prefix when `allowed_prefixes` is specified.
 
     Example:
@@ -897,6 +940,10 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         validate_path("/etc/file.txt", allowed_prefixes=["/data/"])  # Raises ValueError
         ```
     """
+    if "\0" in path:
+        msg = f"Path contains a null character: {path!r}"
+        raise ValueError(msg)
+
     # Check for traversal as a path component (not substring) to avoid
     # false-positive rejection of legitimate filenames like "foo..bar.txt"
     parts = PurePosixPath(to_posix_path(path)).parts
@@ -1148,7 +1195,7 @@ def grep_matches_from_files(
     for file_path, file_data in filtered.items():
         if file_data.get("encoding") == "base64":
             continue
-        content_str = _normalize_content(file_data)
+        content_str = _normalize_newlines(_normalize_content(file_data))
         for line_num, line in enumerate(content_str.split("\n"), 1):
             if needle in (line.casefold() if ignore_case else line):  # Literal substring match
                 if max_count is not None and len(matches) >= max_count:

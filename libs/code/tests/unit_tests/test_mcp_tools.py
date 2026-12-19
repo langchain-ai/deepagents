@@ -45,6 +45,7 @@ from deepagents_code.mcp_tools import (
     MCPServerInfo,
     MCPSessionManager,
     MCPToolInfo,
+    ProjectServerSummary,
     _apply_tool_filter,
     _build_transport,
     _check_stdio_server,
@@ -5129,19 +5130,17 @@ class TestDiscoveryDeadline:
         mcp_servers.register("stuck", "tool")
         release = asyncio.Event()
 
-        async def stubborn(_client: StatefulProxyClient) -> list[Tool]:
+        async def stubborn(client: StatefulProxyClient) -> StatefulProxyClient:
             try:
                 await asyncio.Event().wait()
             finally:
                 await release.wait()
-            return []
+            return client
 
         with (
             patch("deepagents_code.mcp_tools._check_stdio_server"),
-            patch.object(StatefulProxyClient, "list_tools", stubborn),
-            patch.object(
-                module, "_server_startup_timeouts", lambda _i: {"stuck": 0.05}
-            ),
+            patch.object(StatefulProxyClient, "__aenter__", stubborn),
+            patch.object(module, "_server_startup_timeouts", lambda _i: {"stuck": 0.5}),
         ):
             _tools, manager, infos = await asyncio.wait_for(
                 _load_tools_from_config({"mcpServers": {"stuck": {"command": "node"}}}),
@@ -5314,3 +5313,32 @@ def test_write_failure_is_logged_not_raised(
         [mcp_tool_cache.CachedServer(1, "db", "id", ())]
     )
     assert "Could not write MCP tool cache" in caplog.text
+
+
+def test_extract_project_server_summaries_handles_non_string_stdio_args() -> None:
+    """Unvalidated configs with non-string or non-list args must not crash."""
+    config = {
+        "mcpServers": {
+            "mixed_list": {"command": "npx", "args": [123, True, None, {"k": 1}]},
+            "str_args": {"command": "uvx", "args": "my-server"},
+            "int_args": {"command": "uvx", "args": 42},
+            "bool_args": {"command": "uvx", "args": False},
+            "dict_args": {"command": "uvx", "args": {"flag": True}},
+            "empty_str_args": {"command": "uvx", "args": ""},
+            "non_str_cmd": {"command": 123, "args": ["a"]},
+            "none_cmd_with_args": {"command": None, "args": ["only-arg"]},
+            "none_cmd": {"command": None, "args": None},
+        }
+    }
+
+    assert extract_project_server_summaries(config) == [
+        ProjectServerSummary("mixed_list", "stdio", "npx 123 True None {'k': 1}"),
+        ProjectServerSummary("str_args", "stdio", "uvx my-server"),
+        ProjectServerSummary("int_args", "stdio", "uvx 42"),
+        ProjectServerSummary("bool_args", "stdio", "uvx False"),
+        ProjectServerSummary("dict_args", "stdio", "uvx {'flag': True}"),
+        ProjectServerSummary("empty_str_args", "stdio", "uvx"),
+        ProjectServerSummary("non_str_cmd", "stdio", "123 a"),
+        ProjectServerSummary("none_cmd_with_args", "stdio", "only-arg"),
+        ProjectServerSummary("none_cmd", "stdio", ""),
+    ]

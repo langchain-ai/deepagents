@@ -341,7 +341,7 @@ async def test_side_context_filters_for_selected_model_before_budgeting(
         ("edit_file", True, 8000),
     ],
 )
-async def test_side_context_truncates_old_file_arguments(
+async def test_side_context_keeps_old_file_arguments_whole(
     tool: str, context_limit: int | None, invoke: AsyncMock, *, summarized: bool
 ) -> None:
     model = FakeMessagesListChatModel(
@@ -349,7 +349,7 @@ async def test_side_context_truncates_old_file_arguments(
         profile={"max_input_tokens": context_limit} if context_limit else None,
     )
     operation = BtwOperation(model, "Main instructions", None)
-    old_content = "old file contents\n" * 4000
+    old_content = "old file contents\n" * 150
     recent_content = "recent file contents\n" * 101
     argument = "content" if tool == "write_file" else "new_string"
     state: dict[str, object] = {
@@ -391,8 +391,8 @@ async def test_side_context_truncates_old_file_arguments(
     assert await operation.answer("thread", state, "Why?") == "The answer"
     messages = invoke.call_args.args[0]
     transcript = "\n".join(message.text for message in messages)
-    assert "...(argument truncated)" in transcript
-    assert json.dumps(old_content) not in transcript
+    assert "...(argument truncated)" not in transcript
+    assert json.dumps(old_content) in transcript
     assert json.dumps(recent_content) in transcript
     assert ("Earlier summary" if summarized else "Archived request") in transcript
     assert all(not isinstance(message, ToolMessage) for message in messages)

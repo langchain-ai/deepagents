@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from deepagents.backends.filesystem import FilesystemBackend
 from langchain.agents.middleware.types import ModelRequest
@@ -163,44 +163,100 @@ def test_bounded_uses_length_aware_ascii_ellipsis(
     assert len(result) == 7
 
 
-def test_deferred_mcp_schemas_do_not_count_as_injected() -> None:
+def _docs_server() -> MCPServerInfo:
+    return MCPServerInfo(
+        name="docs",
+        transport="http",
+        tools=(
+            MCPToolInfo(
+                name="search",
+                description="Search the documentation " * 20,
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "q" * 400}
+                    },
+                },
+            ),
+        ),
+    )
+
+
+def _doctor_text(**overrides: Any) -> str:
+    kwargs: dict[str, Any] = {
+        "system_prompt": "system",
+        "memory_prompt": "memory",
+        "memory_files": 1,
+        "skills_prompt": "skills",
+        "skills": [],
+        "built_in_tools": [],
+        "mcp_servers": [_docs_server()],
+        "conversation_tokens": None,
+        "provider_tokens": None,
+    }
+    kwargs.update(overrides)
+    return render_context_doctor_report(build_context_doctor_report(**kwargs))
+
+
+def _row(text: str, prefix: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith(prefix))
+
+
+def _row_tokens(text: str, prefix: str) -> int:
+    value = _row(text, prefix)[len(prefix) :].split()[0]
+    return int(value.removeprefix("~").replace(",", ""))
+
+
+def test_deferred_mcp_tools_count_what_the_provider_still_sends() -> None:
     from deepagents_code.provider_tool_search import ToolSearchSummary
 
-    servers = [
-        MCPServerInfo(
-            name="docs",
-            transport="http",
-            tools=(
-                MCPToolInfo(
-                    name="search",
-                    description="Search docs",
-                    input_schema={"type": "object", "properties": {}},
-                ),
-            ),
+    eager = _doctor_text(
+        tool_search=ToolSearchSummary(mode="eager", sent=1, deferred=0)
+    )
+    openai = _doctor_text(
+        tool_search=ToolSearchSummary(
+            mode="native", sent=1, deferred=1, provider="openai"
         )
-    ]
-
-    def report(summary: ToolSearchSummary | None) -> str:
-        return render_context_doctor_report(
-            build_context_doctor_report(
-                system_prompt="system",
-                memory_prompt="memory",
-                memory_files=1,
-                skills_prompt="skills",
-                skills=[],
-                built_in_tools=[],
-                mcp_servers=servers,
-                conversation_tokens=None,
-                provider_tokens=None,
-                tool_search=summary,
-            )
+    )
+    anthropic = _doctor_text(
+        tool_search=ToolSearchSummary(
+            mode="native", sent=1, deferred=1, provider="anthropic"
         )
-
-    eager = report(ToolSearchSummary(mode="eager", sent=1, deferred=0))
-    native = report(ToolSearchSummary(mode="native", sent=1, deferred=1))
-    row = next(line for line in native.splitlines() if line.startswith("MCP: docs"))
-    assert "~0" in row
-    assert "deferred; ~" in row
-    assert "if every tool loads" in row
+    )
+    prefix = "MCP: docs (1 tool)"
+    full = _row_tokens(eager, prefix)
     assert "deferred" not in eager
-    assert report(None) == eager
+    assert _doctor_text() == eager
+    # OpenAI keeps names and descriptions; the parameter schema is held back.
+    assert 0 < _row_tokens(openai, prefix) < full
+    assert f"names and descriptions; ~{full:,} if every tool loads" in _row(
+        openai, prefix
+    )
+    assert _row_tokens(anthropic, prefix) == 0
+    assert f"deferred; ~{full:,} if every tool loads" in _row(anthropic, prefix)
+
+
+def test_request_size_replaces_tool_estimate_and_itemizes_the_rest() -> None:
+    from deepagents_code.request_size import RequestSize
+
+    measured = _doctor_text(
+        request_size=RequestSize(system_chars=4_000, tool_chars=2_000, tools=3)
+    )
+    other = _row(measured, "Other system prompt text")
+    # 1,000 sent minus the three itemized sections ("system", "memory", "skills").
+    assert _row_tokens(measured, "Other system prompt text") == 1_000 - 2 - 2 - 2
+    assert "added per request" in other
+    assert _row_tokens(measured, "Built-in tool schemas (3 tools)") == 500
+    assert "as sent on the latest request" in _row(measured, "Built-in tool schemas")
+
+    custom = _doctor_text(
+        system_prompt=None,
+        request_size=RequestSize(system_chars=400, tool_chars=0, tools=0),
+    )
+    assert "not itemized above" in _row(custom, "Other system prompt text")
+
+    covered = _doctor_text(
+        request_size=RequestSize(system_chars=8, tool_chars=4, tools=1)
+    )
+    assert "Other system prompt text" not in covered
+    assert "Built-in tool schemas (1 tool)" in covered

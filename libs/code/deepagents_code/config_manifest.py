@@ -2789,8 +2789,8 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         key="models.mcp_tool_search_dispatch",
         group="Tools",
         summary=(
-            "Use experimental client-side MCP search and dispatch on the main agent "
-            "instead of provider-native search."
+            "Use client-side MCP search and dispatch on every model, including "
+            "Anthropic models that support native search."
         ),
         kind=OptionKind.BOOL,
         default=False,
@@ -2802,8 +2802,9 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         key="models.provider_tool_search",
         group="Tools",
         summary=(
-            "Use provider-native MCP tool discovery on supported OpenAI/Anthropic "
-            "models, directly or through LangSmith gateway; other routes stay eager."
+            "Keep MCP tools out of the prompt until needed: Anthropic's native "
+            "search where supported, client-side dispatch elsewhere. Off sends "
+            "every MCP tool in full."
         ),
         kind=OptionKind.BOOL,
         default=True,

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import patch
 
 import httpx
+import httpx2
 import pytest
 from langchain.agents import create_agent
 from langchain_core.exceptions import (
@@ -27,6 +28,7 @@ from langgraph.errors import GraphBubbleUp
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from types import ModuleType
 
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.callbacks import (
@@ -120,6 +122,27 @@ _OVERLOAD_ERROR = APIError(
 def test_predicate_retries_only_bare_openai_api_error(
     exc: Exception, *, retryable: bool
 ) -> None:
+    assert _is_retryable_model_error(exc) is retryable
+
+
+@pytest.mark.parametrize("client", [httpx, httpx2], ids=["httpx", "httpx2"])
+@pytest.mark.parametrize(
+    ("error_name", "retryable"),
+    [
+        ("ReadTimeout", True),
+        ("ConnectError", True),
+        ("ReadError", True),
+        ("RemoteProtocolError", True),
+        ("UnsupportedProtocol", False),
+        ("LocalProtocolError", False),
+        ("ProxyError", False),
+    ],
+)
+def test_predicate_classifies_transport_errors_from_both_clients(
+    client: ModuleType, error_name: str, *, retryable: bool
+) -> None:
+    """Provider SDKs raise `httpx` or `httpx2` errors depending on their release."""
+    exc = getattr(client, error_name)("transport failure")
     assert _is_retryable_model_error(exc) is retryable
 
 

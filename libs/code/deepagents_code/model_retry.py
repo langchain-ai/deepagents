@@ -21,6 +21,7 @@ the loop here.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import math
 import random
@@ -392,30 +393,33 @@ def _is_transient_sdk_error(exc: Exception) -> bool:
 
 def _is_http_transport_error(exc: BaseException) -> bool:
     """Return whether `exc` is a transient HTTP response transport failure."""
-    # Optional dependency: httpx ships with the HTTP-based providers but keep the
-    # import lazy so classification never forces it at startup.
+    # Optional dependencies: provider SDKs ship `httpx` (older releases) or
+    # `httpx2` (newer releases), and the two have separate exception classes.
+    # Keep the imports lazy so classification never forces them at startup.
     httpx_transient: tuple[type[BaseException], ...] = ()
-    try:
-        import httpx
-    except ImportError:
-        # Raised for a genuinely absent httpx and for a broken sub-import
-        # (h11, certifi). The latter silently disables the classification this
-        # module exists for, so leave a trace.
-        logger.debug(
-            "httpx unavailable; its transport errors will not be classified "
-            "as retryable",
-            exc_info=True,
-        )
-    else:
+    for module_name in ("httpx", "httpx2"):
+        try:
+            client = importlib.import_module(module_name)
+        except ImportError:
+            # Raised for a genuinely absent client and for a broken sub-import
+            # (h11, certifi). The latter silently disables the classification
+            # this module exists for, so leave a trace.
+            logger.debug(
+                "%s unavailable; its transport errors will not be classified "
+                "as retryable",
+                module_name,
+                exc_info=True,
+            )
+            continue
         # Deliberately narrower than `TransportError`, whose subclasses include
         # permanent faults: `UnsupportedProtocol` (a mistyped base_url scheme),
         # `LocalProtocolError` (a malformed request), and `ProxyError` (a
         # misconfigured proxy). Retrying those burns the whole budget on an
         # error that was knowable on the first attempt.
-        httpx_transient = (
-            httpx.TimeoutException,
-            httpx.NetworkError,
-            httpx.RemoteProtocolError,
+        httpx_transient += (
+            client.TimeoutException,
+            client.NetworkError,
+            client.RemoteProtocolError,
         )
 
     if isinstance(exc, httpx_transient):

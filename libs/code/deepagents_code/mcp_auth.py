@@ -29,7 +29,6 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from typing import TYPE_CHECKING, Any, Literal, override
 from urllib.parse import parse_qs, urlparse
 
-import httpx
 import httpx2
 from anyio import CancelScope
 from filelock import FileLock, Timeout
@@ -1938,15 +1937,13 @@ async def _run_device_flow(
     """
     import asyncio
 
-    import httpx
-
     interaction = ui if ui is not None else _default_ui()
 
     init_data = {"client_id": client_id}
     if scope is not None:
         init_data["scope"] = scope
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx2.AsyncClient(timeout=30.0) as client:
         response = await client.post(
             device_code_url,
             data=init_data,
@@ -1954,7 +1951,7 @@ async def _run_device_flow(
         )
         try:
             response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
+        except httpx2.HTTPStatusError as exc:
             msg = (
                 f"Device code request failed: HTTP {response.status_code} "
                 f"from {device_code_url}."
@@ -2015,7 +2012,7 @@ async def _run_device_flow(
                 raise RuntimeError(msg)
             try:
                 token_response.raise_for_status()
-            except httpx.HTTPStatusError as exc:
+            except httpx2.HTTPStatusError as exc:
                 msg = (
                     f"Token request failed: HTTP {token_response.status_code} "
                     f"from {token_url}."
@@ -2140,7 +2137,7 @@ def _login_failure_hint(exc: BaseException) -> str:
         if id(current) in visited:
             continue
         visited.add(id(current))
-        if isinstance(current, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
+        if isinstance(current, httpx2.HTTPStatusError):
             status = current.response.status_code
             if status in {401, 403}:
                 return (
@@ -2151,11 +2148,9 @@ def _login_failure_hint(exc: BaseException) -> str:
                 f"The MCP authorization service returned HTTP {status}. "
                 "Check the server configuration and retry login."
             )
-        if isinstance(
-            current, (httpx.TimeoutException, httpx2.TimeoutException, TimeoutError)
-        ):
+        if isinstance(current, (httpx2.TimeoutException, TimeoutError)):
             return "MCP login timed out. Check your connection and retry login."
-        if isinstance(current, (httpx.TransportError, httpx2.TransportError)):
+        if isinstance(current, httpx2.TransportError):
             return (
                 "Could not connect during MCP login. Check your connection "
                 "and MCP server URL, then retry login."
@@ -2214,7 +2209,7 @@ _RESOURCE_METADATA_RE = re.compile(
 """Capture the RFC 9728 `resource_metadata` URL from a Bearer challenge."""
 
 
-def _oauth_resource_challenge(headers: httpx.Headers | httpx2.Headers) -> str | None:
+def _oauth_resource_challenge(headers: httpx2.Headers) -> str | None:
     """Return the RFC 9728 `resource_metadata` URL from a Bearer challenge.
 
     A single `WWW-Authenticate` header line may carry several comma-separated
@@ -2245,8 +2240,7 @@ def find_oauth_challenge(exc: BaseException) -> str | None:
     answers an unauthenticated request with HTTP 401 plus a Bearer
     `WWW-Authenticate` challenge pointing at its protected-resource metadata.
     The MCP client surfaces that as an `httpx2.HTTPStatusError` (the MCP
-    SDK's HTTP client); dcode's own `httpx` calls raise the `httpx` one, so
-    both are matched. Walks
+    SDK's HTTP client, which dcode's own calls also use). Walks
     `exceptions` (for `ExceptionGroup`), then `__cause__`/`__context__`,
     tracking visited nodes to terminate on cyclic chains.
 
@@ -2264,7 +2258,7 @@ def find_oauth_challenge(exc: BaseException) -> str | None:
         if id(current) in visited:
             continue
         visited.add(id(current))
-        if isinstance(current, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
+        if isinstance(current, httpx2.HTTPStatusError):
             response = current.response
             if (
                 response is not None and response.status_code == 401  # noqa: PLR2004  # HTTP Unauthorized

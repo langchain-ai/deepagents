@@ -15890,8 +15890,16 @@ class DeepAgentsApp(App):
             request_size=request_size,
             count_tokens=count_tokens,
         )
+        try:
+            # Leave room for the message's padding and scrollbar.
+            width = self.query_one("#chat", VerticalScroll).size.width - 4
+        except NoMatches:
+            width = 0
         await self._mount_message(
-            AppMessage(render_context_doctor_report(report), markdown=False)
+            AppMessage(
+                render_context_doctor_report(report, width=width or 100),
+                markdown=False,
+            )
         )
 
     async def _handle_extensions_command(self, command: str) -> None:

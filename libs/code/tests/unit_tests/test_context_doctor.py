@@ -295,3 +295,65 @@ def test_request_without_tokens_keeps_every_section_estimated() -> None:
     text = _doctor_text(request_size=size, count_tokens=lambda _: 1)
     assert text == _doctor_text(request_size=size)
     assert "(estimated tokens)" in text
+
+
+def _value_end(line: str, value: str) -> int:
+    return line.index(value) + len(value)
+
+
+def test_summary_rows_align_with_component_rows() -> None:
+    text = _doctor_text(conversation_tokens=21, provider_tokens=50_000)
+    component = _row(text, "System prompt (base)")
+    total = _row(text, "TOTAL injected before conversation")
+    conversation = _row(text, "Conversation history")
+    # The tilde sits next to the number, not before the padding.
+    assert "~ " not in total
+    assert "~ " not in conversation
+    ends = {
+        _value_end(line, line.split()[-1])
+        for line in (total, conversation, _row(text, "Provider-reported context"))
+    }
+    ends.add(_value_end(component, component.split()[-1]))
+    assert len(ends) == 1
+
+
+def test_long_details_wrap_under_the_detail_column() -> None:
+    servers = [
+        MCPServerInfo(
+            name=f"server{i}",
+            transport="http",
+            status="disabled",
+            error="Disabled by user (F2 to re-enable).",
+        )
+        for i in range(12)
+    ]
+    text = render_context_doctor_report(
+        build_context_doctor_report(
+            system_prompt="system",
+            memory_prompt="memory",
+            memory_files=2,
+            skills_prompt="skills",
+            skills=[],
+            built_in_tools=[],
+            mcp_servers=servers,
+            conversation_tokens=None,
+            provider_tokens=None,
+        ),
+        width=80,
+    )
+    lines = text.splitlines()
+    first = next(i for i, line in enumerate(lines) if "disabled servers" in line)
+    detail_column = lines[first].index("Disabled by user")
+    continuation = lines[first + 1]
+    assert len(continuation) - len(continuation.lstrip()) == detail_column
+    assert "server11" in text
+    assert all(len(line) <= 80 for line in lines)
+    assert "AGENTS.md memory (2 files)" in text
+
+
+def test_tokenized_counts_drop_the_approximation_mark() -> None:
+    text = _doctor_text(count_tokens=lambda _: 1, conversation_tokens=3)
+    assert "~1" not in _row(text, "System prompt (base)")
+    assert "~" not in _row(text, "TOTAL injected before conversation")
+    assert "AGENTS.md memory (1 file)" in text
+    assert "~" in _row(_doctor_text(), "System prompt (base)")

@@ -15889,6 +15889,7 @@ class DeepAgentsApp(App):
             tool_search=tool_search,
             request_size=request_size,
             count_tokens=count_tokens,
+            context_limit=runtime_state.model_context_limit,
         )
         try:
             # Leave room for the message's padding and scrollbar.

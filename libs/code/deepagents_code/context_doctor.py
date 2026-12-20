@@ -42,6 +42,8 @@ class ContextDoctorReport:
     provider_tokens: int | None
     tokenized: bool = False
     """Whether section counts come from the provider's tokenizer."""
+    context_limit: int | None = None
+    """The model's context window in tokens, if known."""
 
 
 def estimate_text_tokens(text: str) -> int:
@@ -257,6 +259,7 @@ def build_context_doctor_report(
     tool_search: ToolSearchSummary | None = None,
     request_size: RequestSize | None = None,
     count_tokens: Callable[[str], int] | None = None,
+    context_limit: int | None = None,
 ) -> ContextDoctorReport:
     """Build a fresh-session audit and reconcile it with live usage when available.
 
@@ -280,6 +283,7 @@ def build_context_doctor_report(
         count_tokens: The provider's tokenizer. Without one, or when the
             latest request was measured only in characters, every section is
             estimated at four characters per token.
+        context_limit: The model's context window in tokens, if known.
 
     Returns:
         The structured context audit.
@@ -362,13 +366,42 @@ def build_context_doctor_report(
         conversation_tokens=conversation_tokens,
         provider_tokens=provider_tokens,
         tokenized=count_tokens is not None,
+        context_limit=context_limit,
     )
+
+
+def _share(tokens: int | None, total: int) -> str:
+    if not tokens or total <= 0:
+        return ""
+    percent = tokens * 100 / total
+    return "<1%" if percent < 1 else f"{round(percent)}%"
+
+
+def _advice(row: ContextDoctorRow, share: str) -> str:
+    """Name the largest component and the usual way to shrink it.
+
+    Returns:
+        One footer sentence.
+    """
+    largest = f"Largest: {row.label} at {share} of the total."
+    if row.label.startswith("MCP:"):
+        return f"{largest} Disable it in /mcp (F2) or drop tools it doesn't need."
+    if row.label.startswith("Skills index"):
+        return (
+            f"{largest} Remove unused skills, or plugins that bundle them (/plugins)."
+        )
+    if row.label.startswith("AGENTS.md memory"):
+        return f"{largest} Trim AGENTS.md to what every session needs."
+    return f"{largest} Trim skills or disable an MCP server to shrink the rest."
 
 
 def render_context_doctor_report(
     report: ContextDoctorReport, width: int | None = None
 ) -> str:
     """Render a plain-text report.
+
+    Components are sorted largest first, each with its share of the injected
+    total, and the footer names the largest one.
 
     Args:
         report: The audit to render.
@@ -383,45 +416,66 @@ def render_context_doctor_report(
     total_label = "TOTAL injected before conversation"
     conversation_label = "Conversation history"
     provider_label = "Provider-reported context"
-    delta_label = "Unattributed / estimation delta"
-    rows: list[tuple[str, str, str]] = [
+    # With the provider's tokenizer the sections are exact, so what is left is
+    # mostly the provider's own message framing.
+    delta_label = (
+        "Message framing / unattributed"
+        if report.tokenized
+        else "Unattributed / estimation delta"
+    )
+    total = report.injected_tokens
+    ranked = sorted(
+        report.rows,
+        key=lambda row: -1 if row.tokens is None else row.tokens,
+        reverse=True,
+    )
+    rows: list[tuple[str, str, str, str]] = [
         (
             row.label,
             "unavailable" if row.tokens is None else f"{approx}{row.tokens:,}",
+            _share(row.tokens, total),
             row.detail,
         )
-        for row in report.rows
+        for row in ranked
     ]
-    rows.append((total_label, f"{approx}{report.injected_tokens:,}", ""))
+    window = (
+        f"{_share(total, report.context_limit) or '0%'} of the "
+        f"{report.context_limit:,}-token context window"
+        if report.context_limit
+        else ""
+    )
+    rows.append((total_label, f"{approx}{total:,}", "", window))
     if report.conversation_tokens is not None:
         # Always an estimate (count_tokens_approximately), even with a tokenizer.
-        rows.append((conversation_label, f"~{report.conversation_tokens:,}", ""))
+        rows.append((conversation_label, f"~{report.conversation_tokens:,}", "", ""))
     if report.provider_tokens is not None:
-        explained = report.injected_tokens + (report.conversation_tokens or 0)
+        explained = total + (report.conversation_tokens or 0)
         remainder = report.provider_tokens - explained
         rows.extend(
             [
-                (provider_label, f"{report.provider_tokens:,}", ""),
-                (delta_label, f"{remainder:+,}", ""),
+                (provider_label, f"{report.provider_tokens:,}", "", ""),
+                (delta_label, f"{remainder:+,}", "", ""),
             ]
         )
-    label_width = max(len(label) for label, _, _ in rows)
-    value_width = max(11, *(len(value) for _, value, _ in rows))
-    detail_indent = " " * (label_width + 2 + value_width + 2)
-    # Keep at least 30 columns for details so a narrow pane still reads.
-    detail_width = max(30, (width or 0) - len(detail_indent))
+    label_width = max(len(label) for label, *_ in rows)
+    value_width = max(11, *(len(value) for _, value, _, _ in rows))
+    share_width = 4
+    detail_indent = " " * (label_width + 2 + value_width + 1 + share_width + 2)
+    # Keep at least 20 columns for details so a narrow pane still reads.
+    detail_width = max(20, (width or 0) - len(detail_indent))
     lines = [f"Fresh-session context audit ({unit})", ""]
-    for label, value, detail in rows:
-        line = f"{label:<{label_width}}  {value:>{value_width}}"
+    for label, value, share, detail in rows:
+        line = f"{label:<{label_width}}  {value:>{value_width}} {share:>{share_width}}"
         if detail and width is None:
             lines.append(f"{line}  {detail}")
         elif detail:
             wrapped = textwrap.wrap(detail, detail_width, break_on_hyphens=False)
-            line = f"{line}  {wrapped[0]}"
-            lines.append(line)
+            lines.append(f"{line}  {wrapped[0]}")
             lines.extend(f"{detail_indent}{part}" for part in wrapped[1:])
         else:
-            lines.append(line)
+            lines.append(line.rstrip())
+    largest = ranked[0] if ranked and ranked[0].tokens else None
+    footer_start = len(lines)
     lines.extend(
         [
             "",
@@ -431,7 +485,19 @@ def render_context_doctor_report(
                 if report.tokenized
                 else "Approximate: section counts use about four characters per token."
             ),
-            "Trim skills or disable an MCP server, then run /context-doctor again.",
         ]
     )
+    if largest is not None:
+        lines.append(_advice(largest, _share(largest.tokens, total)))
+    else:
+        lines.append("Trim skills or disable an MCP server to shrink the context.")
+    lines.append("Run /context-doctor again after a change to compare.")
+    if width is not None:
+        # The table wraps its own details; wrap only the prose footer here.
+        footer = [
+            part
+            for line in lines[footer_start:]
+            for part in (textwrap.wrap(line, width, subsequent_indent="  ") or [""])
+        ]
+        lines = [*lines[:footer_start], *footer]
     return "\n".join(lines)

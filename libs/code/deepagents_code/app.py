@@ -15845,9 +15845,9 @@ class DeepAgentsApp(App):
             )
             return
         try:
-            import httpx
+            import httpx2
 
-            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
+            async with httpx2.AsyncClient(timeout=2.0, trust_env=False) as client:
                 response = await client.get(f"{self._server_proc.url}/extensions")
                 response.raise_for_status()
                 payload = response.json()

@@ -35,7 +35,10 @@ dependencies = [
     # Client-server architecture
     "langgraph-sdk>=0.4.17,<1.0.0",
     "langgraph-cli[inmem]>=0.5.2,<1.0.0",
+    # dcode's own HTTP calls use httpx2 (also the MCP SDK's client); httpx is
+    # still imported to catch errors raised by langgraph-sdk.
     "httpx>=0.28.1",
+    "httpx2>=2.5.0",
 
     # Core model providers - others are added as optional
     "langchain-anthropic>=1.9.1,<2.0.0",

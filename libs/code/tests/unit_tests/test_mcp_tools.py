@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
 
 from deepagents_code import mcp_tool_cache, model_config
@@ -1823,8 +1823,8 @@ class TestLoadToolsFromConfigOAuth:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A 401 OAuth challenge during discovery is surfaced as unauthenticated."""
-        request = httpx.Request("GET", "https://mcp.notion.com/mcp")
-        response = httpx.Response(
+        request = httpx2.Request("GET", "https://mcp.notion.com/mcp")
+        response = httpx2.Response(
             401,
             headers={
                 "WWW-Authenticate": (
@@ -1834,7 +1834,7 @@ class TestLoadToolsFromConfigOAuth:
             },
             request=request,
         )
-        challenge = httpx.HTTPStatusError("boom", request=request, response=response)
+        challenge = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         caplog.set_level(logging.DEBUG, logger="deepagents_code.mcp_tools")
 
@@ -1879,9 +1879,9 @@ class TestLoadToolsFromConfigOAuth:
 
     async def test_discovery_401_without_challenge_stays_error(self) -> None:
         """A 401 lacking `WWW-Authenticate` is not treated as an OAuth challenge."""
-        request = httpx.Request("GET", "https://mcp.notion.com/mcp")
-        response = httpx.Response(401, request=request)
-        error = httpx.HTTPStatusError("boom", request=request, response=response)
+        request = httpx2.Request("GET", "https://mcp.notion.com/mcp")
+        response = httpx2.Response(401, request=request)
+        error = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         with _failing_backend(error):
             config = {
@@ -1901,13 +1901,13 @@ class TestLoadToolsFromConfigOAuth:
 
     async def test_discovery_401_basic_challenge_stays_error(self) -> None:
         """A non-OAuth auth challenge is not treated as an MCP login prompt."""
-        request = httpx.Request("GET", "https://mcp.notion.com/mcp")
-        response = httpx.Response(
+        request = httpx2.Request("GET", "https://mcp.notion.com/mcp")
+        response = httpx2.Response(
             401,
             headers={"WWW-Authenticate": 'Basic realm="mcp"'},
             request=request,
         )
-        error = httpx.HTTPStatusError("boom", request=request, response=response)
+        error = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         with _failing_backend(error):
             config = {
@@ -1927,8 +1927,8 @@ class TestLoadToolsFromConfigOAuth:
 
     async def test_discovery_401_challenge_marks_unauthenticated_sse(self) -> None:
         """The 401 challenge classification also applies to SSE transports."""
-        request = httpx.Request("GET", "https://mcp.notion.com/sse")
-        response = httpx.Response(
+        request = httpx2.Request("GET", "https://mcp.notion.com/sse")
+        response = httpx2.Response(
             401,
             headers={
                 "WWW-Authenticate": (
@@ -1938,7 +1938,7 @@ class TestLoadToolsFromConfigOAuth:
             },
             request=request,
         )
-        challenge = httpx.HTTPStatusError("boom", request=request, response=response)
+        challenge = httpx2.HTTPStatusError("boom", request=request, response=response)
 
         with _failing_backend(challenge):
             config = {
@@ -2477,12 +2477,12 @@ class TestHealthChecks:
         """Resolved URL credentials never reach discovery status or debug logs."""
         secret = "discovery-url-token-must-not-leak"
         monkeypatch.setenv("MCP_TOKEN", secret)
-        request = httpx.Request(
+        request = httpx2.Request(
             "POST",
             f"https://mcp.example.com/mcp?token={secret}",
         )
-        response = httpx.Response(500, request=request)
-        discovery_error = httpx.HTTPStatusError(
+        response = httpx2.Response(500, request=request)
+        discovery_error = httpx2.HTTPStatusError(
             f"server error for URL {request.url}",
             request=request,
             response=response,
@@ -2671,7 +2671,7 @@ class TestLoadToolsConcurrency:
             patch.object(FileTokenStorage, "get_tokens", get_tokens),
             patch.object(StatefulProxyClient, "list_tools", discover),
             patch(
-                "httpx.AsyncClient.head", side_effect=AssertionError("unexpected HEAD")
+                "httpx2.AsyncClient.head", side_effect=AssertionError("unexpected HEAD")
             ),
         ):
             task = asyncio.create_task(_load_tools_from_config(config))
@@ -3054,8 +3054,8 @@ class TestLoadToolsConcurrency:
         mcp_servers.register("healthy", "tool")
         clients: dict[str, StatefulProxyClient] = {}
         list_tools = StatefulProxyClient.list_tools
-        request = httpx.Request("POST", "https://example.invalid/mcp")
-        response = httpx.Response(
+        request = httpx2.Request("POST", "https://example.invalid/mcp")
+        response = httpx2.Response(
             401 if status == "unauthenticated" else 503,
             request=request,
             headers={
@@ -3068,7 +3068,7 @@ class TestLoadToolsConcurrency:
             clients[tools[0].name] = client
             if tools[0].name == "fail":
                 msg = "discovery failed"
-                raise httpx.HTTPStatusError(msg, request=request, response=response)
+                raise httpx2.HTTPStatusError(msg, request=request, response=response)
             return tools
 
         with patch.object(StatefulProxyClient, "list_tools", discover):

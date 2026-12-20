@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.provider_tool_search import ToolSearchSummary
-    from deepagents_code.request_size import RequestSize
+    from deepagents_code.request_size import PromptSection, RequestSize
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.tool_catalog import ToolEntry
 
@@ -172,6 +172,44 @@ def _skills_detail(
     return "largest: " + ", ".join(f"{name} ~{tokens}" for name, tokens in ranked)
 
 
+def _other_sections_detail(
+    sections: Sequence[PromptSection],
+    itemized: Sequence[str | None],
+    *,
+    tokenized: bool,
+    limit: int = 4,
+) -> str:
+    """Name the largest prompt sections that no itemized row covers.
+
+    A section is itemized when its heading appears in the base prompt, memory
+    or skills text. Text before the first heading belongs to the base prompt.
+
+    Returns:
+        A `largest: ...` detail, or an empty string when nothing is left.
+    """
+    texts = [text for text in itemized if text]
+    ranked = sorted(
+        (
+            (
+                section["heading"],
+                section["tokens"]
+                if tokenized and "tokens" in section
+                else chars_to_tokens(section["chars"]),
+            )
+            for section in sections
+            if section["heading"]
+            and not any(section["heading"] in text for text in texts)
+        ),
+        key=itemgetter(1),
+        reverse=True,
+    )[:limit]
+    if not ranked:
+        return ""
+    return "largest: " + ", ".join(
+        f"{_bounded(heading, 40)} ~{tokens:,}" for heading, tokens in ranked
+    )
+
+
 def _mcp_row(
     server: MCPServerInfo,
     *,
@@ -319,7 +357,11 @@ def build_context_doctor_report(
             tool_tokens = chars_to_tokens(request_size["tool_chars"])
         other = system_tokens - sum(tokens or 0 for tokens in itemized)
         if other > 0:
-            detail = (
+            detail = _other_sections_detail(
+                request_size.get("sections", []),
+                [system_prompt, memory_prompt, skills_prompt],
+                tokenized=count_tokens is not None,
+            ) or (
                 "added per request: subagents, interpreter, local context"
                 if None not in itemized
                 else "as sent; not itemized above"

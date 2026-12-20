@@ -42,6 +42,7 @@ from langchain_quickjs._freeform import (
     as_code_calls,
     as_custom_tool,
     offers_custom_tool,
+    with_custom_calls,
     with_custom_tool,
     without_custom_calls,
 )
@@ -715,9 +716,14 @@ class CodeInterpreterMiddleware(
         self, request: ModelRequest[ContextT], prompt: str
     ) -> ModelRequest[ContextT]:
         """Offer the REPL tool as an OpenAI custom tool, so code is never escaped."""
+        tools = with_custom_tool(request.tools, self._custom_tool)
+        offered = any(tool is self._custom_tool for tool in tools)
         return request.override(
             system_message=self._extend(request.system_message, prompt),
-            tools=with_custom_tool(request.tools, self._custom_tool),
+            tools=tools,
+            messages=with_custom_calls(
+                getattr(request, "messages", []), self._tool_name, offered=offered
+            ),
         )
 
     @cached_property

@@ -365,12 +365,15 @@ def build_context_doctor_report(
     )
 
 
-def render_context_doctor_report(report: ContextDoctorReport, width: int = 100) -> str:
+def render_context_doctor_report(
+    report: ContextDoctorReport, width: int | None = None
+) -> str:
     """Render a plain-text report.
 
     Args:
         report: The audit to render.
         width: Columns available; long details wrap under the detail column.
+            `None` keeps each detail on one line.
 
     Returns:
         Text safe for display without markup parsing.
@@ -406,11 +409,13 @@ def render_context_doctor_report(report: ContextDoctorReport, width: int = 100) 
     value_width = max(11, *(len(value) for _, value, _ in rows))
     detail_indent = " " * (label_width + 2 + value_width + 2)
     # Keep at least 30 columns for details so a narrow pane still reads.
-    detail_width = max(30, width - len(detail_indent))
+    detail_width = max(30, (width or 0) - len(detail_indent))
     lines = [f"Fresh-session context audit ({unit})", ""]
     for label, value, detail in rows:
         line = f"{label:<{label_width}}  {value:>{value_width}}"
-        if detail:
+        if detail and width is None:
+            lines.append(f"{line}  {detail}")
+        elif detail:
             wrapped = textwrap.wrap(detail, detail_width, break_on_hyphens=False)
             line = f"{line}  {wrapped[0]}"
             lines.append(line)

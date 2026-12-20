@@ -15897,7 +15897,7 @@ class DeepAgentsApp(App):
             width = 0
         await self._mount_message(
             AppMessage(
-                render_context_doctor_report(report, width=width or 100),
+                render_context_doctor_report(report, width=width if width > 0 else 100),
                 markdown=False,
             )
         )

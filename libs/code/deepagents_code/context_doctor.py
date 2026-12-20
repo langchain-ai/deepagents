@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import textwrap
 from collections import defaultdict
 from dataclasses import dataclass
 from operator import itemgetter
@@ -295,7 +296,7 @@ def build_context_doctor_report(
             "unavailable for custom or remote agent" if system_prompt is None else "",
         ),
         ContextDoctorRow(
-            f"AGENTS.md memory ({memory_files} files)",
+            f"AGENTS.md memory ({memory_files} file{'' if memory_files == 1 else 's'})",
             None if memory_prompt is None else count(memory_prompt),
             "unavailable for custom or remote agent" if memory_prompt is None else "",
         ),
@@ -364,36 +365,63 @@ def build_context_doctor_report(
     )
 
 
-def render_context_doctor_report(report: ContextDoctorReport) -> str:
+def render_context_doctor_report(
+    report: ContextDoctorReport, width: int | None = None
+) -> str:
     """Render a plain-text report.
+
+    Args:
+        report: The audit to render.
+        width: Columns available; long details wrap under the detail column.
+            `None` keeps each detail on one line.
 
     Returns:
         Text safe for display without markup parsing.
     """
     unit = "tokens" if report.tokenized else "estimated tokens"
-    lines = [f"Fresh-session context audit ({unit})", ""]
-    width = max(len(row.label) for row in report.rows)
-    for row in report.rows:
-        value = "unavailable" if row.tokens is None else f"~{row.tokens:,}"
-        detail = f"  {row.detail}" if row.detail else ""
-        lines.append(f"{row.label:<{width}}  {value:>11}{detail}")
+    approx = "" if report.tokenized else "~"
     total_label = "TOTAL injected before conversation"
-    lines.append(f"{total_label:<{width}}  ~{report.injected_tokens:>10,}")
-    if report.conversation_tokens is not None:
-        lines.append(
-            f"{'Conversation history':<{width}}  ~{report.conversation_tokens:>10,}"
+    conversation_label = "Conversation history"
+    provider_label = "Provider-reported context"
+    delta_label = "Unattributed / estimation delta"
+    rows: list[tuple[str, str, str]] = [
+        (
+            row.label,
+            "unavailable" if row.tokens is None else f"{approx}{row.tokens:,}",
+            row.detail,
         )
+        for row in report.rows
+    ]
+    rows.append((total_label, f"{approx}{report.injected_tokens:,}", ""))
+    if report.conversation_tokens is not None:
+        # Always an estimate (count_tokens_approximately), even with a tokenizer.
+        rows.append((conversation_label, f"~{report.conversation_tokens:,}", ""))
     if report.provider_tokens is not None:
         explained = report.injected_tokens + (report.conversation_tokens or 0)
         remainder = report.provider_tokens - explained
-        provider_label = "Provider-reported context"
-        delta_label = "Unattributed / estimation delta"
-        lines.extend(
+        rows.extend(
             [
-                f"{provider_label:<{width}}  {report.provider_tokens:>11,}",
-                f"{delta_label:<{width}}  {remainder:>+11,}",
+                (provider_label, f"{report.provider_tokens:,}", ""),
+                (delta_label, f"{remainder:+,}", ""),
             ]
         )
+    label_width = max(len(label) for label, _, _ in rows)
+    value_width = max(11, *(len(value) for _, value, _ in rows))
+    detail_indent = " " * (label_width + 2 + value_width + 2)
+    # Keep at least 30 columns for details so a narrow pane still reads.
+    detail_width = max(30, (width or 0) - len(detail_indent))
+    lines = [f"Fresh-session context audit ({unit})", ""]
+    for label, value, detail in rows:
+        line = f"{label:<{label_width}}  {value:>{value_width}}"
+        if detail and width is None:
+            lines.append(f"{line}  {detail}")
+        elif detail:
+            wrapped = textwrap.wrap(detail, detail_width, break_on_hyphens=False)
+            line = f"{line}  {wrapped[0]}"
+            lines.append(line)
+            lines.extend(f"{detail_indent}{part}" for part in wrapped[1:])
+        else:
+            lines.append(line)
     lines.extend(
         [
             "",

@@ -382,8 +382,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             `system_prompt_suffix`. Parts are separated by blank lines.
 
             With `system_prompt=None` and no profile `base_system_prompt` or
-            `system_prompt_suffix`, the model receives an empty authored system
-            prompt.
+            `system_prompt_suffix`, the model receives no system message.
 
             Passing a `SystemMessage` preserves any `cache_control` markers
             on its existing content blocks — useful for explicit Anthropic
@@ -648,6 +647,51 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             uses a private (underscore-prefixed) name, collides with multiple
             distinct middleware classes, or matches no entry in the assembled
             stack.
+
+    Examples:
+        Given a chat `model` and a read-only `search` tool, configure middleware
+        to retry transient model failures and timeouts or connection errors from
+        `search`. Convert `ValueError` from tool execution into feedback the
+        model can act on; let other exceptions propagate.
+
+        ```python
+        from langchain.agents.middleware import (
+            ModelRetryMiddleware,
+            ToolCallRequest,
+            ToolErrorMiddleware,
+            ToolRetryMiddleware,
+        )
+
+        from deepagents import create_deep_agent
+
+
+        def on_tool_error(exc: Exception, request: ToolCallRequest) -> str | None:
+            if isinstance(exc, ValueError):
+                return f"Check the input to `{request.tool_call['name']}` and try again."
+            return None
+
+
+        agent = create_deep_agent(
+            model=model,
+            tools=[search],
+            middleware=[
+                ModelRetryMiddleware(max_retries=3),
+                ToolErrorMiddleware(on_tool_error),
+                ToolRetryMiddleware(
+                    max_retries=2,
+                    tools=["search"],
+                    retry_on=(TimeoutError, ConnectionError),
+                    on_failure="error",
+                ),
+            ],
+        )
+        ```
+
+        Put `ToolErrorMiddleware` before `ToolRetryMiddleware` and set
+        `on_failure="error"` so the error handler sees any exception the retry
+        middleware lets through. See the
+        [fault-tolerance guide](https://docs.langchain.com/oss/python/deepagents/fault-tolerance)
+        for more configuration options.
     """
     # `DeepAgentState` is a `TypedDict`; TypedDicts disallow `issubclass`, so the
     # subclass constraint on `state_schema` is enforced by typing alone and not
@@ -700,8 +744,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     _bind_backend(middleware or (), backend)
 
     base_prompt = _apply_profile_prompt(_profile, "")
+    final_system_prompt: str | SystemMessage | None
     if system_prompt is None:
-        final_system_prompt: str | SystemMessage = base_prompt
+        final_system_prompt = base_prompt
     elif isinstance(system_prompt, SystemMessage):
         if base_prompt:
             final_system_prompt = SystemMessage(content_blocks=[*system_prompt.content_blocks, {"type": "text", "text": f"\n\n{base_prompt}"}])
@@ -709,6 +754,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             final_system_prompt = system_prompt
     else:
         final_system_prompt = system_prompt + (f"\n\n{base_prompt}" if base_prompt else "")
+    if final_system_prompt == "":
+        # Some OpenAI-compatible hosts reject a system message with no content.
+        final_system_prompt = None
 
     # The built-in tool-usage guidance prose duplicates the tools' own schema
     # descriptions, so the deepagents-owned middleware (filesystem / subagent /
@@ -823,7 +871,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 matched_names=_subagent_matched_names,
             )
             _verify_excluded_middleware_coverage(
-                _subagent_profile,
+                _subagent_profile.excluded_middleware - _profile.excluded_middleware,
                 _subagent_matched_classes,
                 _subagent_matched_names,
                 required_classes=_REQUIRED_MIDDLEWARE_CLASSES,
@@ -862,10 +910,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 processed["system_prompt"] = _apply_profile_prompt(_subagent_profile, spec.get("system_prompt", ""))
             if subagent_interrupt_on is not None:
                 processed["interrupt_on"] = subagent_interrupt_on
-            if is_forked:
-                inline_subagents.append(cast("SubAgent", processed))
-            else:
-                inline_subagents.append(cast("SubAgent", processed))
+            inline_subagents.append(cast("SubAgent", processed))
 
     # Auto-add the default general-purpose subagent unless the harness profile
     # disables it or the caller already supplied their own — an explicit spec
@@ -1042,7 +1087,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     # matched nothing across both is almost certainly a typo or a stale
     # profile.
     _verify_excluded_middleware_coverage(
-        _profile,
+        _profile.excluded_middleware,
         _main_matched_classes,
         _main_matched_names,
         required_classes=_REQUIRED_MIDDLEWARE_CLASSES,

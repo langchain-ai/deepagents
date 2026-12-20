@@ -111,6 +111,8 @@ uv run deepagents-code
 
 Set the same override for [local dev installs](#local-dev-installs) (`dcode-dev`), not only ad-hoc `uv run` sessions. You can also set it persistently under `[tracing]` in the config file (`tracing.langsmith_project`) or from the `/auth` screen. The startup splash and `/trace` show the project a run is writing to — confirm it is not the GA project before doing noisy work.
 
+Each trace also carries `owner_ls_user_id`, the LangSmith user ID of the person running dcode, so a shared project can grant each user read access to only their own traces (a `runs:read` access policy conditioned on `root_run_metadata` `owner_ls_user_id` equal to `${user.ls_user_id}`). dcode looks it up once per process with the tracing key, then with a different personal key in `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY` from the shell that launched dcode (not a project `.env`, which a repository controls), so export your personal key there when tracing through a shared `DEEPAGENTS_CODE_LANGSMITH_API_KEY`. A personal key is only sent to the `LANGSMITH_ENDPOINT` set beside it (the US SaaS default when unset), never to the agent's tracing endpoint. Service keys have no user, so with only a shared key the field is omitted.
+
 When onboarding a new tracing project to Engine, capture the nature of that project first: a production/GA app warrants high-priority alerts, while a staging or active-dev project should use looser thresholds (or stay off Engine) so it does not generate false positives.
 
 A server keeps the first workspace's tracing configuration for its lifetime. Workspaces sharing that server must use matching tracing credentials, projects, endpoints, profile selectors, tracing flags, and redaction policy. A conflicting workspace is refused before its settings can affect cached or concurrent runs; start a separate server for that workspace. Restart the server to change its tracing configuration.
@@ -203,6 +205,20 @@ Press `Ctrl+\` (or run the hidden `/debug` command) inside a session to toggle a
 The tail is fed by an always-on in-memory ring buffer (`_debug_buffer.install_log_buffer`, installed on the package logger in `__init__.py`), so it works **without** `DEEPAGENTS_CODE_DEBUG` — though enabling that switch raises the captured level to `DEBUG` and adds the file handler above. In the console, `Ctrl+X` clears the on-screen view (the buffer keeps accruing) and `c` copies the visible lines. `Ctrl+L` remains an alias for clearing the view.
 
 In `/btw`, `Esc` hides the modal and cancels any unfinished answer. Completed side exchanges remain available when you reopen `/btw` or switch away from the main thread and return. Each main thread has its own side history, kept only while the app runs and separate from the main conversation. `Ctrl+X` cancels the side answer and clears that thread's side transcript, follow-up context, and draft while keeping the modal open.
+
+### Flicker and lag -> frame recorder
+
+Screen recordings miss frames that last a few milliseconds. `scripts/record_frames.py` runs dcode in a pseudo-terminal, logs every write with a timestamp, and rebuilds the screen after each paint:
+
+```bash
+cd libs/code
+# Run from the thread's original directory, or the resume prompt blocks the script.
+uv run scripts/record_frames.py record /tmp/switch.jsonl --cwd ~/project \
+  --switch-to <THREAD_B> -- dcode -r <THREAD_A>
+uv run scripts/record_frames.py replay /tmp/switch.jsonl
+```
+
+`replay` prints one line per distinct visible state, timed from the switch, with flags for the elements that tend to flicker (banner, cache bar, spinner, "Resumed thread"). Add `--dump T0 T1` to print the full screens between two timestamps. Leave out `--switch-to` to record startup only. To compare builds, record each with the same arguments and diff the `replay` output.
 
 ## Local dev installs
 

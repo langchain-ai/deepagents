@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +17,7 @@ from deepagents_talon.media import _document_paths, build_model_content
 from tests.channels.test_discord import RecordingGateway, _make_config
 
 if TYPE_CHECKING:
+    import httpx
     import pytest
 
     from deepagents_talon.interfaces import ChannelMessage
@@ -45,14 +47,17 @@ def _inbound(attachments: tuple[_DiscordAttachment, ...]) -> _DiscordInboundMess
 
 
 def _stub_downloads(monkeypatch: pytest.MonkeyPatch, *, failing: frozenset[str] = frozenset()):
-    def fake_download(url: str, destination: Path, timeout: float, max_bytes: int) -> None:  # noqa: ARG001  # test fake
-        if url in failing:
+    async def fake_download(
+        _client: httpx.AsyncClient, url: httpx.URL, destination: Path, *, max_bytes: int
+    ) -> None:
+        del max_bytes
+        if str(url) in failing:
             msg = f"network down for {url}"
             raise OSError(msg)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(url.encode())
+        await asyncio.to_thread(destination.write_bytes, str(url).encode())
 
-    monkeypatch.setattr(discord_module, "_download_attachment_file", fake_download)
+    monkeypatch.setattr(discord_module, "download_bounded_media", fake_download)
 
 
 async def _receive(

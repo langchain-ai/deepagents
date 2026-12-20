@@ -110,7 +110,8 @@ def output_truncation(message: BaseMessage) -> OutputTruncation | None:
     """Classify whether the provider stopped this message early.
 
     Reads the raw provider metadata on `response_metadata`, so it also works on
-    the streamed chunk that carries the stop reason.
+    the streamed chunk that carries the stop reason, then falls back to a
+    standard `refusal` content block.
 
     Args:
         message: A model message or streamed message chunk.
@@ -131,6 +132,24 @@ def output_truncation(message: BaseMessage) -> OutputTruncation | None:
         raw = metadata.get(key)
         if isinstance(raw, str) and raw in table:
             return OutputTruncation(table[raw], raw)
+    return _refusal(message)
+
+
+def _refusal(message: BaseMessage) -> OutputTruncation | None:
+    """Classify a standard `refusal` content block as a blocked reply.
+
+    Some refusals carry no stop reason: a Gemini prompt block returns no
+    candidates, and an OpenAI Chat Completions refusal ends with `stop`. Core
+    translates both into a `refusal` block.
+
+    Returns:
+        A content-filter truncation, or `None` when there is no refusal block.
+    """
+    for block in message.content_blocks:
+        if block["type"] == "refusal":
+            extras = block.get("extras") or {}
+            raw = extras.get("block_reason") or extras.get("finish_reason")
+            return OutputTruncation(CONTENT_FILTER, str(raw or "refusal"))
     return None
 
 

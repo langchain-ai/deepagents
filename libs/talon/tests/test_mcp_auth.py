@@ -1101,9 +1101,9 @@ async def test_failed_token_write_closes_its_descriptor_exactly_once(
         msg = "disk full"
         raise OSError(msg)
 
-    monkeypatch.setattr("deepagents_talon.mcp_auth.tempfile.mkstemp", record_mkstemp)
-    monkeypatch.setattr("deepagents_talon.mcp_auth.os.close", record_close)
-    monkeypatch.setattr("deepagents_talon.mcp_auth.json.dump", explode)
+    monkeypatch.setattr("deepagents_talon._files.tempfile.mkstemp", record_mkstemp)
+    monkeypatch.setattr("os.close", record_close)
+    monkeypatch.setattr("deepagents_talon._files.json.dump", explode)
 
     with pytest.raises(OSError, match="disk full"):
         await storage.set_tokens(OAuthToken(access_token="secret"))  # noqa: S106
@@ -1119,7 +1119,7 @@ async def test_token_write_is_flushed_and_locked(
 ) -> None:
     """Concurrent refreshes must not interleave a read-modify-write."""
     monkeypatch.setattr("deepagents_talon.mcp_auth.Path.home", lambda: tmp_path)
-    monkeypatch.setattr("deepagents_talon.mcp_config._LOCK_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr("deepagents_talon._files._LOCK_TIMEOUT_SECONDS", 0.1)
     synced: list[int] = []
     real_fsync = os.fsync
 
@@ -1127,7 +1127,7 @@ async def test_token_write_is_flushed_and_locked(
         synced.append(descriptor)
         real_fsync(descriptor)
 
-    monkeypatch.setattr("deepagents_talon.mcp_auth.os.fsync", record_fsync)
+    monkeypatch.setattr("os.fsync", record_fsync)
     storage = FileTokenStorage("notion", server_url="https://example.com/mcp")
     await storage.set_tokens(OAuthToken(access_token="first"))  # noqa: S106
     assert synced

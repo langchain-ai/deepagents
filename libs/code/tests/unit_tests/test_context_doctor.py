@@ -2,20 +2,68 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from deepagents.backends.filesystem import FilesystemBackend
+from langchain.agents.middleware.types import ModelRequest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 
 from deepagents_code.config import ASCII_GLYPHS
 from deepagents_code.context_doctor import (
     _bounded,
     build_context_doctor_report,
     format_memory_prompt,
+    format_skills_prompt,
     render_context_doctor_report,
 )
 from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
+from deepagents_code.plugins.adapters.skills_middleware import PluginSkillsMiddleware
 from deepagents_code.tool_catalog import ToolEntry
 
 if TYPE_CHECKING:
     import pytest
+
+
+def test_skill_source_explanation_in_agent_and_context_doctor() -> None:
+    middleware = PluginSkillsMiddleware(backend=FilesystemBackend(), sources=[])
+    request = ModelRequest(
+        model=GenericFakeChatModel(messages=iter([])),
+        messages=[],
+        state={"messages": []},
+    )
+    result = middleware.modify_request(request)
+    assert result.system_message is not None
+    for prompt in (result.system_message.text, format_skills_prompt([])):
+        assert (
+            prompt.count('Sources labeled "Deepagents" are specific to this agent tool')
+            == 1
+        )
+        assert '"Agents" are shared across all agent tools on this machine' in prompt
+        assert "{skill_script_usage}" not in prompt
+
+
+def test_skill_script_guidance_follows_shell_access() -> None:
+    template = (
+        "{skills_locations}{skills_load_warnings}{skills_list}\n{skill_script_usage}"
+    )
+    request = ModelRequest(
+        model=GenericFakeChatModel(messages=iter([])),
+        messages=[],
+        state={"messages": []},
+    )
+    for can_execute in (True, False):
+        middleware = PluginSkillsMiddleware(
+            backend=FilesystemBackend(),
+            sources=[],
+            system_prompt=template,
+            can_execute_scripts=can_execute,
+        )
+        result = middleware.modify_request(request)
+        assert result.system_message is not None
+        assert (
+            "Run scripts with `execute`" in result.system_message.text
+        ) is can_execute
+        assert "{skill_script_usage}" not in result.system_message.text
 
 
 def test_format_memory_prompt_strips_html_comments() -> None:
@@ -54,6 +102,22 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
             status="error",
             error="connection [failed]",
         ),
+        *(
+            MCPServerInfo(
+                name=name,
+                transport="http",
+                status="disabled",
+                error="Disabled by user (F2 to re-enable).",
+            )
+            for name in ("notion", "slack")
+        ),
+        MCPServerInfo(
+            name="github",
+            transport="http",
+            status="disabled",
+            error="Reconnect to load tools.",
+            pending_reconnect=True,
+        ),
     ]
 
     report = build_context_doctor_report(
@@ -73,6 +137,16 @@ def test_report_counts_schemas_and_surfaces_mcp_errors() -> None:
     assert "MCP: docs (1 tool)" in rendered
     assert "MCP: broken*server" in rendered
     assert "connection [failed]" in rendered
+    disabled_row = next(
+        line
+        for line in rendered.splitlines()
+        if line.startswith("MCP: 2 disabled servers")
+    )
+    assert "~0" in disabled_row
+    assert "notion, slack" in disabled_row
+    assert rendered.count("F2 to re-enable") == 1
+    assert "MCP: github" in rendered
+    assert "Reconnect to load tools." in rendered
     assert "Provider-reported context" in rendered
 
 
@@ -87,3 +161,102 @@ def test_bounded_uses_length_aware_ascii_ellipsis(
 
     assert result == "abcd..."
     assert len(result) == 7
+
+
+def _docs_server() -> MCPServerInfo:
+    return MCPServerInfo(
+        name="docs",
+        transport="http",
+        tools=(
+            MCPToolInfo(
+                name="search",
+                description="Search the documentation " * 20,
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "q" * 400}
+                    },
+                },
+            ),
+        ),
+    )
+
+
+def _doctor_text(**overrides: Any) -> str:
+    kwargs: dict[str, Any] = {
+        "system_prompt": "system",
+        "memory_prompt": "memory",
+        "memory_files": 1,
+        "skills_prompt": "skills",
+        "skills": [],
+        "built_in_tools": [],
+        "mcp_servers": [_docs_server()],
+        "conversation_tokens": None,
+        "provider_tokens": None,
+    }
+    kwargs.update(overrides)
+    return render_context_doctor_report(build_context_doctor_report(**kwargs))
+
+
+def _row(text: str, prefix: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith(prefix))
+
+
+def _row_tokens(text: str, prefix: str) -> int:
+    value = _row(text, prefix)[len(prefix) :].split()[0]
+    return int(value.removeprefix("~").replace(",", ""))
+
+
+def test_deferred_mcp_tools_count_what_the_provider_still_sends() -> None:
+    from deepagents_code.provider_tool_search import ToolSearchSummary
+
+    eager = _doctor_text(
+        tool_search=ToolSearchSummary(mode="eager", sent=1, deferred=0)
+    )
+    openai = _doctor_text(
+        tool_search=ToolSearchSummary(
+            mode="native", sent=1, deferred=1, provider="openai"
+        )
+    )
+    anthropic = _doctor_text(
+        tool_search=ToolSearchSummary(
+            mode="native", sent=1, deferred=1, provider="anthropic"
+        )
+    )
+    prefix = "MCP: docs (1 tool)"
+    full = _row_tokens(eager, prefix)
+    assert "deferred" not in eager
+    assert _doctor_text() == eager
+    # OpenAI keeps names and descriptions; the parameter schema is held back.
+    assert 0 < _row_tokens(openai, prefix) < full
+    assert f"names and descriptions; ~{full:,} if every tool loads" in _row(
+        openai, prefix
+    )
+    assert _row_tokens(anthropic, prefix) == 0
+    assert f"deferred; ~{full:,} if every tool loads" in _row(anthropic, prefix)
+
+
+def test_request_size_replaces_tool_estimate_and_itemizes_the_rest() -> None:
+    from deepagents_code.request_size import RequestSize
+
+    measured = _doctor_text(
+        request_size=RequestSize(system_chars=4_000, tool_chars=2_000, tools=3)
+    )
+    other = _row(measured, "Other system prompt text")
+    # 1,000 sent minus the three itemized sections ("system", "memory", "skills").
+    assert _row_tokens(measured, "Other system prompt text") == 1_000 - 2 - 2 - 2
+    assert "added per request" in other
+    assert _row_tokens(measured, "Built-in tool schemas (3 tools)") == 500
+    assert "as sent on the latest request" in _row(measured, "Built-in tool schemas")
+
+    custom = _doctor_text(
+        system_prompt=None,
+        request_size=RequestSize(system_chars=400, tool_chars=0, tools=0),
+    )
+    assert "not itemized above" in _row(custom, "Other system prompt text")
+
+    covered = _doctor_text(
+        request_size=RequestSize(system_chars=8, tool_chars=4, tools=1)
+    )
+    assert "Other system prompt text" not in covered
+    assert "Built-in tool schemas (1 tool)" in covered

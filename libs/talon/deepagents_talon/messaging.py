@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain.agents.middleware.types import AgentMiddleware, AgentState, TracePolicy, omit_payload
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 
 class ProgressMessages(AgentMiddleware):
     """Deliver main-agent narration before its tools execute."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     async def aafter_model(self, state: AgentState, runtime: Runtime) -> None:
         """Forward visible tool-calling messages to the originating channel."""

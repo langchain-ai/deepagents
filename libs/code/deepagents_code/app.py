@@ -15814,6 +15814,17 @@ class DeepAgentsApp(App):
         memory_contents: list[tuple[str, str]] = []
         skill_sources = []
         built_in = None
+        tool_search, request_size = await self._get_request_audit()
+        # Until a request records how it exposed MCP tools, predict it as the
+        # banner does, so a fresh session is not audited as sending them all.
+        predicted_mode = None
+        if tool_search is None and any(
+            server.tools for server in self._mcp_server_info_for_tools()
+        ):
+            predicted_mode = await self._predict_tool_search_mode(
+                self._effective_model_spec()
+            )
+        mcp_mode = predicted_mode if tool_search is None else tool_search["mode"]
 
         if managed:
             try:
@@ -15859,6 +15870,7 @@ class DeepAgentsApp(App):
                         self._server_kwargs.get("enable_interpreter")
                     ),
                     fs_tools=self._server_kwargs.get("allow_fs_tools"),
+                    mcp_dispatch=mcp_mode == "dispatch",
                 )
             except Exception:
                 logger.exception("Failed to enumerate tools for /context-doctor")
@@ -15893,7 +15905,6 @@ class DeepAgentsApp(App):
         except Exception:
             logger.exception("Failed to format skills for /context-doctor")
         provider_tokens, conversation_tokens = await self._get_context_usage_counts()
-        tool_search, request_size = await self._get_request_audit()
         from deepagents_code.config import runtime_state
         from deepagents_code.token_count import token_counter
 
@@ -15914,6 +15925,7 @@ class DeepAgentsApp(App):
             request_size=request_size,
             count_tokens=count_tokens,
             context_limit=runtime_state.model_context_limit,
+            predicted_mode=predicted_mode,
         )
         try:
             # Leave room for the message's padding and scrollbar.

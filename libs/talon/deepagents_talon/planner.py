@@ -836,8 +836,9 @@ Your role:
   Home Conversation context before asking clarifying questions.
 - Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (`goal`-tagged, >=5m apart)
   for follow-ups and pausing/resuming Goals. Before ending a Goal check, verify each Goal in scope
-  marked `active` in `{goals_path}` has running work or an enabled wake tagged to it. A portfolio
-  timer refresh covers every active Goal. For active Goals waiting on review, CI, or Owner input,
+  marked `active` in `{goals_path}` has running work or an enabled wake tagged to it. Count a
+  just-fired recurring wake with a next run as coverage. A portfolio timer refresh covers every
+  active Goal. For active Goals waiting on review, CI, or Owner input,
   retain the resume trigger and ensure an enabled passive wake rechecks it at a cadence suited
   to the hold. Reuse suitable wakes and respect holds and approval requirements. Leave completed,
   parked, and paused Goals unwoken.

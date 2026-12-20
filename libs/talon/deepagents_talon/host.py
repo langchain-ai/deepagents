@@ -2323,11 +2323,22 @@ class TalonHost:
         now = clock() if callable(clock) else None
         return now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
 
-    @staticmethod
-    def _planner_wake_event(job: CronJob) -> PlannerEvent:
+    def _planner_wake_event(self, job: CronJob) -> PlannerEvent:
         label = f" ({job.name})" if job.name else ""
+        if job.schedule.kind == "one_shot":
+            coverage = "This is a one-shot wake."
+        elif next_run := job.next_run_after_acknowledgment(now=self._planner_wake_now()):
+            coverage = (
+                f"This recurring wake already provides coverage. "
+                f"After successful handling, the next run is due {next_run.isoformat()}."
+            )
+        else:
+            coverage = (
+                "This is the final firing of this recurring wake. No further run is scheduled."
+            )
         text = (
             f"Scheduled wake {job.id}{label} (due {job.next_run_at}): {job.prompt}\n"
+            f"{coverage}\n"
             "This wake may be a retry. Verify effects before repeating any action."
         )
         return PlannerEvent(source="wake", text=text, goal=job.goal, wake=job)

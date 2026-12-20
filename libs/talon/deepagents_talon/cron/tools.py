@@ -307,15 +307,22 @@ class PlannerWakeTools:
         until: str | None = None,
     ) -> dict[str, object]:
         """Schedule a direct Planner Wake enforcing the 5-minute spacing floor."""
+        parsed = CronSchedule.parse(schedule)
         job = self.store.create_planner_wake(
             prompt=reason,
-            schedule=CronSchedule.parse(schedule),
+            schedule=parsed,
             goal=goal,
             name=name,
             repeat_times=repeat_times,
             until=parse_until(until) if until else None,
+            reuse_recurring=True,
         )
-        return _tool_wake(job, upcoming=True)
+        result = _tool_wake(job, upcoming=True)
+        if parsed.kind == "one_shot" and job.schedule.kind == "recurring":
+            result["note"] = (
+                "The existing recurring wake provides coverage. Use edit_wake to change it."
+            )
+        return result
 
     def list_wakes(self, *, goal: str | None = None) -> list[dict[str, object]]:
         """List Planner Wakes, optionally filtered by `goal` label."""

@@ -758,6 +758,10 @@ class CronJob:
             return self.last_run_at + _PLANNER_WAKE_RETRY_DELAY
         return None
 
+    def next_run_after_acknowledgment(self, *, now: datetime) -> datetime | None:
+        """Preview the next run if the current occurrence succeeds now."""
+        return _advance_claimed_job(self, now).next_run_at
+
     def upcoming(self, count: int = 3) -> list[datetime]:
         """Return the next few scheduled runs, honoring `until` and the repeat cap.
 
@@ -1025,25 +1029,9 @@ class CronJobStore:
         repeat_times: int | None = None,
         until: datetime | None = None,
         now: datetime | None = None,
+        reuse_recurring: bool = False,
     ) -> CronJob:
-        """Create and persist a direct Planner Wake enforcing the 5-minute floor.
-
-        Args:
-            prompt: Wake reason/prompt delivered directly to the Planner.
-            schedule: Wake schedule (must satisfy the 5-minute spacing floor).
-            goal: Optional Goal label for grouping and filtering wakes.
-            name: Optional human-readable label.
-            repeat_times: Optional cap for recurring wakes.
-            until: Optional inclusive end instant for recurring wakes.
-            now: Creation timestamp override for deterministic tests.
-
-        Returns:
-            Created Planner Wake record.
-
-        Raises:
-            CronJobError: If the schedule violates the 5-minute spacing floor or
-                options do not fit the schedule.
-        """
+        """Create a Planner Wake, optionally reusing matching recurring coverage for a one-shot."""
         with self._lock:
             current = _coerce_utc(now)
             repeat = _resolve_repeat(schedule, repeat_times)
@@ -1051,6 +1039,15 @@ class CronJobStore:
             next_run_at = _first_run_at(schedule, current)
             _check_planner_wake_spacing(schedule, current, next_run_at)
             _check_until(schedule, next_run_at, until)
+            normalized_goal = normalize_goal(goal)
+            if reuse_recurring and schedule.kind == "one_shot":
+                for existing in self.list_planner_wakes(goal=normalized_goal):
+                    if (
+                        existing.goal == normalized_goal
+                        and existing.name == name
+                        and _provides_recurring_coverage(existing, current)
+                    ):
+                        return existing
             job = CronJob(
                 id=uuid.uuid4().hex[:12],
                 assistant_id=self.assistant_id,
@@ -1067,7 +1064,7 @@ class CronJobStore:
                 origin=PLANNER_WAKE_ORIGIN,
                 until=until,
                 planner_wake=True,
-                goal=normalize_goal(goal),
+                goal=normalized_goal,
             )
             self._write_jobs([*self.list_jobs(), job])
             return job
@@ -1824,6 +1821,17 @@ def _advance_claimed_job(job: CronJob, now: datetime) -> CronJob:
     if job.until is not None and next_run_at > job.until:
         return replace(job, repeat=repeat, enabled=False, next_run_at=None)
     return replace(job, repeat=repeat, next_run_at=next_run_at)
+
+
+def _provides_recurring_coverage(job: CronJob, now: datetime) -> bool:
+    if (
+        job.schedule.kind == "one_shot"
+        or not job.enabled
+        or not job.upcoming(1)
+        or _is_expired(job, now)
+    ):
+        return False
+    return job.claimed_at is None or job.next_run_after_acknowledgment(now=now) is not None
 
 
 def _is_finished(job: CronJob) -> bool:

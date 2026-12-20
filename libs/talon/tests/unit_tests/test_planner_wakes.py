@@ -343,6 +343,47 @@ async def test_planner_wake_tools_manage_wakes_and_enforce_spacing(tmp_path: Pat
     }
 
 
+@pytest.mark.parametrize(
+    ("goal", "name", "limit", "reuse"),
+    [
+        (" release-prep ", "pr-check", None, True),
+        ("release-prep", "follow-up", None, False),
+        (None, "pr-check", None, False),
+        ("release-prep", "pr-check", "repeat", False),
+        ("release-prep", "pr-check", "deadline", False),
+    ],
+)
+def test_schedule_one_shot_checks_recurring_coverage(
+    tmp_path: Path, goal: str | None, name: str, limit: str | None, *, reuse: bool
+) -> None:
+    store = _store(tmp_path)
+    due = datetime.now(UTC) - timedelta(minutes=1)
+    wake = store.create_planner_wake(
+        prompt="Check PR status",
+        schedule=CronSchedule.parse("every 30m"),
+        goal="release-prep",
+        name="pr-check",
+        repeat_times=1 if limit == "repeat" else 2,
+        until=due + timedelta(minutes=5) if limit == "deadline" else None,
+        now=due - timedelta(minutes=30),
+    )
+    assert store.advance_next_run(wake.id, now=due) is not None
+
+    result = PlannerWakeTools(store=store).schedule_wake(
+        reason="Check again", schedule="in 10m", goal=goal, name=name
+    )
+    if reuse:
+        assert result["id"] == wake.id
+        assert result["note"] == (
+            "The existing recurring wake provides coverage. Use edit_wake to change it."
+        )
+        assert len(store.list_planner_wakes()) == 1
+    else:
+        assert result["id"] != wake.id
+        assert len(store.list_planner_wakes()) == 2
+        assert store.list_planner_wakes()[-1].schedule.kind == "one_shot"
+
+
 async def test_empty_wakes_are_visible_in_tool_message(tmp_path: Path) -> None:
     tools = PlannerWakeTools(store=_store(tmp_path)).as_langchain_tools()
     graph = StateGraph(MessagesState).add_node("tools", ToolNode(tools))
@@ -603,18 +644,19 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
         await host.receive_message(channel, _dm("owner-1", "/planner on", "dm-home"))
         sent_before = len(channel.sent)
 
-        store.create_planner_wake(
+        recurring = store.create_planner_wake(
             prompt="Check open CVEs",
-            schedule=CronSchedule.parse("in 10m"),
+            schedule=CronSchedule.parse("every 10m"),
             goal="cve-triage",
             name="cve-poll",
             now=now,
         )
         store.create_planner_wake(
             prompt="Check release blockers",
-            schedule=CronSchedule.parse("in 10m"),
+            schedule=CronSchedule.parse("every 10m"),
             goal="release-prep",
             name="release-poll",
+            repeat_times=1,
             now=now,
         )
 
@@ -631,17 +673,16 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
 
         # Single coalesced Planner turn received both wakes with their goal labels.
         assert len(agent.planner_requests) == 1
-        text = agent.planner_requests[0].text
-        assert "[wake | goal: cve-triage]" in text
-        assert "Check open CVEs" in text
-        assert "[wake | goal: release-prep]" in text
-        assert "Check release blockers" in text
+        _assert_recurring_wake_delivery(
+            store, agent.planner_requests[0].text, now + timedelta(minutes=20)
+        )
 
         # Last wake timestamp is recorded and persisted.
         assert host.planner_state.last_wake_at is not None
         reloaded = load_planner_state(config.planner_state_path)
         assert reloaded.last_wake_at == host.planner_state.last_wake_at == clock[0].isoformat()
 
+        store.remove_planner_wake(recurring.id)
         expired = store.create_planner_wake(
             prompt="Do not run expired work",
             schedule=CronSchedule.parse("every 5m"),
@@ -662,6 +703,18 @@ async def test_scheduler_dispatches_planner_wake_directly_without_cron_llm_turn_
         assert len(channel.sent) == sent_before
     finally:
         await host.stop()
+
+
+def _assert_recurring_wake_delivery(store: CronJobStore, text: str, next_run: datetime) -> None:
+    assert "[wake | goal: cve-triage]" in text
+    assert "Check open CVEs" in text
+    assert "[wake | goal: release-prep]" in text
+    assert "Check release blockers" in text
+    assert f"After successful handling, the next run is due {next_run.isoformat()}." in text
+    assert "This recurring wake already provides coverage." in text
+    assert "No further run is scheduled." in text
+    assert "Verify effects before repeating any action." in text
+    assert store.list_planner_wakes(goal="cve-triage")[0].next_run_at == next_run
 
 
 @pytest.mark.parametrize("restart", [False, True])

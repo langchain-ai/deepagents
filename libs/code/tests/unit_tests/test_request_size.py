@@ -72,6 +72,34 @@ async def test_records_system_prompt_and_non_mcp_tools(*, use_async: bool) -> No
     }
 
 
+def test_records_openai_tokens_once_the_tokenizer_is_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from deepagents_code import request_size, token_count
+
+    class _WordEncoder:
+        def encode(self, text: str, **_: object) -> list[str]:
+            return text.split()
+
+    encoder: _WordEncoder | None = None
+    monkeypatch.setattr(request_size, "_uses_openai_tokenizer", lambda _: True)
+    monkeypatch.setattr(token_count, "openai_encoder", lambda *, wait: encoder)  # noqa: ARG005
+    middleware = RequestSizeMiddleware()
+    request = MagicMock(
+        system_message=MagicMock(text="You are very helpful."), tools=[read_notes]
+    )
+    assert "system_tokens" not in (middleware._measure(request) or {})
+
+    encoder = _WordEncoder()
+    schema = json.dumps(
+        convert_to_openai_tool(read_notes), separators=(",", ":"), sort_keys=True
+    )
+    size = middleware._measure(request)
+    assert size is not None
+    assert size["system_tokens"] == 4
+    assert size["tool_tokens"] == len(schema.split())
+
+
 def test_skips_state_write_when_size_is_unchanged() -> None:
     size = RequestSize(system_chars=10, tool_chars=20, tools=1)
     request = MagicMock(state={"_request_size": dict(size)})
@@ -89,6 +117,16 @@ def test_skips_state_write_when_size_is_unchanged() -> None:
     ("raw", "valid"),
     [
         ({"system_chars": 1, "tool_chars": 2, "tools": 3}, True),
+        (
+            {
+                "system_chars": 1,
+                "tool_chars": 2,
+                "tools": 3,
+                "system_tokens": 1,
+                "tool_tokens": 1,
+            },
+            True,
+        ),
         ({"system_chars": -1, "tool_chars": 2, "tools": 3}, False),
         ({"system_chars": True, "tool_chars": 2, "tools": 3}, False),
         ({"system_chars": 1, "tool_chars": 2}, False),

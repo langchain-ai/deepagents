@@ -264,3 +264,34 @@ def test_request_size_replaces_tool_estimate_and_itemizes_the_rest() -> None:
     )
     assert "Other system prompt text" not in covered
     assert "Built-in tool schemas (1 tool)" in covered
+
+
+def test_tokenizer_counts_sections_and_uses_measured_request_tokens() -> None:
+    from deepagents_code.request_size import RequestSize
+
+    def words(text: str) -> int:
+        return len(text.split())
+
+    measured = RequestSize(
+        system_chars=4_000,
+        tool_chars=2_000,
+        tools=3,
+        system_tokens=900,
+        tool_tokens=450,
+    )
+    text = _doctor_text(request_size=measured, count_tokens=words)
+    assert text.startswith("Fresh-session context audit (tokens)")
+    assert "provider's tokenizer" in text
+    assert _row_tokens(text, "System prompt (base)") == 1
+    # 900 measured minus one token each for "system", "memory" and "skills".
+    assert _row_tokens(text, "Other system prompt text") == 897
+    assert _row_tokens(text, "Built-in tool schemas (3 tools)") == 450
+
+
+def test_request_without_tokens_keeps_every_section_estimated() -> None:
+    from deepagents_code.request_size import RequestSize
+
+    size = RequestSize(system_chars=4_000, tool_chars=2_000, tools=3)
+    text = _doctor_text(request_size=size, count_tokens=lambda _: 1)
+    assert text == _doctor_text(request_size=size)
+    assert "(estimated tokens)" in text

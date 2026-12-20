@@ -15872,6 +15872,12 @@ class DeepAgentsApp(App):
             logger.exception("Failed to format skills for /context-doctor")
         provider_tokens, conversation_tokens = await self._get_context_usage_counts()
         tool_search, request_size = await self._get_request_audit()
+        from deepagents_code.config import runtime_state
+        from deepagents_code.token_count import token_counter
+
+        count_tokens = await asyncio.to_thread(
+            token_counter, runtime_state.model_provider
+        )
         report = build_context_doctor_report(
             system_prompt=system_prompt,
             memory_prompt=memory_prompt,
@@ -15884,6 +15890,7 @@ class DeepAgentsApp(App):
             provider_tokens=provider_tokens,
             tool_search=tool_search,
             request_size=request_size,
+            count_tokens=count_tokens,
         )
         await self._mount_message(
             AppMessage(render_context_doctor_report(report), markdown=False)

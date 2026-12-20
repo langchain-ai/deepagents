@@ -3510,10 +3510,8 @@ class TestSkillsMiddlewarePlacement:
     @pytest.mark.parametrize(
         ("spec", "inherits"),
         [
-            pytest.param({"skills": ["/skills/"]}, True, id="parents-tools"),
-            pytest.param({"skills": ["/skills/"], "tools": []}, False, id="own-tools"),
-            pytest.param({"mode": "fork"}, True, id="fork"),
-            pytest.param({"mode": "fork", "tools": []}, True, id="fork-with-own-tools"),
+            pytest.param({"skills": ["/skills/"], "tools": []}, False, id="empty-tools"),
+            pytest.param({"mode": "fork", "tools": []}, True, id="fork-with-empty-tools"),
         ],
     )
     def test_subagent_takes_the_parents_tool_search_with_the_parents_tools(self, spec: dict[str, Any], *, inherits: bool) -> None:

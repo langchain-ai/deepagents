@@ -721,7 +721,7 @@ requires-dist = [
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.2.0,<4.0.0" },
     { name = "langgraph-cli", extras = ["inmem"], specifier = ">=0.5.2,<1.0.0" },
     { name = "langgraph-sdk", specifier = ">=0.4.17,<1.0.0" },
-    { name = "langsmith", extras = ["sandbox"], specifier = ">=0.18.0" },
+    { name = "langsmith", specifier = ">=0.18.0" },
     { name = "markdownify", specifier = ">=1.2.3" },
     { name = "mcp", specifier = ">=2.0.0" },
     { name = "packaging", specifier = ">=26.2" },

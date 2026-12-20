@@ -456,7 +456,7 @@ asyncio.run(main())
         def create_cli_agent_side_effect(**_kwargs: object) -> tuple[object, object]:
             return graph_obj, _backend_with_offload(object())
 
-        # The sync sandbox SDKs (langsmith `SandboxClient`, daytona, ...) do
+        # The sync sandbox SDKs (langsmith `Sandboxes`, daytona, ...) do
         # real blocking I/O such as socket connects. Model that with a sleep:
         # blockbuster flags it identically on the event loop, and it stays
         # deterministic under pytest-socket's `--disable-socket`.

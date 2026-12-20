@@ -8,7 +8,12 @@ from unittest.mock import Mock
 import pytest
 from deepagents import create_deep_agent
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    get_notification_metadata,
+)
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
@@ -112,7 +117,7 @@ async def test_every_request_leads_with_the_thread_id() -> None:
         assert isinstance(notice, HumanMessage)
         assert str(notice.content).startswith("[SYSTEM]")
         assert f"`{THREAD_ID}`" in str(notice.content)
-        assert notice.additional_kwargs["lc_source"] == "local_context"
+        assert get_notification_metadata(notice) == {"source": "thread_id"}
     assert all(THREAD_ID not in str(m.content) for m in result["messages"])
 
 

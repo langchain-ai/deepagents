@@ -12,11 +12,11 @@ from langchain.agents.middleware.types import (
     TracePolicy,
     omit_payload,
 )
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, add_notification_metadata
 
 from deepagents_code._constants import (
-    LOCAL_CONTEXT_MESSAGE_SOURCE,
     SYSTEM_MESSAGE_PREFIX,
+    THREAD_ID_MESSAGE_SOURCE,
 )
 
 if TYPE_CHECKING:
@@ -38,14 +38,16 @@ def _thread_id_notice(thread_id: object) -> HumanMessage | None:
     """
     if not isinstance(thread_id, str) or not _THREAD_ID_PATTERN.fullmatch(thread_id):
         return None
-    return HumanMessage(
-        content=(
-            f"{SYSTEM_MESSAGE_PREFIX} This conversation's thread ID is "
-            f"`{thread_id}`. Use it when a tool, skill, or command needs the "
-            "current thread, such as looking up its LangSmith trace."
+    return add_notification_metadata(
+        HumanMessage(
+            content=(
+                f"{SYSTEM_MESSAGE_PREFIX} This conversation's thread ID is "
+                f"`{thread_id}`. Use it when a tool, skill, or command needs the "
+                "current thread, such as looking up its LangSmith trace."
+            ),
+            id=f"thread-id-{thread_id}",
         ),
-        id=f"thread-id-{thread_id}",
-        additional_kwargs={"lc_source": LOCAL_CONTEXT_MESSAGE_SOURCE},
+        source=THREAD_ID_MESSAGE_SOURCE,
     )
 
 

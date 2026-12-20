@@ -270,13 +270,16 @@ def _clear_langsmith_env(monkeypatch: pytest.MonkeyPatch) -> None:
     which the server-launch encoder rejects, so tests that spawn the server
     would otherwise depend on whether an earlier test bootstrapped config.
 
-    The deferred-redaction flags are reset as well. A test that runs `cli_main`
-    down the TUI path sets them, and a later `create_model` would then install
-    the redacting client under that test's patched config.
+    The deferred-redaction flags and orphaned-tracing notice are reset as well.
+    A test that runs `cli_main` down the TUI path sets the flags, and a later
+    `create_model` would then install the redacting client under that test's
+    patched config; a test that triggers `_disable_orphaned_tracing` without
+    draining the notice would otherwise toast it in the next app test.
     """
     import deepagents_code.config as config_mod
 
     monkeypatch.setattr(config_mod, "_reconciled_tracing_values", {})
+    monkeypatch.setattr(config_mod, "_orphaned_tracing_disabled_notice", None)
     monkeypatch.setattr(config_mod._bootstrap_state, "defer_redaction", False)
     monkeypatch.setattr(config_mod._bootstrap_state, "redaction_pending", False)
     monkeypatch.setattr(

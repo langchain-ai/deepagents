@@ -22154,6 +22154,114 @@ class TestFatalErrorRedaction:
         return mock_traceback
 
 
+class TestFatalErrorReporting:
+    """A crash must reach the terminal, with a reinstall hint for bad imports.
+
+    A broken dependency (e.g. `httpx` 1.0.dev6, which drops `HTTPStatusError`)
+    made the TUI exit with no output: Textual prints the traceback to stderr,
+    which `TerminalStderrGuard` points at `/dev/null` for the session.
+    """
+
+    @staticmethod
+    def _import_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Exception:
+        """Return the error raised by module-level code during an import."""
+        import importlib
+
+        (tmp_path / "broken_dep_for_test.py").write_text(
+            "import types\nclass APIError(types.Missing):\n    pass\n"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        try:
+            importlib.import_module("broken_dep_for_test")
+        except AttributeError as exc:
+            return exc
+        msg = "the broken module imported cleanly"
+        raise AssertionError(msg)
+
+    def test_detects_error_raised_by_module_level_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from textual.worker import WorkerFailed
+
+        from deepagents_code.app import _is_import_failure
+
+        error = self._import_failure(tmp_path, monkeypatch)
+
+        assert _is_import_failure(error)
+        assert _is_import_failure(WorkerFailed(error))
+
+    def test_ignores_errors_outside_imports(self) -> None:
+        from deepagents_code.app import _is_import_failure
+
+        def boom() -> None:
+            msg = "runtime bug"
+            raise AttributeError(msg)
+
+        with pytest.raises(AttributeError) as exc_info:
+            boom()
+
+        assert not _is_import_failure(exc_info.value)
+        assert _is_import_failure(ModuleNotFoundError("gone"))
+        assert not _is_import_failure(None)
+
+    @pytest.mark.parametrize("import_failure", [True, False])
+    def test_fatal_error_adds_reinstall_hint_only_for_import_failures(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        import_failure: bool,
+    ) -> None:
+        from rich.console import Group
+
+        from deepagents_code.app import _REINSTALL_HINT
+
+        app = DeepAgentsApp()
+        app._exception = (
+            self._import_failure(tmp_path, monkeypatch)
+            if import_failure
+            else RuntimeError("runtime bug")
+        )
+        with (
+            patch("rich.traceback.Traceback"),
+            patch.object(app, "console", MagicMock()),
+            patch.object(app, "_close_messages_no_wait"),
+            patch.object(app, "bell"),
+        ):
+            app._fatal_error()
+
+        # Textual prints only the first exit renderable, so the hint has to be
+        # part of it rather than a second entry.
+        assert len(app._exit_renderables) == 1
+        rendered = app._exit_renderables[0]
+        has_hint = isinstance(rendered, Group) and any(
+            _REINSTALL_HINT in str(part) for part in rendered.renderables
+        )
+        assert has_hint is import_failure
+
+    def test_exit_errors_print_while_stderr_guard_is_paused(self) -> None:
+        app = DeepAgentsApp()
+        paused: list[bool] = []
+        state = {"paused": False}
+
+        @contextlib.contextmanager
+        def fake_paused() -> Iterator[None]:
+            state["paused"] = True
+            try:
+                yield
+            finally:
+                state["paused"] = False
+
+        app._terminal_stderr_guard = cast("Any", SimpleNamespace(paused=fake_paused))
+        with patch.object(
+            App,
+            "_print_error_renderables",
+            lambda _self: paused.append(state["paused"]),
+        ):
+            app._print_error_renderables()
+
+        assert paused == [True]
+
+
 class TestPrewarmDeferredImports:
     """Prewarming is a cache optimization and must never crash the app.
 

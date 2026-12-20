@@ -7122,6 +7122,10 @@ def cli_main() -> None:
             # The app returned normally and all exit output is printed, so
             # nothing durable remains to run.
             _skip_final_gc()
+            if return_code:
+                # A crash inside the TUI (e.g. a dependency that fails to
+                # import) must not look like a clean exit to the shell.
+                sys.exit(return_code)
     except KeyboardInterrupt:
         # Suppress the traceback while preserving the conventional SIGINT status.
         # `console` may not be bound if Ctrl+C arrives during config import.

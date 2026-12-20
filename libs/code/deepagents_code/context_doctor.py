@@ -391,7 +391,8 @@ def render_context_doctor_report(report: ContextDoctorReport, width: int = 100) 
     ]
     rows.append((total_label, f"{approx}{report.injected_tokens:,}", ""))
     if report.conversation_tokens is not None:
-        rows.append((conversation_label, f"{approx}{report.conversation_tokens:,}", ""))
+        # Always an estimate (count_tokens_approximately), even with a tokenizer.
+        rows.append((conversation_label, f"~{report.conversation_tokens:,}", ""))
     if report.provider_tokens is not None:
         explained = report.injected_tokens + (report.conversation_tokens or 0)
         remainder = report.provider_tokens - explained

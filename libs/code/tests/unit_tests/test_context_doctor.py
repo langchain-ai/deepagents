@@ -355,5 +355,7 @@ def test_tokenized_counts_drop_the_approximation_mark() -> None:
     text = _doctor_text(count_tokens=lambda _: 1, conversation_tokens=3)
     assert "~1" not in _row(text, "System prompt (base)")
     assert "~" not in _row(text, "TOTAL injected before conversation")
+    # Conversation history is always estimated, so it keeps the mark.
+    assert "~3" in _row(text, "Conversation history")
     assert "AGENTS.md memory (1 file)" in text
     assert "~" in _row(_doctor_text(), "System prompt (base)")

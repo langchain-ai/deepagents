@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from deepagents_code.mcp_tools import MCPServerInfo
-    from deepagents_code.provider_tool_search import ToolSearchSummary
+    from deepagents_code.provider_tool_search import ToolSearchMode, ToolSearchSummary
     from deepagents_code.request_size import PromptSection, RequestSize
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.tool_catalog import ToolEntry
@@ -344,6 +344,7 @@ def build_context_doctor_report(
     request_size: RequestSize | None = None,
     count_tokens: Callable[[str], int] | None = None,
     context_limit: int | None = None,
+    predicted_mode: ToolSearchMode | None = None,
 ) -> ContextDoctorReport:
     """Build a fresh-session audit and reconcile it with live usage when available.
 
@@ -368,6 +369,10 @@ def build_context_doctor_report(
             latest request was measured only in characters, every section is
             estimated at four characters per token.
         context_limit: The model's context window in tokens, if known.
+        predicted_mode: How configuration predicts the active model will
+            expose MCP tools. Stands in for `tool_search` until a request
+            records one, so a fresh session is not audited as though every MCP
+            tool were sent in full.
 
     Returns:
         The structured context audit.
@@ -441,11 +446,7 @@ def build_context_doctor_report(
                 detail,
             )
         )
-    deferred_by = None
-    if tool_search is not None and tool_search["mode"] == "native":
-        deferred_by = tool_search.get("provider", "unknown")
-    elif tool_search is not None and tool_search["mode"] == "dispatch":
-        deferred_by = "dispatch"
+    deferred_by = _deferred_by(tool_search, predicted_mode)
     rows.extend(_mcp_rows(mcp_servers, count=count, deferred_by=deferred_by))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(
@@ -456,6 +457,26 @@ def build_context_doctor_report(
         tokenized=count_tokens is not None,
         context_limit=context_limit,
     )
+
+
+def _deferred_by(
+    tool_search: ToolSearchSummary | None, predicted_mode: ToolSearchMode | None
+) -> str | None:
+    """Name what defers MCP tools, preferring the recorded split to a prediction.
+
+    Returns:
+        `dispatch`, the native search provider, or `None` when MCP tools are
+        sent in full.
+    """
+    if tool_search is None:
+        # Only Anthropic's native search is ever predicted; see
+        # `provider_tool_search.predict_tool_search_mode`.
+        if predicted_mode == "dispatch":
+            return "dispatch"
+        return "anthropic" if predicted_mode == "native" else None
+    if tool_search["mode"] == "native":
+        return tool_search.get("provider", "unknown")
+    return "dispatch" if tool_search["mode"] == "dispatch" else None
 
 
 def _share(tokens: int | None, total: int) -> str:

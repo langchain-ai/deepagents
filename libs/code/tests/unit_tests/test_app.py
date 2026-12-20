@@ -15583,6 +15583,55 @@ class TestToolsSlashCommand:
                 _markdown_table(("A", "B"), [row])
 
 
+class TestContextDoctorSlashCommand:
+    """Tests for the `/context-doctor` slash command."""
+
+    @staticmethod
+    async def _report(mode: str) -> str:
+        """Run `/context-doctor` in a fresh session predicted to use `mode`."""
+        from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
+
+        app = DeepAgentsApp(
+            agent=MagicMock(spec=[]),
+            mcp_server_info=[
+                MCPServerInfo(
+                    name="docs",
+                    transport="http",
+                    tools=(MCPToolInfo(name="search_docs", description="Search"),),
+                    status="ok",
+                )
+            ],
+        )
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._server_kwargs = {}
+            with (
+                patch.object(app, "_mount_message", new_callable=AsyncMock) as mount,
+                patch(
+                    "deepagents_code.provider_tool_search.predict_tool_search_mode",
+                    return_value=mode,
+                ),
+            ):
+                await app._handle_command("/context-doctor")
+        return str(mount.await_args_list[-1].args[0]._content)
+
+    @staticmethod
+    def _row(report: str, prefix: str) -> str:
+        return next(line for line in report.splitlines() if line.startswith(prefix))
+
+    async def test_predicts_deferral_before_any_request(self) -> None:
+        """A fresh dispatching session is not audited as sending every MCP tool."""
+        eager = await self._report("eager")
+        dispatch = await self._report("dispatch")
+
+        assert "deferred" not in self._row(eager, "MCP: docs")
+        assert "deferred" in self._row(dispatch, "MCP: docs")
+        # The dispatch pair is sent with every request, so its schemas count.
+        label = "Built-in tool schemas ("
+        sent = int(self._row(eager, label)[len(label) :].split()[0])
+        assert f"{label}{sent + 2} tools)" in dispatch
+
+
 class TestFetchThreadHistoryData:
     """Verify _fetch_thread_history_data handles server-mode resume scenarios."""
 

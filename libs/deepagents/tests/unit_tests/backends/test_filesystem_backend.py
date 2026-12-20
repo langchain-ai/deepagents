@@ -1,5 +1,7 @@
 import base64
+import contextlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -18,7 +20,7 @@ from langchain_core.messages import ToolMessage
 from deepagents.backends import filesystem as fs_module
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.protocol import DeleteResult, EditResult, GrepMatch, ReadResult, WriteResult
-from deepagents.backends.utils import format_grep_matches
+from deepagents.backends.utils import compile_grep_include_glob, format_grep_matches
 from deepagents.middleware.filesystem import GLOB_TIMEOUT, FilesystemMiddleware
 
 
@@ -1271,13 +1273,146 @@ def test_glob_mid_iteration_oserror_is_error_not_truncated(tmp_path: Path, monke
     (tmp_path / "a.py").write_text("x")
     (tmp_path / "b.py").write_text("y")
     be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
-    _install_flaky_rglob(monkeypatch, OSError("simulated mid-walk failure"))
+    real_walk = fs_module._walk_tree
+
+    def flaky_walk(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str, bool]]:
+        yield next(real_walk(root, skip_hidden_dirs=skip_hidden_dirs))
+        msg = "simulated mid-walk failure"
+        raise OSError(msg)
+
+    monkeypatch.setattr(fs_module, "_walk_tree", flaky_walk)
 
     result = be.glob("*")
 
     assert result.error is not None
     assert "aborted partway" in result.error
     assert result.truncated is False
+
+
+def _write_glob_parity_tree(root: Path) -> None:
+    """Build a tree with dot-directories, dot-files and (where supported) symlinks."""
+    for rel in (
+        "top.py",
+        "README.md",
+        ".env.py",
+        "src/app.py",
+        "src/pkg/mod.py",
+        "src/.cache/gen.py",
+        "src/.cache/deep/more.py",
+        ".git/HEAD",
+        ".git/hooks/pre.py",
+        ".venv/pyvenv.cfg",
+        ".venv/lib/site.py",
+        ".github/workflows/ci.yml",
+        ".d/note.txt",
+    ):
+        write_file(root / rel, "x")
+    # Without symlink support (e.g. unprivileged Windows) the rest still applies.
+    with contextlib.suppress(NotImplementedError, OSError):
+        (root / "linkdir").symlink_to(root / "src", target_is_directory=True)
+        (root / ".hiddenlink").symlink_to(root / ".git", target_is_directory=True)
+        (root / "link.py").symlink_to(root / "src" / "app.py")
+        (root / "broken.py").symlink_to(root / "missing.py")
+
+
+@pytest.mark.parametrize("virtual_mode", [False, True])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "*.py",
+        "*",
+        ".*",
+        "**",
+        "**/*.py",
+        "**/*",
+        "/*.py",
+        "src/**/*.py",
+        "**/pkg/*.py",
+        "**/*.{py,md,cfg}",
+        "**/?*.py",
+        ".github/**",
+        ".github/**/*.yml",
+        "{src,.git}/**/*.py",
+        "**/.cache/*.py",
+        "src/.cache/**",
+        "**/[.]cache/*.py",
+        "**/.*",
+        "**/.*/**",
+        "*.d/*.txt",
+        "**/*.venv/pyvenv.cfg",
+        "linkdir/*.py",
+    ],
+)
+def test_glob_matches_full_walk_with_dot_directories_and_symlinks(tmp_path: Path, pattern: str, *, virtual_mode: bool) -> None:
+    """`glob` returns exactly what matching every entry of the tree would.
+
+    The reference walks the whole tree with `Path.rglob("*")`, so any directory
+    `glob` skips, or any symlink it treats differently, shows up as a diff.
+    """
+    _write_glob_parity_tree(tmp_path)
+    matches_pattern = compile_grep_include_glob(pattern)
+    expected = sorted(rel for entry in tmp_path.rglob("*") if matches_pattern(rel := entry.relative_to(tmp_path).as_posix()) and entry.is_file())
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=virtual_mode)
+
+    result = be.glob(pattern, path="/" if virtual_mode else str(tmp_path))
+
+    assert result.error is None
+    assert result.truncated is False
+    assert result.matches is not None
+    found = [Path(info["path"]).relative_to("/" if virtual_mode else tmp_path).as_posix() for info in result.matches]
+    assert sorted(found) == expected
+    assert all(info["is_dir"] is False and info["size"] == 1 and info["modified_at"] for info in result.matches)
+
+
+def test_glob_reports_symlinked_files_but_does_not_descend_symlinked_dirs(tmp_path: Path) -> None:
+    """A symlinked file is a match under its own name; a symlinked directory is not walked."""
+    write_file(tmp_path / "real" / "a.py", "x")
+    try:
+        (tmp_path / "linkdir").symlink_to(tmp_path / "real", target_is_directory=True)
+        (tmp_path / "link.py").symlink_to(tmp_path / "real" / "a.py")
+    except (NotImplementedError, OSError):
+        pytest.skip("platform does not support symlinks")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+    for pattern in ("*.py", "**/*.py"):
+        assert sorted(info["path"] for info in be.glob(pattern, path="/").matches or []) == ["/link.py", "/real/a.py"]
+
+
+def test_glob_does_not_spend_budget_in_dot_directories_it_cannot_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A large `.git` must not push `**/*.py` over its budget, since `**` never enters it."""
+    for index in range(200):
+        write_file(tmp_path / ".git" / "objects" / f"{index}.py", "x")
+    write_file(tmp_path / "top.py", "x")
+    write_file(tmp_path / "src" / "app.py", "x")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    # Every clock reading advances one tick, so the budget is a cap on how many
+    # entries the walk may visit: enough for the visible tree, far too few for
+    # `.git`.
+    monkeypatch.setattr(fs_module, "_DEFAULT_GLOB_TIMEOUT", 20)
+    monkeypatch.setattr(fs_module.time, "monotonic", itertools.count().__next__)
+
+    result = be.glob("**/*.py", path="/")
+
+    assert result.truncated is False
+    assert sorted(info["path"] for info in result.matches or []) == ["/src/app.py", "/top.py"]
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs enforced POSIX directory permissions")
+def test_glob_skips_unreadable_directory_without_failing(tmp_path: Path) -> None:
+    """A directory that cannot be listed is skipped; the rest of the walk is unaffected."""
+    write_file(tmp_path / "open" / "a.py", "x")
+    locked = tmp_path / "locked"
+    write_file(locked / "secret.py", "x")
+    locked.chmod(0)
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    try:
+        result = be.glob("*.py", path="/")
+    finally:
+        locked.chmod(0o755)
+
+    assert result.error is None
+    assert result.truncated is False
+    assert [info["path"] for info in result.matches or []] == ["/open/a.py"]
 
 
 def test_glob_backend_budget_below_middleware_deadline() -> None:

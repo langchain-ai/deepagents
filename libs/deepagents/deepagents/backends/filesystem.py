@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -43,6 +44,7 @@ from deepagents.backends.utils import (
     MAX_VIDEO_INPUT_BYTES,
     InvalidGlobPatternError,
     _get_backend_read_file_type,
+    _glob_can_match_in_hidden_dir,
     check_empty_content,
     compile_grep_include_glob,
     perform_string_replacement,
@@ -87,6 +89,71 @@ def _resolve_ripgrep_path() -> str | None:
             "ripgrep ('rg') not found on PATH; using Python grep fallback. Install ripgrep for faster searches and automatic .gitignore handling."
         )
     return path
+
+
+def _list_directory(directory: str) -> list[os.DirEntry[str]]:
+    """List a directory, treating one that cannot be read as empty.
+
+    Matches `Path.rglob` on Python 3.12+, which skips any directory it cannot
+    list (permission denied, removed mid-walk) rather than failing the walk.
+    The listing is collected eagerly so the directory handle is closed before
+    the walk descends, which keeps deep trees from exhausting file descriptors.
+
+    Args:
+        directory: Directory to list.
+
+    Returns:
+        The directory's entries, or an empty list when it cannot be read.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            return list(entries)
+    except OSError as exc:
+        logger.debug("Skipping unreadable directory during glob: %s (%s)", directory, type(exc).__name__)
+        return []
+
+
+def _is_real_directory(entry: os.DirEntry[str]) -> bool:
+    """Report whether `entry` is a directory itself rather than a symlink to one.
+
+    Args:
+        entry: Directory entry to inspect.
+
+    Returns:
+        `True` only for an actual directory; `False` when the type cannot be read.
+    """
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _walk_tree(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str, bool]]:
+    """Yield every entry beneath `root`, as `Path.rglob("*")` would visit them.
+
+    Hidden entries are included and symlinks are yielded but never descended
+    into, so a symlink loop cannot trap the walk. Unlike `rglob`, no `Path` is
+    built per entry and the entry type comes from the directory listing, which
+    is what makes a walk over a large tree cheap.
+
+    Args:
+        root: Directory to walk.
+        skip_hidden_dirs: Do not descend into directories whose name starts with
+            `.`. Such a directory is still yielded itself.
+
+    Yields:
+        `(relative, path, is_dir)` per entry: the POSIX path relative to `root`,
+        the full path, and whether the entry is a real directory.
+    """
+    pending = [("", str(root))]
+    while pending:
+        prefix, directory = pending.pop()
+        for entry in _list_directory(directory):
+            name = entry.name
+            is_dir = _is_real_directory(entry)
+            yield prefix + name, entry.path, is_dir
+            if is_dir and not (skip_hidden_dirs and name.startswith(".")):
+                pending.append((f"{prefix}{name}/", entry.path))
 
 
 class FilesystemBackend(BackendProtocol):
@@ -1389,15 +1456,18 @@ class FilesystemBackend(BackendProtocol):
         deadline = time.monotonic() + _DEFAULT_GLOB_TIMEOUT
         truncated = False
         results: list[FileInfo] = []
-        # Walk every entry (`rglob("*")`) and apply the pattern ourselves rather
-        # than `rglob(pattern)`: `rglob(pattern)` only surfaces matches, so a
-        # sparse or zero-match search over a huge tree traverses the whole tree
-        # without ever checking the deadline. `rglob("*")` yields on every entry,
-        # letting us honour the deadline while applying the shared glob contract
+        # Walk every entry and apply the pattern ourselves rather than
+        # `rglob(pattern)`: `rglob(pattern)` only surfaces matches, so a sparse
+        # or zero-match search over a huge tree traverses the whole tree without
+        # ever checking the deadline. `_walk_tree` yields on every entry, letting
+        # us honour the deadline while applying the shared glob contract
         # ourselves -- which is deliberately *not* `rglob` semantics: bare
         # patterns are basename-scoped and dotfiles need an explicit leading `.`.
+        # Dot-directories (`.git`, `.venv`) often hold most of a tree, so they
+        # are skipped whenever the pattern provably cannot match inside one.
+        skip_hidden_dirs = not _glob_can_match_in_hidden_dir(pattern)
         try:
-            for matched_path in search_path.rglob("*"):
+            for rel_path, entry_path, is_dir in _walk_tree(search_path, skip_hidden_dirs=skip_hidden_dirs):
                 if time.monotonic() > deadline:
                     logger.warning(
                         "Glob of '%s' timed out after %ss with %d match(es); returning partial results",
@@ -1407,12 +1477,9 @@ class FilesystemBackend(BackendProtocol):
                     )
                     truncated = True
                     break
-                try:
-                    rel_path = matched_path.relative_to(search_path).as_posix()
-                except ValueError:
+                if is_dir or not matches_pattern(rel_path):
                     continue
-                if not matches_pattern(rel_path):
-                    continue
+                matched_path = Path(entry_path)
                 try:
                     is_file = matched_path.is_file()
                 except (PermissionError, OSError, RuntimeError):
@@ -1461,7 +1528,7 @@ class FilesystemBackend(BackendProtocol):
                     except OSError:
                         results.append({"path": virt, "is_dir": False})
         except (OSError, RuntimeError, ValueError) as e:
-            # `rglob()` raised mid-iteration. Return whatever was accumulated but
+            # The walk raised mid-iteration. Return whatever was accumulated but
             # as an error so callers don't trust it as complete. Pattern refusals
             # are handled before the walk starts, so "aborted partway" is now
             # only ever said about a genuine mid-walk failure.

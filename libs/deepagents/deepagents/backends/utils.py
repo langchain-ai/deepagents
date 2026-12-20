@@ -331,6 +331,38 @@ def compile_grep_include_glob(pattern: str) -> Callable[[str], bool]:
     return matcher
 
 
+def _glob_can_match_in_hidden_dir(pattern: str) -> bool:
+    """Report whether `pattern` could match a path that has a dot-directory in it.
+
+    Lets a filesystem walk skip dot-directories (`.git`, `.venv`) that
+    `compile_grep_include_glob(pattern)` can never accept anything beneath. The
+    answer is conservative: `False` is a guarantee, `True` only means "maybe".
+
+    A pattern without `/` is matched against the basename alone, so it matches
+    at any depth, dot-directories included. Otherwise directory names are only
+    ever matched by the text before the pattern's last `/`: brace expansion
+    keeps that text in order, so it cannot move anything across that `/`.
+    Without `DOTMATCH`, a segment accepts a leading dot only from a literal `.`
+    (possibly escaped, or after a `*` that matched nothing) or from a `?`/`[...]`
+    following such a `*`, and `**` never crosses a dot-directory. A backslash
+    is either an escape or, on Windows, a second separator, so any pattern
+    containing one is treated as a "maybe".
+
+    This must stay in step with the flags `compile_grep_include_glob` passes to
+    `wcmatch`; enabling `DOTMATCH` or `EXTGLOB` there would invalidate it.
+
+    Args:
+        pattern: Glob pattern accepted by `compile_grep_include_glob`.
+
+    Returns:
+        `False` only when no path with a dot-directory component can match.
+    """
+    if "/" not in pattern or "\\" in pattern:
+        return True
+    directories = pattern.lstrip("/").rpartition("/")[0]
+    return any(char in directories for char in ".?[")
+
+
 def _normalize_content(file_data: FileData) -> str:
     """Normalize current and legacy file data content to a plain string.
 

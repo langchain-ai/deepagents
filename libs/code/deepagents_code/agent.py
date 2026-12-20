@@ -3793,6 +3793,10 @@ def create_cli_agent(
         # see BtwOperation for why model selection alone cannot supply it.
         agent_middleware.append(btw)
         setattr(composite_backend, BTW_OPERATION_ATTR, btw)
+        from deepagents_code.request_size import RequestSizeMiddleware
+
+        # Last, so `/context-doctor` sees the prompt and tools the model receives.
+        agent_middleware.append(RequestSizeMiddleware())
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",

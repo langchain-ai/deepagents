@@ -27,7 +27,7 @@ dependencies = [
     "quickjs-rs>=0.3.0,<0.4.0",
     "langchain>=1.7.0,<2.0.0",
     "langchain-core>=1.9.5,<2.0.0",
-    "langgraph>=1.3.4,<2.0.0",
+    "langgraph>=1.3.5,<2.0.0",
     "bsdiff4>=1.3.0",
 ]
 

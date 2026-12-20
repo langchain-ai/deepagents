@@ -1268,6 +1268,7 @@ if TYPE_CHECKING:
         PluginManifest,
     )
     from deepagents_code.provider_tool_search import ToolSearchSummary
+    from deepagents_code.request_size import RequestSize
     from deepagents_code.resume_state import GoalProposalKind, GoalStatus
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.thread_ownership import ThreadLease
@@ -15808,7 +15809,7 @@ class DeepAgentsApp(App):
         except Exception:
             logger.exception("Failed to format skills for /context-doctor")
         provider_tokens, conversation_tokens = await self._get_context_usage_counts()
-        tool_search = await self._get_tool_search_summary()
+        tool_search, request_size = await self._get_request_audit()
         report = build_context_doctor_report(
             system_prompt=system_prompt,
             memory_prompt=memory_prompt,
@@ -15820,6 +15821,7 @@ class DeepAgentsApp(App):
             conversation_tokens=conversation_tokens,
             provider_tokens=provider_tokens,
             tool_search=tool_search,
+            request_size=request_size,
         )
         await self._mount_message(
             AppMessage(render_context_doctor_report(report), markdown=False)
@@ -19977,6 +19979,24 @@ class DeepAgentsApp(App):
 
         usage = await self._read_thread_usage(self._lc_thread_id)
         return None if usage is None else read_tool_search_summary(usage[0])
+
+    async def _get_request_audit(
+        self,
+    ) -> tuple[ToolSearchSummary | None, RequestSize | None]:
+        """Read the tool split and request sizes the latest model request recorded.
+
+        Returns:
+            Each record, or `None` where no request has recorded one.
+        """
+        if not self._agent or not self._lc_thread_id:
+            return None, None
+        from deepagents_code.provider_tool_search import read_tool_search_summary
+        from deepagents_code.request_size import read_request_size
+
+        usage = await self._read_thread_usage(self._lc_thread_id)
+        if usage is None:
+            return None, None
+        return read_tool_search_summary(usage[0]), read_request_size(usage[0])
 
     async def _get_tool_search_line(self) -> str | None:
         """Describe how the latest model request exposed tools.

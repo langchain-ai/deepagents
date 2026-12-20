@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.provider_tool_search import ToolSearchSummary
+    from deepagents_code.request_size import RequestSize
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.tool_catalog import ToolEntry
 
@@ -46,7 +47,16 @@ def estimate_text_tokens(text: str) -> int:
     Returns:
         Estimated token count.
     """
-    return math.ceil(len(text) / 4)
+    return chars_to_tokens(len(text))
+
+
+def chars_to_tokens(chars: int) -> int:
+    """Estimate tokens for a character count at four characters per token.
+
+    Returns:
+        Estimated token count.
+    """
+    return math.ceil(chars / 4)
 
 
 def _schema_tokens(tools: Sequence[ToolEntry]) -> tuple[int, int]:
@@ -163,7 +173,9 @@ def _skills_detail(skills: Sequence[ExtendedSkillMetadata]) -> str:
     return "largest: " + ", ".join(f"{name} ~{tokens}" for name, tokens in ranked)
 
 
-def _mcp_row(server: MCPServerInfo, *, deferred: bool = False) -> ContextDoctorRow:
+def _mcp_row(
+    server: MCPServerInfo, *, deferred_by: str | None = None
+) -> ContextDoctorRow:
     if server.status != "ok":
         detail = _bounded(server.error or server.status.replace("_", " "))
         return ContextDoctorRow(_bounded(f"MCP: {server.name}"), 0, detail)
@@ -186,13 +198,27 @@ def _mcp_row(server: MCPServerInfo, *, deferred: bool = False) -> ContextDoctorR
     noun = "tool" if count == 1 else "tools"
     label = _bounded(f"MCP: {server.name} ({count} {noun})")
     tokens = estimate_text_tokens(text)
-    if deferred and count:
-        return ContextDoctorRow(label, 0, f"deferred; ~{tokens:,} if every tool loads")
-    return ContextDoctorRow(label, tokens)
+    if deferred_by is None or not count:
+        return ContextDoctorRow(label, tokens)
+    full = f"~{tokens:,} if every tool loads"
+    if deferred_by == "openai":
+        # OpenAI keeps deferred tools' names and descriptions in the prompt and
+        # holds back only their parameter schemas.
+        listed = "".join(
+            json.dumps(
+                {"name": tool.name, "description": tool.description},
+                separators=(",", ":"),
+            )
+            for tool in server.tools
+        )
+        return ContextDoctorRow(
+            label, estimate_text_tokens(listed), f"names and descriptions; {full}"
+        )
+    return ContextDoctorRow(label, 0, f"deferred; {full}")
 
 
 def _mcp_rows(
-    servers: Sequence[MCPServerInfo], *, deferred: bool = False
+    servers: Sequence[MCPServerInfo], *, deferred_by: str | None = None
 ) -> list[ContextDoctorRow]:
     rows: list[ContextDoctorRow] = []
     disabled: dict[str, list[MCPServerInfo]] = defaultdict(list)
@@ -200,7 +226,7 @@ def _mcp_rows(
         if server.status == "disabled" and not server.pending_reconnect:
             disabled[server.error or "disabled"].append(server)
         else:
-            rows.append(_mcp_row(server, deferred=deferred))
+            rows.append(_mcp_row(server, deferred_by=deferred_by))
     for reason, group in disabled.items():
         if len(group) == 1:
             rows.append(_mcp_row(group[0]))
@@ -228,6 +254,7 @@ def build_context_doctor_report(
     conversation_tokens: int | None,
     provider_tokens: int | None,
     tool_search: ToolSearchSummary | None = None,
+    request_size: RequestSize | None = None,
 ) -> ContextDoctorReport:
     """Build a fresh-session audit and reconcile it with live usage when available.
 
@@ -242,7 +269,11 @@ def build_context_doctor_report(
         conversation_tokens: Estimated conversation tokens, if known.
         provider_tokens: Provider-reported context tokens, if known.
         tool_search: The latest request's tool split. When it deferred MCP
-            tools, their schemas are not counted as injected.
+            tools, only what the provider still sends is counted: names and
+            descriptions on OpenAI, nothing on Anthropic.
+        request_size: Sizes measured on the latest request. They replace the
+            built-in tool estimate and add a row for system prompt text that
+            the sections above don't cover.
 
     Returns:
         The structured context audit.
@@ -264,7 +295,27 @@ def build_context_doctor_report(
             _skills_detail(skills),
         ),
     ]
-    if built_in_tools is None:
+    if request_size is not None:
+        itemized = [row.tokens for row in rows]
+        other = chars_to_tokens(request_size["system_chars"]) - sum(
+            tokens or 0 for tokens in itemized
+        )
+        if other > 0:
+            detail = (
+                "added per request: subagents, interpreter, local context"
+                if None not in itemized
+                else "as sent; not itemized above"
+            )
+            rows.append(ContextDoctorRow("Other system prompt text", other, detail))
+        count = request_size["tools"]
+        rows.append(
+            ContextDoctorRow(
+                f"Built-in tool schemas ({count} tool{'' if count == 1 else 's'})",
+                chars_to_tokens(request_size["tool_chars"]),
+                "as sent on the latest request",
+            )
+        )
+    elif built_in_tools is None:
         rows.append(
             ContextDoctorRow(
                 "Built-in tool schemas",
@@ -284,8 +335,10 @@ def build_context_doctor_report(
                 detail,
             )
         )
-    deferred = tool_search is not None and tool_search["mode"] == "native"
-    rows.extend(_mcp_rows(mcp_servers, deferred=deferred))
+    deferred_by = None
+    if tool_search is not None and tool_search["mode"] == "native":
+        deferred_by = tool_search.get("provider", "unknown")
+    rows.extend(_mcp_rows(mcp_servers, deferred_by=deferred_by))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(
         rows=tuple(rows),

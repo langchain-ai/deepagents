@@ -519,7 +519,12 @@ async def test_records_tool_search_split_in_state_and_trace(*, use_async: bool) 
     tracer.wait_for_futures()
 
     state = graph.get_state(config).values
-    assert state["_tool_search"] == {"mode": "native", "sent": 2, "deferred": 1}
+    assert state["_tool_search"] == {
+        "mode": "native",
+        "sent": 2,
+        "deferred": 1,
+        "provider": "openai",
+    }
     metadata = _llm_run_metadata(client)
     assert metadata
     assert all(item["mcp_tool_search"] == "native" for item in metadata)
@@ -592,6 +597,25 @@ def test_reads_and_formats_summary(raw: object, expected: str | None) -> None:
     else:
         assert summary is not None
         assert format_tool_search_summary(summary) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "provider"),
+    [
+        ({"mode": "native", "sent": 1, "deferred": 1, "provider": "openai"}, "openai"),
+        ({"mode": "native", "sent": 1, "deferred": 1, "provider": "bogus"}, None),
+        ({"mode": "native", "sent": 1, "deferred": 1}, None),
+        ({"mode": "eager", "sent": 1, "deferred": 0, "provider": "openai"}, None),
+    ],
+)
+def test_reads_provider_only_for_native_summaries(
+    raw: dict, provider: str | None
+) -> None:
+    from deepagents_code.provider_tool_search import read_tool_search_summary
+
+    summary = read_tool_search_summary({"_tool_search": raw})
+    assert summary is not None
+    assert summary.get("provider") == provider
 
 
 @pytest.mark.parametrize(

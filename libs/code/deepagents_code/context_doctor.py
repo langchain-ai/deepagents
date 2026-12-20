@@ -77,8 +77,9 @@ def _bounded(text: str, limit: int = 160) -> str:
 
 
 def _skill_tokens(skill: ExtendedSkillMetadata, count: Callable[[str], int]) -> int:
-    line = f"{skill['name']} {skill['description']} {skill['path']}"
-    return count(line)
+    from deepagents_code.skills.index import format_skill_index
+
+    return count(format_skill_index([skill]))
 
 
 def format_memory_prompt(contents: Sequence[tuple[str, str]], template: str) -> str:
@@ -141,20 +142,9 @@ def format_skills_prompt(
         SKILLS_SYSTEM_PROMPT,
         fill_skill_script_usage,
     )
+    from deepagents_code.skills.index import format_skill_index
 
-    lines: list[str] = []
-    for skill in skills:
-        annotations = []
-        if skill.get("license"):
-            annotations.append(f"License: {skill['license']}")
-        if skill.get("compatibility"):
-            annotations.append(f"Compatibility: {skill['compatibility']}")
-        suffix = f" ({', '.join(annotations)})" if annotations else ""
-        lines.append(f"- **{skill['name']}**: {skill['description']}{suffix}")
-        if skill["allowed_tools"]:
-            lines.append(f"  -> Allowed tools: {', '.join(skill['allowed_tools'])}")
-        lines.append(f"  -> Read `{skill['path']}` for full instructions")
-    skills_list = "\n".join(lines) or "(No skills available yet)"
+    skills_list = format_skill_index(skills) or "(No skills available yet)"
     skills_locations = format_skills_locations(sources)
     template = fill_skill_script_usage(
         SKILLS_SYSTEM_PROMPT, can_execute_scripts=can_execute_scripts

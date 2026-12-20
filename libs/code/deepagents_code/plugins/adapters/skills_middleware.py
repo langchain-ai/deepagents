@@ -27,6 +27,7 @@ from deepagents_code.plugins.adapters.skills import (
     SkillNamespace,
     namespaced_skill_name,
 )
+from deepagents_code.skills.index import format_skill_index
 from deepagents_code.skills.invocation import extra_skill_roots, pinned_skill_body
 from deepagents_code.skills.load import load_skill_content
 from deepagents_code.skills.load_errors import skills_load_errors_event
@@ -513,6 +514,19 @@ class PluginSkillsMiddleware(SkillsMiddleware):
             source[2] if len(source) == _PLUGIN_SKILL_SOURCE_LENGTH else None
             for source in sources
         )
+
+    def format_skills_list(self, skills: list[sdk_skills.SkillMetadata]) -> str:
+        """Render the skill index with each description cut to one line.
+
+        The full description stays in `SKILL.md`, which the agent reads before
+        using a skill, so the per-request index keeps only what picks it.
+
+        Returns:
+            Text for the `{skills_list}` slot of the skills prompt.
+        """
+        if not skills:
+            return super().format_skills_list(skills)
+        return format_skill_index(skills)
 
     @staticmethod
     def _read_skill(skill: sdk_skills.SkillMetadata, roots: Sequence[Path]) -> str:

@@ -440,3 +440,32 @@ def test_costly_mcp_servers_name_their_costliest_tools() -> None:
         ),
     )
     assert "costliest" not in anthropic
+
+
+def test_skills_detail_totals_plugin_skills_per_plugin() -> None:
+    from deepagents_code.skills.load import ExtendedSkillMetadata
+
+    def skill(name: str, source: str, words: int) -> ExtendedSkillMetadata:
+        return ExtendedSkillMetadata(
+            path=f"/skills/{name}/SKILL.md",
+            name=name,
+            description="word " * words,
+            license=None,
+            compatibility=None,
+            metadata={},
+            allowed_tools=[],
+            source=source,  # ty: ignore[invalid-argument-type]
+        )
+
+    skills = [
+        skill("chat@market:send", "plugin", 40),
+        skill("chat@market:configure", "plugin", 40),
+        skill("release-checklist", "user", 50),
+        skill("colon:in-user-skill", "user", 5),
+    ]
+    detail = _row(_doctor_text(skills=skills), "Skills index (4 loaded)")
+    assert "largest: chat@market (2 skills) ~" in detail
+    assert "chat@market:send" not in detail
+    assert ", release-checklist ~" in detail
+    # Only plugin skills group; a user skill keeps its full name.
+    assert "colon:in-user-skill ~" in detail

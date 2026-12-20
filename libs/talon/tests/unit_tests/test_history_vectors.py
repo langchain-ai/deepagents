@@ -4,6 +4,7 @@ import asyncio
 import logging
 import threading
 from contextlib import asynccontextmanager, suppress
+from unittest.mock import AsyncMock, Mock
 
 import aiosqlite
 import pytest
@@ -12,14 +13,13 @@ from langgraph.store.base import PutOp, SearchOp
 from langgraph.store.memory import InMemoryStore
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 
-from deepagents_talon.archive import ArchiveScope, conversation_tools
 from deepagents_talon.config import TalonConfig, TalonConfigError
-from deepagents_talon.history_adapters import BoundedEmbeddings
-from deepagents_talon.history_backends import open_history
-from deepagents_talon.history_embeddings import QUERY_PROMPT, HistoryEmbeddings
-from deepagents_talon.history_profiles import EmbeddingProfile
-from deepagents_talon.sqlite_history import _HistorySqliteStore, sqlite_store
-from deepagents_talon.store_archive import StoreConversationArchive
+from deepagents_talon.history.archive import StoreConversationArchive, conversation_tools
+from deepagents_talon.history.backends import _HistorySqliteStore, open_history, sqlite_store
+from deepagents_talon.history.embeddings import QUERY_PROMPT, BoundedEmbeddings, HistoryEmbeddings
+from deepagents_talon.history.profiles import EmbeddingProfile
+from deepagents_talon.history.records import ArchiveScope
+from deepagents_talon.history.vectors import HistoryVectorIndex
 from tests.archive_helpers import open_vector_archive
 from tests.store_archive_contract import StaticEmbeddings as Embedding
 
@@ -48,8 +48,8 @@ async def settled(archive):
         while True:
             if not any(
                 [
-                    await archive.vectors.archive.pending(SCOPE),
-                    await archive.vectors.archive.pending(OTHER),
+                    await archive.index_pending(SCOPE),
+                    await archive.index_pending(OTHER),
                 ]
             ):
                 break
@@ -61,6 +61,31 @@ async def settled(archive):
 
 async def append(archive, text, session="session", scope=SCOPE):
     await archive.append(scope, session, "2026-09-05T00:00:00Z", [HumanMessage(text)])
+
+
+@pytest.mark.parametrize("adapter", ["local", "openai-compatible"])
+async def test_only_local_indexing_pauses_between_batches(monkeypatch, adapter):
+    profile = EmbeddingProfile(adapter=adapter, batch_pause_seconds=0.35)
+    rows = [(1, "whatsapp", "one", "session", False, "car")]
+    archive = Mock()
+    index = HistoryVectorIndex(archive, Mock(), profile=profile)
+    events = []
+
+    async def acknowledge(_rows):
+        events.append("indexed")
+        if events.count("indexed") == 2:
+            index.stopping = True
+
+    async def backoff(delay):
+        if not index.stopping:
+            events.append(delay)
+
+    archive.index_rows = AsyncMock(return_value=rows)
+    archive.acknowledge_index = acknowledge
+    monkeypatch.setattr(index, "_batch", AsyncMock(return_value=[]))
+    monkeypatch.setattr(index, "_backoff", backoff)
+    await index._run()
+    assert events == (["indexed", 0.35, "indexed"] if adapter == "local" else ["indexed"] * 2)
 
 
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
@@ -102,7 +127,7 @@ class BlockingEmbedding(Embedding):
 async def test_writes_and_keyword_search_continue_while_embedding_and_reset_waits(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr("deepagents_talon.history_vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
     embed = BlockingEmbedding()
     async with (
         vector_store("sqlite", tmp_path / "vectors.sqlite", embed) as store,
@@ -155,9 +180,9 @@ async def test_failed_indexing_is_retried_after_restart(tmp_path):
 
 
 async def test_indexing_failure_logs_the_underlying_cause(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr("deepagents_talon.history_vectors._RETRY_SECONDS", 0.01)
-    monkeypatch.setattr("deepagents_talon.history_vectors.secrets.randbelow", lambda _bound: 0)
-    caplog.set_level(logging.WARNING, logger="deepagents_talon.history_vectors")
+    monkeypatch.setattr("deepagents_talon.history.vectors._RETRY_SECONDS", 0.01)
+    monkeypatch.setattr("deepagents_talon.history.vectors.secrets.randbelow", lambda _bound: 0)
+    caplog.set_level(logging.WARNING, logger="deepagents_talon.history.vectors")
     failing = FailingEmbedding()
     async with (
         vector_store("memory", None, failing) as store,
@@ -176,8 +201,8 @@ async def test_indexing_failure_logs_the_underlying_cause(tmp_path, monkeypatch,
 
 
 async def test_close_abandons_a_wedged_indexing_batch(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr("deepagents_talon.history_vectors._CLOSE_TIMEOUT_SECONDS", 0.2)
-    caplog.set_level(logging.WARNING, logger="deepagents_talon.history_vectors")
+    monkeypatch.setattr("deepagents_talon.history.vectors._CLOSE_TIMEOUT_SECONDS", 0.2)
+    caplog.set_level(logging.WARNING, logger="deepagents_talon.history.vectors")
     started = asyncio.Event()
 
     class WedgedStore(InMemoryStore):
@@ -198,7 +223,7 @@ async def test_close_abandons_a_wedged_indexing_batch(tmp_path, monkeypatch, cap
 
 
 async def test_close_waits_for_a_batch_registered_after_it_started(monkeypatch):
-    monkeypatch.setattr("deepagents_talon.history_vectors._CLOSE_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr("deepagents_talon.history.vectors._CLOSE_TIMEOUT_SECONDS", 0.3)
     state = {"started": False, "cancelled": False}
 
     class WedgedStore(InMemoryStore):
@@ -238,12 +263,12 @@ async def test_close_waits_for_a_batch_registered_after_it_started(monkeypatch):
 
 
 async def test_close_returns_when_the_store_ignores_cancellation(monkeypatch, caplog):
-    monkeypatch.setattr("deepagents_talon.history_vectors._CLOSE_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr("deepagents_talon.history.vectors._CLOSE_TIMEOUT_SECONDS", 0.1)
     # raising=False so an unbounded post-cancel wait fails on the hang, not the constant.
     monkeypatch.setattr(
-        "deepagents_talon.history_vectors._CANCEL_GRACE_SECONDS", 0.1, raising=False
+        "deepagents_talon.history.vectors._CANCEL_GRACE_SECONDS", 0.1, raising=False
     )
-    caplog.set_level(logging.WARNING, logger="deepagents_talon.history_vectors")
+    caplog.set_level(logging.WARNING, logger="deepagents_talon.history.vectors")
     started, finished = asyncio.Event(), asyncio.Event()
 
     class UncancellableStore(InMemoryStore):
@@ -314,7 +339,7 @@ async def test_indexing_batches_never_overlap_so_they_need_no_permit():
 
 
 async def test_vector_erase_recovers_an_interrupted_journal_before_reading():
-    from deepagents_talon.history_vector_backends import _erase_vectors  # noqa: PLC0415
+    from deepagents_talon.history.backends import _erase_vectors  # noqa: PLC0415
 
     metadata = InMemoryStore()
     vectors = InMemoryStore(index={"dims": 2, "embed": Embedding(), "fields": ["text"]})
@@ -354,8 +379,8 @@ async def test_existing_vectors_survive_restart_and_do_not_reembed(tmp_path):
 
 @pytest.mark.parametrize("restart", [False, True])
 async def test_partial_vector_write_is_retried(tmp_path, restart, monkeypatch):
-    monkeypatch.setattr("deepagents_talon.history_vectors._RETRY_SECONDS", 0.01)
-    monkeypatch.setattr("deepagents_talon.history_vectors.secrets.randbelow", lambda _bound: 0)
+    monkeypatch.setattr("deepagents_talon.history.vectors._RETRY_SECONDS", 0.01)
+    monkeypatch.setattr("deepagents_talon.history.vectors.secrets.randbelow", lambda _bound: 0)
     path = str(tmp_path / "archive.sqlite")
     async with vector_store("sqlite", tmp_path / "vectors.sqlite") as store:
         await store.conn.execute(
@@ -500,7 +525,7 @@ def test_invalid_vector_environment(tmp_path):
 
 
 async def test_pagination_survives_indexing_and_a_fresh_search(tmp_path, monkeypatch):
-    monkeypatch.setattr("deepagents_talon.history_vectors._SEARCH_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.01)
     async with (
         vector_store("memory", tmp_path / "unused") as store,
         open_vector_archive(str(tmp_path / "archive.sqlite"), store=store) as archive,
@@ -566,7 +591,7 @@ async def test_embedding_cancellation_does_not_accumulate_inference_threads(monk
         release.wait(timeout=3)
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(HistoryEmbeddings, "embed_documents", embed)
+    monkeypatch.setattr(HistoryEmbeddings, "_encode", embed)
     embeddings = HistoryEmbeddings()
     try:
         first = asyncio.create_task(embeddings.aembed_documents(["first"]))
@@ -609,7 +634,7 @@ async def test_search_waits_for_indexing_and_retrieves_semantic_history(tmp_path
 
 
 async def test_timed_out_search_reports_fallback_and_can_retry(tmp_path, monkeypatch):
-    monkeypatch.setattr("deepagents_talon.history_vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
     embed = BlockingEmbedding()
     async with (
         vector_store("sqlite", tmp_path / "vectors.sqlite", embed) as store,
@@ -666,7 +691,7 @@ async def test_search_tool_pages_preserve_status_and_report_expired_cursors(tmp_
 
 
 async def test_search_backend_failure_reports_error(tmp_path, caplog):
-    caplog.set_level(logging.WARNING, logger="deepagents_talon.history_vectors")
+    caplog.set_level(logging.WARNING, logger="deepagents_talon.history.vectors")
     async with (
         vector_store("sqlite", tmp_path / "vectors.sqlite", FailingEmbedding()) as store,
         open_vector_archive(str(tmp_path / "archive.sqlite"), store=store) as archive,
@@ -693,7 +718,7 @@ async def test_search_reports_store_without_semantic_support(tmp_path):
 async def test_cached_fallback_does_not_claim_semantic_success_after_recovery(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr("deepagents_talon.history_vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("deepagents_talon.history.vectors._SEARCH_TIMEOUT_SECONDS", 0.05)
     embed = BlockingEmbedding()
     async with (
         vector_store("sqlite", tmp_path / "vectors.sqlite", embed) as store,

@@ -37,6 +37,7 @@ from deepagents_code.config import Glyphs, get_glyphs, is_ascii_mode
 from deepagents_code.model_config import (
     CODEX_PROVIDER,
     MANAGED_CONFIG_SOURCE,
+    RECOMMENDED_MODELS as _RECOMMENDED_MODELS,
     ModelConfig,
     ModelProfileEntry,
     ModelSpec,
@@ -72,88 +73,6 @@ _RECENT_SECTION_LABEL = "Recent"
 Recent picks are surfaced regardless of the recommended-only toggle —
 they're a personal signal that outweighs curation — and de-duplicated
 from the per-provider sections below.
-"""
-
-
-_RECOMMENDED_MODELS: dict[str, str] = {
-    "anthropic:claude-fable-5-2": "Claude Fable 5.2",
-    "anthropic:claude-opus-5-5": "Claude Opus 5.5",
-    "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
-    "baseten:deepseek-ai/DeepSeek-V4.1-Flash-1017": "DeepSeek V4.1 Flash 1017",
-    "baseten:meta-models/muse-spark-open": "Muse Spark Open",
-    "baseten:moonshotai/Kimi-K3.1-Pro": "Kimi K3.1 Pro",
-    "baseten:nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": (
-        "Nemotron 3.5 Super VL 120B A12B"
-    ),
-    "baseten:zai-org/GLM-5.3": "GLM 5.3",
-    "baseten:zai-org/GLM-5.3-Flash": "GLM 5.3 Flash",
-    "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1017": (
-        "DeepSeek V4.1 Flash 1017"
-    ),
-    "fireworks:accounts/fireworks/models/glm-5p3": "GLM 5.3",
-    "fireworks:accounts/fireworks/models/glm-5p3-flash": "GLM 5.3 Flash",
-    "fireworks:accounts/fireworks/models/kimi-k3p1-pro": "Kimi K3.1 Pro",
-    "fireworks:accounts/fireworks/models/minimax-m3p1-flash": "MiniMax M3.1 Flash",
-    "fireworks:accounts/fireworks/models/muse-spark-open": "Muse Spark Open",
-    "fireworks:accounts/fireworks/models/qwen3p8-max": "Qwen 3.8 Max",
-    "google_genai:gemini-4-argon": "Gemini 4 Argon",
-    "google_genai:gemini-4-carbon": "Gemini 4 Carbon",
-    "google_genai:gemini-4-hydrogen": "Gemini 4 Hydrogen",
-    "google_genai:gemini-4-neon": "Gemini 4 Neon",
-    "meta:muse-spark-1.3": "Muse Spark 1.3",
-    "ollama:deepseek-v4-pro:0813-cloud": "DeepSeek V4 Pro 0813",
-    "ollama:deepseek-v4.1-flash:1017-cloud": "DeepSeek V4.1 Flash 1017",
-    "ollama:glm-5.3-flash:cloud": "GLM 5.3 Flash",
-    "ollama:glm-5.3:cloud": "GLM 5.3",
-    "ollama:minimax-m3.1-flash:cloud": "MiniMax M3.1 Flash",
-    "ollama:mistral-large-4:cloud": "Mistral Large 4",
-    "ollama:muse-spark-open:cloud": "Muse Spark Open",
-    "openai:gpt-6-astra": "GPT-6 Astra",
-    "openai:gpt-6-luna": "GPT-6 Luna",
-    "openai:gpt-6.1-sol": "GPT-6.1 Sol",
-    "openai:gpt-6.1-terra": "GPT-6.1 Terra",
-    "openai:gpt-6.2-astra": "GPT-6.2 Astra",
-    "openai:gpt-6.2-sol": "GPT-6.2 Sol",
-    "openai_codex:gpt-6-astra": "GPT-6 Astra",
-    "openai_codex:gpt-6-luna": "GPT-6 Luna",
-    "openai_codex:gpt-6.1-sol": "GPT-6.1 Sol",
-    "openai_codex:gpt-6.1-terra": "GPT-6.1 Terra",
-    "openai_codex:gpt-6.2-astra": "GPT-6.2 Astra",
-    "openai_codex:gpt-6.2-sol": "GPT-6.2 Sol",
-    "openrouter:anthropic/claude-fable-5.2": "Claude Fable 5.2",
-    "openrouter:anthropic/claude-opus-5.5": "Claude Opus 5.5",
-    "openrouter:anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
-    "openrouter:deepseek/deepseek-v4-pro-0813": "DeepSeek V4 Pro 0813",
-    "openrouter:deepseek/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
-    "openrouter:google/gemini-4-argon": "Gemini 4 Argon",
-    "openrouter:google/gemini-4-carbon": "Gemini 4 Carbon",
-    "openrouter:google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
-    "openrouter:google/gemini-4-neon": "Gemini 4 Neon",
-    "openrouter:meta/muse-spark-open": "Muse Spark Open",
-    "openrouter:minimax/minimax-m3.1-flash": "MiniMax M3.1 Flash",
-    "openrouter:mistralai/mistral-large-4-0": "Mistral Large 4",
-    "openrouter:nvidia/nemotron-3-ultra-550b-a55b": "Nemotron 3 Ultra 550B A55B",
-    "openrouter:qwen/qwen3.8-max-0902": "Qwen 3.8 Max",
-    "openrouter:z-ai/glm-5.3": "GLM 5.3",
-    "openrouter:z-ai/glm-5.3-flash": "GLM 5.3 Flash",
-    "xai:grok-4.7": "Grok 4.7",
-}
-"""Hand-curated stable models promoted across the UI, mapped to a
-human-readable display name.
-
-Used by the onboarding picker (`curated=True`) and by the in-`/model`
-"Recommended only" toggle (Ctrl+R). Membership tests and iteration operate on
-the spec keys; the names are a display fallback for `_get_model_display_name`
-when a provider package (and thus its profile `name`) is not installed — the
-common case for uninstalled recommendations and onboarding, where the raw
-model id (e.g. `accounts/fireworks/models/kimi-k3`) would otherwise
-show. When a profile is available its upstream `name` wins, so these stay a
-safety net rather than a second source of truth.
-
-Same model IDs may appear under multiple providers (e.g. GLM 5.2 via
-`baseten`, `fireworks`, `ollama`, and `openrouter`) and are listed under each
-provider intentionally so the user can pick whichever provider they have
-credentials for.
 """
 
 

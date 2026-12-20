@@ -517,6 +517,28 @@ class ModelSpec:
         return f"{self.provider}:{self.model}"
 
 
+def coerce_model_spec(value: object) -> str | None:
+    """Narrow a persisted model-spec channel to a usable value.
+
+    Shared by `_rubric_model_spec` and `_model_spec`. `INHERIT_RUBRIC_MODEL`
+    passes through unchanged; callers compare the result against it themselves.
+    Every reader of these channels must go through this, so the TUI display and
+    the grader cannot disagree about a malformed checkpoint value.
+
+    Defined here and re-exported by `resume_state`, so that a headless resume
+    can read a thread's model before the server spawn without the agent
+    middleware stack that `resume_state` imports.
+
+    Args:
+        value: Raw value read from checkpoint state.
+
+    Returns:
+        The stripped spec or sentinel, otherwise `None` when the channel is
+        absent, blank, or not a string.
+    """
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def parse_model_allowlist(value: object) -> tuple[str, ...]:
     """Parse an ordered model allowlist of exact specs and provider wildcards.
 
@@ -1021,6 +1043,7 @@ CODEX_MODELS: frozenset[str] = frozenset(
         "gpt-6.1-terra",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
+        "gpt-6.3-astra",
     }
 )
 """Curated lineup from https://developers.openai.com/codex/models.
@@ -1029,6 +1052,75 @@ The provider mirrors `openai` profiles, but only models in this set are
 exposed under `openai_codex`. The Codex backend serves a narrower lineup than
 the full `openai` API, so mirroring every openai model would surface specs the
 backend rejects at call time.
+"""
+
+
+RECOMMENDED_MODELS: dict[str, str] = {
+    "anthropic:claude-fable-5-2": "Claude Fable 5.2",
+    "anthropic:claude-opus-5-5": "Claude Opus 5.5",
+    "anthropic:claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "baseten:deepseek-ai/DeepSeek-V4.1-Flash-1017": "DeepSeek V4.1 Flash 1017",
+    "baseten:meta-models/muse-spark-open": "Muse Spark Open",
+    "baseten:moonshotai/Kimi-K3.1-Pro": "Kimi K3.1 Pro",
+    "baseten:nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B": (
+        "Nemotron 3.5 Super VL 120B A12B"
+    ),
+    "baseten:zai-org/GLM-5.3": "GLM 5.3",
+    "baseten:zai-org/GLM-5.3-Flash": "GLM 5.3 Flash",
+    "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1017": (
+        "DeepSeek V4.1 Flash 1017"
+    ),
+    "fireworks:accounts/fireworks/models/glm-5p3": "GLM 5.3",
+    "fireworks:accounts/fireworks/models/glm-5p3-flash": "GLM 5.3 Flash",
+    "fireworks:accounts/fireworks/models/kimi-k3p1-pro": "Kimi K3.1 Pro",
+    "fireworks:accounts/fireworks/models/minimax-m3p1-flash": "MiniMax M3.1 Flash",
+    "fireworks:accounts/fireworks/models/muse-spark-open": "Muse Spark Open",
+    "fireworks:accounts/fireworks/models/qwen3p8-max": "Qwen 3.8 Max",
+    "google_genai:gemini-4-carbon": "Gemini 4 Carbon",
+    "google_genai:gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "google_genai:gemini-4-neon": "Gemini 4 Neon",
+    "meta:muse-spark-1.3": "Muse Spark 1.3",
+    "ollama:deepseek-v4-pro:0813-cloud": "DeepSeek V4 Pro 0813",
+    "ollama:deepseek-v4.1-flash:1017-cloud": "DeepSeek V4.1 Flash 1017",
+    "ollama:glm-5.3-flash:cloud": "GLM 5.3 Flash",
+    "ollama:glm-5.3:cloud": "GLM 5.3",
+    "ollama:minimax-m3.1-flash:cloud": "MiniMax M3.1 Flash",
+    "ollama:mistral-large-4:cloud": "Mistral Large 4",
+    "ollama:muse-spark-open:cloud": "Muse Spark Open",
+    "openai:gpt-6-astra": "GPT-6 Astra",
+    "openai:gpt-6-luna": "GPT-6 Luna",
+    "openai:gpt-6.1-sol": "GPT-6.1 Sol",
+    "openai:gpt-6.1-terra": "GPT-6.1 Terra",
+    "openai:gpt-6.2-astra": "GPT-6.2 Astra",
+    "openai:gpt-6.2-sol": "GPT-6.2 Sol",
+    "openai:gpt-6.3-astra": "GPT-6.3 Astra",
+    "openai_codex:gpt-6-astra": "GPT-6 Astra",
+    "openai_codex:gpt-6-luna": "GPT-6 Luna",
+    "openai_codex:gpt-6.1-sol": "GPT-6.1 Sol",
+    "openai_codex:gpt-6.1-terra": "GPT-6.1 Terra",
+    "openai_codex:gpt-6.2-astra": "GPT-6.2 Astra",
+    "openai_codex:gpt-6.2-sol": "GPT-6.2 Sol",
+    "openai_codex:gpt-6.3-astra": "GPT-6.3 Astra",
+    "openrouter:anthropic/claude-fable-5.2": "Claude Fable 5.2",
+    "openrouter:anthropic/claude-opus-5.5": "Claude Opus 5.5",
+    "openrouter:anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
+    "openrouter:deepseek/deepseek-v4-pro-0813": "DeepSeek V4 Pro 0813",
+    "openrouter:deepseek/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
+    "openrouter:google/gemini-4-carbon": "Gemini 4 Carbon",
+    "openrouter:google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "openrouter:google/gemini-4-neon": "Gemini 4 Neon",
+    "openrouter:meta/muse-spark-open": "Muse Spark Open",
+    "openrouter:minimax/minimax-m3.1-flash": "MiniMax M3.1 Flash",
+    "openrouter:mistralai/mistral-large-4-0": "Mistral Large 4",
+    "openrouter:nvidia/nemotron-3-ultra-550b-a55b": "Nemotron 3 Ultra 550B A55B",
+    "openrouter:qwen/qwen3.8-max-0902": "Qwen 3.8 Max",
+    "openrouter:z-ai/glm-5.3": "GLM 5.3",
+    "openrouter:z-ai/glm-5.3-flash": "GLM 5.3 Flash",
+    "xai:grok-4.7": "Grok 4.7",
+}
+"""Recommended specs for onboarding, `/model`, and ACP.
+
+The TUI uses these display names when upstream profiles omit them.
 """
 
 

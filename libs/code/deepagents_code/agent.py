@@ -1069,14 +1069,13 @@ def _resolve_ptc_option(
                     "interpreter_ptc='all' exposes every host tool to PTC "
                     "calls that bypass HITL approval. Set "
                     "interpreter_ptc_acknowledge_unsafe=True (or use "
-                    "auto_approve=True) to opt in."
+                    "auto_approve=True) to opt in, or migrate to an explicit list."
                 )
                 raise ValueError(msg)
-            # `all` can only enumerate the tools passed to `create_cli_agent`;
-            # SDK runtime built-ins (filesystem, `task`, …) are injected later
-            # and are not enumerable here. Exposing them under `all` needs an
-            # "expose everything" sentinel in `CodeInterpreterMiddleware`
-            # (tracked in langchain-ai/deepagents#3847).
+            logger.warning(
+                "interpreter.ptc='all' is deprecated; use an explicit tool list "
+                "with the optional 'safe' preset and mcp:<server> selectors."
+            )
             included = sorted(live_set)
             write_included = sorted(_INTERPRETER_WRITE_TOOLS & live_set)
             if write_included:
@@ -2782,13 +2781,26 @@ def create_cli_agent(
     mcp_tools = tuple(mcp_tools or ())
     from deepagents_code.config_manifest import get_option
     from deepagents_code.configuration.resolver import get_config_resolver
-    from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
+    from deepagents_code.provider_tool_search import (
+        MCPProviderToolSearchMiddleware,
+        mcp_dispatch_middleware,
+    )
+
+    if mcp_tools:
+        from deepagents_code.mcp_tool_changes import MCPToolChangesMiddleware
 
     search_option = get_option("models.provider_tool_search")
     provider_tool_search = bool(
         search_option
         and get_config_resolver()
         .resolve_options((search_option,))[search_option.key]
+        .value
+    )
+    dispatch_option = get_option("models.mcp_tool_search_dispatch")
+    mcp_tool_search_dispatch = bool(
+        dispatch_option
+        and get_config_resolver()
+        .resolve_options((dispatch_option,))[dispatch_option.key]
         .value
     )
     skill_tools = tuple(
@@ -2898,6 +2910,10 @@ def create_cli_agent(
 
         headless_mcp_names = gated_mcp_tool_names(mcp_tools)
 
+    # Skills load from the host filesystem, which only a local shell can reach;
+    # a remote sandbox runs commands where those paths don't exist.
+    can_execute_skill_scripts = sandbox is None and enable_shell
+
     def _subagent_cli_middleware(
         *,
         has_explicit_model: bool,
@@ -2974,10 +2990,13 @@ def create_cli_agent(
                     sources=skill_sources,
                     path_base=effective_cwd,
                     tools=skill_tools,
+                    can_execute_scripts=can_execute_skill_scripts,
                 ),
             )
         if provider_tool_search and mcp_tools:
             middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+        if mcp_tools:
+            middleware.append(MCPToolChangesMiddleware())
         return middleware
 
     from deepagents_code._cli_context import INHERIT_CLASSIFIER_MODEL
@@ -3191,6 +3210,7 @@ def create_cli_agent(
             sources=skill_sources,
             path_base=effective_cwd,
             tools=skill_tools,
+            can_execute_scripts=can_execute_skill_scripts,
         )
         agent_middleware.append(skills_middleware)
         instruction_middleware.append(skills_middleware)
@@ -3237,8 +3257,15 @@ def create_cli_agent(
         # Note: Shell middleware not used in sandbox mode
         # File operations and execute tool are provided by the sandbox backend
 
-    if provider_tool_search and mcp_tools:
+    if mcp_tool_search_dispatch:
+        registered = {id(tool) for tool in tools}
+        searchable = [tool for tool in mcp_tools if id(tool) in registered]
+        if searchable:
+            agent_middleware.extend(mcp_dispatch_middleware(searchable))
+    elif provider_tool_search and mcp_tools:
         agent_middleware.append(MCPProviderToolSearchMiddleware(mcp_tools))
+    if mcp_tools:
+        agent_middleware.append(MCPToolChangesMiddleware())
 
     if enable_interpreter:
         if sandbox is not None:
@@ -3254,10 +3281,24 @@ def create_cli_agent(
         )
 
         from deepagents_code._js_cost import CostAwareCodeInterpreterMiddleware
+        from deepagents_code._ptc_selectors import expand_mcp_selectors
 
         interpreter = interpreter_config or InterpreterConfig.from_resolver()
+        ptc = interpreter.ptc
+        mcp_ptc_bindings: dict[str, BaseTool] = {}
+        if isinstance(ptc, list):
+            registered = {id(tool) for tool in tools}
+            ptc, mcp_ptc_bindings = expand_mcp_selectors(
+                ptc,
+                [
+                    tool
+                    for tool in mcp_tools
+                    if id(tool) in registered
+                    and tool.name not in (resolved_interrupt_on or ())
+                ],
+            )
         ptc_names = _resolve_ptc_option(
-            interpreter.ptc,
+            ptc,
             tools=tools,
             acknowledge_unsafe=interpreter.ptc_acknowledge_unsafe,
             auto_approve=auto_approve,
@@ -3269,16 +3310,16 @@ def create_cli_agent(
         # `LangChainBetaWarning` on every instantiation. We intentionally use it
         # and the warning is not actionable for users, so suppress it.
         with suppress_langchain_beta_warning():
-            agent_middleware.append(
-                CostAwareCodeInterpreterMiddleware(
-                    tool_name="js_eval",
-                    timeout=interpreter.timeout_seconds,
-                    memory_limit=interpreter.memory_limit_mb * 1024 * 1024,
-                    max_ptc_calls=interpreter.max_ptc_calls,
-                    max_result_chars=interpreter.max_result_chars,
-                    ptc=ptc_option,
-                )
+            code_interpreter = CostAwareCodeInterpreterMiddleware(
+                tool_name="js_eval",
+                timeout=interpreter.timeout_seconds,
+                memory_limit=interpreter.memory_limit_mb * 1024 * 1024,
+                max_ptc_calls=interpreter.max_ptc_calls,
+                max_result_chars=interpreter.max_result_chars,
+                ptc=ptc_option,
             )
+        code_interpreter.bind_mcp_ptc(mcp_ptc_bindings)
+        agent_middleware.append(code_interpreter)
 
     # Local context middleware (git info, directory tree, etc.).
     if isinstance(backend, (_ExecutableBackend, _AsyncExecutableBackend)):
@@ -3294,6 +3335,11 @@ def create_cli_agent(
     # Add shell allow-list middleware when interrupt_shell_only is active.
     if restrictive_shell_allow_list is not None:
         agent_middleware.append(ShellAllowListMiddleware(restrictive_shell_allow_list))
+
+    if not interactive:
+        from deepagents_code.headless_time import HeadlessTimeMiddleware
+
+        agent_middleware.append(HeadlessTimeMiddleware())
 
     # Get or use custom system prompt
     if system_prompt is None:
@@ -3747,6 +3793,10 @@ def create_cli_agent(
         # see BtwOperation for why model selection alone cannot supply it.
         agent_middleware.append(btw)
         setattr(composite_backend, BTW_OPERATION_ATTR, btw)
+        from deepagents_code.request_size import RequestSizeMiddleware
+
+        # Last, so `/context-doctor` sees the prompt and tools the model receives.
+        agent_middleware.append(RequestSizeMiddleware())
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",

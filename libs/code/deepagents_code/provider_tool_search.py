@@ -1,27 +1,114 @@
-"""Provider-native discovery for MCP tools on supported models."""
+"""Discovery of MCP tools through native search or client-side dispatch."""
 
 from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING
+import sys
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlparse
 
 from langchain.agents.middleware import ProviderToolSearchMiddleware
 from langchain.agents.middleware.types import (
     AgentMiddleware,
+    AgentState,
+    ExtendedModelResponse,
     ModelRequest,
     ModelResponse,
+    PrivateStateAttr,
     TracePolicy,
     omit_payload,
 )
 from langchain_core.messages import AIMessage, AnyMessage
 from langchain_core.tools import BaseTool
+from langgraph.types import Command
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
+
+TOOL_SEARCH_STATE_KEY = "_tool_search"
+"""Private state channel holding the latest request's `ToolSearchSummary`."""
+
+
+class ToolSearchSummary(TypedDict):
+    """How the latest model request exposed MCP tools."""
+
+    mode: Literal["native", "eager"]
+    """`native` when MCP tools were deferred behind provider search, else `eager`."""
+
+    sent: int
+    """Tool definitions the model saw in full, including the provider search tool."""
+
+    deferred: int
+    """MCP tools the model could load on demand through provider search."""
+
+    provider: NotRequired[Literal["openai", "anthropic"]]
+    """Provider whose native search deferred the tools; set only in `native` mode."""
+
+
+class ToolSearchState(AgentState):
+    """Agent state carrying the latest `ToolSearchSummary`."""
+
+    _tool_search: Annotated[NotRequired[ToolSearchSummary], PrivateStateAttr]
+
+
+def read_tool_search_summary(values: Mapping[str, Any]) -> ToolSearchSummary | None:
+    """Return a well-formed summary from thread state values, if present."""
+    raw = values.get(TOOL_SEARCH_STATE_KEY)
+    if not isinstance(raw, dict) or raw.get("mode") not in {"native", "eager"}:
+        return None
+    sent, deferred = raw.get("sent"), raw.get("deferred")
+    if not all(type(n) is int and n >= 0 for n in (sent, deferred)):
+        return None
+    summary = ToolSearchSummary(mode=raw["mode"], sent=sent, deferred=deferred)
+    if raw["mode"] == "native" and raw.get("provider") in {"openai", "anthropic"}:
+        summary["provider"] = raw["provider"]
+    return summary
+
+
+def format_tool_search_summary(summary: ToolSearchSummary) -> str:
+    """Describe a summary in one short line for the TUI, after a "Tools:" label.
+
+    Returns:
+        Text such as "19 sent in full, 137 MCP deferred (native tool search)".
+    """
+    if summary["mode"] == "native":
+        return (
+            f"{summary['sent']} sent in full, "
+            f"{summary['deferred']} MCP deferred (native tool search)"
+        )
+    return f"{summary['sent']} sent in full (no MCP tool search)"
+
+
+@contextmanager
+def _trace_metadata(summary: ToolSearchSummary) -> Iterator[None]:
+    """Add the summary to the metadata of model runs started in this block."""
+    from langsmith.run_helpers import get_tracing_context, tracing_context
+
+    context = get_tracing_context()
+    metadata = {
+        **(context.get("metadata") or {}),
+        "mcp_tool_search": summary["mode"],
+        "tools_sent": summary["sent"],
+        "mcp_tools_deferred": summary["deferred"],
+    }
+    # Restore the current context field by field with the metadata added, the
+    # snapshot idiom the SDK documents for `tracing_context`.
+    with tracing_context(
+        parent=context.get("parent"),
+        project_name=context.get("project_name"),
+        address=context.get("address"),
+        tags=context.get("tags"),
+        metadata=metadata,
+        enabled=context.get("enabled"),
+        client=context.get("client"),
+        replicas=context.get("replicas"),
+        distributed_parent_id=context.get("distributed_parent_id"),
+    ):
+        yield
 
 
 def _supported_endpoint(endpoint: object, provider: str) -> bool:
@@ -43,58 +130,166 @@ def _supported_endpoint(endpoint: object, provider: str) -> bool:
     )
 
 
+def _loaded_class(module: str, name: str) -> type | None:
+    """Return a provider class only if its package is already imported.
+
+    A model instance implies its package is loaded, so this avoids importing
+    provider SDKs on the event loop just to rule them out.
+    """
+    return getattr(sys.modules.get(module), name, None)
+
+
+_OPENAI_SEARCH_MODELS = frozenset(
+    {
+        "gpt-5.4",
+        "gpt-5.5",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    }
+)
+_ANTHROPIC_SEARCH_MODELS = re.compile(
+    r"claude-(?:sonnet-4[.-][56]|opus-4[.-][5-8]|haiku-4[.-]5|"
+    r"(?:sonnet|opus|haiku)-5(?:[.-]5)?|(?:fable|mythos)-5(?:[.-]1)?)"
+    r"(?:-\d{8})?"
+)
+
+
+def native_search_provider(
+    kind: str,
+    name: str,
+    *,
+    endpoint: object,
+    capability: object = None,
+    use_responses_api: object = None,
+) -> str | None:
+    """Return the provider whose native tool search this model can use.
+
+    Args:
+        kind: `openai` for `ChatOpenAI`, `anthropic` for `ChatAnthropic`.
+        name: Model name, optionally prefixed with `openai/` or `anthropic/`.
+        endpoint: Configured base URL, or `None` for the provider default.
+        capability: The profile's `provider_tool_search` value, which overrides
+            the model and endpoint checks when it is a bool.
+        use_responses_api: `False` when OpenAI requests use Chat Completions.
+
+    Returns:
+        `openai` or `anthropic`, or `None` when MCP tools are sent in full.
+    """
+    if capability is False:
+        return None
+    # Upstream profiles lack a native tool-search capability, and the middleware
+    # validates providers only. Keep model gates until upstream exposes one;
+    # profile.provider_tool_search overrides automatic detection in the meantime.
+    if kind == "openai":
+        if capability is not True and not _supported_endpoint(endpoint, "openai"):
+            return None
+        if use_responses_api is False:
+            return None
+        name = name.removeprefix("openai/")
+        if capability is True or name in _OPENAI_SEARCH_MODELS:
+            return "openai"
+    if kind == "anthropic":
+        if capability is not True and not _supported_endpoint(endpoint, "anthropic"):
+            return None
+        name = name.removeprefix("anthropic/")
+        if capability is True or _ANTHROPIC_SEARCH_MODELS.fullmatch(name):
+            return "anthropic"
+    return None
+
+
 def _supported_provider(request: ModelRequest) -> str | None:
     """Return a supported provider on direct or LangSmith native-format routes."""
     model = request.model
     profile = model.profile or {}
-    capability = profile.get("provider_tool_search")
-    if capability is False:
-        return None
     name = getattr(model, "model_name", None) or getattr(model, "model", "")
     if not isinstance(name, str):
         return None
-    from langchain_anthropic import ChatAnthropic
-    from langchain_openai import ChatOpenAI
-
-    # Upstream profiles lack a native tool-search capability, and the middleware
-    # validates providers only. Keep model gates until upstream exposes one;
-    # profile.provider_tool_search overrides automatic detection in the meantime.
-    if type(model) is ChatOpenAI:
-        endpoint = getattr(model, "openai_api_base", None)
-        if capability is not True and not _supported_endpoint(endpoint, "openai"):
-            return None
-        if (
-            model.use_responses_api is False
-            or request.model_settings.get("use_responses_api") is False
-        ):
-            return None
-        if name.startswith("openai/"):
-            name = name.removeprefix("openai/")
-        if capability is True or name in {
-            "gpt-5.4",
-            "gpt-5.5",
-            "gpt-6-astra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-6.1-sol",
-            "gpt-6.2-astra",
-            "gpt-6.2-sol",
-        }:
-            return "openai"
-    if type(model) is ChatAnthropic:
-        endpoint = getattr(model, "anthropic_api_url", None)
-        if capability is not True and not _supported_endpoint(endpoint, "anthropic"):
-            return None
-        if name.startswith("anthropic/"):
-            name = name.removeprefix("anthropic/")
-        if capability is True or re.fullmatch(
-            r"claude-(?:sonnet-4[.-][56]|opus-4[.-][5-8]|haiku-4[.-]5|"
-            r"(?:sonnet|opus|haiku)-5(?:[.-]5)?|(?:fable|mythos)-5(?:[.-]1)?)"
-            r"(?:-\d{8})?",
+    model_type = type(model)
+    if model_type is _loaded_class("langchain_openai", "ChatOpenAI"):
+        use_responses_api = getattr(model, "use_responses_api", None)
+        if request.model_settings.get("use_responses_api") is False:
+            use_responses_api = False
+        return native_search_provider(
+            "openai",
             name,
-        ):
-            return "anthropic"
+            endpoint=getattr(model, "openai_api_base", None),
+            capability=profile.get("provider_tool_search"),
+            use_responses_api=use_responses_api,
+        )
+    if model_type is _loaded_class("langchain_anthropic", "ChatAnthropic"):
+        return native_search_provider(
+            "anthropic",
+            name,
+            endpoint=getattr(model, "anthropic_api_url", None),
+            capability=profile.get("provider_tool_search"),
+        )
     return None
+
+
+def predict_tool_search_mode(
+    model_spec: str | None,
+) -> Literal["native", "eager"] | None:
+    """Predict, before any request, how a `provider:model` spec will expose MCP tools.
+
+    Mirrors the middleware's gate from configuration alone, for displays shown
+    before a request records the real split. Performs blocking config reads, so
+    call it off the event loop.
+
+    Returns:
+        `native` or `eager`, or `None` when the spec's provider or the client-side
+            dispatch mode leaves the outcome to the first request.
+    """
+    from deepagents_code.config_manifest import get_option
+    from deepagents_code.configuration.resolver import get_config_resolver
+    from deepagents_code.model_config import ModelConfig
+
+    def enabled(key: str) -> bool:
+        option = get_option(key)
+        return bool(
+            option
+            and get_config_resolver().resolve_options((option,))[option.key].value
+        )
+
+    if not model_spec or ":" not in model_spec:
+        return None
+    try:
+        if enabled("models.mcp_tool_search_dispatch"):
+            return None
+        if not enabled("models.provider_tool_search"):
+            return "eager"
+        raw_provider, _, name = model_spec.partition(":")
+        provider = raw_provider.strip().lower()
+        if provider not in {"openai", "anthropic"}:
+            return None
+        config = ModelConfig.load()
+        kwargs = config.get_effective_kwargs(provider, model_name=name)
+        endpoint = (
+            kwargs.get("base_url")
+            if isinstance(kwargs, dict)
+            else config.get_base_url(provider)
+        )
+        capability = config.get_profile_overrides(provider, model_name=name).get(
+            "provider_tool_search"
+        )
+        use_responses_api = (
+            kwargs.get("use_responses_api") if isinstance(kwargs, dict) else None
+        )
+    except Exception:
+        logger.debug("Could not predict tool search for %r", model_spec, exc_info=True)
+        return None
+    found = native_search_provider(
+        provider,
+        name,
+        endpoint=endpoint,
+        capability=capability,
+        use_responses_api=use_responses_api,
+    )
+    return "native" if found else "eager"
 
 
 def _is_search_block(block: dict, provider: str | None) -> bool:
@@ -149,17 +344,29 @@ def _portable_history(
 
 
 class MCPProviderToolSearchMiddleware(AgentMiddleware):
-    """Defer only currently exposed MCP tools on verified native endpoints."""
+    """Defer only currently exposed MCP tools on verified native endpoints.
+
+    Each request's split between tools sent in full and MCP tools deferred is
+    added to the model run's LangSmith metadata and kept in the private
+    `_tool_search` state channel for the TUI.
+    """
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
+    state_schema = ToolSearchState
 
-    def __init__(self, tools: Sequence[BaseTool]) -> None:
+    def __init__(self, tools: Sequence[BaseTool], *, native: bool = True) -> None:
         """Retain eligible identities without modifying executor registrations."""
+        self._native = native
         self._tools = {id(tool) for tool in tools}
         self._warned: set[tuple[str, str]] = set()
 
     def _prepare(self, request: ModelRequest) -> ModelRequest:
-        provider = _supported_provider(request)
+        return self._prepare_with_summary(request)[0]
+
+    def _prepare_with_summary(
+        self, request: ModelRequest
+    ) -> tuple[ModelRequest, ToolSearchSummary | None]:
+        provider = _supported_provider(request) if self._native else None
         eligible = [
             tool
             for tool in request.tools
@@ -169,7 +376,7 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
             messages=_portable_history(request.messages, provider)
         )
         if not eligible:
-            return request
+            return request, None
         if provider is None:
             key = (
                 type(request.model).__name__,
@@ -183,22 +390,83 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
                     key,
                 )
                 self._warned.add(key)
-            return request
+            return request, ToolSearchSummary(
+                mode="eager", sent=len(request.tools), deferred=0
+            )
         native: ProviderToolSearchMiddleware = ProviderToolSearchMiddleware(
             searchable_tools=list(eligible)
         )
-        return native._prepare_request(request)
+        request = native._prepare_request(request)
+        return request, ToolSearchSummary(
+            mode="native",
+            sent=len(request.tools) - len(eligible),
+            deferred=len(eligible),
+            provider="openai" if provider == "openai" else "anthropic",
+        )
 
     def wrap_model_call(
         self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
-    ) -> ModelResponse:
+    ) -> ModelResponse | ExtendedModelResponse:
         """Return the response without changing executor registrations."""
-        return handler(self._prepare(request))
+        request, summary = self._prepare_with_summary(request)
+        if summary is None:
+            return handler(request)
+        with _trace_metadata(summary):
+            response = handler(request)
+        return _respond(request, response, summary)
 
     async def awrap_model_call(
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> ModelResponse:
+    ) -> ModelResponse | ExtendedModelResponse:
         """Return the async response after runtime model selection."""
-        return await handler(self._prepare(request))
+        request, summary = self._prepare_with_summary(request)
+        if summary is None:
+            return await handler(request)
+        with _trace_metadata(summary):
+            response = await handler(request)
+        return _respond(request, response, summary)
+
+
+def _respond(
+    request: ModelRequest, response: ModelResponse, summary: ToolSearchSummary
+) -> ModelResponse | ExtendedModelResponse:
+    """Record the summary in state unless the thread already holds it.
+
+    Returns:
+        The response, wrapped with a state update when the split changed.
+    """
+    if read_tool_search_summary(request.state or {}) == summary:
+        return response
+    return ExtendedModelResponse(
+        model_response=response,
+        command=Command(update={TOOL_SEARCH_STATE_KEY: summary}),
+    )
+
+
+def mcp_dispatch_middleware(tools: Sequence[BaseTool]) -> list[AgentMiddleware]:
+    """Return client-side dispatch and strip native search blocks on resume.
+
+    Raises:
+        ValueError: The installed LangChain has no client-side search middleware.
+    """
+    from langchain.agents import middleware
+    from langchain_core._api import (  # noqa: PLC2701  # re-exported in _api.__all__
+        suppress_langchain_beta_warning,
+    )
+
+    tool_search = getattr(middleware, "ToolSearchMiddleware", None)
+    retriever = getattr(middleware, "BM25ToolRetriever", None)
+    if tool_search is None or retriever is None:
+        msg = "MCP dispatch requires a LangChain build with client-side tool search."
+        raise ValueError(msg)
+    with suppress_langchain_beta_warning():
+        dispatch = tool_search(
+            retriever=retriever(),
+            loading="dispatch",
+            searchable_tools=[tool.name for tool in tools],
+            search_tool_name="search_tools",
+        )
+    dispatch.trace_policy = TracePolicy(process_inputs=omit_payload)
+    return [MCPProviderToolSearchMiddleware((), native=False), dispatch]

@@ -23,7 +23,7 @@ from deepagents.backends.sandbox import (
 from deepagents.backends.utils import _get_backend_read_file_type, normalize_read_bounds
 
 if TYPE_CHECKING:
-    from langsmith.sandbox import AsyncSandbox, AsyncSandboxClient, ExecutionResult, Sandbox
+    from langsmith.sandbox import AsyncSandbox, AsyncSandboxes, ExecutionResult, Sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ class LangSmithSandbox(BaseSandbox):
         self._sandbox = sandbox
         self._default_timeout: int = 30 * 60
         self._async_sandbox: AsyncSandbox | None = None
-        self._async_client: AsyncSandboxClient | None = None
+        self._async_client: AsyncSandboxes | None = None
 
     @property
     def id(self) -> str:

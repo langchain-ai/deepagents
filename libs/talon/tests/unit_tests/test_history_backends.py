@@ -14,10 +14,10 @@ import pytest
 from langchain_core.messages import HumanMessage
 from langgraph.store.memory import InMemoryStore
 
-from deepagents_talon import history_adapters, history_backends, history_drivers
-from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.config import TalonConfig, TalonConfigError
-from deepagents_talon.history_backends import open_history
+from deepagents_talon.history import backends, embeddings, records
+from deepagents_talon.history.backends import open_history
+from deepagents_talon.history.records import ArchiveScope
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -90,7 +90,7 @@ async def test_sqlite_uri_preserves_connection_options(tmp_path):
 
 
 async def test_failed_sqlite_connect_waits_for_worker_shutdown(tmp_path, monkeypatch):
-    connection = history_backends.aiosqlite.Connection
+    connection = backends.aiosqlite.Connection
     stop = connection.stop
     stopping, release = asyncio.Event(), threading.Event()
 
@@ -124,7 +124,7 @@ def install_plugin(monkeypatch, factory, *, count=1):
     plugin = EntryPoint(
         name="mysql", value="example_history:open_store", group="deepagents_talon.history_backends"
     )
-    monkeypatch.setattr(history_backends, "entry_points", EntryPoints([plugin] * count).select)
+    monkeypatch.setattr(backends, "entry_points", EntryPoints([plugin] * count).select)
     monkeypatch.setattr(EntryPoint, "load", lambda _self: factory)
 
 
@@ -147,6 +147,66 @@ async def test_installed_backend_accepts_custom_uri_and_closes(tmp_path, monkeyp
         await archive.append(SCOPE, "session", "time", [HumanMessage("retained")])
         assert [entry["text"] for entry in await archive.entries(SCOPE)] == ["retained"]
     assert closed == [True]
+
+
+async def test_mongodb_prefixed_plugin_keeps_immediate_search_visibility(tmp_path, monkeypatch):
+    from tests.store_archive_contract import StaticEmbeddings  # noqa: PLC0415
+
+    embed = StaticEmbeddings()
+    metadata = InMemoryStore()
+    vectors = InMemoryStore(index={"dims": 2, "embed": embed, "fields": ["text"]})
+
+    @asynccontextmanager
+    async def metadata_factory(_uri):
+        yield metadata
+
+    @asynccontextmanager
+    async def vector_factory(_uri, *, index, generation):
+        assert index is not None
+        assert generation
+        yield vectors
+
+    async def adapter(*_args: object):
+        return embed
+
+    plugins = EntryPoints(
+        [
+            EntryPoint(
+                name="mongodb-custom",
+                value="example_history:open_store",
+                group="deepagents_talon.history_backends",
+            ),
+            EntryPoint(
+                name="mongodb-custom",
+                value="example_history:open_vectors",
+                group="deepagents_talon.history_vector_backends",
+            ),
+        ]
+    )
+    monkeypatch.setattr(backends, "entry_points", plugins.select)
+    monkeypatch.setattr(
+        EntryPoint,
+        "load",
+        lambda self: metadata_factory if self.value.endswith("open_store") else vector_factory,
+    )
+    monkeypatch.setattr(embeddings, "_adapter", adapter)
+    config = TalonConfig.from_env(
+        {
+            URI_KEY: "mongodb-custom://localhost/talon",
+            "DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH": "1",
+            "DEEPAGENTS_TALON_HISTORY_EMBED_DIMS": "2",
+        },
+        base_home=tmp_path,
+    )
+    async with open_history(config) as archive:
+        await archive.append(SCOPE, "session", "time", [HumanMessage("car repairs")])
+        async with asyncio.timeout(2):
+            while True:
+                page = await archive.search_page(SCOPE, query="automobile")
+                if not page["indexing_pending"]:
+                    break
+                await asyncio.sleep(0)
+        assert page["indexing_status"] == "ready"
 
 
 async def test_plugin_startup_errors_redact_uri(tmp_path, monkeypatch):
@@ -233,7 +293,6 @@ def fake_driver(state, store, mongo_store, failing):
             AsyncPostgresStore=postgres_driver(store, state, failing),
             MongoDBStore=mongo_store,
             create_vector_index_config=lambda **kwargs: kwargs,
-            setup_generation=_setup_generation,
         )
 
     return driver
@@ -262,9 +321,8 @@ def fake_backend(monkeypatch, *, failing=False, started=None, release=None):
         backend._task = state.dispatcher
         return backend
 
-    monkeypatch.setattr(
-        history_backends, "_driver", fake_driver(state, store, mongo_store, failing)
-    )
+    monkeypatch.setattr(backends, "_driver", fake_driver(state, store, mongo_store, failing))
+    monkeypatch.setattr(backends, "_setup_generation", _setup_generation)
     return state
 
 
@@ -340,7 +398,7 @@ async def test_missing_backend_extra_has_install_guidance(tmp_path, monkeypatch,
         msg = "missing optional driver"
         raise ModuleNotFoundError(msg)
 
-    monkeypatch.setattr(history_drivers.importlib, "import_module", missing)
+    monkeypatch.setattr(records.importlib, "import_module", missing)
     config = TalonConfig.from_env({URI_KEY: f"{scheme}://localhost/talon"}, base_home=tmp_path)
     with pytest.raises(ImportError, match=f"uv sync --extra {extra}"):
         async with open_history(config):
@@ -359,7 +417,7 @@ async def test_installed_backend_reports_its_own_import_failure(
             raise ImportError(msg, name="psycopg_binary")
         return real(name)
 
-    monkeypatch.setattr(history_drivers.importlib, "import_module", broken)
+    monkeypatch.setattr(records.importlib, "import_module", broken)
     config = TalonConfig.from_env({URI_KEY: f"{scheme}://localhost/talon"}, base_home=tmp_path)
     with pytest.raises(ImportError, match="libpq") as error:
         async with open_history(config):
@@ -368,17 +426,17 @@ async def test_installed_backend_reports_its_own_import_failure(
     assert "uv sync" not in str(error.value)
 
 
-@pytest.mark.parametrize("scheme", ["mongodb", "postgresql"])
+@pytest.mark.parametrize("scheme", ["mongodb", "mongodb+srv", "postgres", "postgresql"])
 async def test_env_hybrid_search_and_reset_after_disabling_vectors(tmp_path, monkeypatch, scheme):
     from tests.store_archive_contract import StaticEmbeddings  # noqa: PLC0415
 
     fake_backend(monkeypatch)
-    embeddings = StaticEmbeddings()
+    embed = StaticEmbeddings()
 
     async def adapter(*_args: object):
-        return embeddings
+        return embed
 
-    monkeypatch.setattr(history_adapters, "_adapter", adapter)
+    monkeypatch.setattr(embeddings, "_adapter", adapter)
     env = {
         URI_KEY: f"{scheme}://localhost/talon",
         "DEEPAGENTS_TALON_HISTORY_VECTOR_SEARCH": "1",
@@ -395,7 +453,7 @@ async def test_env_hybrid_search_and_reset_after_disabling_vectors(tmp_path, mon
                 await asyncio.sleep(0)
         assert page["semantic_status"] == "completed"
         assert page["results"][0]["text"] == "car repairs"
-        assert page["indexing_status"] == ("unknown" if scheme == "mongodb" else "ready")
+        assert page["indexing_status"] == ("unknown" if scheme.startswith("mongodb") else "ready")
     disabled = TalonConfig.from_env({URI_KEY: env[URI_KEY]}, base_home=tmp_path)
     async with open_history(disabled) as archive:
         await archive.delete_session("session")

@@ -12,7 +12,7 @@ on:
         type: string
         default: "autonomous,conversation,research"
       agent_impls:
-        description: "Comma-separated harnesses: bare, dcode, codex, claude-code, pi. Native agents require supported provider models and no branch comparison; conversation retains tau3 and also runs native agents. Each config runs as its own (model, config) row."
+        description: "Comma-separated harnesses: bare, dcode, codex, claude-code, pi, copilot-cli. Native agents need no branch comparison; codex runs OpenAI and Fireworks models, claude-code Anthropic and Fireworks, pi and copilot-cli OpenAI, Anthropic and Fireworks, and other pairings run with a warning and will likely fail; conversation retains tau3 and also runs native agents. Each config runs as its own (model, config) row."
         type: string
         default: "bare"
       branches_to_compare:
@@ -42,7 +42,7 @@ on:
         type: string
         default: "1.0"
       reasoning_effort:
-        description: "Reasoning effort: the chat model constructor's `reasoning_effort` for Deep Agents graphs; Codex/Claude Code `reasoning_effort` and Pi `thinking` for native agents (Claude Code rejects minimal). Empty = each harness's default (Codex defaults to high)."
+        description: "Reasoning effort: the chat model constructor's `reasoning_effort` for Deep Agents graphs; Codex/Claude Code/Copilot CLI `reasoning_effort` and Pi `thinking` for native agents (Claude Code and Copilot CLI reject minimal). Empty = each harness's default (Codex defaults to high)."
         type: choice
         default: ""
         options:
@@ -315,6 +315,14 @@ jobs:
       matrix: ${{ fromJson(needs.prep.outputs.eval_matrix) }}
     uses: ./.github/workflows/_harbor_run.yml
     secrets: inherit
+    # A caller caps the called workflow's token, and _harbor_run.yml's aggregate
+    # job requests id-token to read the published baseline, so the run fails to start
+    # without it. It only signs in for harness benchmark runs, which this
+    # workflow doesn't start.
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
     with:
       model: ${{ matrix.model }}
       branch: ${{ matrix.branch }}

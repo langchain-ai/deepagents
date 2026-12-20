@@ -30,8 +30,10 @@ from deepagents.profiles.harness import (
     _anthropic_haiku_4_5,
     _anthropic_opus_4_7,
     _anthropic_sonnet_4_6,
+    _fireworks_kimi_k3p1_pro,
     _nvidia_nemotron_3_ultra,
     _openai_codex,
+    _openai_gpt_6_1_sol,
 )
 from deepagents.profiles.harness.harness_profiles import _HARNESS_PROFILES
 from deepagents.profiles.provider import _nvidia, _openai, _openrouter
@@ -154,6 +156,8 @@ def _ensure_builtin_profiles_loaded() -> None:
         _anthropic_haiku_4_5.register()
         _nvidia_nemotron_3_ultra.register()
         _openai_codex.register()
+        _openai_gpt_6_1_sol.register()
+        _fireworks_kimi_k3p1_pro.register()
         plugins = _discover_profile_plugins()
         _invoke_profile_plugins(_PROVIDER_PROFILE_GROUP, plugins[_PROVIDER_PROFILE_GROUP])
         _invoke_profile_plugins(_HARNESS_PROFILE_GROUP, plugins[_HARNESS_PROFILE_GROUP])

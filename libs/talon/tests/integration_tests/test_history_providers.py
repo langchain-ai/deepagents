@@ -9,10 +9,10 @@ from uuid import uuid4
 import pytest
 from langchain_core.messages import HumanMessage
 
-from deepagents_talon.archive import ArchiveScope
 from deepagents_talon.config import TalonConfig
-from deepagents_talon.history_adapters import open_profile
-from deepagents_talon.history_backends import open_history
+from deepagents_talon.history.backends import open_history
+from deepagents_talon.history.embeddings import open_profile
+from deepagents_talon.history.records import ArchiveScope
 
 
 @pytest.mark.skipif(

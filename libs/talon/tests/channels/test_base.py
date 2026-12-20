@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
 from deepagents_talon.channels.base import (
@@ -11,6 +14,7 @@ from deepagents_talon.channels.base import (
     ChannelMediaError,
     ExposureMode,
     chunk_text,
+    download_bounded_media,
     format_markdown_for_channel,
     max_media_bytes_from_env,
     media_type_for_path,
@@ -19,6 +23,36 @@ from deepagents_talon.channels.base import (
     validate_media,
 )
 from deepagents_talon.interfaces import ChannelMedia, ChannelMessage, SendResult
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+
+async def test_cancelling_download_preserves_previous_file(tmp_path: Path) -> None:
+    started = asyncio.Event()
+
+    class InterruptedStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"partial"
+            started.set()
+            await asyncio.Event().wait()
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=InterruptedStream())
+
+    destination = tmp_path / "attachment"
+    destination.write_bytes(b"previous")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        task = asyncio.create_task(
+            download_bounded_media(client, "https://example.com/file", destination, max_bytes=100)
+        )
+        await started.wait()
+        assert destination.read_bytes() == b"previous"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert destination.read_bytes() == b"previous"
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == [destination]
 
 
 def test_default_exposure_allows_only_self_messages() -> None:

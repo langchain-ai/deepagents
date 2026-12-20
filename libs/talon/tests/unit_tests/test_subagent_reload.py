@@ -10,13 +10,14 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.runtime import DeepAgentRuntime
+from deepagents_talon.subagents import _load_local_subagents
 
 
 @pytest.fixture(autouse=True)
 def stub_child_compilation(monkeypatch):
     monkeypatch.setattr(
         "deepagents_talon.subagents._compile_fresh",
-        lambda spec, *_args: {**spec, "runnable": RunnableLambda(lambda state: state)},
+        lambda spec, *_args, **_kwargs: {**spec, "runnable": RunnableLambda(lambda state: state)},
     )
 
 
@@ -30,7 +31,7 @@ def _graph_factory(entered=None, release=None):
         names = ",".join(
             agent.get("system_prompt", agent.get("graph_id", ""))
             for agent in kwargs["subagents"] or []
-            if agent["name"] != "general-purpose"
+            if agent["name"] in {"researcher", "remote"}
         )
 
         async def reply(state):
@@ -143,7 +144,7 @@ async def test_compile_failure_retains_previous_configuration(tmp_path, monkeypa
     create = _graph_factory()
 
     def sometimes_fails(**kwargs: object):
-        if kwargs["subagents"][0]["system_prompt"] == "bad":
+        if any(agent.get("system_prompt") == "bad" for agent in kwargs["subagents"]):
             msg = "Compilation failed"
             raise RuntimeError(msg)
         return create(**kwargs)
@@ -160,3 +161,11 @@ async def test_compile_failure_retains_previous_configuration(tmp_path, monkeypa
         assert (await runtime.invoke(AgentRequest("chat", "work"))).text == "old:1"
     finally:
         await runtime.stop()
+
+
+def test_invalid_utf8_subagent_file_raises_value_error(tmp_path):
+    path = tmp_path / "agents" / "researcher" / "AGENTS.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff\xfeinvalid utf8")
+    with pytest.raises(ValueError, match="Invalid or duplicate local subagent definition"):
+        _load_local_subagents(tmp_path)

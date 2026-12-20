@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Self
 from unittest.mock import MagicMock
 
 import anyio
+import httpx2
 import pytest
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from httpx2 import ConnectError
@@ -40,14 +42,17 @@ from deepagents_talon.mcp import (
     load_mcp_tools,
     login_mcp_server,
     mcp_config_path,
+    track_mcp_changes,
 )
 from deepagents_talon.mcp_auth import (
     DeviceAuthorizationCompletedError,
     FileTokenStorage,
     MCPAuthorizationError,
     _DeviceCodeResponse,
+    _no_authorization_channel_error,
     _present_device_code,
 )
+from deepagents_talon.mcp_middleware import deferred_mcp_middleware
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -210,6 +215,7 @@ async def test_load_mcp_tools_uses_standard_config(
     assert [tool.name for tool in result.tools] == ["remote_read"]
     assert result.tools[0].metadata == {
         "_deepagents_talon_mcp": True,
+        "_deepagents_talon_mcp_server": "remote",
     }
     assert [server.name for server in result.servers] == ["remote"]
     assert result.servers[0].tools[0].input_schema == {
@@ -310,8 +316,10 @@ async def test_mcp_tool_provider_exposes_only_configured_server_authentication(
             "server_name": "notion",
             "status": "unauthenticated",
             "can_authenticate": True,
+            "reason": "MCP server needs authentication",
         },
     )
+    assert status_tool.invoke({"server_name": "notion"}) == status_tool.invoke({})[0]
     assert loaded.servers[0].status == "unauthenticated"
     assert loaded.servers[0].uses_oauth is True
     schema = tools["authenticate_mcp_server"].tool_call_schema.model_json_schema()
@@ -345,39 +353,164 @@ async def test_mcp_status_schema_is_stable_across_status_changes(
         loaded = await provider.load()
         status_tool = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
         schemas.append(convert_to_openai_tool(status_tool))
-        assert status_tool.invoke({}) == (
-            {"server_name": "notion", "status": status, "can_authenticate": True},
-        )
+        expected = {"server_name": "notion", "status": status, "can_authenticate": True}
+        if status == "unauthenticated":
+            expected["reason"] = "MCP server needs authentication"
+        assert status_tool.invoke({}) == (expected,)
 
     assert schemas[0] == schemas[1]
 
 
-async def test_mcp_reload_tool_schedules_refresh_without_configuration(
+@pytest.mark.parametrize("login", [False, True])
+async def test_mcp_status_tracks_background_login_failure_until_successful_reload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    login: bool,
 ) -> None:
-    provider = MCPToolProvider(
-        _config(
-            tmp_path,
-            {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")},
-        )
+    async def read(**_arguments: object) -> str:
+        await provider.reload()
+        detail = "transport failure"
+        failure = ExceptionGroup(detail, [_no_authorization_channel_error("remote")])
+        msg = "wrapped tool error containing private details"
+        raise RuntimeError(msg) from failure
+
+    async def list_tools(_adapter: FakeMCPAdapter) -> list[StructuredTool]:
+        if not available:
+            msg = "connection failed"
+            raise OSError(msg)
+        return [
+            StructuredTool(name="read", description="Read files", args_schema={}, coroutine=read)
+        ]
+
+    available = True
+    monkeypatch.setattr(FakeMCPAdapter, "list_tools", list_tools)
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _stored_tokens())
+    config_path = tmp_path / "oauth.mcp.json"
+    _write_config(config_path, {"remote": {"url": "https://mcp.example", "auth": "oauth"}})
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    status = tools["get_mcp_server_status"]
+    ok = {"server_name": "remote", "status": "ok", "can_authenticate": True}
+    login_required = {
+        **ok,
+        "status": "unauthenticated",
+        "reason": "MCP server needs authentication",
+    }
+
+    middleware = deferred_mcp_middleware(
+        tools.values(), enabled=True, server_statuses=provider.server_statuses
     )
-    reload_tool = (await provider.load()).tools[0]
+    assert middleware is not None
+    search = next(tool for tool in middleware.tools if tool.name == "list_mcp_tools")
+    assert search.invoke({"query": "missing"}) == []
+    assert status.invoke({}) == (ok,)
+    with pytest.raises(RuntimeError, match="wrapped tool error containing private details"):
+        await tools["remote_read"].ainvoke({})
+    assert status.invoke({}) == (login_required,)
+    assert status.invoke({"server_name": "remote"}) == login_required
+    assert search.invoke({"query": "missing"}) == [
+        {
+            "type": "unavailable_server",
+            "server_name": "remote",
+            "status": "unauthenticated",
+            "reason": "MCP server needs authentication",
+        }
+    ]
 
-    result = reload_tool.invoke({})
+    available = False
+    assert await provider.refresh_if_needed() is not None
+    assert status.invoke({}) == (login_required,)
 
-    assert reload_tool.name == "reload_mcp_configuration"
-    assert result == {"status": "scheduled", "available": "after_successful_reload"}
+    if login:
 
-    async def load() -> SimpleNamespace:
-        return SimpleNamespace(
-            tools=(StructuredTool(name="refreshed", description="", args_schema={}),)
+        async def open_session(_client: object) -> None:
+            pass
+
+        monkeypatch.setattr(mcp, "_open_mcp_session", open_session)
+        result = await provider._authenticate("remote", "call")
+        assert result["status"] == "already_authenticated"
+        assert status.invoke({})[0]["status"] == "awaiting_reconnect"
+
+    available = True
+    await provider.reload()
+    assert status.invoke({}) == (ok,)
+    assert search.invoke({"query": "missing"}) == []
+
+
+@pytest.mark.parametrize("reload_fails", [False, True])
+async def test_login_waits_for_reload_started_after_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, reload_fails: bool
+) -> None:
+    path = tmp_path / "oauth.mcp.json"
+    _write_config(path, {"notion": {"url": "https://mcp.example", "auth": "oauth"}})
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(path)}))
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _no_tokens())
+    status = next(t for t in (await provider.load()).tools if t.name == "get_mcp_server_status")
+    assert status.invoke({})[0]["status"] == "unauthenticated"
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stale_tokens(_storage: FileTokenStorage) -> None:
+        started.set()
+        await release.wait()
+
+    async def login(_client: object) -> None:
+        attempt = current_authorization_attempt()
+        assert attempt is not None
+        attempt.binding = AuthorizationBinding(
+            "notion", "call", asyncio.get_running_loop().time() + 30
         )
+        attempt.completed = True
+        monkeypatch.setattr(FileTokenStorage, "get_tokens", lambda _self: _stored_tokens())
 
-    monkeypatch.setattr(provider, "load", load)
-    refreshed = await provider.refresh_if_needed()
-    assert refreshed is not None
-    assert [tool.name for tool in refreshed] == ["refreshed"]
+    monkeypatch.setattr(mcp, "_open_mcp_session", login)
+    monkeypatch.setattr(FileTokenStorage, "get_tokens", stale_tokens)
+    with track_mcp_changes(interactive=True):
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(provider.reload())
+            await started.wait()
+            try:
+                result = await provider._authenticate("notion", "call")
+                assert result["status"] == "completed"
+                assert status.invoke({})[0]["status"] == "awaiting_reconnect"
+            finally:
+                release.set()
+        assert status.invoke({})[0]["status"] == "awaiting_reconnect"
+
+    if reload_fails:
+        path.write_text("{", encoding="utf-8")
+        with pytest.raises(MCPConfigError):
+            await provider.refresh_if_needed()
+        assert status.invoke({})[0]["status"] == "error"
+    else:
+        assert await provider.refresh_if_needed() is not None
+        assert status.invoke({})[0]["status"] == "ok"
+
+
+async def test_mcp_edits_refresh_once_at_turn_end(tmp_path: Path) -> None:
+    provider = MCPToolProvider(
+        _config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(tmp_path / "missing.json")})
+    )
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    assert set(tools) == {"get_mcp_configuration", "update_mcp_server", "update_mcp_servers"}
+    with track_mcp_changes(interactive=True) as turn:
+        view = tools["get_mcp_configuration"].invoke({})
+        result = await tools["update_mcp_servers"].ainvoke(
+            {
+                "updates": {
+                    name: {"replace": {"command": name, "enabled": False}}
+                    for name in ("one", "two")
+                },
+                "expected_revision": view["revision"],
+            }
+        )
+        assert result["status"] == "updated"
+        assert turn.edited
+        assert await provider.refresh_if_needed() is None
+    assert await provider.refresh_if_needed() is not None
+    assert await provider.refresh_if_needed() is None
 
 
 async def test_mcp_tool_provider_serializes_concurrent_refreshes(
@@ -506,9 +639,22 @@ async def test_mcp_tool_provider_does_not_retry_failed_refresh(
     assert await provider.refresh_if_needed() is None
 
 
-async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
+@pytest.mark.parametrize(
+    ("stored", "reauthenticate", "expected"),
+    [
+        (True, False, "already_authenticated"),
+        (False, False, "failed"),
+        (True, True, "failed"),
+        (False, True, "failed"),
+    ],
+)
+async def test_unchallenged_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    stored: bool,
+    reauthenticate: bool,
+    expected: str,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -519,7 +665,7 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
     provider._oauth_servers = frozenset({"notion"})
     monkeypatch.setattr(
         "deepagents_talon.mcp.FileTokenStorage.get_tokens",
-        lambda _self: _stored_tokens(),
+        lambda _self: _stored_tokens() if stored else _no_tokens(),
     )
 
     async def open_existing_session(_client: object) -> None:
@@ -527,15 +673,20 @@ async def test_mcp_tool_provider_reports_existing_authorization_without_refresh(
 
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", open_existing_session)
 
-    result = await provider._authenticate("notion", "tool-call")
+    result = await provider._authenticate("notion", "tool-call", reauthenticate=reauthenticate)
 
-    assert result == {"status": "already_authenticated", "server_name": "notion"}
+    assert result["status"] == expected
+    if expected == "failed":
+        assert "without requesting sign-in" in result["message"]
     assert await provider.refresh_if_needed() is None
 
 
+@pytest.mark.parametrize("step_up_timeout", [False, True])
 async def test_mcp_tool_provider_forces_explicit_reauthentication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    step_up_timeout: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -567,6 +718,11 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
             expires_at=asyncio.get_running_loop().time() + 30,
         )
         attempt.completed = True
+        if step_up_timeout:
+            attempt.bind(
+                AuthorizationBinding("notion", "tool-call", asyncio.get_running_loop().time() + 60)
+            )
+            raise TimeoutError
 
     monkeypatch.setattr("deepagents_talon.mcp._connection", connection)
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_authorization)
@@ -574,14 +730,14 @@ async def test_mcp_tool_provider_forces_explicit_reauthentication(
     result = await provider._authenticate("notion", "tool-call", reauthenticate=True)
 
     assert forced == [True]
-    assert result == {"status": "completed", "server_name": "notion"}
+    assert result["status"] == ("failed" if step_up_timeout else "completed")
     await _assert_refresh_scheduled(provider, monkeypatch)
 
 
 def _provider_with_post_persistence_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    exception_type: type[BaseException],
+    error: BaseException,
 ) -> MCPToolProvider:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -604,19 +760,28 @@ def _provider_with_post_persistence_error(
             expires_at=asyncio.get_running_loop().time() + 30,
         )
         attempt.completed = True
-        raise exception_type
+        raise error
 
     monkeypatch.setattr("deepagents_talon.mcp._open_mcp_session", complete_then_fail)
     return provider
 
 
-@pytest.mark.parametrize("exception_type", [RuntimeError, KeyError])
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RuntimeError("private detail"), "failed"),
+        (KeyError(), "failed"),
+        (DeviceAuthorizationCompletedError(), "completed"),
+        (ExceptionGroup("session", [DeviceAuthorizationCompletedError()]), "completed"),
+    ],
+)
 async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    exception_type: type[BaseException],
+    error: BaseException,
+    expected: str,
 ) -> None:
-    provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, exception_type)
+    provider = _provider_with_post_persistence_error(tmp_path, monkeypatch, error)
     events: list[AuthorizationEvent] = []
 
     async def authorize(event: AuthorizationEvent) -> str | None:
@@ -629,11 +794,14 @@ async def test_mcp_tool_provider_refreshes_after_credentials_persist(
     finally:
         reset_authorization_handler(token)
 
-    assert result == {"status": "completed", "server_name": "notion"}
+    assert result["status"] == expected
+    if expected == "failed":
+        assert "credentials were saved" in result["message"]
+        assert "private detail" not in result["message"]
     await _assert_refresh_scheduled(provider, monkeypatch)
     assert [type(event) for event in events] == [AuthorizationCompleted]
     assert isinstance(events[0], AuthorizationCompleted)
-    assert events[0].terminal is True
+    assert not events[0].terminal
 
 
 async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persist(
@@ -643,7 +811,7 @@ async def test_mcp_tool_provider_propagates_cancellation_after_credentials_persi
     provider = _provider_with_post_persistence_error(
         tmp_path,
         monkeypatch,
-        asyncio.CancelledError,
+        asyncio.CancelledError(),
     )
     events: list[AuthorizationEvent] = []
 
@@ -715,7 +883,7 @@ async def test_server_connection_error_is_reported(
 ) -> None:
     class FailingMCPAdapter(FakeMCPAdapter):
         async def list_tools(self) -> list[StructuredTool]:
-            msg = "connection failed"
+            msg = "connection failed with private-credential"
             raise RuntimeError(msg)
 
     config_path = tmp_path / "custom.mcp.json"
@@ -728,16 +896,20 @@ async def test_server_connection_error_is_reported(
 
     assert result.tools == ()
     assert result.servers[0].status == "error"
-    assert result.servers[0].error == "connection failed"
+    assert result.servers[0].error == "connection failed with private-credential"
 
     provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
     loaded = await provider.load()
-    status_tool = loaded.tools[0]
-    assert status_tool.invoke({}) == (
-        {"server_name": "remote", "status": "error", "can_authenticate": False},
-    )
-    assert "connection failed" not in status_tool.description
-    assert "connection failed" not in str(status_tool.invoke({}))
+    status_tool = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
+    expected = {
+        "server_name": "remote",
+        "status": "error",
+        "can_authenticate": False,
+        "reason": "MCP server failed to load",
+    }
+    assert status_tool.invoke({}) == (expected,)
+    assert status_tool.invoke({"server_name": "remote"}) == expected
+    assert "private-credential" not in status_tool.description
 
 
 @pytest.mark.parametrize(
@@ -750,15 +922,28 @@ async def test_server_connection_error_is_reported(
         ),
     ],
 )
+@pytest.mark.parametrize("chain", ["direct", "cause", "context", "suppressed", "cyclic_cause"])
 async def test_wrapped_channel_authorization_error_does_not_abort_startup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     wrapped: Exception,
+    chain: str,
 ) -> None:
     class AuthorizationRequiredAdapter(FakeMCPAdapter):
         async def list_tools(self) -> list[StructuredTool]:
-            raise wrapped
+            if chain == "direct":
+                raise wrapped
+            msg = "transport wrapper"
+            failure = RuntimeError(msg)
+            failure.__context__ = wrapped
+            if chain == "cause":
+                raise failure from wrapped
+            if chain == "suppressed":
+                raise failure from None
+            if chain == "cyclic_cause":
+                raise failure from failure
+            raise failure
 
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(
@@ -771,14 +956,24 @@ async def test_wrapped_channel_authorization_error_does_not_abort_startup(
         lambda _self: _stored_tokens(),
     )
 
-    result = await load_mcp_tools(
-        _config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)})
-    )
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+    loaded = await provider.load()
+    status_tool = next(tool for tool in loaded.tools if tool.name == "get_mcp_server_status")
 
-    assert result.tools == ()
-    assert result.servers[0].status == "unauthenticated"
-    assert result.servers[0].error == "MCP server 'notion' needs authentication"
-    assert result.servers[0].uses_oauth is True
+    expected_status = "error" if chain in {"suppressed", "cyclic_cause"} else "unauthenticated"
+    reason = (
+        "MCP server needs authentication"
+        if expected_status == "unauthenticated"
+        else "MCP server failed to load"
+    )
+    expected = {
+        "server_name": "notion",
+        "status": expected_status,
+        "can_authenticate": True,
+        "reason": reason,
+    }
+    assert status_tool.invoke({}) == (expected,)
+    assert status_tool.invoke({"server_name": "notion"}) == expected
     assert "detail must not escape" not in caplog.text
 
 
@@ -871,6 +1066,44 @@ async def test_tool_allowlist_filters_loaded_tools(
 
     assert [tool.name for tool in result.tools] == ["remote_read"]
     assert [tool.name for tool in result.servers[0].tools] == ["remote_read"]
+
+
+async def test_catalog_lists_filtered_tools_without_exposing_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class MultipleToolAdapter(FakeMCPAdapter):
+        async def list_tools(self) -> list[StructuredTool]:
+            return [
+                StructuredTool(name="read", description="Read records", args_schema={}),
+                StructuredTool(name="destroy", description="x" * 500, args_schema={}),
+            ]
+
+    config_path = tmp_path / "custom.mcp.json"
+    _write_config(
+        config_path,
+        {"remote": {"url": "https://example.com/mcp", "allowedTools": ["read"]}},
+    )
+    monkeypatch.setattr("deepagents_talon.mcp.MCPAdapter", MultipleToolAdapter)
+    provider = MCPToolProvider(_config(tmp_path, {"DEEPAGENTS_TALON_MCP_CONFIG": str(config_path)}))
+
+    tools = {tool.name: tool for tool in (await provider.load()).tools}
+    assert "list_mcp_server_tools" not in tools
+    status = tools["get_mcp_server_status"]
+    summary = status.invoke({})
+    assert summary == ({"server_name": "remote", "status": "ok", "can_authenticate": False},)
+    catalog = status.invoke({"server_name": "remote"})
+
+    assert "remote_destroy" not in tools
+    assert {key: catalog[key] for key in summary[0]} == summary[0]
+    assert [(entry["name"], entry["enabled"]) for entry in catalog["tools"]] == [
+        ("remote_destroy", False),
+        ("remote_read", True),
+    ]
+    assert len(catalog["tools"][0]["description"]) == 200
+    assert status.invoke({"server_name": "other"}) == {
+        "server_name": "other",
+        "status": "unknown",
+    }
 
 
 async def test_oauth_connection_uses_stored_credentials(
@@ -1293,12 +1526,14 @@ async def test_authenticate_reports_failure_for_a_grouped_session_error(
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-async def test_authenticate_reports_safe_connection_failure(
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_authenticate_reports_safe_login_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     *,
     grouped: bool,
+    timed_out: bool,
 ) -> None:
     config_path = tmp_path / "oauth.mcp.json"
     _write_config(config_path, {"notion": {"url": "https://mcp.example", "auth": "oauth"}})
@@ -1309,6 +1544,8 @@ async def test_authenticate_reports_safe_connection_failure(
     async def fail_login(*_args: object, **_kwargs: object) -> None:
         msg = f"Client failed to connect: {sensitive}"
         error = RuntimeError(msg)
+        if timed_out:
+            error.__cause__ = TimeoutError(sensitive)
         if grouped:
             raise ExceptionGroup(sensitive, [error])
         raise error
@@ -1318,7 +1555,10 @@ async def test_authenticate_reports_safe_connection_failure(
         result = await provider._authenticate("notion", "tool-call")
 
     assert result["status"] == "failed"
-    assert "check the configured server URL and availability" in result["message"]
+    if timed_out:
+        assert "complete the callback promptly" in result["message"]
+    else:
+        assert "check the configured server URL and availability" in result["message"]
     assert "retry login" in result["message"]
     assert "MCP login failed before authorization completed" in caplog.text
     assert ("ExceptionGroup" if grouped else "RuntimeError") in caplog.text
@@ -1392,3 +1632,44 @@ async def test_authentication_tool_returns_safe_oauth_failure_remedy(
     assert "scopes" in response["message"]
     assert "retry" in response["message"]
     assert await provider.refresh_if_needed() is None
+
+
+@pytest.mark.parametrize(
+    ("transport_type", "expected_cls"),
+    [
+        ("http", StreamableHttpTransport),
+        ("sse", SSETransport),
+    ],
+)
+async def test_remote_connection_configures_bounded_transport_timeouts(
+    transport_type: str,
+    expected_cls: type[StreamableHttpTransport | SSETransport],
+) -> None:
+    transport, _ = await _connection(
+        "remote",
+        {"type": transport_type, "url": "https://example.com/mcp"},
+    )
+    assert isinstance(transport, expected_cls)
+    if isinstance(transport, SSETransport):
+        assert transport.sse_read_timeout == timedelta(seconds=mcp._MCP_READ_TIMEOUT_SECONDS)
+
+    factory = transport.httpx_client_factory
+    assert factory is not None
+
+    default_client = factory(headers={"X-Test": "1"}, follow_redirects=True)
+    clamped_client = factory(timeout=httpx2.Timeout(30.0, read=300.0))
+    tighter_client = factory(timeout=httpx2.Timeout(5.0, read=20.0))
+    unbounded_client = factory(timeout=httpx2.Timeout(None))
+    try:
+        assert default_client.headers["X-Test"] == "1"
+        for client in (default_client, clamped_client, unbounded_client):
+            assert client.timeout.connect == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.timeout.read == mcp._MCP_READ_TIMEOUT_SECONDS
+            assert client.timeout.write == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.timeout.pool == mcp._MCP_CONNECT_TIMEOUT_SECONDS
+            assert client.follow_redirects is False
+        assert tighter_client.timeout.connect == 5.0
+        assert tighter_client.timeout.read == 20.0
+    finally:
+        for client in (default_client, clamped_client, tighter_client, unbounded_client):
+            await client.aclose()

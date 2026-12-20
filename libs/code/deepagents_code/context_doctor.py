@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -15,6 +16,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from deepagents_code.mcp_tools import MCPServerInfo
+    from deepagents_code.provider_tool_search import ToolSearchSummary
+    from deepagents_code.request_size import RequestSize
     from deepagents_code.skills.load import ExtendedSkillMetadata
     from deepagents_code.tool_catalog import ToolEntry
 
@@ -44,7 +47,16 @@ def estimate_text_tokens(text: str) -> int:
     Returns:
         Estimated token count.
     """
-    return math.ceil(len(text) / 4)
+    return chars_to_tokens(len(text))
+
+
+def chars_to_tokens(chars: int) -> int:
+    """Estimate tokens for a character count at four characters per token.
+
+    Returns:
+        Estimated token count.
+    """
+    return math.ceil(chars / 4)
 
 
 def _schema_tokens(tools: Sequence[ToolEntry]) -> tuple[int, int]:
@@ -108,13 +120,23 @@ def format_skills_locations(sources: Sequence[str | tuple[str, ...]]) -> str:
 def format_skills_prompt(
     skills: Sequence[ExtendedSkillMetadata],
     sources: Sequence[str | tuple[str, ...]] = (),
+    *,
+    can_execute_scripts: bool = False,
 ) -> str:
     """Approximate the progressive-disclosure skill index sent to the model.
+
+    Args:
+        skills: Discovered skills to list.
+        sources: Skill source directories, optionally labeled.
+        can_execute_scripts: Whether the agent's shell can run skill scripts.
 
     Returns:
         The formatted skills prompt.
     """
-    from deepagents.middleware.skills import SKILLS_SYSTEM_PROMPT
+    from deepagents_code.plugins.adapters.skills_middleware import (
+        SKILLS_SYSTEM_PROMPT,
+        fill_skill_script_usage,
+    )
 
     lines: list[str] = []
     for skill in skills:
@@ -130,7 +152,10 @@ def format_skills_prompt(
         lines.append(f"  -> Read `{skill['path']}` for full instructions")
     skills_list = "\n".join(lines) or "(No skills available yet)"
     skills_locations = format_skills_locations(sources)
-    return SKILLS_SYSTEM_PROMPT.format(
+    template = fill_skill_script_usage(
+        SKILLS_SYSTEM_PROMPT, can_execute_scripts=can_execute_scripts
+    )
+    return template.format(
         skills_locations=skills_locations,
         skills_load_warnings="",
         skills_list=skills_list,
@@ -148,7 +173,9 @@ def _skills_detail(skills: Sequence[ExtendedSkillMetadata]) -> str:
     return "largest: " + ", ".join(f"{name} ~{tokens}" for name, tokens in ranked)
 
 
-def _mcp_row(server: MCPServerInfo) -> ContextDoctorRow:
+def _mcp_row(
+    server: MCPServerInfo, *, deferred_by: str | None = None
+) -> ContextDoctorRow:
     if server.status != "ok":
         detail = _bounded(server.error or server.status.replace("_", " "))
         return ContextDoctorRow(_bounded(f"MCP: {server.name}"), 0, detail)
@@ -169,9 +196,50 @@ def _mcp_row(server: MCPServerInfo) -> ContextDoctorRow:
     )
     count = len(server.tools)
     noun = "tool" if count == 1 else "tools"
-    return ContextDoctorRow(
-        _bounded(f"MCP: {server.name} ({count} {noun})"), estimate_text_tokens(text)
-    )
+    label = _bounded(f"MCP: {server.name} ({count} {noun})")
+    tokens = estimate_text_tokens(text)
+    if deferred_by is None or not count:
+        return ContextDoctorRow(label, tokens)
+    full = f"~{tokens:,} if every tool loads"
+    if deferred_by == "openai":
+        # OpenAI keeps deferred tools' names and descriptions in the prompt and
+        # holds back only their parameter schemas.
+        listed = "".join(
+            json.dumps(
+                {"name": tool.name, "description": tool.description},
+                separators=(",", ":"),
+            )
+            for tool in server.tools
+        )
+        return ContextDoctorRow(
+            label, estimate_text_tokens(listed), f"names and descriptions; {full}"
+        )
+    return ContextDoctorRow(label, 0, f"deferred; {full}")
+
+
+def _mcp_rows(
+    servers: Sequence[MCPServerInfo], *, deferred_by: str | None = None
+) -> list[ContextDoctorRow]:
+    rows: list[ContextDoctorRow] = []
+    disabled: dict[str, list[MCPServerInfo]] = defaultdict(list)
+    for server in servers:
+        if server.status == "disabled" and not server.pending_reconnect:
+            disabled[server.error or "disabled"].append(server)
+        else:
+            rows.append(_mcp_row(server, deferred_by=deferred_by))
+    for reason, group in disabled.items():
+        if len(group) == 1:
+            rows.append(_mcp_row(group[0]))
+        else:
+            names = ", ".join(server.name for server in group)
+            rows.append(
+                ContextDoctorRow(
+                    f"MCP: {len(group)} disabled servers",
+                    0,
+                    f"{_bounded(reason).removesuffix('.')}: {names}",
+                )
+            )
+    return rows
 
 
 def build_context_doctor_report(
@@ -185,8 +253,27 @@ def build_context_doctor_report(
     mcp_servers: Sequence[MCPServerInfo],
     conversation_tokens: int | None,
     provider_tokens: int | None,
+    tool_search: ToolSearchSummary | None = None,
+    request_size: RequestSize | None = None,
 ) -> ContextDoctorReport:
     """Build a fresh-session audit and reconcile it with live usage when available.
+
+    Args:
+        system_prompt: Base system prompt, or `None` when unavailable.
+        memory_prompt: Formatted AGENTS.md memory, or `None` when unavailable.
+        memory_files: Number of memory files read.
+        skills_prompt: Formatted skills index, or `None` when unavailable.
+        skills: Loaded skills.
+        built_in_tools: Built-in tools, or `None` when they cannot be listed.
+        mcp_servers: MCP servers and their tools.
+        conversation_tokens: Estimated conversation tokens, if known.
+        provider_tokens: Provider-reported context tokens, if known.
+        tool_search: The latest request's tool split. When it deferred MCP
+            tools, only what the provider still sends is counted: names and
+            descriptions on OpenAI, nothing on Anthropic.
+        request_size: Sizes measured on the latest request. They replace the
+            built-in tool estimate and add a row for system prompt text that
+            the sections above don't cover.
 
     Returns:
         The structured context audit.
@@ -208,7 +295,27 @@ def build_context_doctor_report(
             _skills_detail(skills),
         ),
     ]
-    if built_in_tools is None:
+    if request_size is not None:
+        itemized = [row.tokens for row in rows]
+        other = chars_to_tokens(request_size["system_chars"]) - sum(
+            tokens or 0 for tokens in itemized
+        )
+        if other > 0:
+            detail = (
+                "added per request: subagents, interpreter, local context"
+                if None not in itemized
+                else "as sent; not itemized above"
+            )
+            rows.append(ContextDoctorRow("Other system prompt text", other, detail))
+        count = request_size["tools"]
+        rows.append(
+            ContextDoctorRow(
+                f"Built-in tool schemas ({count} tool{'' if count == 1 else 's'})",
+                chars_to_tokens(request_size["tool_chars"]),
+                "as sent on the latest request",
+            )
+        )
+    elif built_in_tools is None:
         rows.append(
             ContextDoctorRow(
                 "Built-in tool schemas",
@@ -228,7 +335,10 @@ def build_context_doctor_report(
                 detail,
             )
         )
-    rows.extend(_mcp_row(server) for server in mcp_servers)
+    deferred_by = None
+    if tool_search is not None and tool_search["mode"] == "native":
+        deferred_by = tool_search.get("provider", "unknown")
+    rows.extend(_mcp_rows(mcp_servers, deferred_by=deferred_by))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(
         rows=tuple(rows),

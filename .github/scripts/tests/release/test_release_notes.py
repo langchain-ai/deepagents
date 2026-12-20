@@ -91,6 +91,15 @@ def test_required_check_is_attached_to_the_validated_pr_head() -> None:
         "github.rest.checks.create"
     )
     assert "isReleaseBranchPr(pr)" in check_workflow
+    # Only the sync path may re-dispatch the apply, from its own job: the check job
+    # (which pull_request runs execute from the PR's YAML) never gets actions: write.
+    assert "permissions" not in job
+    reapply = workflow["jobs"]["reapply"]
+    assert reapply["permissions"] == {"actions": "write"}
+    assert "github.event_name == 'workflow_dispatch'" in reapply["if"]
+    assert "!cancelled()" in reapply["if"]
+    assert "workflow_id: 'release_notes.yml'" in check_workflow
+    assert "context.eventName === 'workflow_dispatch' && result.reapply === true" in check_workflow
     release_please = RELEASE_PLEASE_WORKFLOW.read_text()
     assert "--ref main" in release_please
     assert "needs.update-lockfiles.result == 'success'" not in release_please
@@ -240,8 +249,11 @@ def test_mutation_workflow_commands_are_target_only() -> None:
     workflow = _load_workflow(AUTOMATION_WORKFLOW)
 
     triggers = workflow["on"]
-    assert set(triggers) == {"pull_request_target", "issue_comment"}
+    assert set(triggers) == {"pull_request_target", "issue_comment", "workflow_dispatch"}
     assert set(triggers["pull_request_target"]["types"]) == {"ready_for_review"}
+    # The re-apply dispatch carries only a PR number and the head the check
+    # validated; validateTrigger maps it to `apply` and skips a moved head.
+    assert set(triggers["workflow_dispatch"]["inputs"]) == {"pr_number", "head"}
     assert workflow["jobs"]["validate"]["permissions"] == {
         "contents": "read",
         "issues": "write",
@@ -311,7 +323,12 @@ def test_mutation_workflow_commands_are_target_only() -> None:
         acknowledge = next(
             step for step in job["steps"] if step.get("id") == "acknowledge"
         )
-        assert acknowledge["if"] == "github.event_name == 'issue_comment'"
+        expected_acknowledge_if = "github.event_name == 'issue_comment'"
+        if job_name == "apply":
+            # A chained apply after `@release-bot draft` must leave the draft
+            # command's reactions alone.
+            expected_acknowledge_if += " && needs.validate.outputs.command == 'apply'"
+        assert acknowledge["if"] == expected_acknowledge_if
         assert acknowledge["continue-on-error"] is True
         assert acknowledge["with"]["retries"] == 3
         assert "acknowledgeCommand" in acknowledge["with"]["script"]
@@ -342,6 +359,28 @@ def test_mutation_workflow_commands_are_target_only() -> None:
             else "Validate override and prepare changelog/body edits"
         )
 
+    # Apply runs automatically after every successful draft, bound to the head
+    # the draft was generated against, and still runs for a manual apply (when
+    # draft is skipped, which is why the condition needs `!cancelled()`).
+    draft_job = workflow["jobs"]["draft"]
+    apply_job = workflow["jobs"]["apply"]
+    assert draft_job["outputs"]["head"] == "${{ steps.post.outputs.head }}"
+    assert apply_job["needs"] == ["validate", "draft"]
+    apply_if = apply_job["if"]
+    assert apply_if.startswith("!cancelled() &&")
+    assert "needs.validate.outputs.command == 'apply'" in apply_if
+    assert "needs.validate.outputs.command == 'draft'" in apply_if
+    assert "needs.draft.result == 'success'" in apply_if
+    assert "needs.draft.outputs.head != ''" in apply_if
+    apply_heads = {
+        step["env"]["PR_HEAD"]
+        for step in apply_job["steps"]
+        if "PR_HEAD" in step.get("env", {})
+    }
+    assert apply_heads == {
+        "${{ needs.draft.outputs.head || needs.validate.outputs.head }}"
+    }
+
     # No long-lived bot PAT: repository mutations go through short-lived App tokens.
     # This also covers the old DCODE_RELEASE_BOT_TOKEN name as a substring.
     assert "RELEASE_BOT_TOKEN" not in automation
@@ -349,6 +388,15 @@ def test_mutation_workflow_commands_are_target_only() -> None:
     draft_step = next(
         step for step in workflow["jobs"]["draft"]["steps"] if step.get("id") == "post"
     )
+    # A transient GitHub API failure after the model call must not discard
+    # the finished draft, and the failure notice must still reach the PR.
+    assert draft_step["with"]["retries"] == 3
+    draft_failure_step = next(
+        step
+        for step in workflow["jobs"]["draft"]["steps"]
+        if step.get("name") == "Comment on drafting failure"
+    )
+    assert draft_failure_step["with"]["retries"] == 3
     script = draft_step["with"]["script"]
     assert "draftWithRetries" in script
     assert "execFileSync(process.execPath," in script

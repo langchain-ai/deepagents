@@ -244,7 +244,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
     ),
     SlashCommand(
         name="/rename",
-        description="Name this thread or generate a suggested name",
+        description="Rename this thread with a supplied or generated name",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,
         hidden_keywords="title name",
         argument_hint="[name]",

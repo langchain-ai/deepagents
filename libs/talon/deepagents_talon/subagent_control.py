@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain.agents.middleware.types import AgentMiddleware, AgentState, TracePolicy, omit_payload
 from langchain_core.messages import HumanMessage
 
 if TYPE_CHECKING:
@@ -57,6 +57,8 @@ ACTIVE_CONTROL: ContextVar[SubagentControl | None] = ContextVar(
 
 class SubagentControlMiddleware(AgentMiddleware):
     """Apply coordinator messages at model boundaries and expose metadata-only activity."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:
         """Persist queued coordinator instructions before the next model request."""

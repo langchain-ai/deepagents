@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from deepagents_code.config import get_glyphs
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from deepagents_code.mcp_tools import MCPServerInfo
     from deepagents_code.provider_tool_search import ToolSearchSummary
@@ -39,6 +39,8 @@ class ContextDoctorReport:
     injected_tokens: int
     conversation_tokens: int | None
     provider_tokens: int | None
+    tokenized: bool = False
+    """Whether section counts come from the provider's tokenizer."""
 
 
 def estimate_text_tokens(text: str) -> int:
@@ -59,12 +61,14 @@ def chars_to_tokens(chars: int) -> int:
     return math.ceil(chars / 4)
 
 
-def _schema_tokens(tools: Sequence[ToolEntry]) -> tuple[int, int]:
+def _schema_tokens(
+    tools: Sequence[ToolEntry], count: Callable[[str], int]
+) -> tuple[int, int]:
     schemas = [tool.schema for tool in tools if tool.schema is not None]
     text = "".join(
         json.dumps(schema, separators=(",", ":"), sort_keys=True) for schema in schemas
     )
-    return estimate_text_tokens(text), len(schemas)
+    return count(text), len(schemas)
 
 
 def _bounded(text: str, limit: int = 160) -> str:
@@ -72,9 +76,9 @@ def _bounded(text: str, limit: int = 160) -> str:
     return text if len(text) <= limit else f"{text[: limit - len(ellipsis)]}{ellipsis}"
 
 
-def _skill_tokens(skill: ExtendedSkillMetadata) -> int:
+def _skill_tokens(skill: ExtendedSkillMetadata, count: Callable[[str], int]) -> int:
     line = f"{skill['name']} {skill['description']} {skill['path']}"
-    return estimate_text_tokens(line)
+    return count(line)
 
 
 def format_memory_prompt(contents: Sequence[tuple[str, str]], template: str) -> str:
@@ -162,9 +166,11 @@ def format_skills_prompt(
     )
 
 
-def _skills_detail(skills: Sequence[ExtendedSkillMetadata]) -> str:
+def _skills_detail(
+    skills: Sequence[ExtendedSkillMetadata], count: Callable[[str], int]
+) -> str:
     ranked = sorted(
-        ((skill["name"], _skill_tokens(skill)) for skill in skills),
+        ((skill["name"], _skill_tokens(skill, count)) for skill in skills),
         key=itemgetter(1),
         reverse=True,
     )[:5]
@@ -174,7 +180,10 @@ def _skills_detail(skills: Sequence[ExtendedSkillMetadata]) -> str:
 
 
 def _mcp_row(
-    server: MCPServerInfo, *, deferred_by: str | None = None
+    server: MCPServerInfo,
+    *,
+    count: Callable[[str], int] = estimate_text_tokens,
+    deferred_by: str | None = None,
 ) -> ContextDoctorRow:
     if server.status != "ok":
         detail = _bounded(server.error or server.status.replace("_", " "))
@@ -194,11 +203,11 @@ def _mcp_row(
         json.dumps(definition, separators=(",", ":"), sort_keys=True)
         for definition in definitions
     )
-    count = len(server.tools)
-    noun = "tool" if count == 1 else "tools"
-    label = _bounded(f"MCP: {server.name} ({count} {noun})")
-    tokens = estimate_text_tokens(text)
-    if deferred_by is None or not count:
+    tool_count = len(server.tools)
+    noun = "tool" if tool_count == 1 else "tools"
+    label = _bounded(f"MCP: {server.name} ({tool_count} {noun})")
+    tokens = count(text)
+    if deferred_by is None or not tool_count:
         return ContextDoctorRow(label, tokens)
     full = f"~{tokens:,} if every tool loads"
     if deferred_by == "openai":
@@ -211,14 +220,15 @@ def _mcp_row(
             )
             for tool in server.tools
         )
-        return ContextDoctorRow(
-            label, estimate_text_tokens(listed), f"names and descriptions; {full}"
-        )
+        return ContextDoctorRow(label, count(listed), f"names and descriptions; {full}")
     return ContextDoctorRow(label, 0, f"deferred; {full}")
 
 
 def _mcp_rows(
-    servers: Sequence[MCPServerInfo], *, deferred_by: str | None = None
+    servers: Sequence[MCPServerInfo],
+    *,
+    count: Callable[[str], int],
+    deferred_by: str | None = None,
 ) -> list[ContextDoctorRow]:
     rows: list[ContextDoctorRow] = []
     disabled: dict[str, list[MCPServerInfo]] = defaultdict(list)
@@ -226,10 +236,10 @@ def _mcp_rows(
         if server.status == "disabled" and not server.pending_reconnect:
             disabled[server.error or "disabled"].append(server)
         else:
-            rows.append(_mcp_row(server, deferred_by=deferred_by))
+            rows.append(_mcp_row(server, count=count, deferred_by=deferred_by))
     for reason, group in disabled.items():
         if len(group) == 1:
-            rows.append(_mcp_row(group[0]))
+            rows.append(_mcp_row(group[0], count=count))
         else:
             names = ", ".join(server.name for server in group)
             rows.append(
@@ -255,6 +265,7 @@ def build_context_doctor_report(
     provider_tokens: int | None,
     tool_search: ToolSearchSummary | None = None,
     request_size: RequestSize | None = None,
+    count_tokens: Callable[[str], int] | None = None,
 ) -> ContextDoctorReport:
     """Build a fresh-session audit and reconcile it with live usage when available.
 
@@ -274,32 +285,43 @@ def build_context_doctor_report(
         request_size: Sizes measured on the latest request. They replace the
             built-in tool estimate and add a row for system prompt text that
             the sections above don't cover.
+        count_tokens: The provider's tokenizer. Without one, or when the
+            latest request was measured only in characters, every section is
+            estimated at four characters per token.
 
     Returns:
         The structured context audit.
     """
+    if request_size is not None and "system_tokens" not in request_size:
+        # Mixing tokenizer counts with character estimates would skew the
+        # remainder row, so estimate everything until the request has tokens.
+        count_tokens = None
+    count = count_tokens or estimate_text_tokens
     rows = [
         ContextDoctorRow(
             "System prompt (base)",
-            None if system_prompt is None else estimate_text_tokens(system_prompt),
+            None if system_prompt is None else count(system_prompt),
             "unavailable for custom or remote agent" if system_prompt is None else "",
         ),
         ContextDoctorRow(
             f"AGENTS.md memory ({memory_files} files)",
-            None if memory_prompt is None else estimate_text_tokens(memory_prompt),
+            None if memory_prompt is None else count(memory_prompt),
             "unavailable for custom or remote agent" if memory_prompt is None else "",
         ),
         ContextDoctorRow(
             f"Skills index ({len(skills)} loaded)",
-            None if skills_prompt is None else estimate_text_tokens(skills_prompt),
-            _skills_detail(skills),
+            None if skills_prompt is None else count(skills_prompt),
+            _skills_detail(skills, count),
         ),
     ]
     if request_size is not None:
         itemized = [row.tokens for row in rows]
-        other = chars_to_tokens(request_size["system_chars"]) - sum(
-            tokens or 0 for tokens in itemized
-        )
+        system_tokens = request_size.get("system_tokens")
+        tool_tokens = request_size.get("tool_tokens")
+        if count_tokens is None or system_tokens is None or tool_tokens is None:
+            system_tokens = chars_to_tokens(request_size["system_chars"])
+            tool_tokens = chars_to_tokens(request_size["tool_chars"])
+        other = system_tokens - sum(tokens or 0 for tokens in itemized)
         if other > 0:
             detail = (
                 "added per request: subagents, interpreter, local context"
@@ -307,11 +329,11 @@ def build_context_doctor_report(
                 else "as sent; not itemized above"
             )
             rows.append(ContextDoctorRow("Other system prompt text", other, detail))
-        count = request_size["tools"]
+        sent = request_size["tools"]
         rows.append(
             ContextDoctorRow(
-                f"Built-in tool schemas ({count} tool{'' if count == 1 else 's'})",
-                chars_to_tokens(request_size["tool_chars"]),
+                f"Built-in tool schemas ({sent} tool{'' if sent == 1 else 's'})",
+                tool_tokens,
                 "as sent on the latest request",
             )
         )
@@ -324,7 +346,7 @@ def build_context_doctor_report(
             )
         )
     else:
-        tokens, schemas = _schema_tokens(built_in_tools)
+        tokens, schemas = _schema_tokens(built_in_tools, count)
         detail = "sent with every request"
         if schemas != len(built_in_tools):
             detail = f"{schemas} of {len(built_in_tools)} schemas available"
@@ -338,13 +360,14 @@ def build_context_doctor_report(
     deferred_by = None
     if tool_search is not None and tool_search["mode"] == "native":
         deferred_by = tool_search.get("provider", "unknown")
-    rows.extend(_mcp_rows(mcp_servers, deferred_by=deferred_by))
+    rows.extend(_mcp_rows(mcp_servers, count=count, deferred_by=deferred_by))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(
         rows=tuple(rows),
         injected_tokens=injected,
         conversation_tokens=conversation_tokens,
         provider_tokens=provider_tokens,
+        tokenized=count_tokens is not None,
     )
 
 
@@ -354,7 +377,8 @@ def render_context_doctor_report(report: ContextDoctorReport) -> str:
     Returns:
         Text safe for display without markup parsing.
     """
-    lines = ["Fresh-session context audit (estimated tokens)", ""]
+    unit = "tokens" if report.tokenized else "estimated tokens"
+    lines = [f"Fresh-session context audit ({unit})", ""]
     width = max(len(row.label) for row in report.rows)
     for row in report.rows:
         value = "unavailable" if row.tokens is None else f"~{row.tokens:,}"
@@ -380,7 +404,12 @@ def render_context_doctor_report(report: ContextDoctorReport) -> str:
     lines.extend(
         [
             "",
-            "Approximate: section counts use about four characters per token.",
+            (
+                "Section counts use the provider's tokenizer; the provider also "
+                "counts message framing."
+                if report.tokenized
+                else "Approximate: section counts use about four characters per token."
+            ),
             "Trim skills or disable an MCP server, then run /context-doctor again.",
         ]
     )

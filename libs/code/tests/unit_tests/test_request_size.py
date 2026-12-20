@@ -69,7 +69,31 @@ async def test_records_system_prompt_and_non_mcp_tools(*, use_async: bool) -> No
         "system_chars": len("You are helpful."),
         "tool_chars": len(schema),
         "tools": 1,
+        "sections": [{"heading": "", "chars": len("You are helpful.")}],
     }
+
+
+def test_split_sections_at_top_level_headings() -> None:
+    from deepagents_code.request_size import split_sections
+
+    text = "Intro\n# Base\nbody\n## Local Context\nctx\n### Sub\nmore\n"
+    assert split_sections(text) == [
+        ("", "Intro\n"),
+        ("Base", "# Base\nbody\n"),
+        ("Local Context", "## Local Context\nctx\n### Sub\nmore\n"),
+    ]
+    assert split_sections("# Only\nx") == [("Only", "# Only\nx")]
+    assert split_sections("") == []
+
+
+def test_read_request_size_keeps_well_formed_sections_only() -> None:
+    from deepagents_code.request_size import read_request_size
+
+    base = {"system_chars": 1, "tool_chars": 0, "tools": 0}
+    good = {**base, "sections": [{"heading": "A", "chars": 3, "tokens": 1}]}
+    assert read_request_size({"_request_size": good}) == good
+    bad = {**base, "sections": [{"heading": 1, "chars": 3}]}
+    assert read_request_size({"_request_size": bad}) == base
 
 
 def test_records_openai_tokens_once_the_tokenizer_is_ready(

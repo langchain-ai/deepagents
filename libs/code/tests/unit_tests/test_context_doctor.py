@@ -380,3 +380,28 @@ def test_tokenized_delta_is_labelled_as_framing() -> None:
     estimated = _doctor_text(provider_tokens=500)
     assert "Message framing / unattributed" in tokenized
     assert "Unattributed / estimation delta" in estimated
+
+
+def test_other_row_names_sections_the_itemized_rows_do_not_cover() -> None:
+    from deepagents_code.request_size import PromptSection, RequestSize
+
+    size = RequestSize(
+        system_chars=6_000,
+        tool_chars=0,
+        tools=0,
+        sections=[
+            PromptSection(heading="", chars=6),
+            PromptSection(heading="Subagents", chars=4_000),
+            PromptSection(heading="Local Context", chars=800),
+            # Its heading appears in the memory text, so the memory row has it.
+            PromptSection(heading="memory", chars=10),
+        ],
+    )
+    other = _row(_doctor_text(request_size=size), "Other system prompt text")
+    assert "largest: Subagents ~1,000, Local Context ~200" in other
+    assert "memory ~" not in other
+
+    no_sections = RequestSize(system_chars=6_000, tool_chars=0, tools=0)
+    assert "added per request" in _row(
+        _doctor_text(request_size=no_sections), "Other system prompt text"
+    )

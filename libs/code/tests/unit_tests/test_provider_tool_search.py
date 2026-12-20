@@ -22,6 +22,7 @@ from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import RunnableConfig
     from langgraph.pregel import Pregel
 
@@ -722,7 +723,6 @@ def test_predict_tool_search_mode(
 
 def test_auto_uses_native_search_only_on_anthropic() -> None:
     from langchain_anthropic import ChatAnthropic
-    from langchain_core.language_models import BaseChatModel
     from langchain_core.tools import BaseTool
 
     from deepagents_code.provider_tool_search import (
@@ -759,7 +759,9 @@ def test_auto_uses_native_search_only_on_anthropic() -> None:
     assert "mcp_lookup" in anthropic
     assert not anthropic & own
 
-    unsupported = MagicMock(spec=BaseChatModel)
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+    unsupported = GenericFakeChatModel(messages=iter([]))
     for model in (ChatOpenAI(model="gpt-5.4", api_key="fake"), unsupported):
         names, summary = sent(model)
         assert summary is not None

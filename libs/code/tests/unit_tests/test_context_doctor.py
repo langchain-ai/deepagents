@@ -240,6 +240,26 @@ def test_deferred_mcp_tools_count_what_the_provider_still_sends() -> None:
     assert _row(dispatch, prefix) == _row(anthropic, prefix)
 
 
+def test_predicted_mode_defers_mcp_tools_before_any_request() -> None:
+    """A fresh session is audited as the first request will actually be sent."""
+    from deepagents_code.provider_tool_search import ToolSearchSummary
+
+    prefix = "MCP: docs (1 tool)"
+    full = _row_tokens(_doctor_text(), prefix)
+    assert full > 0
+    for mode in ("dispatch", "native"):
+        predicted = _doctor_text(predicted_mode=mode)
+        assert _row_tokens(predicted, prefix) == 0
+        assert f"deferred; ~{full:,} if every tool loads" in _row(predicted, prefix)
+    assert _doctor_text(predicted_mode="eager") == _doctor_text()
+    # A recorded split is what was sent, so it overrides the prediction.
+    recorded = _doctor_text(
+        tool_search=ToolSearchSummary(mode="eager", sent=1, deferred=0),
+        predicted_mode="dispatch",
+    )
+    assert _row_tokens(recorded, prefix) == full
+
+
 def test_request_size_replaces_tool_estimate_and_itemizes_the_rest() -> None:
     from deepagents_code.request_size import RequestSize
 

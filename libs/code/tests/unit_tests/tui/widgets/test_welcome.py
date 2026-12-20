@@ -389,6 +389,9 @@ class TestMcpToolLine:
             widget.set_mcp_tool_mode("native")
         assert update.call_count == 1
         assert widget._build_banner().plain.rstrip().endswith("141 tools  deferred")
+        with patch.object(widget, "update"):
+            widget.set_mcp_tool_mode("dispatch")
+        assert widget._build_banner().plain.rstrip().endswith("141 tools  deferred")
         for mode in ("eager", None):
             with patch.object(widget, "update"):
                 widget.set_mcp_tool_mode(mode)

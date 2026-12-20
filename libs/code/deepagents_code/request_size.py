@@ -31,8 +31,11 @@ REQUEST_SIZE_STATE_KEY = "_request_size"
 _MCP_METADATA_KEY = "_deepagents_code_mcp"
 
 
-_HEADING = re.compile(r"^#{1,2} \S.*$", re.MULTILINE)
-"""A top- or second-level Markdown heading that starts a prompt section."""
+_HEADING = re.compile(r"^#{1,3} \S.*$", re.MULTILINE)
+"""A Markdown heading, levels one to three, that starts a prompt section.
+
+Level three matters: middleware such as the interpreter and `task` prompts
+append `###` sections that would otherwise fold into the skills section."""
 
 
 class PromptSection(TypedDict):
@@ -47,7 +50,7 @@ class PromptSection(TypedDict):
 
 
 def split_sections(text: str) -> list[tuple[str, str]]:
-    """Split a system prompt at its `#` and `##` headings.
+    """Split a system prompt at its `#`, `##` and `###` headings.
 
     Returns:
         `(heading, section text)` pairs in prompt order. Text before the first

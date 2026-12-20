@@ -73,14 +73,18 @@ async def test_records_system_prompt_and_non_mcp_tools(*, use_async: bool) -> No
     }
 
 
-def test_split_sections_at_top_level_headings() -> None:
+def test_split_sections_at_headings_up_to_level_three() -> None:
     from deepagents_code.request_size import split_sections
 
-    text = "Intro\n# Base\nbody\n## Local Context\nctx\n### Sub\nmore\n"
+    text = (
+        "Intro\n# Base\nbody\n## Local Context\nctx\n"
+        "### Interpreter\nmore\n#### Detail\nstill interpreter\n"
+    )
     assert split_sections(text) == [
         ("", "Intro\n"),
         ("Base", "# Base\nbody\n"),
-        ("Local Context", "## Local Context\nctx\n### Sub\nmore\n"),
+        ("Local Context", "## Local Context\nctx\n"),
+        ("Interpreter", "### Interpreter\nmore\n#### Detail\nstill interpreter\n"),
     ]
     assert split_sections("# Only\nx") == [("Only", "# Only\nx")]
     assert split_sections("") == []

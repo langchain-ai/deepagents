@@ -97,7 +97,7 @@ transcript and a thread's initial prompt. Shared here so the single producer
 """
 
 LOCAL_CONTEXT_MESSAGE_SOURCE: Final[str] = "local_context"
-"""Source for model-only local-context refresh messages."""
+"""Source for model-only local-context messages: refreshes and the thread ID."""
 
 TASK_INTERRUPTED_MESSAGE_SOURCE: Final[str] = "task_interrupted"
 """Source for the cancellation notice saved when the user interrupts a turn.

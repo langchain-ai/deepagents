@@ -162,14 +162,25 @@ def format_skills_prompt(
 def _skills_detail(
     skills: Sequence[ExtendedSkillMetadata], count: Callable[[str], int]
 ) -> str:
-    ranked = sorted(
-        ((skill["name"], _skill_tokens(skill, count)) for skill in skills),
-        key=itemgetter(1),
-        reverse=True,
-    )[:5]
+    # Plugin skills (`plugin:skill`) are removed together, so rank them per
+    # plugin; other skills rank on their own.
+    totals: dict[str, int] = defaultdict(int)
+    sizes: dict[str, int] = defaultdict(int)
+    for skill in skills:
+        name = skill["name"]
+        if skill.get("source") == "plugin" and ":" in name:
+            name = name.partition(":")[0]
+            sizes[name] += 1
+        totals[name] += _skill_tokens(skill, count)
+    ranked = sorted(totals.items(), key=itemgetter(1), reverse=True)[:5]
     if not ranked:
         return ""
-    return "largest: " + ", ".join(f"{name} ~{tokens}" for name, tokens in ranked)
+    return "largest: " + ", ".join(
+        f"{name} ({sizes[name]} skill{'' if sizes[name] == 1 else 's'}) ~{tokens:,}"
+        if name in sizes
+        else f"{name} ~{tokens:,}"
+        for name, tokens in ranked
+    )
 
 
 def _other_sections_detail(

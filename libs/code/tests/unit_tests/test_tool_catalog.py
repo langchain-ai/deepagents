@@ -33,7 +33,6 @@ _CORE_BUILT_IN = {
     "task",
     "ask_user",
     "fetch_url",
-    "get_current_thread_id",
 }
 
 

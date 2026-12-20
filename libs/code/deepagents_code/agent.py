@@ -147,6 +147,7 @@ from deepagents_code.plugins.adapters.skills_middleware import PluginSkillsMiddl
 from deepagents_code.project_utils import ProjectContext, get_server_project_context
 from deepagents_code.reliable_rubric import ReliableRubricMiddleware
 from deepagents_code.subagents import list_subagents
+from deepagents_code.thread_id_notice import ThreadIdNoticeMiddleware
 from deepagents_code.unicode_security import (
     check_url_safety,
     detect_dangerous_unicode,
@@ -2799,7 +2800,11 @@ def create_cli_agent(
         # the completed delta back through owner-scoped state for the parent
         # graph to add to its durable total.
         middleware.extend(
-            [CostTrackingMiddleware(nested=True), SubagentTruncatedReplyMiddleware()]
+            [
+                CostTrackingMiddleware(nested=True),
+                SubagentTruncatedReplyMiddleware(),
+                ThreadIdNoticeMiddleware(),
+            ]
         )
         # Interactive turns may legitimately be tool-free, so terminal-stall
         # recovery is installed only on headless stacks. The middleware itself
@@ -3190,6 +3195,10 @@ def create_cli_agent(
             )
         code_interpreter.bind_mcp_ptc(mcp_ptc_bindings)
         agent_middleware.append(code_interpreter)
+
+    # Not tied to a shell backend: headless runs default to no shell and still
+    # hand the thread ID to MCP tools.
+    agent_middleware.append(ThreadIdNoticeMiddleware())
 
     # Local context middleware (git info, directory tree, etc.).
     if isinstance(backend, (_ExecutableBackend, _AsyncExecutableBackend)):

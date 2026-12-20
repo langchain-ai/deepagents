@@ -3708,7 +3708,7 @@ async def _run_acp_cli_async(
     )
     from deepagents_code.plugins.adapters.mcp import discover_plugin_mcp_configs
     from deepagents_code.project_utils import ProjectContext
-    from deepagents_code.tools import fetch_url, get_current_thread_id, web_search
+    from deepagents_code.tools import fetch_url, web_search
 
     try:
         model_result = create_model(
@@ -3770,7 +3770,7 @@ async def _run_acp_cli_async(
         )
     ]
 
-    tools: list[Any] = [fetch_url, get_current_thread_id]
+    tools: list[Any] = [fetch_url]
     if credentials.has_tavily:
         tools.append(web_search)
 

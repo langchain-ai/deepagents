@@ -210,6 +210,26 @@ def _other_sections_detail(
     )
 
 
+_COSTLY_SERVER_TOKENS = 1_000
+"""Servers that cost at least this much list their most expensive tools."""
+
+
+def _costliest_tools(
+    names: Sequence[str],
+    texts: Sequence[str],
+    count: Callable[[str], int],
+    limit: int = 3,
+) -> str:
+    ranked = sorted(
+        ((name, count(text)) for name, text in zip(names, texts, strict=True)),
+        key=itemgetter(1),
+        reverse=True,
+    )[:limit]
+    return "costliest: " + ", ".join(
+        f"{_bounded(name, 40)} ~{tokens:,}" for name, tokens in ranked
+    )
+
+
 def _mcp_row(
     server: MCPServerInfo,
     *,
@@ -219,39 +239,49 @@ def _mcp_row(
     if server.status != "ok":
         detail = _bounded(server.error or server.status.replace("_", " "))
         return ContextDoctorRow(_bounded(f"MCP: {server.name}"), 0, detail)
+    names = [tool.name for tool in server.tools]
     definitions = [
-        {
-            "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.input_schema or {"type": "object", "properties": {}},
+        json.dumps(
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.input_schema
+                    or {"type": "object", "properties": {}},
+                },
             },
-        }
+            separators=(",", ":"),
+            sort_keys=True,
+        )
         for tool in server.tools
     ]
-    text = "".join(
-        json.dumps(definition, separators=(",", ":"), sort_keys=True)
-        for definition in definitions
-    )
     tool_count = len(server.tools)
     noun = "tool" if tool_count == 1 else "tools"
     label = _bounded(f"MCP: {server.name} ({tool_count} {noun})")
-    tokens = count(text)
+    tokens = count("".join(definitions))
+
+    def row(sent: int, texts: Sequence[str], detail: str = "") -> ContextDoctorRow:
+        # Name the tools worth dropping when the server is a real cost.
+        if sent >= _COSTLY_SERVER_TOKENS and tool_count > 1:
+            costliest = _costliest_tools(names, texts, count)
+            detail = f"{detail}; {costliest}" if detail else costliest
+        return ContextDoctorRow(label, sent, detail)
+
     if deferred_by is None or not tool_count:
-        return ContextDoctorRow(label, tokens)
+        return row(tokens, definitions)
     full = f"~{tokens:,} if every tool loads"
     if deferred_by == "openai":
         # OpenAI keeps deferred tools' names and descriptions in the prompt and
         # holds back only their parameter schemas.
-        listed = "".join(
+        listed = [
             json.dumps(
                 {"name": tool.name, "description": tool.description},
                 separators=(",", ":"),
             )
             for tool in server.tools
-        )
-        return ContextDoctorRow(label, count(listed), f"names and descriptions; {full}")
+        ]
+        return row(count("".join(listed)), listed, f"names and descriptions; {full}")
     return ContextDoctorRow(label, 0, f"deferred; {full}")
 
 

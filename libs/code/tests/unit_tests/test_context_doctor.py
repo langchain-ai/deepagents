@@ -405,3 +405,38 @@ def test_other_row_names_sections_the_itemized_rows_do_not_cover() -> None:
     assert "added per request" in _row(
         _doctor_text(request_size=no_sections), "Other system prompt text"
     )
+
+
+def test_costly_mcp_servers_name_their_costliest_tools() -> None:
+    from deepagents_code.provider_tool_search import ToolSearchSummary
+
+    server = MCPServerInfo(
+        name="wiki",
+        transport="http",
+        tools=tuple(
+            MCPToolInfo(name=f"tool{i}", description="word " * (200 * i))
+            for i in range(1, 6)
+        ),
+    )
+    eager = _doctor_text(mcp_servers=[server])
+    assert "costliest: tool5 ~" in _row(eager, "MCP: wiki (5 tools)")
+    openai = _doctor_text(
+        mcp_servers=[server],
+        tool_search=ToolSearchSummary(
+            mode="native", sent=0, deferred=5, provider="openai"
+        ),
+    )
+    row = _row(openai, "MCP: wiki (5 tools)")
+    assert "names and descriptions;" in row
+    assert "; costliest: tool5 ~" in row
+    assert ", tool4 ~" in row
+    assert "tool1" not in row
+    # A small server, or one the provider fully defers, lists nothing.
+    assert "costliest" not in _doctor_text()
+    anthropic = _doctor_text(
+        mcp_servers=[server],
+        tool_search=ToolSearchSummary(
+            mode="native", sent=0, deferred=5, provider="anthropic"
+        ),
+    )
+    assert "costliest" not in anthropic

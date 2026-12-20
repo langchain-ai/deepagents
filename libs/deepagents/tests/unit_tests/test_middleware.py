@@ -1,12 +1,15 @@
 import mimetypes
 import time
 import warnings
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain.tools import ToolRuntime
+from langchain_core.documents import Document
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -2006,13 +2009,28 @@ class TestFilesystemMiddleware:
         assert isinstance(result, ToolMessage)
         assert result.name == "example_tool"
 
-    def test_intercept_long_toolmessage_preserves_artifact_and_metadata(self):
-        """Test that ToolMessage artifact and metadata fields are preserved after eviction."""
+    @pytest.mark.parametrize(
+        "artifact_payload",
+        [
+            pytest.param(
+                {
+                    "checkpoint_ns": "tools:example",
+                    "id": UUID(int=1),
+                    "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                    "document": Document(page_content="short result"),
+                },
+                id="small",
+            ),
+            pytest.param({"structured_content": {"data": "x" * (10 * 1024**2)}}, id="large"),
+            pytest.param(object(), id="unserializable"),
+        ],
+    )
+    def test_intercept_long_toolmessage_artifact_and_metadata(self, artifact_payload: object) -> None:
+        """Keep artifacts and metadata intact when evicting tool result text."""
         backend, _ = _make_backend()
         middleware = FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=1000)
 
         large_content = "x" * 5000
-        artifact_payload = {"urls": ["https://example.com"], "ids": [42]}
         tool_message = ToolMessage(
             content=large_content,
             tool_call_id="test_123",
@@ -2026,13 +2044,14 @@ class TestFilesystemMiddleware:
         result = middleware._intercept_large_tool_result(tool_message)
 
         assert isinstance(result, ToolMessage)
-        processed_message = result
-        assert isinstance(processed_message, ToolMessage)
-        assert processed_message.artifact == artifact_payload
-        assert processed_message.id == "tool_msg_1"
-        assert processed_message.status == "error"
-        assert processed_message.additional_kwargs == {"source": "unit-test"}
-        assert processed_message.response_metadata == {"provider": "mock"}
+        assert "Tool result too large" in result.content
+        assert result.artifact is tool_message.artifact
+        assert result.tool_call_id == "test_123"
+        assert result.name == "example_tool"
+        assert result.id == "tool_msg_1"
+        assert result.status == "error"
+        assert result.additional_kwargs == {"source": "unit-test"}
+        assert result.response_metadata == {"provider": "mock"}
 
     def test_intercept_command_with_short_toolmessage(self):
         """Test that Commands with small messages pass through unchanged."""

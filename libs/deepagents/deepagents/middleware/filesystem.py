@@ -1094,19 +1094,7 @@ def _read_header(fields: Sequence[str]) -> str:
 
 
 def _assemble_read(body: str, fields: Sequence[str], notices: Sequence[str]) -> str:
-    """Compose a read result from its notices, status header, and source body.
-
-    Notices sit above the header, so every line below it is verbatim file
-    content and consumers can tell the two apart by position.
-
-    Args:
-        body: Verbatim source lines for the window, newline-joined.
-        fields: Status header fields.
-        notices: Bracketed explanations to place above the header.
-
-    Returns:
-        The assembled tool result.
-    """
+    """Place notices and the status header above the rendered source body."""
     return "\n".join([*notices, _read_header(fields), body])
 
 
@@ -1243,6 +1231,21 @@ def _midline_truncated_read(
     return _assemble_read(body[:shown], fields(shown), notices)
 
 
+_OFFLOADED_READ_LINE_LIMIT = 8_000
+_OFFLOADED_READ_GUIDANCE = (
+    "Line offsets only advance to another line. Use targeted grep or, if execute is available, jq to select a field or slice a long value."
+)
+
+
+def _clip_offloaded_read_lines(body: str) -> str:
+    """Cap each displayed source line and mark partial lines inline."""
+    limit = _OFFLOADED_READ_LINE_LIMIT
+    return "\n".join(
+        f"{line[:limit]} [truncated mid-line: {limit} of {len(line)} chars. {_OFFLOADED_READ_GUIDANCE}]" if len(line) > limit else line
+        for line in body.split("\n")
+    )
+
+
 def _truncate_paginated_read(
     body: str,
     file_path: str,
@@ -1250,35 +1253,12 @@ def _truncate_paginated_read(
     token_limit: int | None,
     *,
     notices: Sequence[str] = (),
+    offloaded: bool = False,
 ) -> str:
-    """Truncate a paginated read without skipping undisplayed source lines.
-
-    The backend reports the window it returned, but the char budget may drop
-    trailing lines from what the model actually sees. Reporting the backend's
-    `next_offset` verbatim would then advertise an offset past those dropped
-    lines, so a re-read would silently skip them. This rebuilds the header from
-    the last *complete* source line that still fits, and reports
-    `truncated mid-line` with no resume offset when not even one line fits.
-
-    Args:
-        body: Verbatim source lines for the window, newline-joined.
-        file_path: Path used to format the truncation message.
-        read_result: Backend read result carrying the window metadata; the
-            adjusted resume offset is derived from its 1-indexed line range.
-        token_limit: Char budget is `NUM_CHARS_PER_TOKEN * token_limit`; when
-            falsy, the untruncated result is returned.
-        notices: Bracketed explanations to place above the header, such as an
-            offset-clamp disclosure that truncation must not drop.
-
-    Returns:
-        The (possibly truncated) result, whose header never overstates which
-            source lines were shown.
-
-    Examples:
-        If the backend returns source lines 11-20 with `next_offset=20`, but
-        the budget fits only through line 14, the header reports lines 11-14
-        and a resume offset of 14 rather than 20.
-    """
+    """Apply the read budget and report a resume offset for undisplayed lines."""
+    original_body = body
+    if offloaded:
+        body = _clip_offloaded_read_lines(body)
     result = _assemble_read(body, _window_fields(read_result), notices)
     if not token_limit or len(result) < NUM_CHARS_PER_TOKEN * token_limit:
         return result
@@ -1304,7 +1284,7 @@ def _truncate_paginated_read(
             boundaries.append((position, source_line))
             position += 1
 
-        # Only advertise source lines that fit whole. `next_offset` is the
+        # Only advertise rendered rows that fit whole. `next_offset` is the
         # 0-indexed line after the last one shown, which for a 1-indexed
         # `end_line` is exactly `end_line` (no reliance on how the request
         # `offset` maps to `start_line`).
@@ -1324,6 +1304,9 @@ def _truncate_paginated_read(
                 return candidate
 
     # No complete source line fits, so no offset reaches the remainder.
+    if offloaded:
+        truncation_msg = f"[Output was truncated due to size limits. {_OFFLOADED_READ_GUIDANCE}]"
+        return _midline_truncated_read(original_body, read_result, min(threshold, _OFFLOADED_READ_LINE_LIMIT), [*notices, truncation_msg])
     return _midline_truncated_read(body, read_result, threshold, [*notices, truncation_msg])
 
 
@@ -2393,6 +2376,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     read_result,
                     token_limit,
                     notices=[clamp_notice] if clamp_notice else [],
+                    offloaded=validated_path.startswith(f"{self._large_tool_results_prefix}/"),
                 ),
                 name="read_file",
                 tool_call_id=tool_call_id,

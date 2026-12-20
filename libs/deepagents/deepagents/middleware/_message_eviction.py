@@ -11,6 +11,8 @@ Used by:
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, cast
 from uuid import uuid4
@@ -33,6 +35,8 @@ _TOO_LARGE_TOOL_MSG = """Tool result too large, the result of this tool call {to
 You can read the result from the filesystem by using the read_file tool, but make sure to only read part of the result at a time.
 
 You can do this by specifying an offset and limit in the read_file tool call. For example, to read the first 100 lines, you can use the read_file tool with offset=0 and limit=100.
+
+For long lines, search with grep or use targeted JSON filtering with jq if execute is available.
 
 {preview_note}
 
@@ -257,22 +261,49 @@ def _render_too_large_tool_msg(*, tool_call_id: str, file_path: str, content_str
     )
 
 
+_JSON_LAYOUT = re.compile(r'"(?:[^"\\]++|\\.)*+"|\{[ \t]*\}|\[[ \t]*\]|[{}\[\],:]|[ \t]+')
+
+
+def _format_offloaded_content(content: str) -> str:
+    """Indent single-line JSON while preserving its original value tokens."""
+    if not content.lstrip().startswith(("{", "[")) or "\n" in content or "\r" in content:
+        return content
+    try:
+        json.loads(content, parse_int=str, parse_float=str, parse_constant=int)
+    except (ValueError, RecursionError):
+        return content
+
+    depth = 0
+
+    def layout(match: re.Match[str]) -> str:
+        """Replace structural whitespace without reserializing JSON values."""
+        nonlocal depth
+        lexeme = match[0]
+        if lexeme in ("{", "["):
+            depth += 1
+            return lexeme + "\n" + " " * depth
+        if lexeme in ("}", "]"):
+            depth -= 1
+            return "\n" + " " * depth + lexeme
+        if lexeme == ",":
+            return ",\n" + " " * depth
+        if lexeme == ":":
+            return ": "
+        return "" if lexeme.isspace() else lexeme
+
+    return _JSON_LAYOUT.sub(layout, content)
+
+
 def _offload_tool_message_content(
     message: ToolMessage,
     content_str: str,
     backend: BackendProtocol,
     large_tool_results_prefix: str,
 ) -> ToolMessage | None:
-    """Write `content_str` to `{prefix}/{tool_call_id}` and return a clipped replacement.
-
-    The replacement carries a head+tail preview and the offload path in
-    large-tool-result format so the agent can `read_file` the full content
-    by tool_call_id. Returns `None` if the backend write fails — caller should
-    keep the original message in that case.
-    """
+    """Offload tool content and return a preview stub if the write succeeds."""
     sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
     file_path = f"{large_tool_results_prefix}/{sanitized_id}"
-    result = backend.write(file_path, content_str)
+    result = backend.write(file_path, _format_offloaded_content(content_str))
     if result is None or result.error:
         return None
     replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)
@@ -288,7 +319,7 @@ async def _aoffload_tool_message_content(
     """Async variant of `_offload_tool_message_content` using `backend.awrite`."""
     sanitized_id = sanitize_tool_call_id(message.tool_call_id) if message.tool_call_id else f"unknown-{uuid4().hex[:8]}"
     file_path = f"{large_tool_results_prefix}/{sanitized_id}"
-    result = await backend.awrite(file_path, content_str)
+    result = await backend.awrite(file_path, _format_offloaded_content(content_str))
     if result is None or result.error:
         return None
     replacement_text = _render_too_large_tool_msg(tool_call_id=message.tool_call_id, file_path=result.path or file_path, content_str=content_str)

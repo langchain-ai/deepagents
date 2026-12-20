@@ -1994,6 +1994,34 @@ class TestFilesystemMiddleware:
         assert mem_store.get(("filesystem",), "/large_tool_results/test_123") is not None
         assert "Tool result too large" in result.content
 
+    @pytest.mark.parametrize("async_offload", [False, True])
+    async def test_read_offloaded_single_line_json(self, *, async_offload: bool) -> None:
+        backend, _ = _make_backend()
+        middleware = FilesystemMiddleware(backend=backend)
+        long_value = "x" * 82_000
+        payload = f'{{"value":"{long_value}","count":1.234567890123456789,"count":2}}'
+        message = ToolMessage(content=payload, tool_call_id="large_json")
+        if async_offload:
+            stub = await middleware._aintercept_large_tool_result(message)
+        else:
+            stub = middleware._intercept_large_tool_result(message)
+        assert isinstance(stub, ToolMessage)
+        assert isinstance(stub.content, str)
+        assert '{"value":"' in stub.content
+
+        path = "/large_tool_results/large_json"
+        read_file = next(tool for tool in middleware.tools if tool.name == "read_file")
+        for offset in (0, 1):
+            page = read_file.invoke({"runtime": _runtime(), "file_path": path, "offset": offset, "limit": 2})
+            assert isinstance(page.content, str)
+            assert len(page.content) < 20_000
+            assert "8000 of 82013 chars" in page.content
+            assert "jq" in page.content
+            assert f"next offset {offset + 2}" in page.content
+
+        page = read_file.invoke({"runtime": _runtime(), "file_path": path, "offset": 2, "limit": 2})
+        assert page.content == '@@ lines 3-4 of 5 | next offset 4 @@\n "count": 1.234567890123456789,\n "count": 2'
+
     def test_intercept_long_toolmessage_preserves_name(self):
         """Test that ToolMessage name is preserved after eviction."""
         backend, _ = _make_backend()

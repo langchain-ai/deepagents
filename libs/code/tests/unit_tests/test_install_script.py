@@ -594,6 +594,37 @@ def test_install_script_rejects_version_and_prerelease_together(
 
 
 @pytest.mark.parametrize(
+    ("extra_env", "expected"),
+    [
+        ({}, "if-necessary-or-explicit"),
+        ({"DEEPAGENTS_CODE_PRERELEASE": "allow"}, "allow"),
+    ],
+    ids=["default", "explicit-override"],
+)
+def test_install_script_prerelease_strategy(
+    tmp_path: Path,
+    extra_env: dict[str, str],
+    expected: str,
+) -> None:
+    """The default strategy admits only necessary or explicit pre-releases.
+
+    A global `allow` lets unrelated dependencies float to pre-releases (for
+    example `httpx` 1.0.dev6), which breaks startup; an explicit override must
+    still be forwarded unchanged.
+    """
+    proc, args_path = _invoke(
+        tmp_path,
+        {"FAKE_UV_CREATE_LOCAL_DCODE": "1", **extra_env},
+        installed_version=None,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    uv_args = args_path.read_text(encoding="utf-8").splitlines()
+    strategy = uv_args[uv_args.index("--prerelease") + 1]
+    assert strategy == expected
+
+
+@pytest.mark.parametrize(
     "bad_target",
     [
         "0.1.0; rm -rf /",  # shell metacharacters

@@ -313,7 +313,9 @@ def test_summary_rows_align_with_component_rows() -> None:
         _value_end(line, line.split()[-1])
         for line in (total, conversation, _row(text, "Provider-reported context"))
     }
-    ends.add(_value_end(component, component.split()[-1]))
+    # Component rows end with their share of the total; the count precedes it.
+    assert component.split()[-1].endswith("%")
+    ends.add(_value_end(component, component.split()[-2]))
     assert len(ends) == 1
 
 
@@ -359,3 +361,22 @@ def test_tokenized_counts_drop_the_approximation_mark() -> None:
     assert "~3" in _row(text, "Conversation history")
     assert "AGENTS.md memory (1 file)" in text
     assert "~" in _row(_doctor_text(), "System prompt (base)")
+
+
+def test_components_rank_by_size_with_shares_and_named_advice() -> None:
+    text = _doctor_text(context_limit=200_000)
+    rows = text.splitlines()[2:7]
+    assert rows[0].startswith("MCP: docs (1 tool)")
+    assert rows[0].split()[-1].endswith("%")
+    assert "Largest: MCP: docs (1 tool) at" in text
+    assert "Disable it in /mcp (F2)" in text
+    assert "of the 200,000-token context window" in _row(
+        text, "TOTAL injected before conversation"
+    )
+
+
+def test_tokenized_delta_is_labelled_as_framing() -> None:
+    tokenized = _doctor_text(count_tokens=lambda _: 1, provider_tokens=500)
+    estimated = _doctor_text(provider_tokens=500)
+    assert "Message framing / unattributed" in tokenized
+    assert "Unattributed / estimation delta" in estimated

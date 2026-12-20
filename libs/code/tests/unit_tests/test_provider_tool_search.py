@@ -405,6 +405,12 @@ async def test_cli_dispatch_preserves_approval_and_replays_after_model_change(
     assert {"core_read", "search_tools", "call_tool"} <= set(offered)
     assert "mcp_write" not in offered
     assert all(item["tools"] == payloads[0]["tools"] for item in payloads)
+    state = (await switched.aget_state(config)).values
+    assert state["_tool_search"] == {
+        "mode": "dispatch",
+        "sent": len(offered),
+        "deferred": 1,
+    }
     replayed = next(
         item
         for item in payloads[-1]["input"]
@@ -576,6 +582,10 @@ def test_skips_state_write_when_split_is_unchanged() -> None:
             "19 sent in full, 137 MCP deferred (native tool search)",
         ),
         (
+            {"mode": "dispatch", "sent": 21, "deferred": 137},
+            "21 sent in full, 137 MCP deferred (client-side tool search)",
+        ),
+        (
             {"mode": "eager", "sent": 1, "deferred": 0},
             "1 sent in full (no MCP tool search)",
         ),
@@ -682,7 +692,11 @@ def test_native_search_provider(
             "eager",
         ),
         ("openai:gpt-6.2-sol", {"DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH": "0"}, "eager"),
-        ("openai:gpt-6.2-sol", {"DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH": "1"}, None),
+        (
+            "openai:gpt-6.2-sol",
+            {"DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH": "1"},
+            "dispatch",
+        ),
         ("google_genai:gemini-3.6-flash", {}, None),
         ("gpt-6.2-sol", {}, None),
         (None, {}, None),

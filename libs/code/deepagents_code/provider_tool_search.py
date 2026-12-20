@@ -32,18 +32,25 @@ logger = logging.getLogger(__name__)
 TOOL_SEARCH_STATE_KEY = "_tool_search"
 """Private state channel holding the latest request's `ToolSearchSummary`."""
 
+ToolSearchMode = Literal["native", "dispatch", "eager"]
+"""How a request exposed MCP tools.
+
+`native` defers them behind provider search, `dispatch` hides them behind the
+client-side `search_tools` and `call_tool` tools, and `eager` sends them in full.
+"""
+
 
 class ToolSearchSummary(TypedDict):
     """How the latest model request exposed MCP tools."""
 
-    mode: Literal["native", "eager"]
-    """`native` when MCP tools were deferred behind provider search, else `eager`."""
+    mode: ToolSearchMode
+    """How the request exposed MCP tools."""
 
     sent: int
     """Tool definitions the model saw in full, including the provider search tool."""
 
     deferred: int
-    """MCP tools the model could load on demand through provider search."""
+    """MCP tools the model could find on demand instead of seeing up front."""
 
     provider: NotRequired[Literal["openai", "anthropic"]]
     """Provider whose native search deferred the tools; set only in `native` mode."""
@@ -58,7 +65,8 @@ class ToolSearchState(AgentState):
 def read_tool_search_summary(values: Mapping[str, Any]) -> ToolSearchSummary | None:
     """Return a well-formed summary from thread state values, if present."""
     raw = values.get(TOOL_SEARCH_STATE_KEY)
-    if not isinstance(raw, dict) or raw.get("mode") not in {"native", "eager"}:
+    modes = {"native", "dispatch", "eager"}
+    if not isinstance(raw, dict) or raw.get("mode") not in modes:
         return None
     sent, deferred = raw.get("sent"), raw.get("deferred")
     if not all(type(n) is int and n >= 0 for n in (sent, deferred)):
@@ -75,10 +83,11 @@ def format_tool_search_summary(summary: ToolSearchSummary) -> str:
     Returns:
         Text such as "19 sent in full, 137 MCP deferred (native tool search)".
     """
-    if summary["mode"] == "native":
+    if summary["mode"] != "eager":
+        how = "native" if summary["mode"] == "native" else "client-side"
         return (
             f"{summary['sent']} sent in full, "
-            f"{summary['deferred']} MCP deferred (native tool search)"
+            f"{summary['deferred']} MCP deferred ({how} tool search)"
         )
     return f"{summary['sent']} sent in full (no MCP tool search)"
 
@@ -231,9 +240,7 @@ def _supported_provider(request: ModelRequest) -> str | None:
     return None
 
 
-def predict_tool_search_mode(
-    model_spec: str | None,
-) -> Literal["native", "eager"] | None:
+def predict_tool_search_mode(model_spec: str | None) -> ToolSearchMode | None:
     """Predict, before any request, how a `provider:model` spec will expose MCP tools.
 
     Mirrors the middleware's gate from configuration alone, for displays shown
@@ -241,8 +248,8 @@ def predict_tool_search_mode(
     call it off the event loop.
 
     Returns:
-        `native` or `eager`, or `None` when the spec's provider or the client-side
-            dispatch mode leaves the outcome to the first request.
+        The predicted mode, or `None` when the spec's provider leaves the
+            outcome to the first request.
     """
     from deepagents_code.config_manifest import get_option
     from deepagents_code.configuration.resolver import get_config_resolver
@@ -259,7 +266,7 @@ def predict_tool_search_mode(
         return None
     try:
         if enabled("models.mcp_tool_search_dispatch"):
-            return None
+            return "dispatch"
         if not enabled("models.provider_tool_search"):
             return "eager"
         raw_provider, _, name = model_spec.partition(":")
@@ -346,6 +353,9 @@ def _portable_history(
 class MCPProviderToolSearchMiddleware(AgentMiddleware):
     """Defer only currently exposed MCP tools on verified native endpoints.
 
+    With `mode="dispatch"`, it only records the split: the client-side tool
+    search middleware listed after it hides the MCP tools.
+
     Each request's split between tools sent in full and MCP tools deferred is
     added to the model run's LangSmith metadata and kept in the private
     `_tool_search` state channel for the TUI.
@@ -354,9 +364,14 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
     trace_policy = TracePolicy(process_inputs=omit_payload)
     state_schema = ToolSearchState
 
-    def __init__(self, tools: Sequence[BaseTool], *, native: bool = True) -> None:
+    def __init__(
+        self,
+        tools: Sequence[BaseTool],
+        *,
+        mode: Literal["native", "dispatch"] = "native",
+    ) -> None:
         """Retain eligible identities without modifying executor registrations."""
-        self._native = native
+        self._mode = mode
         self._tools = {id(tool) for tool in tools}
         self._warned: set[tuple[str, str]] = set()
 
@@ -366,7 +381,7 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
     def _prepare_with_summary(
         self, request: ModelRequest
     ) -> tuple[ModelRequest, ToolSearchSummary | None]:
-        provider = _supported_provider(request) if self._native else None
+        provider = _supported_provider(request) if self._mode == "native" else None
         eligible = [
             tool
             for tool in request.tools
@@ -377,6 +392,14 @@ class MCPProviderToolSearchMiddleware(AgentMiddleware):
         )
         if not eligible:
             return request, None
+        if self._mode == "dispatch":
+            # `call_tool` and `search_tools` are registered agent tools, so they
+            # are already on the request; the dispatch middleware drops the rest.
+            return request, ToolSearchSummary(
+                mode="dispatch",
+                sent=len(request.tools) - len(eligible),
+                deferred=len(eligible),
+            )
         if provider is None:
             key = (
                 type(request.model).__name__,
@@ -469,4 +492,4 @@ def mcp_dispatch_middleware(tools: Sequence[BaseTool]) -> list[AgentMiddleware]:
             search_tool_name="search_tools",
         )
     dispatch.trace_policy = TracePolicy(process_inputs=omit_payload)
-    return [MCPProviderToolSearchMiddleware((), native=False), dispatch]
+    return [MCPProviderToolSearchMiddleware(tools, mode="dispatch"), dispatch]

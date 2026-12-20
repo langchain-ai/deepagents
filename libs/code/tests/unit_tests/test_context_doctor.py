@@ -234,6 +234,10 @@ def test_deferred_mcp_tools_count_what_the_provider_still_sends() -> None:
     )
     assert _row_tokens(anthropic, prefix) == 0
     assert f"deferred; ~{full:,} if every tool loads" in _row(anthropic, prefix)
+    dispatch = _doctor_text(
+        tool_search=ToolSearchSummary(mode="dispatch", sent=3, deferred=1)
+    )
+    assert _row(dispatch, prefix) == _row(anthropic, prefix)
 
 
 def test_request_size_replaces_tool_estimate_and_itemizes_the_rest() -> None:

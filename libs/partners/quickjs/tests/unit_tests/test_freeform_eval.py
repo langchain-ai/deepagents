@@ -373,87 +373,61 @@ async def test_cut_off_custom_call_does_not_run(*, use_async: bool) -> None:
     }
 
 
-def _sse(*events: dict[str, Any]) -> bytes:
+def _sse(*events: tuple[str, dict[str, Any]]) -> bytes:
     return "".join(
-        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
+        f"event: {kind}\n"
+        f"data: {json.dumps(dict(data, type=kind, sequence_number=i))}\n\n"
+        for i, (kind, data) in enumerate(events)
     ).encode()
 
 
 async def test_streaming_responses_replays_custom_tool_call_and_cut_off() -> None:
-    done_item = _custom_output_item("call_done", "1 + 1", status="completed")
-    cut_item = _custom_output_item("call_cut", "const s = 'cut", status="incomplete")
+    items = [
+        _custom_output_item("call_done", "1 + 1"),
+        _custom_output_item("call_cut", "const s = 'cut", status="incomplete"),
+    ]
+    events = [
+        ("response.created", {"response": _responses_payload(status="in_progress")})
+    ]
+    for i, item in enumerate(items):
+        events.extend(
+            [
+                (
+                    "response.output_item.added",
+                    {
+                        "output_index": i,
+                        "item": {**item, "input": "", "status": "in_progress"},
+                    },
+                ),
+                (
+                    "response.custom_tool_call_input.delta",
+                    {"output_index": i, "item_id": item["id"], "delta": item["input"]},
+                ),
+                ("response.output_item.done", {"output_index": i, "item": item}),
+            ]
+        )
     turn1 = _sse(
-        {
-            "type": "response.created",
-            "sequence_number": 0,
-            "response": _responses_payload(status="in_progress", response_id="resp_1"),
-        },
-        {
-            "type": "response.output_item.added",
-            "sequence_number": 1,
-            "output_index": 0,
-            "item": {**done_item, "input": "", "status": "in_progress"},
-        },
-        {
-            "type": "response.custom_tool_call_input.delta",
-            "sequence_number": 2,
-            "item_id": done_item["id"],
-            "output_index": 0,
-            "delta": "1 + 1",
-        },
-        {
-            "type": "response.output_item.done",
-            "sequence_number": 3,
-            "output_index": 0,
-            "item": done_item,
-        },
-        {
-            "type": "response.output_item.added",
-            "sequence_number": 4,
-            "output_index": 1,
-            "item": {**cut_item, "input": "", "status": "in_progress"},
-        },
-        {
-            "type": "response.custom_tool_call_input.delta",
-            "sequence_number": 5,
-            "item_id": cut_item["id"],
-            "output_index": 1,
-            "delta": "const s = 'cut",
-        },
-        {
-            "type": "response.output_item.done",
-            "sequence_number": 6,
-            "output_index": 1,
-            "item": cut_item,
-        },
-        {
-            "type": "response.incomplete",
-            "sequence_number": 7,
-            "response": _responses_payload(
-                done_item, cut_item, status="incomplete", response_id="resp_1"
-            ),
-        },
+        *events,
+        (
+            "response.incomplete",
+            {"response": _responses_payload(*items, status="incomplete")},
+        ),
     )
     msg_item = _text_output_item("recovered")
     turn2 = _sse(
-        {
-            "type": "response.created",
-            "sequence_number": 0,
-            "response": _responses_payload(status="in_progress", response_id="resp_2"),
-        },
-        {
-            "type": "response.output_item.done",
-            "sequence_number": 1,
-            "output_index": 0,
-            "item": msg_item,
-        },
-        {
-            "type": "response.completed",
-            "sequence_number": 2,
-            "response": _responses_payload(
-                msg_item, status="completed", response_id="resp_2"
-            ),
-        },
+        (
+            "response.created",
+            {
+                "response": _responses_payload(
+                    status="in_progress", response_id="resp_2"
+                )
+            },
+        ),
+        ("response.output_item.done", {"output_index": 0, "item": msg_item}),
+        (
+            "response.completed",
+            {"response": _responses_payload(msg_item, response_id="resp_2")},
+        ),
     )
     bodies: list[dict[str, Any]] = []
     queue = [turn1, turn2]

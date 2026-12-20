@@ -14,6 +14,9 @@ from langchain_core.messages import (
     ToolCall,
     ToolMessage,
 )
+from langchain_core.messages.block_translators.openai import (
+    convert_to_openai_data_block,
+)
 from langchain_core.messages.tool import invalid_tool_call
 from langchain_core.tools import BaseTool
 
@@ -156,43 +159,41 @@ def _custom_output_payload(message: ToolMessage) -> str | list[dict[str, Any]]:
     if isinstance(message.content, str):
         return message.content
     parts: list[dict[str, Any]] = []
-    has_media = False
     for block in message.content:
-        part, is_media = _to_responses_output_part(block)
+        part = _to_responses_output_part(block)
         if part is not None:
             parts.append(part)
-            has_media = has_media or is_media
-    return parts if has_media else message.text
+    return (
+        parts if any(part["type"] != "input_text" for part in parts) else message.text
+    )
 
 
-def _to_responses_output_part(
-    block: str | dict[str, Any],
-) -> tuple[dict[str, Any] | None, bool]:
+def _to_responses_output_part(block: str | dict[str, Any]) -> dict[str, Any] | None:
     if isinstance(block, str):
-        return {"type": "input_text", "text": block}, False
+        return {"type": "input_text", "text": block}
     kind = block.get("type")
     if kind in ("input_text", "input_image", "input_file"):
-        return dict(block), kind != "input_text"
+        return block
     if kind == "text" and isinstance(text := block.get("text"), str):
-        return {"type": "input_text", "text": text}, False
+        return {"type": "input_text", "text": text}
+    if kind == "image" and isinstance(b64 := block.get("base64"), str) and b64:
+        return convert_to_openai_data_block(
+            {
+                "type": "image",
+                "base64": b64,
+                "mime_type": block.get("mime_type") or "image/png",
+            },
+            api="responses",
+        )
     if kind == "image":
-        url = _image_block_url(block)
-        if url is not None:
-            return {"type": "input_image", "image_url": url}, True
-    if kind == "image_url":
+        url = block.get("url")
+    elif kind == "image_url":
         raw = block.get("image_url")
         url = raw.get("url") if isinstance(raw, dict) else raw
-        if isinstance(url, str) and url:
-            return {"type": "input_image", "image_url": url}, True
-    return None, False
-
-
-def _image_block_url(block: dict[str, Any]) -> str | None:
-    if isinstance(b64 := block.get("base64"), str) and b64:
-        mime = block.get("mime_type") or "image/png"
-        return f"data:{mime};base64,{b64}"
-    if isinstance(url := block.get("url"), str) and url:
-        return url
+    else:
+        return None
+    if isinstance(url, str) and url:
+        return {"type": "input_image", "image_url": url}
     return None
 
 

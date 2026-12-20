@@ -22,6 +22,7 @@ from deepagents_code.provider_tool_search import MCPProviderToolSearchMiddleware
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from langchain_core.language_models import BaseChatModel
     from langchain_core.runnables import RunnableConfig
     from langgraph.pregel import Pregel
 
@@ -313,20 +314,13 @@ def test_cli_graph_default_and_opt_out(
         enable_shell=False,
     )
     graph.invoke({"messages": [HumanMessage("hello")]})
-    tools = payloads[0]["tools"]
-    deferred = setting is None
-    assert (
-        bool(
-            next(tool for tool in tools if tool.get("name") == "mcp_lookup").get(
-                "defer_loading"
-            )
-        )
-        is deferred
-    )
-    assert any(tool.get("type") == "tool_search" for tool in tools) is deferred
-    assert not next(tool for tool in tools if tool.get("name") == "read_file").get(
-        "defer_loading"
-    )
+    names = {tool.get("name") for tool in payloads[0]["tools"]}
+    # By default OpenAI dispatches: the MCP tool stays off the list entirely.
+    dispatched = setting is None
+    assert ("mcp_lookup" in names) is not dispatched
+    assert {"search_tools", "call_tool"} <= names if dispatched else True
+    assert not any(tool.get("type") == "tool_search" for tool in payloads[0]["tools"])
+    assert not any(tool.get("defer_loading") for tool in payloads[0]["tools"])
 
 
 async def test_cli_dispatch_preserves_approval_and_replays_after_model_change(
@@ -683,13 +677,14 @@ def test_native_search_provider(
 @pytest.mark.parametrize(
     ("spec", "env", "expected"),
     [
-        ("openai:gpt-6.2-sol", {}, "native"),
-        ("openai:gpt-4.1", {}, "eager"),
+        # OpenAI's native search still sends tool descriptions, so it dispatches.
+        ("openai:gpt-6.2-sol", {}, "dispatch"),
+        ("openai:gpt-4.1", {}, "dispatch"),
         ("anthropic:claude-opus-5-5", {}, "native"),
         (
-            "openai:gpt-6.2-sol",
-            {"OPENAI_BASE_URL": "https://proxy.example.com/v1"},
-            "eager",
+            "anthropic:claude-opus-5-5",
+            {"ANTHROPIC_BASE_URL": "https://proxy.example.com"},
+            "dispatch",
         ),
         ("openai:gpt-6.2-sol", {"DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH": "0"}, "eager"),
         (
@@ -697,7 +692,7 @@ def test_native_search_provider(
             {"DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH": "1"},
             "dispatch",
         ),
-        ("google_genai:gemini-3.6-flash", {}, None),
+        ("google_genai:gemini-3.6-flash", {}, "dispatch"),
         ("gpt-6.2-sol", {}, None),
         (None, {}, None),
     ],
@@ -724,3 +719,52 @@ def test_predict_tool_search_mode(
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(ModelConfig, "load", classmethod(lambda cls: cls()))
     assert predict_tool_search_mode(spec) == expected
+
+
+def test_auto_uses_native_search_only_on_anthropic() -> None:
+    from langchain_anthropic import ChatAnthropic
+    from langchain_core.tools import BaseTool
+
+    from deepagents_code.provider_tool_search import (
+        ToolSearchSummary,
+        mcp_dispatch_middleware,
+    )
+
+    recorder, dispatch = mcp_dispatch_middleware([mcp_lookup], auto=True)
+    assert isinstance(recorder, MCPProviderToolSearchMiddleware)
+    own = {tool.name for tool in dispatch.tools}
+    assert own == {"search_tools", "call_tool"}
+
+    def sent(model: BaseChatModel) -> tuple[set[str], ToolSearchSummary | None]:
+        request = ModelRequest(
+            model=model, tools=[core_read, mcp_lookup, *dispatch.tools], messages=[]
+        )
+        prepared, summary = recorder._prepare_with_summary(request)
+        captured: list[ModelRequest] = []
+
+        def handler(request: ModelRequest) -> AIMessage:
+            captured.append(request)
+            return AIMessage("ok")
+
+        dispatch.wrap_model_call(prepared, handler)  # ty: ignore[invalid-argument-type]
+        names = {
+            tool.name if isinstance(tool, BaseTool) else str(tool.get("name", ""))
+            for tool in captured[0].tools
+        }
+        return names, summary
+
+    anthropic, summary = sent(ChatAnthropic(model="claude-opus-5-5", api_key="fake"))  # ty: ignore[missing-argument]
+    assert summary is not None
+    assert (summary["mode"], summary.get("provider")) == ("native", "anthropic")
+    assert "mcp_lookup" in anthropic
+    assert not anthropic & own
+
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+    unsupported = GenericFakeChatModel(messages=iter([]))
+    for model in (ChatOpenAI(model="gpt-5.4", api_key="fake"), unsupported):
+        names, summary = sent(model)
+        assert summary is not None
+        assert summary["mode"] == "dispatch"
+        assert "mcp_lookup" not in names
+        assert own <= names

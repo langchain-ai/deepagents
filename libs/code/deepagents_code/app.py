@@ -1223,6 +1223,7 @@ if TYPE_CHECKING:
     from langchain_core.messages import BaseMessage
     from langchain_core.runnables import RunnableConfig
     from langgraph.pregel import Pregel
+    from rich.console import RenderableType
     from textual.app import ComposeResult
     from textual.events import Event, MouseUp, Paste, Resize
     from textual.geometry import Size
@@ -3083,6 +3084,44 @@ def _format_startup_error(error: BaseException) -> str:
     return _truncate(
         _startup_error_headline(error), limit=_STARTUP_ERROR_HEADLINE_LIMIT
     )
+
+
+_REINSTALL_HINT = (
+    "dcode's dependencies failed to import, so this installation may be "
+    "broken. Reinstall it with: uv tool install --reinstall deepagents-code"
+)
+"""Exit hint shown under a crash that happened while importing a module."""
+
+
+def _is_import_failure(error: BaseException | None) -> bool:
+    """Return whether `error` was raised while a module was being imported.
+
+    Unwraps Textual's `WorkerFailed`. A failing import shows up as a
+    module-body (`<module>`) frame below the frame that ran the `import`;
+    CPython strips importlib's own frames, so those cannot be matched.
+
+    Args:
+        error: The crash to inspect, or `None`.
+
+    Returns:
+        `True` for an `ImportError` or any error raised by module-level code.
+    """
+    from textual.worker import WorkerFailed
+
+    if isinstance(error, WorkerFailed):
+        error = error.error
+    if error is None:
+        return False
+    if isinstance(error, ImportError):
+        return True
+    tb = error.__traceback__
+    # Skip the outermost frame: it is the caller, never the imported module.
+    tb = tb.tb_next if tb is not None else None
+    while tb is not None:
+        if tb.tb_frame.f_code.co_name == "<module>":
+            return True
+        tb = tb.tb_next
+    return False
 
 
 class TextualSessionState:
@@ -5346,10 +5385,33 @@ class DeepAgentsApp(App):
             locals_max_length=5,
             suppress=[rich],
         )
-        self._exit_renderables.append(
-            Segments(self.console.render(traceback, self.console.options)),
+        rendered: RenderableType = Segments(
+            self.console.render(traceback, self.console.options)
         )
+        if _is_import_failure(self._exception):
+            # Textual prints only the first exit renderable, so the hint must
+            # travel with the traceback rather than as a separate entry.
+            from rich.console import Group
+            from rich.text import Text
+
+            rendered = Group(rendered, Text(f"\n{_REINSTALL_HINT}", style="bold"))
+        self._exit_renderables.append(rendered)
         self._close_messages_no_wait()
+
+    @override
+    def _print_error_renderables(self) -> None:
+        """Print exit errors to the terminal even while stderr is suppressed.
+
+        Textual prints a crash's traceback to stderr once the app stops, but
+        `TerminalStderrGuard` points stderr at `/dev/null` for the session,
+        so without pausing it a fatal error exits with no output at all.
+        """
+        guard = self._terminal_stderr_guard
+        if guard is None:
+            super()._print_error_renderables()
+            return
+        with guard.paused():
+            super()._print_error_renderables()
 
     def compose(self) -> ComposeResult:
         """Compose the application layout.

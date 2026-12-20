@@ -7,6 +7,7 @@ import pytest
 from langchain.agents.middleware.types import AgentState, ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain.agents.structured_output import ToolStrategy
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel
 
 from deepagents.middleware.summarization import SummarizationMiddleware
@@ -17,11 +18,18 @@ class Answer(BaseModel):
     answer: str
 
 
+class GeminiWithReplyLimitAlias(ChatGoogleGenerativeAI):
+    @property
+    def max_tokens(self) -> int | None:
+        return self.max_output_tokens
+
+
 TOOLS = [{"name": "search", "description": "Search the web.", "input_schema": {"type": "object"}}]
 
 
 def _request(*, limit: int = 100000, words: int = 200) -> ModelRequest:
     model = make_mock_model("standalone summary")
+    type(model).model_fields = {"max_tokens": None}
     model.profile = {"max_input_tokens": limit}
     messages = [HumanMessage(content=f"turn {index} " + "word " * words, id=f"m{index}") for index in range(8)]
     return ModelRequest(
@@ -151,19 +159,28 @@ async def test_summary_stays_standalone_when_it_cannot_share_the_prompt(*, async
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_summary_lowers_a_reply_limit_that_leaves_no_input_budget(*, asynchronous: bool) -> None:
+@pytest.mark.parametrize("limit_key", ["max_tokens", "max_output_tokens"])
+async def test_summary_lowers_a_reply_limit_that_leaves_no_input_budget(*, asynchronous: bool, limit_key: str) -> None:
     request = _request(words=5000)
-    request.model.max_tokens = 64000
+    if limit_key == "max_output_tokens":
+        model = GeminiWithReplyLimitAlias(
+            model="gemini-2.5-flash",
+            api_key="test",
+            max_output_tokens=64000,
+            profile={"max_input_tokens": 100000},
+        )
+        request = request.override(model=model)
+    else:
+        request.model.max_tokens = 64000
     sent, handler = _replying(AIMessage(content="shared summary"))
 
     result = await _invoke(_middleware(request), request, handler, asynchronous=asynchronous)
 
     summary_request, agent_request = sent
-    assert 8192 <= summary_request.model_settings["max_tokens"] < 64000
-    assert "max_tokens" not in agent_request.model_settings
+    assert summary_request.model_settings.keys() == {limit_key}
+    assert 8192 <= summary_request.model_settings[limit_key] < 64000
+    assert limit_key not in agent_request.model_settings
     assert "shared summary" in _summary(result)
-    request.model.ainvoke.assert_not_called()
-    request.model.invoke.assert_not_called()
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

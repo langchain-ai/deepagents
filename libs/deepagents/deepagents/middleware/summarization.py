@@ -960,23 +960,7 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
 
     @staticmethod
     def _with_fitting_reply_limit(request: ModelRequest, tokens: int) -> ModelRequest | None:
-        """Lower the summary request's reply limits to the room its input leaves.
-
-        A model's default reply limit can reserve so much of the window that every
-        request large enough to compact is over budget. A summary needs far less, so
-        limits above the remaining room are lowered to it. A limit that already fits
-        is kept. A reasoning budget is spent from the same limit, so it is added to
-        the room the reply needs.
-
-        Args:
-            request: The summary request.
-            tokens: Its input token count.
-
-        Returns:
-            The request to send, or `None` when a limit must be lowered and fewer than
-                `_SUMMARY_REPLY_FLOOR` tokens remain for the reply after any reasoning
-                budget. A request with no limit to lower is returned as it is.
-        """
+        """Fit the summary reply in the remaining context while reserving room for reasoning."""
         profile = request.model.profile
         limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
         if not isinstance(limit, int) or isinstance(limit, bool):
@@ -984,9 +968,8 @@ class _DeepAgentsSummarizationMiddleware(AgentMiddleware):
         room = int(limit * _INPUT_HEADROOM) - tokens
         settings = dict(request.model_settings)
         lowered = {}
-        for key in _OUTPUT_LIMIT_KEYS:
-            value = settings.get(key, getattr(request.model, key, None))
-            if isinstance(value, int) and not isinstance(value, bool) and value > room:
+        for key, value in _output_limits(request, for_override=True):
+            if value > room:
                 lowered[key] = room
         if not lowered:
             return request
@@ -1734,11 +1717,7 @@ A condensed summary follows:
         limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
         if not isinstance(limit, int) or isinstance(limit, bool):
             return None
-        output = 0
-        for key in _OUTPUT_LIMIT_KEYS:
-            value = request.model_settings.get(key, getattr(request.model, key, None))
-            if isinstance(value, int) and not isinstance(value, bool):
-                output = max(output, value)
+        output = max(0, max((value for _, value in _output_limits(request)), default=0))
         headroom = int(limit * _INPUT_HEADROOM)
         reserved = output if output < headroom else min(output, limit // _OUTPUT_RESERVE_CAP_DIVISOR)
         return max(0, headroom - reserved)
@@ -2132,10 +2111,24 @@ def _summary_call_config() -> Generator[None]:
         var_child_runnable_config.reset(token)
 
 
+def _output_limits(request: ModelRequest, *, for_override: bool = False) -> Generator[tuple[str, int]]:
+    """Read configured output limits under their declared or explicit setting names."""
+    fields = getattr(type(request.model), "model_fields", {})
+    declared = set(_OUTPUT_LIMIT_KEYS).intersection(fields)
+    for key in _OUTPUT_LIMIT_KEYS:
+        if key in request.model_settings:
+            value = request.model_settings[key]
+        elif key in declared or not (declared or for_override):
+            value = getattr(request.model, key, None)
+        else:
+            continue
+        if isinstance(value, int) and not isinstance(value, bool):
+            yield key, value
+
+
 def _reply_limit(request: ModelRequest) -> int | None:
     """The smallest reply length limit the request carries, if any."""
-    values = (request.model_settings.get(key, getattr(request.model, key, None)) for key in _OUTPUT_LIMIT_KEYS)
-    return min((value for value in values if isinstance(value, int) and not isinstance(value, bool)), default=None)
+    return min((value for _, value in _output_limits(request)), default=None)
 
 
 def _summary_text(response: ModelResponse | ExtendedModelResponse, reply_limit: int | None) -> str | None:

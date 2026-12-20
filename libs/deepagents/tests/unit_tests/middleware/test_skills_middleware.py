@@ -313,6 +313,45 @@ Content
     assert result["compatibility"] is None  # Empty string should become None
 
 
+def test_parse_skill_metadata_null_optional_fields() -> None:
+    """Test _parse_skill_metadata treats YAML null optional fields as None."""
+    content = """---
+name: test-skill
+description: Test skill
+license:
+compatibility: null
+---
+
+Content
+"""
+
+    result = _parse_skill_metadata(content, "/skills/test/SKILL.md", "test-skill")
+    assert result is not None
+    assert result["license"] is None
+    assert result["compatibility"] is None
+
+
+def test_parse_skill_metadata_null_required_fields() -> None:
+    """Test _parse_skill_metadata rejects YAML null required fields."""
+    null_description = """---
+name: test-skill
+description:
+---
+
+Content
+"""
+    assert _parse_skill_metadata(null_description, "/skills/test/SKILL.md", "test-skill") is None
+
+    null_name = """---
+name: null
+description: Test skill
+---
+
+Content
+"""
+    assert _parse_skill_metadata(null_name, "/skills/test/SKILL.md", "test-skill") is None
+
+
 def test_parse_skill_metadata_compatibility_max_length(caplog: pytest.LogCaptureFixture) -> None:
     """Test _parse_skill_metadata truncates compatibility exceeding 500 chars.
 

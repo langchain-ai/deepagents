@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from itertools import pairwise
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from textual import events
@@ -26,11 +26,17 @@ from deepagents_code.app import (
     _MESSAGE_TOP_SPACER_ID,
     DeepAgentsApp,
     _ChatScroll,
+    _ThreadHistoryPayload,
 )
-from deepagents_code.tui.widgets.message_store import DEFAULT_HEIGHT_HINT
+from deepagents_code.tui.widgets.message_store import (
+    DEFAULT_HEIGHT_HINT,
+    MessageData,
+    MessageType,
+)
 from deepagents_code.tui.widgets.messages import AssistantMessage, UserMessage
 
 if TYPE_CHECKING:
+    from textual.dom import DOMNode
     from textual.pilot import Pilot
 
 
@@ -293,6 +299,86 @@ class TestSpacerGeometry:
             assert spacer.region.height == archived_rows
             chat = app.query_one("#chat", _ChatScroll)
             assert chat.max_scroll_y >= archived_rows
+
+
+def _spacer_ids(messages: Container) -> list[str | None]:
+    """Return the IDs of the spacer rows in `messages`, in DOM order."""
+    spacers = {_MESSAGE_TOP_SPACER_ID, _MESSAGE_BOTTOM_SPACER_ID}
+    return [child.id for child in messages.children if child.id in spacers]
+
+
+class TestSpacerLookup:
+    """Each mount checks for the spacers, so the check must stay cheap and right."""
+
+    async def test_mount_does_not_walk_mounted_transcript(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Mounting a row never visits the rows that are already mounted.
+
+        The spacer check runs for every new row. A walk over the mounted
+        transcript there makes each row of a long thread slower to mount than
+        the row before it.
+        """
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            await _mount_user_messages(app, 20)
+            messages = app.query_one("#messages", Container)
+            walk_children = messages.walk_children
+            walked: list[int] = []
+
+            def counting_walk(*args: Any, **kwargs: Any) -> list[DOMNode]:
+                nodes = walk_children(*args, **kwargs)
+                walked.append(len(nodes))
+                return nodes
+
+            monkeypatch.setattr(messages, "walk_children", counting_walk)
+            await app._mount_message(UserMessage("new", id="new"))
+
+            assert walked == []
+            assert _spacer_ids(messages) == [
+                _MESSAGE_TOP_SPACER_ID,
+                _MESSAGE_BOTTOM_SPACER_ID,
+            ]
+
+    async def test_spacers_exist_once_across_clear_and_thread_switch(self) -> None:
+        """A clear or a thread switch leaves one top and one bottom spacer.
+
+        Both empty `#messages`, so the next mount must see that the spacers are
+        gone and mount them again. A repeated check must not mount a second
+        pair.
+        """
+        expected = [_MESSAGE_TOP_SPACER_ID, _MESSAGE_BOTTOM_SPACER_ID]
+        app = DeepAgentsApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            messages = app.query_one("#messages", Container)
+            await _mount_user_messages(app, 3)
+            await app._ensure_transcript_spacers(messages)
+            assert _spacer_ids(messages) == expected
+
+            await app._clear_messages()
+            await app._mount_message(UserMessage("after clear", id="after-clear"))
+            assert _spacer_ids(messages) == expected
+
+            await app._clear_messages()
+            payload = _ThreadHistoryPayload(
+                [
+                    MessageData(type=MessageType.USER, content="old", id=f"old-{n}")
+                    for n in range(3)
+                ],
+                0,
+                "",
+            )
+            await app._load_thread_history(
+                thread_id="switched", preloaded_payload=payload
+            )
+            await app._mount_message(UserMessage("live", id="live"))
+            assert _spacer_ids(messages) == expected
+            assert messages.children[0].id == _MESSAGE_TOP_SPACER_ID
+            live = messages.query_one("#live", UserMessage)
+            bottom = messages.query_one(f"#{_MESSAGE_BOTTOM_SPACER_ID}")
+            assert messages.children.index(live) < messages.children.index(bottom)
 
 
 def _freeze_window(app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch) -> None:

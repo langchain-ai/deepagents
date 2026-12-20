@@ -11960,12 +11960,26 @@ class DeepAgentsApp(App):
         else:
             await container.mount(*nodes, before=anchor)
 
+    @staticmethod
+    def _has_spacer(container: Container, spacer_id: str) -> bool:
+        """Return whether the spacer `spacer_id` is a child of `container`.
+
+        Spacers are direct children of `#messages`, so the container's own
+        child index answers this. A selector query would test every mounted
+        transcript widget, and this check runs for each new row.
+        """
+        try:
+            container.get_child_by_id(spacer_id)
+        except NoMatches:
+            return False
+        return True
+
     async def _ensure_transcript_spacers(self, container: Container) -> None:
         """Mount spacer rows that preserve full transcript scroll geometry."""
         if not container.is_attached:
             return
 
-        if not container.query(f"#{_MESSAGE_TOP_SPACER_ID}"):
+        if not self._has_spacer(container, _MESSAGE_TOP_SPACER_ID):
             top = _TranscriptSpacer(_MESSAGE_TOP_SPACER_ID)
             first = next(
                 (child for child in container.children if child.parent is container),
@@ -11976,7 +11990,7 @@ class DeepAgentsApp(App):
             else:
                 await container.mount(top, before=first)
 
-        if not container.query(f"#{_MESSAGE_BOTTOM_SPACER_ID}"):
+        if not self._has_spacer(container, _MESSAGE_BOTTOM_SPACER_ID):
             bottom = _TranscriptSpacer(_MESSAGE_BOTTOM_SPACER_ID)
             anchor = self._loading_widget
             if anchor is None or anchor.parent is not container:

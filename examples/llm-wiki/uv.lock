@@ -772,7 +772,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "deepagents", editable = "../../libs/deepagents" },
-    { name = "langsmith", extras = ["sandbox"], specifier = ">=0.9.3" },
+    { name = "langsmith", specifier = ">=0.18.0" },
 ]
 
 [[package]]

@@ -1502,6 +1502,11 @@ def _has_langsmith_profile_credentials(env: Mapping[str, str] | None = None) -> 
     )
 
 
+def has_langsmith_profile_credentials(env: Mapping[str, str] | None = None) -> bool:
+    """Return whether the active LangSmith profile has usable credentials."""
+    return _has_langsmith_profile_credentials(env)
+
+
 def _has_langsmith_profile_custom_endpoint(
     env: Mapping[str, str] | None = None,
 ) -> bool:

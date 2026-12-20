@@ -59,7 +59,7 @@ dependencies = [
     "markdownify>=1.2.3",
 
     # Sandbox integrations
-    "langsmith[sandbox]>=0.18.0",
+    "langsmith>=0.18.0",
 
     # Tools
     "tavily-python>=0.7.26",

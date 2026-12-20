@@ -57,3 +57,13 @@ def test_failed_load_falls_back_to_estimates(
 def test_other_providers_estimate() -> None:
     assert token_count.token_counter("anthropic") is None
     assert token_count.token_counter(None) is None
+
+
+def test_blocking_caller_stops_waiting_for_a_stalled_download(
+    monkeypatch: pytest.MonkeyPatch, fresh_loader: threading.Event
+) -> None:
+    monkeypatch.setattr(token_count, "_LOAD_TIMEOUT", 0.05)
+    assert token_count.token_counter("openai") is None
+    fresh_loader.set()
+    token_count._loaded.wait(5)
+    assert token_count.token_counter("openai") is not None

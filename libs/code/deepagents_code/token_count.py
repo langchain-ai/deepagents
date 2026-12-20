@@ -20,8 +20,12 @@ logger = logging.getLogger(__name__)
 OPENAI_ENCODING = "o200k_base"
 """Encoding of the OpenAI models dcode supports."""
 
-_LOAD_TIMEOUT = 30.0
-"""Seconds a blocking caller waits for a load already in progress."""
+_LOAD_TIMEOUT = 10.0
+"""Seconds a blocking caller waits for the encoder before estimating.
+
+`tiktoken` downloads the encoding on first use with no timeout of its own, so
+the load always runs on a background thread and callers wait at most this long.
+"""
 
 _lock = threading.Lock()
 _loaded = threading.Event()
@@ -45,8 +49,8 @@ def openai_encoder(*, wait: bool) -> Any:  # noqa: ANN401  # tiktoken is optiona
     """Return the OpenAI encoder, or `None` while it loads or if it can't.
 
     Args:
-        wait: Load in the calling thread. Otherwise start loading in the
-            background and return `None` until it is ready.
+        wait: Wait up to `_LOAD_TIMEOUT` for the load. Otherwise return
+            `None` at once while it is in progress.
 
     Returns:
         A `tiktoken.Encoding`, or `None`.
@@ -55,10 +59,7 @@ def openai_encoder(*, wait: bool) -> Any:  # noqa: ANN401  # tiktoken is optiona
     with _lock:
         start, _started = not _started, True
     if start:
-        if wait:
-            _load()
-        else:
-            threading.Thread(target=_load, name="tiktoken-load", daemon=True).start()
+        threading.Thread(target=_load, name="tiktoken-load", daemon=True).start()
     if wait:
         _loaded.wait(_LOAD_TIMEOUT)
     return _encoder if _loaded.is_set() else None
@@ -76,7 +77,8 @@ def openai_token_counter(encoder: Any) -> Callable[[str], int]:  # noqa: ANN401
 def token_counter(provider: str | None) -> Callable[[str], int] | None:
     """Return an exact counter for `provider`, or `None` to estimate.
 
-    Blocks while the encoder loads, so call it off the event loop.
+    Blocks up to `_LOAD_TIMEOUT` while the encoder loads, so call it off the
+    event loop.
 
     Returns:
         A counter for OpenAI when its encoder loads, else `None`.

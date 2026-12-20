@@ -1268,7 +1268,7 @@ if TYPE_CHECKING:
         PluginInstance,
         PluginManifest,
     )
-    from deepagents_code.provider_tool_search import ToolSearchSummary
+    from deepagents_code.provider_tool_search import ToolSearchMode, ToolSearchSummary
     from deepagents_code.request_size import RequestSize
     from deepagents_code.resume_state import GoalProposalKind, GoalStatus
     from deepagents_code.skills.load import ExtendedSkillMetadata
@@ -20963,7 +20963,7 @@ class DeepAgentsApp(App):
             return
         self._set_banner_tool_mode(mode)
 
-    def _set_banner_tool_mode(self, mode: Literal["native", "eager"] | None) -> None:
+    def _set_banner_tool_mode(self, mode: ToolSearchMode | None) -> None:
         try:
             self.query_one("#welcome-banner", WelcomeBanner).set_mcp_tool_mode(mode)
         except NoMatches, ScreenStackError:

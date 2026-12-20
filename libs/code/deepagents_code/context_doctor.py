@@ -280,8 +280,9 @@ def build_context_doctor_report(
         conversation_tokens: Estimated conversation tokens, if known.
         provider_tokens: Provider-reported context tokens, if known.
         tool_search: The latest request's tool split. When it deferred MCP
-            tools, only what the provider still sends is counted: names and
-            descriptions on OpenAI, nothing on Anthropic.
+            tools, only what the request still sends is counted: names and
+            descriptions with native search on OpenAI, nothing with native
+            search on Anthropic or with client-side dispatch.
         request_size: Sizes measured on the latest request. They replace the
             built-in tool estimate and add a row for system prompt text that
             the sections above don't cover.
@@ -360,6 +361,8 @@ def build_context_doctor_report(
     deferred_by = None
     if tool_search is not None and tool_search["mode"] == "native":
         deferred_by = tool_search.get("provider", "unknown")
+    elif tool_search is not None and tool_search["mode"] == "dispatch":
+        deferred_by = "dispatch"
     rows.extend(_mcp_rows(mcp_servers, count=count, deferred_by=deferred_by))
     injected = sum(row.tokens or 0 for row in rows)
     return ContextDoctorReport(

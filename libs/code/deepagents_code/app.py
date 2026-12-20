@@ -15188,7 +15188,7 @@ class DeepAgentsApp(App):
             output: Combined stdout/stderr captured from the command.
             returncode: Process exit code, or `None` if unavailable.
         """
-        from langchain_core.messages import HumanMessage
+        from langchain_core.messages import HumanMessage, add_notification_metadata
 
         code = returncode if returncode is not None else "unknown"
         body = output or "(no output)"
@@ -15205,8 +15205,8 @@ class DeepAgentsApp(App):
             "</user_shell_command>"
         )
         self._pending_shell_messages.append(
-            HumanMessage(
-                content=content, additional_kwargs={"lc_source": "user_shell_command"}
+            add_notification_metadata(
+                HumanMessage(content=content), source="user_shell_command"
             )
         )
 

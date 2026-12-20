@@ -7,7 +7,7 @@ enable composition without fragile string parsing.
 
 import functools
 import logging
-import os
+import posixpath
 import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -944,9 +944,10 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         msg = f"Path contains a null character: {path!r}"
         raise ValueError(msg)
 
+    posix_path = to_posix_path(path)
     # Check for traversal as a path component (not substring) to avoid
     # false-positive rejection of legitimate filenames like "foo..bar.txt"
-    parts = PurePosixPath(to_posix_path(path)).parts
+    parts = PurePosixPath(posix_path).parts
     if ".." in parts or path.startswith("~"):
         msg = f"Path traversal not allowed: {path}"
         raise ValueError(msg)
@@ -956,8 +957,9 @@ def validate_path(path: str, *, allowed_prefixes: Sequence[str] | None = None) -
         msg = f"Windows absolute paths are not supported: {path}. Please use virtual paths starting with / (e.g., /workspace/file.txt)"
         raise ValueError(msg)
 
-    normalized = os.path.normpath(path)
-    normalized = normalized.replace("\\", "/")
+    normalized = posixpath.normpath(posix_path)
+    if normalized.startswith("//"):
+        normalized = "/" + normalized.lstrip("/")
 
     if not normalized.startswith("/"):
         normalized = f"/{normalized}"
@@ -1004,7 +1006,7 @@ def _normalize_path(path: str | None) -> str:
 
     # Only root should have trailing slash
     if normalized != "/" and normalized.endswith("/"):
-        normalized = normalized.rstrip("/")
+        normalized = normalized.rstrip("/") or "/"
 
     return normalized
 

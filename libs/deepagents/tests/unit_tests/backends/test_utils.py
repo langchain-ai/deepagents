@@ -14,6 +14,7 @@ from deepagents.backends.utils import (
     _get_file_type,
     _glob_search_files,
     _looks_like_regex,
+    _normalize_path,
     compile_grep_include_glob,
     grep_matches_from_files,
     perform_string_replacement,
@@ -118,8 +119,14 @@ class TestValidatePath:
             ("foo/bar", "/foo/bar"),
             ("/workspace/file.txt", "/workspace/file.txt"),
             ("/./foo//bar", "/foo/bar"),
+            ("//secrets/key.txt", "/secrets/key.txt"),
+            ("//", "/"),
             ("foo\\bar\\baz", "/foo/bar/baz"),
             ("foo/bar\\baz/qux", "/foo/bar/baz/qux"),
+            ("\\\\secrets\\key.txt", "/secrets/key.txt"),
+            ("/secrets\\.\\key.txt", "/secrets/key.txt"),
+            ("foo\\\\bar", "/foo/bar"),
+            ("\\foo\\.\\bar", "/foo/bar"),
         ],
     )
     def test_path_normalization(self, input_path: str, expected: str) -> None:
@@ -186,9 +193,19 @@ class TestValidatePath:
             validate_path("/workspace/../../../etc/shadow")
 
     def test_dot_and_empty_string_normalize_to_slash_dot(self) -> None:
-        """Document that `'.'` and `''` normalize to `'/.'` via `os.path.normpath`."""
+        """Document that `'.'` and `''` normalize to `'/.'` via `posixpath.normpath`."""
         assert validate_path(".") == "/."
         assert validate_path("") == "/."
+
+    def test_double_leading_slash_and_backslash_enforces_allowed_prefixes(self) -> None:
+        """Double leading slashes and backslash dot segments must not bypass prefix checks."""
+        assert validate_path("//workspace/file.txt", allowed_prefixes=["/workspace/"]) == "/workspace/file.txt"
+        assert validate_path("/workspace\\.\\file.txt", allowed_prefixes=["/workspace/"]) == "/workspace/file.txt"
+
+    @pytest.mark.parametrize(("raw", "expected"), [("//", "/"), ("///", "/"), ("/dir/", "/dir")])
+    def test_normalize_path_multiple_slashes(self, raw: str, expected: str) -> None:
+        """`_normalize_path` must not strip all-slash roots down to an empty string."""
+        assert _normalize_path(raw) == expected
 
 
 class TestGlobSearchFiles:

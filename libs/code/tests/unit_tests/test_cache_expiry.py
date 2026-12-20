@@ -1540,6 +1540,8 @@ async def test_handoff_does_not_restore_draft_into_unrelated_thread(
     def summarize(**_kwargs: object) -> dict[str, str]:
         # The user leaves the source while its summary is being generated.
         app._lc_thread_id = "other"
+        assert app._status_bar is not None
+        app._status_bar.cache_expires_at = None
         assert app._chat_input is not None
         app._chat_input.value = other_draft
         return {

@@ -2748,6 +2748,21 @@ def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> st
     return "\n".join(lines)
 
 
+_MCP_DEFERRED_NOTES: dict[ToolSearchMode | None, str] = {
+    "dispatch": (
+        "MCP tools are deferred: they stay out of the prompt until the agent "
+        "finds one with `search_tools` and runs it with `call_tool`."
+    ),
+    "native": (
+        "MCP tools are deferred: they stay out of the prompt until the model "
+        "finds one with its provider's tool search."
+    ),
+}
+"""`/tools` note for each mode that keeps MCP tools out of the prompt.
+
+Internal literals, so they are interpolated into the markdown source unescaped.
+"""
+
 _LAUNCH_STATUS_POLL_INTERVAL = 0.25
 """Seconds between launch status polls while MCP discovery is running."""
 
@@ -15686,6 +15701,12 @@ class DeepAgentsApp(App):
         await self._mount_message(UserMessage(command))
 
         server_info = self._mcp_server_info_for_tools()
+        # Only MCP tools are ever deferred, so the mode is moot without any.
+        mcp_mode = (
+            await self._tool_search_mode()
+            if any(server.tools for server in server_info)
+            else None
+        )
 
         built_in = []
         # Set to a human-readable reason when built-in tools cannot be listed:
@@ -15728,12 +15749,15 @@ class DeepAgentsApp(App):
                     assistant_id=self._assistant_id or DEFAULT_AGENT_NAME,
                     enable_interpreter=enable_interpreter,
                     fs_tools=self._server_kwargs.get("allow_fs_tools"),
+                    mcp_dispatch=mcp_mode == "dispatch",
                 )
             except Exception:
                 logger.exception("Failed to enumerate built-in tools for /tools")
                 enumeration_failed_reason = "Could not enumerate built-in tools"
 
-        catalog = build_catalog_from_server_info(built_in, server_info)
+        catalog = build_catalog_from_server_info(
+            built_in, server_info, mcp_mode=mcp_mode
+        )
         has_mcp_info = any(group.source == "mcp" for group in catalog.groups) or bool(
             catalog.unavailable
         )
@@ -16001,9 +16025,12 @@ class DeepAgentsApp(App):
         its own cell instead of spilling back to the left margin and running
         under the name column the way the previous `ljust`-aligned rows did,
         while MCP groups render names only — their descriptions are surfaced via
-        `/mcp`, noted by a pointer line whenever any MCP tools are present. Then
-        a table of any MCP servers that loaded with no tools and a non-`ok`
-        status, and finally a discovery-error notice if the catalog carries one.
+        `/mcp`, noted by a pointer line whenever any MCP tools are present. When
+        the catalog's `mcp_mode` defers MCP tools, a line under the count says
+        so, since the count alone reads as though every tool is sent with each
+        request. Then a table of any MCP servers that loaded with no tools and a
+        non-`ok` status, and finally a discovery-error notice if the catalog
+        carries one.
 
         Every interpolated display string is escaped by `_escape_markdown`
         except internal literals and the `int` count: tool names and
@@ -16029,14 +16056,19 @@ class DeepAgentsApp(App):
 
         blocks: list[str] = [f"**{total} {noun} available**"]
 
-        has_mcp_tools = False
+        has_mcp_tools = any(
+            group.source == "mcp" and group.tools for group in catalog.groups
+        )
+        note = _MCP_DEFERRED_NOTES.get(catalog.mcp_mode)
+        if has_mcp_tools and note:
+            blocks.append(note)
+
         for group in catalog.groups:
             if not group.tools:
                 continue
             count = f" ({len(group.tools)})" if group.source == "mcp" else ""
             blocks.append(f"### {_escape_markdown(group.label)}{count}")
             if group.source == "mcp":
-                has_mcp_tools = True
                 blocks.append(
                     "\n".join(
                         f"- {_escape_markdown(entry.name)}" for entry in group.tools
@@ -20956,19 +20988,45 @@ class DeepAgentsApp(App):
         The recorded split wins for the model spec it was observed with; a
         prediction only fills the gap before the first request on that spec.
         """
-        from deepagents_code.provider_tool_search import predict_tool_search_mode
-
         spec = self._effective_model_spec()
         if spec is not None and spec == self._recorded_tool_search_spec:
             return
-        try:
-            mode = await asyncio.to_thread(predict_tool_search_mode, spec)
-        except Exception:
-            logger.debug("Could not predict MCP tool search mode", exc_info=True)
-            mode = None
+        mode = await self._predict_tool_search_mode(spec)
         if spec != self._effective_model_spec():
             return
         self._set_banner_tool_mode(mode)
+
+    @staticmethod
+    async def _predict_tool_search_mode(spec: str | None) -> ToolSearchMode | None:
+        """Predict from configuration how a model spec will expose MCP tools.
+
+        Returns:
+            The predicted mode, or `None` when it cannot be predicted.
+        """
+        from deepagents_code.provider_tool_search import predict_tool_search_mode
+
+        try:
+            return await asyncio.to_thread(predict_tool_search_mode, spec)
+        except Exception:
+            logger.debug("Could not predict MCP tool search mode", exc_info=True)
+            return None
+
+    async def _tool_search_mode(self) -> ToolSearchMode | None:
+        """Return how requests on the active model expose MCP tools.
+
+        Follows the banner's rule: the split the latest request recorded wins
+        for the model spec it was observed with, and configuration predicts the
+        mode before the first request on a spec.
+
+        Returns:
+            The mode, or `None` when it is neither recorded nor predictable.
+        """
+        spec = self._effective_model_spec()
+        if spec is not None and spec == self._recorded_tool_search_spec:
+            summary = await self._get_tool_search_summary()
+            if summary is not None:
+                return summary["mode"]
+        return await self._predict_tool_search_mode(spec)
 
     def _set_banner_tool_mode(self, mode: ToolSearchMode | None) -> None:
         try:

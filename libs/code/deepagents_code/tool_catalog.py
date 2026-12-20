@@ -32,9 +32,11 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from deepagents import FsToolName
+    from langchain_core.tools import BaseTool
     from langgraph.prebuilt.tool_node import ToolNode
 
     from deepagents_code.mcp_tools import MCPServerInfo, MCPServerStatus
+    from deepagents_code.provider_tool_search import ToolSearchMode
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +147,14 @@ class ToolCatalog:
     file paths or stack traces leak into CLI/JSON output.
     """
 
+    mcp_mode: ToolSearchMode | None = None
+    """How the active model reaches MCP tools; `None` when that is not known.
+
+    `native` and `dispatch` keep MCP tools out of the prompt until the model
+    looks one up, so a renderer can say they are deferred rather than implying
+    every listed tool is sent with each request.
+    """
+
 
 def unavailable_server_display(server: UnavailableServer) -> tuple[str, str]:
     """Return the `(status_label, detail)` display pair for an unavailable server.
@@ -197,6 +207,7 @@ def collect_built_in_tools(
     assistant_id: str = "agent",
     enable_interpreter: bool = False,
     fs_tools: list[FsToolName] | None = None,
+    mcp_dispatch: bool = False,
 ) -> list[ToolEntry]:
     """Enumerate the built-in tools the agent binds by default.
 
@@ -220,6 +231,10 @@ def collect_built_in_tools(
             entirely, so forwarding alone narrows the enumeration; a defensive
             check below verifies no disallowed tool leaked through and logs
             loudly if one did (see the comment on that check).
+        mcp_dispatch: Also list `search_tools` and `call_tool`. The agent binds
+            them only when MCP tools are connected and reached by client-side
+            dispatch, which this MCP-free compile never is; pass `True` when
+            the session being described is.
 
     Returns:
         Built-in tools in bind order.
@@ -281,7 +296,59 @@ def collect_built_in_tools(
                 leaked,
                 sorted(enabled),
             )
+    if mcp_dispatch:
+        bound = {tool.name for tool in tools}
+        tools.extend(
+            tool for tool in _collect_dispatch_tools() if tool.name not in bound
+        )
     return tools
+
+
+def _collect_dispatch_tools() -> list[ToolEntry]:
+    """Enumerate the tools client-side dispatch adds to reach deferred MCP tools.
+
+    Read from the real middleware, built over an empty catalog, so the names and
+    descriptions are the ones the model sees.
+
+    Returns:
+        The dispatch tools, or `[]` when the installed LangChain has no
+        client-side tool search (the agent then falls back to native search).
+    """
+    from deepagents_code.provider_tool_search import mcp_dispatch_middleware
+
+    try:
+        middleware = mcp_dispatch_middleware([])
+    except ValueError:
+        logger.debug("Client-side MCP tool search is unavailable", exc_info=True)
+        return []
+    # Only the dispatch middleware registers tools; the recorder beside it has
+    # no `tools` attribute at all.
+    return [
+        _tool_entry(tool.name, tool)
+        for item in middleware
+        for tool in getattr(item, "tools", ())
+    ]
+
+
+def _tool_entry(name: str, tool: BaseTool) -> ToolEntry:
+    """Build the display entry for a bound tool object.
+
+    Returns:
+        The entry, with `schema` left `None` when the tool cannot be serialized.
+    """
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    description = getattr(tool, "description", None)
+    try:
+        schema = convert_to_openai_tool(tool)
+    except TypeError, ValueError:
+        logger.warning("Could not serialize tool schema for %s", name, exc_info=True)
+        schema = None
+    return ToolEntry(
+        name=name,
+        description=_first_line(description if isinstance(description, str) else None),
+        schema=schema,
+    )
 
 
 def collect_tools_from_agent(agent: object) -> list[ToolEntry] | None:
@@ -324,30 +391,11 @@ def collect_tools_from_agent(agent: object) -> list[ToolEntry] | None:
             type(tool_node),
         )
         return None
-    from langchain_core.utils.function_calling import convert_to_openai_tool
-
-    tools: list[ToolEntry] = []
-    for name, tool in tools_by_name.items():
-        if not isinstance(name, str):
-            continue
-        description = getattr(tool, "description", None)
-        try:
-            schema = convert_to_openai_tool(tool)
-        except TypeError, ValueError:
-            logger.warning(
-                "Could not serialize tool schema for %s", name, exc_info=True
-            )
-            schema = None
-        tools.append(
-            ToolEntry(
-                name=name,
-                description=_first_line(
-                    description if isinstance(description, str) else None
-                ),
-                schema=schema,
-            )
-        )
-    return tools
+    return [
+        _tool_entry(name, tool)
+        for name, tool in tools_by_name.items()
+        if isinstance(name, str)
+    ]
 
 
 def collect_mcp_catalog(
@@ -449,6 +497,8 @@ def split_mcp_server_info(
 def build_catalog_from_server_info(
     built_in: Sequence[ToolEntry],
     server_info: Sequence[MCPServerInfo],
+    *,
+    mcp_mode: ToolSearchMode | None = None,
 ) -> ToolCatalog:
     """Assemble a `ToolCatalog` from pre-collected built-in tools and live MCP info.
 
@@ -463,6 +513,7 @@ def build_catalog_from_server_info(
     Args:
         built_in: Built-in tools in bind order (from `collect_built_in_tools`).
         server_info: The app's already-loaded MCP server metadata.
+        mcp_mode: How the active model reaches MCP tools, when known.
 
     Returns:
         A `ToolCatalog` with the built-in group first, then any MCP groups, plus
@@ -473,7 +524,9 @@ def build_catalog_from_server_info(
     ]
     mcp_groups, unavailable = split_mcp_server_info(server_info)
     groups.extend(mcp_groups)
-    return ToolCatalog(groups=tuple(groups), unavailable=tuple(unavailable))
+    return ToolCatalog(
+        groups=tuple(groups), unavailable=tuple(unavailable), mcp_mode=mcp_mode
+    )
 
 
 async def _load_mcp_server_info(

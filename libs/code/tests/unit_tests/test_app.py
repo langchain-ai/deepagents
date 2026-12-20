@@ -15378,6 +15378,111 @@ class TestToolsSlashCommand:
         assert "[i]github (1)" in rendered
         assert "Built-in (1)" not in rendered
 
+    @pytest.mark.parametrize(
+        ("mode", "expected"),
+        [
+            ("dispatch", "finds one with search_tools and runs it with call_tool"),
+            ("native", "finds one with its provider's tool search"),
+        ],
+    )
+    def test_render_says_mcp_tools_are_deferred(
+        self, mode: Literal["dispatch", "native"], expected: str
+    ) -> None:
+        from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
+        from deepagents_code.tool_catalog import (
+            ToolEntry,
+            build_catalog_from_server_info,
+        )
+
+        catalog = build_catalog_from_server_info(
+            [ToolEntry(name="read_file", description="Read a file")],
+            [
+                MCPServerInfo(
+                    name="docs",
+                    transport="http",
+                    tools=(MCPToolInfo(name="search_docs", description="Search"),),
+                    status="ok",
+                )
+            ],
+            mcp_mode=mode,
+        )
+        rendered = self._display(DeepAgentsApp._render_tool_catalog(catalog), width=200)
+        assert "MCP tools are deferred" in rendered
+        assert expected in rendered
+
+    @pytest.mark.parametrize("mode", ["eager", None])
+    def test_render_omits_deferred_note_when_mcp_tools_are_sent(
+        self, mode: Literal["eager"] | None
+    ) -> None:
+        from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
+        from deepagents_code.tool_catalog import (
+            ToolEntry,
+            build_catalog_from_server_info,
+        )
+
+        catalog = build_catalog_from_server_info(
+            [ToolEntry(name="read_file", description="Read a file")],
+            [
+                MCPServerInfo(
+                    name="docs",
+                    transport="http",
+                    tools=(MCPToolInfo(name="search_docs", description="Search"),),
+                    status="ok",
+                )
+            ],
+            mcp_mode=mode,
+        )
+        rendered = self._display(DeepAgentsApp._render_tool_catalog(catalog))
+        assert "deferred" not in rendered
+
+    def test_render_omits_deferred_note_without_mcp_tools(self) -> None:
+        from deepagents_code.tool_catalog import (
+            ToolEntry,
+            build_catalog_from_server_info,
+        )
+
+        catalog = build_catalog_from_server_info(
+            [ToolEntry(name="read_file", description="Read a file")],
+            [],
+            mcp_mode="dispatch",
+        )
+        rendered = self._display(DeepAgentsApp._render_tool_catalog(catalog))
+        assert "deferred" not in rendered
+
+    async def test_managed_session_lists_dispatch_tools(self) -> None:
+        """A dispatching session lists the tools the model reaches MCP through."""
+        from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
+
+        app = DeepAgentsApp(
+            agent=MagicMock(spec=[]),
+            mcp_server_info=[
+                MCPServerInfo(
+                    name="docs",
+                    transport="http",
+                    tools=(MCPToolInfo(name="search_docs", description="Search"),),
+                    status="ok",
+                )
+            ],
+        )
+        app._server_kwargs = {}
+
+        with (
+            patch.object(app, "_mount_message", new_callable=AsyncMock) as mount,
+            patch(
+                "deepagents_code.provider_tool_search.predict_tool_search_mode",
+                return_value="dispatch",
+            ),
+        ):
+            await app._handle_command("/tools")
+
+        rendered = self._display(
+            str(mount.await_args_list[-1].args[0]._content), width=200
+        )
+        # Each dispatch tool has a row carrying its real description.
+        assert "Search for more tools" in rendered
+        assert "Run a tool found by search_tools" in rendered
+        assert "MCP tools are deferred" in rendered
+
     def test_render_escapes_markup(self) -> None:
         from deepagents_code.mcp_tools import MCPServerInfo, MCPToolInfo
         from deepagents_code.tool_catalog import (

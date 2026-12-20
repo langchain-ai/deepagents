@@ -85,8 +85,7 @@ class LangSmithSandbox(BaseSandbox):
 
                 If `None`, uses the backend's default timeout.
 
-                A value of 0 disables the command timeout when the
-                `langsmith[sandbox]` extra is installed.
+                A value of 0 disables the command timeout.
 
         Returns:
             `ExecuteResponse` containing output, exit code, and truncation flag.

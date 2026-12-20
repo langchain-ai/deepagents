@@ -192,13 +192,19 @@ def _other_sections_detail(
 ) -> str:
     """Name the largest prompt sections that no itemized row covers.
 
-    A section is itemized when its heading appears in the base prompt, memory
-    or skills text. Text before the first heading belongs to the base prompt.
+    A section is itemized when its heading is a heading line in the base
+    prompt, memory or skills text; a mere mention in prose doesn't count. Text
+    before the first heading belongs to the base prompt.
 
     Returns:
         A `largest: ...` detail, or an empty string when nothing is left.
     """
-    texts = [text for text in itemized if text]
+    itemized_headings = {
+        match.group(1).strip()
+        for text in itemized
+        if text
+        for match in re.finditer(r"^#{1,6} (\S.*)$", text, re.MULTILINE)
+    }
     ranked = sorted(
         (
             (
@@ -208,8 +214,7 @@ def _other_sections_detail(
                 else chars_to_tokens(section["chars"]),
             )
             for section in sections
-            if section["heading"]
-            and not any(section["heading"] in text for text in texts)
+            if section["heading"] and section["heading"] not in itemized_headings
         ),
         key=itemgetter(1),
         reverse=True,

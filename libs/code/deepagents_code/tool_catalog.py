@@ -156,6 +156,23 @@ class ToolCatalog:
     """
 
 
+MCP_DEFERRED_NOTES: Mapping[ToolSearchMode | None, str] = {
+    "dispatch": (
+        "MCP tools are deferred: they stay out of the prompt until the agent "
+        "finds one with `search_tools` and runs it with `call_tool`."
+    ),
+    "native": (
+        "MCP tools are deferred: they stay out of the prompt until the model "
+        "finds one with its provider's tool search."
+    ),
+}
+"""Note for each `ToolCatalog.mcp_mode` that keeps MCP tools out of the prompt.
+
+Shared by the CLI and TUI renderers so both explain deferral the same way.
+Internal literals: the TUI interpolates them into markdown source unescaped.
+"""
+
+
 def unavailable_server_display(server: UnavailableServer) -> tuple[str, str]:
     """Return the `(status_label, detail)` display pair for an unavailable server.
 
@@ -587,6 +604,7 @@ def collect_catalog(
     include_mcp: bool = True,
     mcp_config_path: str | None = None,
     trust_project_mcp: bool | None = None,
+    model_spec: str | None = None,
 ) -> ToolCatalog:
     """Collect everything `dcode tools list` renders.
 
@@ -604,24 +622,16 @@ def collect_catalog(
         mcp_config_path: Explicit MCP config path (`--mcp-config`).
         trust_project_mcp: Project-level stdio trust decision
             (`--trust-project-mcp`).
+        model_spec: The `provider:model` spec a session would run. With MCP
+            tools connected, it predicts how they are exposed, so the catalog
+            can say they are deferred and list the tools that reach them.
+            `None` leaves that unknown.
 
     Returns:
         A `ToolCatalog` with the built-in group first, then any MCP groups,
         plus unavailable servers and any discovery-failure notice.
     """
-    groups: list[ToolGroup] = [
-        ToolGroup(
-            label=BUILT_IN_GROUP,
-            source="built-in",
-            tools=tuple(
-                collect_built_in_tools(
-                    assistant_id=assistant_id,
-                    enable_interpreter=enable_interpreter,
-                    fs_tools=fs_tools,
-                )
-            ),
-        )
-    ]
+    mcp_groups: list[ToolGroup] = []
     unavailable: list[UnavailableServer] = []
     mcp_error: str | None = None
     if include_mcp:
@@ -629,9 +639,26 @@ def collect_catalog(
             mcp_config_path=mcp_config_path,
             trust_project_mcp=trust_project_mcp,
         )
-        groups.extend(mcp_groups)
+    mcp_mode: ToolSearchMode | None = None
+    if mcp_groups and model_spec:
+        from deepagents_code.provider_tool_search import predict_tool_search_mode
+
+        mcp_mode = predict_tool_search_mode(model_spec)
+    built_in = ToolGroup(
+        label=BUILT_IN_GROUP,
+        source="built-in",
+        tools=tuple(
+            collect_built_in_tools(
+                assistant_id=assistant_id,
+                enable_interpreter=enable_interpreter,
+                fs_tools=fs_tools,
+                mcp_dispatch=mcp_mode == "dispatch",
+            )
+        ),
+    )
     return ToolCatalog(
-        groups=tuple(groups),
+        groups=(built_in, *mcp_groups),
         unavailable=tuple(unavailable),
         mcp_error=mcp_error,
+        mcp_mode=mcp_mode,
     )

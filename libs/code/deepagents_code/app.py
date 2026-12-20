@@ -2748,21 +2748,6 @@ def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> st
     return "\n".join(lines)
 
 
-_MCP_DEFERRED_NOTES: dict[ToolSearchMode | None, str] = {
-    "dispatch": (
-        "MCP tools are deferred: they stay out of the prompt until the agent "
-        "finds one with `search_tools` and runs it with `call_tool`."
-    ),
-    "native": (
-        "MCP tools are deferred: they stay out of the prompt until the model "
-        "finds one with its provider's tool search."
-    ),
-}
-"""`/tools` note for each mode that keeps MCP tools out of the prompt.
-
-Internal literals, so they are interpolated into the markdown source unescaped.
-"""
-
 _LAUNCH_STATUS_POLL_INTERVAL = 0.25
 """Seconds between launch status polls while MCP discovery is running."""
 
@@ -16049,7 +16034,10 @@ class DeepAgentsApp(App):
         Returns:
             Markdown source ready to mount in a markdown `AppMessage`.
         """
-        from deepagents_code.tool_catalog import unavailable_server_display
+        from deepagents_code.tool_catalog import (
+            MCP_DEFERRED_NOTES,
+            unavailable_server_display,
+        )
 
         total = sum(len(group.tools) for group in catalog.groups)
         noun = "tool" if total == 1 else "tools"
@@ -16059,7 +16047,7 @@ class DeepAgentsApp(App):
         has_mcp_tools = any(
             group.source == "mcp" and group.tools for group in catalog.groups
         )
-        note = _MCP_DEFERRED_NOTES.get(catalog.mcp_mode)
+        note = MCP_DEFERRED_NOTES.get(catalog.mcp_mode)
         if has_mcp_tools and note:
             blocks.append(note)
 

@@ -206,6 +206,21 @@ def _session_in(name: str, profile: dict[str, Any]) -> LangSmithSession | None:
     )
 
 
+def same_langsmith(api_url: str | None, other: str | None) -> bool:
+    """Tell whether two API URLs name one LangSmith, however each is spelled.
+
+    Args:
+        api_url: An API URL. `None` or empty means LangSmith's own.
+        other: Another, read the same way.
+
+    Returns:
+        Whether a credential for one is a credential for the other.
+    """
+    return _same_deployment(api_url or DEFAULT_API_URL) == _same_deployment(
+        other or DEFAULT_API_URL
+    )
+
+
 def _same_deployment(api_url: str) -> str:
     """Return `api_url` in a form equal for every spelling of one deployment."""
     cleaned = api_url.strip().rstrip("/").lower()
@@ -701,6 +716,7 @@ __all__ = [
     "find_session",
     "get_session",
     "profile_path",
+    "same_langsmith",
     "sign_in",
     "sign_out",
 ]

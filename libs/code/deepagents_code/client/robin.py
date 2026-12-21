@@ -10,6 +10,7 @@ import re
 import secrets
 import sys
 import webbrowser
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -70,7 +71,24 @@ def dashboard_api(backend: str) -> str:
     ):
         msg = "Pass the trusted Robin deployment's HTTPS origin, without a path."
         raise RobinError(msg)
-    return f"{backend.rstrip('/')}/dashboard/api"
+    # One spelling per deployment: what is remembered about a deployment is
+    # kept under this URL, so `https://Host:443` and `https://host` must not
+    # be two of them.
+    return f"https://{httpx.URL(backend).netloc.decode('ascii')}/dashboard/api"
+
+
+def no_cookies() -> CookieJar:
+    """Return a cookie jar that keeps nothing a deployment sets.
+
+    Robin prefers a session cookie to any other credential. A client that
+    sends a LangSmith sign-in, or a session it holds itself, must not also
+    pick up a cookie along the way: it would quietly take over, and outlive
+    what the person signed in with.
+
+    Returns:
+        A jar for an HTTP client's `cookies`.
+    """
+    return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
 
 
 def shown_host(url: str) -> str:
@@ -88,6 +106,10 @@ def shown_host(url: str) -> str:
 def _https_url(value: object) -> str | None:
     """Return `value` when it is a printable HTTPS URL with a host, tidied."""
     if not isinstance(value, str) or not value.isprintable():
+        return None
+    if any(character.isspace() for character in value):
+        # A browser would tidy the space away, and so would the lookup of the
+        # host, but not everything that shows the URL to the person.
         return None
     parts = urlsplit(value)
     if parts.scheme != "https" or not parts.hostname or parts.username is not None:

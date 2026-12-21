@@ -26,6 +26,7 @@ from deepagents_code.client.robin import (
     RobinError,
     dashboard_api,
     langsmith_issuer,
+    no_cookies,
     shown_host,
 )
 
@@ -164,6 +165,7 @@ def _reaching(origin: str) -> Iterator[httpx.Client]:
         with httpx.Client(
             base_url=dashboard_api(origin),
             headers={"Origin": origin},
+            cookies=no_cookies(),
             follow_redirects=False,
             timeout=15,
         ) as http:

@@ -15,6 +15,9 @@ Security notes:
     that reads the profile file.
 - Only a browser sign-in is handed out. A profile set up with an API key
     yields nothing: an API key is not a credential for other services.
+- A session is a sign-in with one LangSmith. The profile behind it can be
+    signed in to another while the session is in use, so the profile is checked
+    each time and a credential for any other LangSmith is never returned.
 """
 
 from __future__ import annotations
@@ -22,7 +25,10 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
+from deepagents_code.integrations.langsmith_sign_in import (
+    LangSmithSignInError,
+    same_langsmith,
+)
 
 if TYPE_CHECKING:
     from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
@@ -44,17 +50,28 @@ def authorization(session: LangSmithSession) -> str:
 
     Raises:
         LangSmithSignInError: If the sign-in has ended, could not be renewed,
-            or the installed LangSmith SDK cannot read it.
+            is now with another LangSmith, or the installed LangSmith SDK
+            cannot read it.
     """
     profiles = _sdk_profiles()
     try:
         config = profiles.load_profile_client_config(profile=session.profile)
-        headers = profiles.ProfileAuth(
-            config, api_key_header="x-api-key"
-        ).get_auth_headers()
+        moved = not same_langsmith(config.api_url, session.api_url)
+        headers = (
+            {}
+            if moved
+            else profiles.ProfileAuth(
+                config, api_key_header="x-api-key"
+            ).get_auth_headers()
+        )
     except Exception as exc:  # the SDK's own error types are not public
         msg = "Could not renew the LangSmith sign-in. Sign in again."
         raise LangSmithSignInError(msg) from exc
+    if moved:
+        # Whoever uses this session was only ever cleared to send it the
+        # sign-in for the LangSmith it names.
+        msg = "The LangSmith sign-in is now with another LangSmith. Sign in again."
+        raise LangSmithSignInError(msg)
     value = headers.get("Authorization", "")
     if not value.startswith(_BEARER) or not value.removeprefix(_BEARER).strip():
         msg = "The LangSmith sign-in has ended. Sign in again."

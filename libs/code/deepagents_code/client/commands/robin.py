@@ -7,7 +7,6 @@ import contextlib
 import sys
 from dataclasses import dataclass
 from functools import partial
-from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -21,11 +20,14 @@ from deepagents_code.client.robin import (
     SignInLostError,
     dashboard_api,
     langsmith_issuer,
+    no_cookies,
     shown_host,
     sign_in,
 )
 
 if TYPE_CHECKING:
+    from http.cookiejar import CookieJar
+
     from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
 
 _COOKIE = "osw_session"
@@ -338,7 +340,7 @@ def _cookies(credentials: _Credentials) -> dict[str, str] | CookieJar:
     """
     if credentials.session is not None:
         return {_COOKIE: credentials.session}
-    return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
+    return no_cookies()
 
 
 def _nothing_to_sign_out_of(http: httpx.Client, *, shared: bool) -> str:
@@ -467,6 +469,8 @@ def _start(chat: _Chat, *, sign_out: bool) -> tuple[str, ...] | None:
     with httpx.Client(
         base_url=api,
         headers=_same_origin(api),
+        # A session is always sent by name, never from what Robin set.
+        cookies=no_cookies(),
         follow_redirects=False,
         timeout=15,
     ) as http:

@@ -131,7 +131,9 @@ class _Robin:
         match request.method, request.url.path:
             case "GET", "/dashboard/api/desktop/environments":
                 return httpx.Response(
-                    200, json={"langsmith_sign_in": {"issuer": _LANGSMITH}}
+                    200,
+                    json={"langsmith_sign_in": {"issuer": _LANGSMITH}},
+                    headers={"set-cookie": "osw_session=early; Path=/"},
                 )
             case "GET", "/dashboard/api/me":
                 if request.headers.get("authorization") != self.accepts:
@@ -272,6 +274,20 @@ def test_a_look_alike_host_is_shown_the_way_it_is_looked_up() -> None:
 
     assert shown.startswith("xn--")
     assert shown.isascii()
+
+
+def test_a_cookie_robin_sets_along_the_way_is_never_sent_back(
+    monkeypatch: pytest.MonkeyPatch, profile_file: Path
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    deployment = _Robin(monkeypatch, accepts="tok")
+
+    assert _run() == 0
+
+    # Robin sets one before sign-in and with every answer after it. It would
+    # take over from the LangSmith sign-in if any request carried it.
+    assert deployment.chats == 1
+    assert not [r for r in deployment.requests if "cookie" in r.headers]
 
 
 def test_someone_signed_in_to_langsmith_is_not_asked_to_sign_in_again(
@@ -525,6 +541,9 @@ async def test_a_sign_in_lost_while_chatting_fails_like_a_dropped_connection() -
         {},
         {"issuer": "http://api.smith.example.com"},
         {"issuer": "https://user@api.smith.example.com"},
+        # A space would be tidied away when the host is looked up, leaving the
+        # question to the person with no host in it.
+        {"issuer": " https://api.smith.example.com"},
         {"issuer": 7},
     ],
 )
@@ -534,6 +553,37 @@ def test_a_langsmith_robin_names_badly_is_not_trusted(named: object) -> None:
 
     with httpx.Client(base_url=_API, transport=httpx.MockTransport(answer)) as http:
         assert robin.langsmith_issuer(http) is None
+
+
+def test_a_sign_in_moved_to_another_langsmith_is_not_handed_out(
+    profile_file: Path,
+) -> None:
+    _signed_in(profile_file, default=(_LANGSMITH, "tok"))
+    session = LangSmithSession(profile="default", api_url=_LANGSMITH)
+    assert langsmith_bearer.authorization(session) == "Bearer tok"
+
+    # The same profile is signed in to another LangSmith while the session,
+    # which a service was cleared to receive for the first one, is in use.
+    _signed_in(profile_file, default=(_OTHER_LANGSMITH, "other-tok"))
+
+    with pytest.raises(LangSmithSignInError) as refused:
+        langsmith_bearer.authorization(session)
+    assert "another LangSmith" in str(refused.value)
+    assert "other-tok" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        "https://Robin.Example.com",
+        "https://robin.example.com:443",
+        "https://robin.example.com/",
+    ],
+)
+def test_what_is_remembered_about_a_deployment_does_not_depend_on_its_spelling(
+    spelled: str,
+) -> None:
+    assert robin.dashboard_api(spelled) == _API
 
 
 def test_only_a_browser_sign_in_is_handed_out(profile_file: Path) -> None:

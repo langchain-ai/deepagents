@@ -43,6 +43,16 @@ class TestBypassTiers:
 class TestSlashCommands:
     """Validate the get_slash_commands() autocomplete list."""
 
+    def test_a_hosted_thread_words_commands_for_what_they_do_there(self) -> None:
+        """Commands that do the hosting service's version of the job say so."""
+        local = {entry.name: entry for entry in get_slash_commands()}
+        hosted = {entry.name: entry for entry in get_slash_commands(hosted="Elsewhere")}
+
+        assert "generated" in local["/rename"].description
+        assert "generated" not in hosted["/rename"].description
+        # A command that does the same job either way keeps its wording.
+        assert hosted["/theme"] == local["/theme"]
+
 
 class TestHiddenCommands:
     """`HIDDEN_COMMANDS` membership and autocomplete absence."""

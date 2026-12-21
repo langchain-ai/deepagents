@@ -620,6 +620,11 @@ class StatusBar(Vertical):
         color: $background;
     }
 
+    StatusBar .status-auto-approve.hosted {
+        background: $primary;
+        color: $background;
+    }
+
     StatusBar .status-connection {
         width: auto;
         padding: 0 1 0 0;
@@ -703,18 +708,32 @@ class StatusBar(Vertical):
     cost_usd: reactive[float] = reactive(0.0, init=False)
     rubric_label: reactive[str] = reactive("", init=False)
 
-    def __init__(self, cwd: str | Path | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        cwd: str | Path | None = None,
+        *,
+        hosted: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         """Initialize the status bar.
 
         Args:
             cwd: Current working directory to display
+            hosted: Name of the service hosting the agent, when dcode's own
+                server does not run it. The agent then works somewhere else and
+                asks for approvals its own way, so the name is shown in place
+                of this machine's directory, branch and approval mode.
             **kwargs: Additional arguments passed to parent
         """
         super().__init__(**kwargs)
         # Store initial cwd - will be used in compose()
         self._initial_cwd = str(cwd) if cwd else str(Path.cwd())
-        self._hide_cwd = is_env_truthy(HIDE_CWD)
-        self._hide_git_branch = is_env_truthy(HIDE_GIT_BRANCH)
+        self._hosted = hosted
+        # A hosted thread works in the service's copy of a repository, so this
+        # machine's directory and branch stay hidden; `set_hosted_thread` shows
+        # the service's once they are known.
+        self._hide_cwd = bool(hosted) or is_env_truthy(HIDE_CWD)
+        self._hide_git_branch = bool(hosted) or is_env_truthy(HIDE_GIT_BRANCH)
         self._spinner = Spinner()
         self._spinner_timer: Timer | None = None
         self._busy_message = ""
@@ -785,6 +804,8 @@ class StatusBar(Vertical):
         from deepagents_code.config import runtime_state
 
         self.cwd = self._initial_cwd
+        if self._hosted:
+            self.watch_approval_mode(self.approval_mode)
         if self._hide_cwd:
             self._set_cwd_visible(False)
         if self._hide_git_branch:
@@ -831,12 +852,18 @@ class StatusBar(Vertical):
         except NoMatches:
             return
         indicator.remove_class("manual", "auto", "yolo")
+        if self._hosted:
+            indicator.update(self._hosted)
+            indicator.add_class("hosted")
+            return
         mode = new_value if new_value in {"manual", "auto", "yolo"} else "manual"
         indicator.update("YOLO" if mode == "yolo" else mode)
         indicator.add_class(mode)
 
     def watch_cwd(self, new_value: str) -> None:
         """Update cwd display when it changes."""
+        if self._hosted:
+            return
         try:
             display = self.query_one("#cwd-display", CwdLabel)
         except NoMatches:
@@ -845,11 +872,36 @@ class StatusBar(Vertical):
 
     def watch_branch(self, new_value: str) -> None:
         """Update branch display when it changes."""
+        if self._hosted:
+            return
         try:
             display = self.query_one("#branch-display", BranchLabel)
         except NoMatches:
             return
         display.branch = new_value
+
+    def set_hosted_thread(self, *, repository: str, branch: str) -> None:
+        """Show where a hosted thread works, where this machine's details go.
+
+        Args:
+            repository: Repository the hosting service runs the thread in, or
+                empty when the thread has none.
+            branch: Branch of that repository, shown only alongside it.
+        """
+        branch = branch if repository else ""
+        self._hide_cwd = not repository or is_env_truthy(HIDE_CWD)
+        self._hide_git_branch = not branch or is_env_truthy(HIDE_GIT_BRANCH)
+        try:
+            workspace = self.query_one("#cwd-display", CwdLabel)
+            checkout = self.query_one("#branch-display", BranchLabel)
+        except NoMatches:
+            return
+        workspace.path = repository
+        checkout.branch = branch
+        checkout.display = not self._hide_git_branch
+        self._set_cwd_visible(
+            not self._hide_cwd and self.size.width >= self._CWD_WIDTH_THRESHOLD
+        )
 
     def watch_status_message(self, new_value: str) -> None:
         """Update status message display."""
@@ -1146,6 +1198,10 @@ class StatusBar(Vertical):
         Returns:
             Styled context usage.
         """
+        if self._hosted:
+            # The hosting service runs the model, so this machine never sees
+            # how full its context is.
+            return Content("")
         pending = self._tokens_pending
         suffix = "+" if approximate else ""
         if pending:
@@ -1270,6 +1326,10 @@ class StatusBar(Vertical):
             warning = theme.get_theme_colors(self).warning
             marker = Content(f" {get_glyphs().warning}").stylize(warning)
             segment += marker
+        if self._hosted:
+            # The breakdown lists what this machine's models were sent, which
+            # is nothing in a thread a hosting service runs.
+            return segment
         return segment.stylize(Style.from_meta({"status-cost-target": True}))
 
     def _render_tokens(self, count: int, *, approximate: bool = False) -> None:

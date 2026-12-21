@@ -58,6 +58,9 @@ _SLOW_DOWN_STEP = 5
 _ENDPOINT_ENV_VARS = ("LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT")
 """Where the LangSmith SDK is told to send requests, in the order it reads them."""
 
+_PROFILE_KEY_SETTINGS = ("api_key", "api_key_env", "api_key_cmd", "secret_store")
+"""Profile settings that make LangSmith's tools use an API key, not a sign-in."""
+
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _API_PATH_SUFFIXES = ("/api/v1", "/api")
 """Path endings a LangSmith API URL may carry that the sign-in service lacks."""
@@ -188,6 +191,7 @@ async def sign_in(
             or lets the code expire, or the session cannot be stored.
     """  # noqa: DOC502 - raised by the helpers this delegates to
     target = _checked_api_url(api_url or default_api_url())
+    await asyncio.to_thread(_check_profile_can_hold_a_session)
     ui = interaction or SignInInteraction()
     async with httpx2.AsyncClient(timeout=_TIMEOUT) as http:
         endpoints = await _discover(http, target)
@@ -237,6 +241,33 @@ def default_api_url() -> str:
         return DEFAULT_API_URL
     profile = _profile(config, _active_profile(config))
     return _text(profile, "api_url") or DEFAULT_API_URL
+
+
+def _check_profile_can_hold_a_session() -> None:
+    """Refuse a sign-in the active profile's own API key would override.
+
+    LangSmith's tools use a profile's API key in preference to its sign-in. A
+    session stored next to a key would be ignored, and because signing in also
+    sets the profile's deployment, the key would start going to a deployment it
+    may not be for. Removing someone's key is not this module's call, so the
+    sign-in is refused before the browser opens.
+
+    Raises:
+        LangSmithSignInError: If the active profile is set up with an API key,
+            or the profile file cannot be read.
+    """
+    config = _read_profiles()
+    name = _active_profile(config)
+    profile = _profile(config, name)
+    if not any(profile.get(setting) for setting in _PROFILE_KEY_SETTINGS):
+        return
+    msg = (
+        f'The LangSmith profile "{name}" is set up with an API key, which '
+        "LangSmith's tools use instead of a sign-in. Remove the key from "
+        f"{profile_path()}, or pick another profile with LANGSMITH_PROFILE, then "
+        "sign in again."
+    )
+    raise LangSmithSignInError(msg)
 
 
 def _checked_api_url(api_url: str) -> str:

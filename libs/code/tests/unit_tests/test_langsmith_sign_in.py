@@ -244,6 +244,49 @@ class TestSignIn:
         assert stored["profiles"]["work"]["notes"] == "keep me"
         assert stored["profiles"]["work"]["oauth"]["refresh_token"] == "refresh-secret"
 
+    @pytest.mark.parametrize(
+        "setting",
+        [
+            {"api_key": "lsv2_key"},
+            {"api_key_env": "MY_LANGSMITH_KEY"},
+            {"api_key_cmd": "pass langsmith"},
+            {"secret_store": "keychain"},
+        ],
+    )
+    async def test_a_profile_with_its_own_api_key_is_left_alone(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        opened: list[str],
+        setting: dict[str, str],
+    ) -> None:
+        """A key in the profile would override the session and be repointed."""
+        before = {
+            "current_profile": "work",
+            "profiles": {"work": {"api_url": "https://eu.example", **setting}},
+        }
+        _store(before)
+        langsmith = _LangSmith(answers=[_TOKEN])
+        _serve(monkeypatch, langsmith)
+
+        with pytest.raises(LangSmithSignInError, match=r'profile "work".*API key'):
+            await sign_in(_Shown(), api_url=_API)
+
+        assert _stored() == before
+        assert langsmith.requests == []
+        assert opened == []
+
+    async def test_another_profiles_api_key_does_not_get_in_the_way(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LANGSMITH_PROFILE", "mine")
+        _store({"current_profile": "work", "profiles": {"work": {"api_key": "k"}}})
+        _serve(monkeypatch, _LangSmith(answers=[_TOKEN]))
+
+        session = await sign_in(_Shown(), api_url=_API)
+
+        assert session.profile == "mine"
+        assert _stored()["profiles"]["work"] == {"api_key": "k"}
+
     async def test_the_profile_the_sdk_would_use_gets_the_session(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

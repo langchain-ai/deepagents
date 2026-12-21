@@ -3815,13 +3815,13 @@ def test_cutoff_message_id_survives_checkpoint_and_removal(tmp_path: Path) -> No
     assert SummarizationMiddleware._apply_event_to_messages(messages, event)[1].id == cutoff_message.id
 
 
-def _failing_summary_middleware() -> SummarizationMiddleware:
+def _failing_summary_middleware(backend: MockBackend | None = None) -> SummarizationMiddleware:
     model = make_mock_model()
     model.invoke.side_effect = RuntimeError("summary model unavailable")
     model.ainvoke.side_effect = RuntimeError("summary model unavailable")
     return SummarizationMiddleware(
         model=model,
-        backend=MockBackend(),
+        backend=backend or MockBackend(),
         trigger=("messages", 5),
         keep=("messages", 2),
         reuse_agent_prompt=False,
@@ -3832,22 +3832,32 @@ def test_failed_summary_sends_the_uncompacted_call() -> None:
     messages = make_conversation_messages(num_old=6, num_recent=2)
     state = cast("AgentState[Any]", {"messages": messages})
 
-    result, sent = call_wrap_model_call(_failing_summary_middleware(), state, make_mock_runtime())
+    backend = MockBackend()
+
+    result, sent = call_wrap_model_call(_failing_summary_middleware(backend), state, make_mock_runtime())
 
     assert not isinstance(result, ExtendedModelResponse)
     assert sent is not None
     assert sent.messages == messages
+    # Nothing was offloaded, so the next compaction saves this history once.
+    assert backend.write_calls == []
+    assert backend.edit_calls == []
 
 
 async def test_failed_summary_sends_the_uncompacted_call_async() -> None:
     messages = make_conversation_messages(num_old=6, num_recent=2)
     state = cast("AgentState[Any]", {"messages": messages})
 
-    result, sent = await call_awrap_model_call(_failing_summary_middleware(), state, make_mock_runtime())
+    backend = MockBackend()
+
+    result, sent = await call_awrap_model_call(_failing_summary_middleware(backend), state, make_mock_runtime())
 
     assert not isinstance(result, ExtendedModelResponse)
     assert sent is not None
     assert sent.messages == messages
+    # Nothing was offloaded, so the next compaction saves this history once.
+    assert backend.write_calls == []
+    assert backend.edit_calls == []
 
 
 def test_failed_summary_after_an_overflow_still_raises() -> None:

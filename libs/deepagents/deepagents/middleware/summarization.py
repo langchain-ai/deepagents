@@ -61,7 +61,6 @@ factories.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextvars
 import hashlib
@@ -1953,8 +1952,19 @@ A condensed summary follows:
         # append to the same file.
         session_id, create = self._resolve_session_id(request.state)
 
-        # Offload to backend first so history is preserved before summarization.
-        # If offload fails, summarization still proceeds (with file_path=None).
+        # Summarize before offloading, so a failed summary that sends the call uncompacted
+        # leaves no history behind to be offloaded again on the next compaction.
+        summary = self._summary_unless_failed(
+            request.override(messages=effective_messages),
+            handler,
+            offloaded_media_messages,
+            total_tokens=total_tokens,
+            overflow_error=overflow_error,
+        )
+        if summary is None:
+            return handler(request.override(messages=truncated_messages))
+
+        # If offload fails, the summary is still applied (with file_path=None).
         file_path = self._offload_to_backend(backend, offloaded_media_messages, session_id, create=create)
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
@@ -1970,17 +1980,6 @@ A condensed summary follows:
             )
             logger.warning(msg)
             warnings.warn(msg, stacklevel=2)
-
-        # Generate summary
-        summary = self._summary_unless_failed(
-            request.override(messages=effective_messages),
-            handler,
-            offloaded_media_messages,
-            total_tokens=total_tokens,
-            overflow_error=overflow_error,
-        )
-        if summary is None:
-            return handler(request.override(messages=truncated_messages))
 
         # Build summary message with file path reference
         new_messages = self._build_new_messages_with_path(summary, file_path)
@@ -2096,27 +2095,26 @@ A condensed summary follows:
 
         backend = self._backend
         # Upload inline media once so both offload and summary see path references.
-        # This must complete before the gather since both methods consume the result.
         offloaded_media_messages, failed_media = await self._aoffload_inline_media(backend, messages_to_summarize)
 
         # Resolve the internal history-file id and persist it below so later turns
         # append to the same file.
         session_id, create = self._resolve_session_id(request.state)
 
-        # Offload to backend and generate summary concurrently -- they are independent.
-        # If offload fails, summarization still proceeds (with file_path=None).
-        file_path, summary = await asyncio.gather(
-            self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create),
-            self._asummary_unless_failed(
-                request.override(messages=effective_messages),
-                handler,
-                offloaded_media_messages,
-                total_tokens=total_tokens,
-                overflow_error=overflow_error,
-            ),
+        # Summarize before offloading, so a failed summary that sends the call uncompacted
+        # leaves no history behind to be offloaded again on the next compaction.
+        summary = await self._asummary_unless_failed(
+            request.override(messages=effective_messages),
+            handler,
+            offloaded_media_messages,
+            total_tokens=total_tokens,
+            overflow_error=overflow_error,
         )
         if summary is None:
             return await handler(request.override(messages=truncated_messages))
+
+        # If offload fails, the summary is still applied (with file_path=None).
+        file_path = await self._aoffload_to_backend(backend, offloaded_media_messages, session_id, create=create)
         if file_path is None:
             msg = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
             logger.error(msg)

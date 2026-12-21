@@ -23040,6 +23040,28 @@ class TestHostedAgent:
                 "fix-flaky-test"
             )
 
+    async def test_a_turn_that_ends_as_the_app_closes_asks_the_service_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent = _Hosted()
+        asked = AsyncMock(return_value=None)
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            for task in list(app._hosted_thread_tasks):
+                await task
+            monkeypatch.setattr(agent, "describe", asked)
+
+            # A turn cut short by closing still ends, with nowhere left to
+            # show what its thread runs with.
+            app._exiting = True
+            app._refresh_hosted_thread(turn_ended=True)
+            await pilot.pause()
+
+            assert not app._hosted_thread_tasks
+            asked.assert_not_awaited()
+            app._exiting = False
+
     async def test_closing_the_app_tells_the_service_before_the_turn_is_cancelled(
         self,
     ) -> None:

@@ -101,8 +101,16 @@ def test_command_sends_robins_own_origin_on_sign_in_and_chat(
         assert http.cookies.get("osw_session") == "session"
         return SimpleNamespace(thread_id=None)
 
+    client = httpx.Client
+
+    def offline_client(**kwargs: object) -> httpx.Client:
+        # The deployment names no LangSmith, so it issues its own session.
+        transport = httpx.MockTransport(lambda _request: httpx.Response(404))
+        return client(**kwargs, transport=transport)  # ty: ignore[invalid-argument-type]
+
     monkeypatch.setattr(robin_command, "sign_in", sign_in)
     monkeypatch.setattr(dcode_app, "run_textual_app", run_app)
+    monkeypatch.setattr(robin_command.httpx, "Client", offline_client)
 
     status = robin_command.run_robin_command(
         "https://robin.example.com/", thread=None, repo=None

@@ -119,6 +119,9 @@ class _Robin:
         session = request.headers.get("cookie", "").removeprefix("osw_session=")
         assert request.headers["origin"] == _ORIGIN
         match request.method, request.url.path:
+            case "GET", "/dashboard/api/desktop/environments":
+                # A deployment that names no LangSmith issues its own session.
+                return httpx.Response(200, json={"langsmith_sign_in": None})
             case "GET", "/dashboard/api/me":
                 return httpx.Response(200 if session == self.accepts else 401, json={})
             case "POST", "/dashboard/api/auth/logout":

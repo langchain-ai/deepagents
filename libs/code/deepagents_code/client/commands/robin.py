@@ -3,13 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
+from dataclasses import dataclass
+from functools import partial
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 import httpx
 
 from deepagents_code.client import robin_session
-from deepagents_code.client.robin import RobinClient, RobinError, dashboard_api, sign_in
+from deepagents_code.client.robin import (
+    RobinClient,
+    RobinError,
+    SignInAuth,
+    dashboard_api,
+    langsmith_issuer,
+    sign_in,
+)
+
+if TYPE_CHECKING:
+    from deepagents_code.integrations.langsmith_sign_in import LangSmithSession
 
 _COOKIE = "osw_session"
 
@@ -32,6 +47,145 @@ def _same_origin(api: str) -> dict[str, str]:
 
 def _as_cookie(session: str) -> dict[str, str]:
     return {"Cookie": f"{_COOKIE}={session}"}
+
+
+@dataclass(frozen=True)
+class _Credentials:
+    """What authorizes requests to a deployment: one of the two, never both."""
+
+    session: str | None = None
+    """A session the deployment issued itself, sent as its cookie."""
+
+    auth: httpx.Auth | None = None
+    """The person's LangSmith sign-in, sent with each request."""
+
+
+def _host(url: str) -> str:
+    return httpx.URL(url).host
+
+
+def _langsmith_session(issuer: str) -> LangSmithSession:
+    """Find the LangSmith sign-in a deployment trusts, signing in when needed.
+
+    Args:
+        issuer: API URL of the LangSmith the deployment names.
+
+    Returns:
+        A sign-in with that LangSmith.
+
+    Raises:
+        RobinError: The person is signed in to a different LangSmith, which a
+            new sign-in would replace, or the sign-in did not finish.
+    """
+    from deepagents_code._invocation import invoked_name
+    from deepagents_code.integrations import langsmith_sign_in
+
+    session = langsmith_sign_in.find_session(issuer)
+    if session is not None:
+        return session
+    elsewhere = langsmith_sign_in.get_session()
+    if elsewhere is not None:
+        msg = (
+            f"this Robin signs in with LangSmith at {_host(issuer)}, but you are "
+            f"signed in to {_host(elsewhere.api_url)}. Sign in there under "
+            "another LangSmith profile, then try again: "
+            f"LANGSMITH_PROFILE=robin {invoked_name()} auth login --base-url {issuer}"
+        )
+        raise RobinError(msg)
+    sys.stdout.write("Robin uses your LangSmith sign-in.\n")
+    try:
+        return asyncio.run(langsmith_sign_in.sign_in(api_url=issuer))
+    except langsmith_sign_in.LangSmithSignInError as exc:
+        raise RobinError(str(exc)) from exc
+
+
+def _langsmith_auth(http: httpx.Client, issuer: str) -> httpx.Auth:
+    """Sign in to a deployment with the person's LangSmith sign-in.
+
+    Args:
+        http: Client pointed at the trusted Robin dashboard API.
+        issuer: API URL of the LangSmith the deployment names.
+
+    Returns:
+        What authorizes later requests.
+
+    Raises:
+        RobinError: The sign-in has ended, or the deployment does not accept
+            this LangSmith account.
+    """
+    from deepagents_code.integrations import langsmith_bearer
+    from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
+
+    session = _langsmith_session(issuer)
+    auth = SignInAuth(partial(langsmith_bearer.authorization, session))
+    try:
+        response = http.get("me", auth=auth)
+    except LangSmithSignInError as exc:
+        msg = f"{exc} {_sign_in_again(session)}"
+        raise RobinError(msg) from exc
+    if response.status_code == httpx.codes.UNAUTHORIZED:
+        msg = (
+            f"Robin no longer accepts your LangSmith sign-in. {_sign_in_again(session)}"
+        )
+        raise RobinError(msg)
+    if response.status_code == httpx.codes.FORBIDDEN:
+        msg = (
+            f"your LangSmith account at {_host(issuer)} is not allowed to use "
+            f"this Robin deployment.{_reason(response)}"
+        )
+        raise RobinError(msg)
+    response.raise_for_status()
+    return auth
+
+
+def _sign_in_again(session: LangSmithSession) -> str:
+    """Return how to renew a LangSmith sign-in, in the profile that holds it."""
+    from deepagents_code._invocation import invoked_name
+    from deepagents_code.integrations import langsmith_sign_in
+
+    active = langsmith_sign_in.get_session()
+    profile = (
+        ""
+        if active is not None and active.profile == session.profile
+        else f"LANGSMITH_PROFILE={session.profile} "
+    )
+    command = f"{profile}{invoked_name()} auth login --base-url {session.api_url}"
+    return f"Run: {command}"
+
+
+def _reason(response: httpx.Response) -> str:
+    """Return the reason a deployment gave for a refusal, when it gave one."""
+    try:
+        detail = response.json().get("detail")
+    except ValueError, AttributeError:
+        return ""
+    if not isinstance(detail, str) or not detail.isprintable():
+        return ""
+    return f" It says: {detail[:200]}"
+
+
+def _credentials(http: httpx.Client, api: str) -> _Credentials:
+    """Work out how to sign in to a deployment, and do it.
+
+    A deployment that names its LangSmith takes the person's LangSmith sign-in,
+    the one `dcode auth login` and `/auth` make. Any other issues its own
+    session through the browser.
+
+    Args:
+        http: Client pointed at the trusted Robin dashboard API.
+        api: Robin's dashboard API base URL.
+
+    Returns:
+        What authorizes later requests.
+    """
+    issuer = langsmith_issuer(http)
+    if issuer is None:
+        return _Credentials(session=_session(http, api))
+    auth = _langsmith_auth(http, issuer)
+    # The LangSmith sign-in replaces a session remembered before it existed.
+    with contextlib.suppress(OSError):
+        robin_session.forget(api)
+    return _Credentials(auth=auth)
 
 
 def _session(http: httpx.Client, api: str) -> str:
@@ -82,7 +236,7 @@ def _sign_out(http: httpx.Client, api: str) -> str:
         msg = f"could not remove the remembered sign-in ({exc})."
         raise RobinError(msg) from exc
     if session is None:
-        return "No Robin sign-in is remembered for this deployment."
+        return _nothing_to_sign_out_of(http)
     try:
         http.post("auth/logout", headers=_as_cookie(session)).raise_for_status()
     except httpx.HTTPError:
@@ -90,15 +244,43 @@ def _sign_out(http: httpx.Client, api: str) -> str:
     return "Signed out of Robin."
 
 
+def _cookies(credentials: _Credentials) -> dict[str, str] | CookieJar:
+    """Return the cookies a chat starts with, and whether it may gain more.
+
+    Robin prefers a session cookie to any other credential. So with a LangSmith
+    sign-in the client refuses every cookie: one Robin set along the way would
+    quietly take over from the sign-in, and then outlive it.
+    """
+    if credentials.session is not None:
+        return {_COOKIE: credentials.session}
+    return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
+
+
+def _nothing_to_sign_out_of(http: httpx.Client) -> str:
+    """Return where the sign-in lives when the deployment remembers none."""
+    if langsmith_issuer(http) is None:
+        return "No Robin sign-in is remembered for this deployment."
+    from deepagents_code._invocation import invoked_name
+
+    return (
+        "This Robin uses your LangSmith sign-in. Sign out of LangSmith with "
+        f"`{invoked_name()} auth logout`."
+    )
+
+
 async def _chat(
-    api: str, backend: str, session: str, thread: str | None, repo: str | None
+    api: str,
+    backend: str,
+    credentials: _Credentials,
+    thread: str | None,
+    repo: str | None,
 ) -> None:
     """Open dcode's app on a Robin thread, then say where the thread lives.
 
     Args:
         api: Robin's dashboard API base URL.
         backend: The deployment origin the person passed.
-        session: A session Robin accepts.
+        credentials: What authorizes requests to Robin.
         thread: Existing thread ID, if resuming.
         repo: GitHub repository for a new thread.
 
@@ -112,7 +294,8 @@ async def _chat(
 
     async with httpx.AsyncClient(
         base_url=api,
-        cookies={_COOKIE: session},
+        auth=credentials.auth,
+        cookies=_cookies(credentials),
         headers=_same_origin(api),
         timeout=httpx.Timeout(15, read=300),
         follow_redirects=False,
@@ -141,8 +324,9 @@ def run_robin_command(
 ) -> int:
     """Sign in using LangSmith and launch a Robin chat.
 
-    The sign-in is remembered for this deployment until it expires, so later
-    launches skip the browser.
+    A deployment that names its LangSmith takes the LangSmith sign-in dcode
+    already has, so there is no separate Robin sign-in. Any other issues a
+    session of its own, remembered until it expires.
 
     Args:
         backend: Trusted Robin deployment origin.
@@ -165,8 +349,8 @@ def run_robin_command(
             if sign_out:
                 sys.stdout.write(_sign_out(http, api) + "\n")
                 return 0
-            session = _session(http, api)
-        asyncio.run(_chat(api, backend, session, thread, repo))
+            credentials = _credentials(http, api)
+        asyncio.run(_chat(api, backend, credentials, thread, repo))
     except RobinError as exc:
         message = f"Robin: {exc}"
     except httpx.HTTPStatusError as exc:

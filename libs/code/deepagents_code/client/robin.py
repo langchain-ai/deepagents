@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import html
@@ -11,11 +12,22 @@ import sys
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from time import monotonic
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
 import httpx
 from langgraph_sdk.client import LangGraphClient
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Callable, Generator
+
+_HELD = 30.0
+"""Seconds a LangSmith credential is reused before it is asked for again.
+
+The LangSmith SDK renews a session a minute before it expires, so a value held
+for less than that is never sent expired.
+"""
 
 
 class RobinError(RuntimeError):
@@ -48,6 +60,95 @@ def dashboard_api(backend: str) -> str:
         msg = "Pass the trusted Robin deployment's HTTPS origin, without a path."
         raise RobinError(msg)
     return f"{backend.rstrip('/')}/dashboard/api"
+
+
+def _https_url(value: object) -> str | None:
+    """Return `value` when it is a printable HTTPS URL with a host, tidied."""
+    if not isinstance(value, str) or not value.isprintable():
+        return None
+    parts = urlsplit(value)
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+        return None
+    return value.rstrip("/")
+
+
+def langsmith_issuer(http: httpx.Client) -> str | None:
+    """Ask a deployment which LangSmith its people sign in with.
+
+    The deployment answers this before any sign-in. One that names a LangSmith
+    accepts a LangSmith browser sign-in as its credential.
+
+    Args:
+        http: Client pointed at the trusted Robin dashboard API.
+
+    Returns:
+        That LangSmith's API URL, or `None` when the deployment names none and
+            people sign in through the deployment itself.
+    """
+    try:
+        response = http.get("desktop/environments")
+        response.raise_for_status()
+        payload = response.json()
+    except httpx.HTTPError, ValueError:
+        return None
+    named = payload.get("langsmith_sign_in") if isinstance(payload, dict) else None
+    return _https_url(named.get("issuer")) if isinstance(named, dict) else None
+
+
+class SignInAuth(httpx.Auth):
+    """Send a LangSmith browser sign-in with every request, kept fresh.
+
+    The credential is asked for again as it ages, and once more when the
+    deployment turns a request away, in case another program renewed the
+    sign-in in the meantime.
+    """
+
+    def __init__(self, authorization: Callable[[], str]) -> None:
+        """Take the source of the credential.
+
+        Args:
+            authorization: Returns the `Authorization` header value to send.
+                May block, so it runs off the event loop.
+        """
+        self._authorization = authorization
+        self._value = ""
+        self._asked = 0.0
+
+    def _current(self, *, again: bool = False) -> str:
+        if again or not self._value or monotonic() - self._asked > _HELD:
+            self._value = self._authorization()
+            self._asked = monotonic()
+        return self._value
+
+    def sync_auth_flow(
+        self, request: httpx.Request
+    ) -> Generator[httpx.Request, httpx.Response]:
+        """Authorize a request, asking for the credential again on a refusal.
+
+        Yields:
+            The request to send.
+        """
+        request.headers["Authorization"] = self._current()
+        response = yield request
+        if response.status_code == httpx.codes.UNAUTHORIZED:
+            request.headers["Authorization"] = self._current(again=True)
+            yield request
+
+    async def async_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        """Authorize a request, asking for the credential again on a refusal.
+
+        Yields:
+            The request to send.
+        """
+        request.headers["Authorization"] = await asyncio.to_thread(self._current)
+        response = yield request
+        if response.status_code == httpx.codes.UNAUTHORIZED:
+            request.headers["Authorization"] = await asyncio.to_thread(
+                self._current, again=True
+            )
+            yield request
 
 
 def _browser_code(api: str, challenge: str) -> str:
@@ -213,12 +314,7 @@ class RobinClient:
             if isinstance(payload, dict)
             else None
         )
-        if not isinstance(base, str):
-            return None
-        parts = urlsplit(base)
-        if parts.scheme != "https" or not parts.hostname or not base.isprintable():
-            return None
-        return base.rstrip("/")
+        return _https_url(base)
 
     async def thread_summary(self, thread: str) -> dict[str, object]:
         """Read what Robin lists about a thread: its repository, model and more.

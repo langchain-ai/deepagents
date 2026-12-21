@@ -30233,7 +30233,9 @@ class DeepAgentsApp(App):
             place = hosted.place
             agent = f"{hosted.label} at {place}" if place else hosted.label
             thread = self._hosted_thread
-            thread_id = self._lc_thread_id
+            # The service's own ID, which is what its web app and logs go by.
+            # The app's ID is another value for a thread it started itself.
+            thread_id = hosted.service_thread(self._lc_thread_id)
         except Exception as exc:  # a diagnostic must still open on a bad field
             logger.warning("Debug snapshot field 'Agent' failed", exc_info=True)
             return [
@@ -30246,7 +30248,9 @@ class DeepAgentsApp(App):
         fields = [
             SnapshotField(label="Agent", value=agent, copyable=True),
             SnapshotField(
-                label="Thread", value=thread_id or "(none)", copyable=bool(thread_id)
+                label="Thread",
+                value=thread_id or "(not started)",
+                copyable=bool(thread_id),
             ),
         ]
         if thread is None:

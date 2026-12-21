@@ -3128,6 +3128,59 @@ class TestIsWarningSuppressed:
 
         assert is_warning_suppressed("ripgrep", config_path) is False
 
+    @pytest.mark.parametrize(
+        "user_config",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param('[warnings]\nsuppress = ["ripgrep"]\n', id="usable"),
+            pytest.param("[[invalid toml", id="corrupt"),
+        ],
+    )
+    def test_managed_suppression_applies_whatever_the_user_file_holds(
+        self,
+        user_config: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An administrator's suppression does not depend on the user's file."""
+        from unit_tests.conftest import redirect_managed_config
+
+        if user_config is not None:
+            (tmp_path / "config.toml").write_text(user_config, encoding="utf-8")
+        managed = tmp_path / "managed_config.toml"
+        managed.write_text('[warnings]\nsuppress = ["cold-cache"]\n', encoding="utf-8")
+        redirect_managed_config(monkeypatch, managed)
+
+        assert is_warning_suppressed("cold-cache") is True
+        assert is_warning_suppressed("tavily") is False
+
+    def test_hand_edit_applies_after_reload(self, tmp_path: Path) -> None:
+        """Config files are not watched, so a hand edit waits for `/reload`."""
+        from deepagents_code.config import Credentials
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text("[warnings]\nsuppress = []\n", encoding="utf-8")
+        credentials = Credentials.from_environment(start_path=tmp_path)
+        assert is_warning_suppressed("cold-cache") is False
+
+        config_path.write_text(
+            '[warnings]\nsuppress = ["cold-cache"]\n', encoding="utf-8"
+        )
+
+        assert is_warning_suppressed("cold-cache") is False
+        credentials.reload_from_environment(start_path=tmp_path)
+        assert is_warning_suppressed("cold-cache") is True
+
+    def test_explicit_path_reads_that_file_from_disk(self, tmp_path: Path) -> None:
+        """A caller that names a file inspects it as it is now."""
+        config_path = tmp_path / "other.toml"
+        config_path.write_text("[warnings]\nsuppress = []\n", encoding="utf-8")
+        assert is_warning_suppressed("ripgrep", config_path) is False
+
+        config_path.write_text('[warnings]\nsuppress = ["ripgrep"]\n', encoding="utf-8")
+
+        assert is_warning_suppressed("ripgrep", config_path) is True
+
 
 class TestSuppressWarning:
     """Tests for suppress_warning() function."""
@@ -3159,6 +3212,40 @@ class TestUnsuppressWarning:
         result = unsuppress_warning("tavily", config_path)
 
         assert result is False
+
+    @pytest.mark.parametrize(
+        "hand_edit",
+        [
+            pytest.param("[warnings]\nsuppress = []\n", id="key-removed"),
+            pytest.param('[warnings]\nsuppress = "yolo"\n', id="list-replaced"),
+            pytest.param(None, id="file-deleted"),
+        ],
+    )
+    def test_re_enabling_applies_when_the_file_already_lacks_the_key(
+        self, tmp_path: Path, hand_edit: str | None
+    ) -> None:
+        """Re-enabling a warning takes effect even when nothing needs writing.
+
+        The user took the key out by hand and did not reload, so the running
+        app still treats the warning as off. Re-enabling it in the app finds
+        nothing to remove, and the warning must be armed all the same.
+        """
+        from deepagents_code.config import Credentials
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('[warnings]\nsuppress = ["yolo"]\n', encoding="utf-8")
+        Credentials.from_environment(start_path=tmp_path)
+        assert is_warning_suppressed("yolo") is True
+
+        if hand_edit is None:
+            config_path.unlink()
+        else:
+            config_path.write_text(hand_edit, encoding="utf-8")
+        assert is_warning_suppressed("yolo") is True
+
+        assert unsuppress_warning("yolo") is True
+
+        assert is_warning_suppressed("yolo") is False
 
 
 _MIS_ENCODED_CONFIG = '[ui]\ntheme = "dark"\n'.encode("utf-16")

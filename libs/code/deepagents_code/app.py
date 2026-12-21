@@ -11114,12 +11114,17 @@ class DeepAgentsApp(App):
             if choice is ColdCacheChoice.HANDOFF:
                 await self._set_spinner(None)
 
-    async def _cold_cache_opted_out(self) -> bool:
+    def _cold_cache_opted_out(self) -> bool:
         """Check whether the user asked not to be warned about cold caches.
 
         Honors a disabled cost threshold, "don't warn again this session", and
         "never warn again", so the handoff prompt does not replace a warning
         the user already turned off.
+
+        Synchronous because it runs on every message submit, ahead of the
+        request to the agent. The persistent opt-out resolves from the shared
+        config generation, which is an in-memory lookup; handing it to a worker
+        thread would cost more than the read itself.
 
         Returns:
             Whether cold-cache prompts are suppressed.
@@ -11132,7 +11137,7 @@ class DeepAgentsApp(App):
         from deepagents_code.cold_cache import COLD_CACHE_WARNING_KEY
         from deepagents_code.model_config import is_warning_suppressed
 
-        return await asyncio.to_thread(is_warning_suppressed, COLD_CACHE_WARNING_KEY)
+        return is_warning_suppressed(COLD_CACHE_WARNING_KEY)
 
     async def _should_offer_cache_handoff(self) -> bool:
         """Honor opt-outs and the minimum cost for idle and send-time prompts.
@@ -11144,7 +11149,7 @@ class DeepAgentsApp(App):
         from deepagents_code._env_vars import DEBUG_COLD_CACHE, is_env_truthy
         from deepagents_code.cold_cache import ColdCacheSkip
 
-        if await self._cold_cache_opted_out():
+        if self._cold_cache_opted_out():
             return False
         try:
             warning = await self._cold_cache_estimate()
@@ -14265,7 +14270,7 @@ class DeepAgentsApp(App):
             return None
         debug_forced = is_env_truthy(DEBUG_COLD_CACHE)
         try:
-            if not debug_forced and await self._cold_cache_opted_out():
+            if not debug_forced and self._cold_cache_opted_out():
                 return None
             request_at = self._last_model_request_at
             warning = await self._cold_cache_estimate()

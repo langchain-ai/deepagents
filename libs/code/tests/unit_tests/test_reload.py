@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping
     from pathlib import Path
 
-    from deepagents_code.app import _PluginFingerprint
+    from deepagents_code.app import DeepAgentsApp, _PluginFingerprint
     from deepagents_code.configuration.types import TomlSnapshot
     from deepagents_code.plugins.models import PluginInstance
     from deepagents_code.tui.modals.plugin_manager import PluginManagerScreen
@@ -1884,6 +1884,144 @@ class TestReloadThemeReapply:
             text = "\n".join(str(w._content) for w in app.query(AppMessage))
             assert app.theme == "langchain-light"
             assert "Switched theme to" not in text
+
+
+def _warning_thresholds_toml(
+    *, cold_cache_usd: float, session_cost_usd: float, model_switch_tokens: int
+) -> str:
+    """Render a `[warnings]` table holding the three warning thresholds."""
+    return (
+        "[warnings]\n"
+        f"cold_cache_min_delta_usd = {cold_cache_usd}\n"
+        f"session_cost_threshold_usd = {session_cost_usd}\n"
+        f"model_switch_token_threshold = {model_switch_tokens}\n"
+    )
+
+
+class TestReloadWarningThresholds:
+    """Edited `[warnings]` thresholds apply to the running app on reload.
+
+    The app holds its own copy of each threshold. Advancing the shared config
+    generation does not touch those copies, so without a re-read a new limit
+    stays unused until the process exits.
+    """
+
+    _STARTUP = _warning_thresholds_toml(
+        cold_cache_usd=0.25, session_cost_usd=50.0, model_switch_tokens=100_000
+    )
+    _EDITED = _warning_thresholds_toml(
+        cold_cache_usd=2.0, session_cost_usd=1.0, model_switch_tokens=5_000
+    )
+
+    @staticmethod
+    def _thresholds(app: DeepAgentsApp) -> tuple[float, float, int]:
+        return (
+            app._cold_cache_warning_threshold_usd,
+            app._session_cost_warning_threshold_usd,
+            app._model_switch_warning_threshold,
+        )
+
+    @staticmethod
+    async def _reload(app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _fake_discover() -> bool:  # noqa: RUF029  # awaited by handler
+            return True
+
+        monkeypatch.setattr(app, "_discover_skills", _fake_discover)
+        await app._handle_command("/reload")
+        if app._reload_task is not None:
+            await app._reload_task
+
+    async def test_reload_applies_edited_thresholds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hand edit is inert until `/reload`, then every threshold moves."""
+        from deepagents_code.app import DeepAgentsApp
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(self._STARTUP, encoding="utf-8")
+        Credentials.from_environment()
+
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert self._thresholds(app) == (0.25, 50.0, 100_000)
+
+            config_path.write_text(self._EDITED, encoding="utf-8")
+            assert self._thresholds(app) == (0.25, 50.0, 100_000)
+
+            await self._reload(app, monkeypatch)
+            await pilot.pause()
+
+            assert self._thresholds(app) == (2.0, 1.0, 5_000)
+
+    async def test_lowered_session_cost_limit_warns_after_reload(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cost under the old limit and over the new one warns after reload."""
+        from deepagents_code.app import DeepAgentsApp
+        from deepagents_code.tui.modals.session_cost import SessionCostWarningScreen
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(self._STARTUP, encoding="utf-8")
+        Credentials.from_environment()
+
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._set_session_cost(3.0)
+            await pilot.pause()
+            assert not isinstance(app.screen, SessionCostWarningScreen)
+
+            config_path.write_text(self._EDITED, encoding="utf-8")
+            await self._reload(app, monkeypatch)
+            await pilot.pause()
+            app._set_session_cost(3.5)
+            await pilot.pause()
+
+            assert isinstance(app.screen, SessionCostWarningScreen)
+
+    async def test_restart_applies_edited_thresholds(self, tmp_path: Path) -> None:
+        """`/restart` reloads configuration too, so it re-reads the thresholds."""
+        from deepagents_code.app import DeepAgentsApp
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(self._STARTUP, encoding="utf-8")
+        Credentials.from_environment()
+
+        app = DeepAgentsApp()
+        config_path.write_text(self._EDITED, encoding="utf-8")
+
+        assert await app._reload_configuration_for_restart() is True
+
+        assert self._thresholds(app) == (2.0, 1.0, 5_000)
+
+    async def test_unusable_edit_falls_back_to_the_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A reloaded value that fails validation is replaced, not kept."""
+        from deepagents_code.app import DeepAgentsApp
+        from deepagents_code.config_manifest import (
+            COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT,
+        )
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(self._STARTUP, encoding="utf-8")
+        Credentials.from_environment()
+
+        app = DeepAgentsApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            config_path.write_text(
+                "[warnings]\ncold_cache_min_delta_usd = -1.0\n", encoding="utf-8"
+            )
+
+            await self._reload(app, monkeypatch)
+            await pilot.pause()
+
+            assert (
+                app._cold_cache_warning_threshold_usd
+                == COLD_CACHE_WARNING_THRESHOLD_USD_DEFAULT
+            )
 
 
 class TestReloadPluginsViaReload:

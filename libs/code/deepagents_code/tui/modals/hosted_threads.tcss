@@ -1,0 +1,44 @@
+HostedThreadsScreen {
+    align: center middle;
+}
+
+HostedThreadsScreen > Vertical {
+    width: 100;
+    max-width: 90%;
+    height: auto;
+    max-height: 80%;
+    background: $surface;
+    border: solid $primary;
+    padding: 1 2;
+}
+
+HostedThreadsScreen .hosted-threads-title {
+    text-style: bold;
+    color: $primary;
+    text-align: center;
+    margin-bottom: 1;
+}
+
+HostedThreadsScreen Input {
+    margin-bottom: 1;
+}
+
+HostedThreadsScreen OptionList {
+    height: auto;
+    background: $background;
+}
+
+HostedThreadsScreen .hosted-threads-empty {
+    height: auto;
+    color: $text;
+    text-align: center;
+}
+
+HostedThreadsScreen .hosted-threads-help {
+    dock: bottom;
+    height: auto;
+    color: $text-muted;
+    text-style: italic;
+    margin-top: 1;
+    text-align: center;
+}

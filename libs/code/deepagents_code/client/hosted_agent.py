@@ -7,7 +7,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from deepagents_code.event_bus import EventSource
+
+
+class HostedError(RuntimeError):
+    """A hosting service could not do what was asked.
+
+    The text is shown to the person after the service's name, so it says what
+    went wrong in words they can act on.
+    """
 
 
 @dataclass(frozen=True)
@@ -37,6 +47,29 @@ class HostedThread:
     """Where the service's trace of the thread can be read."""
 
 
+@dataclass(frozen=True)
+class HostedThreadEntry:
+    """One of the person's threads in a hosting service, as a list shows it."""
+
+    thread: str
+    """The thread's ID, as the service knows it."""
+
+    title: str
+    """What the service calls the thread."""
+
+    repository: str = ""
+    """Repository the thread works in, when it has one."""
+
+    updated: datetime | None = None
+    """When the thread last changed, when the service says."""
+
+    working: bool = False
+    """Whether the agent is working in the thread right now."""
+
+    current: bool = False
+    """Whether this is the thread the app has open."""
+
+
 class HostedAgent(ABC):
     """An agent hosted by a service other than dcode's own server, such as Robin.
 
@@ -64,6 +97,39 @@ class HostedAgent(ABC):
         session, which is right for someone who started in the service.
         """
         return ()
+
+    def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:  # noqa: PLR6301 - subclasses answer from what they were opened with
+        """Build the dcode arguments that open another of the service's threads.
+
+        The app does not change threads in place for a hosted agent: it ends,
+        and dcode starts again on the other thread in the same terminal.
+
+        Args:
+            thread: A thread ID as the service knows it. `None` asks for a new
+                thread.
+
+        Returns:
+            Arguments for a new dcode process, or `None` when the service's
+                threads cannot be opened this way.
+        """
+        del thread
+        return None
+
+    async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:  # noqa: PLR6301 - subclasses ask their service
+        """List the person's latest threads in the service, newest first.
+
+        A `HostedError` says why the service could not list them.
+
+        Args:
+            thread_id: The open thread's ID as the app knows it, so its entry
+                can be marked.
+
+        Returns:
+            The threads the service lists. Empty when it lists none, or has no
+                list to offer.
+        """
+        del thread_id
+        return []
 
     @abstractmethod
     async def thread_url(self, thread_id: str) -> str | None:

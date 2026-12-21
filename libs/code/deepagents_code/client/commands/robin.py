@@ -397,8 +397,11 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | Non
     from deepagents_code._invocation import invoked_name
     from deepagents_code.app import TextualAppError, run_textual_app
     from deepagents_code.client.robin_agent import RobinAgent
-    from deepagents_code.client.robin_switch import leave_arguments
+    from deepagents_code.client.robin_switch import leave_arguments, reopened
     from deepagents_code.sessions import generate_thread_id
+
+    def another(thread: str | None) -> tuple[str, ...]:
+        return reopened(chat.backend, thread, repo=chat.repo, return_to=chat.return_to)
 
     api = dashboard_api(chat.backend)
     async with httpx.AsyncClient(
@@ -415,6 +418,7 @@ async def _chat(chat: _Chat, credentials: _Credentials) -> tuple[str, ...] | Non
             thread=chat.thread,
             repo=chat.repo,
             leave_arguments=leave_arguments(chat.return_to),
+            thread_arguments=another,
         )
         try:
             result = await run_textual_app(

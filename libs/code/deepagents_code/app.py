@@ -15684,6 +15684,87 @@ class DeepAgentsApp(App):
         self._relaunch = hosted.leave_arguments
         self.exit()
 
+    async def _handle_hosted_threads_command(
+        self, command: str, hosted: HostedAgent
+    ) -> None:
+        """List a hosting service's threads in place of this machine's.
+
+        Args:
+            command: The raw command text (displayed as user message).
+            hosted: The agent whose service hosts the thread.
+        """
+        if command.split()[1:]:
+            output = (
+                f"In a {hosted.label} thread, /threads takes no arguments. It "
+                f"lists your {hosted.label} threads to choose from."
+            )
+            await self._show_command_output(command, output)
+            return
+        # The list is a modal, which cannot be awaited on the message pump.
+        self._schedule_off_message_pump(
+            self._pick_hosted_thread(command, hosted), context="hosted-threads"
+        )
+
+    async def _pick_hosted_thread(self, command: str, hosted: HostedAgent) -> None:
+        """Show a hosting service's threads, and move to the one chosen.
+
+        Args:
+            command: The raw command text (displayed as user message).
+            hosted: The agent whose service hosts the thread.
+        """
+        from deepagents_code.client.hosted_agent import HostedError
+        from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
+
+        self._update_status(f"Listing {hosted.label} threads")
+        try:
+            entries = await hosted.recent_threads(self._lc_thread_id or "")
+        except HostedError as exc:
+            await self._show_command_output(command, f"{hosted.label}: {exc}")
+            return
+        except Exception:
+            logger.warning("Could not list a hosting service's threads", exc_info=True)
+            output = (
+                f"Could not list your {hosted.label} threads. See the debug "
+                "console (ctrl+\\)."
+            )
+            await self._show_command_output(command, output)
+            return
+        finally:
+            self._update_status("")
+        chosen = await self._push_screen_wait(
+            HostedThreadsScreen(entries, service=hosted.label)
+        )
+        if chosen is None:
+            return
+        if any(entry.current and entry.thread == chosen for entry in entries):
+            self.notify("That thread is already open.", timeout=3)
+            return
+        await self._leave_for_hosted_thread(command, hosted, chosen)
+
+    async def _leave_for_hosted_thread(
+        self, command: str, hosted: HostedAgent, thread: str | None
+    ) -> None:
+        """End this session for another thread of the same hosting service.
+
+        The app does not change a hosted agent's thread in place. It ends, and
+        dcode starts again on the other thread in the same terminal, the way it
+        does between this machine and the service. Work the service is doing in
+        the thread being left carries on there.
+
+        Args:
+            command: The raw command text (displayed as user message).
+            hosted: The agent whose service hosts the thread.
+            thread: The thread to open, as the service knows it. `None` starts
+                a new one.
+        """
+        arguments = hosted.thread_arguments(thread)
+        if arguments is None:
+            output = f"This session cannot open another {hosted.label} thread."
+            await self._show_command_output(command, output)
+            return
+        self._relaunch = arguments
+        self.exit()
+
     async def _open_hosted_thread(
         self, hosted: HostedAgent, *, desktop: bool
     ) -> str | Content:
@@ -19454,6 +19535,12 @@ class DeepAgentsApp(App):
         ):
             await self._handle_rubric_command(command)
         elif cmd in {"/clear", "/force-clear"}:
+            hosted = self._hosted_agent()
+            if hosted is not None:
+                # A hosted thread lives in its service, so a fresh one is a
+                # new session there, not a reset of this machine's state.
+                await self._leave_for_hosted_thread(command, hosted, None)
+                return
             from deepagents_code.hooks.models.domain import (
                 SessionEndCause,
                 SessionStartCause,
@@ -32939,6 +33026,10 @@ class DeepAgentsApp(App):
         Args:
             command: The raw command text, e.g. `"/threads -r abc123"`.
         """
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            await self._handle_hosted_threads_command(command, hosted)
+            return
         args = command.split()[1:]  # drop the leading "/threads"
 
         if not args:

@@ -377,6 +377,36 @@ def test_leaving_a_robin_chat_starts_the_session_it_came_from(
     assert chat.restarted_with == [("-r", "t1")]
 
 
+def test_a_robin_chat_can_move_to_another_thread_of_its_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = _Chat(monkeypatch, leaves_for=None)
+
+    robin_command.run_robin_command(
+        _ORIGIN, thread=None, repo="org/repo", return_to="t1"
+    )
+    agent = chat.agents[0]
+
+    # An existing thread has its own repository. A new one keeps this
+    # session's. Either way the next session still knows the way back.
+    assert agent.thread_arguments(_THREAD) == (
+        "robin",
+        _ORIGIN,
+        "--thread",
+        _THREAD,
+        "--return-to",
+        "t1",
+    )
+    assert agent.thread_arguments(None) == (
+        "robin",
+        _ORIGIN,
+        "--repo",
+        "org/repo",
+        "--return-to",
+        "t1",
+    )
+
+
 def test_a_robin_chat_started_on_its_own_goes_back_to_a_new_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

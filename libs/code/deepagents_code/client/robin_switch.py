@@ -293,6 +293,26 @@ def arguments(target: Target, *, return_to: str | None) -> tuple[str, ...]:
     return ("robin", target.origin, *opened, *back)
 
 
+def reopened(
+    origin: str, thread: str | None, *, repo: str | None, return_to: str | None
+) -> tuple[str, ...]:
+    """Build the dcode arguments that move a Robin session to another thread.
+
+    Args:
+        origin: Origin of the deployment the session is in.
+        thread: Thread to open. `None` starts a new one.
+        repo: Repository the session was opened for. Only a new thread takes
+            it: an existing thread already has its own.
+        return_to: Thread on this machine the session came from, which the
+            next one still goes back to.
+
+    Returns:
+        Arguments for a new dcode process.
+    """
+    target = Target(origin, thread, repo if thread is None else None)
+    return arguments(target, return_to=return_to)
+
+
 def leave_arguments(return_to: str | None) -> tuple[str, ...]:
     """Build the dcode arguments that go back to a session on this machine.
 

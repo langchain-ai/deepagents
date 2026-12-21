@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections import deque
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast, override
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -13,7 +14,11 @@ from uuid import uuid4
 import httpx
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
-from deepagents_code.client.hosted_agent import HostedAgent, HostedThread
+from deepagents_code.client.hosted_agent import (
+    HostedAgent,
+    HostedThread,
+    HostedThreadEntry,
+)
 from deepagents_code.client.remote_client import (
     _convert_message_data,
     _require_thread_id,
@@ -34,6 +39,7 @@ logger = logging.getLogger(__name__)
 _LOCAL_COMMANDS = frozenset(
     {
         "/changelog",
+        "/clear",
         "/copy",
         "/docs",
         "/editor",
@@ -46,19 +52,23 @@ _LOCAL_COMMANDS = frozenset(
         "/prompts",
         "/q",
         "/quit",
+        "/resume",
         "/robin",
         "/scrollbar",
         "/theme",
+        "/threads",
         "/timestamps",
         "/trace",
         "/version",
     }
 )
-"""Slash commands that only touch this terminal, so they work in a Robin thread.
+"""Slash commands that work in a Robin thread.
 
-Every other command reaches for dcode's own server, a local model, or files on
-this machine, none of which a Robin thread has. Listing what is allowed, not
-what is refused, keeps a command added later refused until someone decides.
+Most only touch this terminal. `/clear` and `/threads` are answered from
+Robin's own threads instead of the ones saved on this machine. Every other
+command reaches for dcode's own server, a local model, or files on this
+machine, none of which a Robin thread has. Listing what is allowed, not what
+is refused, keeps a command added later refused until someone decides.
 """
 
 _ACTIVE = ("pending", "running")
@@ -119,6 +129,7 @@ class RobinAgent(HostedAgent):
         thread: str | None = None,
         repo: str | None = None,
         leave_arguments: tuple[str, ...] = (),
+        thread_arguments: Callable[[str | None], tuple[str, ...]] | None = None,
     ) -> None:
         """Pair dcode's app with a Robin deployment.
 
@@ -128,10 +139,14 @@ class RobinAgent(HostedAgent):
             repo: GitHub repository, in `owner/repo` form, for new threads.
             leave_arguments: dcode arguments that reopen the session the person
                 came from, when they came from one on this machine.
+            thread_arguments: Builds the dcode arguments that open another
+                thread of this deployment, or a new one for `None`. Without
+                it, threads cannot be changed from inside the app.
         """
         self._client = client
         self._repo = repo
         self._leave_arguments = leave_arguments
+        self._thread_arguments = thread_arguments
         self._threads: dict[str, str] = {thread: thread} if thread else {}
         self._followed = thread
         self._opened = asyncio.Event()
@@ -173,6 +188,38 @@ class RobinAgent(HostedAgent):
     def desktop_app(self) -> str:
         """Bundle identifier of the Robin desktop app for macOS."""
         return _DESKTOP_APP
+
+    @override
+    def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:
+        """Build the dcode arguments that open another thread of this deployment.
+
+        Args:
+            thread: A Robin thread ID. `None` asks for a new thread.
+
+        Returns:
+            Arguments for a new dcode process, or `None` when this agent was
+                not told how its deployment is opened.
+        """
+        return self._thread_arguments(thread) if self._thread_arguments else None
+
+    @override
+    async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
+        """List the person's latest Robin threads, newest first.
+
+        A `RobinError` says Robin could not be reached, or did not answer with
+        a list.
+
+        Args:
+            thread_id: The open thread's ID as the app knows it.
+
+        Returns:
+            The threads Robin's own app would list for the person.
+        """
+        current = self.robin_thread(thread_id)
+        listed = [
+            _entry(summary, current=current) for summary in await self._client.threads()
+        ]
+        return [entry for entry in listed if entry is not None]
 
     @override
     async def thread_url(self, thread_id: str) -> str | None:
@@ -639,6 +686,70 @@ def _named(summary: dict[str, object], field: str) -> str:
     """
     value = summary.get(field)
     return value.strip() if isinstance(value, str) else ""
+
+
+def _entry(
+    summary: dict[str, object], *, current: str | None
+) -> HostedThreadEntry | None:
+    """Read one thread of Robin's list.
+
+    Args:
+        summary: A thread as Robin lists it.
+        current: The Robin thread the app has open, if it exists yet.
+
+    Returns:
+        The thread as the app lists it, or `None` for an entry without an ID
+            or one Robin's own app sets aside.
+    """
+    thread = _named(summary, "id")
+    if not thread or (thread != current and _set_aside(summary)):
+        return None
+    return HostedThreadEntry(
+        thread=thread,
+        title=_named(summary, "title") or "(untitled)",
+        repository=_named(summary, "repoFullName"),
+        updated=_changed(summary),
+        working=summary.get("status") == "running",
+        current=thread == current,
+    )
+
+
+def _set_aside(summary: dict[str, object]) -> bool:
+    """Tell whether Robin's own app leaves a thread out of its list by default.
+
+    It shows the threads a person is working in: not the ones they resolved,
+    and not the ones Slack or an automation started.
+
+    Args:
+        summary: A thread as Robin lists it.
+
+    Returns:
+        Whether the thread is one of those.
+    """
+    return (
+        summary.get("resolved") is True
+        or summary.get("source") in {"slack", "schedule"}
+        or summary.get("threadCategory") == "automation"
+    )
+
+
+def _changed(summary: dict[str, object]) -> datetime | None:
+    """Read when a thread last changed.
+
+    Args:
+        summary: A thread as Robin lists it.
+
+    Returns:
+        The time, which Robin counts in milliseconds, or `None` when it names
+            none that can be read.
+    """
+    updated = summary.get("updatedAt")
+    if isinstance(updated, bool) or not isinstance(updated, int | float):
+        return None
+    try:
+        return datetime.fromtimestamp(updated / 1000, tz=UTC)
+    except OverflowError, OSError, ValueError:
+        return None
 
 
 def _spent(summary: dict[str, object]) -> float | None:

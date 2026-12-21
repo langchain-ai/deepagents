@@ -83,7 +83,12 @@ from deepagents_code.app import (
     _ThreadsResumeTarget,
     _warn_discarded_goal_channels,
 )
-from deepagents_code.client.hosted_agent import HostedAgent, HostedThread
+from deepagents_code.client.hosted_agent import (
+    HostedAgent,
+    HostedError,
+    HostedThread,
+    HostedThreadEntry,
+)
 from deepagents_code.cold_cache import (
     CacheConfidence,
     CacheWriteBucket,
@@ -23143,6 +23148,27 @@ class TestOpenHostedThread:
         browser.assert_not_called()
 
 
+class _HostedWithThreads(_Hosted):
+    """A hosted thread whose service lists the person's other threads."""
+
+    def __init__(self, *, listed: object = None) -> None:
+        super().__init__()
+        self.listed = listed
+        """The threads the service lists, or the error it answers with."""
+
+    def thread_arguments(self, thread: str | None) -> tuple[str, ...] | None:
+        return ("elsewhere", "--thread", thread) if thread else ("elsewhere",)
+
+    async def recent_threads(self, thread_id: str) -> list[HostedThreadEntry]:
+        del thread_id
+        if isinstance(self.listed, Exception):
+            raise self.listed
+        return [
+            HostedThreadEntry(thread="s1", title="Open here", current=True),
+            HostedThreadEntry(thread="s2", title="Another"),
+        ]
+
+
 class _HostedFromASession(_Hosted):
     """A hosted thread that was opened from a session on this machine."""
 
@@ -23381,6 +23407,124 @@ class TestMoveBetweenThisMachineAndRobin:
 
         assert await _open(session, command, monkeypatch) == said
         assert session._relaunch is None
+        left.assert_not_called()
+
+
+class TestMoveBetweenThreadsOfAHostingService:
+    """`/threads` and `/clear` end a hosted session and start the next in its place."""
+
+    @staticmethod
+    async def _choose(
+        app: DeepAgentsApp, monkeypatch: pytest.MonkeyPatch, choice: str | None
+    ) -> tuple[list[object], MagicMock, AsyncMock]:
+        """Run `/threads` to its end, answering the list with `choice`."""
+        asked: list[object] = []
+        left = MagicMock()
+        said = AsyncMock()
+
+        async def ask(screen: object) -> str | None:  # noqa: RUF029 - replaces an async method
+            asked.append(screen)
+            return choice
+
+        monkeypatch.setattr(app, "_push_screen_wait", ask)
+        monkeypatch.setattr(app, "_mount_message", said)
+        monkeypatch.setattr(app, "notify", MagicMock())
+        monkeypatch.setattr(app, "exit", left)
+        await app._pick_hosted_thread("/threads", cast("Any", app._agent))
+        return asked, left, said
+
+    async def test_the_thread_chosen_from_the_services_list_is_opened(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.tui.modals.hosted_threads import HostedThreadsScreen
+
+        app = _hosted_app(_HostedWithThreads())
+
+        asked, left, _said = await self._choose(app, monkeypatch, "s2")
+
+        assert [type(screen) for screen in asked] == [HostedThreadsScreen]
+        assert app._relaunch == ("elsewhere", "--thread", "s2")
+        left.assert_called_once_with()
+
+    @pytest.mark.parametrize("choice", [None, "s1"])
+    async def test_closing_the_list_or_choosing_the_open_thread_stays_put(
+        self, monkeypatch: pytest.MonkeyPatch, choice: str | None
+    ) -> None:
+        app = _hosted_app(_HostedWithThreads())
+
+        _asked, left, _said = await self._choose(app, monkeypatch, choice)
+
+        assert app._relaunch is None
+        left.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("error", "said"),
+        [
+            (
+                HostedError("could not list your threads (HTTP 500)."),
+                "Elsewhere: could",
+            ),
+            (KeyError("id"), "Could not list your Elsewhere threads."),
+        ],
+    )
+    async def test_a_list_the_service_cannot_give_is_explained(
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception, said: str
+    ) -> None:
+        app = _hosted_app(_HostedWithThreads(listed=error))
+
+        asked, left, mounted = await self._choose(app, monkeypatch, "s2")
+
+        assert asked == []
+        assert str(mounted.await_args_list[-1].args[0]._content).startswith(said)
+        left.assert_not_called()
+
+    async def test_threads_lists_the_services_threads_not_this_machines(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_HostedWithThreads())
+        local = AsyncMock()
+        scheduled = MagicMock()
+        monkeypatch.setattr(app, "_show_thread_selector", local)
+        monkeypatch.setattr(app, "_schedule_off_message_pump", scheduled)
+
+        await app._handle_command("/threads")
+
+        local.assert_not_awaited()
+        scheduled.assert_called_once()
+        scheduled.call_args.args[0].close()
+
+    async def test_threads_takes_no_arguments_in_a_hosted_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_HostedWithThreads())
+
+        said = await _open(app, "/threads -r abc", monkeypatch)
+
+        assert said.startswith("In a Elsewhere thread, /threads takes no arguments.")
+
+    async def test_clear_starts_a_new_thread_in_the_service(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_HostedWithThreads())
+        left = MagicMock()
+        monkeypatch.setattr(app, "exit", left)
+
+        await app._handle_command("/clear")
+
+        assert app._relaunch == ("elsewhere",)
+        left.assert_called_once_with()
+
+    async def test_a_service_that_cannot_reopen_its_threads_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app = _hosted_app(_Hosted())
+        left = MagicMock()
+        monkeypatch.setattr(app, "exit", left)
+
+        said = await _open(app, "/clear", monkeypatch)
+
+        assert said == "This session cannot open another Elsewhere thread."
+        assert app._relaunch is None
         left.assert_not_called()
 
 

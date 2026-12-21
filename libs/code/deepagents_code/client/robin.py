@@ -19,6 +19,7 @@ from uuid import UUID
 import httpx
 from langgraph_sdk.client import LangGraphClient
 
+from deepagents_code.client.hosted_agent import HostedError
 from deepagents_code.integrations.langsmith_sign_in import LangSmithSignInError
 
 if TYPE_CHECKING:
@@ -32,7 +33,7 @@ for less than that is never sent expired.
 """
 
 
-class RobinError(RuntimeError):
+class RobinError(HostedError):
     """A user-facing error from the Robin client."""
 
 
@@ -371,6 +372,33 @@ class RobinClient:
         except httpx.HTTPError, ValueError:
             return {}
         return summary if isinstance(summary, dict) else {}
+
+    async def threads(self) -> list[dict[str, object]]:
+        """Read the person's latest threads, as Robin's own app lists them.
+
+        Returns:
+            A summary of each thread, newest first.
+
+        Raises:
+            RobinError: Robin could not be reached, or did not answer with a
+                list.
+        """
+        try:
+            response = await self._http.get("threads")
+            response.raise_for_status()
+            listed = response.json()
+        except httpx.HTTPStatusError as exc:
+            msg = f"could not list your threads (HTTP {exc.response.status_code})."
+            raise RobinError(msg) from exc
+        except SignInLostError as exc:
+            raise RobinError(str(exc)) from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            msg = "could not be reached to list your threads."
+            raise RobinError(msg) from exc
+        if not isinstance(listed, list):
+            msg = "did not answer with a list of threads."
+            raise RobinError(msg)
+        return [summary for summary in listed if isinstance(summary, dict)]
 
     async def thread_url(self, thread: str) -> str:
         """Build the link that opens a thread in the deployment's web app.

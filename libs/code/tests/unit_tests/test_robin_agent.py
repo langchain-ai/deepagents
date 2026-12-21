@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -12,7 +13,7 @@ import httpx
 import pytest
 
 from deepagents_code.auto_mode import USER_PROMPT_METADATA_KEY
-from deepagents_code.client.hosted_agent import HostedThread
+from deepagents_code.client.hosted_agent import HostedThread, HostedThreadEntry
 from deepagents_code.client.robin import RobinClient, RobinError
 from deepagents_code.client.robin_agent import RobinAgent
 from deepagents_code.event_bus import ExternalEvent
@@ -93,6 +94,8 @@ class _Robin:
             "costUsd": 0.42,
             "traceUrl": "https://smith.example.com/o/workspace/trace/1",
         }
+        self.listed: tuple[int, object] = (200, [])
+        """The status and body Robin answers a request for the person's threads."""
 
     def elsewhere(self, run_id: str, asked: str, *, status: str) -> dict[str, Any]:
         """Describe a run another client started with `asked`."""
@@ -143,6 +146,9 @@ class _Robin:
             case "GET", "desktop/environments":
                 named = {"dashboard_link_base_url": self.pages}
                 return httpx.Response(200, json=named)
+            case "GET", "threads":
+                status, listed = self.listed
+                return httpx.Response(status, json=listed)
             case "POST", "threads":
                 self.created.append(json.loads(request.content))
                 return httpx.Response(201, json={"thread_id": _THREAD})
@@ -309,7 +315,9 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
         ("/help", "command", False),
         ("/THEME dark", "command", False),
         ("/model", "command", True),
-        ("/threads", "command", True),
+        ("/threads", "command", False),
+        ("/clear", "command", False),
+        ("/force-clear", "command", True),
         ("ls", "shell", True),
         ("ls", "shell_incognito", True),
         ("/open desktop", "command", False),
@@ -336,6 +344,7 @@ async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
         }
 
     assert {"/open", "/local", "/trace", "/help", "/quit", "/theme"} <= offered
+    assert {"/threads", "/clear"} <= offered
     assert not {"/model", "/goal", "/offload", "/yolo", "/mcp", "/robin"} & offered
 
 
@@ -358,6 +367,124 @@ async def test_a_new_thread_already_says_which_repository_it_was_opened_for() ->
         assert await agent.describe("dcode-thread") == HostedThread(
             repository="org/repo"
         )
+
+
+async def test_the_persons_threads_are_listed_as_robin_lists_them() -> None:
+    other = str(UUID(int=2))
+    robin = _Robin()
+    robin.listed = (
+        200,
+        [
+            {
+                "id": _THREAD,
+                "title": "Fix the flaky test",
+                "repoFullName": "org/repo",
+                "status": "running",
+                "updatedAt": 1_700_000_000_000,
+            },
+            # What Robin leaves out, or fills with something unreadable, is
+            # simply not shown.
+            {"id": other, "title": "", "status": "idle", "updatedAt": "today"},
+            {"title": "A thread with no ID cannot be opened"},
+            "not a thread",
+        ],
+    )
+    async with _agent(robin) as agent:
+        listed = await agent.recent_threads(_THREAD)
+
+    assert listed == [
+        HostedThreadEntry(
+            thread=_THREAD,
+            title="Fix the flaky test",
+            repository="org/repo",
+            updated=datetime.fromtimestamp(1_700_000_000, tz=UTC),
+            working=True,
+            current=True,
+        ),
+        HostedThreadEntry(thread=other, title="(untitled)"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "set_aside",
+    [
+        {"resolved": True},
+        {"source": "slack"},
+        {"source": "schedule"},
+        {"threadCategory": "automation"},
+    ],
+)
+async def test_threads_robins_own_list_sets_aside_are_left_out(
+    set_aside: dict[str, object],
+) -> None:
+    other = str(UUID(int=2))
+    robin = _Robin()
+    robin.listed = (
+        200,
+        [
+            # The open thread is listed whatever started it.
+            {"id": _THREAD, "title": "Open here", **set_aside},
+            {"id": other, "title": "Set aside", **set_aside},
+            {"id": str(UUID(int=3)), "title": "Kept", "source": "dashboard"},
+        ],
+    )
+    async with _agent(robin) as agent:
+        listed = await agent.recent_threads(_THREAD)
+
+    assert [entry.title for entry in listed] == ["Open here", "Kept"]
+
+
+async def test_no_listed_thread_is_the_open_one_before_the_first_message() -> None:
+    robin = _Robin()
+    robin.listed = (200, [{"id": _THREAD, "title": "Fix the flaky test"}])
+    async with _agent(robin, thread=None) as agent:
+        (listed,) = await agent.recent_threads("dcode-thread")
+
+    assert not listed.current
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        ((500, {"detail": "down"}), "could not list your threads (HTTP 500)."),
+        ((200, {"items": []}), "did not answer with a list of threads."),
+    ],
+)
+async def test_a_list_robin_cannot_give_says_why(
+    answer: tuple[int, object], said: str
+) -> None:
+    robin = _Robin()
+    robin.listed = answer
+    async with _agent(robin) as agent:
+        with pytest.raises(RobinError) as refused:
+            await agent.recent_threads(_THREAD)
+
+    assert str(refused.value) == said
+
+
+async def test_another_thread_opens_the_way_the_session_was_told() -> None:
+    def another(thread: str | None) -> tuple[str, ...]:
+        return ("robin", "https://robin.example.com", "--thread", thread or "new")
+
+    async with httpx.AsyncClient(
+        base_url=_API, transport=httpx.MockTransport(_Robin())
+    ) as http:
+        told = RobinAgent(RobinClient(http), thread_arguments=another)
+        untold = RobinAgent(RobinClient(http))
+
+        assert told.thread_arguments("t2") == (
+            "robin",
+            "https://robin.example.com",
+            "--thread",
+            "t2",
+        )
+        assert told.thread_arguments(None) == (
+            "robin",
+            "https://robin.example.com",
+            "--thread",
+            "new",
+        )
+        assert untold.thread_arguments("t2") is None
 
 
 async def test_a_thread_is_described_as_robin_lists_it() -> None:

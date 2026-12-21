@@ -11,6 +11,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from langchain.agents.middleware import tool_search
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool, tool
 
@@ -32,8 +33,6 @@ if TYPE_CHECKING:
 
     from langchain_core.language_models import BaseChatModel
     from langgraph.graph.state import CompiledStateGraph
-
-tool_search = pytest.importorskip("langchain.agents.middleware.tool_search")
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:The class `BM25ToolRetriever` is in beta:langchain_core._api.LangChainBetaWarning"),

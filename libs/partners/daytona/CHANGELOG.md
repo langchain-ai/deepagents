@@ -2,6 +2,17 @@
 
 # Changelog
 
+## [0.0.10](https://github.com/langchain-ai/deepagents/compare/langchain-daytona==0.0.9...langchain-daytona==0.0.10) (2026-12-12)
+
+### Bug Fixes
+
+- Raised minimum dependency versions to exclude orjson ([#8346](https://github.com/langchain-ai/deepagents/pull/8346)).
+
+### Dependencies
+
+- `daytona`: `>=0.197.0` → `>=0.197.0,<1`
+- `deepagents`: `>=0.7.0,<0.8.0` → `>=0.7.49,<0.8.0`
+
 ## [0.0.9](https://github.com/langchain-ai/deepagents/compare/langchain-daytona==0.0.8...langchain-daytona==0.0.9) (2026-10-23)
 
 ### Bug Fixes

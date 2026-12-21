@@ -1185,3 +1185,79 @@ def test_multiline_html_comment_stripped_from_memory(tmp_path: Path) -> None:
     assert "line two of comment" not in injected
     assert "preamble" in injected
     assert "postamble" in injected
+
+
+def _inject_memory(tmp_path: Path, content: str) -> str:
+    source = str(tmp_path / "AGENTS.md")
+    middleware = MemoryMiddleware(
+        backend=FilesystemBackend(),
+        sources=[source],
+        system_prompt="{agent_memory}",
+    )
+    request = ModelRequest(
+        model=_fake_anthropic(),
+        messages=[HumanMessage(content="hi")],
+        system_message=SystemMessage(content="base"),
+        state={"messages": [], "memory_contents": {source: content}},  # type: ignore[typeddict-unknown-key]
+    )
+    result = middleware.modify_request(request)
+    return _system_blocks(result.system_message)[-1].get("text", "")
+
+
+@pytest.mark.parametrize(
+    ("content", "kept"),
+    [
+        pytest.param("Never write `<!-- x -->` in JSX.", "`<!-- x -->`", id="inline-span"),
+        pytest.param(
+            "Comments open with `<!--` and close with `-->`.",
+            "open with `<!--` and close with `-->`.",
+            id="opener-and-closer-in-separate-spans",
+        ),
+        pytest.param("Use `` `<!--` `` literally.", "`` `<!--` ``", id="double-backtick-span"),
+        pytest.param(
+            "```html\n<!-- generated: do not edit -->\n<div></div>\n```",
+            "<!-- generated: do not edit -->",
+            id="backtick-fence",
+        ),
+        pytest.param("~~~\n<!-- header -->\n~~~", "<!-- header -->", id="tilde-fence"),
+        pytest.param(
+            "- step\n    ```bash\n    grep -v '<!--' notes.md\n    ```",
+            "grep -v '<!--' notes.md",
+            id="fence-nested-in-list-item",
+        ),
+        pytest.param("```\n<!-- unclosed fence\nstill code -->", "still code -->", id="unclosed-fence"),
+    ],
+)
+def test_html_comment_syntax_inside_markdown_code_is_kept(tmp_path: Path, content: str, kept: str) -> None:
+    """Comment syntax inside Markdown code is literal text, not a comment."""
+    injected = _inject_memory(tmp_path, "<!-- authoring note -->\n" + content)
+
+    assert kept in injected
+    assert "authoring note" not in injected
+
+
+def test_comment_opener_in_code_does_not_swallow_later_instructions(tmp_path: Path) -> None:
+    """A `<!--` in code must not pair with a later `-->` and drop the text between."""
+    injected = _inject_memory(
+        tmp_path,
+        'Filter with `grep -v "<!--"`.\n'
+        "## Required Workflow\n"
+        "- Always run `pnpm test` before committing.\n"
+        "<!-- deepagents:onboarding-name:start -->\n"
+        "- Never push directly to `main`.\n"
+        "<!-- deepagents:onboarding-name:end -->\n",
+    )
+
+    assert "## Required Workflow" in injected
+    assert "Always run `pnpm test` before committing." in injected
+    assert "Never push directly to `main`." in injected
+    assert "onboarding-name" not in injected
+
+
+def test_triple_backtick_inline_span_at_line_start_is_not_a_fence(tmp_path: Path) -> None:
+    """A line-leading inline span with backticks after it must not open a fence and keep later comments."""
+    injected = _inject_memory(tmp_path, "```py``` is the syntax\n<!-- authoring note -->\nmore\n")
+
+    assert "```py``` is the syntax" in injected
+    assert "more" in injected
+    assert "authoring note" not in injected

@@ -2,34 +2,52 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 import pytest
-from anthropic import AsyncAnthropic
+from deepagents.backends import FilesystemBackend
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_anthropic import ChatAnthropic
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.runnables.config import ensure_config
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
+from langgraph.constants import TAG_NOSTREAM
 from pydantic import Field
 
 from deepagents_talon.background import _IN_SUBAGENT
 from deepagents_talon.channels.base import ChannelExposure
+from deepagents_talon.clock import current_time
 from deepagents_talon.host import TalonHost
 from deepagents_talon.interfaces import AgentRequest, ChannelMessage
 from deepagents_talon.model_selection import (
     ACTIVE_MODEL,
     SelectedModelSummarization,
+    _summarization_middleware,
     discover_models,
 )
+from deepagents_talon.planner import (
+    PLANNER_HOME_CHECK,
+    PlannerGoalsMiddleware,
+    PlannerHomeMiddleware,
+)
 from deepagents_talon.runtime import DeepAgentRuntime, _resolve_model_from_env
+from deepagents_talon.subagents import prepare_subagents
 from tests.conftest import RecordingChannel
 from tests.test_host import BlockingAgent, _config, _wait_for_request
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
+
+    from langchain_core.language_models import BaseChatModel
+    from langchain_core.runnables import RunnableConfig
 
 
 class ReplyModel(FakeMessagesListChatModel):
@@ -84,6 +102,24 @@ async def test_switch_applies_to_new_conversations(tmp_path: Path) -> None:
         assert await _turn_model(host, agent, channel, "elsewhere") == "other:two"
         await host.receive_message(channel, _from("op", "/model other:one", "elsewhere"))
         assert await _turn_model(host, agent, channel, "third-thread") == "other:one"
+    finally:
+        await host.stop()
+
+
+_SLACK_FOOTER = "\n*Sent using* <@U0ABFK68KT6|Claude>"
+"""Attribution a Slack app appends below a message it posts for a user."""
+
+
+async def test_trailing_lines_are_not_part_of_the_argument(tmp_path: Path) -> None:
+    agent, channel = SelectableAgent(), _operator_channel()
+    host = TalonHost(config=_config(tmp_path), agent=agent, channels=[channel])
+    await host.start()
+    try:
+        await host.receive_message(channel, _from("op", "/model" + _SLACK_FOOTER))
+        assert channel.sent[-1][1].startswith("All chats use ")
+
+        await host.receive_message(channel, _from("op", "/model other:two" + _SLACK_FOOTER))
+        assert channel.sent[-1] == ("chat", "All chats now use other:two.")
     finally:
         await host.stop()
 
@@ -202,13 +238,13 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def _runtime(tmp_path: Path, **kwargs: object) -> DeepAgentRuntime:
+def _runtime(tmp_path: Path, **kwargs: Any) -> DeepAgentRuntime:
+    kwargs.setdefault("memory", ())
     return DeepAgentRuntime(
         model="test:primary",
         assistant_dir=tmp_path,
         include_web_tools=False,
         skills=(),
-        memory=(),
         **kwargs,
     )
 
@@ -564,7 +600,7 @@ def _summarization(
         builds.append(model)
         return _FakeSummarizer(model)
 
-    monkeypatch.setattr("deepagents_talon.model_selection.create_summarization_middleware", build)
+    monkeypatch.setattr("deepagents_talon.model_selection._summarization_middleware", build)
     middleware = SelectedModelSummarization(lambda: cast("Any", "startup"), cast("Any", None))
     return middleware, builds
 
@@ -593,6 +629,117 @@ def test_summarizer_follows_the_selected_model_and_is_built_once(
     assert builds == [selected, "startup"]
 
 
+def _compaction(tmp_path: Path, summaries: list[str]) -> tuple[Any, ModelRequest[Any]]:
+    model = ReplyModel(responses=[AIMessage(content=text) for text in summaries])
+    model.profile = {"max_input_tokens": 100_000}
+    middleware = _summarization_middleware(model, FilesystemBackend(root_dir=tmp_path))
+    history = [
+        HumanMessage(content=f"turn {index} " + "word " * 8_000, id=f"m{index}")
+        for index in range(10)
+    ]
+    request = ModelRequest(
+        model=model,
+        messages=history,
+        system_message=SystemMessage(content="agent instructions"),
+        tools=[{"name": "t", "description": "d", "input_schema": {"type": "object"}}],
+        state=cast("Any", {"messages": history}),
+        runtime=cast("Any", SimpleNamespace(context=None, store=None, stream_writer=None)),
+    )
+    return middleware, request
+
+
+async def test_summary_reuses_the_agent_prompt_prefix(tmp_path: Path) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    sent: list[ModelRequest[Any]] = []
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        reply = "the summary" if len(sent) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    await middleware.awrap_model_call(request, handler)
+
+    fork, main = sent
+    assert fork.system_message == request.system_message
+    assert fork.tools == request.tools
+    *history, instructions = fork.messages
+    assert history == request.messages[: len(history)]
+    assert "Do not call any tools" in instructions.text
+    assert "the summary" in main.messages[0].text
+
+
+async def test_summary_call_is_tagged_nostream_without_internal_call_metadata(
+    tmp_path: Path,
+) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    configs: list[RunnableConfig] = []
+
+    async def handler(_seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        configs.append(ensure_config())
+        reply = "the summary" if len(configs) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    await middleware.awrap_model_call(request, handler)
+
+    summary, main = configs
+    assert TAG_NOSTREAM in summary["tags"]
+    assert summary["metadata"]["lc_source"] == "summarization"
+    assert "lc_internal_call" not in summary["metadata"]
+    assert TAG_NOSTREAM not in main["tags"]
+
+
+async def test_summary_falls_back_when_the_agent_calls_a_tool(tmp_path: Path) -> None:
+    middleware, request = _compaction(tmp_path, ["standalone summary"])
+    sent: list[ModelRequest[Any]] = []
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        call = {"name": "t", "args": {}, "id": "call"}
+        reply = AIMessage(content="", tool_calls=[call]) if len(sent) == 1 else AIMessage("ok")
+        return ModelResponse(result=[reply])
+
+    await middleware.awrap_model_call(request, handler)
+
+    assert "standalone summary" in sent[-1].messages[0].text
+
+
+@pytest.mark.parametrize("home", [False, True], ids=["planner", "home"])
+async def test_summary_instructions_stay_last_with_planner_goals(
+    tmp_path: Path, *, home: bool
+) -> None:
+    middleware, request = _compaction(tmp_path, [])
+    goals = tmp_path / "planner" / "GOALS.md"
+    goals.parent.mkdir()
+    goals.write_text("- Ship planner\n", encoding="utf-8")
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=False)
+    planner_type = PlannerHomeMiddleware if home else PlannerGoalsMiddleware
+    planner = planner_type(backend=backend, goals_path=str(goals))
+    sent: list[ModelRequest[Any]] = []
+
+    async def model(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        sent.append(seen)
+        reply = "the summary" if len(sent) == 1 else "done"
+        return ModelResponse(result=[AIMessage(content=reply)])
+
+    async def handler(seen: ModelRequest[Any]) -> ModelResponse[Any]:
+        return await planner.awrap_model_call(seen, model)
+
+    token = PLANNER_HOME_CHECK.set(lambda: True)
+    try:
+        response = await middleware.awrap_model_call(request, handler)
+    finally:
+        PLANNER_HOME_CHECK.reset(token)
+
+    fork, main = sent
+    assert "Do not call any tools" in fork.messages[-1].text
+    assert not any("planner_goals" in message.text for message in fork.messages)
+    assert fork.system_message == main.system_message
+    assert "Ship planner" in main.messages[-1].text
+    assert main.messages[-2].id == "m9"
+    assert "the summary" in main.messages[0].text
+    assert response.model_response.result[0] == main.messages[-1]
+
+
 def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) -> None:
     middleware, _builds = _summarization(monkeypatch)
     token = _IN_SUBAGENT.set(True)
@@ -605,54 +752,69 @@ def test_subagents_keep_the_startup_summarizer(monkeypatch: pytest.MonkeyPatch) 
     assert isinstance(request, _Request)
 
 
-@pytest.mark.usefixtures("discovered")
-@pytest.mark.parametrize("provider", ["anthropic", "openai", "baseten", "gateway"])
-async def test_selected_model_request_cache_lifetime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
-) -> None:
-    requests: list[dict[str, Any]] = []
-
+@asynccontextmanager
+async def _cache_model(
+    provider: str, requests: list[dict[str, Any]], *, call_tool: bool = False
+) -> AsyncIterator[BaseChatModel]:
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
         if provider == "anthropic":
+            first = call_tool and len(requests) == 1
+            action = {"type": "tool_use", "id": "t", "name": "current_time", "input": {}}
             body = {
                 "id": "msg_test",
                 "type": "message",
                 "role": "assistant",
                 "model": "test-model",
-                "content": [{"type": "text", "text": "done"}],
-                "stop_reason": "end_turn",
-                "usage": {"input_tokens": 10, "output_tokens": 1},
+                "content": [action if first else {"type": "text", "text": "done"}],
+                "stop_reason": "tool_use" if first else "end_turn",
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 1,
+                    "cache_creation_input_tokens": 20 if first else 0,
+                    "cache_read_input_tokens": 0 if first else 15,
+                },
             }
+        elif provider == "gemini":
+            content = {"role": "model", "parts": [{"text": "done"}]}
+            body = {"candidates": [{"content": content, "finishReason": "STOP"}]}
         else:
-            body = {
-                "id": "chat_test",
-                "model": "test-model",
-                "choices": [
-                    {
-                        "message": {"role": "assistant", "content": "done"},
-                        "finish_reason": "stop",
-                        "index": 0,
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
-            }
+            message = {"role": "assistant", "content": "done"}
+            choice = {"index": 0, "message": message, "finish_reason": "stop"}
+            body = {"model": "test-model", "choices": [choice]}
         return httpx.Response(200, json=body)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        selected = (
-            ChatAnthropic(model="test-model", api_key="test")
-            if provider == "anthropic"
-            else ChatOpenAI(
+    transport = httpx.MockTransport(respond)
+    async with httpx.AsyncClient(transport=transport) as client:
+        if provider == "anthropic":
+            yield ChatAnthropic(model="test-model", api_key="test", http_async_client=client)
+        elif provider == "gemini":
+            yield ChatGoogleGenerativeAI(
+                model="test-model",
+                api_key="test",
+                client_args={"transport": transport},
+                vertexai=False,
+            )
+        else:
+            yield ChatOpenAI(
                 model="test-model",
                 api_key="test",
                 http_async_client=client,
                 base_url=f"https://{provider}.example/v1",
                 use_responses_api=False,
             )
-        )
-        if isinstance(selected, ChatAnthropic):
-            selected._async_client = AsyncAnthropic(api_key="test", http_client=client)
+
+
+@pytest.mark.usefixtures("discovered")
+@pytest.mark.parametrize(
+    "memory_text", [None, "Prefers short answers."], ids=["no-memory", "memory"]
+)
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "baseten", "gateway"])
+async def test_selected_model_request_cache_lifetime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, memory_text: str | None
+) -> None:
+    requests: list[dict[str, Any]] = []
+    async with _cache_model(provider, requests) as selected:
         models = {
             "test:primary": ReplyModel(responses=[AIMessage(content="primary")]),
             "test:alt": selected,
@@ -661,7 +823,12 @@ async def test_selected_model_request_cache_lifetime(
             "deepagents_talon.runtime._resolve_model_from_env",
             lambda model, *_args, **_kwargs: models[model],
         )
-        runtime = _runtime(tmp_path)
+        memory: tuple[str, ...] = ()
+        if memory_text is not None:
+            source = tmp_path / "memory.md"
+            source.write_text(memory_text)
+            memory = (str(source),)
+        runtime = _runtime(tmp_path, memory=memory)
         await runtime.start()
         try:
             result = await runtime.invoke(AgentRequest("a", "hi", model="test:alt"))
@@ -676,5 +843,97 @@ async def test_selected_model_request_cache_lifetime(
         assert payload["cache_control"] == control
         assert payload["system"][-1]["cache_control"] == control
         assert payload["tools"][-1]["cache_control"] == control
+        # Anthropic rejects a 1h breakpoint after a 5m one, so every marker must match.
+        markers = [
+            block["cache_control"]
+            for block in [*payload["tools"], *payload["system"]]
+            if "cache_control" in block
+        ]
+        assert all(marker == control for marker in markers)
+        if memory_text is not None:
+            assert memory_text in json.dumps(payload["system"])
     else:
         assert "cache_control" not in json.dumps(payload)
+
+
+class _Usage(UsageMetadataCallbackHandler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.roles: list[str] = []
+
+    def on_chat_model_start(
+        self, *_args: object, metadata: dict[str, Any] | None = None, **_kwargs: object
+    ) -> None:
+        self.roles.append((metadata or {}).get("talon_agent", "unknown"))
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "gemini"])
+async def test_worker_cache_prefix_and_usage(tmp_path: Path, provider: str) -> None:
+    requests: list[dict[str, Any]] = []
+    usage = _Usage()
+    async with _cache_model(provider, requests, call_tool=True) as model:
+        model.callbacks = [usage]
+        clock = current_time.model_copy(update={"name": "clock"})
+        for assignment, tools in (
+            ("Check A", [current_time, clock]),
+            ("Check B", [clock, current_time]),
+        ):
+            spec = {
+                "name": "worker",
+                "description": "Check",
+                "system_prompt": "Help.",
+                "tools": tools,
+            }
+            prepared, _ = prepare_subagents([spec], model, interrupt_on={})
+            await prepared[0]["runnable"].ainvoke({"messages": [("user", assignment)]})
+        if provider != "anthropic":
+            assert len(requests) == 2
+            assert "cache_control" not in json.dumps(requests)
+            return
+        runtime = DeepAgentRuntime(model=model, assistant_dir=tmp_path, env={})
+        await runtime.start()
+        try:
+            await runtime.invoke(AgentRequest("chat", "Hello"))
+            await runtime.invoke_planner(AgentRequest("planner", "Wake"))
+        finally:
+            await runtime.stop()
+
+    first, followup, fresh, main, planner = requests
+    assert first["tools"] == followup["tools"] == fresh["tools"]
+    assert first["system"] == followup["system"] == fresh["system"]
+    assert first["messages"] == followup["messages"][:1]
+    assert first["messages"] != fresh["messages"]
+    assert first["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+    assert main["cache_control"] == planner["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert usage.roles == ["worker", "worker", "worker", "main", "planner"]
+    details = usage.usage_metadata["test-model"]["input_token_details"]
+    assert details["cache_creation"] == 20
+    assert details["cache_read"] == 60
+
+
+async def test_idle_compaction_saves_inline_photos_it_summarizes(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    class Model(FakeMessagesListChatModel):
+        async def ainvoke(self, prompt: object, *_args: object, **_kwargs: object) -> AIMessage:
+            prompts.append(str(prompt))
+            return AIMessage("summary")
+
+    model = Model(responses=[], profile={"max_input_tokens": 1_000})
+    backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+    photo = {"type": "image", "base64": "aGVsbG8=", "mime_type": "image/png"}
+    words = "word " * 300
+    state = {
+        "messages": [
+            HumanMessage(content=[{"type": "text", "text": words}, photo]),
+            AIMessage("ok"),
+            HumanMessage(words),
+            AIMessage("ok"),
+        ]
+    }
+
+    update = await SelectedModelSummarization(lambda: model, backend).acompact(state)
+
+    assert update is not None
+    rendered = prompts[0].rsplit("<messages>", 1)[-1]
+    assert '<image url="' in rendered

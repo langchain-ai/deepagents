@@ -8,7 +8,7 @@ from uuid import uuid4
 from deepagents.backends import CompositeBackend
 from deepagents.backends.protocol import WriteResult
 from deepagents.middleware.filesystem import FilesystemMiddleware, _routes_to_state_backend
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -44,6 +44,8 @@ class _TaskArchives(CompositeBackend):
 
 class ToolResultPaging(AgentMiddleware):
     """Delegate eviction and reads to the SDK, exposing only this task's archives."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
 
     def __init__(self, backend: BackendProtocol, *, has_reader: bool) -> None:
         """Keep any explicitly attached reader available for its usual paths."""

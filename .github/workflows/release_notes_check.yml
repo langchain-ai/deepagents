@@ -38,6 +38,9 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && 'curated release notes' || 'Refresh curated release notes check' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      reapply-pr: ${{ steps.validate.outputs.reapply_pr }}
+      reapply-head: ${{ steps.validate.outputs.reapply_head }}
     steps:
       - name: Checkout trusted validator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,6 +113,15 @@ jobs:
                 ? `the ${result.component} ${result.version} release PR`
                 : `PR #${number}`;
               core.info(`Curated release-note state for ${target}: ${result.status}.`);
+              // A release-please sync (the dispatch path) rebuilt the branch over an
+              // applied draft that is otherwise still valid. The `reapply` job
+              // re-applies it instead of waiting for a maintainer to repeat
+              // `@release-bot apply`; that apply refreshes this check on its new head.
+              const reapplying = context.eventName === 'workflow_dispatch' && result.reapply === true;
+              if (reapplying) {
+                core.setOutput('reapply_head', pr.head.sha);
+                core.setOutput('reapply_pr', String(number));
+              }
               if (refreshCheck !== null) {
                 // 'not-applicable' means the PR is no longer the release branch, so
                 // the gate isn't required — treat it as passing, matching the
@@ -124,10 +136,14 @@ jobs:
                   output: {
                     title: passing.has(result.status)
                       ? `Curated release notes are valid for ${target}`
-                      : result.status === 'unapplied'
+                      : reapplying
+                        ? `Re-applying curated release notes for ${target}`
+                        : result.status === 'unapplied'
                         ? `Curated release notes are ready for review for ${target}`
                         : `Curated release notes need attention for ${target}`,
-                    summary: result.status === 'unapplied'
+                    summary: reapplying
+                      ? 'release-please rebuilt the release branch over the applied notes. Re-applying the same reviewed draft automatically; this check refreshes when that finishes. If it does not, run `@release-bot apply`.'
+                      : result.status === 'unapplied'
                       ? [
                           result.draftCommentUrl
                             ? `Review the [bot-authored draft](${result.draftCommentUrl}), then run:`
@@ -191,3 +207,36 @@ jobs:
               // Never fail the finalizer itself; the required check stays red either way.
               core.warning(`Could not finalize the interrupted refresh check: ${error instanceof Error ? error.message : String(error)}`);
             }
+
+  # Separate job so only the release-please sync path (workflow_dispatch from
+  # main) holds `actions: write`; pull_request runs execute the PR's own YAML.
+  # release_notes.yml re-checks the PR head against `head` and skips if the
+  # branch moved again, so a stale dispatch cannot apply to an unvalidated state.
+  reapply:
+    name: Re-apply curated release notes
+    needs: curated-release-notes
+    # The check job fails in exactly the state that needs a re-apply (the gate is
+    # red until it lands), so `!cancelled()` replaces the implicit success() gate.
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' &&
+      needs.curated-release-notes.outputs.reapply-head != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch re-apply
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ needs.curated-release-notes.outputs.reapply-pr }}
+          PR_HEAD: ${{ needs.curated-release-notes.outputs.reapply-head }}
+        with:
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo,
+              workflow_id: 'release_notes.yml',
+              ref: 'main',
+              inputs: { pr_number: process.env.PR_NUMBER, head: process.env.PR_HEAD },
+            });
+            core.info(`Dispatched an automatic re-apply for PR #${process.env.PR_NUMBER} at ${process.env.PR_HEAD}.`);

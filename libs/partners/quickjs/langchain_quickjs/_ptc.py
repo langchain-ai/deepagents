@@ -429,22 +429,25 @@ def uses_injected_tool_call_id(tool: Any) -> bool:
 
 TOOLS_CALL = "__tools_call"
 TOOLS_NAMES = "__tools_names"
+TOOLS_HAS = "__tools_has"
 
 
 def render_tools_namespace() -> str:
     """Return JS that defines `globalThis.tools` as a proxy over the host.
 
-    Python owns the tool map: a call is `__tools_call(name, input)` and the
-    installed names come from `__tools_names()`, so changing the tool set
-    never touches the guest. Any other name, including inherited
-    `Object.prototype` members, reads from a plain object.
+    Python owns the tool map: a call is `__tools_call(name, input)`,
+    `__tools_has(name)` says whether a name is a tool, and the listed names
+    come from `__tools_names()`, so changing the tool set never touches the
+    guest. Any other name, including inherited `Object.prototype` members,
+    reads from a plain object.
     """
     call = json.dumps(TOOLS_CALL)
     names = json.dumps(TOOLS_NAMES)
+    has = json.dumps(TOOLS_HAS)
     return (
         f"{{ const fn = (name) => (input) => globalThis[{call}](name, input);"
         " const has = (name) => typeof name === 'string'"
-        f" && globalThis[{names}]().includes(name);"
+        f" && globalThis[{has}](name);"
         " globalThis.tools = new Proxy({}, {"
         " get(target, name) {"
         " return has(name) ? fn(name) : Reflect.get(target, name); },"

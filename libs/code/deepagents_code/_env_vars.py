@@ -77,6 +77,20 @@ Values outside 1-900 seconds are ignored in favor of the next config source.
 Also settable via `[mcp].tool_timeout` in config.toml.
 """
 
+MCP_STARTUP_TIMEOUT = "DEEPAGENTS_CODE_MCP_STARTUP_TIMEOUT"
+"""Seconds one MCP server may take to connect and list its tools.
+
+Counted per server from when it starts connecting. A per-server `startupTimeout`
+in the MCP config overrides it. Values outside 1-600 seconds are ignored in
+favor of the next config source. Also settable via `[mcp].startup_timeout` in
+config.toml.
+
+Interactive launches don't wait for discovery, so any value is honored there.
+Headless, sandbox and extension launches still wait up to 60 seconds for the
+agent, and a remote workspace bind waits up to 300 seconds, so longer limits
+only help interactive sessions.
+"""
+
 ASK_ABOUT_SELECTION = "DEEPAGENTS_CODE_ASK_ABOUT_SELECTION"
 """Show "Ask about this" when conversation text is selected.
 
@@ -496,6 +510,7 @@ Set to a truthy value to bring the standalone integrations screen back into the
 flow. Parsed by `is_env_truthy`: accepts `1`, `true`, `yes`, `on` as enabled.
 """
 
+MCP_TOOL_SEARCH_DISPATCH = "DEEPAGENTS_CODE_MCP_TOOL_SEARCH_DISPATCH"
 PROVIDER_TOOL_SEARCH = "DEEPAGENTS_CODE_PROVIDER_TOOL_SEARCH"
 """Toggle native MCP tool discovery on verified endpoints (defaults to on)."""
 

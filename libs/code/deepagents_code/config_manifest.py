@@ -75,7 +75,7 @@ INTERPRETER_ENABLE_DEFAULT = True
 INTERPRETER_TIMEOUT_SECONDS_DEFAULT = 5.0
 INTERPRETER_MEMORY_LIMIT_MB_DEFAULT = 64
 INTERPRETER_MAX_PTC_CALLS_DEFAULT = 256
-INTERPRETER_MAX_RESULT_CHARS_DEFAULT = 4000
+INTERPRETER_MAX_RESULT_CHARS_DEFAULT = 40_000
 INTERPRETER_PTC_DEFAULT: str | bool | list[str] = "safe"
 INTERPRETER_PTC_ACKNOWLEDGE_UNSAFE_DEFAULT = False
 
@@ -112,6 +112,15 @@ MCP_TOOL_TIMEOUT_FLOOR = 1.0
 
 MCP_TOOL_TIMEOUT_CEILING = 900.0
 """Largest accepted MCP tool-call timeout."""
+
+MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT = 30.0
+"""Default per-server deadline for connecting and listing tools."""
+
+MCP_STARTUP_TIMEOUT_FLOOR = 1.0
+"""Smallest accepted per-server MCP discovery deadline."""
+
+MCP_STARTUP_TIMEOUT_CEILING = 600.0
+"""Largest accepted per-server MCP discovery deadline."""
 
 RECURSION_LIMIT_FLOOR = 25
 """Smallest `recursion_limit` accepted from managed config, the env var, or TOML.
@@ -947,33 +956,6 @@ def _coerce_toml(
     return _INVALID
 
 
-def _resolve_theme(toml_data: dict[str, Any], *, source: str) -> tuple[str, str] | None:
-    """Resolve a theme from one TOML layer.
-
-    Returns:
-        Theme and source, or `None` when unset or invalid.
-    """
-    from deepagents_code.configuration.providers import ranked_theme_toml_value
-    from deepagents_code.configuration.types import (
-        Found,
-        Invalid,
-        ProviderHealth,
-        ProviderStatus,
-    )
-
-    provider = ranked_theme_toml_value(
-        toml_data,
-        rank=0,
-        durable=True,
-        status=ProviderStatus(source, None, ProviderHealth.OK),
-    )
-    if isinstance(provider.result, Found) and isinstance(provider.result.value, str):
-        return provider.result.value, provider.status.name
-    if isinstance(provider.result, Invalid):
-        logger.warning("%s", provider.result.reason)
-    return None
-
-
 def _resolver_for_option_sources(
     *,
     toml_data: dict[str, Any] | None = None,
@@ -1215,6 +1197,7 @@ def _emit_ranked_diagnostics(
     resolved: ResolvedValue[object],
     *,
     warn_masked_cli: bool = True,
+    once_per_generation: bool = False,
 ) -> None:
     """Emit provider rejections encountered before the effective value.
 
@@ -1240,6 +1223,10 @@ def _emit_ranked_diagnostics(
             re-resolve with rejected ranks excluded -- pass `False`, because an
             intermediate resolution can show the CLI tier masked by a value the
             loop is about to reject and honour the flag moments later.
+        once_per_generation: Report every rejection at most once per config
+            generation, not only the file-wide ones. For callers that resolve
+            an option each time it is used, where one warning per resolution
+            would repeat the same line on every message.
     """
     from deepagents_code.configuration.providers import (
         RETAINED_SOURCE_SUFFIX,
@@ -1249,7 +1236,7 @@ def _emit_ranked_diagnostics(
     from deepagents_code.configuration.resolver import CLI_RANK, ENVIRONMENT_RANK
     from deepagents_code.configuration.types import Found, Invalid
 
-    once_per_generation = (
+    file_wide = (
         SHADOWED_TABLE_SUFFIX,
         UNUSABLE_SOURCE_SUFFIX,
         RETAINED_SOURCE_SUFFIX,
@@ -1257,7 +1244,7 @@ def _emit_ranked_diagnostics(
 
     def emit(reason: str) -> None:
         """Log one rejection, at most once per generation when marked."""
-        if any(suffix in reason for suffix in once_per_generation):
+        if once_per_generation or any(suffix in reason for suffix in file_wide):
             warning_key = ("ranked provider", reason)
             if warning_key in _warned_non_table_paths:
                 return
@@ -1402,6 +1389,7 @@ def load_bool_display_preference(
     fallback: bool,
     default: bool | None = None,
     on_rejected: Callable[[str], None] | None = None,
+    once_per_generation: bool = False,
 ) -> bool:
     """Resolve a boolean `Display` option through the config manifest.
 
@@ -1438,6 +1426,9 @@ def load_bool_display_preference(
             that fail toward a merely cosmetic default should omit it — this
             runs during TUI startup for most options, where writing to a
             stream would land on top of the interface.
+        once_per_generation: Log each rejection at most once per config
+            generation. For callers that resolve the option each time it is
+            used rather than once at startup.
 
     Returns:
         The resolved value.
@@ -1464,7 +1455,7 @@ def load_bool_display_preference(
     # because the rejection reasons `on_rejected` needs live on the tier
     # health that pair discards.
     ranked = _resolve_option(option)
-    _emit_ranked_diagnostics(option, ranked)
+    _emit_ranked_diagnostics(option, ranked, once_per_generation=once_per_generation)
     resolved = bool(ranked.value)
     if default is not None and ranked.ranks == (DEFAULT_RANK,):
         resolved = default
@@ -1725,6 +1716,57 @@ def resolve_mcp_tool_timeout(
         managed_toml_data=managed_toml_data,
     )
     return value
+
+
+def _is_valid_mcp_startup_timeout(value: object) -> TypeIs[float]:
+    """Return whether `value` is an accepted MCP discovery deadline."""
+    return (
+        isinstance(value, float)
+        and math.isfinite(value)
+        and MCP_STARTUP_TIMEOUT_FLOOR <= value <= MCP_STARTUP_TIMEOUT_CEILING
+    )
+
+
+def resolve_mcp_startup_timeout_with_source(
+    *,
+    toml_data: dict[str, Any] | None = None,
+    managed_toml_data: dict[str, Any] | None = None,
+) -> tuple[float, str]:
+    """Resolve the default per-server deadline for MCP discovery.
+
+    Out-of-range overrides fall through to the next configuration source.
+
+    Args:
+        toml_data: Parsed user TOML. Omit both tables to use the shared resolver.
+        managed_toml_data: Parsed managed TOML for an explicit generation.
+
+    Returns:
+        `(timeout_seconds, source)` with the timeout within the accepted bounds.
+    """
+    option = get_option("mcp.startup_timeout")
+    if option is None:
+        return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT, "default"
+    resolver = _resolver_for_option_sources(
+        toml_data=toml_data, managed_toml_data=managed_toml_data
+    )
+    excluded: set[int] = set()
+    while True:
+        resolved = resolver.get_without_ranks(option, excluded)
+        _emit_ranked_diagnostics(option, resolved)
+        value, source = resolved.value, _ranked_source(resolved)
+        if _is_valid_mcp_startup_timeout(value):
+            return value, source
+        if source == "default" or not resolved.ranks:
+            return MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT, "default"
+        logger.warning(
+            "Ignoring %s mcp.startup_timeout %r (expected seconds in [%g, %g]); "
+            "falling through to the next config source",
+            source,
+            value,
+            MCP_STARTUP_TIMEOUT_FLOOR,
+            MCP_STARTUP_TIMEOUT_CEILING,
+        )
+        excluded.update(resolved.ranks)
 
 
 def blank_auto_classifier_env_name() -> str | None:
@@ -2726,11 +2768,25 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         env_var=_env_vars.OLLAMA_DISCOVERY,
     ),
     ConfigOption(
+        key="models.mcp_tool_search_dispatch",
+        group="Tools",
+        summary=(
+            "Use client-side MCP search and dispatch on every model, including "
+            "Anthropic models that support native search."
+        ),
+        kind=OptionKind.BOOL,
+        default=False,
+        env_var=_env_vars.MCP_TOOL_SEARCH_DISPATCH,
+        empty_env_is_false=True,
+        toml_keys=("models", "mcp_tool_search_dispatch"),
+    ),
+    ConfigOption(
         key="models.provider_tool_search",
         group="Tools",
         summary=(
-            "Use provider-native MCP tool discovery on supported OpenAI/Anthropic "
-            "models, directly or through LangSmith gateway; other routes stay eager."
+            "Keep MCP tools out of the prompt until needed: Anthropic's native "
+            "search where supported, client-side dispatch elsewhere. Off sends "
+            "every MCP tool in full."
         ),
         kind=OptionKind.BOOL,
         default=True,
@@ -2882,7 +2938,7 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
     ConfigOption(
         key="interpreter.ptc",
         group="Interpreter",
-        summary="Programmatic tool-calling allowlist ('safe', 'all', or names).",
+        summary="PTC allowlist: tool names, 'safe', or read-only MCP selectors.",
         kind=OptionKind.PTC_DELEGATE,
         default=INTERPRETER_PTC_DEFAULT,
         toml_keys=("interpreter", "ptc"),
@@ -2892,7 +2948,7 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
     ConfigOption(
         key="interpreter.ptc_acknowledge_unsafe",
         group="Interpreter",
-        summary="Acknowledge exposing every tool when interpreter.ptc='all'.",
+        summary="Acknowledge the unsafe legacy interpreter.ptc='all' preset.",
         kind=OptionKind.BOOL,
         default=INTERPRETER_PTC_ACKNOWLEDGE_UNSAFE_DEFAULT,
         toml_keys=("interpreter", "ptc_acknowledge_unsafe"),
@@ -3066,6 +3122,19 @@ _STATIC_OPTIONS: tuple[ConfigOption[object], ...] = (
         default=MCP_TOOL_TIMEOUT_SECONDS_DEFAULT,
         env_var=_env_vars.MCP_TOOL_TIMEOUT,
         toml_keys=("mcp", "tool_timeout"),
+    ),
+    ConfigOption(
+        key="mcp.startup_timeout",
+        group="MCP",
+        summary=(
+            "Seconds one MCP server may take to connect and list its tools "
+            "(1-600); per-server startupTimeout overrides it. Headless launches "
+            "still wait at most 60s for the agent."
+        ),
+        kind=OptionKind.FLOAT,
+        default=MCP_STARTUP_TIMEOUT_SECONDS_DEFAULT,
+        env_var=_env_vars.MCP_STARTUP_TIMEOUT,
+        toml_keys=("mcp", "startup_timeout"),
     ),
     # Project trust lists are parsed by `model_config.load_mcp_server_trust_lists`,
     # which reads them only from the user-level config.toml (never a project file),

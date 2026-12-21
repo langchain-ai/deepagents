@@ -681,6 +681,61 @@ def test_wrong_arg_name_surfaces_to_model() -> None:
     assert tool_message.text.startswith("Error invoking tool")
 
 
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_eval_rejects_keys_spilled_from_cut_code(use_async: bool) -> None:
+    """An unescaped quote that ends `code` early spills the rest into extra keys."""
+    call = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "eval",
+                "args": {"code": "tools.search({query: ", "foo": 'bar"})'},
+                "id": "call_1",
+                "type": "tool_call",
+            },
+        ],
+    )
+    agent = _make_agent_with_messages(
+        iter([call, AIMessage(content="Done.")]), CodeInterpreterMiddleware()
+    )
+    payload = {"messages": [HumanMessage(content="go")]}
+    if use_async:
+        result = await agent.ainvoke(payload)
+    else:
+        result = await asyncio.to_thread(agent.invoke, payload)
+
+    tool_message = _eval_tool_message(result)
+    assert tool_message.status == "error"
+    assert "`foo`" in tool_message.text
+    assert 'unescaped `"`' in tool_message.text
+    # Every eval that runs reports a `<result>` or an `<error>`.
+    assert "<result" not in tool_message.text
+    assert "<error" not in tool_message.text
+
+
+def test_eval_without_code_reports_missing_code() -> None:
+    call = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "eval",
+                "args": {"script": "1 + 1"},
+                "id": "call_1",
+                "type": "tool_call",
+            },
+        ],
+    )
+    agent = _make_agent_with_messages(
+        iter([call, AIMessage(content="Done.")]), CodeInterpreterMiddleware()
+    )
+    result = agent.invoke({"messages": [HumanMessage(content="go")]})
+
+    tool_message = _eval_tool_message(result)
+    assert tool_message.status == "error"
+    assert "code: Field required" in tool_message.text
+    assert "unescaped" not in tool_message.text
+
+
 class _ToolRunRecorder(BaseCallbackHandler):
     def __init__(self) -> None:
         self.runs: dict[str, tuple[UUID, UUID | None]] = {}

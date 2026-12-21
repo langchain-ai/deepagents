@@ -19,6 +19,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
 
 from langchain_quickjs import CodeInterpreterMiddleware
+from langchain_quickjs._repl import _PTCBindings
 from tests._common import FakeChatModel
 from tests.unit_tests._slots import drop_slots, slots_of, warm_slot
 
@@ -190,6 +191,31 @@ async def test_resume_after_interrupt_keeps_live_slot(mode: InvokeMode) -> None:
 
 
 @pytest.mark.parametrize("mode", ["invoke", "ainvoke"])
+async def test_rebuilt_agent_resumes_paused_eval_with_its_tools(
+    mode: InvokeMode,
+) -> None:
+    saver = InMemorySaver()
+    config = {"configurable": {"thread_id": "rebuilt-resume"}}
+
+    def build(script: list[AIMessage]) -> Any:
+        return create_agent(
+            model=FakeChatModel(messages=iter(script)),
+            tools=[ask],
+            middleware=[CodeInterpreterMiddleware(ptc=["ask"])],
+            checkpointer=saver,
+        )
+
+    first = build([_eval_call("await tools.ask({})", "c1")])
+    paused = await _invoke(first, {"messages": [HumanMessage("go")]}, config, mode)
+    assert paused["__interrupt__"]
+
+    rebuilt = build([AIMessage(content="done")])
+    result = await _invoke(rebuilt, Command(resume="yes"), config, mode)
+
+    assert "<result>yes</result>" in _last_eval(result), _last_eval(result)
+
+
+@pytest.mark.parametrize("mode", ["invoke", "ainvoke"])
 async def test_next_turn_reuses_warm_context(mode: InvokeMode) -> None:
     mw = CodeInterpreterMiddleware()
     agent = _agent(
@@ -222,7 +248,7 @@ def test_before_agent_closes_stale_context_and_its_caches() -> None:
         slot = warm_slot(mw, "stale")
         slot.eval_sync("var leaked = 1")
         runtime = slot._runtime
-        mw._ptc_tools_by_slot["stale"] = ()
+        mw._ptc_tools_by_slot["stale"] = _PTCBindings((), frozenset())
 
         mw.before_agent(state, MagicMock())  # type: ignore[arg-type]
 

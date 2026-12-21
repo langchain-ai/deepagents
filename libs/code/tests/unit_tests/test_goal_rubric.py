@@ -38,11 +38,13 @@ from deepagents_code._testing_models import (
 from deepagents_code.goal_rubric import (
     _CRITERIA_OBJECTIVE_DISPLAY_LIMIT,
     _REPOSITORY_GREP_MATCH_LIMIT,
+    _WEB_SEARCH_CALL_LIMIT,
     GOAL_RUBRIC_SYSTEM_PROMPT,
     GoalCriteriaMiddleware,
     GoalCriteriaRequest,
     GoalCriteriaState,
     GoalProposal,
+    _ContextToolCallBudgetMiddleware,
     _conversation_context,
     _create_goal_criteria_agent,
     _criteria_interrupt_on,
@@ -51,6 +53,7 @@ from deepagents_code.goal_rubric import (
     _prompt_with_conversation_context,
     _RepositoryToolBudgetMiddleware,
     _rubric_interrupt_on,
+    _WebSearchBudgetMiddleware,
     create_goal_criteria_agent,
 )
 from deepagents_code.goal_state_limits import (
@@ -298,6 +301,20 @@ class TestContextToolCallBudgetMiddleware:
             runtime=MagicMock(),
         )
 
+    def test_budget_is_shared_per_operation(self) -> None:
+        middleware = _ContextToolCallBudgetMiddleware({"notion_fetch"}, limit=1)
+        handler = MagicMock(return_value="ran")
+
+        assert middleware.wrap_tool_call(self._request("a", "one"), handler) == "ran"
+        blocked = middleware.wrap_tool_call(self._request("b", "one"), handler)
+        assert middleware.wrap_tool_call(self._request("c", "two"), handler) == "ran"
+
+        assert isinstance(blocked, ToolMessage)
+        assert blocked.status == "error"
+        assert blocked.tool_call_id == "b"
+        assert "Verification context limit reached" in blocked.text
+        assert handler.call_count == 2
+
 
 class TestWebSearchBudgetMiddleware:
     """Repeated searches are bounded per criteria operation."""
@@ -311,6 +328,24 @@ class TestWebSearchBudgetMiddleware:
             name="web_search",
             operation_id=operation_id,
         )
+
+    async def test_searches_past_the_limit_are_rejected(self) -> None:
+        middleware = _WebSearchBudgetMiddleware()
+        handler = AsyncMock(return_value="ran")
+
+        for index in range(_WEB_SEARCH_CALL_LIMIT):
+            request = self._request(f"search-{index}")
+            assert await middleware.awrap_tool_call(request, handler) == "ran"
+        blocked = await middleware.awrap_tool_call(self._request("over"), handler)
+        other_tool = TestRepositoryToolBudgetMiddleware._request(
+            call_id="read", name="read_file", operation_id="search-operation"
+        )
+        assert await middleware.awrap_tool_call(other_tool, handler) == "ran"
+
+        assert isinstance(blocked, ToolMessage)
+        assert blocked.status == "error"
+        assert "Web search limit reached" in blocked.text
+        assert handler.await_count == _WEB_SEARCH_CALL_LIMIT + 1
 
 
 class TestRepositoryToolBudgetMiddleware:

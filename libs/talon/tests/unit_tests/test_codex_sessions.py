@@ -22,7 +22,7 @@ from deepagents_talon.codex_sessions import (
 from deepagents_talon.interfaces import AgentRequest, ToolApprovalRequest
 from deepagents_talon.runtime import DeepAgentRuntime
 from deepagents_talon.tool_approvals import APPROVAL_OPERATOR
-from tests.unit_tests.test_research_subagents import ToolModel, _call
+from tests.unit_tests.test_workers import ToolModel, _call
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -142,6 +142,79 @@ def test_a_completed_turn_without_the_request_marker_is_ignored() -> None:
     turn = _turn("turn", "someone else's message", "their reply")
 
     assert _reply(turn, "Talon request ID: private") is None
+
+
+async def test_watcher_waits_for_a_turn_running_in_another_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    background = BackgroundSubagents()
+    client = FakeClient()
+    bridge = CodexSessions(background, binary="codex", client=client)
+    marker = "Talon request ID: pending"
+    pending = _turn("turn", marker, "", status="interrupted") | {"completedAt": None}
+    completed = _turn("turn", marker, "actual reply") | {"completedAt": 123}
+    snapshots = iter([pending, completed])
+
+    async def read(_method: str, _params: dict[str, object]) -> dict[str, object]:
+        return {"data": [next(snapshots)]}
+
+    monkeypatch.setattr(client, "request", read)
+    monkeypatch.setattr("deepagents_talon.codex_sessions._POLL_SECONDS", 0)
+    background.expect("chat", 60)
+    await bridge._watch("chat", CodexSession(_ID, "worker", "/repo"), marker)
+
+    assert "actual reply" in await _wait_for(background, "chat")
+
+
+def test_interruption_with_a_completion_time_ends_the_watch() -> None:
+    marker = "Talon request ID: stopped"
+    turn = _turn("turn", marker, "", status="interrupted") | {"completedAt": 123}
+
+    assert _reply(turn, marker) == "Codex turn ended with status interrupted without a final reply."
+
+
+@pytest.mark.parametrize(
+    ("daemon_status", "expected"),
+    [
+        (None, "interrupted"),
+        ("interrupted", "interrupted"),
+        ("inProgress", "eventual reply"),
+        ("completed", "daemon reply"),
+    ],
+)
+async def test_persistent_interruption_requires_a_live_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, daemon_status: str | None, expected: str
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr("deepagents_talon.codex_sessions._POLL_SECONDS", 0)
+    background = BackgroundSubagents()
+    client = FakeClient()
+    now = 0.0
+    bridge = CodexSessions(background, binary="codex", client=client, clock=lambda: now)
+    marker = "Talon request ID: stalled"
+    stalled = _turn("turn", marker, "", status="interrupted")
+
+    async def read(_method: str, _params: dict[str, object]) -> dict[str, object]:
+        nonlocal now
+        now += 30
+        if now > 180:
+            return {"data": [_turn("turn", marker, "eventual reply")]}
+        return {"data": [stalled]}
+
+    async def live(_thread_id: str) -> dict[str, object]:
+        assert daemon_status is not None
+        return {"data": [_turn("turn", marker, "daemon reply", status=daemon_status)]}
+
+    if daemon_status is not None:
+        monkeypatch.setattr("deepagents_talon.codex_sessions._daemon_turns", live)
+    monkeypatch.setattr(client, "request", read)
+    background.expect("chat", 60)
+    await bridge._watch("chat", CodexSession(_ID, "worker", "/repo"), marker)
+
+    delivered = await _wait_for(background, "chat")
+    assert expected in delivered
+    if daemon_status != "inProgress":
+        assert 60 <= now <= 120
 
 
 async def test_message_size_is_bounded_before_queueing(monkeypatch: pytest.MonkeyPatch) -> None:

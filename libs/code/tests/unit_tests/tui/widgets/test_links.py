@@ -16,6 +16,7 @@ from deepagents_code.tui.widgets._links import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from textual.app import App
@@ -71,11 +72,12 @@ async def test_open_checked_url_async_blocks_suspicious_url() -> None:
 _UNSUPPORTED_URLS = [
     "mailto:test@example.com",
     "javascript:alert(1)",
-    "file:///etc/passwd",
     "vscode://file/tmp/x",
     "custom-app://open?payload=1",
     "MAILTO:test@example.com",
     "example.com",
+    "file://attacker.example/share/report.html",
+    "//attacker.example/share/report.html",
 ]
 
 
@@ -109,6 +111,67 @@ def test_open_style_link_blocks_unsupported_scheme(url: str) -> None:
     event.stop.assert_not_called()
     event.app.notify.assert_called_once()
     assert "unsupported scheme" in event.app.notify.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        lambda p: str(p),
+        lambda p: p.as_uri(),
+        lambda p: str(p).replace(" ", "%20"),
+    ],
+    ids=["path", "file-url", "percent-encoded"],
+)
+async def test_open_url_async_opens_local_html_file(
+    tmp_path: Path, link: Callable[[Path], str]
+) -> None:
+    """Links to an existing local HTML file open it as a `file://` URL."""
+    report = tmp_path / "pr report.html"
+    report.write_text("<p>hi</p>", encoding="utf-8")
+    app = cast("App[None]", SimpleNamespace(notify=MagicMock()))
+
+    with patch(
+        "deepagents_code.tui.widgets._links.webbrowser.open", return_value=True
+    ) as mock_open:
+        opened = await open_checked_url_async(link(report), app=app)
+
+    assert opened is True
+    mock_open.assert_called_once_with(report.resolve().as_uri())
+
+
+def test_open_style_link_opens_local_html_file(tmp_path: Path) -> None:
+    """Style links to a local HTML file open it as a `file://` URL."""
+    report = tmp_path / "report.html"
+    report.write_text("<p>hi</p>", encoding="utf-8")
+    event = _event_with_link(str(report))
+
+    with patch(
+        "deepagents_code.tui.widgets._links.webbrowser.open", return_value=True
+    ) as mock_open:
+        open_style_link(event)  # ty: ignore
+
+    mock_open.assert_called_once_with(report.resolve().as_uri())
+    event.stop.assert_called_once()
+
+
+@pytest.mark.parametrize("name", ["run.sh", "missing.html", "notes"])
+async def test_open_url_async_blocks_unrenderable_local_file(
+    tmp_path: Path, name: str
+) -> None:
+    """Local links to missing or non-renderable files never reach the browser."""
+    for existing in ("run.sh", "notes"):
+        (tmp_path / existing).write_text("echo hi", encoding="utf-8")
+    notify = MagicMock()
+    app = cast("App[None]", SimpleNamespace(notify=notify))
+
+    with patch("deepagents_code.tui.widgets._links.webbrowser.open") as mock_open:
+        opened = await open_url_async((tmp_path / name).as_uri(), app=app)
+
+    assert opened is False
+    mock_open.assert_not_called()
+    notify.assert_called_once()
+    assert "Blocked local file link" in notify.call_args.args[0]
+    assert notify.call_args.kwargs["markup"] is False
 
 
 async def test_open_url_async_blocks_unparseable_url() -> None:

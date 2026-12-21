@@ -473,10 +473,9 @@ class TestAssistantMessageStreamCoalescing:
 async def _stream_chunks(
     pilot: Pilot[None], msg: AssistantMessage, chunks: list[str]
 ) -> None:
-    """Stream `chunks` so each one lands as its own `Markdown.append`.
+    """Stream `chunks` so each one lands as its own `FinalMarkdown.append`.
 
-    `MarkdownStream` merges writes until its task runs, so pause after each
-    flush to pin the append boundaries.
+    The pause after each flush lets the screen lay out and paint that state.
     """
     for chunk in chunks:
         await msg.append_content(chunk)
@@ -484,7 +483,7 @@ async def _stream_chunks(
         await pilot.pause()
 
 
-_SWAP_SOURCES = [
+_FINISH_SOURCES = [
     "Intro paragraph that wraps across the narrow message width.\n\n- a\n- b\n",
     "## Heading\n\n1. one\n   - nested\n2. two\n\n> quoted text\n\n---\n\nend",
     "```python\nx = 1  # a trailing comment long enough to fold in the fence\n```",
@@ -497,10 +496,10 @@ def _final(msg: AssistantMessage) -> FinalMarkdown:
 
 
 class TestAssistantMessageStreamFinalize:
-    """Tests for how `stop_stream` swaps the streamed `Markdown` for one widget."""
+    """Tests for how `stop_stream` finishes the reply in the widget it streamed into."""
 
-    @pytest.mark.parametrize("source", _SWAP_SOURCES)
-    async def test_swap_keeps_height(self, source: str) -> None:
+    @pytest.mark.parametrize("source", _FINISH_SOURCES)
+    async def test_finish_keeps_height(self, source: str) -> None:
         """The finished reply is as tall as the streamed one, so nothing jumps."""
         async with _AssistantMessageApp().run_test(size=(40, 60)) as pilot:
             msg = pilot.app.query_one("#assistant", AssistantMessage)
@@ -589,12 +588,85 @@ class TestAssistantMessageStreamFinalize:
             await pilot.pause()
 
             await _stream_chunks(pilot, msg, ["second part."])
-            assert msg.query_one(Markdown).source == "first part. second part."
-            assert not msg.query(FinalMarkdown)
+            assert MessageData.from_widget(msg).is_streaming
+            assert _final(msg).selectable_text == "first part. second part."
 
             await msg.stop_stream()
             await pilot.pause()
+            assert not MessageData.from_widget(msg).is_streaming
             assert _final(msg).source == "first part. second part."
+
+    async def test_text_after_a_failed_last_flush_shows_once(self) -> None:
+        """Text that the last flush could not write is not shown twice later."""
+        async with _AssistantMessageApp().run_test() as pilot:
+            msg = pilot.app.query_one("#assistant", AssistantMessage)
+            await msg.append_content("alpha ")
+            await msg.append_content("beta ")  # stays in the buffer until a flush
+            with patch.object(
+                FinalMarkdown, "append", side_effect=RuntimeError("render boom")
+            ):
+                await msg.stop_stream()
+            await pilot.pause()
+            # The finished reply shows "beta" from the whole source.
+            assert _final(msg).selectable_text == "alpha beta"
+
+            await msg.append_content("gamma")
+            await pilot.pause()
+
+            assert _final(msg).selectable_text == "alpha beta gamma"
+
+    async def test_text_before_mount_shows_once(self) -> None:
+        """Text that arrived before the message was mounted is not shown twice."""
+        async with _AssistantMessageApp().run_test() as pilot:
+            msg = AssistantMessage()
+            await msg.append_content("alpha ")
+            await msg.stop_stream()
+            await pilot.app.mount(msg)
+            await pilot.pause()
+            assert _final(msg).selectable_text == "alpha"
+
+            await msg.append_content("beta")
+            await pilot.pause()
+
+            assert _final(msg).selectable_text == "alpha beta"
+
+    async def test_selection_survives_the_end_of_the_stream(self) -> None:
+        """Text selected in a streaming reply stays selected when it finishes."""
+        async with _AssistantMessageApp().run_test(size=(60, 24)) as pilot:
+            msg = pilot.app.query_one("#assistant", AssistantMessage)
+            await _stream_chunks(pilot, msg, ["alpha beta\n\n", "gamma"])
+            await pilot.mouse_down(_final(msg), offset=(6, 0))
+            await pilot.hover(_final(msg), offset=(10, 0))
+            await pilot.mouse_up(_final(msg), offset=(10, 0))
+            await pilot.pause()
+            assert pilot.app.screen.get_selected_text() == "beta"
+
+            await _stream_chunks(pilot, msg, [" delta\n\n", "epsilon"])
+            assert pilot.app.screen.get_selected_text() == "beta"
+
+            await msg.stop_stream()
+            await pilot.pause()
+            assert pilot.app.screen.get_selected_text() == "beta"
+
+    async def test_link_opens_while_the_reply_streams(self) -> None:
+        """A link in a reply that still streams opens when clicked."""
+        async with _AssistantMessageApp().run_test(size=(80, 24)) as pilot:
+            msg = pilot.app.query_one("#assistant", AssistantMessage)
+            await _stream_chunks(
+                pilot, msg, ["see [docs](https://example.com) now\n\n", "more"]
+            )
+
+            with patch(
+                "deepagents_code.tui.widgets.final_markdown._widget.open_checked_url_async",
+                new_callable=AsyncMock,
+            ) as open_url:
+                await pilot.click(_final(msg), offset=(4, 0))
+                await pilot.pause()
+
+            open_url.assert_awaited_once()
+            awaited = open_url.await_args
+            assert awaited is not None
+            assert awaited.args[0] == "https://example.com"
 
     async def test_initial_content_composes_final_widget(self) -> None:
         """Complete content, as on thread resume, never mounts a `Markdown`."""

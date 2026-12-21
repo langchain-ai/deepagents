@@ -106,7 +106,7 @@ _ALLOWLIST: dict[CallSite, str] = {
         "client/non_interactive.py", "run_non_interactive", "Path.cwd", "164dbd9d", 2
     ): "The headless entrypoint evaluates client-side hook trust.",
     CallSite(
-        "client/non_interactive.py", "run_non_interactive", "Path.cwd", "99c1d085"
+        "client/non_interactive.py", "run_non_interactive", "Path.cwd", "abe30db9"
     ): "The headless client sends its directory in run context.",
     CallSite(
         "config.py", "_dotenv_environment", "Path.cwd", "55cd4e5f"
@@ -149,9 +149,6 @@ _ALLOWLIST: dict[CallSite, str] = {
     CallSite(
         "main.py", "_normalize_cwd_filter", "Path.cwd", "af8d4df1"
     ): "The CLI normalizes a client-side session filter.",
-    CallSite(
-        "main.py", "_preload_session_mcp_server_info", "Path.cwd", "53b35c21"
-    ): "The CLI preloads MCP data before server requests.",
     CallSite(
         "main.py", "run_textual_cli_async", "Path.cwd", "fd9a100d"
     ): "The interactive CLI captures its launch directory.",

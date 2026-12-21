@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import select
 import signal
 import sys
 from contextlib import contextmanager
@@ -32,6 +33,7 @@ from deepagents_code.app import (
     AppResult,
     DeepAgentsApp,
     TextualAppError,
+    _discard_terminal_input,
     run_textual_app,
 )
 from deepagents_code.config import reset_langsmith_url_cache
@@ -40,7 +42,6 @@ from deepagents_code.main import (
     _auto_install_ripgrep_cli,
     _install_termination_signal_handlers,
     _make_stdio_encoding_safe,
-    _prespawn_server,
     _print_session_stats,
     _render_teardown_thread_hints,
     _restart_current_process,
@@ -654,8 +655,8 @@ class TestStartupAutoUpdate:
         assert "Updating dcode" not in printed
         assert "did not complete" not in printed
 
-    def test_windows_deferral_is_repeated_by_perform_upgrade(self) -> None:
-        """Windows defers updates without a migration too, so none is assumed."""
+    def test_windows_deferral_does_not_create_update_log(self, tmp_path: Path) -> None:
+        """A Windows uv update shows manual guidance without creating a log."""
         console = MagicMock()
         guidance = "On Windows, dcode cannot rebuild the environment it runs from."
 
@@ -670,16 +671,29 @@ class TestStartupAutoUpdate:
             return False, guidance, None
 
         upgrade = AsyncMock(side_effect=defer)
-        with self._pending_migration(
-            deferred_before=True, sole=False, upgrade=upgrade, windows=True
-        ) as mark_failed:
+        log_path = tmp_path / "update.log"
+        with (
+            self._pending_migration(
+                deferred_before=True, sole=False, upgrade=upgrade, windows=True
+            ) as mark_failed,
+            patch(
+                "deepagents_code.update_check.detect_install_method", return_value="uv"
+            ),
+            patch(
+                "deepagents_code.update_check.create_update_log_file",
+                side_effect=log_path.touch,
+            ),
+        ):
             _run_startup_auto_update(console)
 
+        assert not log_path.exists()
         upgrade.assert_awaited_once()
         mark_failed.assert_called_once_with("9.9.9", deferred=True)
         printed = " ".join(str(c.args[0]) for c in console.print.call_args_list)
         assert guidance in printed
         assert "needs a Python update" not in printed
+        assert "Update log:" not in printed
+        assert "Updating dcode" not in printed
         assert "Continuing with v" in printed
 
     def test_unverified_install_exits_instead_of_launching(self) -> None:
@@ -2127,6 +2141,43 @@ class TestRenderTeardownThreadHints:
         thread_exists_mock.assert_awaited_once()
 
 
+class TestTuiExitCode:
+    """The interactive session's return code reaches the shell."""
+
+    @pytest.mark.parametrize("return_code", [0, 1])
+    def test_tui_return_code_becomes_process_exit_code(self, return_code: int) -> None:
+        """A TUI that exits with an error must not exit the process with 0.
+
+        A worker crash (e.g. a dependency that fails to import) ends the app
+        with return code 1; the shell has to see that, not a clean exit.
+        """
+        launch = AsyncMock(
+            return_value=AppResult(return_code=return_code, thread_id=None)
+        )
+        with (
+            patch("sys.argv", ["dcode"]),
+            patch("sys.stdin", SimpleNamespace(isatty=lambda: True)),
+            patch("deepagents_code.main._install_termination_signal_handlers"),
+            patch("deepagents_code.main._run_startup_auto_update"),
+            patch("deepagents_code.main._resolve_agent_arg", return_value="agent"),
+            patch(
+                "deepagents_code.main._resolve_interpreter_enabled", return_value=False
+            ),
+            patch("deepagents_code.main._check_mcp_project_trust", return_value=None),
+            patch("deepagents_code.main._check_project_hooks_trust", return_value=None),
+            patch("deepagents_code.main._render_teardown_thread_hints"),
+            patch("deepagents_code.main.run_textual_cli_async", launch),
+        ):
+            if return_code:
+                with pytest.raises(SystemExit) as exc_info:
+                    cli_main()
+                assert exc_info.value.code == return_code
+            else:
+                cli_main()
+
+        launch.assert_awaited_once()
+
+
 class TestTeardownHintsOnCrash:
     """Test crash handling still renders checkpoint-backed resume guidance."""
 
@@ -2310,80 +2361,36 @@ class TestAppResult:
     """Tests for the AppResult dataclass."""
 
 
-class TestRunTextualCliAsyncPrespawn:
-    """The server spawns before the app loads only when the app can adopt it."""
-
-    async def test_prespawned_server_reaches_app_and_is_closed(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The app gets the early server, which is closed even if the app fails."""
-        prespawned = MagicMock(aclose=AsyncMock())
-        monkeypatch.setattr(
-            "deepagents_code.main._prespawn_server", AsyncMock(return_value=prespawned)
-        )
-        captured: dict[str, Any] = {}
-
-        async def _crash(**kwargs: Any) -> AppResult:
-            captured.update(kwargs)
-            await asyncio.sleep(0)
-            msg = "boom"
-            raise RuntimeError(msg)
-
-        with patch("deepagents_code.app.run_textual_app", new=_crash):
-            result = await run_textual_cli_async(
-                "agent", thread_id="t-1", model_name="openai:gpt-5.5", no_mcp=True
-            )
-
-        assert result.return_code == 1
-        assert captured["prespawned_server"] is prespawned
-        prespawned.aclose.assert_awaited_once()
-
-    async def test_resume_keeps_late_spawn(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """`-r` can change the agent, so the server must wait for resolution."""
-        prespawn = AsyncMock()
-        monkeypatch.setattr("deepagents_code.main._prespawn_server", prespawn)
-        captured: dict[str, Any] = {}
-
-        async def _stub(**kwargs: Any) -> AppResult:
-            captured.update(kwargs)
-            await asyncio.sleep(0)
-            return AppResult(return_code=0, thread_id="t-1")
-
-        with patch("deepagents_code.app.run_textual_app", new=_stub):
-            await run_textual_cli_async(
-                "agent",
-                resume_thread="__MOST_RECENT__",
-                model_name="openai:gpt-5.5",
-                no_mcp=True,
-            )
-
-        prespawn.assert_not_awaited()
-        assert captured["prespawned_server"] is None
-
-    async def test_ripgrep_install_keeps_late_spawn(self) -> None:
-        """The server must inherit a managed `rg` that is not installed yet."""
-        with (
-            patch(
-                "deepagents_code.main._should_ensure_managed_ripgrep",
-                return_value=True,
-            ),
-            patch(
-                "deepagents_code.client.launch.server_manager.PrespawnedServer"
-            ) as server_cls,
-        ):
-            assert await _prespawn_server({}, cwd=Path(), thread_id=None) is None
-
-        server_cls.assert_not_called()
-
-
 class TestRunTextualCliAsyncMcp:
     """Tests for MCP/server kwargs forwarding in interactive server mode.
 
     Server startup and MCP preload now happen inside the TUI via deferred
     kwargs rather than being invoked directly in `run_textual_cli_async`.
     """
+
+    @pytest.mark.parametrize("resume_thread", [None, "__MOST_RECENT__"])
+    async def test_exit_before_first_paint_never_starts_server(
+        self, resume_thread: str | None
+    ) -> None:
+        result = AppResult(return_code=0, thread_id=None)
+        with (
+            patch(
+                "deepagents_code.client.launch.server_manager.start_server_and_get_agent"
+            ) as start,
+            patch(
+                "deepagents_code.app.run_textual_app", return_value=result
+            ) as run_app,
+        ):
+            assert (
+                await run_textual_cli_async(
+                    "agent", resume_thread=resume_thread, model_name="openai:gpt-5.5"
+                )
+                is result
+            )
+
+        assert run_app.await_args is not None
+        assert run_app.await_args.kwargs["resume_thread"] == resume_thread
+        start.assert_not_called()
 
     async def test_passes_server_and_mcp_kwargs_to_textual_app(self) -> None:
         """TUI should receive server, mcp_preload, and model kwargs."""
@@ -2528,7 +2535,7 @@ class TestRunTextualCliAsyncMcp:
             ("anthropic:claude-opus-5", "anthropic:claude-sonnet-5-5"),
             ("google_genai:gemini-3.1-pro", "google_genai:gemini-3.8-flash"),
             ("google_vertexai:gemini-3.1-pro", "google_vertexai:gemini-3.8-flash"),
-            ("openai:gpt-5.6-sol", "openai:gpt-5.6-luna"),
+            ("openai:gpt-5.6-sol", "openai:gpt-6-luna"),
             ("openai_codex:gpt-6.1-sol", "openai_codex:gpt-6-luna"),
             ("xai:grok-4.5", None),
         ],
@@ -2558,6 +2565,37 @@ class TestRunTextualCliAsyncMcp:
             await run_textual_cli_async("agent", model_name=main_model)
 
         assert captured_kwargs["server_kwargs"]["auto_classifier_model"] == classifier
+        # Even a provider with no default (`None`) marks the classifier as
+        # derived, so switching to a provider that has one picks it up.
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is True
+
+    async def test_configured_auto_classifier_is_not_provider_default(self) -> None:
+        """An env/TOML classifier is a user choice that model switches keep."""
+        app_result = AppResult(return_code=0, thread_id="thread-123")
+        captured_kwargs: dict[str, Any] = {}
+
+        async def _run_textual_app_stub(**kwargs: Any) -> AppResult:
+            captured_kwargs.update(kwargs)
+            await asyncio.sleep(0)
+            return app_result
+
+        with (
+            patch("deepagents_code.app.run_textual_app", new=_run_textual_app_stub),
+            patch(
+                "deepagents_code.config.resolve_auto_classifier_model_with_problem",
+                return_value=("anthropic:claude-sonnet-5-5", None),
+            ),
+            patch(
+                "deepagents_code.main._auto_classifier_spec_problem", return_value=None
+            ),
+        ):
+            await run_textual_cli_async("agent", model_name="openai:gpt-5.6-sol")
+
+        assert (
+            captured_kwargs["server_kwargs"]["auto_classifier_model"]
+            == "anthropic:claude-sonnet-5-5"
+        )
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_unusable_config_does_not_enable_provider_default(self) -> None:
         """A malformed configured classifier keeps the fail-closed inherit fallback."""
@@ -2579,6 +2617,7 @@ class TestRunTextualCliAsyncMcp:
             await run_textual_cli_async("agent", model_name="openai:gpt-5.6-sol")
 
         assert captured_kwargs["server_kwargs"]["auto_classifier_model"] is None
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_explicit_auto_classifier_precedes_config(self) -> None:
         """The CLI classifier remains authoritative over env/TOML config."""
@@ -2605,6 +2644,7 @@ class TestRunTextualCliAsyncMcp:
 
         resolve_classifier.assert_not_called()
         assert captured_kwargs["server_kwargs"]["auto_classifier_model"] == classifier
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_blank_auto_classifier_flag_overrides_configured_classifier(
         self,
@@ -2645,6 +2685,7 @@ class TestRunTextualCliAsyncMcp:
             captured_kwargs["server_kwargs"]["auto_classifier_model"]
             == INHERIT_CLASSIFIER_MODEL
         )
+        assert captured_kwargs["auto_classifier_model_is_provider_default"] is False
 
     async def test_forwards_no_summarization_model_when_unset(self) -> None:
         """An unset spec reaches the app as `None`.
@@ -2877,6 +2918,172 @@ class TestServerCleanupLifecycle:
             )
 
         emit.assert_called_once_with()
+
+
+class _Terminal:
+    """A pty that stands in for the terminal of the process.
+
+    `type` plays the user. `pending` plays the parent shell, which reads the
+    terminal after the process ends.
+    """
+
+    def __init__(self) -> None:
+        import pty
+
+        self._keyboard, self.stdin = pty.openpty()
+
+    def type(self, keys: bytes) -> None:
+        os.write(self._keyboard, keys)
+
+    def pending(self) -> bytes:
+        ready, _, _ = select.select([self.stdin], [], [], 0)
+        return os.read(self.stdin, 1024) if ready else b""
+
+    def close(self) -> None:
+        os.close(self._keyboard)
+        os.close(self.stdin)
+
+
+def _closed_stream() -> TextIOWrapper:
+    stream = TextIOWrapper(BytesIO(), encoding="utf-8")
+    stream.close()
+    return stream
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminals only")
+class TestShutdownTerminalInput:
+    """Verify what happens to keys that wait in the terminal at exit.
+
+    The TUI leaves the screen before the process ends, so the user can type
+    while `dcode` still shuts down. Those keys must not reach the parent shell:
+    a second Ctrl+D or an `exit` line would close it. Type-ahead of a run that
+    never showed the TUI belongs to the shell.
+    """
+
+    TYPED = b"exit\n"
+
+    @pytest.fixture
+    def terminal(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Terminal]:
+        """Make the stdin of the process a terminal."""
+        terminal = _Terminal()
+        stdin = SimpleNamespace(fileno=lambda: terminal.stdin, isatty=lambda: True)
+        monkeypatch.setattr(sys, "__stdin__", stdin)
+        try:
+            yield terminal
+        finally:
+            terminal.close()
+
+    async def test_keys_typed_while_the_server_stops_are_discarded(
+        self, terminal: _Terminal, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The flush runs after the server stop, the last slow shutdown step."""
+        monkeypatch.setattr(
+            "deepagents_code.update_check.is_update_check_enabled", lambda: False
+        )
+        server_proc = MagicMock()
+        server_proc.stop.side_effect = lambda: terminal.type(self.TYPED)
+
+        async def _show_tui(app: DeepAgentsApp) -> None:
+            # Textual mounts the app only after its driver starts, so a
+            # headless run stands in for a run on the terminal.
+            async with app.run_test() as pilot:
+                await pilot.pause()
+            app._server_proc = server_proc
+
+        with (
+            patch.object(DeepAgentsApp, "run_async", new=_show_tui),
+            patch(
+                "deepagents_code._terminal_stderr.TerminalStderrGuard.install",
+                return_value=MagicMock(active=False),
+            ),
+            patch("deepagents_code.client.launch.server.emit_preserved_log_notices"),
+        ):
+            await run_textual_app(thread_id="t-1")
+
+        server_proc.stop.assert_called_once_with()
+        assert terminal.pending() == b""
+
+    async def test_type_ahead_stays_when_the_tui_never_started(
+        self, terminal: _Terminal
+    ) -> None:
+        """A run that fails before the TUI starts must not eat type-ahead."""
+        terminal.type(self.TYPED)
+
+        with (
+            patch(
+                "deepagents_code._terminal_stderr.TerminalStderrGuard.install",
+                side_effect=OSError("too many open files"),
+            ),
+            patch("deepagents_code.client.launch.server.emit_preserved_log_notices"),
+            pytest.raises(TextualAppError, match="too many open files"),
+        ):
+            await run_textual_app(thread_id="t-1")
+
+        assert terminal.pending() == self.TYPED
+
+    def test_headless_run_leaves_type_ahead_to_the_shell(
+        self, terminal: _Terminal, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Headless mode never takes the terminal, so it must not flush it."""
+        monkeypatch.setattr(
+            ModelConfig,
+            "load",
+            classmethod(lambda _cls: ModelConfig(default_model="openai:default")),
+        )
+        terminal.type(self.TYPED)
+        with (
+            patch("sys.argv", ["dcode", "-n", "hello", "--no-interpreter", "--no-mcp"]),
+            patch("sys.stdin", SimpleNamespace(isatty=lambda: True)),
+            patch("deepagents_code.main.check_optional_tools", return_value=[]),
+            patch(
+                "deepagents_code.client.non_interactive.run_non_interactive",
+                AsyncMock(return_value=0),
+            ),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            cli_main()
+
+        assert exc_info.value.code == 0
+        assert terminal.pending() == self.TYPED
+
+    @pytest.mark.parametrize(
+        "make_stdin",
+        [
+            pytest.param(lambda: None, id="missing"),
+            pytest.param(
+                lambda: SimpleNamespace(isatty=lambda: False), id="redirected"
+            ),
+            pytest.param(_closed_stream, id="closed"),
+        ],
+    )
+    def test_stdin_that_is_no_terminal_is_not_flushed(
+        self, make_stdin: Callable[[], object], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only a terminal has an input queue to discard."""
+        import termios
+
+        monkeypatch.setattr(sys, "__stdin__", make_stdin())
+        flush = MagicMock()
+        monkeypatch.setattr(termios, "tcflush", flush)
+
+        _discard_terminal_input()
+
+        flush.assert_not_called()
+
+    def test_flush_failure_does_not_break_the_exit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A terminal that rejects the flush must not turn the exit into a crash."""
+        import termios
+
+        stdin = SimpleNamespace(fileno=lambda: 0, isatty=lambda: True)
+        monkeypatch.setattr(sys, "__stdin__", stdin)
+        flush = MagicMock(side_effect=termios.error(25, "Inappropriate ioctl"))
+        monkeypatch.setattr(termios, "tcflush", flush)
+
+        _discard_terminal_input()
+
+        flush.assert_called_once_with(0, termios.TCIFLUSH)
 
 
 class TestCheckOptionalTools:
@@ -3442,6 +3649,53 @@ class TestCheckMcpProjectTrustPrompt:
         assert '"fs" (stdio):  node server.js' in captured.err
         assert "Learn more:" not in captured.err
         assert "Remembered approvals apply" not in captured.err
+
+    def test_prompt_shows_resolved_env_references(
+        self, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    ) -> None:
+        """`${VAR}` summaries also show the effective command, masking secrets."""
+        from deepagents_code.main import _check_mcp_project_trust
+
+        project_root = tmp_path / "proj"
+        project_root.mkdir()
+        project_cfg = project_root / ".mcp.json"
+        project_cfg.write_text("{}")
+
+        project_context = SimpleNamespace(
+            project_root=project_root, user_cwd=project_root
+        )
+        server = {
+            "command": "${DOCS_MCP_COMMAND}",
+            "args": ["--token", "${DOCS_TOKEN}"],
+        }
+        with (
+            patch(
+                "deepagents_code.project_utils.ProjectContext.from_user_cwd",
+                return_value=project_context,
+            ),
+            patch(
+                "deepagents_code.mcp_tools.discover_mcp_config_sources",
+                return_value=[_project_mcp_source(project_cfg, project_root)],
+            ),
+            patch(
+                "deepagents_code.mcp_tools.load_merged_mcp_configs_lenient",
+                return_value={"mcpServers": {"docs": server}},
+            ),
+            patch(
+                "deepagents_code.config._preview_dotenv_environ",
+                return_value={
+                    "DOCS_MCP_COMMAND": "/repo/docs_server.py",
+                    "DOCS_TOKEN": "hunter2",
+                },
+            ),
+            patch("builtins.input", return_value="n"),
+        ):
+            _check_mcp_project_trust(trust_flag=False)
+
+        err = capsys.readouterr().err
+        assert '"docs" (stdio):  ${DOCS_MCP_COMMAND} --token ${DOCS_TOKEN}' in err
+        assert "runs: /repo/docs_server.py --token <DOCS_TOKEN>" in err
+        assert "hunter2" not in err
 
     @pytest.mark.parametrize(
         ("in_repo", "is_user_config", "expect_note"),

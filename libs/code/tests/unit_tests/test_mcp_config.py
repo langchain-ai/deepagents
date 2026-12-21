@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from deepagents_code.mcp_config import resolve_mcp_server_env
+from deepagents_code.config import use_environment
+from deepagents_code.mcp_config import preview_env_interpolation, resolve_mcp_server_env
 
 
 class TestResolveMcpServerEnv:
@@ -113,3 +114,33 @@ class TestResolveMcpServerEnv:
                     "oauth": {"client_id": "app"},
                 },
             )
+
+
+class TestPreviewEnvInterpolation:
+    """Display-only interpolation for the project MCP approval prompt."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("${CMD} serve", "/bin/docs serve"),
+            ("${MISSING:-fallback}", "fallback"),
+            ("${EMPTY}", ""),
+            ("${MISSING}", "<unset MISSING>"),
+            ("--auth ${API_TOKEN}", "--auth <API_TOKEN>"),
+            (
+                "https://${HOST}/mcp?key=${MY_API_KEY}",
+                "https://h.test/mcp?key=<MY_API_KEY>",
+            ),
+            ("$CMD ${BAD", "$CMD ${BAD"),
+        ],
+    )
+    def test_renders_effective_values(self, raw: str, expected: str) -> None:
+        env = {
+            "CMD": "/bin/docs",
+            "EMPTY": "",
+            "API_TOKEN": "hunter2",
+            "MY_API_KEY": "hunter3",
+            "HOST": "h.test",
+        }
+        with use_environment(env):
+            assert preview_env_interpolation(raw) == expected

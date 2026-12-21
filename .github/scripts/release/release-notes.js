@@ -42,6 +42,15 @@ const MARKER_PREFIX = '<!-- release-notes-';
 // gate) rather than mis-applying — keep this in lockstep with the config.
 const PREVIEW_TERMINATOR = '\n_End release notes preview._';
 const PERMITTED_ROLES = new Set(['admin', 'maintain', 'write']);
+// Gate failures that a release-please rebuild of the release branch causes on its
+// own: it force-pushes generated changelog and PR-body text over the applied
+// commit. When these are the only failures, the reviewed draft is unchanged and
+// still covers the package, so re-applying it restores the gate with no new
+// maintainer decision. Keep in lockstep with the strings checkCuratedState pushes.
+const MISSING_FROM_CHANGELOG = 'the changelog does not contain the curated override';
+const MISSING_FROM_BODY = 'the release PR body does not mirror the curated changelog section';
+const APPLIED_NOT_ANCESTOR = 'the applied commit is not an ancestor of the current release PR head';
+const REBUILD_FAILURES = new Set([MISSING_FROM_CHANGELOG, MISSING_FROM_BODY, APPLIED_NOT_ANCESTOR]);
 // Who may receive a manual-command feedback reply. Gating replies on the comment's
 // author_association (a field already in the event payload, no API call) stops an
 // external drive-by `@release-bot` mention from amplifying into a bot comment
@@ -511,7 +520,7 @@ function overrideBody({ component, version, head, mainHead, headingHash, fingerp
     `changelog-fingerprint: ${fingerprint}`,
     'state: draft',
     '-->',
-    `Review and edit the release notes between the content markers below as needed. Keep the version heading intact. The \`### Dependencies\` list is generated from \`pyproject.toml\`; don't edit it, or apply will fail. To regenerate with steering instead of editing by hand, run \`${COMMAND_MENTION} draft <instructions>\`.`,
+    `These notes are applied to the changelog and PR body automatically after drafting. To change them, edit the release notes between the content markers below, then run \`${COMMAND_MENTION} apply\`. Keep the version heading intact. The \`### Dependencies\` list is generated from \`pyproject.toml\`; don't edit it, or apply will fail. To regenerate with steering instead of editing by hand, run \`${COMMAND_MENTION} draft <instructions>\`.`,
     // Echo the maintainer's draft instructions so the prompt that produced this
     // draft is auditable on the PR, and so a later draft with different
     // instructions produces a visibly distinct comment. Escape HTML so the
@@ -526,7 +535,7 @@ function overrideBody({ component, version, head, mainHead, headingHash, fingerp
     CONTENT_END,
     '---',
     '',
-    'When the release changes are finalized, run:',
+    'After editing the notes above, re-apply them:',
     '',
     '```',
     `${COMMAND_MENTION} apply`,
@@ -534,14 +543,10 @@ function overrideBody({ component, version, head, mainHead, headingHash, fingerp
     '',
     'Merge only after the curated release-notes check passes.',
     '',
-    'If new relevant entries appear after applying, draft again and then re-apply:',
+    'If new relevant entries appear, draft again (the new draft is applied automatically):',
     '',
     '```',
     `${COMMAND_MENTION} draft`,
-    '```',
-    '',
-    '```',
-    `${COMMAND_MENTION} apply`,
     '```',
     '',
     `To ship without curated notes, add the \`${BYPASS_LABEL}\` label. That is the only way to skip the curated-notes merge gate — use it only when you intentionally want the generated changelog as-is, without maintainer polish.`,
@@ -697,9 +702,23 @@ async function validateTrigger({ github, context, core, botLogin = null, botId =
   // unrelated PRs; manual replies go only to repo insiders (see below).
   let canNotify = false;
 
+  let expectedHead = null;
+
   if (event === 'pull_request_target' && context.payload.action === 'ready_for_review') {
     command = 'draft';
     number = context.payload.pull_request.number;
+    automatic = true;
+  } else if (event === 'workflow_dispatch') {
+    // Dispatched by the curated-notes check after a release-please rebuild
+    // dropped an applied draft. Dispatching needs write access, the same bar as
+    // a manual apply, and the head pin stops a run queued behind a newer rebuild
+    // from applying to a branch state the check never validated.
+    command = 'apply';
+    number = Number(context.payload.inputs?.pr_number);
+    expectedHead = context.payload.inputs?.head ?? '';
+    if (!Number.isSafeInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(expectedHead)) {
+      throw new Error('Re-apply dispatch needs a PR number and a full release PR head SHA');
+    }
     automatic = true;
   } else if (event === 'issue_comment' && context.payload.action === 'created') {
     const comment = context.payload.comment;
@@ -743,6 +762,11 @@ async function validateTrigger({ github, context, core, botLogin = null, botId =
         `\`${COMMAND_MENTION} ${command}\` only applies to a release-please release PR.`,
       );
     }
+    return { shouldRun: false };
+  }
+
+  if (expectedHead !== null && pr.head.sha !== expectedHead) {
+    core.info(`Release PR #${number} moved past ${expectedHead}; the next release-please sync re-validates it`);
     return { shouldRun: false };
   }
 
@@ -981,6 +1005,29 @@ async function postApplyFailure({ github, owner, repo, number, head, appSlug, lo
   });
 }
 
+// After an apply, the changelog holds curated prose, so its fingerprint no longer
+// matches the draft's generated baseline. A maintainer who then revises the draft
+// comment must still be able to re-apply without re-drafting (which would discard
+// the edit). Allow it only when the current section is exactly what the bot's
+// latest apply of this same draft comment wrote, against the same generated
+// baseline, and that apply commit is still in the branch history. A release-please
+// refresh replaces the curated section with generated text, so this never masks
+// genuinely new generated entries.
+async function currentSectionIsPriorApply({ github, owner, repo, comments, override, pr, currentSection, component, version, login, id }) {
+  const applied = latestApplied({ comments, login, id, component, version });
+  if (!applied) return false;
+  const metadata = applied.metadata;
+  if (metadata['override-comment-id'] !== String(override.comment.id)) return false;
+  if (metadata['changelog-fingerprint'] !== override.metadata['changelog-fingerprint']) return false;
+  // Edits must keep the heading (enforced in prepareApply), so the draft heading
+  // is the one the prior apply hashed; a scoped draft may have had it restyled.
+  const appliedSection = override.mainHead
+    ? withHeading(currentSection, sectionHeading(override.section))
+    : currentSection;
+  if (sha256(appliedSection) !== metadata['override-content-hash']) return false;
+  return isDescendant(github, owner, repo, metadata['applied-head'], pr.head.sha);
+}
+
 async function prepareApply({ github, owner, repo, number, expectedHead, changelogFile, stateFile, appSlug, login, id }) {
   await authenticatedBot(github, appSlug, login, id);
   const pr = await getPr(github, owner, repo, number);
@@ -1011,7 +1058,11 @@ async function prepareApply({ github, owner, repo, number, expectedHead, changel
   }
   const curatedSection = curatedSectionFor(override, currentHeading);
   const alreadyApplied = currentSection === curatedSection;
-  if (!alreadyApplied && changelogFingerprint(currentSection) !== override.metadata['changelog-fingerprint']) {
+  if (
+    !alreadyApplied
+    && changelogFingerprint(currentSection) !== override.metadata['changelog-fingerprint']
+    && !(await currentSectionIsPriorApply({ github, owner, repo, comments, override, pr, currentSection, component, version, login, id }))
+  ) {
     throw new Error(`New generated release entries appeared; run ${COMMAND_MENTION} draft before apply`);
   }
   // The Dependencies list is generated from pyproject.toml, so the draft must
@@ -1460,9 +1511,13 @@ async function checkCuratedState({
   // True when the generated changelog has drifted from the curated override.
   // Reused for the new-entries warning below and for the missing-vs-unapplied
   // split in the !applied branch.
+  // A draft revised after an apply leaves the bot's earlier curated prose in the
+  // changelog; that needs a plain re-apply (as prepareApply allows), not a
+  // re-draft that would discard the maintainer's edit.
   const generatedEntriesChanged =
     currentSection !== expectedSection &&
-    currentFingerprint !== override.metadata['changelog-fingerprint'];
+    currentFingerprint !== override.metadata['changelog-fingerprint'] &&
+    !(await currentSectionIsPriorApply({ github, owner, repo, comments, override, pr, currentSection, component, version, login, id }));
   // Warn (idempotently; deduped by head+fingerprint) when the changelog has moved
   // away from the curated override. Invoked at both the pre-applied miss and the
   // post-applied mismatch below.
@@ -1530,7 +1585,7 @@ async function checkCuratedState({
   }
   if (appliedMetadata['changelog-fingerprint'] !== override.metadata['changelog-fingerprint']) failures.push('applied and override fingerprints differ');
   if (appliedMetadata['override-content-hash'] !== sha256(override.section)) failures.push('the curated override changed after apply');
-  if (currentSection !== expectedSection) failures.push('the changelog does not contain the curated override');
+  if (currentSection !== expectedSection) failures.push(MISSING_FROM_CHANGELOG);
 
   let preview = null;
   try {
@@ -1538,10 +1593,10 @@ async function checkCuratedState({
   } catch (error) {
     failures.push(error.message);
   }
-  if (preview !== null && preview !== expectedSection) failures.push('the release PR body does not mirror the curated changelog section');
+  if (preview !== null && preview !== expectedSection) failures.push(MISSING_FROM_BODY);
 
   if (!(await isDescendant(github, owner, repo, appliedMetadata['applied-head'], pr.head.sha))) {
-    failures.push('the applied commit is not an ancestor of the current release PR head');
+    failures.push(APPLIED_NOT_ANCESTOR);
   }
 
   await maybeWarnNewEntries();
@@ -1580,7 +1635,13 @@ async function checkCuratedState({
       ? `Run ${COMMAND_MENTION} draft and then ${COMMAND_MENTION} apply.`
       : `Run ${COMMAND_MENTION} apply.`;
     core.setFailed(`${target}: ${failures.join('; ')}. ${remediation}`);
-    return { status: 'failed', failures, component, version };
+    // Requiring the ancestry failure confines automatic re-apply to a branch
+    // rebuild. It also bounds the loop: a successful re-apply makes its own commit
+    // an ancestor of the head, so the refreshed check can't ask for another one.
+    const reapply = !draftRequired
+      && failures.includes(APPLIED_NOT_ANCESTOR)
+      && failures.every(failure => REBUILD_FAILURES.has(failure));
+    return { status: 'failed', failures, reapply, component, version };
   }
   core.info(`Curated release notes are current for ${component} ${version}`);
   return { status: 'passed', component, version };

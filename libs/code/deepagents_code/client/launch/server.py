@@ -102,7 +102,16 @@ value is load-bearing: `subprocess.Popen.send_signal` dispatches on it
 exactly, and 0 would mean `CTRL_C_EVENT` instead.
 """
 
-_PROCESS_GROUP_POLL_INTERVAL = 0.05
+_PROCESS_GROUP_POLL_INTERVAL = 0.005
+"""Seconds between probes of a server process group that is shutting down.
+
+Each server stop blocks on this wait, which ends up to one interval after the
+group is gone. The wait has to poll, because a process group has no handle to
+block on. `Popen.wait(timeout=...)` is no substitute: it watches only the
+leader, and on POSIX in CPython 3.14 it sleeps up to 50 ms between its own
+checks. A probe is two system calls, so this interval costs a few milliseconds
+of CPU for each second of waiting.
+"""
 
 _LOG_TAIL_CHARS = 3000
 """Max chars of subprocess log appended to the early-exit `RuntimeError` message.
@@ -225,6 +234,9 @@ def generate_langgraph_json(
     `auth_path` below and THREAT_MODEL.md TB10. `/offload` is served by that
     backend boundary rather than exposed as another client-addressable graph.
 
+    The built-in graph also disables LangGraph's `/mcp` endpoint, which offers
+    graphs as MCP tools and which no dcode client calls.
+
     Args:
         output_dir: Directory to write the config file.
         graph_ref: Python "module:attribute" reference to the graph, where the
@@ -252,6 +264,9 @@ def generate_langgraph_json(
         config["http"] = {
             "app": "deepagents_code.offload_api:app",
             "enable_custom_route_auth": True,
+            # With the endpoint off, the server bootstrap skips the import of
+            # the MCP server SDK that the endpoint is built on.
+            "disable_mcp": True,
         }
     if auth_path:
         config["auth"] = {"path": auth_path}
@@ -339,7 +354,7 @@ async def wait_for_server_healthy(
         ModelConfigError: If startup reports missing credentials or a provider package.
         RuntimeError: If the server doesn't become healthy in time.
     """  # noqa: DOC502  # recovery error types are reconstructed from subprocess output
-    import httpx
+    import httpx2
 
     poll_interval = (
         _HEALTH_POLL_INTERVAL_LOCAL if local else _HEALTH_POLL_INTERVAL_REMOTE
@@ -349,7 +364,7 @@ async def wait_for_server_healthy(
     last_status: int | None = None
     last_exc: Exception | None = None
 
-    async with httpx.AsyncClient(trust_env=not local) as client:
+    async with httpx2.AsyncClient(trust_env=not local) as client:
         while time.monotonic() < deadline:
             if process and process.poll() is not None:
                 output = read_log() if read_log else ""
@@ -369,7 +384,7 @@ async def wait_for_server_healthy(
                     return
                 last_status = resp.status_code
                 logger.debug("Health check returned status %d", resp.status_code)
-            except (httpx.TransportError, OSError) as exc:
+            except (httpx2.TransportError, OSError) as exc:
                 logger.debug("Health check attempt failed: %s", exc)
                 last_exc = exc
 
@@ -1133,16 +1148,64 @@ class ServerProcess:
             RuntimeError: If the server process exits or the graph endpoint
                 does not return a successful response.
         """  # noqa: DOC502  # recovery errors are reconstructed from subprocess output
-        import httpx
+        await self._wait_for_ready_endpoint(
+            f"/assistants/{quote(graph_name, safe='')}/graph",
+            label=f"Server graph '{graph_name}'",
+            timeout=timeout,
+        )
+
+    async def wait_for_model_ready(
+        self,
+        *,
+        timeout: float = _HEALTH_TIMEOUT,  # noqa: ASYNC109
+    ) -> None:
+        """Wait until the server has resolved the launch model.
+
+        Unlike `wait_for_graph_ready`, this does not wait for MCP discovery or
+        graph assembly. Failures up to model resolution still exit the server
+        with a startup marker and are reported the same way.
+
+        Args:
+            timeout: Max seconds to wait for the model readiness request.
+
+        Raises:
+            ModelConfigError: If startup reports missing credentials or a
+                provider package.
+            RuntimeError: If the server process exits or the model endpoint
+                does not return a successful response.
+        """  # noqa: DOC502  # recovery errors are reconstructed from subprocess output
+        await self._wait_for_ready_endpoint(
+            "/dcode/model", label="Server model", timeout=timeout
+        )
+
+    async def _wait_for_ready_endpoint(
+        self,
+        path: str,
+        *,
+        label: str,
+        timeout: float,  # noqa: ASYNC109
+    ) -> None:
+        """Poll one readiness endpoint, reporting startup markers on failure.
+
+        Args:
+            path: Endpoint path on the server.
+            label: Subject used in error messages.
+            timeout: Max seconds to wait.
+
+        Raises:
+            RuntimeError: If the process exits, the request fails, or the
+                endpoint does not answer successfully in time.
+        """
+        import httpx2
 
         if self._process is None:
             msg = "Server process is not running"
             raise RuntimeError(msg)
 
-        graph_url = f"{self.url}/assistants/{quote(graph_name, safe='')}/graph"
+        url = f"{self.url}{path}"
         deadline = time.monotonic() + timeout
 
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx2.AsyncClient(trust_env=False) as client:
             while time.monotonic() < deadline:
                 if self._process.poll() is not None:
                     msg = f"Server process exited with code {self._process.returncode}"
@@ -1157,8 +1220,8 @@ class ServerProcess:
 
                 remaining = max(0.1, deadline - time.monotonic())
                 try:
-                    resp = await client.get(graph_url, timeout=remaining)
-                except (httpx.TransportError, httpx.TimeoutException, OSError) as exc:
+                    resp = await client.get(url, timeout=remaining)
+                except (httpx2.TransportError, httpx2.TimeoutException, OSError) as exc:
                     output = self._read_log_file()
                     summary = _extract_startup_error_marker(output)
                     if self._process.poll() is not None:
@@ -1167,10 +1230,7 @@ class ServerProcess:
                             f"{self._process.returncode}"
                         )
                     else:
-                        msg = (
-                            f"Server graph '{graph_name}' did not initialize within "
-                            f"{timeout}s"
-                        )
+                        msg = f"{label} did not initialize within {timeout}s"
                     if summary:
                         msg += f": {summary}"
                     if output:
@@ -1179,14 +1239,11 @@ class ServerProcess:
                     raise error from exc
 
                 if resp.status_code == 200:  # noqa: PLR2004
-                    logger.info("Server graph %s is ready at %s", graph_name, self.url)
+                    logger.info("%s is ready at %s", label, self.url)
                     return
 
                 output = self._read_log_file()
-                msg = (
-                    f"Server graph '{graph_name}' failed readiness check "
-                    f"(status: {resp.status_code})"
-                )
+                msg = f"{label} failed readiness check (status: {resp.status_code})"
                 summary = _extract_startup_error_marker(output)
                 if summary:
                     msg += f": {summary}"
@@ -1195,7 +1252,7 @@ class ServerProcess:
                 error = startup_error_from_output(output, msg)
                 raise error
 
-        msg = f"Server graph '{graph_name}' did not initialize within {timeout}s"
+        msg = f"{label} did not initialize within {timeout}s"
         raise RuntimeError(msg)
 
     def _stop_process(self) -> None:

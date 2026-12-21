@@ -88,6 +88,58 @@ def _interpolate_env(value: str, *, field: str) -> str:
     return _ENV_REF_RE.sub(replace, value)
 
 
+_DISPLAY_SECRET_NAME_MARKERS = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+)
+"""Variable-name substrings whose values `preview_env_interpolation` masks.
+
+Broader than the credential-option markers in `config_manifest`: a preview is
+printed to a terminal that may be recorded or shared, so err toward masking.
+"""
+
+
+def preview_env_interpolation(value: str) -> str:
+    """Expand `${VAR}` references in `value` for display in an approval prompt.
+
+    Follows `_interpolate_env` semantics against the active environment but never
+    raises: an unset variable renders as `<unset VAR>`, and a variable whose name
+    looks secret renders as `<VAR>` rather than its value. Malformed references
+    pass through verbatim.
+
+    Args:
+        value: Raw configuration text, such as a stdio command summary or URL.
+
+    Returns:
+        The display string.
+    """
+    from deepagents_code.config import active_environment
+
+    environ = active_environment()
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if any(marker in name.upper() for marker in _DISPLAY_SECRET_NAME_MARKERS):
+            return f"<{name}>"
+        default = match.group(2)
+        resolved = environ.get(name)
+        if resolved:
+            return resolved
+        if default is not None:
+            return default
+        if resolved is not None:
+            return resolved
+        return f"<unset {name}>"
+
+    return _ENV_REF_RE.sub(replace, value)
+
+
 def _resolve_string(value: object, *, field: str) -> str:
     """Validate and interpolate one string field.
 

@@ -35,8 +35,12 @@ if TYPE_CHECKING:
 BASETEN_DEEPSEEK_MODELS = (
     "deepseek-ai/DeepSeek-V4-Pro",
     "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-    "deepseek-ai/DeepSeek-V4.1-Flash-Fast",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast",
 )
+FULL_EFFORT_MODELS = {
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast",
+}
 
 
 class EffortAgent(SelectableAgent):
@@ -176,7 +180,7 @@ def test_baseten_deepseek_efforts_and_provider_payload(name: str, prefix: str, m
     monkeypatch.setattr("deepagents_talon.effort.supported_efforts_for_model", lambda _spec: ())
     spec = f"{prefix}{name}"
     levels = ("none", "low", "high", "max")
-    if name == "deepseek-ai/DeepSeek-V4.1-Flash-1017":
+    if name in FULL_EFFORT_MODELS:
         levels = ("none", "low", "medium", "high", "xhigh", "max")
     assert effort_levels(spec) == levels
     provider = "baseten" if prefix == "baseten:" else "openai"
@@ -196,7 +200,7 @@ def test_baseten_deepseek_efforts_and_provider_payload(name: str, prefix: str, m
         assert "extra_body" not in payload
     with pytest.raises(ValueError, match="Unsupported"):
         effort_settings(spec, "on")
-    if name != "deepseek-ai/DeepSeek-V4.1-Flash-1017":
+    if name not in FULL_EFFORT_MODELS:
         with pytest.raises(ValueError, match="Unsupported"):
             effort_settings(spec, "xhigh")
 
@@ -211,9 +215,27 @@ def test_anthropic_serializes_effort_to_output_config() -> None:
     assert "reasoning_effort" not in payload
 
 
+@pytest.mark.parametrize("prefix", ["openai:", "openai:openai/"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5.6",
+        "gpt-5.6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-6-luna",
+        "gpt-6-sol",
+        "gpt-6-astra",
+    ],
+)
+def test_openai_efforts_without_native_profiles(prefix, model, monkeypatch) -> None:
+    monkeypatch.setattr("deepagents_talon.effort.supported_efforts_for_model", lambda _spec: ())
+    levels = ("none", "low", "medium", "high", "xhigh", "max")
+    assert effort_levels(prefix + model) == (levels[1:] if model == "gpt-6-astra" else levels)
+
+
 def test_documented_levels_survive_missing_profile_metadata(monkeypatch) -> None:
     monkeypatch.setattr("deepagents_talon.effort.supported_efforts_for_model", lambda _spec: ())
-    assert effort_levels("openai:gpt-5.6") == ("none", "low", "medium", "high", "xhigh", "max")
     assert effort_levels("openai:gpt-6.1-sol") == ("low", "medium", "high", "xhigh", "max")
     assert effort_levels("openai:openai/gpt-6.1-sol") == effort_levels("openai:gpt-6.1-sol")
     assert effort_levels("baseten:zai-org/GLM-5.3-Flash") == ("none", "low", "high", "max")

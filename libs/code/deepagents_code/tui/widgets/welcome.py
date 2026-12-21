@@ -15,6 +15,8 @@ from textual.widgets import Static
 if TYPE_CHECKING:
     from textual.events import Click, MouseMove
 
+    from deepagents_code.provider_tool_search import ToolSearchMode
+
 from deepagents_code import theme
 from deepagents_code._env_vars import (
     DEBUG,
@@ -51,6 +53,8 @@ _LANGSMITH_UTM_SOURCE: Final[str] = "deepagents-code"
 
 _THREAD_COPY_LABEL: Final[str] = "Thread ID"
 """Label used to word the toast shown after copying the thread ID."""
+
+_MCP_TOOL_COUNT_META: Final = "welcome-mcp-tool-count"
 
 
 def _langsmith_project_link(project_url: str) -> str:
@@ -206,6 +210,7 @@ class WelcomeBanner(Static):
         mcp_unauthenticated: int = 0,
         mcp_errored: int = 0,
         mcp_awaiting_reconnect: int = 0,
+        mcp_loading: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the welcome banner.
@@ -222,6 +227,8 @@ class WelcomeBanner(Static):
             mcp_unauthenticated: Number of MCP servers awaiting login.
             mcp_errored: Number of MCP servers that failed to load.
             mcp_awaiting_reconnect: Number of MCP servers awaiting reconnect.
+            mcp_loading: Show the MCP row as loading until a tool count
+                arrives, so the banner does not grow a row when it does.
             **kwargs: Additional arguments passed to parent.
         """
         self._model_provider = model_provider
@@ -242,6 +249,8 @@ class WelcomeBanner(Static):
         self._mcp_unauthenticated = mcp_unauthenticated
         self._mcp_errored = mcp_errored
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
+        self._mcp_tool_mode: ToolSearchMode | None = None
+        self._mcp_loading = mcp_loading
         self._hide_langsmith_tracing = is_env_truthy(HIDE_LANGSMITH_TRACING)
         self._project_name: str | None = (
             None if self._hide_langsmith_tracing else get_langsmith_project_name()
@@ -386,6 +395,7 @@ class WelcomeBanner(Static):
         mcp_unauthenticated: int = 0,
         mcp_errored: int = 0,
         mcp_awaiting_reconnect: int = 0,
+        mcp_loading: bool | None = None,
     ) -> None:
         """Update MCP tool counts and re-render the banner.
 
@@ -394,18 +404,47 @@ class WelcomeBanner(Static):
             mcp_unauthenticated: Number of MCP servers awaiting login.
             mcp_errored: Number of MCP servers that failed to load.
             mcp_awaiting_reconnect: Number of MCP servers awaiting reconnect.
+            mcp_loading: Whether to show the MCP row as loading while the
+                count is zero. `None` keeps the current state.
         """
         self._mcp_tool_count = mcp_tool_count
         self._mcp_unauthenticated = mcp_unauthenticated
         self._mcp_errored = mcp_errored
         self._mcp_awaiting_reconnect = mcp_awaiting_reconnect
+        if mcp_loading is not None:
+            self._mcp_loading = mcp_loading
         self.update(self._build_banner())
 
-    def on_click(self, event: Click) -> None:
-        """Copy a marked span (e.g. the thread ID), else open a link span.
+    def set_mcp_loading(self, loading: bool) -> None:
+        """Show or clear the MCP row's loading placeholder.
 
-        Copy spans never carry a link, so the two branches cannot both apply.
+        Args:
+            loading: Whether MCP discovery is still expected to report tools.
         """
+        if loading == self._mcp_loading:
+            return
+        self._mcp_loading = loading
+        self.update(self._build_banner())
+
+    def set_mcp_tool_mode(self, mode: ToolSearchMode | None) -> None:
+        """Show whether MCP tools are deferred behind tool search.
+
+        Args:
+            mode: `native` or `dispatch` labels the count as deferred; `eager`
+                or `None` shows the count alone.
+        """
+        if mode == self._mcp_tool_mode:
+            return
+        self._mcp_tool_mode = mode
+        self.update(self._build_banner())
+
+    async def on_click(self, event: Click) -> None:
+        """Handle clicks on the MCP tool count, copy spans, and links."""
+        if event.style.meta.get(_MCP_TOOL_COUNT_META):
+            if event.button == 1 and event.chain == 1:
+                event.stop()
+                await self.run_action("app.open_mcp_viewer")
+            return
         target = copy_span_target(event.style)
         if target is not None:
             event.stop()
@@ -435,7 +474,11 @@ class WelcomeBanner(Static):
 
     def on_mouse_move(self, event: MouseMove) -> None:
         """Show a hand pointer over clickable spans and reset it elsewhere."""
-        clickable = bool(event.style.link) or copy_span_target(event.style) is not None
+        clickable = (
+            bool(event.style.link)
+            or copy_span_target(event.style) is not None
+            or bool(event.style.meta.get(_MCP_TOOL_COUNT_META))
+        )
         self.styles.pointer = "pointer" if clickable else "default"
 
     def on_leave(self) -> None:
@@ -558,8 +601,21 @@ class WelcomeBanner(Static):
             rows.append(thread_row)
         if self._mcp_tool_count > 0:
             label = "tool" if self._mcp_tool_count == 1 else "tools"
+            count_style = TStyle(
+                foreground=None if ansi else TColor.parse(colors.primary),
+                bold=ansi,
+                underline=True,
+            ) + TStyle.from_meta({_MCP_TOOL_COUNT_META: True})
+            mcp_row: list[tuple[str, str | TStyle]] = [
+                ("mcp:       ", "dim"),
+                (f"{self._mcp_tool_count} {label}", count_style),
+            ]
+            if self._mcp_tool_mode in {"native", "dispatch"}:
+                mcp_row.append(("  deferred", "dim"))
+            rows.append(mcp_row)
+        elif self._mcp_loading:
             rows.append(
-                [("mcp:       ", "dim"), (f"{self._mcp_tool_count} {label}", accent)]
+                [("mcp:       ", "dim"), (f"loading{get_glyphs().ellipsis}", "dim")]
             )
 
         for index, row in enumerate(rows):

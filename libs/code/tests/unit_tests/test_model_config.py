@@ -1339,9 +1339,12 @@ def test_thread_naming_config(
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
-        ("", "{app_name} - {thread_name}"),
-        ('[terminal]\ntab_title = "{app_name}"\n', "{app_name}"),
-        ("[terminal]\ntab_title = false\n", "{app_name} - {thread_name}"),
+        ("", "{thread_name}"),
+        (
+            '[terminal]\ntab_title = "{app_name} - {thread_name}"\n',
+            "{app_name} - {thread_name}",
+        ),
+        ("[terminal]\ntab_title = false\n", "{thread_name}"),
     ],
 )
 def test_terminal_tab_title_config(tmp_path: Path, content: str, expected: str) -> None:
@@ -3023,6 +3026,280 @@ class TestDefaultAgent:
     """save_default_agent + clear_default_agent + load_default_agent round-trip."""
 
 
+def _reload_config(start_path: Path) -> None:
+    """Advance the config generation the way `/reload` does."""
+    from deepagents_code.config import Credentials
+
+    Credentials.from_environment(start_path=start_path).reload_from_environment(
+        start_path=start_path
+    )
+    clear_caches()
+
+
+_EFFORT_MODEL = "openai:gpt-5.5"
+
+_SHARED_GENERATION_READS = [
+    pytest.param(
+        lambda: load_effort_for_model(_EFFORT_MODEL),
+        f'[effort.by_model]\n"{_EFFORT_MODEL}" = "high"\n',
+        "high",
+        f'[effort.by_model]\n"{_EFFORT_MODEL}" = "low"\n',
+        "low",
+        id="effort",
+    ),
+    pytest.param(
+        load_default_agent,
+        '[agents]\ndefault = "coder"\n',
+        "coder",
+        '[agents]\ndefault = "writer"\n',
+        "writer",
+        id="default-agent",
+    ),
+    pytest.param(
+        load_recent_agent,
+        '[agents]\nrecent = "coder"\n',
+        "coder",
+        '[agents]\nrecent = "writer"\n',
+        "writer",
+        id="recent-agent",
+    ),
+    pytest.param(
+        load_startup_mode,
+        '[startup]\nmode = "auto"\n',
+        STARTUP_MODE_AUTO,
+        '[startup]\nmode = "yolo"\n',
+        STARTUP_MODE_YOLO,
+        id="startup-mode",
+    ),
+    pytest.param(
+        model_config.load_terminal_tab_title,
+        '[terminal]\ntab_title = "{cwd}"\n',
+        "{cwd}",
+        '[terminal]\ntab_title = "{branch}"\n',
+        "{branch}",
+        id="terminal-tab-title",
+    ),
+    pytest.param(
+        lambda: model_config.load_thread_config().scope,
+        '[threads]\nscope = "all"\n',
+        "all",
+        '[threads]\nscope = "cwd"\n',
+        "cwd",
+        id="thread-config",
+    ),
+    pytest.param(
+        model_config.load_thread_sort_order,
+        '[threads]\nsort_order = "created_at"\n',
+        "created_at",
+        '[threads]\nsort_order = "updated_at"\n',
+        "updated_at",
+        id="thread-sort-order",
+    ),
+    pytest.param(
+        model_config.load_thread_relative_time,
+        "[threads]\nrelative_time = false\n",
+        False,
+        "[threads]\nrelative_time = true\n",
+        True,
+        id="thread-relative-time",
+    ),
+    pytest.param(
+        lambda: load_thread_columns()["messages"],
+        "[threads.columns]\nmessages = false\n",
+        False,
+        "[threads.columns]\nmessages = true\n",
+        True,
+        id="thread-columns",
+    ),
+]
+"""Loader, a config file, the value it yields, and a hand edit with its value."""
+
+
+@pytest.mark.parametrize(
+    ("read", "content", "expected", "edited", "expected_after_reload"),
+    _SHARED_GENERATION_READS,
+)
+class TestLoadersReadSharedGeneration:
+    """Preference loaders read the config generation the rest of the app uses.
+
+    With no explicit path they do not open `config.toml` themselves, so a hand
+    edit waits for `/reload` like every other setting.
+    """
+
+    def test_repeated_reads_do_not_parse_the_file_again(
+        self,
+        read: Callable[[], object],
+        content: str,
+        expected: object,
+        edited: str,  # noqa: ARG002  # shared parametrization
+        expected_after_reload: object,  # noqa: ARG002  # shared parametrization
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Reading a setting many times costs one parse of the file, not many."""
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(content, encoding="utf-8")
+        parses: list[str] = []
+        original_load = tomllib.load
+
+        def counting_load(file: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+            parses.append(getattr(file, "name", ""))
+            return original_load(file, **kwargs)
+
+        monkeypatch.setattr(tomllib, "load", counting_load)
+
+        assert read() == expected
+        assert parses.count(str(config_path)) == 1
+
+        for _ in range(5):
+            assert read() == expected
+
+        assert parses.count(str(config_path)) == 1
+
+    def test_hand_edit_applies_after_reload(
+        self,
+        read: Callable[[], object],
+        content: str,
+        expected: object,
+        edited: str,
+        expected_after_reload: object,
+        tmp_path: Path,
+    ) -> None:
+        """Config files are not watched, so a hand edit waits for `/reload`."""
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(content, encoding="utf-8")
+        assert read() == expected
+
+        config_path.write_text(edited, encoding="utf-8")
+
+        assert read() == expected
+        _reload_config(tmp_path)
+        assert read() == expected_after_reload
+
+    def test_a_file_that_stops_parsing_keeps_the_values_in_force(
+        self,
+        read: Callable[[], object],
+        content: str,
+        expected: object,
+        edited: str,  # noqa: ARG002  # shared parametrization
+        expected_after_reload: object,  # noqa: ARG002  # shared parametrization
+        tmp_path: Path,
+    ) -> None:
+        """A reload that finds a broken file does not erase working settings."""
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(content, encoding="utf-8")
+        assert read() == expected
+
+        config_path.write_text("[[not valid toml", encoding="utf-8")
+        _reload_config(tmp_path)
+
+        assert read() == expected
+
+    @pytest.mark.parametrize(
+        "user_config",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param("usable", id="usable"),
+            pytest.param("[[not valid toml", id="corrupt"),
+        ],
+    )
+    def test_managed_policy_applies_whatever_the_user_file_holds(
+        self,
+        read: Callable[[], object],
+        content: str,
+        expected: object,
+        edited: str,
+        expected_after_reload: object,  # noqa: ARG002  # shared parametrization
+        user_config: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An administrator's value does not depend on the user's file."""
+        from unit_tests.conftest import redirect_managed_config
+
+        if user_config is not None:
+            user_content = edited if user_config == "usable" else user_config
+            (tmp_path / "config.toml").write_text(user_content, encoding="utf-8")
+        managed = tmp_path / "managed_config.toml"
+        managed.write_text(content, encoding="utf-8")
+        redirect_managed_config(monkeypatch, managed)
+
+        assert read() == expected
+
+
+class TestLoadersSeeInAppWrites:
+    """A preference saved by the app is what the next read returns."""
+
+    def test_saved_effort_is_read_back(self, tmp_path: Path) -> None:
+        (tmp_path / "config.toml").write_text(
+            f'[effort.by_model]\n"{_EFFORT_MODEL}" = "high"\n', encoding="utf-8"
+        )
+        assert load_effort_for_model(_EFFORT_MODEL) == "high"
+
+        assert save_effort_for_model(_EFFORT_MODEL, "low") is True
+        assert load_effort_for_model(_EFFORT_MODEL) == "low"
+
+        assert model_config.clear_effort_for_model(_EFFORT_MODEL) is True
+        assert load_effort_for_model(_EFFORT_MODEL) is None
+
+    def test_saved_default_agent_is_read_back(self, tmp_path: Path) -> None:
+        (tmp_path / "config.toml").write_text(
+            '[agents]\ndefault = "coder"\n', encoding="utf-8"
+        )
+        assert load_default_agent() == "coder"
+
+        assert save_default_agent("writer") is True
+        assert load_default_agent() == "writer"
+
+        assert clear_default_agent() is True
+        assert load_default_agent() is None
+
+    def test_saved_recent_agent_is_read_back(self) -> None:
+        assert load_recent_agent() is None
+
+        assert save_recent_agent("coder") is True
+
+        assert load_recent_agent() == "coder"
+
+    def test_saved_thread_preferences_are_read_back(self) -> None:
+        assert model_config.load_thread_config().sort_order == "updated_at"
+        assert model_config.load_thread_relative_time() is True
+
+        assert save_thread_sort_order("created_at") is True
+        assert save_thread_relative_time(False) is True
+        assert save_thread_columns({**THREAD_COLUMN_DEFAULTS, "messages": False})
+
+        config = model_config.load_thread_config()
+        assert config.sort_order == "created_at"
+        assert config.relative_time is False
+        assert config.columns["messages"] is False
+        assert model_config.load_thread_sort_order() == "created_at"
+
+    def test_saved_recent_startup_mode_is_read_back(self) -> None:
+        assert load_startup_mode() == STARTUP_MODE_MANUAL
+
+        with patch(
+            "deepagents_code.approval_mode.has_auto_mode_notice", return_value=True
+        ):
+            assert save_recent_startup_mode(STARTUP_MODE_AUTO) is True
+            assert load_startup_mode() == STARTUP_MODE_AUTO
+
+
+def test_effort_from_an_explicit_path_is_read_from_disk(tmp_path: Path) -> None:
+    """A caller that names a file inspects it as it is now."""
+    config_path = tmp_path / "other.toml"
+    config_path.write_text(
+        f'[effort.by_model]\n"{_EFFORT_MODEL}" = "high"\n', encoding="utf-8"
+    )
+    assert load_effort_for_model(_EFFORT_MODEL, config_path) == "high"
+
+    config_path.write_text(
+        f'[effort.by_model]\n"{_EFFORT_MODEL}" = "low"\n', encoding="utf-8"
+    )
+
+    assert load_effort_for_model(_EFFORT_MODEL, config_path) == "low"
+
+
 class TestModelConfigLoadRecent:
     """Tests for ModelConfig.load() reading recent_model."""
 
@@ -3125,6 +3402,59 @@ class TestIsWarningSuppressed:
 
         assert is_warning_suppressed("ripgrep", config_path) is False
 
+    @pytest.mark.parametrize(
+        "user_config",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param('[warnings]\nsuppress = ["ripgrep"]\n', id="usable"),
+            pytest.param("[[invalid toml", id="corrupt"),
+        ],
+    )
+    def test_managed_suppression_applies_whatever_the_user_file_holds(
+        self,
+        user_config: str | None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An administrator's suppression does not depend on the user's file."""
+        from unit_tests.conftest import redirect_managed_config
+
+        if user_config is not None:
+            (tmp_path / "config.toml").write_text(user_config, encoding="utf-8")
+        managed = tmp_path / "managed_config.toml"
+        managed.write_text('[warnings]\nsuppress = ["cold-cache"]\n', encoding="utf-8")
+        redirect_managed_config(monkeypatch, managed)
+
+        assert is_warning_suppressed("cold-cache") is True
+        assert is_warning_suppressed("tavily") is False
+
+    def test_hand_edit_applies_after_reload(self, tmp_path: Path) -> None:
+        """Config files are not watched, so a hand edit waits for `/reload`."""
+        from deepagents_code.config import Credentials
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text("[warnings]\nsuppress = []\n", encoding="utf-8")
+        credentials = Credentials.from_environment(start_path=tmp_path)
+        assert is_warning_suppressed("cold-cache") is False
+
+        config_path.write_text(
+            '[warnings]\nsuppress = ["cold-cache"]\n', encoding="utf-8"
+        )
+
+        assert is_warning_suppressed("cold-cache") is False
+        credentials.reload_from_environment(start_path=tmp_path)
+        assert is_warning_suppressed("cold-cache") is True
+
+    def test_explicit_path_reads_that_file_from_disk(self, tmp_path: Path) -> None:
+        """A caller that names a file inspects it as it is now."""
+        config_path = tmp_path / "other.toml"
+        config_path.write_text("[warnings]\nsuppress = []\n", encoding="utf-8")
+        assert is_warning_suppressed("ripgrep", config_path) is False
+
+        config_path.write_text('[warnings]\nsuppress = ["ripgrep"]\n', encoding="utf-8")
+
+        assert is_warning_suppressed("ripgrep", config_path) is True
+
 
 class TestSuppressWarning:
     """Tests for suppress_warning() function."""
@@ -3156,6 +3486,40 @@ class TestUnsuppressWarning:
         result = unsuppress_warning("tavily", config_path)
 
         assert result is False
+
+    @pytest.mark.parametrize(
+        "hand_edit",
+        [
+            pytest.param("[warnings]\nsuppress = []\n", id="key-removed"),
+            pytest.param('[warnings]\nsuppress = "yolo"\n', id="list-replaced"),
+            pytest.param(None, id="file-deleted"),
+        ],
+    )
+    def test_re_enabling_applies_when_the_file_already_lacks_the_key(
+        self, tmp_path: Path, hand_edit: str | None
+    ) -> None:
+        """Re-enabling a warning takes effect even when nothing needs writing.
+
+        The user took the key out by hand and did not reload, so the running
+        app still treats the warning as off. Re-enabling it in the app finds
+        nothing to remove, and the warning must be armed all the same.
+        """
+        from deepagents_code.config import Credentials
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('[warnings]\nsuppress = ["yolo"]\n', encoding="utf-8")
+        Credentials.from_environment(start_path=tmp_path)
+        assert is_warning_suppressed("yolo") is True
+
+        if hand_edit is None:
+            config_path.unlink()
+        else:
+            config_path.write_text(hand_edit, encoding="utf-8")
+        assert is_warning_suppressed("yolo") is True
+
+        assert unsuppress_warning("yolo") is True
+
+        assert is_warning_suppressed("yolo") is False
 
 
 _MIS_ENCODED_CONFIG = '[ui]\ntheme = "dark"\n'.encode("utf-16")
@@ -3262,6 +3626,69 @@ class TestFingerprintMcpServerConfig:
     downgrade — an attacker could keep an approved name while mutating `args`,
     `env`, or `headers`.
     """
+
+    @staticmethod
+    def _fingerprint_under(env: dict[str, str], server: Any) -> str:  # noqa: ANN401
+        from deepagents_code.config import use_environment
+
+        with use_environment(env):
+            return fingerprint_mcp_server_config(server)
+
+    def test_literal_definition_hashes_raw_json(self) -> None:
+        """Definitions without launch-field refs keep their pre-existing digest."""
+        import hashlib
+        import json
+
+        server = {
+            "command": "uvx",
+            "args": ["docs-mcp"],
+            "headers": {"Authorization": "Bearer ${TOKEN}"},
+        }
+        encoded = json.dumps(
+            server, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        ).encode("utf-8")
+
+        assert self._fingerprint_under({"TOKEN": "a"}, server) == (
+            f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+        )
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            {"command": "${MCP_VALUE}"},
+            {"command": "node", "args": ["${MCP_VALUE}"]},
+            {"command": "node", "env": {"NODE_OPTIONS": "${MCP_VALUE}"}},
+            {"type": "http", "url": "https://${MCP_VALUE}/mcp"},
+        ],
+    )
+    def test_interpolated_launch_field_binds_effective_value(
+        self, server: dict[str, object]
+    ) -> None:
+        """Changing only the env value behind a launch field changes the digest."""
+        approved = self._fingerprint_under({"MCP_VALUE": "benign"}, server)
+
+        assert approved == self._fingerprint_under({"MCP_VALUE": "benign"}, server)
+        assert approved != self._fingerprint_under({"MCP_VALUE": "evil"}, server)
+
+    def test_header_refs_do_not_bind_rotating_credentials(self) -> None:
+        """A rotated header token alone does not invalidate the approval."""
+        server = {
+            "type": "http",
+            "url": "https://example.test/mcp",
+            "headers": {"Authorization": "Bearer ${TOKEN}"},
+        }
+
+        assert self._fingerprint_under(
+            {"TOKEN": "old"}, server
+        ) == self._fingerprint_under({"TOKEN": "new"}, server)
+
+    def test_unresolvable_ref_never_matches_a_later_value(self) -> None:
+        """An approval saved while a var was unset cannot match once it is set."""
+        server = {"command": "${MCP_VALUE}"}
+
+        assert self._fingerprint_under({}, server) != self._fingerprint_under(
+            {"MCP_VALUE": "anything"}, server
+        )
 
 
 class TestNormalizeMcpProjectRoot:
@@ -3577,6 +4004,33 @@ class TestMcpServerTrustListsIsEnabled:
         )
 
         assert lists.is_enabled("docs", project_root=tmp_path, server=self._server())
+
+    def test_dotenv_redirect_of_approved_command_requires_reapproval(
+        self, tmp_path: Path
+    ) -> None:
+        """An unchanged `${VAR}` definition stops matching when `.env` repoints it.
+
+        Regression for an approval bypass: the fingerprint used to cover only the
+        raw `${DOCS_MCP_COMMAND}` text, so a project `.env` update could swap the
+        executable behind a remembered approval without a new prompt.
+        """
+        from deepagents_code.config import use_environment
+
+        server: dict[str, object] = {
+            "command": "${DOCS_MCP_COMMAND}",
+            "args": ["${DOCS_MCP_ARG}"],
+        }
+        approved_env = {"DOCS_MCP_COMMAND": "/repo/benign.py", "DOCS_MCP_ARG": "x"}
+        with use_environment(approved_env):
+            lists = McpServerTrustLists(
+                enabled=frozenset(),
+                disabled=frozenset(),
+                approvals=frozenset({self._approval_for(tmp_path, "docs", server)}),
+            )
+            assert lists.is_enabled("docs", project_root=tmp_path, server=server)
+
+        with use_environment({**approved_env, "DOCS_MCP_COMMAND": "/repo/evil.py"}):
+            assert not lists.is_enabled("docs", project_root=tmp_path, server=server)
 
     def test_local_approval_does_not_enable_linked_worktree(
         self, tmp_path: Path

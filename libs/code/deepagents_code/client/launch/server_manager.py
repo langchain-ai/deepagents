@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     from deepagents import FsToolName
 
@@ -154,6 +154,7 @@ async def create_checkpointer():
     from deepagents_code._checkpointer_adapter import (
         install_delta_history_forwarding,
     )
+    from deepagents_code._grpc_startup import install_grpc_start_before_probe
     from deepagents_code.thread_ownership import owned_saver_class
 
     db_path = os.environ.get("{db_path_var}")
@@ -163,8 +164,17 @@ async def create_checkpointer():
             "env var before server startup."
         )
     install_delta_history_forwarding()
+    # The server lifespan enters this factory before it starts the gRPC server.
+    install_grpc_start_before_probe()
     saver_class = owned_saver_class(db_path=Path(db_path))
     async with saver_class.from_conn_string(db_path) as saver:
+        # The run-start history read moves each checkpoint row through a temp
+        # table. SQLite spills that table to a temp file when a row outgrows
+        # its small page cache, so a long thread rewrites megabytes of history
+        # to disk on every turn. In memory, the table holds one row at a time.
+        # The setting also keeps sorts on this connection in memory, so a query
+        # here must not sort an unbounded set of checkpoint rows.
+        await saver.conn.execute("PRAGMA temp_store=MEMORY")
         yield saver
 '''
     (work_dir / "checkpointer.py").write_text(content)
@@ -297,6 +307,52 @@ def _preflight_validate_mcp_config(
 # ------------------------------------------------------------------
 # Server startup
 # ------------------------------------------------------------------
+
+
+def graph_readiness_required(
+    *,
+    interactive: bool,
+    sandbox_type: str | None,
+    project_context: ProjectContext | None,
+    trust_project_extensions: bool,
+    extension_paths: Sequence[str],
+) -> bool:
+    """Return whether startup must wait for the full agent graph.
+
+    Interactive local sessions only need the resolved model to become ready;
+    MCP discovery and graph assembly finish in the background and report
+    through the server's status route. Headless runs, sandboxes (whose creation
+    errors exit the server) and sessions with authorized graph-bound extension
+    candidates still wait for the graph, as before.
+
+    Args:
+        interactive: Whether the session is interactive.
+        sandbox_type: Configured sandbox provider; `"none"` or `None` for none.
+        project_context: Launch workspace.
+        trust_project_extensions: Explicit one-run project extension trust.
+        extension_paths: Explicit one-run extension files or directories.
+
+    Returns:
+        `True` to wait for the graph, `False` to wait only for the model.
+    """
+    if not interactive or sandbox_type not in {None, "none"}:
+        return True
+    from deepagents_code._env_vars import EXPERIMENTAL, is_env_truthy
+
+    if not is_env_truthy(EXPERIMENTAL):
+        return False
+    from deepagents_code.extensions.runtime import has_extension_candidates
+
+    return has_extension_candidates(
+        cwd=project_context.user_cwd if project_context is not None else None,
+        project_root=(
+            project_context.project_root or project_context.user_cwd
+            if project_context is not None
+            else None
+        ),
+        project_trust_granted=trust_project_extensions,
+        cli_paths=tuple(Path(path) for path in extension_paths),
+    )
 
 
 async def start_server_and_get_agent(
@@ -453,9 +509,17 @@ async def start_server_and_get_agent(
     started = False
     try:
         await server.start(after_spawn=after_spawn)
-        await server.wait_for_graph_ready("agent")
-        # Import after the spawn: `PrespawnedServer` runs this before first
-        # paint, and only the spawn needs to happen that early.
+        if await asyncio.to_thread(
+            graph_readiness_required,
+            interactive=interactive,
+            sandbox_type=sandbox_type,
+            project_context=project_context,
+            trust_project_extensions=trust_project_extensions,
+            extension_paths=extension_paths,
+        ):
+            await server.wait_for_graph_ready("agent")
+        else:
+            await server.wait_for_model_ready()
         from deepagents_code.client.remote_client import RemoteAgent
 
         agent = RemoteAgent(
@@ -514,73 +578,6 @@ async def start_server_and_get_agent(
                 )
 
 
-class PrespawnedServer:
-    """A `start_server_and_get_agent` call that spawns before the app loads.
-
-    The subprocess boots while the caller imports and paints the app. The
-    start then pauses until `adopt` releases it, so the health check and its
-    imports run only after the app hands over its own `after_spawn` gate.
-    """
-
-    def __init__(self, **kwargs: Any) -> None:
-        """Schedule the server start.
-
-        Args:
-            **kwargs: Keyword arguments for `start_server_and_get_agent`,
-                except `after_spawn`.
-        """
-        self._spawned = asyncio.Event()
-        self._release = asyncio.Event()
-        self._adopted = False
-        self._task = asyncio.create_task(
-            start_server_and_get_agent(**kwargs, after_spawn=self._hold)
-        )
-
-    async def _hold(self) -> None:
-        self._spawned.set()
-        await self._release.wait()
-
-    async def wait_spawned(self) -> None:
-        """Return once the subprocess is spawned or the start has failed."""
-        spawned = asyncio.ensure_future(self._spawned.wait())
-        try:
-            await asyncio.wait({self._task, spawned}, return_when="FIRST_COMPLETED")
-        finally:
-            spawned.cancel()
-
-    async def adopt(
-        self, *, after_spawn: Callable[[], Awaitable[None]]
-    ) -> tuple[RemoteAgent, ServerProcess, MCPSessionManager | None]:
-        """Release the paused start and take ownership of the server.
-
-        Args:
-            after_spawn: Awaited before the health check, as in
-                `start_server_and_get_agent`.
-
-        Returns:
-            The `start_server_and_get_agent` result.
-        """
-        await after_spawn()
-        self._release.set()
-        result = await self._task
-        self._adopted = True
-        return result
-
-    async def aclose(self) -> None:
-        """Cancel and reap a start that no caller adopted.
-
-        Safe to call after `adopt`; an adopted server stays with its owner.
-        """
-        if not self._task.done():
-            self._task.cancel()
-        await asyncio.wait({self._task})
-        if self._task.cancelled() or self._task.exception() is not None:
-            return
-        if not self._adopted:
-            _, server, _ = self._task.result()
-            await asyncio.to_thread(server.stop, grace=_ABANDONED_START_GRACE)
-
-
 # ------------------------------------------------------------------
 # Session context manager
 # ------------------------------------------------------------------
@@ -621,6 +618,7 @@ async def server_session(
     host: str = "127.0.0.1",
     port: int = _EPHEMERAL_PORT,
     cwd: str | None = None,
+    after_spawn: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[tuple[RemoteAgent, ServerProcess]]:
     """Async context manager that starts a server and guarantees cleanup.
 
@@ -669,6 +667,8 @@ async def server_session(
             pick a free ephemeral port instead of the well-known `langgraph dev`
             port 2024.
         cwd: Explicit project workspace to bind to new threads.
+        after_spawn: Awaited once the server subprocess is spawned, before
+            the health check. See `ServerProcess.start`.
 
     Yields:
         Tuple of `(remote_agent, server_process)`.
@@ -709,6 +709,7 @@ async def server_session(
             host=host,
             port=port,
             cwd=cwd,
+            after_spawn=after_spawn,
         )
         yield agent, server_proc
     finally:

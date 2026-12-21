@@ -39,6 +39,98 @@ _HEAVY_MODULE_PREFIXES = (
 )
 
 
+def test_app_import_defers_transcript_renderers() -> None:
+    """Opening the TUI should not load question validation or diff rendering."""
+    code = """
+        import sys
+        import deepagents_code.app
+
+        for name in (
+            "deepagents_code._ask_user_types",
+            "pydantic",
+            "deepagents_code.tui.widgets.diff",
+        ):
+            assert name not in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=30
+    )
+
+
+def test_headless_defers_agent_stack_until_the_server_spawn() -> None:
+    """Headless mode should load the agent stack while the server boots.
+
+    `main` imports the headless module before the server spawn, and `-r` reads
+    the thread's model there too. Neither step may load LangChain, LangGraph, or
+    the SDK. `_load_agent_stack` then loads them for the first reply.
+    """
+    code = """
+        import asyncio
+        import sys
+
+        from deepagents_code.client import headless_resume, non_interactive
+
+        def agent_stack():
+            roots = {"deepagents", "langchain", "langchain_core", "langgraph"}
+            return sorted(n for n in sys.modules if n.partition(".")[0] in roots)
+
+        assert headless_resume.persisted_model({"_model_spec": "openai:x"})
+        assert not agent_stack(), agent_stack()
+
+        asyncio.run(non_interactive._load_agent_stack())
+        for name in ("langchain_core.messages", "langgraph.types"):
+            assert name in sys.modules, name
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=60
+    )
+
+
+def test_first_refresh_defers_optional_work() -> None:
+    """The first frame should not load modules that only later features use."""
+    code = """
+        import asyncio
+        import sys
+
+        # The launch imports this for the interpreter check before the app.
+        import deepagents_code.extras_info
+        from deepagents_code.app import DeepAgentsApp
+
+        # An editable install resolves its source path with `urllib.request`
+        # when the app is constructed, so check for it before then.
+        assert "urllib.request" not in sys.modules
+
+        deferred = (
+            "aiosqlite",
+            "filelock",
+            "packaging.requirements",
+            "packaging.specifiers",
+            "pygments",
+            "textual.highlight",
+        )
+        loaded = None
+
+        def record(self):
+            global loaded
+            loaded = [name for name in deferred if name in sys.modules]
+
+        # `_start_background_workers` runs first after the first refresh.
+        # Record there, and keep the later startup stages idle.
+        DeepAgentsApp._start_background_workers = record
+        DeepAgentsApp._post_paint_init = lambda self: None
+
+        async def main():
+            async with DeepAgentsApp().run_test() as pilot:
+                await pilot.pause()
+
+        asyncio.run(main())
+        assert loaded == [], loaded
+    """
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)], check=True, timeout=60
+    )
+
+
 def _run_cli_main(argv: list[str]) -> subprocess.CompletedProcess[str]:
     # `check_cli_dependencies` is patched purely for environment portability —
     # it only calls `importlib.util.find_spec` (no real imports), so patching

@@ -72,13 +72,10 @@ def _workspace(path: Path, environment: dict[str, str]) -> WorkspaceBinding:
         ("DEEPAGENTS_CODE_LANGSMITH_TRACING", "false"),
         ("LANGSMITH_API_KEY", "other-test-key"),
         ("DEEPAGENTS_CODE_LANGSMITH_API_KEY", "other-test-key"),
-        ("LANGSMITH_ENDPOINT", "https://other.example.com"),
         ("LANGSMITH_PROJECT", "other-project"),
         ("DEEPAGENTS_CODE_LANGSMITH_PROJECT", "other-project"),
         ("LANGSMITH_PROFILE", "other-profile"),
-        ("LANGSMITH_CONFIG_FILE", "/unused/profile.json"),
         ("LANGSMITH_WORKSPACE_ID", "other-workspace"),
-        ("LANGSMITH_RUNS_ENDPOINTS", '{"https://other.example.com":"test-key"}'),
         ("DEEPAGENTS_CODE_LANGSMITH_REDACT", "false"),
     ],
 )

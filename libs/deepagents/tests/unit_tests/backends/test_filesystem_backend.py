@@ -1,5 +1,7 @@
 import base64
+import contextlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -18,7 +20,7 @@ from langchain_core.messages import ToolMessage
 from deepagents.backends import filesystem as fs_module
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.protocol import DeleteResult, EditResult, GrepMatch, ReadResult, WriteResult
-from deepagents.backends.utils import format_grep_matches
+from deepagents.backends.utils import compile_grep_include_glob, format_grep_matches
 from deepagents.middleware.filesystem import GLOB_TIMEOUT, FilesystemMiddleware
 
 
@@ -905,6 +907,43 @@ def test_grep_ripgrep_glob_virtual_mode(tmp_path: Path, monkeypatch: pytest.Monk
     assert not any("notes" in p for p in matched_paths), f"glob should have excluded notes.md but matched {matched_paths}"
 
 
+def test_grep_ignore_case_python_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ignore_case=True` finds every capitalization via the Python fallback (#6889)."""
+    monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))
+    (tmp_path / "doc.txt").write_text("break costs\nBreak Costs\nBREAK COSTS\nunrelated\n")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+
+    sensitive = be.grep("BREAK COSTS", path=str(tmp_path))
+    assert [m["text"] for m in sensitive.matches] == ["BREAK COSTS"]
+
+    insensitive = be.grep("BREAK COSTS", path=str(tmp_path), ignore_case=True)
+    assert sorted(m["text"] for m in insensitive.matches) == ["BREAK COSTS", "Break Costs", "break costs"]
+
+
+@pytest.mark.usefixtures("_isolate_rg_cache")
+def test_grep_ignore_case_passes_dash_i_to_ripgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ignore_case` toggles ripgrep `-i`, leaving the default command untouched (#6889)."""
+    monkeypatch.setattr(fs_module.shutil, "which", lambda _name: "/usr/bin/rg")
+    (tmp_path / "a.txt").write_text("Hello\n")
+    frame = json.dumps({"type": "match", "data": {"path": {"text": "a.txt"}, "lines": {"text": "Hello\n"}, "line_number": 1}})
+    cmds: list[list[str]] = []
+
+    def fake_popen(cmd: list[str], **_kwargs: object) -> _FakePopen:
+        cmds.append(cmd)
+        return _FakePopen(stdout_lines=[frame + "\n"])
+
+    monkeypatch.setattr(fs_module.subprocess, "Popen", fake_popen)
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+
+    default = be.grep("hello", path=str(tmp_path))
+    assert "-i" not in cmds[0]
+    assert [m["text"] for m in default.matches] == ["Hello"]
+
+    insensitive = be.grep("hello", path=str(tmp_path), ignore_case=True)
+    assert "-i" in cmds[1]
+    assert [m["text"] for m in insensitive.matches] == ["Hello"]
+
+
 def test_grep_on_single_file_path(tmp_path: Path) -> None:
     """Regression test: grep with `path` pointing at a single file must not crash.
 
@@ -1011,6 +1050,84 @@ def test_grep_containment_check_blocks_escaping_symlink(tmp_path: Path, monkeypa
     result = be.grep("hello", path=str(root))
     matched = [m["path"] for m in (result.matches or [])]
     assert not any("secret" in p for p in matched), f"containment check failed — escaping symlink leaked result: {matched}"
+
+
+def _write_dot_path_tree(root: Path) -> None:
+    for rel in (
+        "top.py",
+        ".env.example",
+        ".github/workflows/ci.yml",
+        "docs/.notes/note.md",
+        ".git/config",
+        "vendor/lib/.git/config",
+        "build/out.py",
+    ):
+        write_file(root / rel, "needle\n")
+    # `.ignore` rather than `.gitignore`: ripgrep honors it outside a git repo.
+    write_file(root / ".ignore", "build/\n")
+
+
+def test_ripgrep_searches_dot_paths_but_not_ignored_or_vcs_dirs(tmp_path: Path) -> None:
+    """Dot-files and dot-directories are searched; ignore files still apply."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, truncated = be._ripgrep_search("needle", root, None)
+
+    assert truncated is False
+    assert results is not None, "ripgrep fell back; this test covers the real binary"
+    assert set(results) == {
+        "/top.py",
+        "/.env.example",
+        "/.github/workflows/ci.yml",
+        "/docs/.notes/note.md",
+    }
+
+
+def test_ripgrep_honors_gitignore_outside_a_git_repository(tmp_path: Path) -> None:
+    """A self-ignoring `.venv/` stays out of results where there is no repository."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    write_file(root / "src" / "app.py", "needle\n")
+    write_file(root / ".github" / "workflows" / "ci.yml", "needle\n")
+    # What `uv venv` and `python -m venv` (3.13+) write into a new environment.
+    write_file(root / ".venv" / ".gitignore", "*\n")
+    write_file(root / ".venv" / "lib" / "site-packages" / "pkg" / "mod.py", "needle\n")
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, _ = be._ripgrep_search("needle", root, None)
+
+    assert results is not None
+    assert set(results) == {"/src/app.py", "/.github/workflows/ci.yml"}
+
+
+def test_ripgrep_include_glob_reaches_dot_directories(tmp_path: Path) -> None:
+    """A glob naming a dot-directory finds files there instead of nothing."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, _ = be._ripgrep_search("needle", root, ".github/**/*.yml")
+
+    assert results is not None
+    assert set(results) == {"/.github/workflows/ci.yml"}
+
+
+def test_ripgrep_include_glob_cannot_reach_vcs_dirs(tmp_path: Path) -> None:
+    """A catch-all include glob overrides ignore files but not the VCS exclusion."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, _ = be._ripgrep_search("needle", root, "*")
+
+    assert results is not None
+    assert "/top.py" in results
+    assert not [path for path in results if "/.git/" in path]
 
 
 _RG_MISSING_PREFIX = "ripgrep ('rg') not found on PATH"
@@ -1127,6 +1244,9 @@ def test_resolve_ripgrep_uses_resolved_path_in_argv(tmp_path: Path, monkeypatch:
     assert cmd[0] == fake_rg
     assert "--json" in cmd
     assert "-F" in cmd
+    assert "--hidden" in cmd
+    assert "--no-require-git" in cmd
+    assert "!.git" in cmd
     assert "hello" in cmd  # pattern made it through
 
 
@@ -1234,13 +1354,146 @@ def test_glob_mid_iteration_oserror_is_error_not_truncated(tmp_path: Path, monke
     (tmp_path / "a.py").write_text("x")
     (tmp_path / "b.py").write_text("y")
     be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
-    _install_flaky_rglob(monkeypatch, OSError("simulated mid-walk failure"))
+    real_walk = fs_module._walk_tree
+
+    def flaky_walk(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str, bool]]:
+        yield next(real_walk(root, skip_hidden_dirs=skip_hidden_dirs))
+        msg = "simulated mid-walk failure"
+        raise OSError(msg)
+
+    monkeypatch.setattr(fs_module, "_walk_tree", flaky_walk)
 
     result = be.glob("*")
 
     assert result.error is not None
     assert "aborted partway" in result.error
     assert result.truncated is False
+
+
+def _write_glob_parity_tree(root: Path) -> None:
+    """Build a tree with dot-directories, dot-files and (where supported) symlinks."""
+    for rel in (
+        "top.py",
+        "README.md",
+        ".env.py",
+        "src/app.py",
+        "src/pkg/mod.py",
+        "src/.cache/gen.py",
+        "src/.cache/deep/more.py",
+        ".git/HEAD",
+        ".git/hooks/pre.py",
+        ".venv/pyvenv.cfg",
+        ".venv/lib/site.py",
+        ".github/workflows/ci.yml",
+        ".d/note.txt",
+    ):
+        write_file(root / rel, "x")
+    # Without symlink support (e.g. unprivileged Windows) the rest still applies.
+    with contextlib.suppress(NotImplementedError, OSError):
+        (root / "linkdir").symlink_to(root / "src", target_is_directory=True)
+        (root / ".hiddenlink").symlink_to(root / ".git", target_is_directory=True)
+        (root / "link.py").symlink_to(root / "src" / "app.py")
+        (root / "broken.py").symlink_to(root / "missing.py")
+
+
+@pytest.mark.parametrize("virtual_mode", [False, True])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "*.py",
+        "*",
+        ".*",
+        "**",
+        "**/*.py",
+        "**/*",
+        "/*.py",
+        "src/**/*.py",
+        "**/pkg/*.py",
+        "**/*.{py,md,cfg}",
+        "**/?*.py",
+        ".github/**",
+        ".github/**/*.yml",
+        "{src,.git}/**/*.py",
+        "**/.cache/*.py",
+        "src/.cache/**",
+        "**/[.]cache/*.py",
+        "**/.*",
+        "**/.*/**",
+        "*.d/*.txt",
+        "**/*.venv/pyvenv.cfg",
+        "linkdir/*.py",
+    ],
+)
+def test_glob_matches_full_walk_with_dot_directories_and_symlinks(tmp_path: Path, pattern: str, *, virtual_mode: bool) -> None:
+    """`glob` returns exactly what matching every entry of the tree would.
+
+    The reference walks the whole tree with `Path.rglob("*")`, so any directory
+    `glob` skips, or any symlink it treats differently, shows up as a diff.
+    """
+    _write_glob_parity_tree(tmp_path)
+    matches_pattern = compile_grep_include_glob(pattern)
+    expected = sorted(rel for entry in tmp_path.rglob("*") if matches_pattern(rel := entry.relative_to(tmp_path).as_posix()) and entry.is_file())
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=virtual_mode)
+
+    result = be.glob(pattern, path="/" if virtual_mode else str(tmp_path))
+
+    assert result.error is None
+    assert result.truncated is False
+    assert result.matches is not None
+    found = [Path(info["path"]).relative_to("/" if virtual_mode else tmp_path).as_posix() for info in result.matches]
+    assert sorted(found) == expected
+    assert all(info["is_dir"] is False and info["size"] == 1 and info["modified_at"] for info in result.matches)
+
+
+def test_glob_reports_symlinked_files_but_does_not_descend_symlinked_dirs(tmp_path: Path) -> None:
+    """A symlinked file is a match under its own name; a symlinked directory is not walked."""
+    write_file(tmp_path / "real" / "a.py", "x")
+    try:
+        (tmp_path / "linkdir").symlink_to(tmp_path / "real", target_is_directory=True)
+        (tmp_path / "link.py").symlink_to(tmp_path / "real" / "a.py")
+    except (NotImplementedError, OSError):
+        pytest.skip("platform does not support symlinks")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+    for pattern in ("*.py", "**/*.py"):
+        assert sorted(info["path"] for info in be.glob(pattern, path="/").matches or []) == ["/link.py", "/real/a.py"]
+
+
+def test_glob_does_not_spend_budget_in_dot_directories_it_cannot_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A large `.git` must not push `**/*.py` over its budget, since `**` never enters it."""
+    for index in range(200):
+        write_file(tmp_path / ".git" / "objects" / f"{index}.py", "x")
+    write_file(tmp_path / "top.py", "x")
+    write_file(tmp_path / "src" / "app.py", "x")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    # Every clock reading advances one tick, so the budget is a cap on how many
+    # entries the walk may visit: enough for the visible tree, far too few for
+    # `.git`.
+    monkeypatch.setattr(fs_module, "_DEFAULT_GLOB_TIMEOUT", 20)
+    monkeypatch.setattr(fs_module.time, "monotonic", itertools.count().__next__)
+
+    result = be.glob("**/*.py", path="/")
+
+    assert result.truncated is False
+    assert sorted(info["path"] for info in result.matches or []) == ["/src/app.py", "/top.py"]
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs enforced POSIX directory permissions")
+def test_glob_skips_unreadable_directory_without_failing(tmp_path: Path) -> None:
+    """A directory that cannot be listed is skipped; the rest of the walk is unaffected."""
+    write_file(tmp_path / "open" / "a.py", "x")
+    locked = tmp_path / "locked"
+    write_file(locked / "secret.py", "x")
+    locked.chmod(0)
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    try:
+        result = be.glob("*.py", path="/")
+    finally:
+        locked.chmod(0o755)
+
+    assert result.error is None
+    assert result.truncated is False
+    assert [info["path"] for info in result.matches or []] == ["/open/a.py"]
 
 
 def test_glob_backend_budget_below_middleware_deadline() -> None:
@@ -1319,6 +1572,75 @@ def test_ripgrep_nonzero_returncode_falls_back_with_warning(
     assert "error parsing glob" in msgs[0]
     # Python fallback ran and still returned the real match.
     assert result.matches and any(m["path"].endswith("a.txt") for m in result.matches)
+
+
+@pytest.mark.usefixtures("_isolate_rg_cache")
+def test_ripgrep_unreadable_paths_keep_its_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Paths ripgrep could not read do not discard what it found elsewhere."""
+    monkeypatch.setattr(fs_module.shutil, "which", lambda _name: "/usr/bin/rg")
+    frame = _rg_match_frame("a.txt", 1, "hello\n")
+    stderr = "rg: ./locked: Permission denied (os error 13)\nrg: ./gone.txt: No such file or directory (os error 2)\n"
+
+    def erroring_popen(_cmd: list[str], **_kwargs: object) -> _FakePopen:
+        return _FakePopen(stdout_lines=[frame], stderr=stderr, returncode=2)
+
+    monkeypatch.setattr(fs_module.subprocess, "Popen", erroring_popen)
+    # Two matching lines on disk, one in ripgrep's output: a single match in the
+    # result proves it came from ripgrep and not from the Python search.
+    (tmp_path / "a.txt").write_text("hello\nhello\n")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=False)
+
+    with caplog.at_level(logging.WARNING, logger=fs_module.logger.name):
+        result = be.grep("hello", path=str(tmp_path))
+
+    assert result.error is None
+    assert result.matches is not None
+    assert len(result.matches) == 1
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("could not read some paths" in message for message in messages)
+    assert not any("ripgrep exited 2" in message for message in messages)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        ("rg: ./locked: Permission denied (os error 13)\n", True),
+        ("rg: .\\locked: Access is denied. (os error 5)\n", True),
+        # The search path itself: nothing was searched.
+        ("rg: .: Permission denied (os error 13)\n", False),
+        ("rg: error parsing glob 'docs/[': unclosed character class\n", False),
+        ("rg: ./locked: Permission denied (os error 13)\nrg: regex parse error\n", False),
+        ("", False),
+        # Cut at the capture limit mid-line: the complete lines decide.
+        ("rg: ./locked: Permission denied (os error 13)\n" * 20, True),
+    ],
+)
+def test_ripgrep_only_skipped_paths(stderr: str, *, expected: bool) -> None:
+    captured = stderr[: fs_module._RIPGREP_STDERR_CAPTURE_LIMIT]
+    assert FilesystemBackend._ripgrep_only_skipped_paths(captured, ".") is expected
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs enforced POSIX directory permissions")
+def test_ripgrep_survives_an_unreadable_directory(tmp_path: Path) -> None:
+    """The real binary: one unreadable directory does not send the search to the fallback."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    write_file(root / "src" / "app.py", "needle\n")
+    write_file(root / "locked" / "secret.py", "needle\n")
+    (root / "locked").chmod(0)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+    try:
+        results, truncated = be._ripgrep_search("needle", root, None)
+    finally:
+        (root / "locked").chmod(0o755)
+
+    assert truncated is False
+    assert results is not None
+    assert set(results) == {"/src/app.py"}
 
 
 @pytest.mark.usefixtures("_isolate_rg_cache")
@@ -1528,27 +1850,26 @@ def test_python_fallback_exact_cap_not_truncated(tmp_path: Path) -> None:
     assert len(result.matches) == 2
 
 
-def _install_flaky_rglob(monkeypatch: pytest.MonkeyPatch, exc: Exception, after_yields: int = 1) -> None:
-    """Replace `Path.rglob` with a generator that yields N entries then raises."""
-    real_rglob = Path.rglob
+def _install_flaky_walk(monkeypatch: pytest.MonkeyPatch, exc: Exception, after_yields: int = 1) -> None:
+    """Replace the tree walk with one that yields N entries, in sorted order, then raises."""
+    real_walk = fs_module._walk_tree
 
-    def flaky_rglob(self: Path, pattern: str):
-        for idx, entry in enumerate(sorted(real_rglob(self, pattern)), start=1):
+    def flaky_walk(root: Path, *, skip_hidden_dirs: bool) -> Iterator[tuple[str, str, bool]]:
+        for idx, entry in enumerate(sorted(real_walk(root, skip_hidden_dirs=skip_hidden_dirs)), start=1):
             yield entry
             if idx >= after_yields:
                 raise exc
 
-    monkeypatch.setattr(Path, "rglob", flaky_rglob)
+    monkeypatch.setattr(fs_module, "_walk_tree", flaky_walk)
 
 
 @pytest.mark.parametrize("virtual_mode", [False, True])
 def test_grep_python_fallback_survives_mid_iteration_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, virtual_mode: bool) -> None:
-    """Python grep fallback returns accumulated matches when `rglob` aborts mid-walk.
+    """Python grep fallback returns accumulated matches when the walk aborts partway.
 
-    `Path.rglob` can raise `FileNotFoundError` (or other `OSError` subclasses)
-    when a directory entry is unlinked or renamed while the walk is in
-    progress. The fallback must surface a partial result rather than letting
-    the exception escape and fail the whole tool invocation.
+    The walk skips a directory it cannot list, but if anything else fails while
+    it is in progress the fallback must surface a partial result rather than
+    letting the exception escape and fail the whole tool invocation.
     """
     root = tmp_path / "project"
     root.mkdir()
@@ -1557,7 +1878,7 @@ def test_grep_python_fallback_survives_mid_iteration_failure(tmp_path: Path, mon
 
     be = FilesystemBackend(root_dir=str(root), virtual_mode=virtual_mode)
     monkeypatch.setattr(be, "_ripgrep_search", lambda *_a, **_k: (None, False))
-    _install_flaky_rglob(monkeypatch, FileNotFoundError("simulated mid-walk unlink"))
+    _install_flaky_walk(monkeypatch, FileNotFoundError("simulated mid-walk unlink"))
 
     grep_path = "/" if virtual_mode else str(root)
     result = be.grep("hello", path=grep_path)
@@ -1581,14 +1902,14 @@ def test_grep_python_fallback_survives_mid_iteration_failure(tmp_path: Path, mon
 
 
 def test_grep_python_fallback_survives_runtime_error_mid_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`RuntimeError` from `rglob` (e.g. symlink-loop detection) is also recoverable."""
+    """A `RuntimeError` raised mid-walk is also recoverable."""
     root = tmp_path
     (root / "a.txt").write_text("hello\n")
     (root / "b.txt").write_text("hello\n")
 
     be = FilesystemBackend(root_dir=str(root), virtual_mode=False)
     monkeypatch.setattr(be, "_ripgrep_search", lambda *_a, **_k: (None, False))
-    _install_flaky_rglob(monkeypatch, RuntimeError("symlink loop"))
+    _install_flaky_walk(monkeypatch, RuntimeError("symlink loop"))
 
     result = be.grep("hello", path=str(root))
 
@@ -1606,7 +1927,7 @@ def test_grep_virtual_mode_sanitizes_runtime_error_details(tmp_path: Path, monke
 
     be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
     monkeypatch.setattr(be, "_ripgrep_search", lambda *_a, **_k: (None, False))
-    _install_flaky_rglob(monkeypatch, RuntimeError(f"symlink loop under {root}"))
+    _install_flaky_walk(monkeypatch, RuntimeError(f"symlink loop under {root}"))
 
     result = be.grep("hello", path="/")
 
@@ -1621,9 +1942,9 @@ def test_grep_virtual_mode_sanitizes_runtime_error_details(tmp_path: Path, monke
 def test_grep_virtual_mode_sanitizes_oserror_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Virtual grep fallback strips the real path embedded in a mid-walk `OSError`.
 
-    A realistic `rglob` failure (an entry unlinked mid-walk) raises an `OSError`
-    whose `str()` embeds the absolute filename. The agent-visible error must
-    carry only the path-free `strerror` reason, never the real path.
+    A filesystem failure raises an `OSError` whose `str()` embeds the absolute
+    filename. The agent-visible error must carry only the path-free `strerror`
+    reason, never the real path.
     """
     root = tmp_path / "project"
     root.mkdir()
@@ -1633,7 +1954,7 @@ def test_grep_virtual_mode_sanitizes_oserror_path(tmp_path: Path, monkeypatch: p
     be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
     monkeypatch.setattr(be, "_ripgrep_search", lambda *_a, **_k: (None, False))
     gone = str(root / "gone.txt")
-    _install_flaky_rglob(monkeypatch, FileNotFoundError(2, "No such file or directory", gone))
+    _install_flaky_walk(monkeypatch, FileNotFoundError(2, "No such file or directory", gone))
 
     result = be.grep("hello", path="/")
 
@@ -1643,6 +1964,124 @@ def test_grep_virtual_mode_sanitizes_oserror_path(tmp_path: Path, monkeypatch: p
     assert str(root) not in result.error  # real root must not leak
     assert "gone.txt" not in result.error  # embedded filename must not leak
     assert result.matches
+
+
+_POSIX_PERMISSIONS_ENFORCED = sys.platform != "win32" and os.geteuid() != 0
+
+
+@pytest.fixture
+def grep_parity_tree(tmp_path: Path) -> Iterator[Path]:
+    """Tree with dot-directories, symlinks and, where enforced, an unreadable directory."""
+    _write_glob_parity_tree(tmp_path)
+    write_file(tmp_path / "src" / "multi.py", "x\nmiss\nxx\n")
+    locked = tmp_path / "locked"
+    write_file(locked / "secret.py", "x")
+    if _POSIX_PERMISSIONS_ENFORCED:
+        locked.chmod(0)
+    yield tmp_path
+    locked.chmod(0o755)
+
+
+def _grep_every_entry(root: Path, needle: str, include_glob: str | None) -> dict[str, list[tuple[int, str]]]:
+    """Search every file `Path.rglob("*")` reaches, keyed by root-relative path."""
+    matcher = compile_grep_include_glob(include_glob) if include_glob else None
+    found: dict[str, list[tuple[int, str]]] = {}
+    for entry in root.rglob("*"):
+        rel = entry.relative_to(root).as_posix()
+        if not entry.is_file() or (matcher is not None and not matcher(rel)):
+            continue
+        hits = [(number, line) for number, line in enumerate(entry.read_text().splitlines(), 1) if needle in line]
+        if hits:
+            found[rel] = hits
+    return found
+
+
+@pytest.mark.parametrize("virtual_mode", [False, True])
+@pytest.mark.parametrize(
+    "include_glob",
+    [
+        None,
+        "*.py",
+        "*",
+        ".*",
+        "**/*.py",
+        "/*.py",
+        "src/**/*.py",
+        "**/pkg/*.py",
+        "*.yml",
+        ".github/**/*.yml",
+        "{src,.git}/**/*.py",
+        "**/.cache/*.py",
+        "**/[.]cache/*.py",
+        "**/.*/**",
+        "**/*.venv/pyvenv.cfg",
+        "linkdir/*.py",
+        "locked/*.py",
+    ],
+)
+def test_grep_python_fallback_searches_what_a_full_walk_would(grep_parity_tree: Path, include_glob: str | None, *, virtual_mode: bool) -> None:
+    """The fallback searches exactly the files a walk of every entry would.
+
+    The reference visits the whole tree with `Path.rglob("*")`, so a directory
+    the fallback skips, or a symlink it treats differently, shows up as a diff.
+    """
+    root = grep_parity_tree
+    expected = {f"/{rel}" if virtual_mode else str(root / rel): hits for rel, hits in _grep_every_entry(root, "x", include_glob).items()}
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=virtual_mode)
+
+    results, truncated, error = be._python_search("x", root, include_glob)
+
+    assert error is None
+    assert truncated is False
+    assert results == expected
+
+
+def test_grep_python_fallback_follows_file_symlinks_but_not_directory_symlinks(tmp_path: Path) -> None:
+    """A symlinked file is searched under its own name; a symlinked directory is not walked."""
+    write_file(tmp_path / "real" / "a.py", "needle")
+    try:
+        (tmp_path / "linkdir").symlink_to(tmp_path / "real", target_is_directory=True)
+        (tmp_path / "link.py").symlink_to(tmp_path / "real" / "a.py")
+    except (NotImplementedError, OSError):
+        pytest.skip("platform does not support symlinks")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+    for include_glob in (None, "*.py", "**/*.py"):
+        results, _truncated, error = be._python_search("needle", tmp_path, include_glob)
+        assert error is None
+        assert sorted(results) == ["/link.py", "/real/a.py"]
+
+
+@pytest.mark.skipif(not _POSIX_PERMISSIONS_ENFORCED, reason="needs enforced POSIX directory permissions")
+def test_grep_python_fallback_skips_unreadable_directory_without_failing(grep_parity_tree: Path) -> None:
+    """A directory that cannot be listed is skipped; the rest of the search is unaffected."""
+    be = FilesystemBackend(root_dir=str(grep_parity_tree), virtual_mode=True)
+
+    results, truncated, error = be._python_search("x", grep_parity_tree, "*.py")
+
+    assert error is None
+    assert truncated is False
+    assert "/locked/secret.py" not in results
+    assert "/src/app.py" in results
+
+
+def test_grep_python_fallback_does_not_spend_budget_in_dot_directories_it_cannot_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A large `.git` must not push a `**/*.py` search over its budget, since `**` never enters it."""
+    for index in range(200):
+        write_file(tmp_path / ".git" / "objects" / f"{index}.py", "needle")
+    write_file(tmp_path / "top.py", "needle")
+    write_file(tmp_path / "src" / "app.py", "needle")
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    # Every clock reading advances one tick, so the timeout is a cap on how many
+    # entries the walk may visit: enough for the visible tree, far too few for
+    # `.git`.
+    monkeypatch.setattr(fs_module.time, "monotonic", itertools.count().__next__)
+
+    results, truncated, error = be._python_search("needle", tmp_path, "**/*.py", timeout=20)
+
+    assert error is None
+    assert truncated is False
+    assert sorted(results) == ["/src/app.py", "/top.py"]
 
 
 class TestToVirtualPath:
@@ -2152,8 +2591,25 @@ class TestFilesystemGrepContext:
         monkeypatch.setattr(
             backend,
             "_ripgrep_search",
-            lambda *_args: ({"/sample.txt": [(2, "needle")]}, False),
+            lambda *_args, **_kwargs: ({"/sample.txt": [(2, "needle")]}, False),
         )
+
+        result = backend.grep("needle", path="/", context_lines=1)
+
+        assert result.matches == [
+            {
+                "path": "/sample.txt",
+                "line": 2,
+                "text": "needle",
+                "context_before": [{"line": 1, "text": "before"}],
+                "context_after": [{"line": 3, "text": "after"}],
+            }
+        ]
+
+    def test_real_ripgrep_strips_crlf_from_match_text(self, tmp_path: Path) -> None:
+        require_ripgrep()
+        (tmp_path / "sample.txt").write_bytes(b"before\r\nneedle\r\nafter\r\n")
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
 
         result = backend.grep("needle", path="/", context_lines=1)
 
@@ -2178,7 +2634,7 @@ class TestFilesystemGrepContext:
         monkeypatch.setattr(
             backend,
             "_ripgrep_search",
-            lambda *_args: ({"/sample.txt": [(1, "before\rneedle\rafter\r")]}, False),
+            lambda *_args, **_kwargs: ({"/sample.txt": [(1, "before\rneedle\rafter\r")]}, False),
         )
 
         result = backend.grep("needle", path="/", context_lines=1)
@@ -2204,10 +2660,33 @@ class TestFilesystemGrepContext:
         monkeypatch.setattr(
             backend,
             "_ripgrep_search",
-            lambda *_args: ({"/sample.txt": [(2, "needle returned")]}, True),
+            lambda *_args, **_kwargs: ({"/sample.txt": [(2, "needle returned")]}, True),
         )
 
         result = backend.grep("needle", path="/", context_lines=2)
+
+        assert result.truncated is True
+        assert result.matches == [
+            {
+                "path": "/sample.txt",
+                "line": 2,
+                "text": "needle returned",
+                "context_before": [{"line": 1, "text": "before"}],
+                "context_after": [{"line": 4, "text": "after"}],
+            }
+        ]
+
+    def test_ignore_case_omitted_match_is_not_returned_as_context(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(FilesystemBackend, "_ripgrep_search", lambda *_args, **_kwargs: (None, False))
+        target = tmp_path / "sample.txt"
+        target.write_text("before\nneedle returned\nNEEDLE omitted\nafter\n")
+        backend = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
+
+        result = backend.grep("Needle", path="/", max_count=1, context_lines=2, ignore_case=True)
 
         assert result.truncated is True
         assert result.matches == [
@@ -2470,16 +2949,6 @@ class TestEditCrlfNormalization:
         assert result.occurrences == 1
         assert (tmp_path / "test.txt").read_text() == "replaced\nline3\n"
 
-    def test_edit_normalizes_crlf_in_new_string(self, tmp_path: Path):
-        """edit() should normalize CRLF in new_string too."""
-        be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
-        be.write("/test.txt", "hello world\n")
-
-        result = be.edit("/test.txt", "hello", "goodbye\r\n")
-        assert result.error is None
-        raw = (tmp_path / "test.txt").read_bytes()
-        assert b"\r" not in raw
-
     def test_edit_crlf_with_replace_all(self, tmp_path: Path):
         """edit() should normalize CRLF when replace_all=True."""
         be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
@@ -2513,6 +2982,16 @@ class TestEditCrlfNormalization:
         final = (tmp_path / "history.md").read_text()
         assert "## Summary 2" in final
         assert "Human: next" in final
+
+    def test_edit_preserves_crlf_line_endings(self, tmp_path: Path):
+        """A one-line edit to a CRLF file must not rewrite every line to LF."""
+        (tmp_path / "app.py").write_bytes(b"x = 1\r\ny = 2\r\nz = 3\r\n")
+        be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+        result = be.edit("/app.py", "y = 2\n", "y = 20\nw = 4\n")
+
+        assert result.error is None
+        assert (tmp_path / "app.py").read_bytes() == b"x = 1\r\ny = 20\r\nw = 4\r\nz = 3\r\n"
 
 
 def test_ls_nonexistent_path_sets_error(tmp_path: Path) -> None:

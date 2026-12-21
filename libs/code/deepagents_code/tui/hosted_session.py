@@ -147,6 +147,8 @@ class HostedSession:
         local = self.agent.open_thread(thread)
         try:
             if self._app._agent_running or self._app._shell_running:
+                if not await self._can_leave_work_for(local):
+                    return
                 self._app._force_interrupt_active_work()
                 await self._app._wait_for_cancelled_turn()
             await self._app._resume_same_agent_thread(local)
@@ -154,6 +156,34 @@ class HostedSession:
             # Said whether or not the thread opened, and even when the app is
             # closing: the agent holds what it read of the thread until then.
             self.thread_changed(opened=self._app._lc_thread_id == local)
+
+    async def _can_leave_work_for(self, local: str) -> bool:
+        """Check that a thread can be read before the work shown is let go of.
+
+        Leaving a thread a turn is running in ends the watching of that turn
+        and drops what was queued behind it. Neither comes back if the other
+        thread then cannot be opened, so that is found out first.
+
+        Args:
+            local: The thread to open, as the app knows it.
+
+        Returns:
+            Whether to go on. `False` once the person was told why not.
+        """
+        if self._app._thread_switching:
+            note = AppMessage("Thread switch already in progress.")
+            await self._app._mount_message(note)
+            return False
+        try:
+            await self._app._get_thread_state_values(local)
+        except Exception as exc:
+            # Whatever went wrong, the open thread stays as it is.
+            logger.warning("Could not read hosted thread %s", local, exc_info=True)
+            await self._app._mount_thread_switch_error(
+                f"Failed to switch to thread {local}: {exc}. Use /threads to try again."
+            )
+            return False
+        return True
 
     def thread_changed(self, *, opened: bool) -> None:
         """Tell a hosting service which thread is shown, and show where it runs.

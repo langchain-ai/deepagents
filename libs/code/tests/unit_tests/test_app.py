@@ -24226,6 +24226,61 @@ class TestCommandsOfferedInAHostedThread:
         assert set(listed) <= commands
         assert not set(left_out) & commands
 
+    @pytest.mark.parametrize(
+        ("app", "explained"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    async def test_help_explains_only_the_keys_that_do_something(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        app: Callable[[], DeepAgentsApp],
+        *,
+        explained: bool,
+    ) -> None:
+        said = await _open(app(), "/help", monkeypatch)
+
+        # Approvals, shell commands and the threads saved here are all this
+        # machine's; a hosted thread has none of them.
+        for key in ("Shift+Tab", "@@query", "!command", "!!command"):
+            assert (f"  {key} " in said) is explained
+        assert "  @filename " in said
+
+    async def test_a_hosted_thread_has_no_approval_mode_to_change(self) -> None:
+        from deepagents_code.approval_mode import ApprovalMode
+
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            before = app._approval_mode
+
+            await pilot.press("shift+tab")
+            await pilot.pause()
+
+            # No notice about a mode that would change nothing was opened.
+            assert not isinstance(app.screen, ModalScreen)
+            assert app._approval_mode is before is ApprovalMode.MANUAL
+            said = [str(note.message) for note in app._notifications]
+            assert said == [
+                (
+                    "Elsewhere decides what its agent may do, so there is no "
+                    "approval mode to change in this thread."
+                )
+            ]
+
+    @pytest.mark.parametrize(
+        ("app", "completes"),
+        [(lambda: _hosted_app(_Hosted()), False), (DeepAgentsApp, True)],
+    )
+    async def test_only_a_session_on_this_machine_refers_to_threads_saved_here(
+        self, app: Callable[[], DeepAgentsApp], *, completes: bool
+    ) -> None:
+        session = app()
+        async with session.run_test() as pilot:
+            await pilot.pause()
+            assert session._chat_input is not None
+
+            assert (session._chat_input._thread_controller is not None) is completes
+
 
 class TestForceInterruptActiveWork:
     """Verify `_force_interrupt_active_work` cancels in-flight work."""

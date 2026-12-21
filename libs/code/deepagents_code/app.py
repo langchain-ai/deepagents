@@ -5553,6 +5553,8 @@ class DeepAgentsApp(App):
                 cwd=self._cwd,
                 image_tracker=self._image_tracker,
                 defer_cache_warmers=True,
+                # Only this machine's own agent can read the threads saved here.
+                thread_references=self._hosted_agent() is None,
                 id="input-area",
             )
 
@@ -19634,13 +19636,31 @@ class DeepAgentsApp(App):
                 f"{entry.name} {entry.argument_hint}".rstrip()
                 for entry in self._command_menu(skills=False)
             )
-            if self._hosted_agent() is None:
+            local = self._hosted_agent() is None
+            if local:
                 command_names += ", /skill:<name>"
             editor = editor_display_name()
             editor_help = (
                 f"Open prompt in {editor}"
                 if editor is not None
                 else "Open prompt in external editor"
+            )
+            # A hosted thread has no approval mode, cannot read the threads
+            # saved here, and runs no shell on this machine.
+            approval = "  Shift+Tab       Toggle auto-approve mode\n" if local else ""
+            threads = (
+                "  @@query         Search recent conversations by title or ID\n"
+                if local
+                else ""
+            )
+            shell = (
+                (
+                    "  !command        Run shell commands directly\n"
+                    "  !!command       Run shell commands without adding "
+                    "command/output to model context\n"
+                )
+                if local
+                else ""
             )
             help_body = (
                 f"Commands: {command_names}\n\n"
@@ -19654,14 +19674,12 @@ class DeepAgentsApp(App):
                 "  Ctrl+N          Review pending notifications\n"
                 "  Ctrl+T          Toggle the subagent panel\n"
                 "  Ctrl+\\          Toggle the debug console\n"
-                "  Shift+Tab       Toggle auto-approve mode\n"
+                f"{approval}"
                 "  @filename       Auto-complete files and inject content\n"
-                "  @@query         Search recent conversations by title or ID\n"
+                f"{threads}"
                 "  /command        Slash commands (/help, /clear, /quit)\n"
-                "  !command        Run shell commands directly\n"
-                "  !!command       Run shell commands without adding "
-                "command/output to model context\n\n"
-                "Docs: "
+                f"{shell}"
+                "\nDocs: "
             )
             help_text = Content.assemble(
                 (help_body, "dim italic"),
@@ -26701,6 +26719,16 @@ class DeepAgentsApp(App):
         # Delegate shift+tab to ask_user navigation when interview is active.
         if self._pending_ask_user_widget is not None:
             self._pending_ask_user_widget.action_previous_question()
+            return
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # The service runs its agent in its own sandbox and decides what it
+            # may do there; nothing on this machine approves its actions.
+            self.notify(
+                f"{hosted.label} decides what its agent may do, so there is "
+                "no approval mode to change in this thread.",
+                markup=False,
+            )
             return
         from deepagents_code.approval_mode import (
             ApprovalMode,

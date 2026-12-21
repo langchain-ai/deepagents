@@ -48,6 +48,15 @@ class HostedThread:
     cost_usd: float | None = None
     """What the thread has cost so far, when the service keeps count."""
 
+    trace_url: str = ""
+    """Where the service's trace of the thread can be read."""
+
+    pull_request_url: str = ""
+    """Where the latest pull request the thread opened can be read."""
+
+    pull_request: str = ""
+    """What to call that pull request, such as `#123`."""
+
 
 class HostedAgent(ABC):
     """An agent hosted by a service other than dcode's own server, such as Robin.
@@ -71,6 +80,11 @@ class HostedAgent(ABC):
         Empty when the service has only the one.
         """
         return ""
+
+    @property
+    def desktop_app(self) -> str | None:
+        """Bundle identifier of the service's macOS desktop app, if it has one."""
+        return None
 
     @property
     def renames_threads(self) -> bool:

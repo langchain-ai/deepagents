@@ -55,7 +55,9 @@ installs do not advertise a switcher path that policy has removed.
 """
 
 _HOSTED_TIPS: dict[str, int] = {
+    "Use /open to continue this thread in the web or desktop app": 3,
     "Messages sent to this thread from elsewhere show up here too": 2,
+    "Use /trace to open this thread in LangSmith": 1,
     "Press Ctrl+R to search and reuse previously submitted prompts": 1,
     "Use /theme to customize the TUI's colors": 1,
     _TIP_RESIZE: 1,

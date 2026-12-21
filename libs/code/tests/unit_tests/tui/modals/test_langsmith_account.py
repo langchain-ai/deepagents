@@ -371,6 +371,26 @@ class TestAccountScreen:
 
         assert app.results == [LangSmithAccountResult.CHANGED]
 
+    async def test_signing_out_stops_this_session_from_tracing(
+        self, browser: _Browser
+    ) -> None:
+        app = _Host()
+        async with app.run_test() as pilot:
+            app.push_screen(LangSmithAccountScreen(), app.results.append)
+            await _settle(pilot)
+            await pilot.press("enter")
+            await _settle(pilot)
+            browser.outcome.set_result(True)
+            await _settle(pilot)
+            assert os.environ.get("LANGSMITH_TRACING") == "true"
+
+            await pilot.press("s")
+            await _settle(pilot)
+
+            # No credentials are left, so tracing must not stay switched on.
+            assert langsmith_sign_in.get_session() is None
+            assert os.environ.get("LANGSMITH_TRACING") == "false"
+
     async def test_signing_in_again_goes_to_the_same_langsmith(
         self, browser: _Browser
     ) -> None:

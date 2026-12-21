@@ -479,17 +479,35 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
         "going": robin.elsewhere("going", "Now", status="running"),
     }
     async with _agent(robin) as agent:
+        agent.stop_asked()
         await agent.acancel_active_runs(_config())
 
     assert sorted(robin.cancelled) == ["going", "queued"]
+
+
+async def test_a_turn_cancelled_without_anyone_asking_leaves_robin_working() -> None:
+    """The app cancels its turn when it fails too, which reaches here like Esc."""
+    robin = _Robin()
+    robin.runs = {"going": robin.elsewhere("going", "Now", status="running")}
+    async with _agent(robin) as agent:
+        await agent.acancel_active_runs(_config())
+        assert robin.cancelled == []
+
+        # Asking counts once, for the turn it was asked of.
+        agent.stop_asked()
+        await _turn(agent, "Carry on")
+        await agent.acancel_active_runs(_config())
+
+    assert robin.cancelled == []
 
 
 async def test_closing_the_app_leaves_robin_working() -> None:
     robin = _Robin()
     robin.runs = {"going": robin.elsewhere("going", "Now", status="running")}
     async with _agent(robin) as agent:
+        # Esc, then quitting before the turn has finished being cancelled.
+        agent.stop_asked()
         agent.detach()
-        # The app cancels its turn as it closes, which reaches here like Esc.
         await agent.acancel_active_runs(_config())
 
     assert robin.cancelled == []

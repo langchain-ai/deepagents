@@ -25486,6 +25486,7 @@ class DeepAgentsApp(App):
             self._shell_worker.cancel()
         if self._agent_running and self._agent_worker:
             agent_worker = self._agent_worker
+            self._tell_hosted_to_stop()
             agent_worker.cancel()
             self._recover_unstarted_agent_worker(agent_worker)
         self._warn_dropped_mcp_reconnect()
@@ -25577,6 +25578,16 @@ class DeepAgentsApp(App):
             timeout=8,
             markup=False,
         )
+
+    def _tell_hosted_to_stop(self) -> None:
+        """Tell a hosting service the person asked for its turn to stop.
+
+        Cancelling the turn is not enough to tell: a turn is also cancelled
+        when the app closes or fails, and the service's work outlives that.
+        """
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            hosted.stop_asked()
 
     def _cancel_worker(
         self, worker: Worker[None] | None, *, abort_pending_reconnect: bool = True
@@ -25749,6 +25760,7 @@ class DeepAgentsApp(App):
         if self._agent_running and self._agent_worker:
             if self._active_user_message is not None:
                 self._active_user_message.set_cancelled()
+            self._tell_hosted_to_stop()
             self._cancel_worker(self._agent_worker)
             self._quit_pending = False
             return
@@ -25958,6 +25970,7 @@ class DeepAgentsApp(App):
             if self._active_user_message is not None:
                 self._active_user_message.set_cancelled()
                 self._restore_interrupted_message_to_input(self._active_user_message)
+            self._tell_hosted_to_stop()
             self._cancel_worker(self._agent_worker)
             return
 

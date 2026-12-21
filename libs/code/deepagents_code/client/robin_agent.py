@@ -213,6 +213,7 @@ class RobinAgent(HostedAgent):
         self._in_history: dict[str, frozenset[str]] = {}
         self._chosen: tuple[str, str] | None = None
         self._follows = False
+        self._stop_asked = False
         self._detached = False
 
     def robin_thread(self, thread_id: str | None) -> str | None:
@@ -249,6 +250,11 @@ class RobinAgent(HostedAgent):
     def desktop_app(self) -> str:
         """Bundle identifier of the Robin desktop app for macOS."""
         return _DESKTOP_APP
+
+    @override
+    def stop_asked(self) -> None:
+        """Stop Robin's run when the turn in progress is cancelled."""
+        self._stop_asked = True
 
     @override
     def detach(self) -> None:
@@ -490,6 +496,8 @@ class RobinAgent(HostedAgent):
         """
         del context, stream_mode
         local = _require_thread_id(config)
+        # Nobody has asked for this turn to stop yet.
+        self._stop_asked = False
         elsewhere = self._claim(input)
         in_history: frozenset[str] = frozenset()
         chosen = None
@@ -882,15 +890,17 @@ class RobinAgent(HostedAgent):
         """Stop what Robin is doing in a thread.
 
         Closing the stream does not stop a Robin run, which is built to
-        outlive the tab that started it. Once the app is closing nothing is
-        stopped: the app cancels its turn then, but nobody asked Robin to stop,
-        and the run may be one another client started.
+        outlive the tab that started it. The app calls this whenever a turn
+        ends cancelled, and only a person asking stops Robin: when the app is
+        closing, or its turn failed, nobody asked, and the run may be one
+        another client started.
 
         Args:
             config: Config naming the app's thread in `configurable.thread_id`.
         """
         thread = self._threads.get(_require_thread_id(config))
-        if thread is None or self._detached:
+        asked, self._stop_asked = self._stop_asked, False
+        if thread is None or self._detached or not asked:
             return
         runs = self._client.sdk.runs
         for status in _ACTIVE:

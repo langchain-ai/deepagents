@@ -22934,9 +22934,14 @@ class _Hosted(HostedAgent):
         """Whether the thread's first message has reached the service."""
         self.detached = False
         """Whether the app said it is closing."""
+        self.asked_to_stop = 0
+        """How many times the app said the person asked for a turn to stop."""
 
     def detach(self) -> None:
         self.detached = True
+
+    def stop_asked(self) -> None:
+        self.asked_to_stop += 1
 
     @property
     def label(self) -> str:
@@ -23052,6 +23057,35 @@ class TestHostedAgent:
             app.exit()
 
             assert agent.detached
+
+    @pytest.mark.parametrize(
+        ("action", "asked"),
+        [
+            ("action_interrupt", 1),
+            ("action_quit_or_interrupt", 1),
+            ("_force_interrupt_active_work", 1),
+            # Closing cancels the turn too, and is not a request to stop.
+            ("exit", 0),
+        ],
+    )
+    async def test_only_a_person_asking_tells_the_service_to_stop(
+        self, action: str, asked: int
+    ) -> None:
+        agent = _Hosted()
+        app = _hosted_app(agent)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            worker = MagicMock()
+            app._agent_running = True
+            app._agent_worker = worker
+
+            getattr(app, action)()
+            await pilot.pause()
+
+            assert agent.asked_to_stop == asked
+            worker.cancel.assert_called()
+            app._agent_running = False
+            app._agent_worker = None
 
     async def test_a_hosted_thread_goes_by_the_name_its_service_gave_it(
         self, monkeypatch: pytest.MonkeyPatch

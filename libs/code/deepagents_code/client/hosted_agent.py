@@ -201,6 +201,15 @@ class HostedAgent(ABC):
             effort: The reasoning effort.
         """
 
+    def stop_asked(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
+        """Take note that the person asked for the turn in progress to stop.
+
+        The app calls this for Esc, Ctrl+C and `/force-clear`, before it
+        cancels the turn. A turn also ends cancelled when the app closes or
+        fails, and that is not a request to stop work the service is doing:
+        the thread's other clients still show it.
+        """
+
     def detach(self) -> None:  # noqa: B027 - optional hook, so the default does nothing
         """Stop treating the end of a turn as a request to stop the service.
 

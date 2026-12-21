@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts nine independent best-effort patches over private Textual
+This module hosts ten independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -113,6 +113,26 @@ upstream.
     removes that side effect with the wait. `run_textual_app` therefore
     flushes terminal input once more after the local server stops. That flush
     does not depend on this patch, so keep it when the patch goes.
+
+10. Layout requests from hidden subtrees. A widget asks for a layout by
+    posting `messages.Layout` to its screen, and the screen then arranges the
+    whole widget tree again. Textual sends that message even when an ancestor
+    of the widget is `display: none`. No layout arranges such a widget, so the
+    pass cannot change what is on screen, and its cost grows with the mounted
+    transcript. A tool row that is folded into a collapsed group asks for
+    several of these passes per tool call. The patch wraps
+    `Widget._check_refresh` and prevents only that message while an ancestor
+    is hidden. The stock method still runs, so the widget and its ancestors
+    drop their cached sizes and arrangements exactly as before. It runs in two
+    passes, so that the widget's repaint and style messages are posted outside
+    the prevention and do not carry it into their handlers. Revealing the
+    ancestor changes its `display` style, and that change requests a layout
+    from the ancestor itself. Once nothing above it is hidden either, the
+    request reaches the screen, and the pass arranges the subtree from those
+    cleared caches. A widget that is hidden itself keeps its requests, because
+    hiding it has to close the gap it leaves. The patch applies only while
+    `_check_refresh` itself reads the request flags, clears the ancestor
+    caches and posts the message. Remove it when Textual skips these requests.
 
 Imported for side effect from `app.py` before any `App()` is created.
 
@@ -984,3 +1004,96 @@ if sys.platform != "win32":
                 _textual_version,
                 exc,
             )
+
+
+def _require_stock_check_refresh(check_refresh: FunctionType) -> None:
+    """Check that `check_refresh` requests a layout the way the patch assumes.
+
+    The hidden-layout patch drops the `Layout` message that the method posts.
+    That is safe only while the method itself reads the layout flag and clears
+    the ancestor arrangement caches before it posts. If Textual moves the cache
+    clearing into the message handler, a dropped message would leave stale
+    caches behind. The patch also sets the request flags aside between its two
+    passes, so the method has to be the one that reads them.
+
+    Raises:
+        AttributeError: If the method has another shape.
+    """
+    names = check_refresh.__code__.co_names
+    expected = {
+        "_refresh_styles_required",
+        "_scroll_required",
+        "_repaint_required",
+        "_layout_required",
+        "_clear_arrangement_cache",
+        "Layout",
+    }
+    if not expected.issubset(names):
+        msg = "Widget._check_refresh does not post the expected layout request"
+        raise AttributeError(msg)
+
+
+try:
+    from textual.messages import Layout as _LayoutRequest
+    from textual.widget import Widget as _LayoutWidget
+
+    _original_check_refresh = _LayoutWidget._check_refresh
+    _require_stock_check_refresh(_original_check_refresh)
+except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+    logger.warning(
+        "Textual hidden-layout patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+
+    def _has_hidden_ancestor(widget: Widget) -> bool:
+        """Whether an ancestor of `widget` is `display: none`.
+
+        The widget's own `display` is not consulted. A widget that hides itself
+        must still request the layout that closes the gap it leaves.
+
+        Returns:
+            `True` when no layout pass can arrange `widget`.
+        """
+        node = widget._parent
+        while isinstance(node, _LayoutWidget):
+            if not node.display:
+                return True
+            node = node._parent
+        return False
+
+    def _check_refresh_without_hidden_layout(self: Widget) -> None:
+        """Run the stock refresh check, minus a layout request nobody can see.
+
+        `prevent` drops the `Layout` message, and `_check_refresh` is the one
+        place in Textual that posts it. Any other message posted inside the
+        block would carry the prevention into its own handler, though, so the
+        check runs twice. The first pass has the layout request set aside, and
+        the scroll request with it, because stock handles that one differently
+        next to a layout. The style and repaint messages go out as usual. The
+        second pass has only those two requests left. Stock clears the caches,
+        drops the scroll request the way it does next to any layout, and posts
+        nothing but the prevented message.
+        """
+        if not (self._layout_required and _has_hidden_ancestor(self)):
+            _original_check_refresh(self)
+            return
+        scroll_required = self._scroll_required
+        self._layout_required = self._scroll_required = False
+        try:
+            _original_check_refresh(self)
+        finally:
+            self._layout_required = True
+            self._scroll_required = scroll_required
+        with self.prevent(_LayoutRequest):
+            _original_check_refresh(self)
+
+    try:
+        _LayoutWidget._check_refresh = _check_refresh_without_hidden_layout  # ty: ignore[invalid-assignment]
+    except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "Textual hidden-layout patch assignment rejected (textual %s): %s",
+            _textual_version,
+            exc,
+        )

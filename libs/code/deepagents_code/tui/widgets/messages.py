@@ -65,7 +65,10 @@ from deepagents_code.tui.widgets._links import (
     open_style_link,
     update_link_tooltip,
 )
-from deepagents_code.tui.widgets._static_update import update_in_place
+from deepagents_code.tui.widgets._static_update import (
+    update_full_width,
+    update_in_place,
+)
 from deepagents_code.tui.widgets.final_markdown import FinalMarkdown
 from deepagents_code.unicode_security import render_with_unicode_markers
 
@@ -5276,7 +5279,7 @@ class ToolGroupSummary(Static):
                 return
             in_progress = self._sync_lifecycle()
             # A bare spinner advance keeps the line height. `_render_line`
-            # promotes this to a layout update if the pending summary changed.
+            # promotes this to a size check if the pending summary changed.
             self._render_line(
                 in_progress=in_progress, layout=evicted or not in_progress
             )
@@ -5326,9 +5329,10 @@ class ToolGroupSummary(Static):
         Args:
             in_progress: Pre-computed progress state to avoid re-scanning members
                 on the spinner hot path; recomputed when omitted.
-            layout: Whether to force a layout update. A changed summary always
-                triggers layout; the spinner hot path passes False so a bare
+            layout: Whether the line may have changed size. A changed summary
+                always counts; the spinner hot path passes False so a bare
                 glyph swap doesn't relayout the whole transcript 10x/second.
+                See `_update_line` for when a size check becomes a layout.
         """
         if not self.is_attached:
             return
@@ -5371,7 +5375,7 @@ class ToolGroupSummary(Static):
                 if show_progress
                 else f"{mark} {self._present_text}"
             )
-            self.update(Content(text), layout=layout or summary_changed)
+            self._update_line(Content(text), layout=layout or summary_changed)
         else:
             self.display = True
             mark = (
@@ -5383,7 +5387,21 @@ class ToolGroupSummary(Static):
                 self._past_text = summarize_tool_group(
                     [tool.summary_call for tool in self._tools], tense="past"
                 )
-            self.update(Content(f"{mark} {self._past_text}"), layout=layout)
+            self._update_line(Content(f"{mark} {self._past_text}"), layout=layout)
+
+    def _update_line(self, content: Content, *, layout: bool) -> None:
+        """Show `content`, relayouting only if the line changes height.
+
+        Args:
+            content: New summary line.
+            layout: Whether the caller could not rule out a size change. The
+                line is as wide as the transcript, so even then only a
+                different wrapped height moves anything.
+        """
+        if layout:
+            update_full_width(self, content)
+        else:
+            self.update(content, layout=False)
 
 
 class LazyToolGroupSummary(Vertical):

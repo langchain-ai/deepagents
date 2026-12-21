@@ -113,6 +113,27 @@ def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(webbrowser, "get", Mock(side_effect=webbrowser.Error))
 
 
+@pytest.fixture
+def screen_layouts(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Record every screen layout pass, one entry per pass.
+
+    A layout pass arranges the whole widget tree, so its count is what a test
+    bounds when it asserts that an update stays cheap. Clear the list after
+    setup to count from a known point.
+    """
+    from textual.screen import Screen
+
+    passes: list[None] = []
+    refresh_layout = Screen._refresh_layout
+
+    def counted(self: Screen, *args: object, **kwargs: object) -> None:
+        passes.append(None)
+        refresh_layout(self, *args, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(Screen, "_refresh_layout", counted)
+    return passes
+
+
 def _self_manages_update_check(request: pytest.FixtureRequest) -> bool:
     """Return whether the test owns app-startup update-check setup."""
     return request.node.get_closest_marker(_UPDATE_CHECK_SELF_MANAGED_MARK) is not None

@@ -22,14 +22,16 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from textual import events
+from textual import events, messages
 from textual._context import active_app
 from textual._xterm_parser import XTermParser
 from textual.app import App, ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
-from textual.geometry import Offset
+from textual.geometry import Offset, Region
+from textual.screen import Screen
 from textual.timer import Timer
+from textual.widget import Widget
 from textual.widgets import Markdown, Static
 
 from deepagents_code import _textual_patches  # triggers patch
@@ -994,6 +996,234 @@ def test_unexpected_input_loop_keeps_stock_driver_names() -> None:
         "import deepagents_code._textual_patches\n"
         "assert linux_driver.selectors is other\n"
         "assert linux_driver.Event is threading.Event\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+class FoldApp(App[None]):
+    """A scrolling column with a foldable block between two fixed lines."""
+
+    CSS = """
+    #fold { height: auto; }
+    #row { height: auto; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll():
+            yield Static("above", id="above")
+            with Vertical(id="fold"):
+                with Vertical(id="row"):
+                    yield Static("one", id="inner")
+                yield Static("tail", id="tail")
+            yield Static("below", id="below")
+
+
+async def _refresh_requests_from_hidden_widget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, str | None, bool]]:
+    """Update a widget in a hidden block and record what reaches the screen.
+
+    Returns:
+        One entry per repaint, scroll, or layout request: the message type, the
+            id of the widget that asked, and whether the message would prevent
+            layout requests while its handler runs.
+    """
+    seen: list[tuple[str, str | None, bool]] = []
+    kinds = (messages.Update, messages.UpdateScroll, messages.Layout)
+    post_message = Screen.post_message
+
+    def record(self: Screen, message: events.Message) -> bool:
+        posted = post_message(self, message)
+        if posted and isinstance(message, kinds):
+            widget = getattr(message, "widget", None)
+            prevents_layout = messages.Layout in message._prevent
+            seen.append((type(message).__name__, widget and widget.id, prevents_layout))
+        return posted
+
+    async with FoldApp().run_test() as pilot:
+        fold = pilot.app.query_one("#fold", Vertical)
+        inner = pilot.app.query_one("#inner", Static)
+        fold.display = False
+        await pilot.pause()
+        monkeypatch.setattr(Screen, "post_message", record)
+
+        inner.update("one\ntwo\nthree")
+        inner._refresh_scroll()
+        await pilot.pause()
+
+        monkeypatch.setattr(Screen, "post_message", post_message)
+    return seen
+
+
+class TestHiddenSubtreeLayout:
+    """A widget inside a `display: none` ancestor must not relayout the screen."""
+
+    async def test_hidden_widget_posts_what_stock_posts_minus_the_layout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only the layout request is dropped, and nothing inherits the drop.
+
+        A message posted while `Layout` is prevented would prevent it again in
+        its own handler, where a visible widget could lose a real request.
+        """
+        patched = await _refresh_requests_from_hidden_widget(monkeypatch)
+        monkeypatch.setattr(
+            Widget, "_check_refresh", _textual_patches._original_check_refresh
+        )
+        stock = await _refresh_requests_from_hidden_widget(monkeypatch)
+
+        assert ("Update", "inner", False) in patched
+        assert ("Layout", "inner", False) in stock
+        assert patched == [request for request in stock if request[0] != "Layout"]
+
+    async def test_update_inside_hidden_ancestor_skips_the_layout(
+        self, screen_layouts: list[None]
+    ) -> None:
+        """No layout arranges a hidden subtree, so its updates need none."""
+        async with FoldApp().run_test() as pilot:
+            fold = pilot.app.query_one("#fold", Vertical)
+            inner = pilot.app.query_one("#inner", Static)
+            tail = pilot.app.query_one("#tail", Static)
+            fold.display = False
+            await pilot.pause()
+            screen_layouts.clear()
+
+            inner.update("one\ntwo\nthree")
+            tail.display = False
+            inner.add_class("changed")
+            await pilot.pause()
+
+            assert screen_layouts == []
+
+    async def test_update_of_visible_widget_still_lays_out(
+        self, screen_layouts: list[None]
+    ) -> None:
+        """The same update on a displayed widget keeps the stock layout."""
+        async with FoldApp().run_test() as pilot:
+            inner = pilot.app.query_one("#inner", Static)
+            below = pilot.app.query_one("#below", Static)
+            await pilot.pause()
+            screen_layouts.clear()
+
+            inner.update("one\ntwo\nthree")
+            await pilot.pause()
+
+            assert screen_layouts
+            assert inner.size.height == 3
+            assert below.region.y == 5
+
+    async def test_reveal_remeasures_content_that_grew_while_hidden(self) -> None:
+        """A widget arranged before it was hidden must not keep its old size.
+
+        Nothing but the text changes here, so only the caches that the stock
+        refresh check clears stand between the reveal and a stale arrangement.
+        """
+        async with FoldApp().run_test() as pilot:
+            fold = pilot.app.query_one("#fold", Vertical)
+            row = pilot.app.query_one("#row", Vertical)
+            inner = pilot.app.query_one("#inner", Static)
+            below = pilot.app.query_one("#below", Static)
+            await pilot.pause()
+            assert (inner.size.height, row.size.height) == (1, 1)
+            fold.display = False
+            await pilot.pause()
+
+            inner.update("one\ntwo\nthree")
+            await pilot.pause()
+            fold.display = True
+            await pilot.pause()
+
+            assert (inner.size.height, row.size.height) == (3, 3)
+            assert below.region.y == 5
+
+    async def test_reveal_arranges_what_changed_while_hidden(self) -> None:
+        """Content, visibility, and size changes made while hidden all land."""
+        async with FoldApp().run_test(size=(40, 20)) as pilot:
+            fold = pilot.app.query_one("#fold", Vertical)
+            inner = pilot.app.query_one("#inner", Static)
+            tail = pilot.app.query_one("#tail", Static)
+            below = pilot.app.query_one("#below", Static)
+            fold.display = False
+            await pilot.pause()
+            assert below.region.y == 1
+
+            inner.update("one\ntwo\nthree")
+            tail.display = False
+            await pilot.pause()
+            await pilot.resize_terminal(30, 20)
+            await pilot.pause()
+            fold.display = True
+            await pilot.pause()
+
+            assert inner.size == (30, 3)
+            lines = inner.render_lines(Region(0, 0, 30, 3))
+            assert [strip.text.rstrip() for strip in lines] == ["one", "two", "three"]
+            assert tail.display is False
+            assert fold.size.height == 3
+            assert below.region.y == 4
+
+    async def test_reveal_inside_a_hidden_ancestor_waits_for_the_outer_reveal(
+        self, screen_layouts: list[None]
+    ) -> None:
+        """A nested reveal is still hidden, so only the outer reveal lays out."""
+        async with FoldApp().run_test() as pilot:
+            fold = pilot.app.query_one("#fold", Vertical)
+            row = pilot.app.query_one("#row", Vertical)
+            inner = pilot.app.query_one("#inner", Static)
+            below = pilot.app.query_one("#below", Static)
+            row.display = False
+            await pilot.pause()
+            fold.display = False
+            await pilot.pause()
+            screen_layouts.clear()
+
+            inner.update("one\ntwo")
+            row.display = True
+            await pilot.pause()
+            assert screen_layouts == []
+
+            fold.display = True
+            await pilot.pause()
+
+            assert inner.size.height == 2
+            assert below.region.y == 4
+
+    async def test_widget_that_hides_itself_still_closes_its_gap(self) -> None:
+        """Only ancestors count: hiding a widget must move what follows it."""
+        async with FoldApp().run_test() as pilot:
+            fold = pilot.app.query_one("#fold", Vertical)
+            below = pilot.app.query_one("#below", Static)
+            await pilot.pause()
+            assert below.region.y == 3
+
+            fold.display = False
+            await pilot.pause()
+
+            assert below.region.y == 1
+
+
+def test_hidden_layout_patch_leaves_an_unexpected_refresh_check_in_place() -> None:
+    """The patch must wrap only a `_check_refresh` that posts the layout itself.
+
+    The replacement stands for a Textual release that requests layouts some
+    other way. Dropping a message there could strand stale caches, so the
+    patch has to keep its hands off.
+    """
+    code = (
+        "from textual.widget import Widget\n"
+        "def other(self):\n"
+        "    return None\n"
+        "Widget._check_refresh = other\n"
+        "import deepagents_code._textual_patches\n"
+        "assert Widget._check_refresh is other\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", code],

@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
 
 const RESPONSE_FIELD = 'release_notes';
 const SECTIONS = [
@@ -229,9 +231,20 @@ function providerRequest(provider, model, key, source) {
 // notes are incomplete.
 const NORMAL_FINISH = { openai: 'stop', anthropic: 'end_turn', google_genai: 'STOP' };
 
+// The characters the repo's `fix-smartquotes` and `fix-spaces` hooks rewrite
+// (texthooks defaults, .pre-commit-config.yaml). Models write typographic quotes
+// freely, and an applied draft carrying one fails the release PR's text-hygiene
+// check, which no maintainer edit can fix without invalidating the draft.
+const TYPOGRAPHIC = [
+  [/[\u2018\u2019\u201B\u275B\u275C\uFF07]/g, "'"],
+  [/[\u201C\u201D\u201F\u275D\u275E\uFF02\u{1F676}\u{1F677}]/gu, '"'],
+  [/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' '],
+];
+
 function normalizeEntry(entry, provider) {
   if (/[\r\n]/.test(entry)) throw new Error(`The ${provider} model returned a multiline entry`);
-  const note = pullRequestLinks(entry.trim());
+  const plain = TYPOGRAPHIC.reduce((text, [pattern, ascii]) => text.replace(pattern, ascii), entry);
+  const note = pullRequestLinks(plain.trim());
   const destinations = [
     ...[...note.matchAll(/\]\(\s*([^)\s]+)[^)]*\)/g)].map(match => match[1]),
     ...[...note.matchAll(/<([^<>\s]+)>/g)].map(match => match[1]),
@@ -334,8 +347,9 @@ function responseText(provider, payload) {
 // repository-qualified number so the two forms compare equal.
 const GITHUB_LINK = /https:\/\/github\.com\/([^/\s()<>]+)\/([^/\s()<>]+)\/(?:issues|pull)\/(\d+)/g;
 // release-please appends each commit's PR as a `([#N](url))` suffix. An issue
-// that a commit closes is also linked (`closes [#N](url)`), but it is not a PR,
-// so only the suffix form makes a link required.
+// that a commit references is also linked (`refs [#N](url)`; `closes [#N](url)`
+// before release-please 17.10.4), but it is not a PR, so only the suffix form
+// makes a link required.
 const PULL_REQUEST_SUFFIX = new RegExp(`\\(\\[#\\d+\\]\\(${GITHUB_LINK.source}\\)\\)`, 'g');
 
 function linkRefs(text, pattern = GITHUB_LINK) {
@@ -378,7 +392,40 @@ function assertPullRequestCoverage(source, notes) {
 // showing up as a killed job.
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 
-async function draftReleaseNotes({ modelSpec, key, inputFile, outputFile, fetchImpl = fetch }) {
+// Minimal fetch-shaped POST over node:https. The global fetch cannot be used
+// here: its bundled undici Agent aborts any response whose headers take longer
+// than 300 s (headersTimeout), and a non-streaming request sends no headers
+// until the model finishes. That silently capped every request at five minutes
+// with a bare "fetch failed", so REQUEST_TIMEOUT_MS above never fired. Node's
+// http client has no such default; `signal` is the only deadline.
+function requestJson(url, { method, headers, body, signal }) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const client = target.protocol === 'http:' ? http : https;
+    const request = client.request(target, { method, headers, signal }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({
+          ok: response.statusCode >= 200 && response.statusCode < 300,
+          status: response.statusCode,
+          text: async () => text,
+          json: async () => JSON.parse(text),
+        });
+      });
+    });
+    request.on('error', error => {
+      // An aborted signal surfaces as an AbortError carrying the signal's
+      // reason; rethrow the reason so a deadline still reads as TimeoutError.
+      reject(signal?.aborted && signal.reason instanceof Error ? signal.reason : error);
+    });
+    request.end(body);
+  });
+}
+
+async function draftReleaseNotes({ modelSpec, key, inputFile, outputFile, fetchImpl = requestJson }) {
   if (!key) throw new Error('The selected release-note model API key is not configured');
   const { provider, model } = parseModelSpec(modelSpec);
   const source = fs.readFileSync(inputFile, 'utf8');
@@ -449,6 +496,7 @@ module.exports = {
   MAX_OUTPUT_TOKENS,
   REQUEST_TIMEOUT_MS,
   assertPullRequestCoverage,
+  requestJson,
   draftReleaseNotes,
   openaiModelUsesResponsesApiOnly,
   parseModelSpec,

@@ -69,6 +69,10 @@ class CLIContextSchema:
 
     model_context_limit: int | None = None
 
+    headless_timeout_seconds: int | None = None
+
+    headless_started_ns: int | None = None
+
     classifier_model: str | None = None
 
     approval_mode: str = "manual"
@@ -117,6 +121,10 @@ class CLIContextSchema:
             value = data.get(key)
             return value if isinstance(value, str) else None
 
+        def _positive_int(key: str) -> int | None:
+            value = data.get(key)
+            return value if type(value) is int and value > 0 else None
+
         def _mapping(key: str) -> dict[str, Any]:
             # `dict(...)` on a non-mapping (`"x"`, `7`, ...) raises
             # `TypeError`/`ValueError`, which would abort the request before the
@@ -148,6 +156,8 @@ class CLIContextSchema:
             summarization_model=_str("summarization_model"),
             profile_overrides=_mapping("profile_overrides"),
             model_context_limit=limit,
+            headless_timeout_seconds=_positive_int("headless_timeout_seconds"),
+            headless_started_ns=_positive_int("headless_started_ns"),
             classifier_model=_str("classifier_model"),
             approval_mode=approval_mode or "manual",
             # Fail closed for malformed remote payloads. In particular,
@@ -198,6 +208,12 @@ class CLIContext(TypedDict, total=False):
 
     model_context_limit: int | None
     """Effective context-window limit for profile-aware middleware."""
+
+    headless_timeout_seconds: int
+    """Wall-clock limit enforced by the headless CLI."""
+
+    headless_started_ns: int
+    """Start time on the monotonic clock shared with the local server."""
 
     classifier_model: str | None
     """Model spec the Auto approval classifier should use for this run.

@@ -71,15 +71,7 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
     ChatCommand("new", "Stop current work and start a fresh conversation."),
     ChatCommand("stop", "Stop current work."),
     ChatCommand("mcp-reload", "Reload MCP configuration after manual edits."),
-    ChatCommand(
-        "reset-all-history",
-        "Delete this chat's stored history and start fresh. Cannot be undone.",
-        # Deliberately unadvertised. Registering this with a platform would put an
-        # irreversible deletion one keystroke into an autocomplete menu, and Talon
-        # has no confirmation step to catch a mistaken invocation.
-        hidden=True,
-    ),
-    ChatCommand("context-doctor", "Audit injected context and its estimated token cost."),
+    ChatCommand("status", "Show conversation context and estimated token usage."),
     ChatCommand(
         "pair",
         "Operator only: list, approve, or revoke paired DM senders.",
@@ -92,14 +84,14 @@ CHAT_COMMANDS: tuple[ChatCommand, ...] = (
         argument="A provider to list, a provider:model to switch to, or default.",
     ),
     ChatCommand(
-        "smart-model",
-        "Show or set the model used by ask_for_help across all chats.",
-        argument="A provider:model, off, or default to restore the configured model.",
-    ),
-    ChatCommand(
         "effort",
         "Show or set reasoning effort for the current model across chats.",
         argument="A supported effort level, or default to restore provider defaults.",
+    ),
+    ChatCommand(
+        "planner",
+        "Show Planner status, or turn it on, off, or reset its thread.",
+        argument="on, off, or reset.",
     ),
 )
 """Every command the host dispatches, in the order `/help` lists them."""
@@ -108,12 +100,11 @@ HELP = CHAT_COMMANDS[0].text
 NEW = CHAT_COMMANDS[1].text
 STOP = CHAT_COMMANDS[2].text
 MCP_RELOAD = CHAT_COMMANDS[3].text
-RESET_ALL_HISTORY = CHAT_COMMANDS[4].text
-CONTEXT_DOCTOR = CHAT_COMMANDS[5].text
-PAIR = CHAT_COMMANDS[6].text
-MODEL = CHAT_COMMANDS[7].text
-SMART_MODEL = CHAT_COMMANDS[8].text
-EFFORT = CHAT_COMMANDS[9].text
+CONTEXT_DOCTOR = CHAT_COMMANDS[4].text
+PAIR = CHAT_COMMANDS[5].text
+MODEL = CHAT_COMMANDS[6].text
+EFFORT = CHAT_COMMANDS[7].text
+PLANNER = CHAT_COMMANDS[8].text
 
 COMMANDS_BY_NAME: Mapping[str, ChatCommand] = MappingProxyType(
     {command.name: command for command in CHAT_COMMANDS},

@@ -15,9 +15,11 @@ from typing import TYPE_CHECKING, Final, Literal, override
 
 from langchain.agents.middleware.types import (
     AgentMiddleware,
+    ModelResponse,
     TracePolicy,
     omit_payload,
 )
+from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage, ToolMessage
 
 from deepagents_code.local_context import _FORKED_CONTEXT_KEY
@@ -27,7 +29,6 @@ if TYPE_CHECKING:
 
     from langchain.agents.middleware.types import (
         ModelRequest,
-        ModelResponse,
         ToolCallRequest,
     )
     from langchain_core.language_models import BaseChatModel
@@ -109,7 +110,8 @@ def output_truncation(message: BaseMessage) -> OutputTruncation | None:
     """Classify whether the provider stopped this message early.
 
     Reads the raw provider metadata on `response_metadata`, so it also works on
-    the streamed chunk that carries the stop reason.
+    the streamed chunk that carries the stop reason, then falls back to a
+    standard `refusal` content block.
 
     Args:
         message: A model message or streamed message chunk.
@@ -130,6 +132,24 @@ def output_truncation(message: BaseMessage) -> OutputTruncation | None:
         raw = metadata.get(key)
         if isinstance(raw, str) and raw in table:
             return OutputTruncation(table[raw], raw)
+    return _refusal(message)
+
+
+def _refusal(message: BaseMessage) -> OutputTruncation | None:
+    """Classify a standard `refusal` content block as a blocked reply.
+
+    Some refusals carry no stop reason: a Gemini prompt block returns no
+    candidates, and an OpenAI Chat Completions refusal ends with `stop`. Core
+    translates both into a `refusal` block.
+
+    Returns:
+        A content-filter truncation, or `None` when there is no refusal block.
+    """
+    for block in message.content_blocks:
+        if block["type"] == "refusal":
+            extras = block.get("extras") or {}
+            raw = extras.get("block_reason") or extras.get("finish_reason")
+            return OutputTruncation(CONTENT_FILTER, str(raw or "refusal"))
     return None
 
 
@@ -373,10 +393,21 @@ class EmptyTruncatedReplyMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         """Raise when the reply was cut off before any output.
 
+        A `ModelRefusalError` from inner middleware is turned back into the
+        refused reply, so refusals get the same handling as other cut-off replies.
+
         Returns:
             The unchanged model response.
+
+        Raises:
+            ModelRefusalError: If the refusal carries no reply message.
         """
-        response = handler(request)
+        try:
+            response = handler(request)
+        except ModelRefusalError as error:
+            if not isinstance(error.raw_message, AIMessage):
+                raise
+            response = ModelResponse(result=[error.raw_message])
         self._check(response, request)
         return response
 
@@ -387,10 +418,21 @@ class EmptyTruncatedReplyMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         """Raise when the reply was cut off before any output.
 
+        A `ModelRefusalError` from inner middleware is turned back into the
+        refused reply, so refusals get the same handling as other cut-off replies.
+
         Returns:
             The unchanged model response.
+
+        Raises:
+            ModelRefusalError: If the refusal carries no reply message.
         """
-        response = await handler(request)
+        try:
+            response = await handler(request)
+        except ModelRefusalError as error:
+            if not isinstance(error.raw_message, AIMessage):
+                raise
+            response = ModelResponse(result=[error.raw_message])
         self._check(response, request)
         return response
 

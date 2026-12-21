@@ -3,45 +3,60 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, cast
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from deepagents.backends import CompositeBackend
-from langchain.agents.middleware.types import AgentMiddleware
-from langchain_core.messages import AIMessage, RemoveMessage, ToolMessage
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage, ToolMessage
+from langchain_core.outputs import ChatResult
+from langchain_core.runnables.config import set_config_context
+from langchain_core.tracers.langchain import wait_for_all_tracers
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.store.memory import InMemoryStore
+from langsmith import tracing_context
+from pydantic import Field
 
 from deepagents_talon.authorization import AuthorizationEvent, current_authorization_handler
 from deepagents_talon.cron import CronJobStore
+from deepagents_talon.history.archive import StoreConversationArchive
+from deepagents_talon.history.checkpoints import ConversationSaver
+from deepagents_talon.history.records import ArchiveScope
 from deepagents_talon.interfaces import (
     AgentRequest,
     ToolApprovalDecision,
     ToolApprovalRequest,
 )
+from deepagents_talon.observability import USER_INTERRUPTED
+from deepagents_talon.planner import PLANNER_ARCHIVE_SCOPE
 from deepagents_talon.runtime import (
     _SAFE_BACKEND_PATH,
     DeepAgentRuntime,
     _is_retryable,
+    _split_path_env,
     _status_code,
 )
+from deepagents_talon.tool_approvals import DEFAULT_RECURSION_LIMIT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
+    from langchain_core.outputs import ChatResult
+    from langchain_core.runnables import RunnableConfig
     from langgraph.types import Command
 
 
 class InvokableTool(Protocol):
     def invoke(self, payload: dict[str, object]) -> dict[str, object]:
         """Invoke a tool with a structured payload."""
-
-
-class PassthroughMiddleware(AgentMiddleware):
-    """Middleware stub for runtime wiring assertions."""
 
 
 class RecordingGraph:
@@ -259,6 +274,7 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
     runtime = DeepAgentRuntime(
         model="test:model",
         tools=[custom_tool],
+        env={"TAVILY_API_KEY": "test-key"},
         assistant_dir=assistant_dir,
         cron_store=CronJobStore(assistant_id="test", cron_dir=tmp_path / "cron"),
     )
@@ -268,14 +284,17 @@ async def test_runtime_wires_backend_checkpointer_tools_skills_and_memory(
     assert isinstance(captured["backend"], CompositeBackend)
     assert captured["checkpointer"] is runtime.checkpointer
     assert captured["system_prompt"].startswith("assistant instructions\n\n")
+    assert "uv run python" in captured["system_prompt"]
+    assert "uvx" in captured["system_prompt"]
     assert captured["skills"] == [str(assistant_dir / "skills")]
     assert captured["memory"] == [str(assistant_dir / "memory" / "AGENTS.md")]
     assert (assistant_dir / "memory" / "AGENTS.md").is_file()
     assert captured["backend"].default.cwd == tmp_path.resolve()
 
     tool_names = {_tool_name(tool) for tool in captured["tools"]}
-    assert not {"fetch_url", "web_search"} & tool_names
     assert {
+        "fetch_url",
+        "web_search",
         "current_time",
         "create_job",
         "list_jobs",
@@ -289,7 +308,7 @@ async def test_runtime_merges_local_and_async_subagents(
     tmp_path: Path,
 ) -> None:
     assistant_dir = tmp_path / "agent-home" / "agent"
-    researcher_dir = tmp_path / "agent-home" / "agents" / "researcher"
+    researcher_dir = assistant_dir / "agents" / "researcher"
     researcher_dir.mkdir(parents=True)
     (researcher_dir / "AGENTS.md").write_text(
         "---\ndescription: Research tasks\nmodel: openai:model\n---\nResearch carefully.",
@@ -313,7 +332,8 @@ async def test_runtime_merges_local_and_async_subagents(
 
     resolved = runtime._resolve_subagents()
 
-    assert resolved == [
+    assert {agent["name"] for agent in resolved} == {"researcher", "remote_reviewer", "worker"}
+    assert [agent for agent in resolved if agent["name"] != "worker"] == [
         {
             "name": "researcher",
             "description": "Research tasks",
@@ -325,13 +345,14 @@ async def test_runtime_merges_local_and_async_subagents(
     ]
 
 
-async def test_runtime_loads_subagents_from_explicit_target_dir(
+async def test_runtime_ignores_agents_outside_assistant_dir(
     tmp_path: Path,
 ) -> None:
-    assistant_dir = tmp_path / "imported-agent"
-    researcher_dir = assistant_dir / "agents" / "researcher"
-    researcher_dir.mkdir(parents=True)
-    (researcher_dir / "AGENTS.md").write_text(
+    assistant_dir = tmp_path / "agent-home" / "agent"
+    assistant_dir.mkdir(parents=True)
+    shared_dir = tmp_path / "agent-home" / "agents" / "researcher"
+    shared_dir.mkdir(parents=True)
+    (shared_dir / "AGENTS.md").write_text(
         "---\ndescription: Research tasks\n---\nResearch carefully.", encoding="utf-8"
     )
 
@@ -344,23 +365,14 @@ async def test_runtime_loads_subagents_from_explicit_target_dir(
         env={},
     )
 
-    resolved = runtime._resolve_subagents()
-
-    assert resolved == [
-        {
-            "name": "researcher",
-            "description": "Research tasks",
-            "system_prompt": "Research carefully.",
-            "tool_names": [],
-        },
-    ]
+    assert [agent["name"] for agent in runtime._resolve_subagents()] == ["worker"]
 
 
 async def test_runtime_uses_user_defined_general_purpose_subagent(
     tmp_path: Path,
 ) -> None:
     assistant_dir = tmp_path / "agent-home" / "agent"
-    general_dir = tmp_path / "agent-home" / "agents" / "general-purpose"
+    general_dir = assistant_dir / "agents" / "general-purpose"
     general_dir.mkdir(parents=True)
     (general_dir / "AGENTS.md").write_text(
         "---\ndescription: Custom general agent\n---\nUse custom instructions.",
@@ -377,14 +389,10 @@ async def test_runtime_uses_user_defined_general_purpose_subagent(
 
     resolved = runtime._resolve_subagents()
 
-    assert resolved == [
-        {
-            "name": "general-purpose",
-            "description": "Custom general agent",
-            "system_prompt": "Use custom instructions.",
-            "tool_names": [],
-        }
-    ]
+    by_name = {agent["name"]: agent for agent in resolved}
+    assert set(by_name) == {"general-purpose", "worker"}
+    assert by_name["general-purpose"]["system_prompt"] == "Use custom instructions."
+    assert by_name["general-purpose"]["description"] == "Custom general agent"
 
 
 async def test_runtime_rejects_invalid_local_subagent_definitions(
@@ -394,7 +402,7 @@ async def test_runtime_rejects_invalid_local_subagent_definitions(
 ) -> None:
     captured: dict[str, Any] = {}
     assistant_dir = tmp_path / "agent-home" / "agent"
-    invalid_dir = tmp_path / "agent-home" / "agents" / "invalid"
+    invalid_dir = assistant_dir / "agents" / "invalid"
     invalid_dir.mkdir(parents=True)
     (invalid_dir / "AGENTS.md").write_text(
         "---\ndescription: [not, text]\n---\nInvalid instructions.",
@@ -462,7 +470,7 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
             "LANGCHAIN_API_KEY": "legacy-langsmith-key",
             "OPENAI_API_KEY": "openai-key",
             "ANTHROPIC_API_KEY": "anthropic-key",
-            "FLEET_OAUTH_ACCESS_TOKEN": "oauth-token",
+            "OAUTH_ACCESS_TOKEN": "oauth-token",
             "MCP_BEARER_TOKEN": "bearer-token",
             "AWS_SECRET_ACCESS_KEY": "aws-secret",
             "AWS_SESSION_TOKEN": "aws-session",
@@ -479,7 +487,7 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
         '"$LANGCHAIN_API_KEY" '
         '"$OPENAI_API_KEY" '
         '"$ANTHROPIC_API_KEY" '
-        '"$FLEET_OAUTH_ACCESS_TOKEN" '
+        '"$OAUTH_ACCESS_TOKEN" '
         '"$MCP_BEARER_TOKEN" '
         '"$AWS_SECRET_ACCESS_KEY" '
         '"$AWS_SESSION_TOKEN" '
@@ -490,7 +498,36 @@ def test_runtime_default_backend_scrubs_credentials_from_shell_env(tmp_path: Pat
     assert result.output == "<><><><><><><><><><><><>"
 
 
-def test_runtime_default_backend_hardens_shell_env(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("mode", "available"), [(0o755, True), (0o775, False), (0o757, False)])
+def test_default_backend_local_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int, *, available: bool
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    system_bin = tmp_path / "system-bin"
+    system_bin.mkdir()
+    monkeypatch.setattr("deepagents_talon.runtime._SAFE_BACKEND_PATH", str(system_bin))
+    local_bin = tmp_path / "resolved-bin"
+    local_bin.mkdir()
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local" / "bin").symlink_to(local_bin, target_is_directory=True)
+    for tool in (system_bin / "probe", local_bin / "probe", local_bin / "uv"):
+        tool.touch(mode=0o755)
+    local_bin.chmod(mode)
+    runtime = DeepAgentRuntime(model="test:model", assistant_dir=tmp_path, env={})
+    backend = cast("CompositeBackend", runtime.backend)
+
+    result = backend.execute("command -v probe; command -v uv")
+
+    assert result.output.splitlines()[0] == str(system_bin / "probe")
+    assert (result.exit_code == 0) is available
+    if available:
+        assert result.output.splitlines()[1] == str(local_bin / "uv")
+
+
+def test_runtime_default_backend_hardens_shell_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     runtime = DeepAgentRuntime(
         model="test:model",
         include_web_tools=False,
@@ -584,40 +621,13 @@ async def test_runtime_leaves_non_openai_model_string_with_openai_base_url(
     assert captured["model"] == "anthropic:claude-sonnet-4-6"
 
 
-async def test_runtime_applies_configured_context_size_and_adds_compact_tool(
+async def test_runtime_applies_context_size_without_exposing_compact_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, Any] = {}
-    model = SimpleNamespace(profile={"max_input_tokens": 200_000, "tool_calling": True})
-    compact = PassthroughMiddleware()
-
-    def fake_init_chat_model(*args: Any, **kwargs: Any) -> object:
-        captured["init_args"] = args
-        captured["init_kwargs"] = kwargs
-        return model
-
-    def fake_create_summarization_tool_middleware(
-        compact_model: object,
-        backend: object,
-    ) -> PassthroughMiddleware:
-        captured["compact_model"] = compact_model
-        captured["compact_backend"] = backend
-        return compact
-
-    def fake_create_deep_agent(**kwargs: Any) -> RecordingGraph:
-        captured.update(kwargs)
-        return RecordingGraph()
-
-    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", fake_init_chat_model)
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.create_summarization_tool_middleware",
-        fake_create_summarization_tool_middleware,
-    )
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", fake_create_deep_agent)
-
+    model = FakeListChatModel(responses=["ok"], profile={"max_input_tokens": 200_000})
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
     runtime = DeepAgentRuntime(
-        model="anthropic:claude-sonnet-4-6",
-        include_web_tools=False,
+        model="test:model",
         skills=(),
         memory=(),
         env={"DEEPAGENTS_TALON_CONTEXT_SIZE": "75000"},
@@ -625,59 +635,125 @@ async def test_runtime_applies_configured_context_size_and_adds_compact_tool(
 
     await runtime.start()
 
-    assert captured["init_args"] == ("anthropic:claude-sonnet-4-6",)
-    assert model.profile == {"max_input_tokens": 75_000, "tool_calling": True}
-    assert captured["model"] is model
-    assert captured["compact_model"] is model
-    assert captured["compact_backend"] is runtime.backend
-    assert compact in captured["middleware"]
+    assert model.profile["max_input_tokens"] == 75_000
+    main = runtime._attachments[0]
+    assert main["name"] == "main"
+    assert main["tools"]
+    assert "compact_conversation" not in main["tools"]
 
 
-async def test_runtime_does_not_duplicate_existing_compact_tool_middleware(
+class _RecordingToolModel(FakeListChatModel):
+    seen: list[list[BaseMessage]] = Field(default_factory=list)
+
+    def bind_tools(self, tools: object, **kwargs: object) -> _RecordingToolModel:  # noqa: ARG002
+        return self
+
+    async def _agenerate(
+        self, messages: list[BaseMessage], *args: Any, **kwargs: Any
+    ) -> ChatResult:
+        self.seen.append(list(messages))
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("request_text", "responses", "expected"),
+    [
+        ("What did you start?", ["", "The worker started."], "The worker started."),
+        ("Run this without sending an update.", ["", ""], ""),
+    ],
+)
+async def test_runtime_allows_at_most_one_status_follow_up(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    request_text: str,
+    responses: list[str],
+    expected: str,
 ) -> None:
-    captured: dict[str, Any] = {}
-    model = SimpleNamespace(profile={"max_input_tokens": 200_000})
-    existing = PassthroughMiddleware()
-
-    def fake_init_chat_model(*_args: Any, **_kwargs: Any) -> object:
-        return model
-
-    def fail_create_summarization_tool_middleware(
-        _model: object,
-        _backend: object,
-    ) -> PassthroughMiddleware:
-        msg = "compact middleware should not be created when one already exists"
-        raise AssertionError(msg)
-
-    def fake_create_deep_agent(**kwargs: Any) -> RecordingGraph:
-        captured.update(kwargs)
-        return RecordingGraph()
-
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.SummarizationToolMiddleware",
-        PassthroughMiddleware,
-    )
-    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", fake_init_chat_model)
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.create_summarization_tool_middleware",
-        fail_create_summarization_tool_middleware,
-    )
-    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", fake_create_deep_agent)
-
+    model = _RecordingToolModel(responses=responses)
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
     runtime = DeepAgentRuntime(
-        model="anthropic:claude-sonnet-4-6",
+        model="test:model",
+        checkpointer=InMemorySaver(),
         include_web_tools=False,
         skills=(),
         memory=(),
-        middleware=(existing,),
-        env={"DEEPAGENTS_TALON_CONTEXT_SIZE": "75000"},
+        assistant_dir=tmp_path,
+        env={"DEEPAGENTS_TALON_CONTEXT_SIZE": "30000"},
     )
-
     await runtime.start()
 
-    assert model.profile == {"max_input_tokens": 75_000}
-    assert captured["middleware"].count(existing) == 1
+    result = await runtime.invoke(AgentRequest(conversation_id="chat", text=request_text))
+
+    assert result.text == expected
+    assert len(model.seen) == 2
+
+
+async def test_compact_idle_conversation_summarizes_history_outside_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = _RecordingToolModel(responses=["reply " * 200])
+    monkeypatch.setattr("deepagents_talon.runtime.init_chat_model", lambda *_a, **_kw: model)
+    archive = StoreConversationArchive(InMemoryStore(), namespace=("test",))
+    scope = ArchiveScope(talon_history_channel="slack", talon_history_chat="DHOME")
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        checkpointer=ConversationSaver(InMemorySaver(), archive=archive),
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        assistant_dir=tmp_path,
+        env={"DEEPAGENTS_TALON_HOME": str(tmp_path), "DEEPAGENTS_TALON_CONTEXT_SIZE": "30000"},
+    )
+    await runtime.start()
+    for index in range(3):
+        await runtime.invoke(
+            AgentRequest(
+                conversation_id="chat",
+                text=f"question {index} " + "word " * 1500,
+                metadata={"history_channel": "slack", "history_chat": "DHOME"},
+            )
+        )
+
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    with monkeypatch.context() as tracing:
+        tracing.setitem(runtime.env, "LANGSMITH_TRACING", "true")
+        tracing.setitem(runtime.env, "LANGSMITH_API_KEY", "key")
+        tracing.setitem(runtime.env, "AGENT_ASSISTANT_ID", "assistant")
+        with (
+            tracing_context(client=client),
+            set_config_context({"metadata": {**PLANNER_ARCHIVE_SCOPE}}),
+        ):
+            assert await runtime.compact_idle_conversation("chat", archive_scope=scope) is True
+
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = [call.kwargs for call in client.create_run.call_args_list]
+    roots = [run for run in runs if not run.get("parent_run_id")]
+    assert len(roots) == 1
+    root = roots[0]
+    assert root["name"] == "talon_idle_compaction"
+    assert root["run_type"] == "chain"
+    assert (
+        root["extra"]["metadata"].items()
+        >= {
+            "assistant_id": "assistant",
+            "conversation_id": "chat",
+            "trigger": "idle_compaction",
+        }.items()
+    )
+    children = {run["id"] for run in runs if run.get("parent_run_id") == root["id"]}
+    assert any(
+        run["run_type"] == "llm" and run.get("parent_run_id") in children | {root["id"]}
+        for run in runs
+    )
+
+    await runtime.invoke(AgentRequest(conversation_id="chat", text="after"))
+    # Everything older now sits inside the retention window, so a second pass is a no-op.
+    assert await runtime.compact_idle_conversation("chat") is False
+
+    first = next(m for m in model.seen[-1] if m.type == "human")
+    assert "conversation that has been summarized" in first.text
+    assert "question 0" not in "".join(m.text for m in model.seen[-1])
 
 
 async def test_runtime_rejects_invalid_context_size() -> None:
@@ -707,7 +783,7 @@ async def test_runtime_recursion_limit_defaults_when_env_unset(
     await runtime.start()
 
     result = await runtime.invoke(AgentRequest(conversation_id="chat", text="hi"))
-    assert graph.calls[0][1]["recursion_limit"] == 500
+    assert graph.calls[0][1]["recursion_limit"] == DEFAULT_RECURSION_LIMIT
     assert "callbacks" not in graph.calls[0][1]
     assert result.text == "seen:1"
 
@@ -770,6 +846,8 @@ async def test_runtime_rejects_invalid_recursion_limit_env() -> None:
 
 async def test_runtime_recovers_with_exact_human_message_after_latest_checkpoint() -> None:
     graph = RecoverableGraph()
+    graph.config["tags"] = ["existing"]
+    graph.config["metadata"] = {"existing": "value"}
     runtime = DeepAgentRuntime(
         model="test:model",
         include_web_tools=False,
@@ -782,7 +860,15 @@ async def test_runtime_recovers_with_exact_human_message_after_latest_checkpoint
 
     assert graph.update is not None
     config, values = graph.update
-    assert config is graph.config
+    assert config["configurable"] == graph.config["configurable"]
+    assert "existing" in config["tags"]
+    assert config["metadata"]["existing"] == "value"
+    assert "run_name" not in graph.config
+    assert config["run_name"] == "talon_interrupt_recovery"
+    assert "deepagents-talon" in config["tags"]
+    assert any(tag.startswith("assistant:") for tag in config["tags"])
+    assert "talon:interrupt-recovery" in config["tags"]
+    assert config["metadata"]["conversation_id"] == "chat"
     messages = values["messages"]
     assert len(messages) == 1
     assert messages[0].type == "human"
@@ -1293,21 +1379,26 @@ async def test_missing_tool_node_is_reported_instead_of_silently_disabling_task_
 async def test_agent_tools_inspection_does_not_block_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "deepagents_talon.runtime.create_deep_agent", lambda **_kwargs: RecordingGraph()
-    )
+    captured: dict[str, Any] = {}
+
+    def create(**kwargs: Any) -> RecordingGraph:
+        captured.update(kwargs)
+        return RecordingGraph()
+
+    def slow_resolve() -> list[Any]:
+        time.sleep(0.2)
+        return []
+
+    monkeypatch.setattr("deepagents_talon.runtime.create_deep_agent", create)
     runtime = DeepAgentRuntime(
         model="test:model",
         include_web_tools=False,
+        load_subagents=slow_resolve,
         skills=(),
         memory=(),
     )
     await runtime.start()
     ticks = 0
-
-    def slow_resolve() -> list[Any]:
-        time.sleep(0.2)
-        return []
 
     async def ticker() -> None:
         nonlocal ticks
@@ -1315,13 +1406,313 @@ async def test_agent_tools_inspection_does_not_block_the_event_loop(
             await asyncio.sleep(0.01)
             ticks += 1
 
-    monkeypatch.setattr(runtime, "_resolve_subagents", slow_resolve)
+    inspect = next(t for t in captured["tools"] if _tool_name(t) == "get_agent_tools")
     beat = asyncio.create_task(ticker())
     try:
-        await runtime._attachment_tool([]).ainvoke({})
+        assert (await inspect.ainvoke({}))["worker"] == "worker"
     finally:
         beat.cancel()
         await asyncio.gather(beat, return_exceptions=True)
         await runtime.stop()
 
     assert ticks > 1
+
+
+@pytest.mark.parametrize("separator", [",", ";", os.pathsep])
+def test_split_path_env_trims_and_expands_entries(separator: str) -> None:
+    raw = f"  ~/skills {separator} {separator} Users/john/skills/ {separator} "
+
+    assert _split_path_env(raw) == [str(Path.home() / "skills"), "Users/john/skills"]
+
+
+@pytest.mark.parametrize("raw", [None, "", "  ", ", ,", "; ;"])
+def test_split_path_env_empty_entries(raw: str | None) -> None:
+    assert _split_path_env(raw) == []
+
+
+def test_split_path_env_separator_precedence() -> None:
+    assert _split_path_env("first,second;third") == ["first,second", "third"]
+    assert _split_path_env("first:second,third") == ["first:second", "third"]
+
+
+def test_runtime_resolves_comma_separated_skills(tmp_path, monkeypatch, caplog) -> None:
+    monkeypatch.chdir(tmp_path)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    relative = Path("Users/john/.deepagents/talon-local/skills")
+    relative.mkdir(parents=True)
+    missing = tmp_path / "missing"
+    file = tmp_path / "file"
+    file.touch()
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        assistant_dir=tmp_path / "assistant",
+        env={
+            "DEEPAGENTS_TALON_SKILLS_DIRS": f" {shared}, {relative}/, {missing}, {file}, {shared}"
+        },
+    )
+
+    with caplog.at_level(logging.WARNING, logger="deepagents_talon.runtime"):
+        sources = runtime._resolve_skills()
+
+    assert sources == [str(tmp_path / "assistant" / "skills"), str(shared), str(relative)]
+    assert len(caplog.records) == 2
+    assert str(missing) in caplog.text
+    assert str(file) in caplog.text
+
+
+def test_runtime_resolves_comma_separated_memory_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    existing = tmp_path / "existing.md"
+    existing.write_text("remember this", encoding="utf-8")
+    new = Path("memory/new.md")
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        env={"DEEPAGENTS_TALON_MEMORY_PATHS": f" {existing}, {new}, "},
+    )
+
+    assert runtime._resolve_memory() == [str(existing), str(new)]
+    assert existing.read_text(encoding="utf-8") == "remember this"
+    assert new.is_file()
+    assert new.read_text(encoding="utf-8") == ""
+
+
+def test_split_path_env_preserves_absolute_and_relative_skills_paths() -> None:
+    assert _split_path_env(
+        "/Users/john/.agents/skills/,Users/john/.deepagents/talon-local/skills/"
+    ) == ["/Users/john/.agents/skills", "Users/john/.deepagents/talon-local/skills"]
+
+
+async def test_recovery_trace_has_named_root_and_conversation_metadata(monkeypatch) -> None:
+    builder = StateGraph(MessagesState)
+    builder.add_node("agent", lambda _state: {"messages": []})
+    builder.add_edge(START, "agent")
+    builder.add_edge("agent", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    with tracing_context(enabled=False):
+        await graph.ainvoke(
+            {"messages": [("user", "hello")]}, {"configurable": {"thread_id": "chat"}}
+        )
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        include_web_tools=False,
+        skills=(),
+        memory=(),
+        env={
+            "AGENT_ASSISTANT_ID": "assistant",
+            "LANGSMITH_TRACING": "true",
+            "LANGSMITH_API_KEY": "key",
+        },
+    )
+    runtime._graph = graph
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    with tracing_context(enabled=True, client=client):
+        await runtime.recover_interrupted("chat")
+
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = [call.kwargs for call in client.create_run.call_args_list]
+    roots = [run for run in runs if not run.get("parent_run_id")]
+    assert len(roots) == 1
+    assert roots[0]["name"] == "talon_interrupt_recovery"
+    assert set(roots[0]["tags"]) >= {
+        "deepagents-talon",
+        "assistant:assistant",
+        "talon:interrupt-recovery",
+    }
+    assert roots[0]["extra"]["metadata"]["conversation_id"] == "chat"
+    state = await graph.aget_state({"configurable": {"thread_id": "chat"}})
+    assert state.values["messages"][-1].content.startswith("[SYSTEM] Task interrupted")
+
+
+@pytest.mark.parametrize("tracing", [False, True])
+@pytest.mark.parametrize("failures", [0, 2, 3])
+async def test_retry_traces_group_attempts_by_final_outcome(monkeypatch, tracing, failures) -> None:
+    attempts = 0
+    sleep = Mock()
+
+    async def backoff(delay):
+        sleep(delay)
+
+    async def respond(_state):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= failures:
+            msg = f"connection reset {attempts}"
+            raise ConnectionError(msg)
+        return {"messages": [("assistant", "done")]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("agent", respond)
+    builder.add_edge(START, "agent")
+    builder.add_edge("agent", END)
+    runtime = DeepAgentRuntime(
+        model="test:model",
+        max_retries=3,
+        env={"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"} if tracing else {},
+    )
+    runtime._graph = builder.compile()
+    client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: client)
+    monkeypatch.setattr("deepagents_talon.runtime.asyncio.sleep", backoff)
+    with tracing_context(
+        enabled=tracing,
+        client=client,
+        tags=["deepagents-talon", "trigger:channel"],
+        metadata={"conversation_id": "chat", "message_id": "message"},
+    ):
+        if failures == 3:
+            with pytest.raises(ConnectionError, match="connection reset 3"):
+                await runtime._invoke_payload_with_retries({}, "chat", None)
+        else:
+            state = await runtime._invoke_payload_with_retries({}, "chat", None)
+            assert state["messages"][-1].content == "done"
+
+    await asyncio.to_thread(wait_for_all_tracers)
+    assert attempts == min(failures + 1, 3)
+    assert [call.args[0] for call in sleep.call_args_list] == [1, 2][: attempts - 1]
+    runs = [call.kwargs for call in client.create_run.call_args_list]
+    if not tracing:
+        assert not runs
+        return
+    roots = [run for run in runs if not run.get("parent_run_id")]
+    assert len(roots) == 1
+    root = roots[0]
+    assert root["name"] == "talon_turn"
+    assert set(root["tags"]) >= {"deepagents-talon", "trigger:channel"}
+    assert root["extra"]["metadata"]["message_id"] == "message"
+    children = [run for run in runs if run.get("parent_run_id") == root["id"]]
+    assert len(children) == attempts
+    assert {run["name"] for run in children} == {"LangGraph"}
+    assert sorted(run["extra"]["metadata"]["retry_attempt"] for run in children) == list(
+        range(1, attempts + 1)
+    )
+    final = next(
+        call.kwargs
+        for call in client.update_run.call_args_list
+        if call.kwargs.get("run_id") == root["id"]
+    )
+    assert final["extra"]["metadata"]["retry_attempts"] == attempts - 1
+    if failures == 3:
+        assert "connection reset 3" in final["error"]
+    else:
+        assert not final.get("error")
+        assert final["outputs"]["messages"][-1].content == "done"
+
+
+@pytest.mark.parametrize("reason", [None, USER_INTERRUPTED])
+async def test_cancelled_turn_closes_only_pending_model_run(
+    monkeypatch, reason: str | None
+) -> None:
+    started = asyncio.Event()
+
+    class BlockingChatModel(FakeListChatModel):
+        async def _agenerate(self, *_args: object, **_kwargs: object) -> ChatResult:
+            started.set()
+            return await asyncio.Future["ChatResult"]()
+
+    completed = FakeListChatModel(responses=["done"])
+    pending = BlockingChatModel(responses=["unused"])
+
+    async def respond(state: MessagesState, config: RunnableConfig) -> MessagesState:
+        await completed.ainvoke(state["messages"], config)
+        await pending.ainvoke(state["messages"], config)
+        return state
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("agent", respond)
+    builder.add_edge(START, "agent")
+    builder.add_edge("agent", END)
+    runtime = DeepAgentRuntime(
+        model="test:model", env={"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "key"}
+    )
+    runtime._graph = builder.compile()
+    client = Mock()
+    feedback_client = Mock()
+    monkeypatch.setattr("langsmith.run_trees.get_cached_client", lambda: feedback_client)
+    with tracing_context(enabled=True, client=client):
+        task = asyncio.create_task(
+            runtime._invoke_payload_with_retries({"messages": [("user", "hello")]}, "chat", None)
+        )
+        await started.wait()
+        task.cancel(reason)
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+
+    assert caught.value.args == ((reason,) if reason else ())
+    await asyncio.to_thread(wait_for_all_tracers)
+    runs = {call.kwargs["name"]: call.kwargs for call in client.create_run.call_args_list}
+    for name, error in (
+        ("FakeListChatModel", None),
+        ("BlockingChatModel", reason or "CancelledError"),
+    ):
+        updates = [
+            call.kwargs
+            for call in client.update_run.call_args_list
+            if call.kwargs["run_id"] == runs[name]["id"]
+        ]
+        (update,) = updates
+        assert update["end_time"] >= runs[name]["start_time"]
+        if error:
+            assert error in update["error"]
+        else:
+            assert not update.get("error")
+    if reason:
+        feedback_client.create_feedback.assert_called_once_with(
+            runs["talon_turn"]["id"], "user_interrupted", score=1
+        )
+    else:
+        feedback_client.create_feedback.assert_not_called()
+
+
+async def test_retry_preserves_checkpointed_user_message_and_completed_tool() -> None:
+    actions: list[str] = []
+    failed = False
+
+    def model(state: MessagesState) -> dict[str, list[AIMessage]]:
+        nonlocal failed
+        if state["messages"][-1].type == "human":
+            return {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"name": "complete_action", "args": {}, "id": "action"}],
+                    )
+                ]
+            }
+        if not failed:
+            failed = True
+            msg = "connection reset by peer"
+            raise ConnectionError(msg)
+        return {"messages": [AIMessage(content="done")]}
+
+    def complete_action() -> str:
+        """Complete the requested action."""
+        actions.append("completed")
+        return "completed"
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("model", model)
+    builder.add_node("tools", ToolNode([complete_action]))
+    builder.add_edge(START, "model")
+    builder.add_conditional_edges("model", tools_condition)
+    builder.add_edge("tools", "model")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    runtime = DeepAgentRuntime(model="test:model", include_web_tools=False)
+    runtime._graph = graph
+
+    with tracing_context(enabled=False):
+        request = AgentRequest(conversation_id="chat", text="perform action")
+        result = await runtime._invoke_until_unblocked(request.text, request, None)
+        state = await graph.aget_state({"configurable": {"thread_id": "chat"}})
+
+    assert isinstance(result, dict)
+    assert result["messages"][-1].content == "done"
+    assert [m.content for m in state.values["messages"] if m.type == "human"] == ["perform action"]
+    assert actions == ["completed"]
+
+
+@pytest.mark.parametrize("text", ["blocked by gateway policies", "Blocked by Gateway Policies"])
+def test_gateway_policy_429_is_not_retryable(text: str) -> None:
+    assert not _is_retryable(StatusError(429, text))
+    assert _is_retryable(StatusError(429, "rate limit exceeded"))

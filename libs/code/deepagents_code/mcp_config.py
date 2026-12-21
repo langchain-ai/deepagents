@@ -88,6 +88,58 @@ def _interpolate_env(value: str, *, field: str) -> str:
     return _ENV_REF_RE.sub(replace, value)
 
 
+_DISPLAY_SECRET_NAME_MARKERS = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+)
+"""Variable-name substrings whose values `preview_env_interpolation` masks.
+
+Broader than the credential-option markers in `config_manifest`: a preview is
+printed to a terminal that may be recorded or shared, so err toward masking.
+"""
+
+
+def preview_env_interpolation(value: str) -> str:
+    """Expand `${VAR}` references in `value` for display in an approval prompt.
+
+    Follows `_interpolate_env` semantics against the active environment but never
+    raises: an unset variable renders as `<unset VAR>`, and a variable whose name
+    looks secret renders as `<VAR>` rather than its value. Malformed references
+    pass through verbatim.
+
+    Args:
+        value: Raw configuration text, such as a stdio command summary or URL.
+
+    Returns:
+        The display string.
+    """
+    from deepagents_code.config import active_environment
+
+    environ = active_environment()
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if any(marker in name.upper() for marker in _DISPLAY_SECRET_NAME_MARKERS):
+            return f"<{name}>"
+        default = match.group(2)
+        resolved = environ.get(name)
+        if resolved:
+            return resolved
+        if default is not None:
+            return default
+        if resolved is not None:
+            return resolved
+        return f"<unset {name}>"
+
+    return _ENV_REF_RE.sub(replace, value)
+
+
 def _resolve_string(value: object, *, field: str) -> str:
     """Validate and interpolate one string field.
 
@@ -149,7 +201,7 @@ def resolve_mcp_server_env(
             scalar value, or `args`/`env`/`headers` with the wrong container
             type.
         RuntimeError: If a required environment variable is unset.
-        ValueError: If Slack app settings are invalid.
+        ValueError: If OAuth client settings are invalid.
     """  # noqa: DOC502 - `RuntimeError` is raised by `_interpolate_env`
     resolved: dict[str, Any] = copy.deepcopy(dict(server_config))
     prefix = f"mcpServers.{server_name}"
@@ -177,14 +229,14 @@ def resolve_mcp_server_env(
             raise TypeError(msg)
         resolved[name] = _resolve_mapping_values(values, field=f"{prefix}.{name}")
 
-    _validate_slack_oauth_config(server_name, resolved)
+    _validate_oauth_client_config(server_name, resolved)
     return resolved
 
 
-def _validate_slack_oauth_config(
+def _validate_oauth_client_config(
     server_name: str, server_config: Mapping[str, object]
 ) -> None:
-    """Reject invalid Slack app settings without exposing credential values.
+    """Reject invalid OAuth client settings without exposing credential values.
 
     Raises:
         TypeError: If `oauth` is not a mapping.
@@ -210,10 +262,11 @@ def _validate_slack_oauth_config(
                 f"{prefix}.{name} must be a non-empty string without control characters"
             )
             raise ValueError(msg)
+    if server_config.get("auth") != "oauth":
+        msg = f"{prefix} requires auth: oauth"
+        raise ValueError(msg)
     url = server_config.get("url")
     host = urlparse(url).hostname if isinstance(url, str) else None
-    if server_config.get("auth") != "oauth" or not (
-        host and (host == "slack.com" or host.endswith(".slack.com"))
-    ):
-        msg = f"{prefix} is supported only for Slack servers with auth: oauth"
+    if host == "api.githubcopilot.com":
+        msg = f"{prefix} is not supported for GitHub, which signs in with its own app"
         raise ValueError(msg)

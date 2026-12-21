@@ -207,6 +207,80 @@ class TestToolsList:
         ]
         assert data["mcp_error"] == "MCP discovery failed; showing built-in tools only."
 
+    def test_list_reports_deferred_mcp_tools(self, capsys) -> None:
+        """A model that dispatches shows the deferral and the tools behind it."""
+        mcp_group = ToolGroup(
+            label="docs",
+            source="mcp",
+            tools=(ToolEntry(name="search_docs", description="Search the docs"),),
+        )
+        args = argparse.Namespace(
+            tools_command="list",
+            output_format="text",
+            interpreter=False,
+            sandbox="none",
+            no_mcp=False,
+            mcp_config=None,
+            trust_project_mcp=False,
+            model="openai:gpt-5.5",
+        )
+        with (
+            patch(
+                "deepagents_code.tool_catalog.collect_mcp_catalog",
+                return_value=([mcp_group], [], None),
+            ),
+            patch(
+                "deepagents_code.provider_tool_search.predict_tool_search_mode",
+                return_value="dispatch",
+            ) as predict,
+        ):
+            code, output = _run_text(args)
+            args.output_format = "json"
+            run_tools_command(args)
+
+        assert code == 0
+        predict.assert_called_with("openai:gpt-5.5")
+        assert "MCP tools are deferred" in output
+        assert "search_tools" in output
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert data["mcp_tool_search"] == "dispatch"
+        assert {"search_tools", "call_tool"} <= {
+            tool["name"] for tool in data["tools"] if tool["source"] == "built-in"
+        }
+
+    def test_list_omits_deferral_without_a_model(self, capsys) -> None:
+        """With no resolvable model the listing claims nothing about deferral."""
+        mcp_group = ToolGroup(
+            label="docs",
+            source="mcp",
+            tools=(ToolEntry(name="search_docs", description="Search the docs"),),
+        )
+        args = argparse.Namespace(
+            tools_command="list",
+            output_format="json",
+            interpreter=False,
+            sandbox="none",
+            no_mcp=False,
+            mcp_config=None,
+            trust_project_mcp=False,
+            model=None,
+        )
+        with (
+            patch(
+                "deepagents_code.tool_catalog.collect_mcp_catalog",
+                return_value=([mcp_group], [], None),
+            ),
+            patch(
+                "deepagents_code.config._get_default_model_spec",
+                side_effect=RuntimeError("no model configured"),
+            ),
+        ):
+            assert run_tools_command(args) == 0
+
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert data["mcp_tool_search"] is None
+        assert "search_tools" not in {tool["name"] for tool in data["tools"]}
+
     def test_list_end_to_end_offline_renders_real_built_ins(self) -> None:
         """Real `collect_catalog` compiles the agent offline and renders it."""
         args = argparse.Namespace(

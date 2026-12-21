@@ -15,6 +15,7 @@ from rich.console import Console
 from deepagents_code.doctor import (
     DiagnosticItem,
     DiagnosticSection,
+    _agent_runtime_diagnostic,
     _build_commit,
     _commit_hash,
     collect_sections,
@@ -22,7 +23,22 @@ from deepagents_code.doctor import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _stub_agent_runtime_probe() -> Iterator[None]:
+    """Skip the agent import subprocess in tests that don't exercise it.
+
+    `TestAgentRuntimeDiagnostic` calls the real function through the name
+    imported above, which this patch does not replace.
+    """
+    with patch(
+        "deepagents_code.doctor._agent_runtime_diagnostic",
+        return_value=DiagnosticItem("Agent runtime", "imports OK"),
+    ):
+        yield
 
 
 class TestDoctorArgs:
@@ -54,6 +70,107 @@ class TestCollectSections:
         assert labels["Commit hash"]
         assert "Platform" in labels
         assert "Install method" in labels
+
+
+class TestAgentRuntimeDiagnostic:
+    """Tests for the subprocess import check of the agent stack."""
+
+    @staticmethod
+    def _completed(returncode: int, stderr: str = "") -> SimpleNamespace:
+        return SimpleNamespace(returncode=returncode, stdout="", stderr=stderr)
+
+    def test_successful_import_is_healthy(self) -> None:
+        """A clean import reports `imports OK`."""
+        with patch("subprocess.run", return_value=self._completed(0)) as run:
+            item = _agent_runtime_diagnostic("uv")
+        assert item == DiagnosticItem("Agent runtime", "imports OK")
+        argv = run.call_args.args[0]
+        assert argv[:3] == [sys.executable, "-P", "-c"]
+        assert "deepagents_code.server_graph" in argv[3]
+        assert "deepagents_code.agent" in argv[3]
+
+    def test_import_failure_reports_last_error_line(self) -> None:
+        """A failed import shows the final traceback line and a reinstall hint."""
+        stderr = (
+            "Traceback (most recent call last):\n"
+            '  File ".../langgraph_sdk/errors.py", line 13, in <module>\n'
+            "AttributeError: module 'httpx' has no attribute 'HTTPStatusError'\n"
+        )
+        with patch("subprocess.run", return_value=self._completed(1, stderr)):
+            item = _agent_runtime_diagnostic("uv")
+        assert item.ok is False
+        assert (
+            "AttributeError: module 'httpx' has no attribute 'HTTPStatusError'"
+            in item.value
+        )
+        assert "uv tool install --reinstall deepagents-code" in item.value
+
+    def test_non_uv_install_gets_generic_hint(self) -> None:
+        """Only uv installs are told to run the uv reinstall command."""
+        with patch("subprocess.run", return_value=self._completed(1, "boom\n")):
+            item = _agent_runtime_diagnostic("brew")
+        assert item.ok is False
+        assert item.value == "import failed: boom; reinstall deepagents-code"
+
+    def test_failure_without_stderr_reports_exit_code(self) -> None:
+        """An import that dies silently still reports why it failed."""
+        with patch("subprocess.run", return_value=self._completed(-9)):
+            item = _agent_runtime_diagnostic("uv")
+        assert item.ok is False
+        assert "exit code -9" in item.value
+
+    def test_timeout_is_unhealthy(self) -> None:
+        """A hung import is a failure, not a pass."""
+        import subprocess
+
+        with patch(
+            "subprocess.run", side_effect=subprocess.TimeoutExpired(["python"], 60)
+        ):
+            item = _agent_runtime_diagnostic("uv")
+        assert item.ok is False
+        assert "timed out" in item.value
+
+    def test_spawn_error_is_unhealthy(self) -> None:
+        """Failing to start the interpreter is reported, not raised."""
+        with patch("subprocess.run", side_effect=OSError("no such file")):
+            item = _agent_runtime_diagnostic("uv")
+        assert item.ok is False
+        assert "no such file" in item.value
+
+    def test_real_subprocess_detects_broken_module(self) -> None:
+        """The probe runs a real interpreter and catches an import error."""
+        with patch(
+            "deepagents_code.doctor._AGENT_RUNTIME_MODULES",
+            ("json", "deepagents_code._no_such_module_for_doctor"),
+        ):
+            item = _agent_runtime_diagnostic("uv")
+        assert item.ok is False
+        assert "ModuleNotFoundError" in item.value
+
+    def test_real_subprocess_passes_for_importable_modules(self) -> None:
+        """The probe passes when every module imports."""
+        with patch("deepagents_code.doctor._AGENT_RUNTIME_MODULES", ("json",)):
+            item = _agent_runtime_diagnostic("uv")
+        assert item == DiagnosticItem("Agent runtime", "imports OK")
+
+    def test_broken_runtime_fails_doctor(self) -> None:
+        """A broken agent import makes `dcode doctor` exit non-zero."""
+        broken = DiagnosticItem("Agent runtime", "import failed: boom", ok=False)
+        with (
+            patch(
+                "deepagents_code.extras_info._sdk_requirement_for_cli",
+                return_value=None,
+            ),
+            patch(
+                "deepagents_code.doctor._agent_runtime_diagnostic",
+                return_value=broken,
+            ),
+        ):
+            sections = collect_sections()
+            code = run_doctor_command(argparse.Namespace(output_format="json"))
+        assert broken in sections[0].items
+        assert sections[0].ok is False
+        assert code == 1
 
 
 class TestDiagnosticsVersionReport:

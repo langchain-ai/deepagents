@@ -1,25 +1,34 @@
-"""The `FinalMarkdown` widget and the visual that draws its rows."""
+"""The `FinalMarkdown` widget."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from rich.segment import Segment
-from textual.strip import Strip
-from textual.style import Style
-from textual.visual import Visual
+from textual.geometry import Region
 from textual.widget import Widget
 
-from deepagents_code.tui.widgets._links import open_checked_url_async
+from deepagents_code.tui.widgets._layout_once import lays_out_once
+from deepagents_code.tui.widgets._links import (
+    open_checked_url_async,
+    update_link_tooltip,
+)
 from deepagents_code.tui.widgets.final_markdown._layout import Theme, layout
 from deepagents_code.tui.widgets.final_markdown._parse import parse
-from deepagents_code.tui.widgets.final_markdown._rows import pad
+from deepagents_code.tui.widgets.final_markdown._stream import (
+    StreamLayout,
+    StreamSource,
+    keep_same_rows,
+)
+from deepagents_code.tui.widgets.final_markdown._visual import (
+    MarkdownVisual,
+    RowStrips,
+)
 
 if TYPE_CHECKING:
-    from textual.content import Content
-    from textual.css.styles import RulesMap
+    from rich.style import Style
     from textual.selection import Selection
-    from textual.visual import RenderOptions
+    from textual.strip import Strip
+    from textual.visual import Visual
 
     from deepagents_code.tui.widgets.final_markdown._parse import Node
     from deepagents_code.tui.widgets.final_markdown._rows import Row
@@ -28,99 +37,15 @@ _LAYOUT_CACHE_SIZE = 4
 """Widths kept in the layout cache."""
 
 
-class _MarkdownVisual(Visual):
-    """A `Visual` that lays out the reply for whatever width it is given.
-
-    Textual measures the height at a new width before it resizes the widget,
-    so measuring here, rather than in `render`, never reports the height of a
-    stale width.
-    """
-
-    def __init__(self, widget: FinalMarkdown) -> None:
-        self._widget = widget
-
-    def get_optimal_width(self, rules: RulesMap, container_width: int) -> int:  # noqa: ARG002, PLR6301  # Visual protocol
-        """Fill the container, like a `Markdown` block.
-
-        Returns:
-            The container width.
-        """
-        return container_width
-
-    def get_height(self, rules: RulesMap, width: int) -> int:  # noqa: ARG002  # Visual protocol
-        """Measure the reply at `width`.
-
-        Returns:
-            The number of rows the reply takes at `width`.
-        """
-        return len(self._widget.rows_for(width))
-
-    def render_strips(
-        self, width: int, height: int | None, style: Style, options: RenderOptions
-    ) -> list[Strip]:
-        """Render the rows laid out at `width`.
-
-        Returns:
-            One strip per row.
-        """
-        rows = self._widget.rows_for(width)
-        if height is not None:
-            rows = rows[:height]
-        return [_strip(row, y, width, style, options) for y, row in enumerate(rows)]
-
-
-def _strip(row: Row, y: int, width: int, style: Style, options: RenderOptions) -> Strip:
-    """Render one row, tagging selectable text with its selection offset.
-
-    Returns:
-        The row's strip, filled to `width`.
-    """
-    selection, selection_style = options.selection, options.selection_style
-    span = selection.get_span(y) if selection is not None else None
-    segments: list[Segment] = []
-    x = 0
-    for part, selectable in pad(row, width):
-        if selectable is None:
-            segments.append(_fill_segment(part, style, options))
-            continue
-        content = part
-        if selectable and span is not None and selection_style is not None:
-            start, end = span
-            end = x + len(part.plain) if end == -1 else end
-            content = part.stylize(selection_style, max(start - x, 0), max(end - x, 0))
-        for text, text_style in content.render(
-            style, end="", parse_style=options.get_style
-        ):
-            combined = style + text_style
-            if selectable:
-                segments.append(Segment(text, combined.rich_style_with_offset(x, y)))
-                x += len(text)
-            else:
-                segments.append(Segment(text, combined.rich_style))
-    return Strip(segments).crop(0, width)
-
-
-def _fill_segment(fill: Content, style: Style, options: RenderOptions) -> Segment:
-    """Render blank fill with only the backgrounds of its styles.
-
-    A block's background spans the full width in Textual, but its text style
-    (an underlined heading, say) applies only to its text.
-
-    Returns:
-        A segment of spaces.
-    """
-    for span in fill.spans:
-        background = options.get_style(span.style).background
-        if background is not None:
-            style += Style(background=background)
-    return Segment(fill.plain, style.rich_style)
-
-
+@lays_out_once()
 class FinalMarkdown(Widget):
-    """A finished markdown reply drawn as one widget.
+    """A markdown reply drawn as one widget, while it streams and after.
 
     Looks like Textual's `Markdown` (validated against Textual 8.2.8) but
     holds no child widgets. Long fence lines fold instead of scrolling.
+
+    `append` adds streamed text. `update` sets the whole source, which also
+    ends a stream.
     """
 
     COMPONENT_CLASSES: ClassVar[set[str]] = {
@@ -215,6 +140,9 @@ class FinalMarkdown(Widget):
         self._blocks_cache: list[Node] | None = None
         self._layouts: dict[int, list[Row]] = {}
         self._md_theme: Theme | None = None
+        self._stream: StreamSource | None = None
+        self._stream_layouts: dict[int, StreamLayout] = {}
+        self._strips = RowStrips(self, self.rows_for)
 
     @property
     def source(self) -> str:
@@ -222,17 +150,94 @@ class FinalMarkdown(Widget):
         return self._source
 
     def update(self, source: str) -> None:
-        """Replace the markdown source and re-layout.
+        """Replace the markdown source, which also ends a stream.
+
+        The whole source is parsed again. Rows that come out the same are
+        not drawn again, so the end of a stream repaints only what the full
+        parse corrects.
 
         Args:
             source: New markdown source.
         """
-        if source == self._source:
+        if source == self._source and self._stream is None:
             return
+        width = self.size.width
+        old = self._rows_on_screen(width)
         self._source = source
+        self._reset()
+        if old is None:
+            self.refresh(layout=True)
+            return
+        rows = self.rows_for(width)
+        self._refresh_rows(len(old), len(rows), keep_same_rows(old, rows))
+
+    def append(self, text: str) -> None:
+        """Add streamed text to the end of the source.
+
+        Only the last top-level block is parsed and laid out again, and only
+        the rows that changed are drawn again. Call `update` with the whole
+        source when the stream ends.
+
+        If the append raises, the source stays as it was, so the caller can
+        append the same text again.
+
+        Args:
+            text: Markdown text that continues the source.
+        """
+        if not text:
+            return
+        try:
+            self._append(text)
+        except Exception:
+            # The stream may hold half of the change. Drop it, so the rows
+            # come from the source again, which did not change.
+            self._reset()
+            self.refresh(layout=True)
+            raise
+
+    def _append(self, text: str) -> None:
+        """Parse and lay out `text` in the stream, then take its source."""
+        stream = self._stream
+        if stream is None:
+            text = self._source + text
+            self._reset()
+            stream = self._stream = StreamSource()
+        stream.append(text)
+        entry = self._stream_layouts.get(self.size.width)
+        if entry is None:
+            self.refresh(layout=True)
+        else:
+            before = len(entry.rows)
+            rows = entry.update(stream)
+            self._refresh_rows(before, len(rows), entry.first_changed)
+        self._source = stream.text
+
+    def _reset(self) -> None:
+        """Drop what was parsed and laid out from the source."""
+        self._stream = None
+        self._stream_layouts.clear()
         self._blocks_cache = None
         self._layouts.clear()
-        self.refresh(layout=True)
+
+    def _rows_on_screen(self, width: int) -> list[Row] | None:
+        """Return the rows laid out at `width`, or `None` if there are none."""
+        if self._stream is None:
+            return self._layouts.get(width)
+        entry = self._stream_layouts.get(width)
+        return None if entry is None else entry.rows
+
+    def _refresh_rows(self, before: int, after: int, first: int) -> None:
+        """Repaint the rows from `first` on, with a layout if the height changed.
+
+        Args:
+            before: Number of rows before the change.
+            after: Number of rows now.
+            first: Index of the first row that changed.
+        """
+        if before != after:
+            self.refresh(layout=True)
+        elif first < after:
+            self.refresh(Region(0, first, self.size.width, after - first))
 
     def render(self) -> Visual:
         """Return a visual that lays out rows at the width it renders at.
@@ -240,7 +245,7 @@ class FinalMarkdown(Widget):
         Returns:
             The reply's visual.
         """
-        return _MarkdownVisual(self)
+        return MarkdownVisual(self, self.rows_for)
 
     def rows_for(self, width: int) -> list[Row]:
         """Return the reply's rows at `width`, cached per width.
@@ -251,6 +256,14 @@ class FinalMarkdown(Widget):
         Returns:
             The laid-out rows.
         """
+        if self._stream is not None:
+            entry = self._stream_layouts.get(width)
+            if entry is None:
+                if len(self._stream_layouts) >= _LAYOUT_CACHE_SIZE:
+                    self._stream_layouts.clear()
+                entry = StreamLayout(width, self._current_theme())
+                self._stream_layouts[width] = entry
+            return entry.update(self._stream)
         rows = self._layouts.get(width)
         if rows is None:
             if self._blocks_cache is None:
@@ -260,6 +273,17 @@ class FinalMarkdown(Widget):
             rows = layout(self._blocks_cache, max(width, 1), self._current_theme())
             self._layouts[width] = rows
         return rows
+
+    def render_line(self, y: int) -> Strip:
+        """Draw one row, so a tall reply costs only the rows on screen.
+
+        Args:
+            y: Row index.
+
+        Returns:
+            The row's strip, `size.width` cells wide.
+        """
+        return self._strips.line(y)
 
     def _current_theme(self) -> Theme:
         if self._md_theme is None:
@@ -275,8 +299,12 @@ class FinalMarkdown(Widget):
         return self._md_theme
 
     def notify_style_update(self) -> None:
-        """Re-layout when a theme change alters fence highlighting or spacing."""
+        """Re-layout when a theme change alters fence highlighting or spacing.
+
+        Any style change can alter how a row draws, so the kept strips go.
+        """
         super().notify_style_update()
+        self._strips.clear()
         if self._md_theme is None or not self.is_attached:
             return
         app = self.app
@@ -284,6 +312,7 @@ class FinalMarkdown(Widget):
         if (self._md_theme.ansi, self._md_theme.dark) != current:
             self._md_theme = None
             self._layouts.clear()
+            self._stream_layouts.clear()
             self.refresh(layout=True)
 
     @property
@@ -319,6 +348,13 @@ class FinalMarkdown(Widget):
             pieces.append((row.joiner if pieces else "") + text)
             blank = False
         return "".join(pieces).rstrip("\n"), "\n"
+
+    def watch_hover_style(
+        self, previous_hover_style: Style, hover_style: Style
+    ) -> None:
+        """Preview the destination of the link under the pointer."""
+        super().watch_hover_style(previous_hover_style, hover_style)
+        update_link_tooltip(self, hover_style)
 
     async def action_link(self, href: str) -> None:
         """Open a clicked link with the shared URL safety check.

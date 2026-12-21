@@ -15,6 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from langchain_quickjs import CodeInterpreterMiddleware, _repl
 from tests._common import FakeChatModel
+from tests.unit_tests._slots import drop_slots, slot_of, slots_of
 
 InvokeMode = Literal["invoke", "ainvoke"]
 
@@ -247,16 +248,14 @@ async def test_repl_snapshot_persists_top_level_await_binding_between_turns(
 async def test_repl_top_level_const_let_persist_across_evals_same_turn(
     invoke_mode: InvokeMode,
 ) -> None:
-    """Top-level ``const``/``let`` bindings persist between evals.
+    """Top-level `const`/`let` bindings persist between evals.
 
-    The runtime is configured with
-    ``SourceTransform.TOP_LEVEL_CONST_TO_VAR`` so top-level lexical
-    declarations are rewritten to ``var`` and survive on the global object.
-    Without it, a second eval on the same live context would raise
-    ``ReferenceError`` because lexical bindings are dropped between evals.
+    Top-level `const` is rewritten to `var` and lands on the global object;
+    top-level `let` stays a global lexical binding, which also outlives the
+    eval that declared it.
 
     This exercises the in-turn path (two evals, one context, no snapshot
-    round-trip in between), which is what the bare-``const`` REPL
+    round-trip in between), which is what the bare-`const` REPL
     persistence model promises.
     """
     script = [
@@ -332,6 +331,71 @@ def _results(result: dict[str, Any]) -> list[str]:
     ]
 
 
+# `SourceTransform.TOP_LEVEL_CONST_TO_VAR` rewrites only top-level `const`.
+# Top-level `let` and `class` stay global lexical bindings, so declaring the
+# same name in a later eval throws `redeclaration of`.
+_NOT_REWRITTEN = pytest.mark.xfail(
+    reason="quickjs-rs rewrites only top-level `const` to `var`",
+    raises=AssertionError,
+    strict=True,
+)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param("const v = 1; v", "const v = 2; v", id="const"),
+        pytest.param(
+            "function v() { return 1; } v()",
+            "function v() { return 2; } v()",
+            id="function",
+        ),
+        pytest.param("let v = 1; v", "let v = 2; v", id="let", marks=_NOT_REWRITTEN),
+        pytest.param(
+            "class V { static n = 1; } V.n",
+            "class V { static n = 2; } V.n",
+            id="class",
+            marks=_NOT_REWRITTEN,
+        ),
+    ],
+)
+@pytest.mark.parametrize("mode", ["turn", "thread", "thread-restored"])
+async def test_later_eval_can_redeclare_top_level_name(
+    mode: Literal["turn", "thread", "thread-restored"], first: str, second: str
+) -> None:
+    """A later eval may declare a top-level name an earlier eval declared.
+
+    `turn` declares it twice in one turn. `thread` declares it again in the
+    next turn on the still-warm context; `thread-restored` drops the context
+    between turns so the second turn runs on the restored snapshot.
+    """
+    if mode == "turn":
+        script = [_call(first, "first"), _call(second, "second"), AIMessage("done")]
+    else:
+        script = [
+            _call(first, "first"),
+            AIMessage("turn 1 done"),
+            _call(second, "second"),
+            AIMessage("turn 2 done"),
+        ]
+    mw = CodeInterpreterMiddleware(mode="turn" if mode == "turn" else "thread")
+    agent = create_agent(
+        model=FakeChatModel(messages=iter(script)),
+        middleware=[mw],
+        checkpointer=InMemorySaver(),
+    )
+    config = {"configurable": {"thread_id": f"redeclare-{mode}"}}
+
+    result = await _invoke(agent, "ainvoke", config)
+    if mode != "turn":
+        if mode == "thread-restored":
+            drop_slots(mw)
+        result = await _invoke(agent, "ainvoke", config)
+
+    last = _results(result)[-1]
+    assert last == "<result>2</result>", last
+
+
 def _forbid_allocation(*args: object, **kwargs: object) -> None:
     pytest.fail("A model-only turn must not allocate a QuickJS runtime or worker")
 
@@ -348,7 +412,7 @@ def lookup() -> str:
 async def test_model_only_turn_never_allocates_runtime(
     monkeypatch, invoke_mode, mode, ptc
 ) -> None:
-    monkeypatch.setattr(_repl, "Runtime", _forbid_allocation)
+    monkeypatch.setattr(_repl, "QjsRuntime", _forbid_allocation)
     monkeypatch.setattr(_repl, "ThreadWorker", _forbid_allocation)
     middleware = CodeInterpreterMiddleware(mode=mode, ptc=ptc)
     agent = create_agent(
@@ -378,7 +442,8 @@ async def test_first_eval_initializes_runtime_and_current_tools(
     )
     result = await _invoke(agent, invoke_mode, {})
     assert _results(result) == ["<result>available</result>"]
-    assert not middleware._registry._slots
+    # `thread` mode keeps the snapshotted Context warm for the next turn.
+    assert all((s._context is None) == (mode != "thread") for s in slots_of(middleware))
 
 
 @pytest.mark.parametrize("invoke_mode", ["invoke", "ainvoke"])
@@ -422,7 +487,7 @@ async def test_signed_snapshot_survives_model_only_turns_and_rebuilt_agent(
     persisted = checkpoint(agent)
     assert all(persisted)
     with monkeypatch.context() as forbidden:
-        forbidden.setattr(_repl, "Runtime", _forbid_allocation)
+        forbidden.setattr(_repl, "QjsRuntime", _forbid_allocation)
         forbidden.setattr(_repl, "ThreadWorker", _forbid_allocation)
         await _invoke(agent, invoke_mode, config)
         assert checkpoint(agent) == persisted
@@ -474,7 +539,7 @@ async def test_live_bindings_change_before_first_and_subsequent_eval(
         original = prepare([lookup])
         assert original == prepare([lookup])
         prepare([replacement])
-        assert middleware._registry.get_if_exists(state["_quickjs_slot_id"]) is None
+        assert slot_of(middleware, state["_quickjs_slot_id"]) is None
         result = await evaluate("await tools.lookup({})")
         assert result.content == "<result>replacement</result>"
         prepare([lookup])
@@ -485,4 +550,5 @@ async def test_live_bindings_change_before_first_and_subsequent_eval(
         assert result.content == "<result>undefined</result>"
     finally:
         middleware.after_agent(state, None)
-    assert not middleware._registry._slots
+    # `thread` mode keeps the snapshotted Context warm for the next turn.
+    assert all((s._context is None) == (mode != "thread") for s in slots_of(middleware))

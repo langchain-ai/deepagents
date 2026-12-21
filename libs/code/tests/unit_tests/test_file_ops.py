@@ -22,6 +22,8 @@ from deepagents_code.file_ops import (
     display_caveat,
     is_sensitive_file_path,
     record_display_caveat,
+    redact_dotenv_content,
+    redact_dotenv_line,
 )
 
 
@@ -676,3 +678,53 @@ class TestDisplayCaveat:
 
         assert "`delete`" in caveat
         assert "prior contents could not be read" in caveat
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("OPENAI_API_KEY=sk-secret", "OPENAI_API_KEY=••••••"),
+        ("export TOKEN='abc'", "export TOKEN=••••••"),
+        (
+            "OPENAI_BASE_URL=http://127.0.0.1:8899/v1",
+            "OPENAI_BASE_URL=http://127.0.0.1:8899/…",
+        ),
+        ("URL=https://example.com", "URL=https://example.com"),
+        ("URL=https://example.com/", "URL=https://example.com"),
+        (
+            'URL="https://u:p@host.example:8443/a?k=v"',
+            "URL=https://host.example:8443/…",
+        ),
+        ("URL=http://[::1]:9000", "URL=http://[::1]:9000"),
+        ("URL=https://example.com # gateway", "URL=https://example.com"),
+        ("URL=https://example.com:99999", "URL=••••••"),
+        ("URL=https://example.com secret", "URL=••••••"),
+        ("URL='https://example.com secret'", "URL=••••••"),
+        ("URL=https://example.com\tsecret", "URL=••••••"),
+        ("URL=https://example.com\u00a0secret", "URL=••••••"),
+        ("URL=https://example.com\x00secret", "URL=••••••"),
+        ("URL=https://example.com\x7fsecret", "URL=••••••"),
+        ("DSN=postgres://u:p@db/x", "DSN=••••••"),
+        ("LANGSMITH_TRACING=true", "LANGSMITH_TRACING=true"),
+        ("DEBUG=0", "DEBUG=0"),
+        ("EMPTY=", "EMPTY="),
+        ("# comment", "# ••••••"),
+        ("# OPENAI_API_KEY=sk-old", "# ••••••"),
+        ("  # TOKEN=secret", "  # ••••••"),
+        ("\t#secret-fragment", "\t# ••••••"),
+        ("", ""),
+        ("continuation of a multi-line secret", "••••••"),
+    ],
+)
+def test_redact_dotenv_line(line: str, expected: str) -> None:
+    assert redact_dotenv_line(line) == expected
+
+
+def test_redact_dotenv_content_preserves_line_count() -> None:
+    content = (
+        "A=1\nB=secret\n\n# TOKEN=secret\n"
+        'MULTILINE="first-secret\n#secret\nlast-secret"\n'
+    )
+    redacted = redact_dotenv_content(content)
+    assert redacted.count("\n") == content.count("\n")
+    assert "secret" not in redacted

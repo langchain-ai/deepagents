@@ -33,6 +33,7 @@ from langchain.agents.middleware.human_in_the_loop import (
     ReviewConfig,
 )
 from langchain.agents.middleware.types import (
+    AgentMiddleware,
     AgentState,
     ExtendedModelResponse,
     ModelRequest,
@@ -52,6 +53,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.tools import BaseTool, tool
+from langgraph.channels.delta import DeltaChannel
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -436,6 +438,24 @@ def _merge_classifier_conversation(
     return current_valid
 
 
+def _reduce_classifier_conversation(
+    current: AutoClassifierConversation | None,
+    updates: Sequence[AutoClassifierConversation | None],
+) -> AutoClassifierConversation | None:
+    """Fold a batch of updates with `_merge_classifier_conversation`.
+
+    `DeltaChannel` hands its reducer every write since the stored value at once.
+    A left fold gives the same result however those writes are batched, which
+    the channel requires.
+
+    Returns:
+        The valid conversation with the greatest revision.
+    """
+    for update in updates:
+        current = _merge_classifier_conversation(current, update)
+    return current
+
+
 class AutoModeCounters(TypedDict):
     """Server-owned denial and availability counters for one thread."""
 
@@ -635,11 +655,15 @@ def _merge_temp_artifacts(
 class AutoModeState(AgentState[Any]):
     """Agent state carrying private Auto decisions and scratch provenance."""
 
+    # A `DeltaChannel` keeps the history out of every checkpoint that does not
+    # change it. As a plain channel its 70-120 KB were rewritten at each graph
+    # step and made up about two thirds of an Auto-mode checkpoint. A snapshot
+    # on every update means a read never replays more than the latest write.
     _auto_classifier_conversation: NotRequired[
         Annotated[
-            AutoClassifierConversation | None,
+            AutoClassifierConversation,
             PrivateStateAttr,
-            _merge_classifier_conversation,
+            DeltaChannel(_reduce_classifier_conversation, snapshot_frequency=1),
         ]
     ]
     _auto_decision_plan: NotRequired[
@@ -2205,9 +2229,24 @@ _DEPENDENCY_FILES = frozenset(
 )
 
 
+def _file_tool_path(raw: object) -> Path | None:
+    """Return the path a filesystem tool writes for a model-authored `file_path`.
+
+    The tools root a relative path at `/`, not at the worktree. Do not resolve it
+    against `root`: that judges a different file than the one written.
+    """
+    from deepagents.backends.utils import validate_path
+
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return Path(validate_path(raw)).resolve(strict=False)
+    except OSError, RuntimeError, ValueError:
+        return None
+
+
 def _routine_write_allowed(root: Path, call: ToolCall) -> bool:
-    raw_path = call.get("args", {}).get("file_path")
-    path = _resolve_path(root, raw_path)
+    path = _file_tool_path(call.get("args", {}).get("file_path"))
     if path is None or _is_sensitive_write_path(root, path):
         return False
     if path.name.lower() in _DEPENDENCY_FILES:
@@ -4569,8 +4608,12 @@ class AutoModeHITLMiddleware(HumanInTheLoopMiddleware[AutoModeState, Any, Any]):
         }
 
 
-class HeadlessMCPGuardMiddleware(HumanInTheLoopMiddleware[AgentState[Any], Any, Any]):
-    """Reject dynamically gated MCP calls when no approval UI exists."""
+class HeadlessMCPGuardMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
+    """Reject dynamically gated MCP calls when no approval UI exists.
+
+    A call passes only when a `PreToolUse` hook explicitly allowed it. A hook
+    denial is reported with the hook's own reason.
+    """
 
     trace_policy = TracePolicy(process_inputs=omit_payload)
     """Omit hook inputs from traces by default; set a `TracePolicy` to override."""
@@ -4581,17 +4624,26 @@ class HeadlessMCPGuardMiddleware(HumanInTheLoopMiddleware[AgentState[Any], Any, 
         Args:
             tool_names: Mutating, contradictory, malformed, or unannotated MCP names.
         """
-        super().__init__({})
+        super().__init__()
         self._tool_names = frozenset(tool_names)
 
     def _rejection(self, request: ToolCallRequest) -> ToolMessage | None:
+        from deepagents_code.hooks.server_middleware import (
+            hook_denial_message,
+            hook_explicitly_allowed,
+        )
+
         if request.tool_call["name"] not in self._tool_names:
             return None
+        if hook_explicitly_allowed(request.state, _tool_call_id(request.tool_call)):
+            return None
+        if (denial := hook_denial_message(request)) is not None:
+            return denial
         return ToolMessage(
             content=(
                 "This MCP action requires approval, but the current headless runtime "
-                "has no approval UI. Run it in the interactive TUI or choose a "
-                "read-only MCP action."
+                "has no approval UI. Run it in the interactive TUI, allow it with a "
+                "PreToolUse hook, or choose a read-only MCP action."
             ),
             name=request.tool_call["name"],
             tool_call_id=_tool_call_id(request.tool_call),

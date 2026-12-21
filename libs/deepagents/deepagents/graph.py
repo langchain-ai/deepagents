@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Required, cast
 
 from langchain.agents import AgentState, create_agent
-from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig
+from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig, ModelRefusalMiddleware
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     InputAgentState,
@@ -24,6 +24,7 @@ from langchain_core.messages import AnyMessage, SystemMessage
 from langchain_core.tools import BaseTool
 from langgraph.cache.base import BaseCache
 from langgraph.channels.delta import DeltaChannel
+from langgraph.graph.message import _messages_delta_reducer
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.base import BaseStore
 from langgraph.types import Checkpointer
@@ -35,24 +36,23 @@ from deepagents._excluded_middleware import (
     _validate_excluded_middleware_config,
     _verify_excluded_middleware_coverage,
 )
-from deepagents._messages_reducer import _messages_delta_reducer
 from deepagents._models import resolve_model
 from deepagents._tools import _apply_tool_description_overrides
 from deepagents._version import _lc_version
 from deepagents.backends import StateBackend
-from deepagents.backends.protocol import BackendProtocol
+from deepagents.backends.protocol import BackendConsumer, BackendProtocol
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
 from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
 from deepagents.middleware._prompt_caching import append_prompt_caching_middleware
 from deepagents.middleware._state import private_state_field_names
 from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
-from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.async_subagents import AsyncSubAgent, AsyncSubAgentMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.middleware.subagents import (
+    _FORK_INSTRUCTIONS_KEY,
     GENERAL_PURPOSE_SUBAGENT,
     CompiledSubAgent,
     SubAgent,
@@ -213,6 +213,30 @@ def _passed_skills_sources(middleware: Sequence[AgentMiddleware[Any, Any, Any]])
     return next((m.sources for m in middleware if isinstance(m, SkillsMiddleware) and m.name == "SkillsMiddleware"), None)
 
 
+def _reject_fork_async_middleware(spec: SubAgent, parent_middleware: Sequence[AgentMiddleware[Any, Any, Any]]) -> None:
+    """Reject an `AsyncSubAgentMiddleware` that only a fork's own spec lists.
+
+    A declarative fork can't start async tasks, so that middleware could never launch one,
+    and its tools would stop the fork from reusing the parent's cached prompt.
+    Listing an instance the parent also passes is allowed: the fork inherits it
+    anyway.
+    """
+    inherited = {id(m) for m in parent_middleware}
+    if any(isinstance(m, AsyncSubAgentMiddleware) and id(m) not in inherited for m in spec.get("middleware", [])):
+        msg = (
+            f"SubAgent '{spec['name']}' cannot set its own `AsyncSubAgentMiddleware` under mode='fork'; "
+            "a declarative fork cannot start async tasks. Remove it from the subagent's `middleware`."
+        )
+        raise ValueError(msg)
+
+
+def _bind_backend(middleware: Sequence[AgentMiddleware[Any, Any, Any]], backend: BackendProtocol) -> None:
+    """Give `backend` to each middleware that asks for the agent's backend."""
+    for m in middleware:
+        if isinstance(m, BackendConsumer):
+            m.bind_backend(backend)
+
+
 def _apply_custom_middleware(
     base: list[AgentMiddleware[Any, Any, Any]],
     custom: Sequence[AgentMiddleware[Any, Any, Any]],
@@ -370,8 +394,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             `system_prompt_suffix`. Parts are separated by blank lines.
 
             With `system_prompt=None` and no profile `base_system_prompt` or
-            `system_prompt_suffix`, the model receives an empty authored system
-            prompt.
+            `system_prompt_suffix`, the model receives no system message.
 
             Passing a `SystemMessage` preserves any `cache_control` markers
             on its existing content blocks — useful for explicit Anthropic
@@ -413,6 +436,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             - [`MemoryMiddleware`][deepagents.middleware.memory.MemoryMiddleware] (if `memory` is provided)
             - [`HumanInTheLoopMiddleware`][langchain.agents.middleware.HumanInTheLoopMiddleware] (if `interrupt_on` is provided)
             - [`UnsupportedContentMiddleware`][deepagents.middleware.unsupported_content.UnsupportedContentMiddleware]
+            - [`ModelRefusalMiddleware`][langchain.agents.middleware.ModelRefusalMiddleware]
             - `_ToolExclusionMiddleware` (if profile has `excluded_tools`)
 
             `SkillsMiddleware` sits after user and profile middleware so that
@@ -439,6 +463,11 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             `general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False)`
             on the active harness profile and pass no synchronous
             subagents via `subagents=`. Async subagents are unaffected.
+
+            Middleware with a `bind_backend` method, such as one implementing
+            [`BackendConsumer`][deepagents.backends.protocol.BackendConsumer],
+            receive `backend` before the agent is built. So does a declarative
+            subagent's own middleware.
         subagents: Subagent specs available to the main agent.
 
             This collection supports three forms:
@@ -455,8 +484,12 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
 
             Setting `mode="fork"` on a `SubAgent` is experimental. A fork
             continues the parent's conversation and rebuilds its system prompt
-            instead of starting isolated; any `system_prompt` of its own is appended to
-            the inherited one, and it cannot define `skills`.
+            instead of starting isolated; its own `system_prompt` is sent with the
+            task, and it cannot define `skills` or its own
+            `AsyncSubAgentMiddleware`. It does not inherit the parent's
+            `response_format`. To align structured-output settings when the fork
+            should also return structured data, set the same format on its spec;
+            otherwise the provider requests may differ and reduce cache reuse.
 
             `CompiledSubAgent` entries are also exposed through the `task` tool,
             but provide a pre-built `runnable` instead of a declarative prompt
@@ -620,6 +653,51 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             uses a private (underscore-prefixed) name, collides with multiple
             distinct middleware classes, or matches no entry in the assembled
             stack.
+
+    Examples:
+        Given a chat `model` and a read-only `search` tool, configure middleware
+        to retry transient model failures and timeouts or connection errors from
+        `search`. Convert `ValueError` from tool execution into feedback the
+        model can act on; let other exceptions propagate.
+
+        ```python
+        from langchain.agents.middleware import (
+            ModelRetryMiddleware,
+            ToolCallRequest,
+            ToolErrorMiddleware,
+            ToolRetryMiddleware,
+        )
+
+        from deepagents import create_deep_agent
+
+
+        def on_tool_error(exc: Exception, request: ToolCallRequest) -> str | None:
+            if isinstance(exc, ValueError):
+                return f"Check the input to `{request.tool_call['name']}` and try again."
+            return None
+
+
+        agent = create_deep_agent(
+            model=model,
+            tools=[search],
+            middleware=[
+                ModelRetryMiddleware(max_retries=3),
+                ToolErrorMiddleware(on_tool_error),
+                ToolRetryMiddleware(
+                    max_retries=2,
+                    tools=["search"],
+                    retry_on=(TimeoutError, ConnectionError),
+                    on_failure="error",
+                ),
+            ],
+        )
+        ```
+
+        Put `ToolErrorMiddleware` before `ToolRetryMiddleware` and set
+        `on_failure="error"` so the error handler sees any exception the retry
+        middleware lets through. See the
+        [fault-tolerance guide](https://docs.langchain.com/oss/python/deepagents/fault-tolerance)
+        for more configuration options.
     """
     # `DeepAgentState` is a `TypedDict`; TypedDicts disallow `issubclass`, so the
     # subclass constraint on `state_schema` is enforced by typing alone and not
@@ -669,10 +747,12 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     )
 
     backend = backend if backend is not None else StateBackend()
+    _bind_backend(middleware or (), backend)
 
     base_prompt = _apply_profile_prompt(_profile, "")
+    final_system_prompt: str | SystemMessage | None
     if system_prompt is None:
-        final_system_prompt: str | SystemMessage = base_prompt
+        final_system_prompt = base_prompt
     elif isinstance(system_prompt, SystemMessage):
         if base_prompt:
             final_system_prompt = SystemMessage(content_blocks=[*system_prompt.content_blocks, {"type": "text", "text": f"\n\n{base_prompt}"}])
@@ -680,6 +760,9 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             final_system_prompt = system_prompt
     else:
         final_system_prompt = system_prompt + (f"\n\n{base_prompt}" if base_prompt else "")
+    if final_system_prompt == "":
+        # Some OpenAI-compatible hosts reject a system message with no content.
+        final_system_prompt = None
 
     # The built-in tool-usage guidance prose duplicates the tools' own schema
     # descriptions, so the deepagents-owned middleware (filesystem / subagent /
@@ -701,11 +784,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     # override, and so its middleware stack (including any factory-based
     # `extra_middleware`) isn't built and then discarded.
     inline_subagents: list[SubAgent | CompiledSubAgent] = []
-    async_subagents: list[AsyncSubAgent] = []
+    async_subagents = [cast("AsyncSubAgent", spec) for spec in subagents or [] if "graph_id" in spec]
+    async_middleware = AsyncSubAgentMiddleware(async_subagents=async_subagents) if async_subagents else None
     for spec in subagents or []:
         if "graph_id" in spec:
-            # Then spec is an AsyncSubAgent
-            async_subagents.append(cast("AsyncSubAgent", spec))
             continue
         if _is_compiled_subagent(spec):
             # CompiledSubAgent - use as-is
@@ -713,6 +795,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         else:
             # Declarative subagent - fill in defaults and prepend base middleware
             is_forked = _is_forked_subagent(spec)
+            if is_forked:
+                _reject_fork_async_middleware(spec, middleware or ())
             raw_subagent_model = spec.get("model", model)
             subagent_model = resolve_model(raw_subagent_model)
 
@@ -742,6 +826,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 create_summarization_middleware(subagent_model, backend),
                 PatchToolCallsMiddleware(),
             ]
+            if is_forked and async_middleware is not None:
+                subagent_middleware.append(async_middleware)
             # Core names captured before the tail so new spec middleware (and a
             # fork's inherited parent middleware) splices in ahead of it,
             # including ahead of Skills.
@@ -754,6 +840,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             append_prompt_caching_middleware(subagent_middleware)
             if is_forked and memory is not None:
                 subagent_middleware.append(MemoryMiddleware(backend=backend, sources=memory, add_cache_control=True))
+            subagent_middleware.append(ModelRefusalMiddleware())
 
             _subagent_matched_classes: set[type[AgentMiddleware[Any, Any, Any]]] = set()
             _subagent_matched_names: set[str] = set()
@@ -773,6 +860,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 # `create_agent` rejects two middleware sharing a name, so a spec
                 # entry replaces the inherited one in place rather than adding to it.
                 subagent_custom_middleware = list({m.name: m for m in [*middleware, *subagent_custom_middleware]}.values())
+            _bind_backend(subagent_custom_middleware, backend)
             subagent_middleware = _apply_custom_middleware(
                 subagent_middleware,
                 subagent_custom_middleware,
@@ -785,7 +873,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 matched_names=_subagent_matched_names,
             )
             _verify_excluded_middleware_coverage(
-                _subagent_profile,
+                _subagent_profile.excluded_middleware - _profile.excluded_middleware,
                 _subagent_matched_classes,
                 _subagent_matched_names,
                 required_classes=_REQUIRED_MIDDLEWARE_CLASSES,
@@ -815,22 +903,16 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
                 "middleware": subagent_middleware,
             }
             if is_forked:
-                # The parent's prompt is the fork's base; the fork's own is an addendum.
-                fork_addendum = spec.get("system_prompt")
-                if not fork_addendum:
-                    processed["system_prompt"] = final_system_prompt
-                elif isinstance(final_system_prompt, SystemMessage):
-                    processed["system_prompt"] = append_to_system_message(final_system_prompt, fork_addendum)
-                else:
-                    processed["system_prompt"] = f"{final_system_prompt}\n\n{fork_addendum}" if final_system_prompt else fork_addendum
+                # Keep the parent's system prompt byte-identical so the fork reuses
+                # the parent's cached prefix; its own prompt rides with the task.
+                processed["system_prompt"] = final_system_prompt
+                if fork_instructions := spec.get("system_prompt"):
+                    processed[_FORK_INSTRUCTIONS_KEY] = fork_instructions
             else:
                 processed["system_prompt"] = _apply_profile_prompt(_subagent_profile, spec.get("system_prompt", ""))
             if subagent_interrupt_on is not None:
                 processed["interrupt_on"] = subagent_interrupt_on
-            if is_forked:
-                inline_subagents.append(cast("SubAgent", processed))
-            else:
-                inline_subagents.append(cast("SubAgent", processed))
+            inline_subagents.append(cast("SubAgent", processed))
 
     # Auto-add the default general-purpose subagent unless the harness profile
     # disables it or the caller already supplied their own — an explicit spec
@@ -855,6 +937,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
             gp_middleware.append(SkillsMiddleware(backend=backend, sources=skills))
 
         append_prompt_caching_middleware(gp_middleware)
+        gp_middleware.append(ModelRefusalMiddleware())
         _gp_original_name_to_index = {m.name: i for i, m in enumerate(gp_middleware)}
         gp_middleware = _apply_excluded_middleware(
             gp_middleware,
@@ -933,10 +1016,10 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
         ]
     )
 
-    if async_subagents:
+    if async_middleware is not None:
         # Async here means that we run these subagents in a non-blocking manner.
         # Currently this supports agents deployed via LangSmith deployments.
-        deepagent_middleware.append(AsyncSubAgentMiddleware(async_subagents=async_subagents))
+        deepagent_middleware.append(async_middleware)
 
     # Names of the core stack, captured before the tail is appended so new user
     # middleware can splice in ahead of the profile/prompt-caching/memory tail.
@@ -969,6 +1052,8 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     if main_interrupt_on is not None:
         deepagent_middleware.append(HumanInTheLoopMiddleware(interrupt_on=main_interrupt_on))
     deepagent_middleware.append(UnsupportedContentMiddleware())
+    # In the tail, so a caller's `ModelFallbackMiddleware` catches refusals first.
+    deepagent_middleware.append(ModelRefusalMiddleware())
     deepagent_middleware = _apply_excluded_middleware(
         deepagent_middleware,
         _profile,
@@ -998,7 +1083,7 @@ def create_deep_agent(  # noqa: C901, PLR0912, PLR0915  # Complex graph assembly
     # matched nothing across both is almost certainly a typo or a stale
     # profile.
     _verify_excluded_middleware_coverage(
-        _profile,
+        _profile.excluded_middleware,
         _main_matched_classes,
         _main_matched_names,
         required_classes=_REQUIRED_MIDDLEWARE_CLASSES,

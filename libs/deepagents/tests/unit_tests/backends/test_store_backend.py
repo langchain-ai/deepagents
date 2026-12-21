@@ -65,6 +65,37 @@ async def test_store_backend_grep_skips_binary_uploads(*, use_async: bool, max_c
     assert result.truncated is False
 
 
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    ("content", "encoding"),
+    [
+        (b"plain text\n", "utf-8"),
+        ("héllo".encode(), "utf-8"),
+        (b"ASCII\x00", "base64"),
+        ("hi".encode("utf-16-le"), "base64"),
+        (b"\xff\xfe", "base64"),
+    ],
+)
+async def test_store_backend_upload_encoding_round_trips(*, use_async: bool, content: bytes, encoding: str) -> None:
+    """Uploads containing NUL are stored as base64 and download byte-for-byte."""
+    mem_store = InMemoryStore()
+    backend = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+
+    if use_async:
+        uploads = await backend.aupload_files([("/file", content)])
+        downloads = await backend.adownload_files(["/file"])
+    else:
+        uploads = backend.upload_files([("/file", content)])
+        downloads = backend.download_files(["/file"])
+
+    assert uploads[0].error is None
+    item = mem_store.get(("filesystem",), "/file")
+    assert item is not None
+    assert item.value["encoding"] == encoding
+    assert "\x00" not in str(item.value["content"])
+    assert downloads[0].content == content
+
+
 def test_store_backend_read_surfaces_pagination_metadata():
     """`StoreBackend.read` propagates the pagination metadata from `slice_read_response`."""
     mem_store = InMemoryStore()
@@ -778,3 +809,33 @@ async def test_store_backend_adelete_treats_wildcard_as_literal_key() -> None:
 
     missing = await be.adelete("*")
     assert missing.error is not None and "not found" in missing.error
+
+
+def test_store_backend_edit_accepts_read_text_on_crlf_file() -> None:
+    """The LF text `read` returns edits a CRLF file, which keeps its line endings."""
+    mem_store = InMemoryStore()
+    be = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+    be.write("/main.py", "def main():\r\n    print('hi')\r\n    return 0\r\n")
+    shown = be.read("/main.py").file_data["content"]
+
+    result = be.edit("/main.py", shown, shown.replace("hi", "bye"))
+
+    assert result.error is None
+    assert result.occurrences == 1
+    stored = mem_store.get(("filesystem",), "/main.py")
+    assert stored is not None
+    assert stored.value["content"] == "def main():\r\n    print('bye')\r\n    return 0\r\n"
+
+
+def test_store_backend_grep_matches_read_on_crlf_and_cr_files() -> None:
+    mem_store = InMemoryStore()
+    be = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+    be.write("/crlf.txt", "before\r\nneedle\r\n")
+    be.write("/cr.txt", "before\rneedle\r")
+
+    result = be.grep("needle", path="/")
+
+    assert sorted(result.matches, key=lambda m: m["path"]) == [
+        {"path": "/cr.txt", "line": 2, "text": "needle"},
+        {"path": "/crlf.txt", "line": 2, "text": "needle"},
+    ]

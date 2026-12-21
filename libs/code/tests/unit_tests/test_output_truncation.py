@@ -9,9 +9,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from google.genai.types import BlockedReason
 from langchain.agents import create_agent
 from langchain.agents.middleware import ToolErrorMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from langchain_core.exceptions import ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
@@ -116,6 +118,22 @@ _RESPONSES_INCOMPLETE = {
         ),
         pytest.param({"finish_reason": "STOP"}, None, id="google-stop"),
         pytest.param(
+            {
+                "model_provider": "google_genai",
+                "prompt_feedback": {"block_reason": BlockedReason.PROHIBITED_CONTENT},
+            },
+            OutputTruncation("content_filter", "PROHIBITED_CONTENT"),
+            id="google-prompt-block",
+        ),
+        pytest.param(
+            {
+                "model_provider": "google_genai",
+                "prompt_feedback": {"block_reason": "BLOCKED_REASON_UNSPECIFIED"},
+            },
+            None,
+            id="google-prompt-unspecified",
+        ),
+        pytest.param(
             {"stopReason": "max_tokens"},
             OutputTruncation("max_output_tokens", "max_tokens"),
             id="bedrock-max-tokens",
@@ -134,6 +152,15 @@ def test_classifies_provider_stop_reasons(
 ) -> None:
     message = AIMessage(content="", response_metadata=metadata)
     assert output_truncation(message) == expected
+
+
+def test_classifies_refusal_without_stop_reason() -> None:
+    message = AIMessage(
+        content="",
+        additional_kwargs={"refusal": "I can't help with that."},
+        response_metadata={"model_provider": "openai", "finish_reason": "stop"},
+    )
+    assert output_truncation(message) == OutputTruncation("content_filter", "refusal")
 
 
 def _response(
@@ -193,6 +220,22 @@ async def test_empty_truncated_reply_raises(
         "Model 'gpt-6.1-sol' stopped before replying: it reached its output token "
         "limit (max_output_tokens)."
     )
+
+
+def test_gemini_prompt_block_raises_instead_of_empty_turn() -> None:
+    response = _response(
+        metadata={
+            "model_provider": "google_genai",
+            "prompt_feedback": {"block_reason": BlockedReason.PROHIBITED_CONTENT},
+        }
+    )
+
+    with pytest.raises(ModelOutputTruncatedError) as caught:
+        EmptyTruncatedReplyMiddleware().wrap_model_call(
+            _request(), MagicMock(return_value=response)
+        )
+
+    assert "the provider blocked the reply (PROHIBITED_CONTENT)" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -606,3 +649,52 @@ def test_guard_raises_when_glm_recovery_still_stalls() -> None:
 
     with pytest.raises(ModelOutputTruncatedError, match=r"\(length\)"):
         _glm_stack([stalled, stalled])
+
+
+_ANTHROPIC_REFUSAL = {"model_provider": "anthropic", "stop_reason": "refusal"}
+
+
+async def _guard_refusal(
+    error: ModelRefusalError, *, asynchronous: bool
+) -> ModelResponse[Any]:
+    middleware = EmptyTruncatedReplyMiddleware()
+    if asynchronous:
+        return await middleware.awrap_model_call(
+            _request(), AsyncMock(side_effect=error)
+        )
+    return middleware.wrap_model_call(_request(), MagicMock(side_effect=error))
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_raised_refusal_with_empty_reply_is_reported_as_cut_off(
+    *, asynchronous: bool
+) -> None:
+    refused = AIMessage(content=[], response_metadata=_ANTHROPIC_REFUSAL)
+    error = ModelRefusalError(raw_message=refused)
+
+    with pytest.raises(ModelOutputTruncatedError) as caught:
+        await _guard_refusal(error, asynchronous=asynchronous)
+
+    assert caught.value.truncation.reason == "content_filter"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_raised_refusal_with_partial_reply_passes_through(
+    *, asynchronous: bool
+) -> None:
+    refused = AIMessage(
+        content="Partial findings", response_metadata=_ANTHROPIC_REFUSAL
+    )
+    error = ModelRefusalError(raw_message=refused)
+
+    response = await _guard_refusal(error, asynchronous=asynchronous)
+
+    assert response.result == [refused]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_raised_refusal_without_message_propagates(*, asynchronous: bool) -> None:
+    error = ModelRefusalError()
+
+    with pytest.raises(ModelRefusalError):
+        await _guard_refusal(error, asynchronous=asynchronous)

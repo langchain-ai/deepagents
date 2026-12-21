@@ -50,6 +50,7 @@ from deepagents_code.hooks.models.config import (
     MatcherGroup,
 )
 from deepagents_code.hooks.models.domain import HookDiagnostic, HookEvent
+from deepagents_code.hooks.trust import project_hooks_path as project_hooks_path
 from deepagents_code.model_config import DEFAULT_CONFIG_DIR
 
 if TYPE_CHECKING:
@@ -148,18 +149,6 @@ class LoadedHooksConfig:
 
     project_source_fingerprint: str | None = None
     """SHA-256 fingerprint of the exact project source bytes that were loaded."""
-
-
-def project_hooks_path(project_root: Path) -> Path:
-    """Return the project-scoped hooks configuration path.
-
-    Args:
-        project_root: Project root directory.
-
-    Returns:
-        `{project_root}/.deepagents/hooks.json`.
-    """
-    return project_root / ".deepagents" / "hooks.json"
 
 
 def user_hooks_path(config_dir: Path | None = None) -> Path:
@@ -391,6 +380,22 @@ def _read_hooks_document(
     if not decoded:
         return None, read_diagnostics, None
 
+    document, diagnostics = parse_hooks_document(data, path)
+    return document, diagnostics, fingerprint
+
+
+def parse_hooks_document(
+    data: object, path: Path
+) -> tuple[HooksConfig | None, tuple[HookDiagnostic, ...]]:
+    """Validate decoded file configuration, including legacy migration.
+
+    Args:
+        data: Decoded file document.
+        path: Source location for diagnostics.
+
+    Returns:
+        Validated configuration and diagnostics.
+    """
     if is_legacy_hooks_document(data):
         hooks = data.get("hooks", []) if isinstance(data, dict) else []
         if not isinstance(hooks, list):
@@ -402,7 +407,7 @@ def _read_hooks_document(
                     field=str(path),
                 ),
             )
-            return None, diagnostics, fingerprint
+            return None, diagnostics
         legacy_entries: list[dict[str, object]] = [
             {str(key): value for key, value in item.items()}
             for item in hooks
@@ -435,10 +440,9 @@ def _read_hooks_document(
                 field=str(path),
             ),
         )
-        return migrated, diagnostics, fingerprint
+        return migrated, diagnostics
 
-    document, diagnostics = _validate_hooks_document(data, path)
-    return document, diagnostics, fingerprint
+    return _validate_hooks_document(data, path)
 
 
 def _validate_hooks_document(

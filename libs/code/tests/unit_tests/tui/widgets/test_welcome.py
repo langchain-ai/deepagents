@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import pytest
 from textual.app import App, ComposeResult
 from textual.color import Color as TColor
 from textual.style import Style as TStyle
@@ -13,13 +14,14 @@ from deepagents_code._env_vars import (
     EXPERIMENTAL,
     SPLASH_SHOW_CWD,
     SPLASH_SHOW_MODEL,
+    UI_CHARSET_MODE,
 )
 from deepagents_code._version import __version__
+from deepagents_code.config import reset_glyphs_cache
 from deepagents_code.tui.widgets import welcome as welcome_module
 from deepagents_code.tui.widgets.welcome import WelcomeBanner, _local_tag_style
 
 if TYPE_CHECKING:
-    import pytest
     from textual.content import Content
 
 _EDITABLE = "deepagents_code.tui.widgets.welcome._is_editable_install"
@@ -377,6 +379,55 @@ class TestThreadIdClickToCopy:
 
 class TestMcpToolLine:
     """Tests for the MCP tool count row."""
+
+    def test_labels_deferred_tools(self) -> None:
+        """The MCP row says when tools are deferred behind tool search."""
+        widget = _make_banner(mcp_tool_count=141)
+        assert widget._build_banner().plain.rstrip().endswith("141 tools")
+        with patch.object(widget, "update") as update:
+            widget.set_mcp_tool_mode("native")
+            widget.set_mcp_tool_mode("native")
+        assert update.call_count == 1
+        assert widget._build_banner().plain.rstrip().endswith("141 tools  deferred")
+        with patch.object(widget, "update"):
+            widget.set_mcp_tool_mode("dispatch")
+        assert widget._build_banner().plain.rstrip().endswith("141 tools  deferred")
+        for mode in ("eager", None):
+            with patch.object(widget, "update"):
+                widget.set_mcp_tool_mode(mode)
+            assert widget._build_banner().plain.rstrip().endswith("141 tools")
+
+    @pytest.mark.parametrize(
+        ("charset", "placeholder"), [("ascii", "loading..."), ("unicode", "loading…")]
+    )
+    def test_loading_row_keeps_banner_height_when_count_arrives(
+        self, monkeypatch: pytest.MonkeyPatch, charset: str, placeholder: str
+    ) -> None:
+        """The charset-aware placeholder occupies the row the tool count replaces."""
+        monkeypatch.setenv(UI_CHARSET_MODE, charset)
+        widget = _make_banner()
+        reset_glyphs_cache()
+        assert "mcp:" not in widget._build_banner().plain
+        widget.set_mcp_loading(True)
+        loading = widget._build_banner().plain
+        assert f"mcp:       {placeholder}" in loading
+        with patch.object(widget, "update"):
+            widget.set_connected(83)
+        loaded = widget._build_banner().plain
+        assert "83 tools" in loaded
+        assert placeholder not in loaded
+        assert loaded.count("\n") == loading.count("\n")
+
+    def test_set_connected_without_loading_flag_keeps_placeholder(self) -> None:
+        """Count-only refreshes leave the loading state alone."""
+        widget = _make_banner()
+        widget.set_mcp_loading(True)
+        with patch.object(widget, "update"):
+            widget.set_connected(0)
+        assert "mcp:       loading" in widget._build_banner().plain
+        with patch.object(widget, "update"):
+            widget.set_connected(0, mcp_loading=False)
+        assert "mcp:" not in widget._build_banner().plain
 
 
 class TestMcpWarnings:

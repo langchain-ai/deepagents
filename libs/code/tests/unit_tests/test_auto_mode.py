@@ -11,7 +11,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NotRequired, cast
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -20,6 +20,7 @@ from langchain.agents.middleware.types import (
     ExtendedModelResponse,
     ModelRequest,
     ModelResponse,
+    PrivateStateAttr,
     ToolCallRequest,
 )
 from langchain.tools import ToolRuntime
@@ -59,8 +60,10 @@ from deepagents_code.auto_mode import (
     AUTO_DENIED_METADATA_KEY,
     AUTO_MODE_COUNTERS_NAMESPACE,
     USER_PROMPT_METADATA_KEY,
+    AutoClassifierConversation,
     AutoDecisionCategory,
     AutoModeHITLMiddleware,
+    AutoModeState,
     _active_user_directives,
     _ask_user_question_count,
     _batch_id,
@@ -71,7 +74,9 @@ from deepagents_code.auto_mode import (
     _default_counters,
     _fixed_repo_command_allowed,
     _IndexedClassifierVerdict,
+    _merge_classifier_conversation,
     _merge_temp_artifacts,
+    _reduce_classifier_conversation,
     _routine_write_allowed,
     _unresolvable_write_path_reason,
     classifier_unavailable_reason,
@@ -88,6 +93,8 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel, LanguageModelInput
     from langchain_core.runnables import RunnableConfig
     from langchain_core.tools import BaseTool
+    from langgraph.checkpoint.sqlite import SqliteSaver
+    from langgraph.graph.state import CompiledStateGraph
     from langgraph.runtime import Runtime
 
 
@@ -641,6 +648,133 @@ async def test_classifier_replay_uses_provider_local_cache_settings(
         assert effective_settings.get("cache_control") == expected_cache_control
         assert ("temperature" in kwargs) is (not distinct)
     assert request.model_settings == primary_settings
+
+
+def _history(revision: int) -> dict[str, Any]:
+    return {
+        "identity": "model",
+        "turns": [{"request": f"request-{revision}", "response": "{}"}],
+        "revision": revision,
+    }
+
+
+def _history_graph(
+    schema: type[AutoModeState], saver: SqliteSaver
+) -> CompiledStateGraph:
+    """Two steps per run: one replaces the classifier history, one leaves it."""
+    from langgraph.graph import END, START, StateGraph
+
+    # `Any`: the builder's generics do not model a schema with private fields.
+    graph: Any = StateGraph(cast("Any", schema))
+    graph.add_node(
+        "review",
+        lambda state: {
+            "_auto_classifier_conversation": _history(len(state["messages"]))
+        },
+    )
+    graph.add_node("unrelated", lambda _state: {})
+    graph.add_edge(START, "review")
+    graph.add_edge("review", "unrelated")
+    graph.add_edge("unrelated", END)
+    return graph.compile(checkpointer=saver)
+
+
+def _sqlite_saver() -> SqliteSaver:
+    import sqlite3
+
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    return SqliteSaver(sqlite3.connect(":memory:", check_same_thread=False))
+
+
+def test_classifier_history_is_checkpointed_only_where_it_changes() -> None:
+    """The history is not rewritten into checkpoints of steps that leave it alone."""
+    saver = _sqlite_saver()
+    graph = _history_graph(AutoModeState, saver)
+    config: Any = {"configurable": {"thread_id": "thread"}}
+    for index in range(3):
+        graph.invoke({"messages": [("user", f"message {index}")]}, config)
+
+    checkpoints = list(saver.list(config))
+    holding_history = [
+        checkpoint
+        for checkpoint in checkpoints
+        if "_auto_classifier_conversation" in checkpoint.checkpoint["channel_values"]
+    ]
+
+    assert len(checkpoints) == 12
+    assert len(holding_history) == 3
+    latest = graph.get_state(config).values["_auto_classifier_conversation"]
+    assert latest == _history(3)
+
+
+def test_classifier_history_follows_the_checkpoint_it_is_read_from() -> None:
+    """Reading an earlier checkpoint returns the history as it was then."""
+    saver = _sqlite_saver()
+    graph = _history_graph(AutoModeState, saver)
+    config: Any = {"configurable": {"thread_id": "thread"}}
+    for index in range(3):
+        graph.invoke({"messages": [("user", f"message {index}")]}, config)
+
+    revisions = {
+        checkpoint.metadata["step"]: graph.get_state(checkpoint.config)
+        .values["_auto_classifier_conversation"]
+        .get("revision")
+        # Materialized first: reading state while the listing cursor is open
+        # would wait on the saver's own lock.
+        for checkpoint in list(saver.list(config))
+    }
+
+    assert revisions == {
+        -1: None,
+        0: None,
+        **dict.fromkeys(range(1, 5), 1),
+        **dict.fromkeys(range(5, 9), 2),
+        **dict.fromkeys(range(9, 11), 3),
+    }
+
+
+def test_classifier_history_saved_as_a_plain_channel_still_loads() -> None:
+    """A thread checkpointed before the delta channel keeps its history."""
+
+    class _PlainChannelState(AutoModeState):
+        _auto_classifier_conversation: NotRequired[
+            Annotated[
+                AutoClassifierConversation,
+                PrivateStateAttr,
+                _merge_classifier_conversation,
+            ]
+        ]
+
+    saver = _sqlite_saver()
+    config: Any = {"configurable": {"thread_id": "thread"}}
+    _history_graph(_PlainChannelState, saver).invoke(
+        {"messages": [("user", "before")]}, config
+    )
+
+    graph = _history_graph(AutoModeState, saver)
+
+    assert graph.get_state(config).values["_auto_classifier_conversation"] == _history(
+        1
+    )
+    graph.invoke({"messages": [("user", "after")]}, config)
+    assert graph.get_state(config).values["_auto_classifier_conversation"] == _history(
+        2
+    )
+
+
+def test_classifier_history_reducer_gives_the_same_result_however_it_is_batched() -> (
+    None
+):
+    updates = [_history(2), None, _history(5), _history(3), {"identity": ""}]
+
+    together = _reduce_classifier_conversation(None, cast("Any", updates))
+    split = _reduce_classifier_conversation(
+        _reduce_classifier_conversation(None, cast("Any", updates[:2])),
+        cast("Any", updates[2:]),
+    )
+
+    assert together == split == _history(5)
 
 
 async def test_classifier_history_is_bounded_and_resets_for_a_new_model(
@@ -6558,6 +6692,35 @@ async def test_oversized_unresolvable_write_path_keeps_the_plan_valid(
     decision = plan["decisions"][0]
     assert decision["disposition"] == "policy_deny"
     assert len(decision["reason"]) <= _REASON_LIMIT
+
+
+@pytest.mark.parametrize(
+    ("file_path", "allowed"),
+    [
+        pytest.param("{root}/app.py", True, id="absolute-in-worktree"),
+        # Auto used to resolve this under the worktree; the tool writes it next to it.
+        pytest.param(
+            "{parent}/other-project/app.py", False, id="relative-names-a-sibling"
+        ),
+        pytest.param("app.py", False, id="relative-lands-at-root"),
+    ],
+)
+def test_routine_writes_judge_the_path_the_tool_writes(
+    tmp_path: Path, file_path: str, *, allowed: bool
+) -> None:
+    root = tmp_path.resolve()
+    call: ToolCall = {
+        "name": "write_file",
+        "args": {
+            "file_path": file_path.format(
+                root=root, parent=str(root.parent).lstrip("/")
+            )
+        },
+        "id": "call-1",
+        "type": "tool_call",
+    }
+
+    assert _routine_write_allowed(root, call) is allowed
 
 
 def test_unresolvable_home_path_is_reviewed_not_raised(tmp_path: Path) -> None:

@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID, uuid4
 
 from langchain_core.messages import BaseMessage
 
+from deepagents_code.hooks.client import HookFulfillmentLedger
+from deepagents_code.hooks.engine import HookEngine
 from deepagents_code.hooks.interrupt import build_hook_resume_value, parse_hook_interrupt_payload
-from deepagents_code.hooks.models.domain import AgentIdentity
+from deepagents_code.hooks.loading import FileHooksSource, parse_hooks_document
+from deepagents_code.hooks.models.config import HooksConfig
+from deepagents_code.hooks.models.domain import AgentIdentity, HookDiagnostic
 from deepagents_code.hooks.models.transport import HookInvocationResponse
+from deepagents_code.hooks.presenter import HookPresenter
 from deepagents_code.hooks.runtime import HooksRuntime
 from deepagents_code.hooks.server_middleware import hook_permission_behavior
+from deepagents_code.hooks.snapshot import HooksSnapshot
+from deepagents_talon._files import open_regular
 from deepagents_talon.hook_transcripts import TRANSCRIPT_LOCK, ConversationTranscripts
 
 if TYPE_CHECKING:
@@ -26,6 +34,40 @@ if TYPE_CHECKING:
 
 _SUPPORTED_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"}
 ACTIVE_HOOKS: ContextVar[TalonHooks | None] = ContextVar("talon_hooks", default=None)
+
+
+def _load_snapshot(home: Path) -> HooksSnapshot | None:
+    path = home.resolve() / "hooks.json"
+    try:
+        stream = open_regular(path, ValueError("Hooks configuration must be a regular file"))
+    except FileNotFoundError:
+        return None
+    with stream:
+        try:
+            document = json.loads(stream.read().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return HooksSnapshot.from_config(
+                HooksConfig(hooks={}),
+                diagnostics=(
+                    HookDiagnostic(
+                        code="config_read_failed",
+                        severity="warning",
+                        message=f"Failed to read hooks config at {path}: {exc}",
+                        field=str(path),
+                    ),
+                ),
+            )
+    config, diagnostics = parse_hooks_document(document, path)
+    config = config if config is not None else HooksConfig(hooks={})
+    source = FileHooksSource(location=str(path))
+    return HooksSnapshot.from_config(
+        config,
+        groups={
+            event: tuple((source, group) for group in groups)
+            for event, groups in config.hooks.items()
+        },
+        diagnostics=diagnostics,
+    )
 
 
 def hook_approval_required(request: ToolCallRequest) -> bool:
@@ -71,17 +113,22 @@ class TalonHooks:
     @classmethod
     def load(cls, home: Path, cwd: Path, thread_id: str) -> TalonHooks | None:
         """Load trusted assistant hooks once per turn, excluding workspace hooks."""
-        if not (home / "hooks.json").is_file():
+        snapshot = _load_snapshot(home)
+        if snapshot is None:
             return None
         with TRANSCRIPT_LOCK:
             transcripts = ConversationTranscripts(home, thread_id, reopen=True)
-            runtime = HooksRuntime.create(
-                cwd=cwd,
-                config_dir=home,
-                transcript_root=transcripts.root,
+            runtime = HooksRuntime(
+                snapshot=snapshot,
+                transcripts=transcripts,
+                engine=HookEngine(snapshot),
+                cwd=cwd.resolve(),
                 workspace_trusted=False,
+                project_hooks_loaded=False,
+                project_hooks_fingerprint=None,
+                presenter=HookPresenter(),
+                fulfillments=HookFulfillmentLedger(),
             )
-            runtime = replace(runtime, transcripts=transcripts)
         runtime.presenter.present_diagnostics(runtime.snapshot.diagnostics)
         return cls(
             runtime=runtime,

@@ -8,14 +8,9 @@ from unittest.mock import patch
 
 import pytest
 
-from deepagents_talon.interfaces import ChannelMedia
 from deepagents_talon.media import (
-    MAX_TEXT_DOCUMENT_BYTES,
-    MarkdownMediaRef,
     build_inbound_text,
     build_model_content,
-    extract_markdown_media,
-    outbound_channel_media,
     resolve_bounded_media_path,
 )
 
@@ -48,7 +43,7 @@ def test_build_inbound_text_references_large_and_binary_documents(
     tmp_path: Path, filename: str
 ) -> None:
     document = tmp_path / filename
-    document.write_bytes(b"x" * (MAX_TEXT_DOCUMENT_BYTES + 1))
+    document.write_bytes(b"x" * (100 * 1024 + 1))  # Larger than any inline-text budget.
 
     text = build_inbound_text("", {"media_type": "document", "media_paths": [str(document)]})
 
@@ -97,6 +92,18 @@ def test_build_inbound_text_reports_unavailable_media_without_error_details(body
 
 def test_build_inbound_text_without_media_is_unchanged() -> None:
     assert build_inbound_text("hello", {}) == "hello"
+
+
+def test_mixed_media_preserves_order_within_documents_and_fallbacks() -> None:
+    metadata: dict[str, object] = {
+        "media_paths": ["b.mp4", "z.txt", "a.mp4", "y.pdf", "b.mp4"],
+        "media_mime_types": ["video/mp4", "text/plain", "video/mp4", "application/pdf"],
+        "media_error": True,
+    }
+    text = build_inbound_text("look", metadata)
+    assert text.index("z.txt") < text.index("y.pdf") < text.index("unavailable")
+    assert text.index("unavailable") < text.index("b.mp4") < text.index("a.mp4")
+    assert text.count("b.mp4") == 1
 
 
 @pytest.mark.parametrize("mime", ["text/plain", "application/pdf"])
@@ -175,55 +182,6 @@ def test_build_model_content_uses_inbound_image_base64_block(tmp_path: Path) -> 
     }
 
 
-def test_extract_markdown_media_ignores_code_spans(tmp_path: Path) -> None:
-    image = tmp_path / "chart.png"
-    ignored = tmp_path / "no.png"
-    text = f"send ![chart]({image}) but keep `![code]({ignored})`"
-
-    cleaned, refs = extract_markdown_media(text)
-
-    assert refs == [MarkdownMediaRef(alt="chart", path=image)]
-    assert "![chart]" not in cleaned
-    assert f"`![code]({ignored})`" in cleaned
-
-
-def test_extract_markdown_media_preserves_unexpanded_paths() -> None:
-    _cleaned, refs = extract_markdown_media("send ![home](~/secret.png)")
-
-    assert refs == [MarkdownMediaRef(alt="home", path=Path("~/secret.png"))]
-
-
-def test_outbound_channel_media_rejects_unsupported_file(tmp_path: Path) -> None:
-    document = tmp_path / "readme.txt"
-
-    with pytest.raises(ValueError, match="unsupported outbound media"):
-        outbound_channel_media(MarkdownMediaRef(alt="doc", path=document))
-
-
-def test_outbound_channel_media_builds_video_payload(tmp_path: Path) -> None:
-    video = tmp_path / "clip.mp4"
-    ref = MarkdownMediaRef(alt="clip", path=video)
-
-    media = outbound_channel_media(ref, caption="caption")
-
-    assert media == ChannelMedia(path=video, media_type="video", caption="caption")
-
-
-def test_outbound_channel_media_resolves_relative_path_under_root(tmp_path: Path) -> None:
-    root = tmp_path / "workspace"
-    root.mkdir()
-    image = root / "result.png"
-    image.write_bytes(b"image")
-
-    media = outbound_channel_media(
-        MarkdownMediaRef(alt="chart", path=Path("result.png")),
-        caption="caption",
-        root=root,
-    )
-
-    assert media == ChannelMedia(path=image.resolve(), media_type="image", caption="caption")
-
-
 @pytest.mark.parametrize(
     "raw_path",
     [
@@ -233,12 +191,12 @@ def test_outbound_channel_media_resolves_relative_path_under_root(tmp_path: Path
         "file:///tmp/secret.png",
     ],
 )
-def test_outbound_channel_media_rejects_unsafe_paths(tmp_path: Path, raw_path: str) -> None:
+def test_resolve_bounded_media_path_rejects_unsafe_paths(tmp_path: Path, raw_path: str) -> None:
     root = tmp_path / "workspace"
     root.mkdir()
 
-    with pytest.raises(ValueError, match="media path"):
-        outbound_channel_media(MarkdownMediaRef(alt="secret", path=Path(raw_path)), root=root)
+    with pytest.raises(ValueError, match="media"):
+        resolve_bounded_media_path(Path(raw_path), root)
 
 
 def test_resolve_bounded_media_path_rejects_symlink_escape(tmp_path: Path) -> None:
@@ -250,4 +208,4 @@ def test_resolve_bounded_media_path_rejects_symlink_escape(tmp_path: Path) -> No
     link.symlink_to(outside)
 
     with pytest.raises(ValueError, match="escapes outbound root"):
-        resolve_bounded_media_path(Path("link.png"), root, require_relative=True)
+        resolve_bounded_media_path(Path("link.png"), root)

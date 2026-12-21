@@ -520,7 +520,7 @@ def _refresh_marketplace(
 
 
 def _pending_update(
-    marketplace: PluginMarketplace, plugin_id: str, installed_version: str
+    marketplace: PluginMarketplace, plugin_id: str, installed_version: str | None
 ) -> _PendingUpdate | None:
     plugin_name, _ = split_plugin_id(plugin_id)
     entry = next((p for p in marketplace.plugins if p.name == plugin_name), None)
@@ -577,9 +577,6 @@ def _collect_updates(
 ) -> tuple[PluginUpdateResult, frozenset[str]]:
     """Compare installed target plugins with their marketplaces.
 
-    Unversioned plugins are skipped so the running session's shared cache is not
-    replaced.
-
     Returns:
         Installed and available updates plus redacted per-source errors, and the
         plugin ids whose comparison completed.
@@ -588,15 +585,14 @@ def _collect_updates(
     installed = load_installed_plugins(strict=True)
     updated: list[PluginUpdate] = []
     available: list[PluginUpdate] = []
+    unversioned: list[str] = []
     errors: list[str] = []
     checked: set[str] = set()
     for name, record in sorted(records.items()):
         plugin_ids = [
             plugin_id
             for plugin_id in sorted(targets)
-            if plugin_id.rpartition("@")[2] == name
-            and plugin_id in installed
-            and installed[plugin_id].version is not None
+            if plugin_id.rpartition("@")[2] == name and plugin_id in installed
         ]
         if not plugin_ids and (
             not refresh_all
@@ -612,11 +608,13 @@ def _collect_updates(
         if marketplace is None:
             continue
         for plugin_id in plugin_ids:
-            installed_version = installed[plugin_id].version or ""
+            installed_version = installed[plugin_id].version
             try:
                 pending = _pending_update(marketplace, plugin_id, installed_version)
                 checked.add(plugin_id)
                 if pending is None:
+                    if installed_version is None:
+                        unversioned.append(plugin_id)
                     continue
                 if not should_install(pending.manifest):
                     available.append(pending.update)
@@ -628,7 +626,10 @@ def _collect_updates(
                 logger.warning("Could not update plugin %s: %s", plugin_id, detail)
                 errors.append(f"Could not update plugin {plugin_id}: {detail}")
     result = PluginUpdateResult(
-        updated=tuple(updated), available=tuple(available), errors=tuple(errors)
+        updated=tuple(updated),
+        available=tuple(available),
+        unversioned=tuple(unversioned),
+        errors=tuple(errors),
     )
     return result, frozenset(checked)
 
@@ -675,10 +676,22 @@ def available_updates_message(updates: Sequence[PluginUpdate]) -> str:
         name = update.plugin_id.rsplit("@", 1)[0]
         arrow = get_glyphs().arrow_right
         return (
-            f"Plugin update available: {name} {update.installed_version} {arrow} "
+            f"Plugin update available: {name} {update.installed_label} {arrow} "
             f"{update.available_version}. Open /plugins to update."
         )
     return f"Updates available for {len(updates)} plugins. Open /plugins to update."
+
+
+def unversioned_plugin_message(plugin_id: str) -> str:
+    """Explain why an unversioned plugin cannot be checked for updates.
+
+    Returns:
+        One-line message pointing the user at `dcode plugin reinstall`.
+    """
+    return (
+        f"{plugin_id} is unversioned; can't check for updates. "
+        f"Run `dcode plugin reinstall {plugin_id}` to refresh it."
+    )
 
 
 def check_plugin_updates() -> PluginUpdateResult:

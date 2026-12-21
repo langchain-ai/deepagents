@@ -190,6 +190,12 @@ def test_agent_activity_logging_requires_explicit_opt_in() -> None:
     assert agent_activity_logging_enabled({"DEEPAGENTS_TALON_AGENT_ACTIVITY_LOGGING": "true"})
 
 
+def test_only_activity_logging_strips_whitespace() -> None:
+    assert agent_activity_logging_enabled({"DEEPAGENTS_TALON_AGENT_ACTIVITY_LOGGING": " ON "})
+    assert langsmith_tracing_enabled({"LANGSMITH_TRACING": "ON", "LANGSMITH_API_KEY": "key"})
+    assert not langsmith_tracing_enabled({"LANGSMITH_TRACING": " ON ", "LANGSMITH_API_KEY": "key"})
+
+
 async def test_agent_activity_callback_emits_bounded_redacted_info_events(caplog) -> None:
     logger = logging.getLogger("deepagents_talon.tests.activity")
     callback = AgentActivityCallback(logger, "private-chat")

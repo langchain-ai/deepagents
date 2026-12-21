@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
-import stat
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from deepagents_talon._files import open_regular, read_bounded
 from deepagents_talon.channels.base import max_media_bytes_from_env
 from deepagents_talon.media import (
     _document_paths,
@@ -102,13 +101,7 @@ def _document_bytes(path: Path, config: TalonConfig, metadata: dict[str, object]
         msg = "attachment is outside the inbound media roots"
         raise ValueError(msg)
     limit = max_media_bytes_from_env(config.env)
-    with os.fdopen(os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            msg = "attachment is not a bounded regular file"
-            raise ValueError(msg)
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        msg = "attachment exceeds the size cap"
-        raise ValueError(msg)
-    return data
+    with open_regular(
+        resolved, ValueError("attachment is not a bounded regular file"), max_size=limit
+    ) as stream:
+        return read_bounded(stream, limit, ValueError("attachment exceeds the size cap"))

@@ -3,9 +3,10 @@
 import asyncio
 import json
 import sqlite3
+import threading
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import aiosqlite
+    from langchain_core.messages import BaseMessage
     from langchain_core.runnables import RunnableConfig
 
 
@@ -414,6 +416,24 @@ class TestThreadFunctions:
             updated_at = asyncio.run(sessions.get_thread_updated_at("missing"))
 
         assert updated_at is None
+
+    def test_get_thread_agent_skips_checkpoints_without_agent(self, temp_db):
+        """Subgraph checkpoints without `agent_name` don't hide the owner."""
+        conn = sqlite3.connect(str(temp_db))
+        conn.executemany(
+            "INSERT INTO checkpoints "
+            "(thread_id, checkpoint_ns, checkpoint_id, metadata) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                ("mixed", "", "a_first", json.dumps({"source": "loop"})),
+                ("mixed", "", "b_root", json.dumps({"agent_name": "agent1"})),
+                ("mixed", "tools:x", "c_sub", json.dumps({"thread_id": "mixed"})),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        with patch.object(sessions, "get_db_path", return_value=temp_db):
+            assert asyncio.run(sessions.get_thread_agent("mixed")) == "agent1"
 
     def test_get_thread_cwd(self, temp_db):
         """Get thread cwd returns the stored working directory."""
@@ -1872,6 +1892,50 @@ class TestListThreadsCommandNames:
         assert "Not a name" not in rendered
 
 
+class TestListThreadsCommandVerboseRows:
+    """Verbose rows render stored values literally, not as Rich markup."""
+
+    async def test_bracketed_values_render_literally(self) -> None:
+        from io import StringIO
+
+        from rich.console import Console
+
+        threads: list[sessions.ThreadInfo] = [
+            {
+                "thread_id": "closing-tag",
+                "agent_name": "bot",
+                "updated_at": None,
+                "created_at": None,
+                "git_branch": "fix/[wip]",
+                "cwd": "/work/app/[slug]",
+                "initial_prompt": "Explain the [/api/users] route",
+            },
+            {
+                "thread_id": "style-tag",
+                "agent_name": "[bot]",
+                "updated_at": None,
+                "created_at": None,
+                "initial_prompt": "why is items[i] undefined",
+            },
+        ]
+        output = StringIO()
+        console = Console(file=output, width=240, color_system=None)
+        with (
+            patch.object(sessions, "list_threads", AsyncMock(return_value=threads)),
+            patch.object(sessions, "populate_thread_checkpoint_details", AsyncMock()),
+            patch("deepagents_code.config.console", console),
+        ):
+            await sessions.list_threads_command(
+                sort_by="updated", relative=False, verbose=True
+            )
+        rendered = output.getvalue()
+        assert "Explain the [/api/users] route" in rendered
+        assert "fix/[wip]" in rendered
+        assert "/work/app/[slug]" in rendered
+        assert "[bot]" in rendered
+        assert "why is items[i] undefined" in rendered
+
+
 class TestListThreadsCommandJson:
     """Tests for list_threads_command JSON output."""
 
@@ -2578,6 +2642,262 @@ def test_inlined_checkpoint_count_excludes_internal_messages() -> None:
     assert summary.initial_prompt == "real"
 
 
+class TestReadThreadMessages:
+    """`read_thread_messages` gives the messages that the graph state holds."""
+
+    @pytest.fixture
+    def db_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """Point the sessions database at an empty temporary directory."""
+        db_path = tmp_path / "sessions.db"
+        monkeypatch.setattr(sessions, "get_db_path", lambda: db_path)
+        return db_path
+
+    @staticmethod
+    def _files(db_path: Path) -> dict[str, bytes]:
+        """Return the content of the database file and of its side files."""
+        return {
+            path.name: path.read_bytes()
+            for path in db_path.parent.glob(f"{db_path.name}*")
+        }
+
+    @staticmethod
+    async def _seed(db_path: Path, turns: int) -> list[BaseMessage]:
+        """Run a delta-channel thread `t` and return the messages in its state.
+
+        The fifth message makes the graph replace one message by ID and remove
+        another, so the thread is not only appends.
+        """
+        from deepagents import DeepAgentState
+        from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+        from langgraph.graph import StateGraph
+
+        # LangGraph resolves a node's annotations, so they name runtime imports.
+        def reply(
+            state: DeepAgentState,
+        ) -> dict[str, list[AIMessage | HumanMessage | RemoveMessage]]:
+            messages = state["messages"]
+            update: list[AIMessage | HumanMessage | RemoveMessage] = [
+                AIMessage(f"answer {len(messages)}")
+            ]
+            if len(messages) == 5:
+                update += [
+                    HumanMessage("edited", id=messages[0].id),
+                    RemoveMessage(id=cast("str", messages[1].id)),
+                ]
+            return {"messages": update}
+
+        # The type checker does not accept a `TypedDict` state schema.
+        builder = StateGraph(cast("Any", DeepAgentState))
+        builder.add_node("reply", reply)
+        builder.add_edge("__start__", "reply")
+        config: RunnableConfig = {"configurable": {"thread_id": "t"}}
+        async with AsyncSqliteSaver.from_conn_string(str(db_path)) as saver:
+            graph = builder.compile(checkpointer=saver)
+            for turn in range(turns):
+                await graph.ainvoke(
+                    {"messages": [HumanMessage(f"question {turn}")]}, config
+                )
+            state = await graph.aget_state(config)
+        return state.values["messages"]
+
+    @pytest.mark.parametrize(("turns", "snapshot"), [(3, False), (30, True)])
+    async def test_matches_graph_state(
+        self, db_path: Path, turns: int, snapshot: bool
+    ) -> None:
+        """The read equals the graph state before and after a `messages` snapshot."""
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+        expected = await self._seed(db_path, turns)
+        config: RunnableConfig = {
+            "configurable": {"thread_id": "t", "checkpoint_ns": ""}
+        }
+        async with AsyncSqliteSaver.from_conn_string(str(db_path)) as saver:
+            history = await saver.aget_delta_channel_history(
+                config=config, channels=["messages"]
+            )
+            # A writer keeps the database open, as the server does.
+            stored = await sessions.read_thread_messages("t")
+
+        assert ("seed" in history["messages"]) is snapshot
+        assert len(expected) == 2 * turns - 1
+        assert stored == expected
+
+    async def test_applies_writes_pending_on_the_latest_checkpoint(
+        self, db_path: Path
+    ) -> None:
+        """A step that failed part-way leaves writes that the state includes."""
+        from deepagents import DeepAgentState
+        from langchain_core.messages import AIMessage, HumanMessage
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+        from langgraph.graph import StateGraph
+
+        replied = asyncio.Event()
+
+        # Both nodes are coroutines on one event loop, and `fail` waits for
+        # `reply`. The write of `reply` is then saved in each run. Plain
+        # functions run in threads, where `fail` can end first. For this
+        # reason `reply` is `async` with no `await`.
+        async def reply(  # noqa: RUF029
+            state: DeepAgentState,
+        ) -> dict[str, list[AIMessage]]:
+            del state
+            replied.set()
+            return {"messages": [AIMessage("saved")]}
+
+        async def fail(state: DeepAgentState) -> None:
+            del state
+            await replied.wait()
+            msg = "interrupted"
+            raise RuntimeError(msg)
+
+        # The type checker does not accept a `TypedDict` state schema.
+        builder = StateGraph(cast("Any", DeepAgentState))
+        builder.add_node("reply", reply)
+        builder.add_node("fail", fail)
+        builder.add_edge("__start__", "reply")
+        builder.add_edge("__start__", "fail")
+        config: RunnableConfig = {"configurable": {"thread_id": "t"}}
+        async with AsyncSqliteSaver.from_conn_string(str(db_path)) as saver:
+            graph = builder.compile(checkpointer=saver)
+            with pytest.raises(RuntimeError, match="interrupted"):
+                await graph.ainvoke({"messages": [HumanMessage("question")]}, config)
+            state = await graph.aget_state(config)
+
+        stored = await sessions.read_thread_messages("t")
+
+        assert state.next == ("fail",)
+        assert [message.content for message in stored] == ["question", "saved"]
+        assert stored == state.values["messages"]
+
+    async def test_reads_checkpoints_that_store_the_full_list(
+        self, db_path: Path
+    ) -> None:
+        """A thread from before the delta channel keeps the list in each checkpoint."""
+        from langchain_core.messages import AIMessage, HumanMessage
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+        from langgraph.graph import MessagesState, StateGraph
+
+        def reply(state: MessagesState) -> dict[str, list[AIMessage]]:
+            del state
+            return {"messages": [AIMessage("answer")]}
+
+        # The type checker does not accept a `TypedDict` state schema.
+        builder = StateGraph(cast("Any", MessagesState))
+        builder.add_node("reply", reply)
+        builder.add_edge("__start__", "reply")
+        config: RunnableConfig = {"configurable": {"thread_id": "t"}}
+        async with AsyncSqliteSaver.from_conn_string(str(db_path)) as saver:
+            graph = builder.compile(checkpointer=saver)
+            await graph.ainvoke({"messages": [HumanMessage("question")]}, config)
+            state = await graph.aget_state(config)
+
+        stored = await sessions.read_thread_messages("t")
+
+        assert [message.content for message in stored] == ["question", "answer"]
+        assert stored == state.values["messages"]
+
+    async def test_unknown_thread_has_no_messages(self, db_path: Path) -> None:
+        """A thread without a checkpoint reads as empty, not as an error."""
+        await self._seed(db_path, turns=1)
+
+        assert await sessions.read_thread_messages("other") == []
+
+    async def test_reads_an_older_database_without_changing_it(
+        self, db_path: Path
+    ) -> None:
+        """The read is read-only: it does not migrate a database that needs it.
+
+        A saver with write access adds the `task_path` column to a database
+        from before that column.
+        """
+        expected = await self._seed(db_path, turns=3)
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            conn.execute("ALTER TABLE writes DROP COLUMN task_path")
+            conn.commit()
+        before = self._files(db_path)
+        connections: list[sqlite3.Connection] = []
+        real_connect = sqlite3.connect
+
+        def recording_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            # Any thread may use the connection, so this test can probe it.
+            connections.append(real_connect(*args, **kwargs, check_same_thread=False))
+            return connections[-1]
+
+        with patch.object(sqlite3, "connect", recording_connect):
+            stored = await sessions.read_thread_messages("t")
+
+        after = self._files(db_path)
+        assert stored == expected
+        assert after[db_path.name] == before[db_path.name]
+        # A write would also show in the write-ahead log.
+        assert not after.get(f"{db_path.name}-wal")
+        (conn,) = connections
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+
+    @pytest.mark.parametrize("content", [None, b"not a database"])
+    async def test_unreadable_database_raises_and_is_not_created(
+        self, db_path: Path, content: bytes | None
+    ) -> None:
+        """A missing or corrupt database fails the read and stays as it was."""
+        if content is not None:
+            await asyncio.to_thread(db_path.write_bytes, content)
+        before = self._files(db_path)
+
+        with pytest.raises(sqlite3.Error):
+            await sessions.read_thread_messages("t")
+
+        assert self._files(db_path) == before
+
+    async def test_cost_does_not_grow_with_the_database(self, db_path: Path) -> None:
+        """Unrelated threads add no work: every lookup goes through an index.
+
+        A table scan runs virtual-machine steps for each row, so the step count
+        would grow with the 4,000 rows that are added here.
+        """
+        await self._seed(db_path, turns=3)
+        steps = 0
+        threads: set[int] = set()
+        real_connect = sqlite3.connect
+
+        def count() -> None:
+            nonlocal steps
+            steps += 1
+
+        def counting_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            conn = real_connect(*args, **kwargs)
+            conn.set_progress_handler(count, 1)
+            threads.add(threading.get_ident())
+            return conn
+
+        async def measure() -> int:
+            nonlocal steps
+            steps = 0
+            with patch.object(sqlite3, "connect", counting_connect):
+                await sessions.read_thread_messages("t")
+            return steps
+
+        small = await measure()
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            conn.executemany(
+                "INSERT INTO checkpoints (thread_id, checkpoint_id, checkpoint) "
+                "VALUES (?, 'c', x'00')",
+                [(f"other-{index}",) for index in range(2000)],
+            )
+            conn.executemany(
+                "INSERT INTO writes (thread_id, checkpoint_id, task_id, idx, "
+                "channel, value) VALUES (?, 'c', 'task', 0, 'messages', x'00')",
+                [(f"other-{index}",) for index in range(2000)],
+            )
+            conn.commit()
+
+        assert small > 0
+        assert await measure() == small
+        # The queries ran on a worker thread, not on the event loop.
+        assert threading.get_ident() not in threads
+
+
 class TestInitialPromptFromMessages:
     """Tests for the message-list parser used by the writes-table reader."""
 
@@ -2751,3 +3071,58 @@ class TestInitialPromptFromMessages:
             ]
         )
         assert result == ""
+
+
+def _render_at(renderable: object, width: int) -> str:
+    from rich.console import Console
+
+    console = Console(width=width, record=True, legacy_windows=False)
+    console.print(renderable)
+    return console.export_text().strip()
+
+
+def test_tail_truncated_thread_id_keeps_distinguishing_suffix() -> None:
+    """Narrow tables elide the shared UUIDv7 time prefix, not the random tail."""
+    from deepagents_code.sessions import _TailTruncated
+
+    thread_id = "01a277f7-04d8-751b-b604-1d019b7eac64"
+    assert _render_at(_TailTruncated(thread_id), 40) == thread_id
+
+    narrow = _render_at(_TailTruncated(thread_id), 12)
+    assert len(narrow) <= 12
+    assert narrow.endswith("019b7eac64")
+    assert not narrow.startswith("01a2")
+
+
+async def test_find_similar_threads_escapes_like_wildcards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r"""SQLite LIKE wildcards (`%`, `_`, `\`) in thread_id must match literally."""
+    db_path = tmp_path / "sessions.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_id TEXT)")
+    conn.executemany(
+        "INSERT INTO checkpoints VALUES (?, ?)",
+        [
+            ("feat_123", "1"),
+            ("featX999", "1"),
+            ("100%_ok", "1"),
+            ("100abc", "1"),
+            ("a\\b_1", "1"),
+            ("a\\bX1", "1"),
+            ("dir\\sub", "1"),
+            ("dir%other", "1"),
+            ("\\%_mix", "1"),
+            ("abc_mix", "1"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(sessions, "get_db_path", lambda: db_path)
+
+    assert await sessions.find_similar_threads("feat_") == ["feat_123"]
+    assert await sessions.find_similar_threads("100%") == ["100%_ok"]
+    assert await sessions.find_similar_threads("a\\b_") == ["a\\b_1"]
+    assert await sessions.find_similar_threads("dir\\") == ["dir\\sub"]
+    assert await sessions.find_similar_threads("\\%_") == ["\\%_mix"]

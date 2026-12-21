@@ -117,10 +117,33 @@ async def test_fork_inherits_async_tools_without_parent_tasks(mode: str, middlew
     assert not client.mock_calls
 
 
+@pytest.mark.parametrize("parent_kind", ["default", "custom", "none"])
+def test_deep_agent_rejects_async_middleware_only_the_fork_lists(parent_kind: str) -> None:
+    """`create_deep_agent` rejects async middleware that a fork could never use."""
+    fork_remote = AsyncSubAgentMiddleware(async_subagents=[{"name": "fork-remote", "description": "Fork remote", "graph_id": "fork-graph"}])
+    parent_remote = {"name": "parent-remote", "description": "Parent remote", "graph_id": "parent-graph"}
+    spec = {"name": "worker", "description": "Continue", "middleware": [fork_remote]}
+
+    def build(subagent: dict[str, Any]) -> None:
+        create_deep_agent(
+            model=GenericFakeChatModel(messages=iter([])),
+            middleware=[AsyncSubAgentMiddleware(async_subagents=[parent_remote])] if parent_kind == "custom" else [],
+            subagents=[subagent, *([parent_remote] if parent_kind == "default" else [])],
+        )
+
+    with pytest.raises(ValueError, match="'worker' cannot set its own `AsyncSubAgentMiddleware` under mode='fork'"):
+        build({**spec, "mode": "fork"})
+    # An isolated subagent may still bring its own.
+    build(spec)
+
+
 @pytest.mark.parametrize("mode", ["sync", "async"])
-@pytest.mark.parametrize("entrypoint", ["deep_agent", "direct"])
-@pytest.mark.parametrize("parent_kind", ["default", "custom", "shared", "none"])
-async def test_fork_uses_its_own_async_middleware(mode: str, entrypoint: str, parent_kind: str) -> None:
+@pytest.mark.parametrize(
+    ("entrypoint", "parent_kind"),
+    [("deep_agent", "shared"), ("direct", "default"), ("direct", "custom"), ("direct", "shared"), ("direct", "none")],
+)
+async def test_fork_cannot_start_tasks_through_async_middleware_it_lists(mode: str, entrypoint: str, parent_kind: str) -> None:
+    """Where a fork's spec may list async middleware, its launches are still refused."""
     parent = GenericFakeChatModel(
         messages=iter(
             [
@@ -154,7 +177,7 @@ async def test_fork_uses_its_own_async_middleware(mode: str, entrypoint: str, pa
         agent = create_deep_agent(
             model=parent,
             middleware=parent_middleware,
-            subagents=[spec, *([parent_remote] if parent_kind == "default" else [])],
+            subagents=[spec],
             state_schema=AsyncSubAgentState,
         )
     else:

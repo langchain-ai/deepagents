@@ -269,6 +269,9 @@ class SubAgent(TypedDict):
     it rebuilds the same system prompt. It cannot define `skills`, which would
     diverge from the parent's. `tools` isn't restricted the same way -- a fork's
     own tools work normally; the tradeoff is cache misses.
+
+    A fork cannot start async subagent tasks. `create_deep_agent` rejects an
+    `AsyncSubAgentMiddleware` that only the fork's `middleware` lists.
     """
 
 

@@ -528,6 +528,9 @@ def test_a_robin_chat_can_move_to_another_thread_of_its_deployment(
         "--return-to",
         "t1",
     )
+    # Once Robin has said where the open thread works, a new one goes there.
+    agent._working_in = "other/repo"
+    assert (agent.thread_arguments(None) or ())[2:4] == ("--repo", "other/repo")
 
 
 @pytest.mark.parametrize(

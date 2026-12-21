@@ -1104,14 +1104,39 @@ class RobinAgent(HostedAgent):
             announce: Receives a prompt for each run started elsewhere.
         """
         await self._account(thread, runs)
-        await _announce(runs, announce)
+        await self._announce(runs, announce)
         self._answered_at = monotonic()
         watched = await self._client.sdk.threads.join_stream(
             thread, stream_mode="lifecycle"
         )
         async for part in watched:
             await self._started(thread, runs, part)
-            await _announce(runs, announce)
+            await self._announce(runs, announce)
+
+    async def _announce(
+        self, runs: _Runs, announce: Callable[[ExternalEvent], Awaitable[None]]
+    ) -> None:
+        """Hand the app a prompt for each run it has not been told of.
+
+        Only while the app still shows the thread. The follower of a thread
+        just left can take one more step before it is stopped, and a run it
+        finds then belongs to that thread, not to the one now on screen.
+
+        Args:
+            runs: What was made of a thread's runs so far.
+            announce: Receives the prompts.
+        """
+        while runs is self._runs and runs.unannounced:
+            elsewhere = runs.unannounced.popleft()
+            await announce(
+                ExternalEvent(
+                    kind="prompt",
+                    payload=elsewhere.asked,
+                    source="robin",
+                    # Comes back through `next_turn_shows` with the turn.
+                    correlation_id=elsewhere.run,
+                )
+            )
 
     async def _started(self, thread: str, runs: _Runs, part: StreamPart) -> None:
         """Look up the run a thread event is about, if it is new here.
@@ -1332,28 +1357,6 @@ def _loaded_as_history(runs: _Runs, messages: list[Any]) -> None:
     )
     for run in waiting:
         runs.in_history.setdefault(run, loaded)
-
-
-async def _announce(
-    runs: _Runs, announce: Callable[[ExternalEvent], Awaitable[None]]
-) -> None:
-    """Hand the app a prompt for each run it has not been told of.
-
-    Args:
-        runs: What was made of a thread's runs so far.
-        announce: Receives the prompts.
-    """
-    while runs.unannounced:
-        elsewhere = runs.unannounced.popleft()
-        await announce(
-            ExternalEvent(
-                kind="prompt",
-                payload=elsewhere.asked,
-                source="robin",
-                # Comes back through `next_turn_shows` with the turn.
-                correlation_id=elsewhere.run,
-            )
-        )
 
 
 class _TurnsElsewhere:

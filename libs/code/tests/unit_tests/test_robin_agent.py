@@ -1131,6 +1131,42 @@ async def test_another_thread_is_shown_and_followed_in_place() -> None:
     assert robin.first.started == []
 
 
+class _MovesWhileAsked(_TwoThreads):
+    """Shows the other thread at the moment the first is asked for its runs."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.agent: RobinAgent | None = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        agent, self.agent = self.agent, None
+        listing = request.method == "GET" and request.url.path.endswith(_RUNS)
+        if agent is not None and listing:
+            agent.thread_shown(agent.open_thread(_OTHER))
+            self.first.runs["left"] = self.first.elsewhere(
+                "left", "Asked where we were", status="running"
+            )
+        else:
+            self.agent = agent
+        return super().__call__(request)
+
+
+async def test_a_run_found_in_the_thread_just_left_is_not_shown_in_the_next() -> None:
+    """The follower of the thread left can take a step before it is stopped."""
+    robin = _MovesWhileAsked()
+    robin.other.starting = [
+        robin.other.elsewhere("web", "Asked on the web", status="running")
+    ]
+    async with _agent(robin) as agent:
+        robin.agent = agent
+        async with _prompts(agent) as prompts:
+            prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    assert prompt.payload == "Asked on the web"
+    assert prompts.empty()
+    assert "left" in robin.first.runs
+
+
 async def test_a_thread_that_could_not_be_opened_leaves_the_open_one_followed() -> None:
     robin = _TwoThreads()
     async with _agent(robin) as agent, _prompts(agent) as prompts:

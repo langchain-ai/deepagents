@@ -1,0 +1,45 @@
+RobinWhereScreen {
+    align: center middle;
+
+    & > Vertical {
+        width: 72;
+        max-width: 90%;
+        height: auto;
+        padding: 1 2;
+        border: solid $primary;
+        background: $surface;
+    }
+
+    .robin-where-heading {
+        text-style: bold;
+        color: $primary;
+        text-align: center;
+        margin-bottom: 1;
+    }
+
+    .robin-where-body {
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    #robin-where {
+        margin-bottom: 1;
+        border: solid $primary-lighten-2;
+    }
+
+    #robin-where:focus {
+        border: solid $primary;
+    }
+
+    .robin-where-help {
+        height: auto;
+        color: $text-muted;
+        text-style: italic;
+        text-align: center;
+    }
+
+    #robin-where-error {
+        color: $error;
+        height: auto;
+    }
+}

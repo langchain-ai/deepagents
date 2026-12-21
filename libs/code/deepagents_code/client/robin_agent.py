@@ -58,6 +58,7 @@ _LOCAL_COMMANDS = frozenset(
         "/feedback",
         "/help",
         "/line-numbers",
+        "/local",
         "/model",
         "/notifications",
         "/open",
@@ -66,6 +67,7 @@ _LOCAL_COMMANDS = frozenset(
         "/quit",
         "/rename",
         "/resume",
+        "/robin",
         "/scrollbar",
         "/theme",
         "/threads",
@@ -247,6 +249,7 @@ class RobinAgent(HostedAgent):
         *,
         thread: str | None = None,
         repo: str | None = None,
+        leave_arguments: tuple[str, ...] = (),
     ) -> None:
         """Pair dcode's app with a Robin deployment.
 
@@ -254,9 +257,12 @@ class RobinAgent(HostedAgent):
             client: Signed-in client for the deployment's dashboard API.
             thread: Existing Robin thread the app resumes under the same ID.
             repo: GitHub repository, in `owner/repo` form, for new threads.
+            leave_arguments: dcode arguments that reopen the session the person
+                came from, when they came from one on this machine.
         """
         self._client = client
         self._repo = repo
+        self._leave_arguments = leave_arguments
         self._working_in: str | None = None
         """Repository Robin last said the open thread works in."""
         self._threads: dict[str, str] = {thread: thread} if thread else {}
@@ -326,6 +332,12 @@ class RobinAgent(HostedAgent):
     def place(self) -> str:
         """Host of the Robin deployment, which tells one deployment from another."""
         return self._client.host
+
+    @property
+    @override
+    def leave_arguments(self) -> tuple[str, ...]:
+        """Arguments for dcode that reopen the session the person came here from."""
+        return self._leave_arguments
 
     @property
     @override

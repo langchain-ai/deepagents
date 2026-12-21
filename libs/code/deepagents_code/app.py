@@ -5189,6 +5189,10 @@ class DeepAgentsApp(App):
         self._hosted: HostedSession | None = None
         """What the app does for the hosted agent in use, once that is asked."""
 
+        self._relaunch: tuple[str, ...] | None = None
+        """Arguments to start dcode with once this session ends, when the person
+        asked to move to another one (`/robin`, `/local`)."""
+
         self._git_branch_refresh_task: asyncio.Task[None] | None = None
         """Latest background git-branch refresh task, if one is running."""
 
@@ -19465,6 +19469,14 @@ class DeepAgentsApp(App):
                 await self._show_command_output(command, output)
             else:
                 await session.handle_open_command(command)
+        elif cmd == "/robin" or cmd.startswith("/robin "):
+            from deepagents_code.tui import robin_handoff
+
+            await robin_handoff.handle_robin_command(self, command)
+        elif cmd == "/local":
+            from deepagents_code.tui import robin_handoff
+
+            await robin_handoff.handle_local_command(self, command)
         elif cmd == "/update" or cmd.startswith("/update "):
             await self._handle_update_command(command)
         elif cmd == "/auto-update":
@@ -35190,6 +35202,10 @@ class AppResult:
     update_available: tuple[bool, str | None] = (False, None)
     """`(is_available, latest_version)` for post-exit update warning."""
 
+    relaunch: tuple[str, ...] | None = None
+    """Arguments to start dcode with next, in this terminal, when the person
+    asked to move to another session. `None` for an ordinary exit."""
+
 
 class TextualAppError(Exception):
     """`run_textual_app` failure that still carries the app's final state.
@@ -35443,4 +35459,5 @@ async def run_textual_app(
         thread_id=app._lc_thread_id,
         session_stats=app._session_stats,
         update_available=app._update_available,
+        relaunch=app._relaunch,
     )

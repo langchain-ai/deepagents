@@ -294,6 +294,21 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hosted_argument_hint="",
     ),
     SlashCommand(
+        name="/robin",
+        description="Move this session to a Robin thread in the cloud",
+        bypass_tier=BypassTier.QUEUED,
+        hidden_keywords="cloud remote hosted background agent langsmith",
+        argument_hint="[owner/repo | thread | deployment URL]",
+        session="local",
+    ),
+    SlashCommand(
+        name="/local",
+        description="Leave a Robin thread for a session on this machine",
+        bypass_tier=BypassTier.ALWAYS,
+        hidden_keywords="back return robin leave",
+        session="hosted",
+    ),
+    SlashCommand(
         name="/open",
         description="Open this Robin thread, or its pull request, outside the terminal",
         bypass_tier=BypassTier.SIDE_EFFECT_FREE,

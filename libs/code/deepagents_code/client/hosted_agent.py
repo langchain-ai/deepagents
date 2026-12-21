@@ -152,6 +152,15 @@ class HostedAgent(ABC):
         return None
 
     @property
+    def leave_arguments(self) -> tuple[str, ...]:
+        """Arguments for dcode that reopen the session the person came here from.
+
+        Used when they ask to go back to this machine. Empty starts a new
+        session, which is right for someone who started in the service.
+        """
+        return ()
+
+    @property
     def renames_threads(self) -> bool:
         """Whether a person can give the service's threads another name from here."""
         return False

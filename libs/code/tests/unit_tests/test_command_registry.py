@@ -48,12 +48,16 @@ class TestSlashCommands:
     ) -> None:
         names = {entry.name for entry in get_slash_commands()}
 
-        assert "/open" not in names
+        assert "/robin" in names
+        assert not {"/open", "/local"} & names
 
-    def test_a_hosted_thread_is_offered_its_own_commands(self) -> None:
+    def test_a_hosted_thread_is_offered_its_own_commands_and_not_the_way_in(
+        self,
+    ) -> None:
         names = {entry.name for entry in get_slash_commands(hosted="Elsewhere")}
 
-        assert {"/open", "/help"} <= names
+        assert {"/open", "/local", "/help"} <= names
+        assert "/robin" not in names
 
     def test_a_hosted_thread_words_commands_for_what_they_do_there(self) -> None:
         """Commands that do the hosting service's version of the job say so."""

@@ -775,7 +775,7 @@ def _matrix_outputs(workflow: str, models: list[str]) -> dict[str, object]:
     `strategy.max-parallel: 1` as a real per-provider queue. The catch-all
     `other` matrix runs any models whose provider is not enumerated in
     `_EVAL_PROVIDER_OUTPUTS`, so newly added providers (or one-off
-    `models_override` entries) still execute even before a dedicated
+    typed specs) still execute even before a dedicated
     `eval-<provider>` job is wired up in `evals.yml`.
 
     Args:
@@ -857,7 +857,7 @@ def _resolve_models(workflow: str, selection: str) -> list[str]:
         if unsafe:
             msg = f"Model spec(s) contain disallowed characters: {', '.join(repr(s) for s in unsafe)}"
             raise ValueError(msg)
-    # Order-preserving dedupe so duplicate entries (typo'd `models_override`,
+    # Order-preserving dedupe so duplicate entries (a typo'd typed list,
     # or a future REGISTRY edit that accidentally repeats a spec) cannot
     # collide on `artifact_key` downstream.
     return list(dict.fromkeys(specs))

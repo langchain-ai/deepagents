@@ -1,6 +1,8 @@
 # Cost estimates and local pricing overrides
 
-`/cost` reports an estimate for the current thread. Rates come from
+`/cost` reports an estimate for the current thread. With [llm-prices](#optional-offline-pricing)
+installed, supported text requests use that catalog first, subject to your
+explicit local rates. For everything else, rates come from
 [genai-prices](https://github.com/pydantic/genai-prices), which ships an offline
 catalog and refreshes it hourly in the background (opt out with
 `DEEPAGENTS_CODE_PRICES_AUTO_UPDATE=0`, or `[update].prices_auto_update = false`
@@ -100,16 +102,16 @@ pricing: the bad source is dropped and everything else still prices.
 
 dcode also ships a small maintainer-curated catalog for models upstream has not
 priced yet. Your file wins over it on a conflicting `(provider id, model id)`
-pair, and both are consulted only when genai-prices itself has no rates. See
+pair. Built-in rates apply only when neither catalog has a usable price. See
 [`deepagents_code/bundled_prices.README.md`](./deepagents_code/bundled_prices.README.md)
 for that policy.
 
-## Optional offline coverage
+## Optional offline pricing
 
-When genai-prices, your local file and the built-in stopgaps all miss,
-dcode can use the [llm-prices](https://pypi.org/project/llm-prices/) package
-if it is already installed in the same Python environment. No `prices.json`
-is required. To enable it, activate the environment containing dcode and run
+When [llm-prices](https://pypi.org/project/llm-prices/) is installed in the
+same Python environment as dcode, it becomes the preferred price source for
+supported text requests across providers. No `prices.json` is required.
+To enable it, activate the environment containing dcode and run
 
 ```sh
 python -m pip install "llm-prices==1.13.2"
@@ -121,7 +123,11 @@ For a new isolated uv tool installation, use
 uv tool install --with "llm-prices==1.13.2" deepagents-code
 ```
 
-Restart dcode. This last lookup uses the package's bundled standard rates for
-exact provider and model IDs. It skips audio and cache writes of unknown
-duration. The lookup makes no network requests. Its rates change when you
-upgrade the package. Without it, unmatched requests remain unpriced.
+Restart dcode. The lookup recognizes provider aliases and requires a listed
+model ID on the actual host. On a match, a valid user entry for that provider
+and model in `prices.json` takes priority over the SDK's standard rates.
+The SDK uses an offline snapshot that changes when you upgrade the package.
+
+If the package is absent, cannot price the request, or the request includes
+audio or cache writes of unknown duration, the existing order applies.
+dcode tries genai-prices, then local rates, then the built-in stopgaps.

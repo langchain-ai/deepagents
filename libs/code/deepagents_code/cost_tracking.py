@@ -43,13 +43,16 @@ updater starts refreshing the catalog from upstream hourly (see
 `_start_price_updater`); `DEEPAGENTS_CODE_PRICES_AUTO_UPDATE=0` or
 `[update].prices_auto_update = false` in `config.toml` opts out, and
 `DEEPAGENTS_CODE_OFFLINE` suppresses it along with every other network fetch.
+With the optional llm-prices package, a matching user rate takes precedence
+over its offline rates for supported text requests. All other requests keep the
+existing lookup order.
+
 When the active genai-prices catalog -- the bundled data, or the auto-updated
 snapshot once one is installed -- has no rates for a model, a local override
 catalog is consulted as a fallback-on-miss (see `_override_price`): the user's
 own `~/.deepagents/prices.json` first, then a maintainer-curated file shipped
-as package data. An optional offline llm-prices lookup requires an exact
-provider and model id. `PRICING.md` documents the user override and
-`bundled_prices.README.md` covers the maintainer file. Unsupported models and
+as package data. `PRICING.md` documents the former for users and
+`bundled_prices.README.md` the latter for maintainers. Unsupported models and
 malformed usage return `None`; pricing must never interrupt a model turn.
 """
 
@@ -1029,6 +1032,9 @@ different answer. So a build caches at most once per process, and editing
 `prices.json` mid-session has no effect until dcode is restarted.
 """
 
+_USER_PROVIDERS: tuple[Provider, ...] = ()
+"""The user's providers alone, before merging maintainer stopgaps."""
+
 _USER_OVERRIDE_ENTRIES = 0
 """Model entries the user's `prices.json` contributed to the last build.
 
@@ -1344,7 +1350,7 @@ def _build_price_overrides(
             yields anything usable -- paired with whether a transient read
             failure means a later attempt could do better.
     """
-    global _USER_OVERRIDE_ENTRIES, _USER_OVERRIDE_LABEL  # noqa: PLW0603
+    global _USER_OVERRIDE_ENTRIES, _USER_OVERRIDE_LABEL, _USER_PROVIDERS  # noqa: PLW0603
     from deepagents_code.model_config import DEFAULT_CONFIG_DIR
 
     user_path = DEFAULT_CONFIG_DIR / _USER_OVERRIDES_FILENAME
@@ -1372,6 +1378,7 @@ def _build_price_overrides(
     # Unpacked rather than indexed so a third source cannot silently re-point
     # the user-entry count at the wrong file.
     user_providers, built_in_providers = parsed
+    _USER_PROVIDERS = _merge_override_providers(user_providers, ())
     _USER_OVERRIDE_ENTRIES = sum(len(provider.models) for provider in user_providers)
     return _merge_override_providers(user_providers, built_in_providers), retryable
 
@@ -1550,11 +1557,12 @@ def _report_override_miss(
     )
 
 
-def _supplemental_price(
+def _llm_prices_estimate(
     provider_key: str,
     model_ref: str,
-    usage: Usage,
     *,
+    write_5m: int,
+    write_1h: int,
     input_tokens: int,
     output_tokens: int,
     cache_creation_tokens: int | None,
@@ -1566,42 +1574,31 @@ def _supplemental_price(
     Returns:
         A structured estimate or `None` for an unsupported request.
     """
-    short = _token_count(usage.cache_write_5m_tokens)
-    long = _token_count(usage.cache_write_1h_tokens)
-    if (cache_creation_tokens or 0) != short + long:
-        # A generic write has no TTL. Do not guess the retention charge.
-        return None
     try:
         # Optional package in the same interpreter as dcode. A normal install
         # without it must retain the existing behavior on a pricing miss.
         from llm_prices import (  # ty: ignore[unresolved-import]
+            Provider as PriceProvider,
             Usage as TokenUsage,
-            lookup_provider,
         )
-    except ImportError:
-        return None
 
-    try:
-        host = {"google_genai": "google", "mistralai": "mistral"}.get(
-            provider_key, provider_key
-        )
-        row = lookup_provider(host, model_ref)
-        if (
-            row is None
-            or row.provider != host
-            or row.model != model_ref
-            or row.status != "listed"
-        ):
+        # Parse host aliases but never infer another reseller or substitute the
+        # model maker's list price. The host's own rows contain canonical IDs.
+        host = PriceProvider.parse(provider_key)
+        if host is None:
+            return None
+        row = next((r for r in host.rows() if r.model == model_ref), None)
+        if row is None or row.status != "listed":
             return None
         # LangChain counts cache tokens in input. llm-prices takes disjoint counts.
         reads = cache_read_tokens or 0
         result = row.cost_usage(
             TokenUsage(
-                input=input_tokens - reads - short - long,
+                input=input_tokens - reads - write_5m - write_1h,
                 output=output_tokens,
                 cache_read=reads,
-                cache_write_5m=short,
-                cache_write_1h=long,
+                cache_write_5m=write_5m,
+                cache_write_1h=write_1h,
             )
         )
         if result is None:
@@ -1609,15 +1606,22 @@ def _supplemental_price(
         input_cost = float(result.input + result.cache_read + result.cache_write)
         output_cost = float(result.output)
         total = float(result.total)
+        writes = float(result.cache_write)
+        read_cost = float(result.cache_read)
+    except ImportError:
+        return None
     except Exception:
         logger.debug(
-            "Supplemental pricing failed for %r/%r",
+            "Optional llm-prices lookup failed for %r/%r",
             provider_key,
             model_ref,
             exc_info=True,
         )
         return None
-    if not all(math.isfinite(c) and c >= 0 for c in (total, input_cost, output_cost)):
+    if not all(
+        math.isfinite(c) and c >= 0
+        for c in (total, input_cost, output_cost, writes, read_cost)
+    ):
         return None
     return _CostEstimate(
         total_cost_usd=total,
@@ -1628,12 +1632,8 @@ def _supplemental_price(
         cache_creation_tokens=cache_creation_tokens,
         cache_read_tokens=cache_read_tokens,
         reasoning_tokens=reasoning_tokens,
-        cache_creation_cost_usd=float(result.cache_write)
-        if cache_creation_tokens is not None
-        else None,
-        cache_read_cost_usd=float(result.cache_read)
-        if cache_read_tokens is not None
-        else None,
+        cache_creation_cost_usd=writes if cache_creation_tokens is not None else None,
+        cache_read_cost_usd=read_cost if cache_read_tokens is not None else None,
         reasoning_cost_usd=(
             output_cost * (reasoning_tokens / max(output_tokens, 1))
             if reasoning_tokens is not None
@@ -1647,17 +1647,16 @@ def _override_price(
     model_ref: str,
     provider_id: str | None,
     *,
-    text_provider: str | None,
     input_tokens: int,
     output_tokens: int,
     cache_creation_tokens: int | None,
     cache_read_tokens: int | None,
     reasoning_tokens: int | None,
+    explicit_only: bool = False,
 ) -> _CostEstimate | None:
-    """Price one request from the override catalog after a primary miss.
+    """Price one request from the override catalog.
 
-    If installed, `llm-prices` handles text requests neither catalog knows.
-    For matching overrides, pricing goes through `ModelInfo.calc_price`,
+    Pricing goes through `ModelInfo.calc_price` with the already-built `Usage`,
     never hand-rolled arithmetic, so the cache/audio/reasoning bucket
     decomposition behaves identically to a natively cataloged model -- and the
     result clears the same finite/non-negative guard `estimate_cost` applies on
@@ -1670,12 +1669,13 @@ def _override_price(
         usage: The `Usage` object already built for this request.
         model_ref: Model identifier used for the request.
         provider_id: genai-prices provider identifier, or `None` to infer.
-        text_provider: Original provider id, absent for audio or unknown hosts.
         input_tokens: Inclusive input token count.
         output_tokens: Inclusive output token count.
         cache_creation_tokens: Cache-write detail, or `None` when unreported.
         cache_read_tokens: Cache-read detail, or `None` when unreported.
         reasoning_tokens: Reasoning detail, or `None` when unreported.
+        explicit_only: Only use the user's rates for the requested provider.
+            Do not sweep unrelated providers or consult built-in stopgaps.
 
     Returns:
         Structured estimate, or `None` when no override covers the model or
@@ -1686,25 +1686,27 @@ def _override_price(
     # rates is not downgraded to a DEBUG line by this function's net.
     providers = _price_overrides()
     try:
+        if explicit_only:
+            if not providers or not provider_id or not _USER_OVERRIDE_ENTRIES:
+                return None
+            providers = tuple(
+                p
+                for p in _USER_PROVIDERS
+                if p.id == provider_id
+                or (
+                    p.provider_match is not None
+                    and p.provider_match.is_match(provider_id)
+                )
+            )
         found = (
             _find_override_model(providers, provider_id, model_ref)
             if providers
             else None
         )
         if found is None:
-            _report_override_miss(providers, model_ref, provider_id)
-            if not text_provider:
-                return None
-            return _supplemental_price(
-                text_provider,
-                model_ref,
-                usage,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cache_creation_tokens=cache_creation_tokens,
-                cache_read_tokens=cache_read_tokens,
-                reasoning_tokens=reasoning_tokens,
-            )
+            if not explicit_only:
+                _report_override_miss(providers, model_ref, provider_id)
+            return None
         provider, model = found
         price = model.calc_price(usage, provider)
         estimate = _estimate_from_price(
@@ -1750,12 +1752,9 @@ def _override_price(
             cost_usd,
         )
         return None
-    # DEBUG rather than INFO because it fires per request, but this is the
-    # signal to pursue the upstream addition: a model billed from the override
-    # catalog is one genai-prices does not cover yet.
+    # A user-specified rate can also replace an optional SDK rate.
     logger.debug(
-        "Priced model=%r provider_id=%r from override provider %r; upstream "
-        "genai-prices has no rates for it",
+        "Priced model=%r provider_id=%r from override provider %r",
         model_ref,
         provider_id,
         provider.id,
@@ -2134,6 +2133,35 @@ def _estimate_cost(
     cache_creation_detail = cache_write_tokens if cache_details_reported else None
     cache_read_detail = cache_read_tokens if cache_details_reported else None
     reasoning_detail = output_reasoning_tokens if reasoning_details_reported else None
+    if provider_key and not has_audio and not generic_cache_write_tokens:
+        preferred = _llm_prices_estimate(
+            provider_key,
+            model_ref,
+            write_5m=cache_write_5m_tokens,
+            write_1h=cache_write_1h_tokens,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_creation_tokens=cache_creation_detail,
+            cache_read_tokens=cache_read_detail,
+            reasoning_tokens=reasoning_detail,
+        )
+        if preferred is not None:
+            # Keep private rates ahead of the optional SDK. Never substitute a
+            # different host's rate or a bundled stopgap for a known host.
+            return (
+                _override_price(
+                    usage,
+                    model_ref,
+                    provider_id,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cache_creation_tokens=cache_creation_detail,
+                    cache_read_tokens=cache_read_detail,
+                    reasoning_tokens=reasoning_detail,
+                    explicit_only=True,
+                )
+                or preferred
+            )
     try:
         price = calc_price(
             usage,
@@ -2153,15 +2181,11 @@ def _estimate_cost(
         # The catalog publishes no rates for this model or provider. Ordinary,
         # not actionable, and specifically not a broken install -- so it must
         # leave `_PRICING_CONTRACT_BROKEN` alone. Before giving up, consult the
-        # override catalogs. Fallback-on-miss only: a successful primary lookup
-        # never reaches them, so upstream rates always win and a built-in entry
-        # becomes dead weight the day upstream ships the model, with no
-        # migration needed.
+        # override catalogs. Built-in stopgaps remain fallback-only.
         override_estimate = _override_price(
             usage,
             model_ref,
             provider_id,
-            text_provider=None if has_audio else provider_key,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cache_creation_tokens=cache_creation_detail,

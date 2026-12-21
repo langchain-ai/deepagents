@@ -336,11 +336,10 @@ def _override_model(
 class TestPriceOverrides:
     """Local pricing catalogs consulted after a primary `LookupError`."""
 
-    def test_optional_prices_count_cache_once(self) -> None:
-        # Use a fixed, synthetic catalog even when the package is installed.
+    def _optional_sdk(self, model: str = KNOWN_MODEL) -> SimpleNamespace:
+        """Provide fixed rates without installing the optional package in CI."""
         row = SimpleNamespace(
-            provider="bedrock",
-            model=_OVERRIDE_MODEL,
+            model=model,
             status="listed",
             cost_usage=MagicMock(
                 return_value=SimpleNamespace(
@@ -352,14 +351,30 @@ class TestPriceOverrides:
                 )
             ),
         )
-        sdk = SimpleNamespace(Usage=dict, lookup_provider=MagicMock(return_value=row))
+        host = SimpleNamespace(rows=MagicMock(return_value=[row]))
+        return SimpleNamespace(
+            Usage=dict,
+            Provider=SimpleNamespace(parse=MagicMock(return_value=host)),
+            row=row,
+        )
+
+    @pytest.mark.parametrize(
+        "provider", ["bedrock", "anthropic", "google_genai", "openrouter"]
+    )
+    def test_optional_prices_precede_genai_and_count_cache_once(
+        self, provider: str
+    ) -> None:
+        sdk = self._optional_sdk()
         usage = _usage(100_000, 2_000, cache_read=10_000)
         usage["output_token_details"] = {"reasoning": 500}
-        with patch.dict("sys.modules", {"llm_prices": sdk}):
-            estimate = cost_tracking._estimate_cost(usage, _OVERRIDE_MODEL, "bedrock")
-
-        sdk.lookup_provider.assert_called_once_with("bedrock", _OVERRIDE_MODEL)
-        row.cost_usage.assert_called_once_with(
+        with (
+            patch.dict("sys.modules", {"llm_prices": sdk}),
+            patch("genai_prices.calc_price") as primary,
+        ):
+            estimate = cost_tracking._estimate_cost(usage, KNOWN_MODEL, provider)
+        primary.assert_not_called()
+        sdk.Provider.parse.assert_called_once_with(provider)
+        sdk.row.cost_usage.assert_called_once_with(
             {
                 "input": 90_000,
                 "output": 2_000,
@@ -374,49 +389,48 @@ class TestPriceOverrides:
         assert estimate.reasoning_cost_usd == pytest.approx(0.001375)
         assert estimate.total_cost_usd == pytest.approx(0.036025)
 
-    def test_optional_prices_do_not_replace_other_catalogs(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("source", ["user", "other-host", "built-in"])
+    def test_only_explicit_user_rates_precede_optional_prices(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
     ) -> None:
-        self._install_built_ins(
-            monkeypatch,
-            [_override_model(_OVERRIDE_MODEL, {"input_mtok": 2.0, "output_mtok": 8.0})],
+        model = _override_model(KNOWN_MODEL, {"input_mtok": 2.0, "output_mtok": 8.0})
+        catalog = _override_catalog(
+            [model], provider_id="other" if source == "other-host" else KNOWN_PROVIDER
         )
-        sdk = SimpleNamespace(Usage=dict, lookup_provider=MagicMock())
-        with patch.dict("sys.modules", {"llm_prices": sdk}):
-            assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) is not None
-            assert estimate_cost(
-                _usage(), _OVERRIDE_MODEL, "dcode-test"
-            ) == pytest.approx(0.0028)
-        sdk.lookup_provider.assert_not_called()
+        if source == "built-in":
+            self._install_raw_built_ins(monkeypatch, catalog)
+        else:
+            (tmp_path / "prices.json").write_text(json.dumps(catalog), encoding="utf-8")
+        with patch.dict("sys.modules", {"llm_prices": self._optional_sdk()}):
+            result = estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER)
+        assert result == pytest.approx(0.0028 if source == "user" else 0.036025)
 
     def test_optional_prices_need_exact_host_model_and_text_usage(self) -> None:
-        row = SimpleNamespace(
-            provider="bedrock",
-            model=_OVERRIDE_MODEL,
-            status="listed",
-            cost_usage=MagicMock(),
-        )
-        sdk = SimpleNamespace(Usage=dict, lookup_provider=MagicMock(return_value=row))
+        sdk = self._optional_sdk()
         audio = _usage(cache_read=10)
         audio["input_token_details"]["audio"] = 1
         with patch.dict("sys.modules", {"llm_prices": sdk}):
-            assert estimate_cost(_usage(), _OVERRIDE_MODEL, "my-proxy") is None
-            assert estimate_cost(_usage(), "unlisted-alias", "bedrock") is None
-            assert estimate_cost(audio, _OVERRIDE_MODEL, "bedrock") is None
+            assert estimate_cost(_usage(), _OVERRIDE_MODEL, KNOWN_PROVIDER) is None
+            assert estimate_cost(audio, KNOWN_MODEL, KNOWN_PROVIDER) is not None
             assert (
-                estimate_cost(_usage(cache_write=5), _OVERRIDE_MODEL, "bedrock") is None
+                estimate_cost(_usage(cache_write=5), KNOWN_MODEL, KNOWN_PROVIDER)
+                is not None
             )
-        row.cost_usage.assert_not_called()
+            sdk.Provider.parse.return_value = None
+            assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) is not None
+        sdk.row.cost_usage.assert_not_called()
 
     def test_optional_prices_can_be_absent_or_broken(self) -> None:
-        broken = SimpleNamespace(
-            Usage=dict, lookup_provider=MagicMock(side_effect=ValueError)
-        )
-        for sdk in (None, broken):
+        broken = self._optional_sdk()
+        broken.Provider.parse.side_effect = ValueError
+        invalid = self._optional_sdk()
+        invalid.row.cost_usage.return_value.total = float("nan")
+        with patch.dict("sys.modules", {"llm_prices": None}):
+            expected = estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER)
+        assert expected is not None
+        for sdk in (broken, invalid):
             with patch.dict("sys.modules", {"llm_prices": sdk}):
-                assert estimate_cost(_usage(), _OVERRIDE_MODEL, "bedrock") is None
-                assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) is not None
-        broken.lookup_provider.assert_called_once()
+                assert estimate_cost(_usage(), KNOWN_MODEL, KNOWN_PROVIDER) == expected
 
     @pytest.mark.parametrize("reasoning_rate", [None, 20.0, 0.0])
     def test_reasoning_cost_preserves_explicit_override_rates(

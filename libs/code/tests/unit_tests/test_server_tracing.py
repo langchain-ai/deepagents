@@ -28,7 +28,13 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
     """Use real tracing publication with an inert client and no model or tools."""
     from langsmith import Client, configure, run_trees, utils
 
-    sys.modules.pop("deepagents_code.server_graph", None)
+    import deepagents_code
+
+    # A fresh copy has no tracing settings reserved yet. Importing it replaces
+    # the module for the whole process, so the one that was there is put back
+    # afterwards. Otherwise a later test in the same worker inherits the
+    # settings this test reserved, and its own server is refused.
+    previous = sys.modules.pop("deepagents_code.server_graph", None)
     module = importlib.import_module("deepagents_code.server_graph")
     monkeypatch.setattr(run_trees, "_CLIENT", None)
     monkeypatch.setattr(
@@ -43,12 +49,20 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
             side_effect=lambda **_: module.ServerRuntime(object(), Mock(), Mock())
         ),
     )
-    with patch.dict(os.environ, {}, clear=True):
+    try:
+        with patch.dict(os.environ, {}, clear=True):
+            utils.get_env_var.cache_clear()
+            utils.get_tracer_project.cache_clear()
+            yield module
+    finally:
         utils.get_env_var.cache_clear()
         utils.get_tracer_project.cache_clear()
-        yield module
-    utils.get_env_var.cache_clear()
-    utils.get_tracer_project.cache_clear()
+        if previous is None:
+            sys.modules.pop("deepagents_code.server_graph", None)
+            vars(deepagents_code).pop("server_graph", None)
+        else:
+            sys.modules["deepagents_code.server_graph"] = previous
+            vars(deepagents_code)["server_graph"] = previous
 
 
 def _workspace(path: Path, environment: dict[str, str]) -> WorkspaceBinding:

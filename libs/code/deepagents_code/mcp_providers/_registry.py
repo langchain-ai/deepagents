@@ -42,15 +42,8 @@ def resolve_provider(
     """
     for provider in _REGISTRY:
         if provider.matches(server_url):
-            if not oauth:
-                return provider
-            if isinstance(provider, SlackProvider):
-                return SlackProvider(
-                    client_id=oauth["client_id"],
-                    client_secret=oauth.get("client_secret"),
-                )
-            if isinstance(provider, GenericProvider):
-                return GenericProvider(
+            if oauth and isinstance(provider, (SlackProvider, GenericProvider)):
+                return type(provider)(
                     client_id=oauth["client_id"],
                     client_secret=oauth.get("client_secret"),
                 )

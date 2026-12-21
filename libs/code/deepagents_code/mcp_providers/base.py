@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 from mcp.shared.auth import AnyUrl, OAuthClientInformationFull, OAuthClientMetadata
 
@@ -146,12 +146,7 @@ class OAuthProvider(ABC):
 
 
 class GenericProvider(OAuthProvider):
-    """Fallback provider for spec-compliant MCP servers with no quirks.
-
-    Registers a client dynamically unless the server config names a
-    pre-registered one, which authorization servers that allowlist
-    clients per resource require.
-    """
+    """Register dynamically unless the server specifies an OAuth client."""
 
     def __init__(
         self,
@@ -159,38 +154,27 @@ class GenericProvider(OAuthProvider):
         client_id: str | None = None,
         client_secret: str | None = None,
     ) -> None:
-        """Optionally select a pre-registered client instead of registering one.
-
-        Args:
-            client_id: Pre-registered client ID, or `None` to register
-                dynamically.
-            client_secret: Secret for a confidential pre-registered client.
-        """
+        """Select an optional pre-registered public or confidential client."""
         self._client_id = client_id
         self._client_secret = client_secret
 
+    @override
     def client_metadata(
         self, *, redirect_uri: str | None = None
     ) -> OAuthClientMetadata:
-        """Return metadata whose token auth method matches the selected client.
-
-        Args:
-            redirect_uri: Optional runtime redirect URI for CLI loopback auth.
+        """Apply the configured client's token authentication method.
 
         Returns:
-            Dynamic-registration metadata, or the pre-registered client's.
+            Client metadata for the requested redirect URI.
         """
         metadata = super().client_metadata(redirect_uri=redirect_uri)
-        if self._client_id is None:
-            return metadata
-        return metadata.model_copy(
-            update={
-                "token_endpoint_auth_method": (
-                    "client_secret_post" if self._client_secret else "none"
-                )
-            }
-        )
+        if self._client_id is not None:
+            metadata.token_endpoint_auth_method = (
+                "client_secret_post" if self._client_secret else "none"
+            )
+        return metadata
 
+    @override
     async def run_login(
         self,
         *,
@@ -199,34 +183,23 @@ class GenericProvider(OAuthProvider):
         storage: FileTokenStorage,
         ui: OAuthInteraction,
     ) -> LoginResult:
-        """Preseed the pre-registered client, bound to a reusable loopback port.
-
-        The stored redirect URI fixes the port `build_oauth_provider` binds,
-        so the authorize request matches the persisted client.
-
-        Args:
-            server_name: MCP server name (unused).
-            server_url: Remote MCP endpoint URL (unused).
-            storage: File-backed token storage for this server identity.
-            ui: Interaction surface (unused).
+        """Save the configured client with a reusable loopback port.
 
         Returns:
-            An empty `LoginResult`; the standard handshake follows.
+            An empty result to continue the standard handshake.
         """
-        del server_name, server_url, ui
-        if self._client_id is None:
-            return LoginResult()
-        from deepagents_code.mcp_auth import _choose_loopback_port
+        if self._client_id is not None:
+            from deepagents_code.mcp_auth import _choose_loopback_port
 
-        port = storage.stored_loopback_port()
-        if port is None:
-            port = _choose_loopback_port()
-        await preseed_client_info(
-            storage,
-            client_id=self._client_id,
-            client_secret=self._client_secret,
-            redirect_uri=f"http://localhost:{port}/callback",
-        )
+            port = storage.stored_loopback_port()
+            if port is None:
+                port = _choose_loopback_port()
+            await preseed_client_info(
+                storage,
+                client_id=self._client_id,
+                client_secret=self._client_secret,
+                redirect_uri=f"http://localhost:{port}/callback",
+            )
         return LoginResult()
 
     def matches(self, server_url: str) -> bool:  # noqa: PLR6301  # subclass hook

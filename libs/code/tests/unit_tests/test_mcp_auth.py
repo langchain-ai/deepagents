@@ -4404,17 +4404,12 @@ class TestLogin:
         assert await other.get_tokens() is None
         ui.show_success.assert_awaited_once()
 
-    async def test_preregistered_client_login(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_preregistered_client_login(self) -> None:
         """A configured client skips registration and keeps its loopback port."""
         from deepagents_code.mcp_auth import login
         from deepagents_code.mcp_oauth_ui import OAuthInteraction
 
-        monkeypatch.setattr(
-            "deepagents_code.mcp_auth._choose_loopback_port", lambda: 60001
-        )
-        redirects: list[tuple[str, str]] = []
+        redirects: list[str] = []
 
         async def handshake(transport: StreamableHttpTransport) -> None:
             provider = transport.auth
@@ -4424,11 +4419,9 @@ class TestLogin:
             assert info.client_id == "lsc_app"
             assert info.client_secret is None
             assert info.token_endpoint_auth_method == "none"
-            assert info.redirect_uris is not None
-            metadata_redirects = provider.context.client_metadata.redirect_uris
-            assert metadata_redirects is not None
-            redirects.append((str(info.redirect_uris[0]), str(metadata_redirects[0])))
-            await provider.context.storage.set_tokens(_make_tokens())
+            assert info.redirect_uris
+            assert info.redirect_uris == provider.context.client_metadata.redirect_uris
+            redirects.append(str(info.redirect_uris[0]))
 
         config = {
             "type": "http",
@@ -4436,23 +4429,18 @@ class TestLogin:
             "auth": "oauth",
             "oauth": {"client_id": "lsc_app"},
         }
-        with patch("deepagents_code.mcp_auth._drive_handshake", handshake):
-            await login(
-                server_name="homebase",
-                server_config=config,
-                ui=AsyncMock(spec=OAuthInteraction),
-            )
-            monkeypatch.setattr(
-                "deepagents_code.mcp_auth._choose_loopback_port", lambda: 60002
-            )
-            await login(
-                server_name="homebase",
-                server_config=config,
-                ui=AsyncMock(spec=OAuthInteraction),
-            )
+        ui = AsyncMock(spec=OAuthInteraction)
+        with (
+            patch("deepagents_code.mcp_auth._drive_handshake", handshake),
+            patch(
+                "deepagents_code.mcp_auth._choose_loopback_port",
+                side_effect=[60001, 60002],
+            ),
+        ):
+            for _ in range(2):
+                await login(server_name="homebase", server_config=config, ui=ui)
 
-        expected = "http://localhost:60001/callback"
-        assert redirects == [(expected, expected), (expected, expected)]
+        assert redirects == ["http://localhost:60001/callback"] * 2
 
     async def test_slack_preseed_is_idempotent(self) -> None:
         """Preseeding Slack client info a second time reads rather than writes."""

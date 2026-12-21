@@ -95,21 +95,7 @@ Credentials are isolated by server name, URL, and configured client ID, so chang
 
 ## Pre-registered MCP OAuth clients
 
-Some authorization servers accept only allowlisted clients for a resource and reject dynamically registered ones with `invalid_target`. Any `auth: oauth` server except GitHub accepts the same `oauth` object to use a pre-registered client instead:
-
-```json
-{
-  "mcpServers": {
-    "example": {
-      "url": "https://mcp.example.com/mcp",
-      "auth": "oauth",
-      "oauth": { "client_id": "${EXAMPLE_CLIENT_ID}" }
-    }
-  }
-}
-```
-
-The client must accept `http://localhost:<port>/callback` redirects on any port. dcode picks a port at the first login and reuses it afterwards.
+For other MCP servers with `auth: oauth` (except GitHub), use the same `oauth.client_id` and optional `oauth.client_secret` settings when the server requires an allowlisted client. The app must accept `http://localhost:<port>/callback` redirects on any port. dcode picks a port on first login and reuses it.
 
 ## LangSmith tracing projects
 

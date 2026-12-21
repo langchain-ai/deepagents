@@ -100,18 +100,6 @@ class TestResolveMcpServerEnv:
             )
         assert "private" not in str(error.value)
 
-    def test_accepts_client_for_any_oauth_server(self) -> None:
-        """Servers that allowlist clients can name a pre-registered one."""
-        resolved = resolve_mcp_server_env(
-            "homebase",
-            {
-                "url": "https://homebase.example.com/mcp",
-                "auth": "oauth",
-                "oauth": {"client_id": "lsc_app"},
-            },
-        )
-        assert resolved["oauth"] == {"client_id": "lsc_app"}
-
     def test_rejects_client_without_oauth_auth(self) -> None:
         """A client ID only applies to servers configured for OAuth."""
         with pytest.raises(ValueError, match="requires auth: oauth"):

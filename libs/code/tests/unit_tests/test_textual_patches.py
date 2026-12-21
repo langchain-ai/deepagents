@@ -38,6 +38,7 @@ from deepagents_code.tui.widgets.diff import _DiffRowStatic
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
 
+    from textual._compositor import Compositor
     from textual.drivers.linux_driver import LinuxDriver
     from textual.message import Message
     from textual.pilot import Pilot
@@ -994,6 +995,131 @@ def test_unexpected_input_loop_keeps_stock_driver_names() -> None:
         "import deepagents_code._textual_patches\n"
         "assert linux_driver.selectors is other\n"
         "assert linux_driver.Event is threading.Event\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+class _MapRowsApp(App[None]):
+    """Rows that overflow a scroll container, plus a panel that is not displayed."""
+
+    CSS = """
+    #scroll { height: 6; }
+    #unseen { visibility: hidden; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="scroll"):
+            for index in range(40):
+                yield Static(f"row {index}", id=f"row-{index}")
+        with Vertical(id="panel"):
+            yield Static("panel before", id="panel-text")
+        yield Static("unseen", id="unseen")
+
+    def on_mount(self) -> None:
+        self.query_one("#panel").display = False
+
+
+def _screen_text(app: App[None]) -> str:
+    strips = app.screen._compositor.render_strips()
+    return "\n".join(strip.text.rstrip() for strip in strips)
+
+
+class TestFullMapKeptOnRepaint:
+    """A repaint of a widget that cannot move leaves the compositor map alone."""
+
+    @staticmethod
+    async def _current_map(pilot: Pilot[None]) -> Compositor:
+        """Settle the app and return its compositor with a current full map."""
+        await pilot.pause()
+        compositor = pilot.app.screen._compositor
+        assert compositor.full_map
+        assert not compositor._full_map_invalidated
+        return compositor
+
+    async def test_row_out_of_view_keeps_map_and_paints_when_scrolled_to(self) -> None:
+        app = _MapRowsApp()
+        async with app.run_test(size=(40, 12)) as pilot:
+            compositor = await self._current_map(pilot)
+            row = app.query_one("#row-30", Static)
+            assert row in compositor.full_map
+            assert row not in compositor.visible_widgets
+
+            row.update("row 30 after", layout=False)
+            await pilot.pause()
+
+            assert not compositor._full_map_invalidated
+            assert "row 30 after" not in _screen_text(app)
+            app.query_one("#scroll", VerticalScroll).scroll_to(y=28, animate=False)
+            await pilot.pause()
+            assert "row 30 after" in _screen_text(app)
+
+    async def test_widget_in_hidden_subtree_keeps_map_and_paints_when_shown(
+        self,
+    ) -> None:
+        app = _MapRowsApp()
+        async with app.run_test(size=(40, 12)) as pilot:
+            compositor = await self._current_map(pilot)
+            text = app.query_one("#panel-text", Static)
+            assert text not in compositor.full_map
+
+            text.update("panel after", layout=False)
+            await pilot.pause()
+
+            assert not compositor._full_map_invalidated
+            app.query_one("#panel").display = True
+            await pilot.pause()
+            assert "panel after" in _screen_text(app)
+            assert "panel before" not in _screen_text(app)
+
+    async def test_widget_the_map_does_not_know_still_marks_it_stale(self) -> None:
+        """A displayed widget outside the map keeps the stock behavior."""
+        app = _MapRowsApp()
+        async with app.run_test(size=(40, 12)) as pilot:
+            compositor = await self._current_map(pilot)
+            unseen = app.query_one("#unseen", Static)
+            assert unseen not in compositor.full_map
+
+            unseen.refresh()
+            await pilot.pause()
+
+            assert compositor._full_map_invalidated
+
+    async def test_scrollbar_display_does_not_count_as_left_out(self) -> None:
+        """Only an ancestor can take a scrollbar out of the layout."""
+        app = _MapRowsApp()
+        async with app.run_test(size=(40, 12)) as pilot:
+            await pilot.pause()
+            left_out = _textual_patches._left_out_of_layout
+            scrollbar = app.query_one("#scroll", VerticalScroll).vertical_scrollbar
+            scrollbar.display = False
+
+            assert not left_out(scrollbar)
+            assert not left_out(app.query_one("#row-30"))
+            assert left_out(app.query_one("#panel"))
+            assert left_out(app.query_one("#panel-text"))
+
+
+def test_compositor_map_patch_leaves_unverified_code_in_place() -> None:
+    """The map patch must wrap only the `update_widgets` it was validated against.
+
+    The replacement stands for a Textual release that changes the method.
+    """
+    code = (
+        "from textual._compositor import Compositor\n"
+        "stock = Compositor.update_widgets\n"
+        "def edited(self, widgets):\n"
+        "    stock(self, widgets)\n"
+        "Compositor.update_widgets = edited\n"
+        "import deepagents_code._textual_patches\n"
+        "assert Compositor.update_widgets is edited\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", code],

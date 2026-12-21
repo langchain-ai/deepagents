@@ -3483,11 +3483,39 @@ class _ChatScroll(VerticalScroll):
             old_value: Previous vertical scroll offset.
             new_value: New vertical scroll offset.
         """
+        self._sync_hidden_scrollbar(new_value)
         super().watch_scroll_y(old_value, new_value)
         # Guard on `is_attached` (mirrors `ThreadControlsScroll.watch_scroll_y`)
         # so mount/teardown offset changes don't post to a detached widget.
         if old_value != new_value and self.is_attached:
             self.post_message(self.Scrolled())
+
+    def _sync_hidden_scrollbar(self, offset: float) -> None:
+        """Record the scroll offset on a zero-width scrollbar without a repaint.
+
+        The base `watch_scroll_y` assigns the offset to the scrollbar's
+        `position`, which refreshes the scrollbar. The chat scrollbar is zero
+        columns wide unless the user turns it on, so the compositor never
+        places it. A refresh of a widget the compositor has not placed makes
+        it lay out every mounted widget again to look for it, once per scroll
+        step. Storing the same value first makes the base assignment a no-op.
+
+        A scrollbar with a width keeps the stock path. Textual refreshes it
+        when the width changes, so it shows the stored offset once it is
+        turned on. Validated against Textual 8.2.8.
+
+        Args:
+            offset: New vertical scroll offset.
+        """
+        if not self.show_vertical_scrollbar or self.styles.scrollbar_size_vertical:
+            return
+        from textual.scrollbar import ScrollBar
+
+        scrollbar = self.vertical_scrollbar
+        # `set_reactive` skips `validate_position`, and the base assignment
+        # compares against the validated value.
+        position = scrollbar.validate_position(offset)
+        scrollbar.set_reactive(ScrollBar.position, position)
 
     def _is_scrollable(self) -> bool:
         """Return whether current chat content overflows the viewport."""

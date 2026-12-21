@@ -1,6 +1,6 @@
 r"""Runtime patches over Textual internals, imported for side effect.
 
-This module hosts nine independent best-effort patches over private Textual
+This module hosts ten independent best-effort patches over private Textual
 APIs. Each guards its own import/assignment and degrades to stock Textual
 behavior (logging a warning) if the targeted internals move, so they have
 separate lifecycles — do not delete the whole file when only one lands
@@ -114,6 +114,23 @@ upstream.
     flushes terminal input once more after the local server stops. That flush
     does not depend on this patch, so keep it when the patch goes.
 
+10. Full-map invalidation on repaint. The compositor keeps a map of where
+    every mounted widget is. `Compositor.update_widgets` marks that map stale
+    whenever a widget that is not on screen asks for a repaint, and the next
+    geometry lookup (`Widget.region`, `Widget.size`) then arranges every
+    mounted widget again. In a long transcript that takes several
+    milliseconds, and it repeats: a spinner that ticks while the user has
+    scrolled away from it, or a status line inside a folded tool row, asks for
+    a repaint many times a second. A repaint cannot move a widget. The patch
+    therefore keeps the map when each such widget is already in it (placed,
+    but out of view) or sits in a `display: none` subtree (no layout places
+    it). A widget that the map may not know yet still marks it stale. The
+    patch wraps the stock method, and applies only while the source of
+    `update_widgets` and `full_map` is the one it was validated against.
+    Otherwise the stock method keeps running. No upstream issue tracks this
+    yet; remove the patch when Textual stops marking the map stale for
+    repaints.
+
 Imported for side effect from `app.py` before any `App()` is created.
 
 Not every Textual-internals workaround lives here: subclasses that shadow a
@@ -144,7 +161,7 @@ from textual.geometry import Offset
 from textual.selection import Selection
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
     from types import FunctionType, ModuleType
 
     from textual.events import Click, Event
@@ -984,3 +1001,112 @@ if sys.platform != "win32":
                 _textual_version,
                 exc,
             )
+
+
+try:
+    from textual._compositor import Compositor as _MapCompositor  # noqa: PLC2701
+
+    _original_update_widgets = _MapCompositor.update_widgets
+    _original_full_map = _MapCompositor.full_map.fget
+except (ImportError, AttributeError) as exc:  # pragma: no cover - defensive
+    logger.warning(
+        "Textual compositor-map patch skipped (textual %s): %s",
+        _textual_version,
+        exc,
+    )
+else:
+    # SHA-256 of the source of `Compositor.update_widgets` followed by that of
+    # the `Compositor.full_map` getter in Textual 8.2.8. Together they define
+    # when `_full_map` is current, which `_update_widgets_keeping_full_map`
+    # relies on. If Textual changes either, check that a clear
+    # `_full_map_invalidated` still means `_full_map` holds every placed widget
+    # before you update the digest.
+    _COMPOSITOR_MAP_SHA256 = (
+        "b710034b21a2bbcffd3759fa23feb23377a72b3cffe93ddf2d7ec8be517c4223"
+    )
+
+    def _is_validated_map_code(
+        update_widgets: Callable[..., object], full_map: Callable[..., object] | None
+    ) -> bool:
+        """Whether the two compositor functions are the ones the patch was written for.
+
+        The wrapper reads private compositor state, so it replaces only the
+        code it was validated against. Any other code keeps running as
+        shipped, including code whose source cannot be read.
+
+        Args:
+            update_widgets: The `Compositor.update_widgets` to check.
+            full_map: The getter of `Compositor.full_map` to check.
+
+        Returns:
+            `True` when the joined source of both matches the digest.
+        """
+        if full_map is None:
+            return False
+        try:
+            source = getsource(update_widgets) + getsource(full_map)
+        except Exception:
+            # The guard must not stop the import, whatever `inspect` raises.
+            logger.debug("Cannot read the compositor source", exc_info=True)
+            return False
+        return sha256(source.encode()).hexdigest() == _COMPOSITOR_MAP_SHA256
+
+    def _left_out_of_layout(widget: Widget) -> bool:
+        """Whether no layout can place `widget`, so the full map cannot hold it.
+
+        A layout arranges only the children whose `display` is on, and the
+        compositor reaches a widget only through its arranged ancestors. A
+        widget's own `display` counts only when its parent's layout places it:
+        a scrollbar is placed by the widget that owns it, whatever its own
+        `display` says.
+
+        Returns:
+            `True` when `widget` or one of its ancestors is not displayed.
+        """
+        parent = widget.parent
+        if not widget.display and parent is not None and widget in parent.children:
+            return True
+        while parent is not None:
+            if not parent.display:
+                return True
+            parent = parent.parent
+        return False
+
+    def _update_widgets_keeping_full_map(
+        self: _MapCompositor, widgets: set[Widget]
+    ) -> None:
+        """Update `widgets` without marking a current full map stale for a repaint.
+
+        The stock method marks the full map stale when any of `widgets` is not
+        on screen. This wrapper first drops the ones that cannot change the
+        map: a widget the map already holds, and a widget no layout can place.
+        The stock method skips both anyway when it collects dirty regions, so
+        only the stale mark differs. A dropped widget keeps its repaint
+        regions and paints its latest content once it comes into view.
+        """
+        if not self._full_map_invalidated:
+            visible = self.visible_widgets
+            placed = self._full_map
+            widgets = {
+                widget
+                for widget in widgets
+                if widget in visible
+                or not (widget in placed or _left_out_of_layout(widget))
+            }
+        _original_update_widgets(self, widgets)
+
+    if _is_validated_map_code(_original_update_widgets, _original_full_map):
+        try:
+            _MapCompositor.update_widgets = _update_widgets_keeping_full_map  # ty: ignore[invalid-assignment]
+        except (AttributeError, TypeError) as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Textual compositor-map patch assignment rejected (textual %s): %s",
+                _textual_version,
+                exc,
+            )
+    else:
+        logger.warning(
+            "Textual compositor-map patch skipped (textual %s): the compositor "
+            "does not match the code that the patch was validated against",
+            _textual_version,
+        )

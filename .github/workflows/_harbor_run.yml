@@ -1453,6 +1453,9 @@ jobs:
     # workflow. Individual steps still record their original failure outcomes.
     continue-on-error: true
     runs-on: ubuntu-latest
+    # The benchmark rows look up the LangSmith experiment with the evals
+    # environment's LANGSMITH_API_KEY.
+    environment: evals
     permissions:
       contents: read
       actions: write        # download shard artifacts, then delete them after merging
@@ -1635,7 +1638,7 @@ jobs:
         id: benchmark-rows
         if: ${{ always() && inputs.benchmark != '' }}
         continue-on-error: true
-        # One run row and one row per trial, priced from suite.toml (see
+        # One run row and one row per trial, priced from models.dev (see
         # benchmark_rows.py). The experiment name is
         # recomputed with the helper the harbor job used, and its LangSmith ids
         # are looked up, so the PR comment can link the comparison view. A

@@ -2272,14 +2272,31 @@ class TalonHost:
                 self._scheduled_runs.pop(job.id, None)
                 self._revoked_runs.discard(job.id)
 
+    def _scheduled_planner_binding(self, origin: CronOrigin) -> _PlannerBinding | None:
+        binding = self._planner_binding()
+        home = binding.home
+        if (
+            home is not None
+            and origin.channel == home.channel
+            and origin.conversation_id == home.conversation_id
+            and origin.sender_id == home.sender_id
+        ):
+            return binding
+        return None
+
     async def _bounded_scheduled_run(self, job: CronJob, conversation_id: str) -> str:
         """Run one scheduled job under its timeout, repairing the thread on expiry."""
+        binding = self._scheduled_planner_binding(job.origin)
+        active = True
         try:
             async with asyncio.timeout(_SCHEDULED_RUN_TIMEOUT_SECONDS):
                 result = await self._invoke_agent(
                     conversation_id=conversation_id,
                     text=job.prompt,
                     metadata={**_scheduled_metadata(job), **await self._scheduled_history(job)},
+                    planner_message_handler=self._planner_turn_handler(
+                        binding, unattended=True, is_active=lambda: active
+                    ),
                 )
         except TimeoutError:
             log_event(
@@ -2291,6 +2308,8 @@ class TalonHost:
             with contextlib.suppress(Exception):
                 await self.agent.recover_interrupted(conversation_id)
             raise
+        finally:
+            active = False
         return redact_credentials(result.text)
 
     async def _scheduled_history(self, job: CronJob) -> dict[str, str]:
@@ -2323,13 +2342,21 @@ class TalonHost:
         now = clock() if callable(clock) else None
         return now.astimezone(UTC) if isinstance(now, datetime) else datetime.now(UTC)
 
-    @staticmethod
-    def _planner_wake_event(job: CronJob) -> PlannerEvent:
+    def _planner_wake_event(self, job: CronJob) -> PlannerEvent:
         label = f" ({job.name})" if job.name else ""
         text = (
             f"Scheduled wake {job.id}{label} (due {job.next_run_at}): {job.prompt}\n"
             "This wake may be a retry. Verify effects before repeating any action."
         )
+        if job.schedule.kind == "one_shot":
+            text += " This one-shot wake provides no future follow-up."
+        elif (following := job.next_wake_at(now=self._planner_wake_now())) is not None:
+            text += (
+                f" This recurring wake ({job.schedule.display}) already covers the Goal. "
+                f"Next run after success: {following.isoformat()}."
+            )
+        else:
+            text += " This is the final occurrence of this recurring wake. No follow-up remains."
         return PlannerEvent(source="wake", text=text, goal=job.goal, wake=job)
 
     def _dispatch_planner_wake(self, job: CronJob) -> str:

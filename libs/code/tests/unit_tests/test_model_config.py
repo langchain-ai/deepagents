@@ -3213,6 +3213,40 @@ class TestUnsuppressWarning:
 
         assert result is False
 
+    @pytest.mark.parametrize(
+        "hand_edit",
+        [
+            pytest.param("[warnings]\nsuppress = []\n", id="key-removed"),
+            pytest.param('[warnings]\nsuppress = "yolo"\n', id="list-replaced"),
+            pytest.param(None, id="file-deleted"),
+        ],
+    )
+    def test_re_enabling_applies_when_the_file_already_lacks_the_key(
+        self, tmp_path: Path, hand_edit: str | None
+    ) -> None:
+        """Re-enabling a warning takes effect even when nothing needs writing.
+
+        The user took the key out by hand and did not reload, so the running
+        app still treats the warning as off. Re-enabling it in the app finds
+        nothing to remove, and the warning must be armed all the same.
+        """
+        from deepagents_code.config import Credentials
+
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('[warnings]\nsuppress = ["yolo"]\n', encoding="utf-8")
+        Credentials.from_environment(start_path=tmp_path)
+        assert is_warning_suppressed("yolo") is True
+
+        if hand_edit is None:
+            config_path.unlink()
+        else:
+            config_path.write_text(hand_edit, encoding="utf-8")
+        assert is_warning_suppressed("yolo") is True
+
+        assert unsuppress_warning("yolo") is True
+
+        assert is_warning_suppressed("yolo") is False
+
 
 _MIS_ENCODED_CONFIG = '[ui]\ntheme = "dark"\n'.encode("utf-16")
 

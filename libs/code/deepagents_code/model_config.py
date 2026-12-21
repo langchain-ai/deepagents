@@ -4984,8 +4984,13 @@ def unsuppress_warning(key: str, config_path: Path | None = None) -> bool:
     """Remove a warning key from the suppression list in the config file.
 
     Reads existing config (if any), removes `key` from `[warnings].suppress`,
-    and writes back using atomic temp-file rename. No-op if the key is not
-    present or the file does not exist.
+    and writes back using atomic temp-file rename. Nothing is written if the
+    key is not present or the file does not exist.
+
+    Every success refreshes the shared config generation, including the ones
+    that wrote nothing. The file may already lack the key because of a hand
+    edit the running app has not picked up, and `is_warning_suppressed` would
+    otherwise keep reporting the warning as off after the user re-enabled it.
 
     Args:
         key: Warning identifier to unsuppress (e.g., `'ripgrep'`).
@@ -5002,11 +5007,10 @@ def unsuppress_warning(key: str, config_path: Path | None = None) -> bool:
 
     try:
         with _config_write_lock:
-            if not config_path.exists():
-                return True  # nothing to remove
-
-            with config_path.open("rb") as f:
-                data = tomllib.load(f)
+            data: dict[str, Any] = {}
+            if config_path.exists():
+                with config_path.open("rb") as f:
+                    data = tomllib.load(f)
 
             warnings_section = data.get("warnings", {})
             if not isinstance(warnings_section, dict):
@@ -5023,22 +5027,19 @@ def unsuppress_warning(key: str, config_path: Path | None = None) -> bool:
                     config_path,
                     type(suppress_list).__name__,
                 )
-                return True  # treat as nothing to remove
-            if key not in suppress_list:
-                return True  # already unsuppressed
+            elif key in suppress_list:
+                suppress_list.remove(key)
+                warnings_section["suppress"] = suppress_list
 
-            suppress_list.remove(key)
-            warnings_section["suppress"] = suppress_list
-
-            fd, tmp_path = tempfile.mkstemp(dir=config_path.parent, suffix=".tmp")
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    tomli_w.dump(data, f)
-                Path(tmp_path).replace(config_path)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    Path(tmp_path).unlink()
-                raise
+                fd, tmp_path = tempfile.mkstemp(dir=config_path.parent, suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        tomli_w.dump(data, f)
+                    Path(tmp_path).replace(config_path)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        Path(tmp_path).unlink()
+                    raise
     except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
         logger.exception("Could not remove warning suppression for '%s'", key)
         return False

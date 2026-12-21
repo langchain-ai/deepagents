@@ -72,24 +72,27 @@ class SlashCommand:
 
     Some commands keep their name and do the hosting service's version of the
     job: `/threads` lists the service's threads, not the ones saved here.
+    `{service}` stands for the service's name.
     """
 
     hosted_argument_hint: str | None = None
     """Arguments the command takes in a hosted thread, when those differ."""
 
-    def to_entry(self, *, hosted: bool = False) -> CommandEntry:
+    def to_entry(self, *, hosted: str | None = None) -> CommandEntry:
         """Project this command into a `CommandEntry` for autocomplete.
 
         Args:
-            hosted: Whether the session is a thread a hosting service runs.
+            hosted: Name of the service that runs the thread, when the session
+                is not one on this machine.
 
         Returns:
             A `CommandEntry` carrying only the fields the autocomplete
                 layer needs, worded for the kind of session.
         """
         description, argument_hint = self.description, self.argument_hint
-        if hosted:
-            description = self.hosted_description or description
+        if hosted is not None:
+            described = self.hosted_description.replace("{service}", hosted)
+            description = described or description
             if self.hosted_argument_hint is not None:
                 argument_hint = self.hosted_argument_hint
         return CommandEntry(
@@ -235,7 +238,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         name="/model",
         description="Switch models or edit model settings",
         bypass_tier=BypassTier.IMMEDIATE_UI,
-        hosted_description="Choose the model Robin runs this thread with",
+        hosted_description="Choose the model {service} runs this thread with",
         hosted_argument_hint="[<model>]",
     ),
     SlashCommand(
@@ -287,7 +290,7 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="continue history sessions resume back previous",
         argument_hint="[-r [ID]]",
         aliases=("/resume",),
-        hosted_description="Browse your Robin threads and open one",
+        hosted_description="Browse your {service} threads and open one",
         hosted_argument_hint="",
     ),
     SlashCommand(
@@ -552,12 +555,12 @@ class CommandEntry(NamedTuple):
         return self.display_name or self.name
 
 
-def get_slash_commands(*, hosted: bool = False) -> list[CommandEntry]:
+def get_slash_commands(*, hosted: str | None = None) -> list[CommandEntry]:
     """Return autocomplete entries for slash commands.
 
     Args:
-        hosted: Whether the session is a thread a hosting service runs, rather
-            than one on this machine.
+        hosted: Name of the service that runs the thread, when the session is
+            not one on this machine.
 
     Returns:
         Autocomplete entries derived from `COMMANDS`, without the commands
@@ -566,7 +569,7 @@ def get_slash_commands(*, hosted: bool = False) -> list[CommandEntry]:
     from deepagents_code._env_vars import EXPERIMENTAL, is_env_truthy
 
     experimental = is_env_truthy(EXPERIMENTAL)
-    offered = {"any", "hosted" if hosted else "local"}
+    offered = {"any", "local" if hosted is None else "hosted"}
     return [
         command.to_entry(hosted=hosted)
         for command in COMMANDS

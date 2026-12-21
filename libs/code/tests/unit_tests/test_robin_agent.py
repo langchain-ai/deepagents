@@ -587,7 +587,7 @@ async def test_every_command_a_robin_thread_is_offered_is_one_it_runs() -> None:
     async with _agent(_Robin()) as agent:
         offered = {
             entry.name
-            for entry in get_slash_commands(hosted=True)
+            for entry in get_slash_commands(hosted="Robin")
             if agent.unavailable_reason(entry.name, "command") is None
         }
 

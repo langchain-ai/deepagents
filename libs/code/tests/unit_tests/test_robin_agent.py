@@ -807,17 +807,35 @@ async def test_opening_a_thread_mid_run_shows_that_run_once_as_a_live_turn() -> 
     assert prompt.payload == "Do the thing"
 
 
-async def test_a_run_nobody_typed_is_still_shown() -> None:
+@pytest.mark.parametrize(
+    ("metadata", "said"),
+    [
+        (
+            {"origin": "github"},
+            "(Robin was started by something that happened on GitHub)",
+        ),
+        ({"origin": "slack"}, "(Robin was started from Slack)"),
+        ({"origin": "dashboard"}, "(Robin was started from its web app)"),
+        # What Robin falls back to when it cannot tell says nothing more.
+        ({"origin": "automation"}, "(Robin was started from outside this terminal)"),
+        ({"origin": ["slack"]}, "(Robin was started from outside this terminal)"),
+        (None, "(Robin was started from outside this terminal)"),
+    ],
+)
+async def test_a_run_nobody_typed_is_still_shown(
+    metadata: dict[str, Any] | None, said: str
+) -> None:
     """Robin starts runs itself, for a CI result or to resume after a question."""
     robin = _Robin()
     resumed = robin.elsewhere("resumed", "", status="running")
     resumed["kwargs"] = {"input": None, "command": {"resume": "yes"}}
+    resumed["metadata"] = metadata
     robin.starting = [resumed]
     async with _agent(robin) as agent, _prompts(agent) as prompts:
         prompt = await asyncio.wait_for(prompts.get(), timeout=5)
         await _turn(agent, prompt.payload)
 
-    assert "outside this terminal" in prompt.payload
+    assert prompt.payload == said
     assert robin.joined == [("resumed", "-1")]
     assert robin.started == []
 

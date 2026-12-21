@@ -118,6 +118,19 @@ _SERVER_FAILED = 500
 _ASKED_ELSEWHERE = "(Robin was started from outside this terminal)"
 """Shown as the request of a run that carries no message from a person."""
 
+_STARTED_FROM = {
+    "slack": "(Robin was started from Slack)",
+    "github": "(Robin was started by something that happened on GitHub)",
+    "linear": "(Robin was started from Linear)",
+    "dashboard": "(Robin was started from its web app)",
+    "schedule": "(Robin was started by a schedule)",
+}
+"""The same, for a run whose metadata says what started it.
+
+Robin records that as the run's `origin`. Other origins, and the one it falls
+back to when it cannot tell, keep the general wording.
+"""
+
 _DESKTOP_APP = "com.langchain.openswe"
 """Bundle identifier the Robin desktop app is installed under on macOS."""
 
@@ -658,7 +671,9 @@ class RobinAgent(HostedAgent):
         )
         if typed_here or not replay:
             return
-        asked = _asked(run) or _ASKED_ELSEWHERE
+        origin = metadata.get("origin") if isinstance(metadata, dict) else None
+        started_from = _STARTED_FROM.get(origin) if isinstance(origin, str) else None
+        asked = _asked(run) or started_from or _ASKED_ELSEWHERE
         elsewhere = _Elsewhere(thread, run_id, asked, under_way=under_way)
         self._elsewhere.append(elsewhere)
         self._unannounced.append(elsewhere)

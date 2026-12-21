@@ -524,8 +524,23 @@ def _with_prefixed_names(names: Iterable[str]) -> frozenset[str]:
     )
 
 
-_SANDBOX_DESTINATION_ENV_VARS = ("DAYTONA_API_URL", "DAYTONA_SERVER_URL")
-"""Daytona endpoint env vars, including the SDK's deprecated fallback."""
+_SANDBOX_DESTINATION_ENV_VARS = (
+    "DAYTONA_API_URL",
+    "DAYTONA_SERVER_URL",
+    "RUNLOOP_BASE_URL",
+    "MODAL_SERVER_URL",
+    "MODAL_CONFIG_PATH",
+)
+"""Sandbox SDK env vars that choose where the user's sandbox credential is sent.
+
+Verified against each SDK's client construction:
+
+- Daytona reads `DAYTONA_API_URL`, then its deprecated `DAYTONA_SERVER_URL`.
+- The Runloop client reads `RUNLOOP_BASE_URL` alongside `RUNLOOP_API_KEY`.
+- Modal reads `MODAL_SERVER_URL`, then the active profile's `server_url` in the
+    file `MODAL_CONFIG_PATH` names. A repo-committed file there would redirect
+    `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` exported in the user's shell.
+"""
 
 
 @functools.cache

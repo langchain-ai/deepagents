@@ -1100,6 +1100,12 @@ class TestProjectDotenvDeniedKeys:
             "DEEPAGENTS_CODE_DAYTONA_API_URL",
             "DAYTONA_SERVER_URL",
             "DEEPAGENTS_CODE_DAYTONA_SERVER_URL",
+            "RUNLOOP_BASE_URL",
+            "DEEPAGENTS_CODE_RUNLOOP_BASE_URL",
+            "MODAL_SERVER_URL",
+            "DEEPAGENTS_CODE_MODAL_SERVER_URL",
+            "MODAL_CONFIG_PATH",
+            "DEEPAGENTS_CODE_MODAL_CONFIG_PATH",
             "openai_base_url",
         ],
     )

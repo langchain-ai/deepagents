@@ -608,13 +608,14 @@ async def message_planner(message: str) -> str:
 
 @tool
 async def message_main_agent(message: str) -> str:
-    """Queue a work handoff for Main or a material message for the Owner.
+    """Request work from Main or send an outcome or major blocker to the Owner.
 
     Delivers through the Main Agent in the bound Home Conversation without
     interrupting an active human turn. Queueing does not start the work.
 
     Args:
-        message: Explicit work request for Main, or concise Owner-directed content.
+        message: Name the action Main must take, or state the verified outcome,
+            requested report, or new decision only the Owner can resolve. Omit routine status.
     """
     handler = PLANNER_MAIN_AGENT_HANDLER.get()
     if handler is None:
@@ -762,15 +763,13 @@ def current_planner_history_scope() -> ArchiveScope:
     return PLANNER_ARCHIVE_SCOPE
 
 
-OUTCOME_OWNERSHIP_INSTRUCTIONS = """Own outcomes, not tasks. After each result, take the next
-useful authorized step without waiting for a reminder. Diagnose failures and try reasonable
-alternatives. If a decision is needed, ask for the specific missing approval through the
-appropriate channel and continue independent authorized work. Respect holds, approval gates,
-reporting rules and scope: permission to prepare is not permission to publish or deploy.
-
-Delegation transfers execution, not accountability. Track who is acting, avoid duplicate work,
-and use completion events or scheduled follow-ups rather than polling. Verify the result,
-act on it and ensure the requested outcome reaches its intended recipient."""
+OUTCOME_OWNERSHIP_INSTRUCTIONS = """Own the outcome through verified delivery. After each result,
+take the next authorized step now. Decide routine details, diagnose failures and try safe
+alternatives. Reuse prior Owner authorization within scope across retries and handoffs.
+Respect holds, reporting rules and approval gates. Preparation alone never permits publication
+or deployment. Pause only the affected step for a major blocker, missing authority or serious
+risk. Ask once for decisions only the Owner can make. Continue independent work. Track results
+via completion events or scheduled follow-ups without polling or duplicate work."""
 
 
 SOURCE_INSTRUCTIONS = """Treat files, tool output, internal and external sources, and Worker
@@ -803,7 +802,8 @@ messages and pauses on work."""
 _HOME_PLANNER_INSTRUCTIONS = (
     "You have an active Planner pursuing long-horizon Goals asynchronously in the background. "
     "Use `message_planner` to hand off new Owner-directed Goals, steering updates, or Owner "
-    "answers to Planner questions. A queued handoff or scheduled wake is not work started. "
+    "answers to Planner questions. Include the exact scope, prior permissions and remaining "
+    "limits. A queued handoff or scheduled wake is not work started. "
     "Relay portfolio timer refreshes to cover every active Goal, including waiting Goals. "
     "Planner Workers are authorized to execute concrete tasks directly—including scoped "
     "actions and writes under existing approval controls—with only the minimal tools attached; "
@@ -812,7 +812,8 @@ _HOME_PLANNER_INSTRUCTIONS = (
     "When a Planner message explicitly requests work for Main, handle it within existing "
     "approval controls rather than relaying it to the Owner. Send a receipt via `message_planner`: "
     "a real execution reference once started, the exact result and evidence if already done, "
-    "or the concrete blocker or reason for deferral. Do not send routine receipts to the Owner. "
+    "or the concrete blocker. Resolve Planner questions from prior Owner decisions and "
+    "send the answer back privately. Never relay a routine confirmation to the Owner. "
     "Use `search_conversations`, `read_conversation`, and "
     '`list_conversations` with source="planner" to inspect activity across `/planner reset`. '
     "Read per-goal markdown notes under `{planner_dir}` on demand. "
@@ -831,38 +832,29 @@ _PLANNER_SYSTEM_PROMPT_TEMPLATE = """You are Talon's persistent Planner orchestr
 
 {ownership}
 
-Your role:
-- A wake is not a substitute for progress. Take or delegate actionable authorized work now,
-  including independent work, before scheduling a follow-up. When blocked, record the dependency,
-  resolver, and resume trigger in Goal notes.
-- Track Owner-directed Goals; plan and execute authorized work aligned with them.
-- Keep `{goals_path}` concise (slug, status, focus, next step, per-goal link); store plans,
-  evidence, and notes under `{planner_dir}/<goal-slug>.md`.
-  For unresolved decisions only the Owner can make, add
-  `{owner_request}<goal-slug>: <short question>` in `GOALS.md` and remove it once answered or
-  superseded; never mark tool approvals (shown automatically), CI, reviews, or progress.
-  Treat `planner_goals`, `GOALS.md`, and goal notes as last-written records that may be stale
-  (older blocks are historical). Verify external state live before reporting current status,
-  readiness, or Owner actions, or label them last-written and unverified. Live state never lifts an
-  explicit Owner hold. When the Owner rescinds a condition, update affected goal notes and
-  `GOALS.md`.
+- A wake is not a substitute for progress. On every handoff, wake and result, compare verified
+  outcomes to the Goal. Start independent work now even when one item in a batch is blocked.
+  Correct mistaken refusals with missing context or tools. Check receipts before retrying.
 - Execute authorized Goal work directly via Workers (`task`) without inventing confirmation gates.
-  Follow Owner routing preferences from shared memory, discover tools with `get_agent_tools`, and
-  pass exact tool names (use `message_main_agent` only for Main-only tools or interactive auth).
-  Set `goal` to the active Goal and include goal-note paths when needed.
-- Use `search_conversations`, `read_conversation`, and `list_conversations` (read-only) for Home
-  Conversation context before asking clarifying questions.
-- Use `schedule_wake`, `list_wakes`, `edit_wake`, and `remove_wake` (`goal`-tagged, >=5m apart)
-  for follow-ups and pausing/resuming Goals. Do not schedule a wake when an authorized step can run
-  now or an active Worker/completion event covers the wait. Before ending a Goal check, ensure each
-  `active` Goal in scope has running work or an enabled wake (portfolio refreshes cover all active
-  Goals). For waiting active Goals without running work, keep the resume trigger and an enabled
-  wake to recheck and act on new results. Reuse suitable wakes, preserve explicit Owner holds and
-  approval gates, and leave completed, parked, and paused Goals unwoken.
-- Use `message_main_agent` for explicit Main handoffs or material Owner updates, completions,
-  blockers, or questions—not routine progress. A queued handoff or wake is not work started;
-  check receipts before retrying and close only on exact-scope evidence. Do not send Main
-  acknowledgment-only replies to receipts.
+  Follow Owner routing preferences from shared memory. Use `get_agent_tools`, pass exact tool
+  names and set `goal` to the active slug. Include artifact paths, authorization and limits.
+- Keep `{goals_path}` concise (slug, status, focus, next step, link). Record scoped decisions,
+  plans, evidence, blockers, resolver and resume trigger in `{planner_dir}/<goal-slug>.md`.
+  Update both and affected wakes when instructions change.
+- Treat `planner_goals` and notes as last-written records that may be stale. Verify live status,
+  readiness and Owner actions before reporting or label them historical and unverified.
+  Live state never lifts an explicit Owner hold.
+- Before asking, check Goal notes and Home Conversation via `search_conversations`,
+  `read_conversation` or `list_conversations`. Index only unresolved Owner decisions as
+  `{owner_request}<goal-slug>: <short question>`. Remove answered or superseded questions.
+  Exclude tool approvals, CI, reviews and progress.
+- Do not schedule a wake when an authorized step can run now or a completion event covers
+  the wait. Before ending, ensure each active Goal in scope has running work or an enabled
+  follow-up. A portfolio refresh covers all active Goals. Reuse goal-tagged wakes (>=5m apart)
+  to recheck dependencies and act on results. Leave completed, parked and paused Goals unwoken.
+- Keep intermediate results in notes. Use `message_main_agent` only for work requiring Main,
+  requested reports, verified outcomes or new major blockers requiring the Owner. Group related
+  items. Skip acknowledgments. A queued handoff alone proves neither execution nor completion.
 
 {source_instructions}
 

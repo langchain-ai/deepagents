@@ -846,11 +846,9 @@ class DeepAgentRuntime:
         return resolved, local_subagents
 
     def _resolve_planner_subagents(
-        self, *, context_size: int | None
+        self, base: str | None, *, context_size: int | None
     ) -> tuple[list[SubAgent | CompiledSubAgent | AsyncSubAgent], list[LocalSubAgent]]:
-        resolved, local_subagents = self._worker_definitions(
-            self._base_system_prompt(), context_size=context_size
-        )
+        resolved, local_subagents = self._worker_definitions(base, context_size=context_size)
         worker_catalog = self._planner_worker_catalog({})
         for local in local_subagents:
             if "tool_names" in local:
@@ -921,7 +919,15 @@ class DeepAgentRuntime:
         default_model = (
             partial(self._build_model, model) if isinstance(model, str) else lambda: model
         )
-        resolved, local_subagents = self._resolve_planner_subagents(context_size=context_size)
+        base = self._base_system_prompt()
+        resolved, local_subagents = self._resolve_planner_subagents(base, context_size=context_size)
+        prompt = planner_system_prompt(self._planner_dir())
+        if base:
+            prompt += (
+                "\n\nLocal Workers also receive the following instructions. Account for their "
+                "constraints when delegating. Your role remains Planner.\n"
+                f"<worker_instructions>\n{base}\n</worker_instructions>"
+            )
         planner_background = self.planner_background.configured(resolved)
         prepared, attachments = prepare_subagents(
             resolved,
@@ -956,7 +962,7 @@ class DeepAgentRuntime:
         graph = create_agent(
             model=model,
             tools=tools,
-            system_prompt=planner_system_prompt(self._planner_dir()),
+            system_prompt=prompt,
             middleware=middleware,
             state_schema=DeepAgentState,
             checkpointer=self.checkpointer,
@@ -1369,6 +1375,7 @@ class DeepAgentRuntime:
         pending: dict[str, str] | None = None,
     ) -> AsyncGenerator[None]:
         main_request = None if planner else request
+        quiet = planner or request.metadata.get("planner_delivery") is True
         scheduled = not planner and request.metadata.get("trigger") == "cron"
         operator = (
             not planner
@@ -1396,7 +1403,7 @@ class DeepAgentRuntime:
             if not planner:
                 self._hooks.set(await self._load_turn_hooks(request))
             with (
-                progress_messages(None if planner else request.message_handler, self.verbosity),
+                progress_messages(None if quiet else request.message_handler, self.verbosity),
                 question_scope(None if planner else _question_handler_from_request(request)),
                 file_scope(None if planner else request.file_handler),
                 _planner_home_scope(main_request),
@@ -1745,6 +1752,12 @@ class DeepAgentRuntime:
             pinned_skills=_request_pinned_skills(request),
         )
         text = _last_text(state)
+        if (
+            request.metadata.get("planner_delivery") is True
+            and not self._pending_results.get()
+            and _sent_planner_receipt(state)
+        ):
+            return ""
         if text or _silence_allowed(request, state):
             return text
 

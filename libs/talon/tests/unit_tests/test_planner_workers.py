@@ -179,6 +179,13 @@ async def test_parents_share_worker_instructions_and_model_defaults(
             assert assignment.text == name
             base = "Explicit instructions.\n\nCheck the date." if configured else "Updated."
             assert system.text.startswith(base)
+            if name == "Planner":
+                planner_prompt = next(
+                    turn[0].text
+                    for turn in model._seen_messages
+                    if "Planner orchestrator" in turn[0].text
+                )
+                assert ("Explicit instructions." if configured else "Updated.") in planner_prompt
             assert "Private context" not in system.text
             suffixes.add(system.text.removeprefix(base).strip())
             if configured:

@@ -10,7 +10,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from deepagents_talon.interfaces import AgentRequest
 from deepagents_talon.planner import (
-    _HOME_PLANNER_INSTRUCTIONS,
     EXTERNAL_CODING_HANDOFF_INSTRUCTIONS,
     OUTCOME_OWNERSHIP_INSTRUCTIONS,
     planner_system_prompt,
@@ -48,8 +47,6 @@ def test_ownership_survives_custom_prompts_without_crossing_roles(
     assert "Deliver promised results" not in planner
     assert "A wake is not a substitute" in planner
     assert "A wake is not a substitute" not in main
-    assert "pull routine actions" not in _HOME_PLANNER_INSTRUCTIONS
-    assert "add extra confirmation gates" in _HOME_PLANNER_INSTRUCTIONS
 
 
 async def test_planner_runtime_prompt_combines_stall_guardrails_with_shared_memory(
@@ -80,29 +77,7 @@ async def test_planner_runtime_prompt_combines_stall_guardrails_with_shared_memo
     finally:
         await runtime.stop()
 
-    prompt = " ".join(model.system_prompts[-1].split())
+    prompt = model.system_prompts[-1]
     assert "Route coding to preferred agent first." in prompt
-    for removed in (
-        "as the current snapshot",
-        "passive wake",
-        "suited to the hold",
-        "bounded self-directed",
-        "routine authorized",
-    ):
-        assert removed not in prompt
-    assert "last-written records that may be stale" in prompt
-    assert "Live state never lifts an explicit Owner hold" in prompt
-    assert "Execute authorized Goal work directly via Workers" in prompt
-    assert "without inventing confirmation gates" in prompt
-    assert "Do not schedule a wake when an authorized step can run now" in prompt
-    assert "exact current head commit" in prompt
-    assert "human and bot reviewers" in prompt
-    for gate in (
-        "explicit Owner holds",
-        "merge",
-        "deployment",
-        "publication",
-        "live changes",
-        "outbound messages",
-    ):
-        assert gate in prompt
+    assert OUTCOME_OWNERSHIP_INSTRUCTIONS in prompt
+    assert EXTERNAL_CODING_HANDOFF_INSTRUCTIONS in prompt

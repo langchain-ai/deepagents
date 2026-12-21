@@ -393,7 +393,10 @@ def build_planner_wake_tools(wakes: PlannerWakeTools) -> list[BaseTool]:
 
     @tool
     def list_wakes(goal: str | None = None) -> dict[str, object] | dict[str, str]:
-        """Return Planner Wakes and their count, optionally filtered by `goal` label."""
+        """List Planner Wakes, optionally filtered by `goal`.
+
+        When claimed_at is set, next_run_at is the current occurrence, not a future check.
+        """
         try:
             items = wakes.list_wakes(goal=_strip_optional_quotes(goal))
             return _tool_listing("wakes", items, "No scheduled wakes match the request.")
@@ -444,6 +447,7 @@ def _tool_wake(job: CronJob, *, upcoming: bool = False) -> dict[str, object]:
         "goal": job.goal,
         "name": data["name"],
         "reason": data["prompt"],
+        "claimed_at": data["claimed_at"],
         "schedule": data["schedule"],
         "repeat": data["repeat"],
         "enabled": data["enabled"],

@@ -228,6 +228,18 @@ class RobinAgent(HostedAgent):
         """
         return self._threads.get(thread_id) if thread_id else None
 
+    @override
+    def service_thread(self, thread_id: str | None) -> str | None:
+        """Look up the Robin thread behind one of the app's thread IDs.
+
+        Args:
+            thread_id: A thread ID as the app knows it.
+
+        Returns:
+            The Robin thread ID, or `None` before the first message creates it.
+        """
+        return self.robin_thread(thread_id)
+
     @property
     @override
     def label(self) -> str:
@@ -1130,7 +1142,10 @@ def _link(summary: dict[str, object], field: str) -> str:
         The link, or the empty string unless it is an HTTPS address that is safe
             to hand to a browser.
     """
-    link = _named(summary, field)
+    # Read as sent, not as a name: a name has its control characters made
+    # plain, and a link carrying any is one to drop, not one to repair.
+    value = summary.get(field)
+    link = value.strip() if isinstance(value, str) else ""
     try:
         parts = urlsplit(link)
         safe = parts.scheme == "https" and parts.hostname and link.isprintable()

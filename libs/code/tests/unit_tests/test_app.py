@@ -22964,6 +22964,10 @@ class _Hosted(HostedAgent):
     async def thread_url(self, thread_id: str) -> str | None:
         return f"https://elsewhere.test/{thread_id}" if self.sent else None
 
+    def service_thread(self, thread_id: str | None) -> str | None:
+        # The service issues its own ID once the first message reaches it.
+        return f"elsewhere-{thread_id}" if self.sent and thread_id else None
+
     def unavailable_reason(self, value: str, mode: str) -> str | None:
         return "Not in this thread." if (value, mode) == ("/model", "command") else None
 
@@ -23447,7 +23451,10 @@ class TestHostedAgent:
             assert said["Cost"] == "$0.42"
             # No link into this machine's LangSmith project, which has no
             # thread by the service's ID.
-            assert (said["Thread"], fields["Thread"].thread_id) == ("t1", None)
+            assert fields["Thread"].thread_id is None
+            # The thread goes by the service's ID, which is what its web app
+            # and logs know, not by the one this app made up for it.
+            assert said["Thread"] == "elsewhere-t1"
             # Nothing about an agent on this machine, which is not running.
             local_only = {"CWD", "Approval mode", "Sandbox", "MCP servers", "Tokens"}
             assert not local_only & said.keys()
@@ -23461,7 +23468,7 @@ class TestHostedAgent:
     async def test_the_debug_console_of_a_new_hosted_thread_says_what_is_known(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        agent = _Hosted()
+        agent = _Hosted(sent=False)
         monkeypatch.setattr(agent, "describe", AsyncMock(return_value=HostedThread()))
         app = _hosted_app(agent)
         async with app.run_test() as pilot:
@@ -23469,8 +23476,11 @@ class TestHostedAgent:
             app._lc_thread_id = "t1"
             await app._show_hosted_thread()
 
-            said = {field.label: field.value for field in app._build_debug_snapshot()}
+            fields = {field.label: field for field in app._build_debug_snapshot()}
+            said = {label: field.value for label, field in fields.items()}
 
+        # No ID to copy until a first message makes the service start a thread.
+        assert (said["Thread"], fields["Thread"].copyable) == ("(not started)", False)
         # The service picks a model when none was chosen, and has said nothing
         # yet about a repository, a pull request or a cost.
         assert said["Model"] == "(chosen by Elsewhere)"

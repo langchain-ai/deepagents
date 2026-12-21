@@ -291,9 +291,13 @@ async def _prompts(agent: RobinAgent) -> AsyncIterator[asyncio.Queue[ExternalEve
 async def test_a_turn_sends_robin_only_what_the_person_typed() -> None:
     robin = _Robin()
     async with _agent(robin, thread=None, repo="org/repo") as agent:
+        # Robin has no thread until a first message asks it for one.
+        assert agent.service_thread("dcode-thread") is None
+
         shown = await _turn(agent, "Fix the flaky test", thread="dcode-thread")
 
         assert agent.robin_thread("dcode-thread") == _THREAD
+        assert agent.service_thread("dcode-thread") == _THREAD
 
     assert robin.created == [
         {
@@ -1194,6 +1198,14 @@ async def test_a_new_thread_shows_the_model_chosen_for_it() -> None:
         # Only an HTTPS address is handed to a browser.
         ({"number": 7, "url": "file:///etc/passwd"}, "", "#7"),
         ({"number": True, "url": "javascript:alert(1)"}, "", ""),
+        # A link with a control character in it is dropped, not tidied into
+        # one that looks safe.
+        (
+            {"number": 7, "url": "https://github.com/org/repo/pull/7\nhttps://x.test/"},
+            "",
+            "#7",
+        ),
+        ({"number": 7, "url": "https://github.com/org/repo/pull/7\x1b[2J"}, "", "#7"),
         # Nor is something that cannot be read as an address at all.
         ({"number": 7, "url": "https://[half/pull/7"}, "", "#7"),
         ("https://github.com/org/repo/pull/7", "", ""),

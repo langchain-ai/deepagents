@@ -7,6 +7,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast, override
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -47,6 +48,7 @@ _LOCAL_COMMANDS = frozenset(
         "/scrollbar",
         "/theme",
         "/timestamps",
+        "/trace",
         "/version",
     }
 )
@@ -190,6 +192,8 @@ class RobinAgent(HostedAgent):
             branch=_named(summary, "branch"),
             model=_named(summary, "model"),
             effort=_named(summary, "effort"),
+            cost_usd=_spent(summary),
+            trace_url=_link(summary, "traceUrl"),
         )
 
     @override
@@ -613,6 +617,38 @@ def _named(summary: dict[str, object], field: str) -> str:
     """
     value = summary.get(field)
     return value.strip() if isinstance(value, str) else ""
+
+
+def _spent(summary: dict[str, object]) -> float | None:
+    """Read what Robin says a thread has cost.
+
+    Args:
+        summary: What Robin lists about a thread.
+
+    Returns:
+        The cost in US dollars, or `None` when Robin gave no usable figure.
+    """
+    cost = summary.get("costUsd")
+    if isinstance(cost, bool) or not isinstance(cost, int | float) or cost < 0:
+        return None
+    return float(cost)
+
+
+def _link(summary: dict[str, object], field: str) -> str:
+    """Read a field of a thread summary that Robin fills with a link.
+
+    Args:
+        summary: What Robin lists about a thread.
+        field: The field to read.
+
+    Returns:
+        The link, or the empty string unless it is an HTTPS address that is safe
+            to hand to a browser.
+    """
+    link = _named(summary, field)
+    parts = urlsplit(link)
+    safe = parts.scheme == "https" and parts.hostname and link.isprintable()
+    return link if safe else ""
 
 
 def _thread_of(config: Mapping[str, Any]) -> object:

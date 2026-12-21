@@ -30,6 +30,12 @@ class HostedThread:
     effort: str = ""
     """Reasoning effort the model runs at."""
 
+    cost_usd: float | None = None
+    """What the thread has cost so far, when the service keeps count."""
+
+    trace_url: str = ""
+    """Where the service's trace of the thread can be read."""
+
 
 class HostedAgent(ABC):
     """An agent hosted by a service other than dcode's own server, such as Robin.

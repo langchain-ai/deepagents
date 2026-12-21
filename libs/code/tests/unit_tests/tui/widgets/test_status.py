@@ -255,8 +255,15 @@ class TestResizePriority:
 class HostedStatusBarApp(App[None]):
     """Minimal app whose status bar belongs to a thread hosted by a service."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.opened_breakdowns = 0
+
     def compose(self) -> ComposeResult:
         yield StatusBar(hosted="Elsewhere", id="status-bar")
+
+    def action_open_cost_breakdown(self) -> None:
+        self.opened_breakdowns += 1
 
 
 class TestHostedThread:
@@ -280,6 +287,24 @@ class TestHostedThread:
             checkout = pilot.app.query_one("#branch-display", BranchLabel)
             assert (workspace.display, workspace.path) == (True, "org/repo")
             assert (checkout.display, checkout.branch) == (True, "fix-flaky-test")
+
+    async def test_only_what_the_service_counts_is_shown(self) -> None:
+        app = HostedStatusBarApp()
+        async with app.run_test(size=(120, 24)) as pilot:
+            bar = app.query_one("#status-bar", StatusBar)
+            bar.set_tokens(12_000)
+            bar.set_cost(0.42)
+            await pilot.pause()
+
+            # This machine never sees the context of a model run elsewhere.
+            metrics = app.query_one("#tokens-display", MetricsLine)
+            assert str(metrics.render()) == "$0.42"
+
+            # Nor does it have a breakdown of the cost to open.
+            inset = metrics.content_region.x - metrics.region.x
+            await pilot.click(metrics, offset=(inset, 0))
+            await pilot.pause()
+            assert app.opened_breakdowns == 0
 
     async def test_a_thread_without_a_repository_shows_no_branch(self) -> None:
         async with HostedStatusBarApp().run_test(size=(120, 24)) as pilot:

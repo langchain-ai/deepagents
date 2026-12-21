@@ -22903,6 +22903,8 @@ class _Hosted(HostedAgent):
             branch="fix-flaky-test",
             model="openai:gpt-5",
             effort="medium",
+            cost_usd=0.42,
+            trace_url="https://elsewhere.test/trace/t1" if self.sent else "",
         )
 
     async def thread_url(self, thread_id: str) -> str | None:
@@ -22966,6 +22968,9 @@ class TestHostedAgent:
                 "medium",
             )
             assert app.query_one("#cwd-display", CwdLabel).path == "org/repo"
+            # The service's own count, not this machine's estimate.
+            assert app._status_bar is not None
+            assert app._status_bar.cost_usd == pytest.approx(0.42)
             assert app.query_one("#branch-display", BranchLabel).branch == (
                 "fix-flaky-test"
             )
@@ -23049,6 +23054,17 @@ class TestOpenHostedThread:
         assert shown.endswith(page)
         browser.assert_not_called()
 
+    async def test_trace_opens_the_services_own_trace(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = MagicMock(return_value=True)
+        monkeypatch.setattr("deepagents_code.app.webbrowser.open", browser)
+
+        said = await _open(_hosted_app(_Hosted()), "/trace", monkeypatch)
+
+        browser.assert_called_once_with("https://elsewhere.test/trace/t1")
+        assert said == "Opened in the browser: https://elsewhere.test/trace/t1"
+
     @pytest.mark.parametrize(
         ("app", "command", "said"),
         [
@@ -23056,6 +23072,11 @@ class TestOpenHostedThread:
                 lambda: _hosted_app(_Hosted(sent=False)),
                 "/open",
                 "This thread is not in Elsewhere yet. Send a message first.",
+            ),
+            (
+                lambda: _hosted_app(_Hosted(sent=False)),
+                "/trace",
+                "Elsewhere has no trace of this thread yet.",
             ),
             (
                 lambda: _hosted_app(_Hosted()),

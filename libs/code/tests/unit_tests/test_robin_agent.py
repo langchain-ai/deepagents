@@ -90,6 +90,8 @@ class _Robin:
             "model": "openai:gpt-5",
             "effort": "medium",
             "title": "Fix the flaky test",
+            "costUsd": 0.42,
+            "traceUrl": "https://smith.example.com/o/workspace/trace/1",
         }
 
     def elsewhere(self, run_id: str, asked: str, *, status: str) -> dict[str, Any]:
@@ -311,6 +313,7 @@ async def test_interrupting_stops_every_run_in_progress() -> None:
         ("ls", "shell", True),
         ("ls", "shell_incognito", True),
         ("/open desktop", "command", False),
+        ("/trace", "command", False),
         # Text that only looks like a command is a message for Robin.
         ("/model", "normal", False),
     ],
@@ -335,10 +338,19 @@ async def test_a_thread_is_described_as_robin_lists_it() -> None:
             branch="fix-flaky-test",
             model="openai:gpt-5",
             effort="medium",
+            cost_usd=0.42,
+            trace_url="https://smith.example.com/o/workspace/trace/1",
         )
 
-        # A thread with no repository names none, and Robin may not answer.
-        robin.summary = {"repoFullName": "", "branch": None, "model": "gpt-5"}
+        # A thread with no repository names none, and only a link a browser
+        # can safely be handed counts as a trace.
+        robin.summary = {
+            "repoFullName": "",
+            "branch": None,
+            "model": "gpt-5",
+            "costUsd": "free",
+            "traceUrl": "file:///etc/hosts",
+        }
         assert await agent.describe("dcode-thread") == HostedThread(model="gpt-5")
         robin.summary = None
         assert await agent.describe("dcode-thread") is None

@@ -1198,6 +1198,10 @@ class StatusBar(Vertical):
         Returns:
             Styled context usage.
         """
+        if self._hosted:
+            # The hosting service runs the model, so this machine never sees
+            # how full its context is.
+            return Content("")
         pending = self._tokens_pending
         suffix = "+" if approximate else ""
         if pending:
@@ -1322,6 +1326,10 @@ class StatusBar(Vertical):
             warning = theme.get_theme_colors(self).warning
             marker = Content(f" {get_glyphs().warning}").stylize(warning)
             segment += marker
+        if self._hosted:
+            # The breakdown lists what this machine's models were sent, which
+            # is nothing in a thread a hosting service runs.
+            return segment
         return segment.stylize(Style.from_meta({"status-cost-target": True}))
 
     def _render_tokens(self, count: int, *, approximate: bool = False) -> None:

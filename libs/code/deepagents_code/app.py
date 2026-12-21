@@ -1251,7 +1251,7 @@ if TYPE_CHECKING:
     from deepagents_code._ask_user_types import AskUserWidgetResult, Question
     from deepagents_code._terminal_stderr import TerminalStderrGuard
     from deepagents_code.approval_mode import ApprovalMode
-    from deepagents_code.client.hosted_agent import HostedAgent
+    from deepagents_code.client.hosted_agent import HostedAgent, HostedThread
     from deepagents_code.client.launch.server import ServerProcess
     from deepagents_code.client.remote_client import RemoteAgent
     from deepagents_code.client.session_cost import SessionCost
@@ -5183,6 +5183,9 @@ class DeepAgentsApp(App):
 
         self._hosted_thread_tasks: set[asyncio.Task[None]] = set()
         """Lookups of a hosted thread's details still in flight."""
+
+        self._hosted_thread: HostedThread | None = None
+        """What the hosting service last said about the open thread."""
 
         self._git_branch_refresh_task: asyncio.Task[None] | None = None
         """Latest background git-branch refresh task, if one is running."""
@@ -10184,6 +10187,13 @@ class DeepAgentsApp(App):
 
     def _refresh_session_cost_display(self) -> None:
         """Show the server total plus any spend it has not accounted for yet."""
+        if self._status_bar and self._hosted_agent() is not None:
+            # A hosting service pays for its own model calls and keeps the
+            # count. Nothing this machine tallies is part of that.
+            thread = self._hosted_thread
+            cost = thread.cost_usd if thread is not None else None
+            self._status_bar.set_cost(cost or 0.0)
+            return
         if self._status_bar:
             self._status_bar.set_cost(
                 self._displayed_cost_usd, partial=self._thread_cost_is_partial()
@@ -15520,10 +15530,51 @@ class DeepAgentsApp(App):
             return f"This thread is not in {hosted.label} yet. Send a message first."
         if desktop:
             outcome = await self._open_in_desktop_app(hosted, url)
-        elif await asyncio.to_thread(webbrowser.open, url):
-            outcome = "Opened in the browser:"
         else:
-            outcome = "Could not start a browser. Open it yourself:"
+            outcome = await self._open_in_browser(url)
+        return self._with_link(outcome, url)
+
+    async def _open_hosted_trace(self, hosted: HostedAgent) -> str | Content:
+        """Open the hosting service's own trace of the current thread.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+
+        Returns:
+            What happened, with the trace's link when there is one.
+        """
+        thread_id = self._session_state.thread_id if self._session_state else None
+        thread = await hosted.describe(thread_id) if thread_id else None
+        if thread is None or not thread.trace_url:
+            return f"{hosted.label} has no trace of this thread yet."
+        outcome = await self._open_in_browser(thread.trace_url)
+        return self._with_link(outcome, thread.trace_url)
+
+    @staticmethod
+    async def _open_in_browser(url: str) -> str:
+        """Open a link in the default browser.
+
+        Args:
+            url: The link to open.
+
+        Returns:
+            What happened, phrased to sit in front of the link.
+        """
+        if await asyncio.to_thread(webbrowser.open, url):
+            return "Opened in the browser:"
+        return "Could not start a browser. Open it yourself:"
+
+    @staticmethod
+    def _with_link(outcome: str, url: str) -> Content:
+        """Put a clickable link after a note about what happened to it.
+
+        Args:
+            outcome: What happened, ending where the link should follow.
+            url: The link.
+
+        Returns:
+            The note and the link, styled like other notes from the app.
+        """
         note = TStyle(dim=True, italic=True)
         return Content.assemble(
             (f"{outcome} ", note), (url, TStyle(dim=True, italic=True, link=url))
@@ -15639,6 +15690,13 @@ class DeepAgentsApp(App):
             get_langsmith_project_name,
         )
 
+        hosted = self._hosted_agent()
+        if hosted is not None:
+            # The service that runs the thread traces it too; this machine's
+            # LangSmith project never sees its runs.
+            output = await self._open_hosted_trace(hosted)
+            await self._show_command_output(command, output)
+            return
         if not self._session_state:
             await self._mount_message(UserMessage(command))
             await self._mount_message(AppMessage("No active session."))
@@ -21302,6 +21360,8 @@ class DeepAgentsApp(App):
         thread = await hosted.describe(asked)
         if thread is None or self._status_bar is None or asked != self._lc_thread_id:
             return
+        self._hosted_thread = thread
+        self._refresh_session_cost_display()
         provider, named, model = thread.model.partition(":")
         if not named:
             provider, model = "", thread.model

@@ -1052,6 +1052,67 @@ def test_grep_containment_check_blocks_escaping_symlink(tmp_path: Path, monkeypa
     assert not any("secret" in p for p in matched), f"containment check failed — escaping symlink leaked result: {matched}"
 
 
+def _write_dot_path_tree(root: Path) -> None:
+    for rel in (
+        "top.py",
+        ".env.example",
+        ".github/workflows/ci.yml",
+        "docs/.notes/note.md",
+        ".git/config",
+        "vendor/lib/.git/config",
+        "build/out.py",
+    ):
+        write_file(root / rel, "needle\n")
+    # `.ignore` rather than `.gitignore`: ripgrep honors it outside a git repo.
+    write_file(root / ".ignore", "build/\n")
+
+
+def test_ripgrep_searches_dot_paths_but_not_ignored_or_vcs_dirs(tmp_path: Path) -> None:
+    """Dot-files and dot-directories are searched; ignore files still apply."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, truncated = be._ripgrep_search("needle", root, None)
+
+    assert truncated is False
+    assert results is not None, "ripgrep fell back; this test covers the real binary"
+    assert set(results) == {
+        "/top.py",
+        "/.env.example",
+        "/.github/workflows/ci.yml",
+        "/docs/.notes/note.md",
+    }
+
+
+def test_ripgrep_include_glob_reaches_dot_directories(tmp_path: Path) -> None:
+    """A glob naming a dot-directory finds files there instead of nothing."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, _ = be._ripgrep_search("needle", root, ".github/**/*.yml")
+
+    assert results is not None
+    assert set(results) == {"/.github/workflows/ci.yml"}
+
+
+def test_ripgrep_include_glob_cannot_reach_vcs_dirs(tmp_path: Path) -> None:
+    """A catch-all include glob overrides ignore files but not the VCS exclusion."""
+    require_ripgrep()
+    root = tmp_path.resolve()
+    _write_dot_path_tree(root)
+    be = FilesystemBackend(root_dir=str(root), virtual_mode=True)
+
+    results, _ = be._ripgrep_search("needle", root, "*")
+
+    assert results is not None
+    assert "/top.py" in results
+    assert not [path for path in results if "/.git/" in path]
+
+
 _RG_MISSING_PREFIX = "ripgrep ('rg') not found on PATH"
 
 
@@ -1166,6 +1227,8 @@ def test_resolve_ripgrep_uses_resolved_path_in_argv(tmp_path: Path, monkeypatch:
     assert cmd[0] == fake_rg
     assert "--json" in cmd
     assert "-F" in cmd
+    assert "--hidden" in cmd
+    assert "!.git" in cmd
     assert "hello" in cmd  # pattern made it through
 
 

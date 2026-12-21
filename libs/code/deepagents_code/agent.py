@@ -3147,6 +3147,7 @@ def create_cli_agent(
         # Note: Shell middleware not used in sandbox mode
         # File operations and execute tool are provided by the sandbox backend
 
+    mcp_tool_search_index = len(agent_middleware)
     agent_middleware.extend(_mcp_tool_search_middleware())
     if mcp_tools:
         agent_middleware.append(MCPToolChangesMiddleware())
@@ -3345,7 +3346,10 @@ def create_cli_agent(
             if auto_classifier_model is not None
             else resolve_auto_classifier_model()
         )
-        agent_middleware.append(
+        # Auto must wrap tool search so it reviews the resolved MCP name, not
+        # the `call_tool` wrapper that the model emits.
+        agent_middleware.insert(
+            mcp_tool_search_index,
             AutoModeHITLMiddleware(
                 resolved_interrupt_on,
                 worktree_root=trusted_root,
@@ -3356,7 +3360,7 @@ def create_cli_agent(
                 classifier_timeout_seconds=resolve_auto_classifier_timeout(),
                 trusted_ask_user_tool=trusted_ask_user_tool,
                 trusted_compaction_tool=compaction_middleware.tools[0],
-            )
+            ),
         )
     elif resolved_interrupt_on is not None:
         # `AutoModeHITLMiddleware` reports the same `HumanInTheLoopMiddleware`

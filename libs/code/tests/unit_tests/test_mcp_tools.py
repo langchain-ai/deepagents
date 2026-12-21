@@ -4930,7 +4930,10 @@ class TestDiscoveryDeadline:
             patch.object(
                 module,
                 "_server_startup_timeouts",
-                lambda _items: {"slow": 0.05, "ready": 5.0},
+                # Long enough for a loaded machine to reach the server, which
+                # takes tens of milliseconds on an idle one. A deadline that
+                # passes first leaves no attempt to check was closed.
+                lambda _items: {"slow": 0.5, "ready": 5.0},
             ),
         ):
             tools, manager, infos = await asyncio.wait_for(
@@ -4942,7 +4945,7 @@ class TestDiscoveryDeadline:
             by_name = {info.name: info for info in infos}
             assert by_name["ready"].status == "ok"
             assert by_name["slow"].status == "error"
-            assert "within 0.05s" in (by_name["slow"].error or "")
+            assert "within 0.5s" in (by_name["slow"].error or "")
             assert "startupTimeout" in (by_name["slow"].error or "")
             assert isinstance(by_name["slow"].duration_ms, int)
             assert (progress.mcp_settled, progress.mcp_total) == (2, 2)
@@ -5028,7 +5031,9 @@ class TestDiscoveryDeadline:
             patch.object(
                 module,
                 "_server_startup_timeouts",
-                lambda _items: {"stuck": 0.05, "next": 30.0},
+                # Long enough to reach the server on a loaded machine: a
+                # deadline that passes first leaves nothing unwinding.
+                lambda _items: {"stuck": 0.5, "next": 30.0},
             ),
         ):
             _tools, manager, infos = await asyncio.wait_for(

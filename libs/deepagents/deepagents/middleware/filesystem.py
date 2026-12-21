@@ -1617,10 +1617,7 @@ class ExecuteSchema(BaseModel):
     )
 
 
-LIST_FILES_TOOL_DESCRIPTION = """Lists all files in a directory.
-
-This is useful for exploring the filesystem and finding the right file to read or edit.
-You should almost ALWAYS use this tool before using the read_file or edit_file tools."""
+LIST_FILES_TOOL_DESCRIPTION = "Lists the entries in a directory."
 
 _READ_FILE_TOOL_DESCRIPTION_TEMPLATE = """Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.
 
@@ -1691,7 +1688,7 @@ Wildcards never match a leading dot, so `*` skips `.env` and `**` skips dot-dire
 
 # Carries its own leading newline so the empty-string substitution below drops
 # the whole line cleanly, with no blank line left behind.
-_GREP_REGEX_EXECUTE_FALLBACK = "\n- If you genuinely need regex, use the execute tool with `rg '<regex>'` instead."
+_GREP_REGEX_EXECUTE_FALLBACK = "\n- For regex search, use the execute tool with `rg '<regex>'`, or `grep -E '<regex>'` if `rg` is not installed."
 
 _GREP_TOOL_DESCRIPTION_TEMPLATE = """Search for a LITERAL text pattern across files (NOT regex).
 
@@ -1702,11 +1699,8 @@ Returns matching files or content per `output_mode`. Offloaded large tool result
 GREP_TOOL_DESCRIPTION = _GREP_TOOL_DESCRIPTION_TEMPLATE.format(execute_fallback=_GREP_REGEX_EXECUTE_FALLBACK)
 _GREP_TOOL_DESCRIPTION_WITHOUT_EXECUTE = _GREP_TOOL_DESCRIPTION_TEMPLATE.format(execute_fallback="")
 
-_EXECUTE_SEARCH_GUIDANCE = "You MUST avoid using search commands like find and grep. Instead use the grep, glob tools to search. "
-_EXECUTE_GREP_SEARCH_GUIDANCE = "You MUST avoid using shell grep for searches. Instead use the grep tool to search text. "
-_EXECUTE_GLOB_SEARCH_GUIDANCE = "You MUST avoid using shell find for searches. Instead use the glob tool to find files. "
-_EXECUTE_GLOB_BAD_EXAMPLE = "\n    - execute(command=\"find . -name '*.py'\")  # Use glob tool instead"
-_EXECUTE_GREP_BAD_EXAMPLE = "\n    - execute(command=\"grep -r 'pattern' .\")  # Use grep tool instead"
+_EXECUTE_GREP_SEARCH_GUIDANCE = "\n- The grep tool searches literal text."
+_EXECUTE_GLOB_SEARCH_GUIDANCE = "\n- The glob tool finds files by path pattern."
 
 # Only shown to the model when the backend implements SandboxBackendProtocol
 # (see `supports_execution`); otherwise `execute` is removed from the tool list.
@@ -1716,28 +1710,18 @@ Usage:
 - Quote paths containing spaces (e.g. cd "/path/with spaces").
 - Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); do not use newlines except inside quoted strings.
 - Use absolute paths and avoid `cd` so the working directory stays stable; use the optional timeout to override the default.
-- {search_guidance}Use read_file rather than cat/head/tail.{glob_bad_example}{grep_bad_example}"""
+- Use read_file rather than cat/head/tail.{search_guidance}"""
 
 EXECUTE_TOOL_DESCRIPTION = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
-    search_guidance=_EXECUTE_SEARCH_GUIDANCE,
-    glob_bad_example=_EXECUTE_GLOB_BAD_EXAMPLE,
-    grep_bad_example=_EXECUTE_GREP_BAD_EXAMPLE,
+    search_guidance=_EXECUTE_GREP_SEARCH_GUIDANCE + _EXECUTE_GLOB_SEARCH_GUIDANCE,
 )
 _EXECUTE_TOOL_DESCRIPTION_WITH_GREP_ONLY = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
     search_guidance=_EXECUTE_GREP_SEARCH_GUIDANCE,
-    glob_bad_example="",
-    grep_bad_example=_EXECUTE_GREP_BAD_EXAMPLE,
 )
 _EXECUTE_TOOL_DESCRIPTION_WITH_GLOB_ONLY = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
     search_guidance=_EXECUTE_GLOB_SEARCH_GUIDANCE,
-    glob_bad_example=_EXECUTE_GLOB_BAD_EXAMPLE,
-    grep_bad_example="",
 )
-_EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(
-    search_guidance="",
-    glob_bad_example="",
-    grep_bad_example="",
-)
+_EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH = _EXECUTE_TOOL_DESCRIPTION_TEMPLATE.format(search_guidance="")
 
 FsToolName = Literal["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"]
 """Names of the built-in filesystem tools that can be passed to `FilesystemMiddleware(tools=...)`."""

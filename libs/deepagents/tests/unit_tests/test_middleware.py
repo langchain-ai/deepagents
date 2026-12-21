@@ -3005,6 +3005,7 @@ class TestFilesystemMiddleware:
         assert tools_overrides == []
         assert "execute tool" in grep_tool.description
         assert "rg '<regex>'" in grep_tool.description
+        assert "grep -E '<regex>'" in grep_tool.description
 
     def test_custom_grep_description_is_not_rewritten_when_execute_hidden(self):
         """User-provided grep docs remain authoritative."""
@@ -3055,9 +3056,8 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "use the grep, glob tools to search" in execute_tool.description
-        assert "# Use glob tool instead" in execute_tool.description
-        assert "# Use grep tool instead" in execute_tool.description
+        assert "The glob tool finds files by path pattern." in execute_tool.description
+        assert "The grep tool searches literal text." in execute_tool.description
 
     def test_execute_description_omits_search_guidance_when_grep_and_glob_hidden(self):
         """Execute docs omit search guidance when neither search tool is visible."""
@@ -3076,10 +3076,8 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "use the grep, glob tools" not in execute_tool.description
-        assert "grep, glob tools to search" not in execute_tool.description
-        assert "# Use glob tool instead" not in execute_tool.description
-        assert "# Use grep tool instead" not in execute_tool.description
+        assert "The glob tool finds files by path pattern." not in execute_tool.description
+        assert "The grep tool searches literal text." not in execute_tool.description
         assert "Use read_file rather than cat/head/tail." in execute_tool.description
 
     def test_execute_description_references_only_visible_grep_tool(self):
@@ -3099,10 +3097,9 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "grep tool to search text" in execute_tool.description
         assert "glob" not in execute_tool.description
-        assert "# Use glob tool instead" not in execute_tool.description
-        assert "# Use grep tool instead" in execute_tool.description
+        assert "The glob tool finds files by path pattern." not in execute_tool.description
+        assert "The grep tool searches literal text." in execute_tool.description
 
     def test_execute_description_references_only_visible_glob_tool(self):
         """Execute docs retain glob guidance when grep is hidden."""
@@ -3121,10 +3118,9 @@ class TestFilesystemMiddleware:
         tools_overrides = [call for call in request.override.call_args_list if "tools" in call.kwargs]
         execute_tool = next(tool for tool in middleware.tools if tool.name == "execute")
         assert tools_overrides == []
-        assert "glob tool to find files" in execute_tool.description
         assert "grep" not in execute_tool.description
-        assert "# Use glob tool instead" in execute_tool.description
-        assert "# Use grep tool instead" not in execute_tool.description
+        assert "The glob tool finds files by path pattern." in execute_tool.description
+        assert "The grep tool searches literal text." not in execute_tool.description
 
     def test_custom_execute_description_is_not_rewritten_when_search_tools_hidden(self):
         """User-provided execute docs remain authoritative."""
@@ -3160,8 +3156,8 @@ class TestFilesystemMiddleware:
         assert rewritten is not tools
         assert rewritten_execute is not original
         assert original["description"] == default_description
-        assert "# Use glob tool instead" not in rewritten_execute["description"]
-        assert "# Use grep tool instead" not in rewritten_execute["description"]
+        assert "The glob tool finds files by path pattern." not in rewritten_execute["description"]
+        assert "The grep tool searches literal text." not in rewritten_execute["description"]
         assert "Use read_file rather than cat/head/tail." in rewritten_execute["description"]
 
     def test_execute_description_rewrites_when_search_tools_are_filtered_from_request(self):
@@ -3178,7 +3174,8 @@ class TestFilesystemMiddleware:
         tools_override = [call.kwargs["tools"] for call in request.override.call_args_list if "tools" in call.kwargs][-1]
         rewritten_execute = next(tool for tool in tools_override if tool.name == "execute")
         assert rewritten_execute is not registered_execute
-        assert "use the grep, glob tools to search" in registered_execute.description
+        assert "The grep tool searches literal text." in registered_execute.description
+        assert "The glob tool finds files by path pattern." in registered_execute.description
         assert "grep" not in rewritten_execute.description
         assert "glob" not in rewritten_execute.description
 

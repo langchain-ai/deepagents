@@ -1,7 +1,7 @@
 [
   {
     "function": {
-      "description": "Lists all files in a directory.\n\nThis is useful for exploring the filesystem and finding the right file to read or edit.\nYou should almost ALWAYS use this tool before using the read_file or edit_file tools.",
+      "description": "Lists the entries in a directory.",
       "name": "ls",
       "parameters": {
         "properties": {

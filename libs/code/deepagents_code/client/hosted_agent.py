@@ -130,11 +130,17 @@ class HostedAgent(ABC):
     def next_turn_shows(self, event: str | None) -> str | None:  # noqa: ARG002, PLR6301 - optional hook, so the default takes no notice
         """Take note of what the turn about to start is for.
 
-        The app calls this before every turn. A prompt the agent handed the
-        app through `external_events` comes back with the `correlation_id` it
-        was announced with: the service already has that message, so the turn
-        shows it and sends nothing. Anything else was typed here and is sent,
-        whatever its words.
+        The app calls this as a message leaves its queue for a turn, which is
+        the way every prompt from `external_events` takes. Such a prompt comes
+        back with the `correlation_id` it was announced with: the service
+        already has that message, so the turn shows it and sends nothing.
+        Anything else was typed here and is sent, whatever its words.
+
+        A turn the app starts by itself (a skill, the next step of a goal, a
+        prompt given on the command line) comes with no call. None of those is
+        for an external event, so a note is for the next turn alone: an agent
+        drops it once a turn starts, and reads nothing into a turn that came
+        without one.
 
         Args:
             event: The `correlation_id` of the external event the turn is for,

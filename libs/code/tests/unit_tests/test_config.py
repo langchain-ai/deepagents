@@ -1098,6 +1098,8 @@ class TestProjectDotenvDeniedKeys:
             "DEEPAGENTS_CODE_OLLAMA_HOST",
             "DAYTONA_API_URL",
             "DEEPAGENTS_CODE_DAYTONA_API_URL",
+            "DAYTONA_SERVER_URL",
+            "DEEPAGENTS_CODE_DAYTONA_SERVER_URL",
             "openai_base_url",
         ],
     )

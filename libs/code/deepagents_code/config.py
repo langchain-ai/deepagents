@@ -524,11 +524,8 @@ def _with_prefixed_names(names: Iterable[str]) -> frozenset[str]:
     )
 
 
-_SANDBOX_DESTINATION_ENV_VARS = ("DAYTONA_API_URL",)
-"""Sandbox provider env vars that choose where the user's sandbox key goes.
-
-`DAYTONA_API_URL` is passed to the Daytona client alongside `DAYTONA_API_KEY`.
-"""
+_SANDBOX_DESTINATION_ENV_VARS = ("DAYTONA_API_URL", "DAYTONA_SERVER_URL")
+"""Daytona endpoint env vars, including the SDK's deprecated fallback."""
 
 
 @functools.cache

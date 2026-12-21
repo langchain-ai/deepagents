@@ -90,6 +90,9 @@ is refused, keeps a command added later refused until someone decides.
 
 _ACTIVE = ("pending", "running")
 
+_ALREADY_ENDED = frozenset({404, 409})
+"""Answers to stopping a run that say it is no longer one to stop."""
+
 _MODES: list[StreamMode] = ["messages-tuple", "updates"]
 """What a run streams: Robin's words and tool calls. Every client can join these."""
 
@@ -940,15 +943,32 @@ class RobinAgent(HostedAgent):
 
         Args:
             config: Config naming the app's thread in `configurable.thread_id`.
+
+        Raises:
+            RobinError: Robin could not be told to stop, so it may still be
+                working. The app shows a stopped turn either way, and only
+                this says otherwise.
         """
         thread = self._threads.get(_require_thread_id(config))
         asked, self._stop_asked = self._stop_asked, False
         if thread is None or self._detached or not asked:
             return
         runs = self._client.sdk.runs
-        for status in _ACTIVE:
-            for run in await runs.list(thread, status=status, limit=10):
-                await runs.cancel(thread, run["run_id"])
+        failed: httpx.HTTPError | None = None
+        try:
+            for status in _ACTIVE:
+                for run in await runs.list(thread, status=status, limit=10):
+                    try:
+                        await runs.cancel(thread, run["run_id"])
+                    except httpx.HTTPStatusError as exc:
+                        # A run that ended on its own is not one left going,
+                        # and the others are still to be stopped.
+                        if exc.response.status_code not in _ALREADY_ENDED:
+                            failed = failed or exc
+        except httpx.HTTPError as exc:
+            failed = failed or exc
+        if failed is not None:
+            raise RobinError(_not_stopped(failed)) from failed
 
 
 class _TurnsElsewhere:
@@ -1359,6 +1379,36 @@ def _trouble(exc: httpx.HTTPError, *, sent: bool | None) -> str:
         "The connection to Robin was lost. Robin keeps working: open the "
         "thread again to see where it got to."
     )
+
+
+def _not_stopped(exc: httpx.HTTPError) -> str:
+    """Say that a request to stop Robin did not get through.
+
+    Args:
+        exc: What asking Robin to stop failed with.
+
+    Returns:
+        A sentence to show the person, who has just seen the turn end here.
+    """
+    still = (
+        "Robin may still be working in this thread: /open web shows it, and "
+        "it can be stopped there."
+    )
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, SignInLostError):
+            return f"Robin was not told to stop. {cause} {still}"
+        cause = cause.__cause__ or cause.__context__
+    response = getattr(exc, "response", None)
+    status = response.status_code if isinstance(response, httpx.Response) else None
+    if status in {401, 403}:
+        return (
+            f"Robin did not accept your sign-in (HTTP {status}), so it was not "
+            f"told to stop. {still}"
+        )
+    if status is not None:
+        return f"Robin could not be told to stop (HTTP {status}). {still}"
+    return f"Robin could not be reached, so it was not told to stop. {still}"
 
 
 def _never_connected(exc: BaseException) -> bool:

@@ -2192,51 +2192,25 @@ class TestExpectedReauthLogFilter:
             "Token refresh failed: 429",
         ]
 
-    def test_passes_through_when_not_suppressing(
+    def test_only_suppresses_user_aborts_by_default(
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """With the contextvar unset, the process-wide filter is inert.
-
-        The filter is installed on the SDK logger for every consumer of that
-        logger, so its default-off behavior guards against globally swallowing
-        real OAuth errors outside a non-interactive reauth window.
-        """
-        sdk_logger = logging.getLogger("mcp.client.auth.oauth2")
-        caplog.set_level(logging.WARNING, logger="mcp.client.auth.oauth2")
-        reauth = MCPReauthRequiredError("notion")
-
-        # No `_SUPPRESS_EXPECTED_REAUTH_LOGS.set(...)`: contextvar at default.
-        sdk_logger.warning("Token refresh failed: 400")
-        sdk_logger.error(
-            "OAuth flow error",
-            exc_info=(type(reauth), reauth, reauth.__traceback__),
-        )
-
-        messages = [record.getMessage() for record in caplog.records]
-        assert messages == ["Token refresh failed: 400", "OAuth flow error"]
-
-    def test_suppresses_user_abort_during_interactive_login(
-        self,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Esc during browser login drops the SDK traceback; real errors stay."""
+        """In interactive login, only user-abort tracebacks are suppressed."""
         from deepagents_code.mcp_oauth_ui import MCPLoginAbortedError
 
         sdk_logger = logging.getLogger("mcp.client.auth.oauth2")
         caplog.set_level(logging.WARNING, logger="mcp.client.auth.oauth2")
+        reauth = MCPReauthRequiredError("notion")
         aborted = MCPLoginAbortedError()
-        grouped = ExceptionGroup("tg", [MCPLoginAbortedError()])
-        unexpected = RuntimeError("boom")
 
-        for exc in (aborted, grouped, unexpected):
-            sdk_logger.error(
-                "OAuth flow error", exc_info=(type(exc), exc, exc.__traceback__)
-            )
+        sdk_logger.warning("Token refresh failed: 400")
+        for exc in (reauth, aborted, ExceptionGroup("tg", [aborted])):
+            sdk_logger.error("OAuth flow error", exc_info=exc)
 
-        assert [record.exc_info for record in caplog.records] == [
-            (RuntimeError, unexpected, None)
-        ]
+        messages = [record.getMessage() for record in caplog.records]
+        assert messages == ["Token refresh failed: 400", "OAuth flow error"]
+        assert caplog.records[1].exc_info == (MCPReauthRequiredError, reauth, None)
 
 
 class TestFindReauthRequired:

@@ -125,32 +125,25 @@ _EXPECTED_REAUTH_REFRESH_STATUS_CODES = frozenset(
 )
 
 
-def _oauth_flow_error(record: logging.LogRecord) -> BaseException | None:
-    """Return the exception on the SDK's `OAuth flow error` record, if any."""
-    if record.getMessage() != "OAuth flow error" or record.exc_info is None:
-        return None
-    return record.exc_info[1]
-
-
 class _ExpectedReauthLogFilter(logging.Filter):
     """Drop SDK OAuth log records that our own login messages replace."""
 
     @override
     def filter(self, record: logging.LogRecord) -> bool:
         """Return whether the SDK OAuth log record should be emitted."""
-        exc = _oauth_flow_error(record)
-        # A user abort is never a fault, so drop it even in interactive login,
-        # where the traceback would otherwise print above "MCP login aborted."
-        if exc is not None and _is_login_aborted(exc):
-            return False
-        if not _SUPPRESS_EXPECTED_REAUTH_LOGS.get():
-            return True
         message = record.getMessage()
-        if message.startswith(_TOKEN_REFRESH_FAILED_PREFIX):
+        suppress_reauth = _SUPPRESS_EXPECTED_REAUTH_LOGS.get()
+        if message == "OAuth flow error" and record.exc_info is not None:
+            exc = record.exc_info[1]
+            if exc is not None:
+                return not (
+                    _is_login_aborted(exc)
+                    or (suppress_reauth and find_reauth_required(exc) is not None)
+                )
+        if suppress_reauth and message.startswith(_TOKEN_REFRESH_FAILED_PREFIX):
             status = message.removeprefix(_TOKEN_REFRESH_FAILED_PREFIX)
-            if status in _EXPECTED_REAUTH_REFRESH_STATUSES:
-                return False
-        return exc is None or find_reauth_required(exc) is None
+            return status not in _EXPECTED_REAUTH_REFRESH_STATUSES
+        return True
 
 
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_ExpectedReauthLogFilter())
@@ -2194,13 +2187,10 @@ def _is_login_aborted(exc: BaseException) -> bool:
 
 
 def _find_nested[E: BaseException](exc: BaseException, kind: type[E]) -> E | None:
-    """Find an instance of `kind` anywhere inside `exc`'s tree.
-
-    Walks `exceptions` (for `ExceptionGroup`), then `__cause__` and
-    `__context__`, tracking visited nodes to terminate on cyclic chains.
+    """Search a group or chain without revisiting exceptions.
 
     Returns:
-        The first nested instance of `kind`, or `None` if not present.
+        The first matching exception, or `None`.
     """
     visited: set[int] = set()
     stack: list[BaseException] = [exc]

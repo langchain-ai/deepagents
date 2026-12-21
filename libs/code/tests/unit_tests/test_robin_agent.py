@@ -1406,6 +1406,27 @@ async def test_an_answer_nobody_expected_does_not_end_the_following(
     assert robin.garbled == 0
 
 
+async def test_a_run_that_came_and_went_while_the_stream_was_down_is_still_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the first look at a thread takes what has finished for history."""
+    watched = asyncio.Event()
+
+    class _SaysWhenWatched(_Robin):
+        def _watch(self) -> httpx.Response:
+            watched.set()
+            return super()._watch()
+
+    monkeypatch.setattr(robin_agent, "_RETRY_FIRST", 0.01)
+    robin = _SaysWhenWatched()
+    async with _agent(robin) as agent, _prompts(agent) as prompts:
+        await asyncio.wait_for(watched.wait(), timeout=5)
+        robin.runs["web"] = robin.elsewhere("web", "Asked on the web", status="success")
+        prompt = await asyncio.wait_for(prompts.get(), timeout=5)
+
+    assert prompt.payload == "Asked on the web"
+
+
 async def test_a_stream_that_keeps_closing_is_opened_again_more_and_more_slowly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

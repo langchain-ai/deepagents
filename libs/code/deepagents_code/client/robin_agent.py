@@ -267,7 +267,7 @@ class RobinAgent(HostedAgent):
         self._in_history: dict[str, frozenset[str]] = {}
         self._chosen: tuple[str, str] | None = None
         self._follows = False
-        self._caught_up: float | None = None
+        self._answered_at: float | None = None
         """When the watch of the thread now under way last had Robin's answer."""
         self._stop_asked = False
         self._in_turn = False
@@ -958,7 +958,7 @@ class RobinAgent(HostedAgent):
             return
         wait = _RETRY_FIRST
         while True:
-            self._caught_up = None
+            self._answered_at = None
             quiet = False
             try:
                 await self._watch(thread, announce)
@@ -979,7 +979,7 @@ class RobinAgent(HostedAgent):
             # connection now and then, taking half a minute to notice a run.
             # Counted from Robin's answer and not from the attempt: a request
             # that hangs before it fails has lasted too, and worked not at all.
-            since = self._caught_up
+            since = self._answered_at
             settled = quiet or (since is not None and monotonic() - since >= _SETTLED)
             wait = _RETRY_FIRST if settled else min(wait * 2, _RETRY_LONGEST)
             await asyncio.sleep(wait)
@@ -995,7 +995,7 @@ class RobinAgent(HostedAgent):
         """
         await self._account(thread)
         await self._announce(announce)
-        self._caught_up = monotonic()
+        self._answered_at = monotonic()
         watched = await self._client.sdk.threads.join_stream(
             thread, stream_mode="lifecycle"
         )

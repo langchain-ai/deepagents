@@ -5192,6 +5192,7 @@ class DeepAgentsApp(App):
 
         self._hosted_thread: HostedThread | None = None
         self._hosted_pull_request: tuple[str, str] | None = None
+        self._hosted_resumed_note: tuple[str, AppMessage] | None = None
         """The thread last asked about, and the pull request it had then."""
         """What the hosting service last said about the open thread."""
 
@@ -21945,6 +21946,41 @@ class DeepAgentsApp(App):
         self._status_bar.set_hosted_thread(
             repository=thread.repository, branch=thread.branch
         )
+        await self._name_hosted_resumed_note(hosted, asked, thread)
+
+    async def _name_hosted_resumed_note(
+        self, hosted: HostedAgent, asked: str, thread: HostedThread
+    ) -> None:
+        """Say which thread was resumed the way its hosting service knows it.
+
+        The note starts as the thread's ID. It becomes the title the service
+        gave the thread, linked to the thread's page there.
+
+        Args:
+            hosted: The agent whose service hosts the thread.
+            asked: The thread the hosting service was asked about.
+            thread: What the service said about it.
+        """
+        pending, self._hosted_resumed_note = self._hosted_resumed_note, None
+        if pending is None or pending[0] != asked:
+            return
+        widget = pending[1]
+        try:
+            url = await hosted.thread_url(asked)
+        except Exception:
+            # The note is cosmetic: it keeps the ID it already shows.
+            logger.debug("Could not link a resumed hosted thread", exc_info=True)
+            url = None
+        if widget.parent is None or not (thread.title or url):
+            return
+        note = TStyle(dim=True, italic=True)
+        linked = TStyle(dim=True, italic=True, link=url) if url else note
+        named = Content.assemble(
+            ("Resumed thread: ", note), (thread.title or asked, linked)
+        )
+        # Keep serialized content in sync with the rendered content.
+        widget._content = named
+        widget.update(named)
 
     async def _note_hosted_pull_request(
         self, asked: str, thread: HostedThread, *, turn_ended: bool
@@ -24094,11 +24130,17 @@ class DeepAgentsApp(App):
         # 9. Add footer immediately and resolve link asynchronously
         thread_msg_widget = AppMessage(f"Resumed thread: {history_thread_id}")
         await self._mount_message(thread_msg_widget)
-        self._schedule_thread_message_link(
-            thread_msg_widget,
-            prefix="Resumed thread",
-            thread_id=history_thread_id,
-        )
+        if self._hosted_agent() is None:
+            self._schedule_thread_message_link(
+                thread_msg_widget,
+                prefix="Resumed thread",
+                thread_id=history_thread_id,
+            )
+        else:
+            # The thread is its service's, and so is its page: this machine's
+            # LangSmith project has no thread by that ID to link to.
+            # `_show_hosted_thread` names the thread once the service has.
+            self._hosted_resumed_note = (history_thread_id, thread_msg_widget)
         # 10. Scroll once to bottom after history loads. Leave `immediate`
         # at its default: `scroll_end()` defers via `call_after_refresh` so
         # `max_scroll_y` is read once layout has settled. With

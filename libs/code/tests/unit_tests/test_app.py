@@ -23368,6 +23368,69 @@ class TestOpenHostedThread:
         assert shown.endswith(page)
         browser.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("sent", "said", "link"),
+        [
+            (True, "Resumed thread: Fix the flaky test", "https://elsewhere.test/t1"),
+            # A thread whose page cannot be found is still named.
+            (False, "Resumed thread: Fix the flaky test", None),
+        ],
+    )
+    async def test_a_resumed_hosted_thread_is_named_and_linked_by_its_service(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        sent: bool,
+        said: str,
+        link: str | None,
+    ) -> None:
+        from deepagents_code.app import _ThreadHistoryPayload
+        from deepagents_code.tui.widgets.message_store import MessageData, MessageType
+
+        app = _hosted_app(_Hosted(sent=sent))
+        # This machine's LangSmith project has no thread by the service's ID.
+        local_link = MagicMock()
+        monkeypatch.setattr(app, "_schedule_thread_message_link", local_link)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._lc_thread_id = "t1"
+            said_before = MessageData(type=MessageType.USER, content="hello", id="m1")
+            payload = _ThreadHistoryPayload([said_before], 0, "")
+            await app._load_thread_history(thread_id="t1", preloaded_payload=payload)
+            await app._show_hosted_thread()
+            await pilot.pause()
+
+            notes = [
+                widget._content
+                for widget in app.query(AppMessage)
+                if "Resumed thread" in str(widget._content)
+            ]
+
+        local_link.assert_not_called()
+        assert [str(note) for note in notes] == [said]
+        note = notes[0]
+        assert isinstance(note, Content)
+        links = {getattr(span.style, "link", None) for span in note.spans}
+        assert links - {None} == ({link} if link else set())
+
+    async def test_a_session_on_this_machine_links_a_resumed_thread_as_before(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code.app import _ThreadHistoryPayload
+        from deepagents_code.tui.widgets.message_store import MessageData, MessageType
+
+        app = DeepAgentsApp()
+        local_link = MagicMock()
+        monkeypatch.setattr(app, "_schedule_thread_message_link", local_link)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            said_before = MessageData(type=MessageType.USER, content="hello", id="m1")
+            payload = _ThreadHistoryPayload([said_before], 0, "")
+            await app._load_thread_history(thread_id="t1", preloaded_payload=payload)
+
+        local_link.assert_called_once()
+        assert app._hosted_resumed_note is None
+
     async def test_the_pull_request_a_hosted_thread_opened_can_be_opened(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

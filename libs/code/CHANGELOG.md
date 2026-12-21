@@ -61,6 +61,19 @@
 * **code:** stop restyling the transcript when the terminal gains or loses focus ([#8642](https://github.com/langchain-ai/deepagents/issues/8642)) ([22e1345](https://github.com/langchain-ai/deepagents/commit/22e1345d5f254a0ce6d65eb64e007631997dc250))
 * **code:** stop rewriting the Auto classifier history into every checkpoint ([#8676](https://github.com/langchain-ai/deepagents/issues/8676)) ([b087ba2](https://github.com/langchain-ai/deepagents/commit/b087ba24250e7ccda578f3d0db4624b42e3e3807))
 
+### Dependencies
+
+- `deepagents`: `==0.7.53` → `==0.7.54`
+- Added `httpx2` `>=2.5.0`
+- `langchain`: `>=1.7.0,<2.0.0` → `>=1.7.1,<2.0.0`
+- `langchain-agentcore-codeinterpreter`: `>=0.0.7,<1.0.0` → `>=0.0.8,<1.0.0` (`agentcore` extra)
+- `langchain-anthropic`: `>=1.9.1,<2.0.0` → `>=1.9.2,<2.0.0`
+- `langchain-core`: `>=1.9.5,<2.0.0` → `>=1.9.6,<2.0.0`
+- `langchain-fireworks`: `>=1.8.1,<2.0.0` → `>=1.8.3,<2.0.0` (`fireworks` extra)
+- `langchain-openai`: `>=1.8.10,<2.0.0` → `>=1.8.11,<2.0.0`
+- `langchain-quickjs`: `>=0.4.2,<0.5.0` → `>=0.4.3,<0.5.0`
+- `langsmith`: `>=0.17.0` → `>=0.18.0`
+
 ## [0.2.27](https://github.com/langchain-ai/deepagents/compare/deepagents-code==0.2.26...deepagents-code==0.2.27) (2026-12-17)
 
 ### Bug Fixes

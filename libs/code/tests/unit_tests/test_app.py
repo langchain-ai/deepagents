@@ -23388,6 +23388,20 @@ class TestCommandsOfferedInAHostedThread:
         assert "/open" in names
         assert "/model" not in names
 
+    async def test_the_startup_tip_is_one_for_a_hosted_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from deepagents_code._env_vars import HIDE_SPLASH_TIPS
+        from deepagents_code.tui.widgets.startup_tip import _HOSTED_TIPS, StartupTip
+
+        monkeypatch.delenv(HIDE_SPLASH_TIPS, raising=False)
+        app = _hosted_app(_Hosted())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tip = app.query_one(StartupTip).tip
+
+        assert tip in _HOSTED_TIPS
+
     @pytest.mark.parametrize(
         ("app", "listed", "left_out"),
         [

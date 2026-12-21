@@ -5538,7 +5538,9 @@ class DeepAgentsApp(App):
             # container, above the startup tip and input.
             yield SubagentPanel(id="subagent-panel")
             if not self._initial_resume_requested and show_startup_tip():
-                yield StartupTip(id="startup-tip")
+                yield StartupTip(
+                    id="startup-tip", hosted=self._hosted_agent() is not None
+                )
             yield GoalStatusPanel(id="goal-status-panel")
             yield ChatInput(
                 cwd=self._cwd,
@@ -15031,7 +15033,8 @@ class DeepAgentsApp(App):
         # `mount` registers the widget synchronously before it suspends, so a
         # dismissal landing during this await finds the tip and removes it
         # itself — no post-mount re-check is needed.
-        await bottom.mount(StartupTip(id="startup-tip"), before=goal)
+        tip = StartupTip(id="startup-tip", hosted=self._hosted_agent() is not None)
+        await bottom.mount(tip, before=goal)
 
     async def _dismiss_startup_tip(self) -> None:
         """End the startup tip's lifetime: remove it, and block any remount.
